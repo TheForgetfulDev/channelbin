@@ -362,7 +362,7 @@ class SurfaceTests(_Fixture):
         self.assertIn('Guide findings on 1 account</button>', html)
         found = json.loads(re.search(r'id="dash-findings">(.*?)</script>', html, re.S).group(1))
         self.assertEqual([{'account': 'Alpha', 'text': '1 channel with no guide matches a name in B',
-                           'url': f'/accounts/{self.acct.id}#acct-sources-head'}], found)
+                           'url': f'/accounts/{self.acct.id}?tab=guide#acct-sources-head'}], found)
         self.assertNotIn('better than', html)
 
     def test_the_dashboard_counts_an_id_read_through_two_guides_once(self):

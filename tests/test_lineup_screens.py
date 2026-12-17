@@ -259,7 +259,7 @@ class PageTests(LineupCase):
         lu = self.lineup('Solo list', owner=pl.account_owner(self.solo.id))
         self.store(lu, [line(50, 'Fifty', 'News')])
         html = self.client.get(f'/accounts/{self.solo.id}').get_data(as_text=True)
-        self.assertIn('data-section="lineups"', html)
+        self.assertIn('id="acct-lineups"', html)
         self.assertIn(f'data-lineup-id="{lu.id}"', html)
         self.assertIn("solo&#39;s own channel list", html)
         self.assertIn('js/provider-lineups.js', html)

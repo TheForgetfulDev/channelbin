@@ -50,7 +50,7 @@ class _Base(unittest.TestCase):
         resp = self.t.client.get(f'/accounts/{self.acc.id}{qs}')
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
-        return re.split(r'<div class="card[" ]', html.split('id="acct-activity-body"', 1)[1], 1)[0]
+        return html.split('id="acct-activity-body"', 1)[1].split('</section>', 1)[0]
 
     def chips(self, part):
         return [(k, ' '.join(re.sub(r'<[^>]+>', ' ', t).split()), 'active' in cls)
@@ -58,7 +58,7 @@ class _Base(unittest.TestCase):
 
     def lines(self, part):
         return [re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', m)).strip()
-                for m in re.findall(r'<div class="acct-act-line">(.*?)</div>', part, re.S)]
+                for m in re.findall(r'<div class="row-name">(.*?)</div>', part, re.S)]
 
 
 class SourcesTests(_Base):
@@ -117,7 +117,7 @@ class CardTests(_Base):
         db.session.commit()
         part = self.card()
         self.assertEqual(self.lines(part), ['Rolled'])
-        self.assertIn('cleared itself', part)
+        self.assertIn('cleared itself', part.lower())
 
     def test_a_block_tied_to_a_recording_names_it(self):
         rec = seed.make_recording(status='SCHEDULED', name='The Game')
@@ -133,7 +133,8 @@ class CardTests(_Base):
         db.session.commit()
         part = self.card()
         self.assertEqual(len(self.lines(part)), aa.ACTIVITY_PAGE)
-        self.assertRegex(part, rf'data-hist-more="1" href="/accounts/{self.acc.id}\?shown={aa.ACTIVITY_PAGE * 2}">\s*Show 3 more\s*</a>')
+        # The link names the History tab, where Activity is (dev/changelog/2075).
+        self.assertRegex(part, rf'data-hist-more="1" href="/accounts/{self.acc.id}\?tab=history&amp;shown={aa.ACTIVITY_PAGE * 2}">\s*Show 3 more\s*</a>')
         self.assertEqual(len(self.lines(self.card(f'?shown={aa.ACTIVITY_PAGE * 2}'))), aa.ACTIVITY_PAGE + 3)
 
     def test_an_account_with_nothing_keeps_its_empty_state(self):

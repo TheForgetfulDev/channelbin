@@ -158,7 +158,7 @@ data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ car
 
 {#- Where a lineup's back link goes: its provider's card, or its account's Lineups card. #}
 {% macro back_of(card) -%}
-{%- if card.kind == 'provider' %}{{ url_for('accounts.accounts_list') }}#provider-{{ card.id }}{% else %}{{ url_for('accounts.account_detail', account_id=card.id) }}#acct-lineups{% endif -%}
+{%- if card.kind == 'provider' %}{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ card.id }}{% else %}{{ url_for('accounts.account_detail', account_id=card.id, tab='guide') }}#acct-lineups{% endif -%}
 {%- endmacro %}
 
 {% macro head(lineup, r, card, owner_name) -%}

@@ -214,7 +214,8 @@ class AccountPagesTests(unittest.TestCase):
         html = self.client.get(f'/accounts/{self.guided.id}').get_data(as_text=True)
         self.assertRegex(html, r'>Guide reaches</span><span class="sv">'
                          + re.escape(self._expected()['text']) + '<')
-        cell = re.search(r'<td data-label="Reaches">(.*?)</td>', html, re.S).group(1)
+        start = html.index('id="acct-sources"')
+        cell = html[start:html.index('</section>', start)]
         self.assertIn(self._expected()['text'], cell)
         self.assertIn('6 channels in this guide', cell)
         self.assertIn('1 channel runs later, to ', cell)

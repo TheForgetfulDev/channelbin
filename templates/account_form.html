@@ -4,10 +4,10 @@
 
 {#  Add an account (DESIGN.md §17.1, §17.4).
 
-    ADD ONLY. Editing an account is a modal over the JSON API on both Accounts surfaces
-    (static/js/account-modal.js), so `accounts.edit_account` and this page's edit half were
-    deleted together in dev/changelog/456 - a GET-only edit route would have served a form
-    whose Save button 405s. `+ Add Account` stays a page because it is the one account
+    ADD ONLY. An account is edited on its own page's Settings tab over the JSON API
+    (static/js/account-detail.js, dev/changelog/2075); `accounts.edit_account` and this page's
+    edit half were deleted together in dev/changelog/456 - a GET-only edit route would have
+    served a form whose Save button 405s. `+ Add Account` stays a page because it is the one account
     action with nothing to overlay: there is no account yet.
 
     The password eyeball is the LOCAL one (no `path` on the macro): it swaps the input's

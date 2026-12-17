@@ -451,7 +451,7 @@ class PageTests(_Case):
         return self.client.get(f'/accounts/{acc_id or self.accs[0]}').get_data(as_text=True)
 
     def _card(self, html):
-        return html.split('data-section="hosts"')[1].split('data-section="logins"')[0]
+        return html.split('id="acct-hosts"')[1].split('</section>')[0]
 
     def test_the_card_shows_each_verdict_with_its_numbers(self):
         self._full('a1.skyline.example', HOST_CHECK_ANSWERS, lookup_ms=14, connect_ms=42,
@@ -467,7 +467,9 @@ class PageTests(_Case):
         self.assertIn('answered 1 of 1 check', card)
         a3 = card.split('<code>a3.skyline.example</code>')[1].split('</tr>')[0]
         self.assertIn('Fastest', a3)
-        self.assertEqual(card.count('>Fastest<'), 1)
+        # Once in its column and once on the phone card's line (dev/changelog/2075).
+        self.assertEqual(card.count('>Fastest<'), 2)
+        self.assertEqual(a3.count('>Fastest<'), 2)
         self.assertIn('data-act="host-check"', card)
         self.assertIn('data-act="hosts-check"', card)
 
@@ -602,10 +604,10 @@ class InUseTests(_Case):
         self._full('a1.skyline.example', HOST_CHECK_REFUSED, port=80)
         self._in_use('a1.skyline.example')
         html = self.client.get(f'/accounts/{self.accs[0]}').get_data(as_text=True)
-        row = html.split('data-section="hosts"')[1].split('<code>a1.skyline.example</code>')[1].split('</tr>')[0]
+        row = html.split('id="acct-hosts"')[1].split('<code>a1.skyline.example</code>')[1].split('</tr>')[0]
         self.assertIn('>Refused<', row)
         self.assertIn('a stream was using it', row)
-        self.assertNotIn('>Answers<', row)
+        self.assertNotIn('>Answers<', row.replace('<span class="pc-fact-k">Answers<', ''))
 
 
 class SetAsideTests(_Case):
@@ -674,7 +676,7 @@ class SetAsideTests(_Case):
         self._age()
         hc.record_lookups({'a1.skyline.example': (True, None, 12)}, hc.TRIGGER_SCHEDULED)
         html = self.client.get(f'/accounts/{self.accs[0]}').get_data(as_text=True)
-        row = html.split('data-section="hosts"')[1].split('<code>a1.skyline.example</code>')[1].split('</tr>')[0]
+        row = html.split('id="acct-hosts"')[1].split('<code>a1.skyline.example</code>')[1].split('</tr>')[0]
         self.assertIn('Not checked since', row)
         self.assertIn('answered 0 of 1 check', row)
         self.assertNotIn('Not tested yet', row)

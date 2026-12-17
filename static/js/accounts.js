@@ -27,7 +27,7 @@
 
    7. **Sync all** is the sync queue's shared confirm (sync-queue.js).
 
-   Depends on util.js, account-actions.js, account-modal.js (openAccountModal), sync-queue.js
+   Depends on util.js, account-actions.js, sync-queue.js
    (confirmSyncQueue) and sort-menu.js (createSortMenu).
 */
 (() => {
@@ -67,10 +67,6 @@
         return;
       case 'block':
         confirmBlockAccount({ id, name: row.dataset.name, limit: row.dataset.limit, onDone: reload });
-        return;
-      case 'settings':
-        // The SAME dialog the account page opens - it takes an account id and nothing else.
-        openAccountModal({ accountId: id, onDone: reload });
         return;
       case 'examples-remove':
         window.removeExamples();

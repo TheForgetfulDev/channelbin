@@ -600,7 +600,7 @@ class PageTests(_Fixture):
         self._channel('Alpha One', 'a1.test')
         import_source(self.src, _xmltv(_schedule('a1.test', REAL)), epg_days=3, cfg=CFG)
         html = self.t.app.test_client().get(f'/accounts/{self.acct.id}').get_data(as_text=True)
-        self.assertIn('data-section="sources"', html)
+        self.assertIn('id="acct-sources"', html)
         self.assertIn(self.src.name, html)
         self.assertNotIn('http://example.test/epg.xml', html,
                          'a url source is account-owned and masked in full')

@@ -149,6 +149,8 @@ ICONS = {
     'not-carried': 'access-point-off',
     # A login on the Accounts pages (mockup 100, dev/changelog/2073).
     'login': 'account-key',
+    # A host a stream goes out on, an account's Hosts card (mockup 100, dev/changelog/2075).
+    'host': 'server-network',
 }
 
 

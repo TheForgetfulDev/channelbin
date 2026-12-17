@@ -981,7 +981,7 @@ html.wide { --page-max: none; }
 .page-head + .card { margin-top: 0; }
 .page-head .ph-main { min-width: 0; flex: 1 1 320px; }
 .page-head h1 { font-size: var(--fs-4xl); line-height: 1.15; font-weight: 700; letter-spacing: -.01em; display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; margin: 0; }
-.page-head h1 .beta-mark { align-self: center; }
+.page-head h1 .beta-mark, .page-head h1 .color-dot { align-self: center; }
 .page-head .sub { font-size: var(--fs-md); color: var(--text-muted); font-weight: 400; letter-spacing: 0; }
 .page-lede { margin: 6px 0 0; color: var(--text-muted); }
 .ph-back { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-md); color: var(--text-muted); margin-bottom: 6px; }
@@ -2054,22 +2054,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    .dh-actions above is the action group. */
 .mobile-actbar { display: none; }
 
-/* The scroll-reveal modifier for a sticky bottom bar, on any page that carries BOTH an
-   inline action bar and a sticky one: the sticky copy stays out of the way until the
-   inline one scrolls off, so a short page never shows the same action twice at once.
-   Transform only - no color, no geometry, so it composes with whichever bar wears it
-   (.acct-stickybar and the group page's .mobile-actbar today).
-
-   Hidden with TRANSFORM and never display:none: an unmounted element cannot animate back,
-   and this one moves on every scroll past the inline bar. Promoted off .acct-stickybar,
-   which had it welded to one page's class (dev/changelog/758). */
-.actbar-reveal { transform: translateY(115%); transition: transform .18s ease; }
-.actbar-reveal.on { transform: translateY(0); }
-/* `body.actbar-on` tracks the bar being VISIBLE, not present, so a short page that never
-   reveals it does not shove its toasts up for nothing. Shared by every page that carries
-   a revealing bar, which is why it does not live in one page's block. */
-body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
-
 /* status strip (topmost card; live/done/fail variants) */
 .live-strip {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: relative; overflow: hidden;
@@ -2450,6 +2434,15 @@ body.actbar-on #app-toast { bottom: calc(78px + var(--shell-bottom)); }
   background: var(--bg2); font: inherit; font-size: var(--fs-md); padding: 6px 10px; width: 100%; min-width: 0; }
 .fr-ctl input[type=time] { color-scheme: var(--color-scheme); }
 .fr-ctl input[readonly] { background: var(--bg1); color: var(--text-muted); cursor: default; }
+/* A stored address shown masked beside its Change button, and a password field with its eye:
+   the field takes the column's width, the button keeps its own. */
+.fr-addr { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.fr-addr > input { flex: 1 1 auto; }
+.fr-addr > .btn { flex: none; }
+.fr-ctl .secret-field { flex: 1 1 auto; width: 100%; margin-bottom: 0; }
+/* A control with a button that acts on its value puts the button on a line of its own under it. */
+.fr-ctl:has(> .fr-ctl-act) { flex-wrap: wrap; justify-content: flex-end; }
+.fr-ctl > .fr-ctl-act { flex: none; }
 .fr-ctl textarea { background: var(--bg2); font-family: var(--font-mono); font-size: var(--fs-sm); padding: 6px 10px;
   width: 100%; resize: vertical; }
 
@@ -3949,8 +3942,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 /* A statlist value that is present but empty of meaning (a zero, an "off"). The ok/warn/
    bad trio above it are states; this is the absence of one. */
 .statlist .sv.faint { color: var(--text-faint); font-weight: 500; }
-/* "(global)" after an inherited value: the value is the fact, the marker is the footnote. */
-.statlist .sv .sv-inherit { font-weight: 400; font-size: .92em; }
 /* A sentence under a value saying what it means for the user - prose, so not the value
    column's mono, and on its own line so the value above it still reads alone. */
 .statlist .sv .sv-note {
@@ -3962,6 +3953,17 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    Content card's numbers stop lining up with the Details card's. */
 .statlist .sv-link { color: var(--accent-text); text-decoration: none; }
 .statlist .sv-link:hover { text-decoration: underline; }
+/* A key and value list in a narrow column keeps one column: two would squeeze each value
+   (the account page's Health and From the provider cards, design/standard.md 4.4). */
+.statlist.single { grid-template-columns: 1fr; }
+.statlist.single .srow:nth-last-child(2) { border-bottom: 1px solid var(--border-soft); }
+.statlist.single .srow:last-child { border-bottom: none; }
+/* A table cell's facts said again inside the phone card's main cell (.pc-only), each with the
+   column's name before it, since the card has no header row (design/standard.md 4.10). */
+.pc-fact { margin-top: 4px; font-size: var(--fs-sm); }
+.pc-fact-k { color: var(--text-faint); font-size: var(--fs-2xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin-right: 4px; }
+/* A notice inside a card's body, above its table. */
+.card-body > .notice:not(:last-child) { margin-bottom: 12px; }
 /* A masked endpoint. Wraps anywhere: a provider URL is one long hyphenless token as often
    as not, and truncating it would hide the host, which is the part worth reading. */
 .statlist .sv.endpoint { font-family: var(--font-mono); font-size: var(--fs-sm); word-break: break-all; }
@@ -4013,34 +4015,15 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .hist-bar .bar.part { background: var(--warn); }
 
 /* ── Activity ────────────────────────────────────────────────────────────── */
-.acct-act { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border-soft); }
-.acct-act:last-child { border-bottom: none; }
-.acct-act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; margin-top: 6px; background: var(--ok); }
-.acct-act-dot.bad { background: var(--bad); }
-.acct-act-dot.warn { background: var(--warn); }
-.acct-act-dot.faint { background: var(--text-faint); }
-.acct-act-dot.live { background: var(--accent); }
-.acct-act-body { min-width: 0; }
-.acct-act-line { font-size: var(--fs-md); }
-.acct-act-sub { font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
 /* Inline, so the "and N more" toggle sits in the sentence. Opened, Chromium lays the rest out
    as a block, so it starts on the line below - checked at 375px and desktop. */
 .acct-act-more, .acct-act-more > summary { display: inline; }
 .acct-act-more > summary { cursor: pointer; color: var(--accent); list-style: none; }
 .acct-act-more > summary::-webkit-details-marker { display: none; }
 .acct-act-more[open] > summary { display: none; }
-.acct-act-when { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 1px; }
 
-/* ── The phone's sticky action bar (§17.5 item 3) ────────────────────────────
-   Desktop never shows it: the inline bar is always reachable there. It exists at all
-   because on a phone the primary action is four cards up the page.
-   The hide/show half is `.actbar-reveal`, which this element also carries - it was
-   promoted out of here so the group page's bar could use the same behavior rather than a
-   second copy of it (dev/changelog/758). */
-.acct-stickybar { display: none; }
 /* One full-width action per line inside a bottom sheet, destructive last and red. Shared:
-   the accounts list, the account page and the group page's overflow / sort / filter sheets
-   all render rows with it. Was `.acct-sheet-act` until dev/changelog/758. */
+   util.js::openMenuSheet draws every sheet's rows with it. Was `.acct-sheet-act` until dev/changelog/758. */
 .sheet-act { display: none; }
 
 @media (max-width: 960px) {
@@ -4070,19 +4053,6 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
     overflow-wrap: anywhere;
   }
 
-  /* Geometry and color only: the hide/show transform is `.actbar-reveal`, which the
-     element carries alongside this class (§17.6, dev/changelog/758). */
-  .acct-stickybar {
-    display: block; position: fixed; left: 0; right: 0; bottom: var(--shell-bottom); z-index: 60;
-    background: var(--bg2); border-top: 1px solid var(--border);
-    padding: 9px 12px;
-  }
-  .acct-stickybar-in { display: flex; align-items: center; gap: 9px; }
-  .acct-stickybar-in .btn:not(.btn-icon) { flex: 1; justify-content: center; }
-  /* Reserved deliberately WITHOUT toggling on .actbar-on: coupling the padding to the bar
-     would let showing it change the page's scroll height underneath the very observer
-     deciding whether to show it. A strip of dead space on a short page is the price. */
-  body:has(.acct-stickybar) .main { padding-bottom: calc(72px + var(--shell-bottom)); }
   /* A bottom sheet's rows. One full-width action per line, destructive last and red
      (§9.6) - a 40px popover anchored to a bottom-pinned button would open upward over
      itself.
@@ -5235,6 +5205,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard .rl-prog .s.pc-only { display: block; }
   table.pcard .pc-chips .pc-only { display: inline-flex; }
   table.pcard .pc-desk { display: none; }
+  /* An inactive row (.row-dim) is the card itself on a phone: darker, its edge dashed. */
+  table.pcard tbody > tr.row-dim { background: var(--bg0); border-top-style: dashed; }
+  table.pcard tbody > tr.row-dim > td { background: none; border-top: none; }
   .toolbar.pc-sortbar { display: flex; }
   table.pcard .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard .row-sub { white-space: normal; }

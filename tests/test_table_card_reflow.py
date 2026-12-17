@@ -211,17 +211,19 @@ class LabelledCellTests(unittest.TestCase):
         for table in tables:
             self._assert_labelled('/recordings/<id>', table)
 
-    def test_account_detail_labels_every_cell(self):
-        # Seeded like the channel page: the EPG sources table renders only when the
-        # account reads a source (DESIGN-epg-sources.md §9.2), and the Hosts table only
-        # once a sync has stamped where the streams are. The Logins table always renders:
-        # the account's own login is a row (dev/changelog/1176).
+    def test_account_detail_draws_phone_cards(self):
+        # The Hosts, Logins and EPG sources tables left .tbl-cards for the phone card of
+        # design/standard.md 4.10 (dev/changelog/2075): each row's main cell says its other
+        # columns again, so no cell needs a label. Seeded like the channel page: the EPG
+        # sources table renders only when the account reads a source, the Hosts table only
+        # once a sync has stamped where the streams are; the Logins table always renders.
         html = self.client.get(f'/accounts/{self.account_id}').get_data(as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(3, len(tables),
-                         'the Hosts, Logins and EPG sources tables should render as .tbl-cards')
+        self.assertEqual([], _card_tables(html))
+        tables = re.findall(r'<table class="tbl pcard[^"]*">(.*?)</table>', html, re.S)
+        self.assertEqual(3, len(tables), 'the Hosts, Logins and EPG sources tables')
         for table in tables:
-            self._assert_labelled('/accounts/<id>', table)
+            for row in re.findall(r'<tbody>.*?</tbody>', table, re.S):
+                self.assertIn('class="pc-main"', row)
 
     def test_name_match_review_labels_every_cell(self):
         # Seeded: the review draws rows only for a refreshed source whose file names one of
@@ -303,7 +305,7 @@ class OptInTests(unittest.TestCase):
                       # Its three tables; every cell's data-label is checked by
                       # tests/test_provider_channel_page_conformance.py.
                       'templates/channels/provider_detail.html',
-                      'templates/account_detail.html', 'templates/account_form.html',
+                      'templates/account_form.html',
                       'templates/epg_source_review.html',
                       'templates/channels/guide_compare.html',
                       # The EPG Manager's four tables, drawn in the script; every cell's

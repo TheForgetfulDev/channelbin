@@ -157,7 +157,7 @@
 {% macro usage_card(s, a, tab=none) -%}
 {% set w = s.windowed[a.id] %}
 <div class="card" data-section="usage" id="usage-card">
-  <div class="card-head"><h2>Usage</h2><div class="card-head-actions">{{ window_chips(s, 'usage-card', tab) }}</div></div>
+  <div class="card-head"><h2>{{ icon_tile('stats', 'teal') }}Usage</h2><div class="card-head-actions">{{ window_chips(s, 'usage-card', tab) }}</div></div>
   <div class="card-body acst-body">
     <p class="acst-scope">Everything in this card covers {% if s.window == 'all' %}all time{% else %}the last {{ s.window_label }}{% endif %}.</p>
     {{ notice(s) }}

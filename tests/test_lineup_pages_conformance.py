@@ -36,7 +36,8 @@ class LineupPageTests(_Pages):
     def test_the_header_is_the_shared_one_with_its_about(self):
         for html in (self.page, self.cat):
             self.assertIn('<div class="page-head" id="lu-head">', html)
-            self.assertIn('class="ph-back" href="/accounts#provider-', html)
+            # Back to the provider's card, on the Providers tab where it is (dev/changelog/2075).
+            self.assertIn('class="ph-back" href="/accounts?tab=providers#provider-', html)
             self.assertIn('data-about-open aria-label="About lineups"', html)
             self.assertIn('data-act="lu-refresh"', html)
 

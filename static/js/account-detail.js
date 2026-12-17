@@ -1,4 +1,4 @@
-/* The account page (templates/account_detail.html, DESIGN.md §17.3/§17.5).
+/* An account's page (templates/account_detail.html, mockup 100, dev/changelog/2075).
 
    What lives here, and why each piece is shaped the way it is:
 
@@ -14,18 +14,11 @@
       5, §17.5 item 5). The desktop duration bar is scaled against the longest run SHOWN,
       and the header names that scale - a length nobody can explain is worse than none.
 
-   3. **The sticky bottom bar** (§17.5 item 3) duplicates the inline action bar's primary,
-      and both come from the same Jinja macro, so they can never offer different things.
-      Four rules, each bought with a browser pass (§17.6):
-        - it hides with `transform`, never `display:none` - an unmounted element cannot
-          animate back;
-        - `body.actbar-on` tracks the bar being VISIBLE, not present, so a short page that
-          never shows it does not shove its toasts up for nothing;
-        - the reserved bottom padding deliberately does NOT toggle with the bar - coupling
-          them would let showing the bar change the page's scroll height underneath the
-          very observer deciding whether to show it;
-        - both fallbacks (no inline bar, no IntersectionObserver) resolve toward SHOWING
-          it, so a primary action is never stranded off screen.
+   3. **Five tabs, each its own address** (?tab=, design/standard.md 4.5). Overview's cards
+      are arranged with Customize this page, a layout per device (4.4). The Settings tab is
+      drawn here from #acct-settings-data and saved whole by its one Save; leaving it with a
+      change not saved - another tab, a link, the browser going - asks Save or Don't save
+      first, and either carries on where the person was going (dev/changelog/2075).
 
    4. **The page keeps itself current through a sync** (dev/changelog/1152), the way the
       Accounts list does (dev/changelog/921): driven by base.html's /api/nav-status poll, it
@@ -36,9 +29,11 @@
       swapped #acct-state blob, never from the load-time ACCOUNT_DETAIL, which keeps only
       what a sync cannot move.
 
-   Depends on util.js (escHtml, fmtDur, jsonFetch, showToast, buildModal, closeMenus),
-   account-actions.js (confirmAccountSync, accountCancelSync, confirmForceEpgResync,
-   confirmDeleteAccount, confirmBlockAccount, blockForFields, accountUnblock - shared with the list page) and account-modal.js (openAccountModal).
+   Depends on util.js (escHtml, fmtDur, jsonFetch, showToast, buildModal, closeMenus,
+   initTabs, initSectionLayout, settingRow, settingsTierBar, colorPickerHtml), account-actions.js
+   (confirmAccountSync, accountCancelSync, confirmForceEpgResync, confirmDeleteAccount,
+   confirmBlockAccount, blockForFields, accountUnblock - shared with the list page) and
+   account-modal.js (accountValidate, accountPayload, ACCOUNT_EYE_SVG).
 */
 (function () {
   const A = window.ACCOUNT_DETAIL;
@@ -187,15 +182,32 @@
 
   renderHistory();
 
-  // ── Section layout (order + hidden), persisted server-side ───────────────
-  const SEC_NAMES = { details: 'Details', hosts: 'Hosts', logins: 'Logins', content: 'Content', lineups: 'Lineups', sources: 'EPG sources',
-                      usage: 'Usage', history: 'Sync history', activity: 'Activity' };
-  const sectionLayout = initSectionLayout({
-    config: A,
-    saveUrl: '/api/user-prefs/account_detail_sections',
-    names: SEC_NAMES,
-    note: 'The title, status bar and warning banners always show.',
-  });
+  // ── Customize this page: the Overview's cards (design/standard.md 4.4) ─────────
+  // A desktop and a phone each their own layout, a desktop's in two columns. The server drew
+  // the first paint with the same rules (#acct-layout-first), which this takes over from.
+  const LAY = readBootJson('acct-layout-data');
+  const layoutHost = $('#acct-layout');
+  const sectionLayout = LAY && layoutHost ? initSectionLayout({
+    config: { sections: LAY.sections, sectionCols: LAY.cols, sectionPref: LAY.pref,
+      sectionPrefPhone: LAY.pref_phone },
+    saveUrl: `/api/user-prefs/${LAY.key}`,
+    names: LAY.names,
+    perDevice: true,
+    barBefore: layoutHost,
+  }) : null;
+  if (sectionLayout) {
+    const first = $('#acct-layout-first');
+    if (first) first.remove();
+  }
+  // Every card hidden is a state Customize can reach, so it gets a real answer.
+  function allHidden() {
+    const note = $('#acct-allhidden');
+    if (!note || !layoutHost) return;
+    const cards = [...layoutHost.querySelectorAll('[data-section]')];
+    note.hidden = !cards.length || cards.some((c) => getComputedStyle(c).display !== 'none');
+  }
+  document.addEventListener('click', () => setTimeout(allHidden, 0));
+  allHidden();
 
   // ── Actions ──────────────────────────────────────────────────────────────
   // Sync, cancel, force-EPG and delete are the SHARED helpers in account-actions.js, the
@@ -948,12 +960,11 @@
     sync: () => confirmAccountSync(A.id, A.name, A.syncPrompt, hooks()),
     'cancel-sync': () => accountCancelSync(A.id, hooks()),
     'force-epg': () => confirmForceEpgResync(A.id, hooks()),
-    settings: () => openAccountModal({ accountId: A.id, onDone: reload }),
     block: () => confirmBlockAccount(Object.assign(hooks(), {
       id: A.id, name: A.name, limit: A.maxConnections,
     })),
     unblock: (el) => accountUnblock(A.id, el.dataset.blockId, hooks()),
-    sections: sectionLayout.open,
+    sections: () => sectionLayout && sectionLayout.open(),
     'become-lineup': becomeLineup,
     // The check runs in the background; the page's own refresh follows it from here, since
     // each channel it tests moves the account signature (dev/changelog/1665).
@@ -974,77 +985,386 @@
     })),
   };
 
-  // The sticky bar's overflow is a SHEET, not a popover (§17.5 item 2) - util.js's
-  // openMenuSheet, built from an item list because this bar has no menu to copy.
-  function openPageActionSheet() {
-    const ACCT = statusVocab('ACCOUNT_STATUS');
-    const items = [
-      { act: 'stream-check', label: 'Test a few channels',
-        disabled: A.status === ACCT.UNSYNCED || A.status === ACCT.SYNCING },
-      { act: 'block', label: 'Block account use' },
-      { act: 'hosts-check', label: 'Check hosts', disabled: !A.hostCount },
-      { act: 'settings', label: 'Edit settings' },
-      { act: 'sections', label: 'Customize sections' },
-      { sep: true },
-      { act: 'force-epg', label: 'Force EPG resync', disabled: A.status === statusVocab('ACCOUNT_STATUS').SYNCING },
-      { href: A.browseUrl, label: 'Browse channels' },
-    ];
-    if (A.xtreamDebug && A.accountType === 'xtream') {
-      items.push({ sep: true },
-        { act: 'dump', label: 'Fetch & dump' },
-        { act: 'sync-dump', label: 'Sync from dump' });
-    }
-    items.push({ sep: true }, A.isExample
-      ? { act: 'examples-remove', label: 'Delete the examples', danger: true }
-      : { act: 'delete', label: 'Delete account', danger: true });
-    openMenuSheet(items, { title: A.name, onAct: (act) => run(act) });
-  }
-
   function run(act, el) {
-    const handler = act === 'page-actions' ? openPageActionSheet : ACTIONS[act];
+    const handler = ACTIONS[act];
     if (!handler) { console.warn('unhandled account action', act); return; }
     handler(el);
   }
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');
-    // A sheet's own buttons are handled by the sheet, which closes first - letting this
-    // delegated handler see them too would run the action twice.
-    if (!el || el.disabled || el.closest('.acct-sheet')) return;
+    if (!el || el.disabled) return;
     if (el.tagName === 'A') return;
     e.preventDefault();
     closeMenus();
     run(el.dataset.act, el);
   });
 
-  // ── The sticky bottom bar ────────────────────────────────────────────────
-  const bar = $('#acct-stickybar');
-  const inlineBar = $('#acct-actionbar');
+  // ── The tabs (design/standard.md 4.5) ─────────────────────────────────────
+  // Each its own address (?tab=), the back button going to the one before. A tab not on screen
+  // is hidden, never torn down. Customize arranges the Overview's cards, so it shows there alone.
+  const tabStrip = $('#acct-tabs');
+  const activeTab = () => {
+    const t = tabStrip && tabStrip.querySelector('.tab.active');
+    return t ? t.dataset.tab : 'overview';
+  };
+  let shownTab = activeTab();
 
-  function setBar(on) {
-    if (!bar) return;
-    bar.classList.toggle('on', on);
-    bar.setAttribute('aria-hidden', on ? 'false' : 'true');
-    // Tracks VISIBLE, not present: this is what lifts toasts clear of the bar, and a short
-    // page that never shows it must not shove its toasts up for nothing.
-    document.body.classList.toggle('actbar-on', on);
+  function showTab(id) {
+    // The lineups card's dialog on the Guide tab can move the Settings tab's lineup switch; it
+    // swaps #acct-settings-data, so the tab is drawn again from it unless a change is waiting.
+    if (id === 'settings' && shownTab !== 'settings' && setBody && !dirty()) {
+      SF = readBootJson('acct-settings-data', SF);
+      drawSettings();
+    }
+    shownTab = id;
+    document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+    const cust = $('#acct-customize');
+    if (cust) cust.hidden = id !== 'overview';
+    if (id !== 'overview' && sectionLayout) sectionLayout.close();
   }
 
-  let observer = null;
-  if (bar) {
-    if (!inlineBar || typeof IntersectionObserver === 'undefined') {
-      // Both fallbacks resolve toward SHOWING it. A fallback that hid the bar could strand
-      // the page's primary action off screen with no way to reach it.
-      setBar(true);
-    } else {
-      observer = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => setBar(!entry.isIntersecting));
-      }, { threshold: 0 });
-      observer.observe(inlineBar);
-      // A live observer toggling a bar that belongs to a page you have left is how a fixed
-      // control ends up floating over the wrong page.
-      window.addEventListener('pagehide', () => observer.disconnect());
+  if (tabStrip) {
+    initTabs(tabStrip, {
+      param: 'tab',
+      onSelect: (id, { fromHistory } = {}) => {
+        if (shownTab === 'settings' && id !== 'settings') {
+          // The strip already marks the tab chosen and the address names it; the Settings tab
+          // stays on screen until the person answers. Staying after a click steps back over the
+          // entry the click pushed; after Back or Forward, whose direction is not known, it adds
+          // a Settings entry rather than rewriting the one the person went to.
+          askLeave(() => showTab(id), () => {
+            if (!fromHistory) { history.back(); return; }
+            tabStrip.tabsSelect('settings', false);
+          });
+          return;
+        }
+        showTab(id);
+      },
+    });
+  }
+
+  // A link to another tab (a banner's button, a big number, the own login's menu). A plain
+  // click switches in place; Ctrl/Cmd and the middle button open the address in a new tab.
+  function goTab(el, e) {
+    if (!tabStrip || !tabStrip.tabsSelect || (e && wantsNewTab(e))) return false;
+    if (e) e.preventDefault();
+    closeMenus();
+    tabStrip.tabsSelect(el.dataset.tabGo, false);
+    window.scrollTo(0, 0);
+    return true;
+  }
+  document.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-tab-go]');
+    if (go) goTab(go, e);
+  });
+  document.addEventListener('keydown', (e) => {
+    const go = e.target.closest && e.target.closest('[data-tab-go][role="button"]');
+    if (go && (e.key === 'Enter' || e.key === ' ')) goTab(go, e);
+  });
+
+  // ── The Settings tab (design/standard.md 4.14) ──────────────────────────────
+  // One list, a band per subject, Basic and Advanced at its top, and one Save for the whole
+  // tab. The account's URLs arrive masked and stay masked on screen: Change asks the server
+  // for the stored one to edit, and a save that leaves one alone fetches the stored one and
+  // sends it back unseen, since the save route takes the whole account. The password is never
+  // sent to the page at all.
+  let SF = readBootJson('acct-settings-data', null);
+  const setCard = $('#acct-settings');
+  const setBody = $('#acct-settings-body');
+  const saveBtn = $('#acct-set-save');
+  let stored = null;       // the stored URLs, from GET /api/accounts/<id>, once asked for
+  let savedSnap = '';      // what the form held when it was drawn or last saved
+  let readColor = () => '';
+  let saving = null;       // the save in flight, so a second press waits on it
+
+  const sel = (id, opts, value, name) => `<select id="${id}" aria-label="${escHtml(name)}">${opts.map(([v, label]) =>
+    `<option value="${escHtml(String(v))}"${String(v) === String(value) ? ' selected' : ''}>${escHtml(label)}</option>`).join('')}</select>`;
+  const sw = (id, on, label, disabled = false) => `<label class="switch"><input type="checkbox" id="${id}" aria-label="${escHtml(label)}"` +
+    `${on ? ' checked' : ''}${disabled ? ' disabled' : ''}><span class="knob"></span></label>`;
+  const masked = (id, value, label) => `<div class="fr-addr"><input type="text" class="form-control" id="${id}" value="${escHtml(value)}" readonly aria-label="${escHtml(label)}">` +
+    `<button type="button" class="btn btn-sm" data-set-unmask="${id}">Change</button></div>`;
+  const block = (key, name, rows, note = '') => `<div class="set-block" data-set-block="${key}"><div class="band"><span class="band-name">${escHtml(name)}</span><span class="band-n"></span></div>` +
+    `${note ? `<p class="card-note sp-block-note">${note}</p>` : ''}${rows.join('')}</div>`;
+
+  function drawSettings() {
+    if (!SF || !setBody) return;
+    const a = SF.account;
+    const xt = a.account_type === 'xtream';
+    const gHours = SF.global_sync_hours;
+    const gConn = SF.global_max_connections;
+    const normDefault = (SF.norm_options.find((o) => o.value === '') || {}).label || 'Use global default';
+    const logins = SF.login_names || [];
+    const lu = SF.lineups;
+    let h = settingsTierBar(setCard.dataset.view, 0);
+    h += block('account', 'The account', [
+      settingRow({ id: 'name', tier: 'basic', label: 'Name', desc: 'How the account is named everywhere in ChannelBin.',
+        control: `<input type="text" class="form-control" id="as-name" value="${escHtml(a.name)}" aria-label="Name">` }),
+      settingRow({ id: 'color', tier: 'basic', label: 'Color',
+        desc: 'Marks this account\'s channels in the TV Guide and the channel lists. Avoid the alert colors (red, orange, yellow, green and blue).',
+        control: colorPickerHtml('as-', a.color, SF.default_color, SF.preset_colors) }),
+      settingRow({ id: 'type', tier: 'advanced', label: 'Account type',
+        desc: 'A server address, a username and a password is Xtream Codes. One long playlist link is M3U playlist.',
+        control: sel('as-type', [['xtream', 'Xtream Codes'], ['m3u', 'M3U playlist']], a.account_type, 'Account type') }),
+    ]);
+    h += block('connection', 'Connection', [
+      settingRow({ id: 'base', tier: 'basic', label: 'Server', hide: !xt,
+        desc: 'Where the channel list and guide are fetched from, like <code>http://provider.com:8080</code>. Not where the streams come from: they are often another host, which is normal. Shown masked; Change shows the stored address to edit.',
+        control: masked('as-base', a.base_url, 'Server') }),
+      settingRow({ id: 'user', tier: 'basic', label: 'Username', hide: !xt, desc: 'The login ChannelBin syncs with.',
+        control: `<input type="text" class="form-control" id="as-user" value="${escHtml(a.username)}" autocomplete="off" spellcheck="false" aria-label="Username">` }),
+      settingRow({ id: 'pass', tier: 'basic', label: 'Password', hide: !xt,
+        desc: a.has_password ? 'ChannelBin never shows a stored password back. Leave it blank to keep it; the eye only shows what you type here.'
+          : 'No password is stored for this account yet.',
+        // The local eye: no data-secret-path, so nothing fetches a stored value (DESIGN.md §17.4).
+        control: '<span class="secret-field"><input type="password" class="form-control" id="as-pass" autocomplete="new-password" ' +
+          `placeholder="${a.has_password ? 'Leave blank to keep it' : 'Password'}" aria-label="Password">` +
+          '<button type="button" class="secret-reveal-btn" aria-label="Show what I am typing" title="Show what I am typing">' +
+          `${ACCOUNT_EYE_SVG}</button></span>` }),
+      settingRow({ id: 'debug', tier: 'advanced', label: 'Xtream debug mode', hide: !xt, def: 'Off', changed: a.xtream_debug_override,
+        desc: (SF.global_xtream_debug ? 'Debug mode is already on for every account in Settings, so Fetch &amp; dump and Sync from dump are already in this page\'s menu.'
+          : 'Turns on Fetch &amp; dump and Sync from dump for this account only.') +
+          ' A dump stores this account\'s username and password in plain text, since every stream URL in it carries them.',
+        control: sw('as-debug', a.xtream_debug_override, 'Xtream debug mode', SF.global_xtream_debug) }),
+      settingRow({ id: 'm3u', tier: 'basic', label: 'M3U URL', hide: xt,
+        desc: 'Where the playlist is fetched from. Not where the streams come from, and guide data is set under EPG sources on the Guide tab. Shown masked; Change shows the stored address to edit.',
+        control: masked('as-m3u', a.m3u_url, 'M3U URL') }),
+    ], 'Where the account data comes from.');
+    h += block('sync', 'Sync', [
+      settingRow({ id: 'auto', tier: 'basic', label: 'Automatic sync', def: 'On', changed: !a.sync_enabled,
+        desc: 'When it is off, nothing changes until you sync by hand. Sync now still works.',
+        control: sw('as-auto', a.sync_enabled, 'Automatic sync') }),
+      settingRow({ id: 'hours', tier: 'advanced', label: 'Sync interval', def: `Every ${gHours} hours (Settings)`, changed: a.sync_interval_hours !== '',
+        desc: 'How often the channel list and guide are fetched.',
+        control: sel('as-hours', [['', `Default (${gHours}h, follows Settings)`], ...SF.sync_hours_choices.map((x) => [x, `Every ${x} hour${x === 1 ? '' : 's'}`])], a.sync_interval_hours, 'Sync interval') }),
+    ]);
+    h += block('streams', 'Streams', [
+      settingRow({ id: 'conn', tier: 'basic', label: 'Max simultaneous connections', def: `${gConn} (Settings)`, changed: a.max_connections !== '',
+        desc: 'How many streams ChannelBin may open on this account at once: recordings, health checks and previews each take one; a sync does not. Set it to your plan\'s limit.' +
+          (logins.length ? ` While the account holds logins its limit is the seats on the ones turned on (${escHtml(logins.join(', '))}), and this number is used again only once it holds none.` : ''),
+        control: `<input type="number" class="form-control" id="as-conn" min="1" step="1" value="${escHtml(String(a.max_connections))}" placeholder="Default (${escHtml(String(gConn))})" aria-label="Max simultaneous connections">` }),
+      settingRow({ id: 'norm', tier: 'advanced', label: 'URL normalization', def: normDefault, changed: a.url_normalization !== '',
+        desc: 'Rewrites every stream URL into one form. Only the shape changes: the address and credentials the provider supplied are kept, and a URL with no user, password and id in it is left alone. <span id="as-norm-eg"></span>',
+        control: `${sel('as-norm', SF.norm_options.map((o) => [o.value, o.label]), a.url_normalization, 'URL normalization')}` +
+          '<button type="button" class="btn btn-sm fr-ctl-act" id="as-renorm">Re-normalize existing channels</button>' }),
+    ]);
+    if (lu) {
+      const out = lu.outside || 0;
+      h += block('lineups', 'Lineups', [
+        settingRow({ id: 'lu-outside', tier: 'basic', label: 'Show channels outside your lineups', def: 'Off', changed: lu.on,
+          desc: `Off: search and the channel pickers show only the channels ${escHtml(a.name)}'s lineups list${out ? `, and leave out the other ${nf(out)}` : ''}. A channel you already record, group or watch keeps working either way.`,
+          control: sw('as-lu-outside', lu.on, 'Show channels outside your lineups') }),
+      ], lu.count ? '' : `Does nothing until ${escHtml(a.name)} has a lineup, on the Guide tab.`);
     }
+    // A fresh element each time, so the color picker's and the eye's listeners are wired once.
+    const list = document.createElement('div');
+    list.innerHTML = h;
+    setBody.replaceChildren(list);
+    initLocalReveal(list);
+    readColor = wireColorPicker(list, 'as-', SF.default_color);
+    showNormExample();
+    syncTierBar();
+    savedSnap = snapshot();
+    markChanged();
+  }
+
+  const val = (id) => { const el = setBody.querySelector(`#${id}`); return el ? el.value : ''; };
+  const on = (id) => { const el = setBody.querySelector(`#${id}`); return !!(el && el.checked); };
+  // An address left masked (or shown and put back as it was) is no change: null.
+  const addr = (id, key) => {
+    const el = setBody.querySelector(`#${id}`);
+    if (!el || el.readOnly) return null;
+    return stored && el.value.trim() === (stored[key] || '') ? null : el.value.trim();
+  };
+  function read() {
+    return {
+      name: val('as-name'), color: readColor(), account_type: val('as-type'),
+      base_url: addr('as-base', 'base_url'), username: val('as-user'), password: val('as-pass'),
+      xtream_debug_override: on('as-debug'), m3u_url: addr('as-m3u', 'm3u_url'),
+      sync_enabled: on('as-auto'), sync_interval_hours: val('as-hours'),
+      max_connections: val('as-conn'), url_normalization: val('as-norm'),
+      lineup_outside: SF.lineups ? on('as-lu-outside') : null,
+    };
+  }
+  const snapshot = () => JSON.stringify(read());
+  const dirty = () => Boolean(SF && setBody && setBody.childElementCount) && snapshot() !== savedSnap;
+
+  function showNormExample() {
+    const eg = setBody.querySelector('#as-norm-eg');
+    const pick = SF.norm_options.find((o) => o.value === val('as-norm'));
+    if (eg) eg.innerHTML = pick && pick.example ? `Example: <code>${escHtml(pick.example)}</code>` : '';
+  }
+
+  // Each row's "Changed from default", Save on only while something changed, and the type's
+  // own rows: one set of connection fields at a time, the other kept as typed.
+  function markChanged() {
+    const v = read();
+    const mark = (id, changed) => {
+      const row = setBody.querySelector(`[data-frow="${id}"]`);
+      if (row) row.toggleAttribute('data-changed', !!changed);
+    };
+    mark('debug', v.xtream_debug_override);
+    mark('auto', !v.sync_enabled);
+    mark('hours', v.sync_interval_hours !== '');
+    mark('conn', v.max_connections.trim() !== '');
+    mark('norm', v.url_normalization !== '');
+    mark('lu-outside', v.lineup_outside);
+    const xt = v.account_type === 'xtream';
+    ['base', 'user', 'pass', 'debug'].forEach((id) => { const r = setBody.querySelector(`[data-frow="${id}"]`); if (r) r.hidden = !xt; });
+    const m3u = setBody.querySelector('[data-frow="m3u"]');
+    if (m3u) m3u.hidden = xt;
+    syncTierBar();
+    if (saveBtn) saveBtn.disabled = !dirty() || !!saving;
+  }
+
+  // Basic or Advanced: which rows show, each band's count, and the line under the switch.
+  function syncTierBar() {
+    const view = setCard.dataset.view === 'advanced' ? 'advanced' : 'basic';
+    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow')).filter((r) => !r.hidden);
+    const nAdv = rowsOf(setBody).filter((r) => r.dataset.tier === 'advanced').length;
+    const note = setBody.querySelector('.set-note');
+    if (note) note.outerHTML = settingsTierBar(view, nAdv);
+    setBody.querySelectorAll('.set-block').forEach((b) => {
+      const all = rowsOf(b).length;
+      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
+      b.toggleAttribute('data-tier', false);
+      if (!basic) b.dataset.tier = 'advanced';
+      const n = b.querySelector('.band-n');
+      if (n) n.textContent = view === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
+    });
+  }
+
+  function ensureStored() {
+    if (stored) return Promise.resolve(stored);
+    return jsonFetch(`/api/accounts/${A.id}`).then((res) => { stored = res.account; return stored; });
+  }
+
+  function unmask(id) {
+    ensureStored().then((s) => {
+      const el = setBody.querySelector(`#${id}`);
+      if (!el) return;
+      el.value = (id === 'as-base' ? s.base_url : s.m3u_url) || '';
+      el.readOnly = false;
+      const btn = setBody.querySelector(`[data-set-unmask="${id}"]`);
+      if (btn) btn.remove();
+      el.focus();
+      markChanged();
+    }).catch((e) => showToast(e.message || 'Could not load the stored address.', { type: 'error' }));
+  }
+
+  // Saves the whole tab: the account, then its lineup setting when that changed. Resolves true
+  // once saved, false when a check refused it (said in a toast).
+  function saveSettings() {
+    if (saving) return saving;
+    const v = read();
+    const lineupChanged = SF.lineups && v.lineup_outside !== SF.lineups.on;
+    saving = ensureStored().then((s) => {
+      const values = { ...v, base_url: v.base_url ?? s.base_url, m3u_url: v.m3u_url ?? s.m3u_url };
+      const error = accountValidate(values);
+      if (error) { showToast(error, { type: 'error' }); return false; }
+      return jsonFetch(`/api/accounts/${A.id}`, { method: 'POST', body: JSON.stringify(accountPayload(values)) })
+        .then((res) => {
+          if (res.warning) showToast(res.warning, { type: 'error', durationMs: 9000 });
+          if (!lineupChanged) return res;
+          return jsonFetch(`${SF.lineups.api}/listing-switches`, { method: 'POST',
+            body: JSON.stringify({ switch: 'show_outside_lineups', value: v.lineup_outside }) }).then(() => res);
+        })
+        .then(() => {
+          showToast('Settings saved.');
+          stored = null;
+          // The saved values, masked again, the dates under the list, the card's name and the
+          // Guide tab's lineups note when the switch moved; then every region a name, a color or
+          // a limit appears in (#acct-state carries the name and the limit the confirms quote).
+          return swapFromServer(['#acct-settings-data', '#acct-set-dates', '#acct-settings-head']
+            .concat(lineupChanged ? ['#acct-lineups'] : []))
+            .then(() => { SF = readBootJson('acct-settings-data', SF); drawSettings(); })
+            .catch(() => { savedSnap = snapshot(); markChanged(); })
+            .then(() => { refresh(); return true; });
+        });
+    }).catch((e) => { showToast(e.message || 'Could not save the settings.', { type: 'error' }); return false; })
+      .finally(() => { saving = null; markChanged(); });
+    markChanged();
+    return saving;
+  }
+
+  // Saves, then rewrites every existing channel's stream URL to the form just saved. The only
+  // reason to re-normalize is that the form changed, so it always saves first (no provider call,
+  // routes/accounts.py::renormalize_urls_api).
+  function renormalize() {
+    const label = (SF.norm_options.find((o) => o.value === val('as-norm')) || {}).label || 'the chosen form';
+    confirmModal({
+      title: 'Re-normalize existing channels',
+      message: `Save this tab, then rewrite every existing channel's stream URL to the ${label} form now?`,
+      consequence: 'The provider is not contacted.',
+      confirmLabel: 'Save and re-normalize',
+    }).then((ok) => {
+      if (!ok) return null;
+      return saveSettings().then((saved) => {
+        if (!saved) return null;
+        return post(`/api/accounts/${A.id}/renormalize-urls`, { method: 'POST' }).then(() => refresh());
+      });
+    }).catch(() => {});
+  }
+
+  // Leaving the tab with a change not saved: Save or Don't save, and either carries on to
+  // `go`. Closing the question (Escape, its close button) stays, through `stay`.
+  function askLeave(go, stay = () => {}) {
+    if (!dirty()) { go(); return; }
+    let decided = false;
+    let closed = false;
+    buildModal({
+      title: 'Save your changes?',
+      body: '<p>You changed settings on the Settings tab and have not saved them.</p>' +
+        '<p class="text-muted small">Save keeps them and carries on. Don\'t save puts the tab back as it was and carries on.</p>',
+      footer: [
+        { label: 'Don\'t save', class: 'btn', onClick: (close) => { decided = true; close(); drawSettings(); go(); } },
+        { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+          // Closed while the save runs means stay: the save still lands, the page stays put.
+          saveSettings().then((saved) => { if (saved && !closed) { decided = true; close(); go(); } });
+          return false;
+        } },
+      ],
+      onClose: () => { closed = true; if (!decided) stay(); },
+    });
+  }
+
+  if (setBody && SF) {
+    drawSettings();
+    setBody.addEventListener('input', markChanged);
+    setBody.addEventListener('change', (e) => {
+      if (e.target.id === 'as-norm') showNormExample();
+      markChanged();
+    });
+    setBody.addEventListener('click', (e) => {
+      const tier = e.target.closest('[data-tier-set]');
+      if (tier) {
+        setCard.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+        syncTierBar();
+        jsonFetch('/api/user-prefs/account_settings_view', { method: 'POST', body: JSON.stringify({ value: setCard.dataset.view }) })
+          .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
+        return;
+      }
+      const un = e.target.closest('[data-set-unmask]');
+      if (un) { unmask(un.dataset.setUnmask); return; }
+      if (e.target.closest('#as-renorm')) renormalize();
+    });
+    if (saveBtn) saveBtn.addEventListener('click', () => { saveSettings(); });
+    // A link anywhere on the page (the sidebar included) asks first, then goes where it led.
+    document.addEventListener('click', (e) => {
+      const link = e.target.closest('a[href]');
+      if (!link || !dirty() || wantsNewTab(e) || e.button !== 0 || link.target === '_blank'
+        || link.hasAttribute('data-tab-go') || link.hasAttribute('data-hist') || link.hasAttribute('data-hist-more')
+        || link.getAttribute('href').startsWith('#')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      askLeave(() => followHref(null, link.href));
+    }, true);
+    // A reload or a closed tab: the browser's own question is all a page can ask there.
+    window.addEventListener('beforeunload', (e) => {
+      if (!dirty()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
   }
 
   // ── Live refresh (dev/changelog/1152) ────────────────────────────────────
@@ -1054,15 +1374,15 @@
   //      Sync now button outliving the sync they describe;
   //   2. the render is a minute old, so "Synced 4m ago" and "Next sync in 23h 44m" do not
   //      quietly drift. Skipped in a background tab, where nobody reads them.
-  // The sticky bar swaps only its contents: the bar itself carries whether it is showing,
-  // and replacing it would drop that and animate it back in. The history body is swapped
-  // only while it holds the "No syncs yet" state - once #acct-hist exists, renderHistory()
-  // is its one writer. The Usage card is left out: a sync moves none of its numbers.
+  // The history body is swapped only while it holds the "No syncs yet" state - once
+  // #acct-hist exists, renderHistory() is its one writer. The Usage card is left out: a sync
+  // moves none of its numbers. So is the Settings tab, which holds what a person is typing.
   // A card whose body is here has its head here too when the head carries a count, or the
-  // count goes stale beside a fresh body (dev/docs/BUGS.md 2026-11-20).
-  const LIVE_REGIONS = ['#acct-state', '#acct-head', '#acct-notices', '#acct-actionbar',
-    '#acct-stickybar-in', '#acct-details-body', '#acct-hosts-head', '#acct-hosts-body',
-    '#acct-logins-head', '#acct-logins-body', '#acct-content-body',
+  // count goes stale beside a fresh body (dev/docs/BUGS.md 2026-11-20), and so is a tab's.
+  const LIVE_REGIONS = ['#acct-state', '#acct-head', '#acct-notices',
+    '#acct-tab-n-access', '#acct-tab-n-guide', '#acct-tab-n-history', '#acct-stats',
+    '#acct-content-body', '#acct-health-body', '#acct-provider-body',
+    '#acct-hosts-head', '#acct-hosts-body', '#acct-logins-head', '#acct-logins-body',
     '#acct-sources-head', '#acct-sources-body', '#acct-hist-head',
     '#acct-activity-head', '#acct-activity-body'];
   const RERENDER_MS = 60 * 1000;
@@ -1074,18 +1394,15 @@
   let inFlight = false;
   let again = false;
 
-  // Replacing a region under an open kebab or the phone's action sheet would close it
-  // mid-choice; the next poll simply asks again.
-  const busy = () => Boolean(document.querySelector('.menu.open, .acct-sheet'));
+  // Replacing a region under an open menu, or a card while Customize is arranging it, would
+  // close it mid-choice; the next poll simply asks again.
+  const busy = () => Boolean(document.querySelector('.menu.open, .customize-bar'));
 
   function reapply() {
-    // The inline bar is a new element now, and an observer watching the old, detached one
-    // would report it gone and pin the sticky bar on.
-    if (observer) {
-      observer.disconnect();
-      const fresh = $('#acct-actionbar');
-      if (fresh) observer.observe(fresh);
-    }
+    // The header came from the server's render of this address, whose tab may be behind the
+    // one on screen when the address changed while it was in flight.
+    const cust = $('#acct-customize');
+    if (cust) cust.hidden = shownTab !== 'overview';
     const btn = $('#acct-hist-more');
     if (btn && expanded) btn.textContent = 'Show fewer';
   }

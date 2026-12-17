@@ -139,7 +139,7 @@ Sync cancelled before it finished.
         <div class="sep"></div>
         <button class="menu-item" data-act="block">Block account use&hellip;</button>
         {%- if hs and hs.hosts %}<button class="menu-item" data-act="hosts-check">Check hosts</button>{% endif %}
-        <button class="menu-item" data-act="settings">Edit settings</button>
+        <a class="menu-item" href="{{ url_for('accounts.account_detail', account_id=acc.id, tab='settings') }}">Settings</a>
         <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.acct': acc.id}) }}">Browse channels</a>
         <div class="sep"></div>
         {#- The example account's way out is the examples' own delete, which also takes the

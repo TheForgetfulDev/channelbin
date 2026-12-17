@@ -3,8 +3,8 @@
 
 What the page must keep doing:
 
-  * **Five sections**, Usage after Content, and a layout saved before Usage existed still
-    shows it there - not dropped, not buried at the end.
+  * **Usage is an Overview card after Content**, and a person who hid it on the one-page
+    layout the tabs replaced finds it hidden on Overview (dev/changelog/2075).
   * **The Usage card is the one component** `/accounts` draws for a one-account install,
     narrowed to this account even when there are others.
   * **Its numbers are the ledger's sums for the window**, and the window is the same
@@ -21,8 +21,6 @@ Runs against a throwaway temp SQLite DB - never the live dvr.db.
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import unittest
 
@@ -32,16 +30,16 @@ from tests.support import seed  # noqa: E402
 from tests.test_accounts_stats_conformance import _StatsCase  # noqa: E402
 from app import account_stats_view, db  # noqa: E402
 from app.database import UserPref  # noqa: E402
-from app.routes.accounts import ACCOUNT_SECTIONS  # noqa: E402
+from app.routes.accounts import OVERVIEW_SECTIONS  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
 
 def _card(html, section):
-    """The markup of one `data-section` card, up to the next section's card."""
-    start = html.index(f'data-section="{section}"')
-    nxt = html.find('data-section="', start + 20)
+    """The markup of one `data-section` card, up to the next section's card (the leading
+    space passes over the first paint's `[data-section=...]` rules)."""
+    start = html.index(f' data-section="{section}"')
+    nxt = html.find(' data-section="', start + 20)
     return html[start:nxt if nxt != -1 else len(html)]
 
 
@@ -56,66 +54,54 @@ def _text(fragment):
 
 
 def _boot(html):
-    """window.ACCOUNT_DETAIL's sections and sectionPref, as the page hands them to JS."""
-    sections = json.loads(re.search(r'sections: (\[.*?\]),', html).group(1))
-    pref = json.loads(re.search(r'sectionPref: (.*?),\n', html).group(1))
-    return sections, pref
+    """The Overview's layout, as the page hands it to Customize this page."""
+    return json.loads(re.search(r'<script type="application/json" id="acct-layout-data">(.*?)</script>',
+                                html, re.S).group(1))
 
 
 class SectionTests(_StatsCase):
 
-    def test_usage_is_the_fifth_section_after_content(self):
-        self.assertEqual(ACCOUNT_SECTIONS,
-                         ['details', 'hosts', 'logins', 'content', 'lineups', 'sources', 'usage',
-                          'history', 'activity'])
+    def test_usage_is_an_overview_card_after_content(self):
+        self.assertEqual(OVERVIEW_SECTIONS, ('stats', 'content', 'usage', 'health', 'provider'))
         acc = seed.make_account(name='Alpha')
         db.session.commit()
         html = self.get(f'/accounts/{acc.id}')
-        self.assertEqual(_boot(html)[0], ACCOUNT_SECTIONS)
-        for section in ACCOUNT_SECTIONS:
-            self.assertEqual(html.count(f'data-section="{section}"'), 1, section)
-        self.assertLess(html.index('data-section="content"'), html.index('data-section="usage"'))
-        self.assertLess(html.index('data-section="usage"'), html.index('data-section="history"'))
-        # A card with a head, like its siblings - never a bare block in the reorderable list.
-        self.assertIn('<h2>Usage</h2>', _card(html, 'usage'))
+        self.assertEqual(_boot(html)['sections'], list(OVERVIEW_SECTIONS))
+        for section in OVERVIEW_SECTIONS:
+            self.assertEqual(html.count(f' data-section="{section}"'), 1, section)
+        self.assertLess(html.index(' data-section="content"'), html.index(' data-section="usage"'))
+        # A card with a head, like its siblings - never a bare block in the arranged list.
+        self.assertRegex(_card(html, 'usage'), r'<h2>.*Usage</h2>')
 
-    @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM),
-                     'node or jsdom not installed')
-    def test_a_layout_saved_before_usage_existed_shows_it_after_content(self):
-        """dev/changelog/455's layouts were saved with four sections. The shipped util.js,
-        fed the page's own boot config, must put Usage at its default place rather than
-        dropping it or appending it below Activity."""
+    def test_the_old_pages_hidden_cards_carry_over_to_overview(self):
+        """dev/changelog/2075: a person who hid Usage and Details on the one-page layout finds
+        Usage and From the provider hidden on Overview, in mockup 100's order; a card that
+        moved to its own tab (History here) is not hidden anywhere."""
         acc = seed.make_account(name='Alpha')
         db.session.add(UserPref(key='account_detail_sections', value=json.dumps(
-            {'order': ['details', 'history', 'content', 'activity'], 'hidden': ['activity']})))
+            {'order': ['details', 'history', 'content', 'usage'], 'hidden': ['usage', 'details', 'history']})))
         db.session.commit()
-        sections, pref = _boot(self.get(f'/accounts/{acc.id}'))
-        self.assertNotIn('usage', pref['order'])
-        script = (
-            "const { JSDOM } = require(process.argv[1]);"
-            "const fs = require('fs');"
-            "const dom = new JSDOM('<!doctype html><head></head><body></body>', "
-            "{ runScripts: 'outside-only' });"
-            "dom.window.eval(fs.readFileSync(process.argv[2], 'utf8'));"
-            "dom.window.initSectionLayout({ config: JSON.parse(process.argv[3]), "
-            "saveUrl: '/x', names: {} });"
-            "const css = Array.from(dom.window.document.querySelectorAll('style'))"
-            ".map((s) => s.textContent).join('\\n');"
-            "console.log(JSON.stringify(css));")
-        proc = subprocess.run(
-            ['node', '-e', script, JSDOM, os.path.join(REPO, 'static', 'js', 'util.js'),
-             json.dumps({'sections': sections, 'sectionPref': pref})],
-            capture_output=True, text=True, cwd=REPO, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        css = json.loads(proc.stdout)
-        order = {m.group(1): int(m.group(2))
-                 for m in re.finditer(r'\[data-section="(\w+)"\] \{ order: (\d+);', css)}
-        # The saved order is kept; Hosts, Logins, Lineups, EPG sources and Usage, all newer than
-        # the layout, go in at their default indexes (second, third, fifth, sixth and seventh).
-        self.assertEqual(sorted(order, key=order.get),
-                         ['details', 'hosts', 'logins', 'history', 'lineups', 'sources', 'usage',
-                          'content', 'activity'])
-        self.assertNotIn('display: none', re.search(r'\[data-section="usage"\][^}]*}', css).group(0))
+        html = self.get(f'/accounts/{acc.id}')
+        boot = _boot(html)
+        for device in ('pref', 'pref_phone'):
+            self.assertEqual(boot[device], {'order': list(OVERVIEW_SECTIONS), 'hidden': ['usage', 'provider']})
+        first = re.search(r'<style id="acct-layout-first">(.*?)</style>', html, re.S).group(1)
+        self.assertRegex(first, r'\[data-section="usage"\][^}]*display: none')
+        self.assertRegex(first, r'\[data-section="provider"\][^}]*display: none')
+        self.assertNotRegex(first, r'\[data-section="content"\][^}]*display: none')
+        self.assertNotIn('data-section="history"', html)
+
+    def test_a_layout_of_its_own_wins_over_the_old_one(self):
+        acc = seed.make_account(name='Alpha')
+        db.session.add(UserPref(key='account_detail_sections', value=json.dumps(
+            {'order': ['content', 'usage'], 'hidden': ['usage']})))
+        db.session.add(UserPref(key='account_overview_layout', value=json.dumps(
+            {'order': ['stats', 'health', 'content', 'usage', 'provider'], 'hidden': []})))
+        db.session.commit()
+        boot = _boot(self.get(f'/accounts/{acc.id}'))
+        self.assertEqual(boot['pref']['hidden'], [])
+        # The phone has no layout of its own yet, so it starts on the carried one.
+        self.assertEqual(boot['pref_phone']['hidden'], ['usage'])
 
 
 class WindowTests(_StatsCase):
@@ -181,7 +167,7 @@ class WindowTests(_StatsCase):
     def test_the_chips_land_back_on_their_section(self):
         """A chip reloads the page; without the fragment it lands at the top, two cards
         above the Usage card (and on /accounts, a whole list above the stats)."""
-        self.assertIn('href="?w=7d#usage-card"', self.usage())
+        self.assertIn('href="?w=7d&amp;tab=overview#usage-card"', self.usage())
         # On /accounts the chips also keep the page on its Usage tab (dev/changelog/2073).
         self.assertIn('href="?w=7d&amp;tab=usage#acct-stats"', self.get('/accounts'))
 
@@ -205,17 +191,19 @@ class ContentCardTests(_StatsCase):
         from app.config import load_config
         from app import account_stats
         cur = account_stats.current_stats([acc.id], load_config())[acc.id]
-        content = _card(self.get(f'/accounts/{acc.id}'), 'content')
+        html = self.get(f'/accounts/{acc.id}')
+        content, health = _card(html, 'content'), _card(html, 'health')
         self.assertEqual(_text(_srow(content, 'In your groups')), str(cur['in_group']))
         self.assertEqual(_text(_srow(content, 'Recording in groups')), str(cur['recording_memberships']))
         self.assertEqual(_text(_srow(content, 'Guide rows it can feed')),
                          f"{cur['guide_rows_fed']} of {cur['guide_rows_total']}")
-        self.assertEqual(_text(_srow(content, 'Average health score')),
+        # Health has a card of its own on Overview (dev/changelog/2075).
+        self.assertEqual(_text(_srow(health, 'Average health score')),
                          str(round(cur['avg_score'])))
-        self.assertEqual(_text(_srow(content, 'Failing right now')), str(cur['failing']))
+        self.assertEqual(_text(_srow(health, 'Failing right now')), str(cur['failing']))
         self.assertGreater(cur['failing'], 0)
-        self.assertIn('class="acst-bandbar"', content)
-        self.assertIn('Tested channels by health band', content)
+        self.assertIn('class="acst-bandbar"', health)
+        self.assertIn('Tested channels by health band', health)
 
     def test_in_a_group_links_to_the_search_and_failing_does_not(self):
         """Failing counts losing streaks as well as the failing band, and no channel-search
@@ -225,21 +213,22 @@ class ContentCardTests(_StatsCase):
         ch.health_score = 5.0
         seed.make_group(name='G', members=[ch])
         db.session.commit()
-        content = _card(self.get(f'/accounts/{acc.id}'), 'content')
-        group_row = _srow(content, 'In your groups')
+        html = self.get(f'/accounts/{acc.id}')
+        group_row = _srow(_card(html, 'content'), 'In your groups')
         self.assertIn('f.group=__any__', group_row)
         self.assertIn(f'f.acct={acc.id}', group_row)
-        self.assertNotIn('<a ', _srow(content, 'Failing right now'))
+        self.assertNotIn('<a ', _srow(_card(html, 'health'), 'Failing right now'))
 
     def test_an_untested_account_says_so_and_zeros_are_faint(self):
         acc = seed.make_account(name='Alpha')
         seed.make_channel(acc, name='untested')
         db.session.commit()
-        content = _card(self.get(f'/accounts/{acc.id}'), 'content')
-        self.assertIn('Not tested yet', content)
-        self.assertIn('text-faint">-', _srow(content, 'Average health score'))
+        html = self.get(f'/accounts/{acc.id}')
+        content, health = _card(html, 'content'), _card(html, 'health')
+        self.assertIn('Not tested yet', health)
+        self.assertIn('text-faint">-', _srow(health, 'Average health score'))
         for label in ('In your groups', 'Recording in groups', 'Failing right now'):
-            row = _srow(content, label)
+            row = _srow(health if label == 'Failing right now' else content, label)
             self.assertIn('text-faint">0', row, label)
             self.assertNotIn('<a ', row, label)
 

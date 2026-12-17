@@ -200,7 +200,8 @@ class LoginsCardTests(_Case):
         resp = self.client.get(f'/accounts/{self.acct.id}')
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
-        return html[html.index('data-section="logins"'):html.index('data-section="logins"') + 20000]
+        start = html.index('id="acct-logins"')
+        return html[start:html.index('</section>', start)]
 
     def test_each_holder_is_named_and_linked_and_counted_from_the_same_read(self):
         rec = seed.make_recording(status='IN_PROGRESS', name='Chiefs at Bengals', channel_id=self.a.id)

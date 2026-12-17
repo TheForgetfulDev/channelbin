@@ -120,6 +120,20 @@
 <button type="button" class="btn" id="{{ id }}" data-act="{{ act }}" aria-label="Customize this page" data-tip="Customize this page.&#10;{{ tip }}"{{ ' hidden' if hidden }}>{{ icon('layout') }}<span class="pa-label">Customize</span></button>
 {%- endmacro %}
 
+{# A rebuilt page's first paint in the person's own arrangement (design/standard.md 4.4): the
+   rules util.js::initSectionLayout writes, from app/section_layout.py::page_layout(), which the
+   page's script removes once it has taken over, so no card moves or vanishes as it does. #}
+{% macro layout_first(layout, id) -%}
+<style id="{{ id }}">
+@media (min-width: 961px) {
+{%- for s in layout.desk.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.desk.hidden %} display: none;{% endif %} }{% endfor %}
+}
+@media (max-width: 960px) {
+{%- for s in layout.phone.order %} [data-section="{{ s }}"] { order: {{ loop.index }};{% if s in layout.phone.hidden %} display: none;{% endif %} }{% endfor %}
+}
+</style>
+{%- endmacro %}
+
 {% macro page_about(title) -%}
 <button type="button" class="btn" data-about-open aria-label="About {{ title }}">{{ icon('about') }}<span class="pa-label">About</span></button>
 <template data-about-text data-title="About {{ title }}">{{ caller() }}</template>

@@ -518,7 +518,7 @@ class RouteAndPageTests(_Case):
         return self.client.get(f'/accounts/{self.acc_id}').get_data(as_text=True)
 
     def _card(self, html):
-        return html.split('data-section="hosts"')[1].split('data-section="logins"')[0]
+        return html.split('id="acct-hosts"')[1].split('</section>')[0]
 
     def _stamp_stream_host(self, host):
         acc = db.session.get(Account, self.acc_id)
@@ -528,7 +528,7 @@ class RouteAndPageTests(_Case):
     def test_the_page_shows_the_hint_with_no_list_and_the_rows_with_one(self):
         self._stamp_stream_host('a1.skyline.example')
         html = self._page()
-        self.assertIn('data-section="hosts"', html)
+        self.assertIn('id="acct-hosts"', html)
         self.assertIn('Add the other hosts your reseller gave you', html)
         self.assertEqual(html.count('data-act="host-add"'), 1)
         self._list('a2.skyline.example')

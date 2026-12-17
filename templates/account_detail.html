@@ -5,51 +5,36 @@
 {% block title %}{{ account.name }} - Account - ChannelBin{% endblock %}
 {% block trail_name %}{{ account.name }}{% endblock %}
 
-{#  The account page (dev/changelog/455; standard: DESIGN.md §17).
-
-    Its anatomy is templates/channels/group_detail.html's - the in-tree implementation of
-    §3.8 + §10.2 - because an account is a sibling of a group, not a new kind of thing:
-    back link, header with badges and a lead sentence, warning banners, one status/action
-    bar, then reorderable section cards. Two deliberate departures, both from §17.3: no
-    screenshot frame (an account has no still to show) and no separate status strip (an
-    account has ONE status and it is already a badge - a strip would say "OK" twice).
-
-    ONE markup serves both breakpoints. The desktop and phone mockups drew the sync
-    history as two different tables; shipping two would mean a column could be dropped at
-    one width, which §16.5 item 5 forbids and which the error text - the only place a
-    failed sync says why - must never be on the wrong side of. It reflows instead.
-
-    The status-dependent primary action is the `status_action` macro, rendered exactly
-    twice: once in the inline bar you land on, once in the phone's sticky bottom bar
-    (§17.5 item 3). Built once so the two can never offer different things; the
-    conformance test asserts the count is two, never one or three.
+{#  An account's page, rebuilt from mockup 100 (design/standard.md; dev/changelog/2075): the
+    page header with the account's one action, the banners about it, then five tabs, each its
+    own address (?tab=): Overview (big numbers and the cards a person arranges with Customize
+    this page), Logins and hosts, Guide, History and Settings.
 
     The page keeps itself current through a sync (dev/changelog/1152): account-detail.js
     swaps the elements named in its LIVE_REGIONS list for a fresh render of this page, so
     each of those ids is a contract with that file. The history rows are never among them -
-    that file draws them itself. #}
+    that file draws them itself - and neither is the Settings tab, which holds what a person
+    is typing until they save it. #}
 
 {% set st = account.status %}
 {% set is_xtream = account_type == 'xtream' %}
+{% set own_row = own_login and not own_login.same_as %}
+{% set login_rows = (logins | length) + (1 if own_row else 0) %}
+{% set host_rows = (hosts | length) + (1 if unlisted_host else 0) %}
 
 {# The primary action, enumerated per status. No trailing else that quietly becomes the
    home for the next status somebody adds (CLAUDE.md, "states are enumerated"). #}
-{% macro status_action(st, account) -%}
+{% macro status_action(st) -%}
   {% if st == ACCOUNT_STATUS.SYNCING %}
-  <button class="btn btn-danger btn-sm" data-act="cancel-sync">Cancel sync</button>
+  <button type="button" class="btn btn-danger" data-act="cancel-sync">Cancel sync</button>
   {% elif st == ACCOUNT_STATUS.ERROR %}
-  <button class="btn btn-primary btn-sm" data-act="sync">{{ icon('refresh') }} Retry sync</button>
+  <button type="button" class="btn btn-primary" data-act="sync">{{ icon('refresh') }} Retry sync</button>
   {% elif st == ACCOUNT_STATUS.UNSYNCED %}
-  <button class="btn btn-primary btn-sm" data-act="sync">Sync for the first time</button>
+  <button type="button" class="btn btn-primary" data-act="sync">Sync for the first time</button>
   {% elif st == ACCOUNT_STATUS.OK %}
-  <button class="btn btn-primary btn-sm" data-act="sync">Sync now</button>
+  <button type="button" class="btn btn-primary" data-act="sync">{{ icon('refresh') }} Sync now</button>
   {% endif %}
 {%- endmacro %}
-
-{# The status, type and condition badges are the SHARED ones (_macros.html): the list row
-   and this page must not be able to disagree about what "Syncing" looks like or says. This
-   page passes tip=true (the default); a list row carries none (§17.5 item 6). #}
-{% macro status_badge(st) -%}{{ m.account_status_badge(st) }}{%- endmacro %}
 
 {# The entries a sync skipped (dev/changelog/926). On the Content card, NULL is "not tracked" -
    that sync ran before the count was recorded and left no alert to recover it from - never
@@ -86,45 +71,74 @@
 {%- for h in holders %}<div class="small">{% for words, url in h %}{% if url %}<a href="{{ url }}">{{ words }}</a>{% else %}<span class="text-faint">{{ words }}</span>{% endif %}{{ ' ' if not loop.last }}{% endfor %}</div>{% endfor %}
 {%- endmacro %}
 
+{# A tab's count, always drawn so the live refresh can swap it, hidden at zero. #}
+{% macro tab_count(id, n) -%}
+<span class="count" id="{{ id }}"{{ ' hidden' if not n }}>{{ '{:,}'.format(n) if n else '' }}</span>
+{%- endmacro %}
+
 {% block content %}
-{{ m.page_head('Accounts', back=(url_for('accounts.accounts_list'), 'All Accounts')) }}
-
-{# ── Header ─────────────────────────────────────────────────────────────── #}
-<div class="gd-head" id="acct-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      <span class="color-dot color-dot-lg" style="background: {{ account.color }}"
-            data-tip="Account color.&#10;How this account's channels are identified in the TV Guide and the channel browser."></span>
-      <h2>{{ account.name }}</h2>
-      {{ status_badge(st) }}
-      {{ m.account_type_badge(account_type) }}
-      {{ m.account_extra_badges(account) }}
-      {{ m.account_block_badge(blocks) }}
-      {{ m.account_playlist_badge(playlist_host_off, playlist_login_off) }}
-    </div>
-    <p class="gd-sub-lead">
-      {% if st == ACCOUNT_STATUS.UNSYNCED %}
-      {{ 'An Xtream' if is_xtream else 'An M3U' }} account that has never been synced. Nothing has
-      been imported from it yet, so it contributes no channels to the guide. Use
-      {{ 'Sync for the first time' }} to fetch it.
-      {% else %}
-      Channels and guide data come from {{ "the provider's Xtream API" if is_xtream else 'an M3U playlist' }},
-      {% if account.sync_enabled %}refreshed automatically every {{ settings.interval_hours }} hours{% else %}refreshed only when you ask for it, because automatic sync is off{% endif %}.
-      It currently supplies <strong>{{ '{:,}'.format(account.channel_count or 0) }}</strong> channels{% if account.hidden_channel_count %} (<strong>{{ m.hidden_channels_link(account.hidden_channel_count) }}</strong>){% endif %},
-      <strong>{{ '{:,}'.format(cur.guide_channels) }}</strong> of them in your TV Guide, and
-      <strong>{{ '{:,}'.format(account.epg_entry_count or 0) }}</strong> program entries.
+{#- The header (design/standard.md 4.1). Its one line says how the account syncs, what the old
+    status bar said: when it last synced and when it syncs next, or why it does not. -#}
+{% set head_title %}<span class="color-dot color-dot-lg tip-plain" style="background: {{ account.color }}" data-tip="Account color.&#10;How this account's channels are identified in the TV Guide and the channel browser."></span><span>{{ account.name }}</span>{% endset %}
+{% set head_marks %}{{ m.account_status_badge(st) }} {{ m.account_type_badge(account_type) }} {{ m.account_extra_badges(account) }} {{ m.account_block_badge(blocks) }} {{ m.account_playlist_badge(playlist_host_off, playlist_login_off) }}{% endset %}
+{% set head_lede -%}
+  {%- set kind = 'An Xtream account' if is_xtream else 'An M3U account' -%}
+  {%- set where %}{% if provider %} on {{ provider.name }}{% endif %}{% endset -%}
+  {%- if st == ACCOUNT_STATUS.UNSYNCED -%}
+    {{ kind }}{{ where }} that has never been synced, so nothing has been imported from it yet.
+  {%- elif st == ACCOUNT_STATUS.SYNCING -%}
+    {{ kind }}{{ where }}, syncing now.
+  {%- elif st == ACCOUNT_STATUS.ERROR -%}
+    {{ kind }}{{ where }}. Its last sync failed; {% if account.sync_enabled %}the next try is {{ next_sync_at | time_until if next_sync_at else 'not scheduled' }}{% else %}automatic sync is off, so there is no next try{% endif %}.
+  {%- elif st == ACCOUNT_STATUS.OK -%}
+    {{ kind }}{{ where }}, synced {{ account.last_sync_at | time_ago if account.last_sync_at else 'at an unrecorded time' }}. {% if account.sync_enabled %}Next sync {{ next_sync_at | time_until if next_sync_at else 'not scheduled' }}, every {{ settings.interval_hours }} hours.{% else %}It syncs only when you ask.{% endif %}
+  {%- else -%}
+    Status {{ st }}. This is not a status this page knows how to explain - it should be reported.
+  {%- endif -%}
+{%- endset %}
+{% call m.page_head(head_title, extra=head_marks, lede=head_lede, back=(url_for('accounts.accounts_list'), 'Accounts'), id='acct-head') %}
+  {{ status_action(st) }}
+  <span class="menu-wrap">
+    <button type="button" class="btn btn-icon" data-menu aria-label="More for {{ account.name }}">{{ icon('more') }}</button>
+    <div class="menu pop-left" id="acct-kebab">
+      <button class="menu-item" data-act="force-epg"{% if st == ACCOUNT_STATUS.SYNCING %} disabled{% endif %}
+              data-tip="Force EPG resync.&#10;Runs a normal sync but imports the guide data even if it looks much smaller than last time. The collapse guard exists to stop a truncated provider feed wiping a good guide; this bypasses it for one run.">Force EPG resync</button>
+      <button class="menu-item" data-act="stream-check"{% if st in (ACCOUNT_STATUS.UNSYNCED, ACCOUNT_STATUS.SYNCING) %} disabled{% endif %}
+              data-tip="Test a few channels.&#10;Test-plays up to 5 of this account's channels, one at a time, to show its stream URLs play at all. It stops as soon as one plays.">Test a few channels</button>
+      <button class="menu-item" data-act="block">Block account use&hellip;</button>
+      {% if hosts %}<button class="menu-item" data-act="hosts-check">Check hosts</button>{% endif %}
+      <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id}) }}">Browse channels {{ icon('forward') }}</a>
+      {% if xtream_debug and is_xtream %}
+      <div class="sep"></div>
+      <button class="menu-item" data-act="dump"
+              data-tip="Fetch &amp; dump.&#10;Writes every Xtream API response to files for inspection. Debug mode only.&#10;Stores your provider username/password in plaintext - the dump directory embeds them in every stream URL.">Fetch &amp; dump</button>
+      <button class="menu-item" data-act="sync-dump"
+              data-tip="Sync from dump.&#10;Runs a sync against the dumped files instead of the live API. Debug mode only.">Sync from dump</button>
       {% endif %}
-    </p>
-  </div>
-  <div class="gd-dates">
-    Added {{ account.created_at | local_date if account.created_at else '-' }}<br>
-    Updated {{ account.updated_at | local_date if account.updated_at else '-' }}
-  </div>
-</div>
+      <div class="sep"></div>
+      {% if account.is_example %}
+      <button class="menu-item danger" data-act="examples-remove">Delete the examples</button>
+      {% else %}
+      <button class="menu-item danger" data-act="delete">Delete account</button>
+      {% endif %}
+    </div>
+  </span>
+  {{ m.customize_btn(id='acct-customize', hidden=tab != 'overview', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
+  {% call m.page_about(account.name) %}
+    <p>An account is one IPTV provider connection: its channel list and guide come from here, on a
+    schedule or when you ask. Sync now fetches both now; its menu has the rest.</p>
+    <ul>
+      <li><strong>Overview</strong>: what the account brings in, how its channels are doing, what it was used for, and what the provider says about it. Customize this page arranges its cards.</li>
+      <li><strong>Logins and hosts</strong>: how its streams connect. A stream takes a seat on a login and goes out on a host.</li>
+      <li><strong>Guide</strong>: its lineups and the EPG sources its guide comes from, in the order that decides which one a channel's guide starts with.</li>
+      <li><strong>History</strong>: what each sync did, and everything else that happened on the account.</li>
+      <li><strong>Settings</strong>: its name, where it connects, how it syncs and how many streams it may open. Save keeps the whole tab at once.</li>
+    </ul>
+  {% endcall %}
+{% endcall %}
 
-{# ── Banners. Above the action bar on purpose: a problem with the account should be read
-     before the line telling you when it last ran. Each says what it MEANS, not just that
-     it happened (DESIGN.md §17.3). ────────────────────────────────────────── #}
+{# ── Banners: about the account itself, under its header and above its tabs (design/
+     standard.md 3.1). Each says what it MEANS, not just that it happened. ──────────── #}
 <div id="acct-notices">
 {# The account "Try it with example channels" added (app/examples.py, dev/changelog/1281):
    said first, so nobody mistakes it for their own provider, with its way out beside it. #}
@@ -169,12 +183,18 @@
 </div>
 {% endif %}
 {% if st == ACCOUNT_STATUS.ERROR and account.last_error %}
-<div class="notice notice-bad">
+<div class="notice notice-bad" id="acct-sync-failed">
   <strong>{{ icon('warning') }} The last sync failed</strong><br>
   {{ account.last_error }}<br>
   The channels imported by the previous successful sync are still here and still record; only new
   channel and guide data has stopped arriving.
   {% if last_good_sync %}Last good sync {{ last_good_sync.started_at | local_time }}.{% else %}No sync of this account has ever succeeded.{% endif %}
+</div>
+{% endif %}
+{% if st == ACCOUNT_STATUS.SYNCING %}
+<div class="notice notice-info" id="acct-syncing">
+  <strong>Syncing now{% if log_rows and log_rows[0].started_at %}, started {{ log_rows[0].started_at | time_ago }}{% endif %}</strong><br>
+  The channel count updates once the channel list is in; the program count waits for the sync to finish.
 </div>
 {% endif %}
 {% if account.constructed_stream_url_count %}
@@ -251,14 +271,15 @@
   {% elif unusable == UNUSABLE.LOGIN_HOSTS %}Every host the logins on it would use is turned off. Turn one on in a login's Hosts..., or a host on the Hosts card for the logins that use this account's hosts.
   {% else %}{{ unusable }}{% endif %}
   Recordings, health checks and previews on it don't start until then.
+  <div class="acct-block-line"><a class="btn btn-sm" href="?tab=access" data-tab-go="access">Logins and hosts {{ icon('forward') }}</a></div>
 </div>
 {% elif playlist_host_off or playlist_login_off %}
 {% set both = playlist_host_off and playlist_login_off %}
 <div class="notice notice-info" id="acct-switches">
   <strong>Streams skip the playlist's {{ 'host and login' if both else ('host' if playlist_host_off else 'login') }}</strong><br>
   The playlist says to use {% if playlist_host_off %}host <code>{{ playlist_host_off.host }}</code>{% endif %}{% if both %} and {% endif %}{% if playlist_login_off %}login <code>{{ playlist_login_off.username }}</code>{% endif %}.
-  {% if playlist_host_off and not (hosts | selectattr('enabled') | list) %}{{ 'Both are' if both else 'It is' }} turned off below, so ChannelBin uses the other logins listed here instead, each on its own hosts.
-  {% else %}{{ 'Both are' if both else 'It is' }} turned off below, so ChannelBin uses the other {{ 'hosts and logins' if both else ('hosts' if playlist_host_off else 'logins') }} listed here instead.{% endif %}
+  {% if playlist_host_off and not (hosts | selectattr('enabled') | list) %}{{ 'Both are' if both else 'It is' }} turned off on the Logins and hosts tab, so ChannelBin uses the other logins listed there instead, each on its own hosts.
+  {% else %}{{ 'Both are' if both else 'It is' }} turned off on the Logins and hosts tab, so ChannelBin uses the other {{ 'hosts and logins' if both else ('hosts' if playlist_host_off else 'logins') }} listed there instead.{% endif %}
 </div>
 {% endif %}
 {# The active host did not answer at its last full check (app/host_checks.py,
@@ -289,381 +310,37 @@
 </div>
 {% endif %}
 </div>
-
-{# ── Status / action bar ────────────────────────────────────────────────── #}
-<div class="gd-actionbar" id="acct-actionbar">
-  {{ status_badge(st) }}
-  <span class="gd-ab-msg">
-    {% if st == ACCOUNT_STATUS.SYNCING %}
-      Syncing now{% if log_rows and log_rows[0].started_at %}, started {{ log_rows[0].started_at | time_ago }}{% endif %}.
-      The channel count below updates once the channel list is in; the program count waits
-      for the sync to finish.
-    {% elif st == ACCOUNT_STATUS.ERROR %}
-      The last sync failed {{ account.last_sync_at | time_ago if account.last_sync_at else 'at an unrecorded time' }}.
-      {% if account.sync_enabled %}The next automatic attempt is {{ next_sync_at | time_until if next_sync_at else 'not scheduled' }}.{% else %}Automatic sync is off, so there is no next attempt.{% endif %}
-    {% elif st == ACCOUNT_STATUS.UNSYNCED %}
-      Never synced. Nothing has been imported from this account yet.
-    {% elif st == ACCOUNT_STATUS.OK %}
-      Synced {{ account.last_sync_at | time_ago if account.last_sync_at else 'at an unrecorded time' }},
-      {{ '{:,}'.format(account.channel_count or 0) }} channels{% if account.hidden_channel_count %} ({{ m.hidden_channels_link(account.hidden_channel_count) }}){% endif %} and
-      {{ '{:,}'.format(account.epg_entry_count or 0) }} program entries.
-      {% if account.sync_enabled %}Next sync {{ next_sync_at | time_until if next_sync_at else 'not scheduled' }}.{% else %}Automatic sync is off.{% endif %}
-    {% else %}
-      Status {{ st }}. This is not a status this page knows how to explain - it should be reported.
-    {% endif %}
-  </span>
-  <div class="gd-ab-actions">
-    {{ status_action(st, account) }}
-    {% if st != ACCOUNT_STATUS.SYNCING %}
-    <button class="btn btn-sm" data-act="force-epg"
-            data-tip="Force EPG resync.&#10;Runs a normal sync but imports the guide data even if it looks much smaller than last time. The collapse guard exists to stop a truncated provider feed wiping a good guide; this bypasses it for one run.">Force EPG resync</button>
-    {% endif %}
-    <span class="menu-wrap">
-      <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-      <div class="menu" id="acct-kebab">
-        <button class="menu-item" data-act="stream-check"{% if st in (ACCOUNT_STATUS.UNSYNCED, ACCOUNT_STATUS.SYNCING) %} disabled{% endif %}
-                data-tip="Test a few channels.&#10;Test-plays up to 5 of this account's channels, one at a time, to show its stream URLs play at all. It stops as soon as one plays.">Test a few channels</button>
-        <button class="menu-item" data-act="block">Block account use&hellip;</button>
-        {% if hosts %}<button class="menu-item" data-act="hosts-check">Check hosts</button>{% endif %}
-        <button class="menu-item" data-act="settings">Edit settings&hellip;</button>
-        <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
-        <div class="sep"></div>
-        <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id}) }}">Browse channels</a>
-        {% if xtream_debug and is_xtream %}
-        <div class="sep"></div>
-        <button class="menu-item" data-act="dump"
-                data-tip="Fetch &amp; dump.&#10;Writes every Xtream API response to files for inspection. Debug mode only.&#10;Stores your provider username/password in plaintext - the dump directory embeds them in every stream URL.">Fetch &amp; dump</button>
-        <button class="menu-item" data-act="sync-dump"
-                data-tip="Sync from dump.&#10;Runs a sync against the dumped files instead of the live API. Debug mode only.">Sync from dump</button>
-        {% endif %}
-        <div class="sep"></div>
-        {% if account.is_example %}
-        <button class="menu-item danger" data-act="examples-remove">Delete the examples</button>
-        {% else %}
-        <button class="menu-item danger" data-act="delete">Delete account</button>
-        {% endif %}
-      </div>
-    </span>
-  </div>
-</div>
 <div id="acct-action-error" class="gd-action-error" style="display:none;"></div>
 
-{# ── Reorderable sections ───────────────────────────────────────────────── #}
-<div class="gd-sections" id="acct-sections">
+<nav class="tabs" id="acct-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab">Overview</button>
+  <button type="button" class="tab{{ ' active' if tab == 'access' }}" data-tab="access" role="tab">Logins and hosts {{ tab_count('acct-tab-n-access', login_rows) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'guide' }}" data-tab="guide" role="tab">Guide {{ tab_count('acct-tab-n-guide', epg_sources | length) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab">History {{ tab_count('acct-tab-n-history', total_syncs) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
 
-  {# Details: what this account IS. A value inherited from Settings says so, because
-     "6h because this account says 6h" and "6h because Settings says 6h" behave
-     differently the moment the global changes (§17.3). #}
-  <div class="card" data-section="details">
-    <div class="card-head"><h2>Details</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="settings">Edit settings</button>
-      </div>
-    </div>
-    <div class="card-body" id="acct-details-body">
-      <div class="statlist has-wide">
-        {{ m.stat_row('Type', 'Xtream API' if is_xtream else 'M3U playlist') }}
-        {% if provider %}
-        <div class="srow"><span class="sk">Provider</span>
-          <span class="sv tip-plain" data-tip="Provider.&#10;The accounts on this provider reach the same backend, so they may share a login and count its seats once. Managed on the Accounts page."><a href="{{ url_for('accounts.accounts_list') }}#provider-{{ provider.id }}">{{ provider.name }}</a></span></div>
-        {% endif %}
-        {{ m.stat_row('Status', st, 'ok' if st == ACCOUNT_STATUS.OK else ('bad' if st == ACCOUNT_STATUS.ERROR else 'faint')) }}
-        <div class="srow"><span class="sk">URL normalization</span>
-          <span class="sv tip-plain" data-tip="URL normalization.&#10;Rewrites every stream URL into one consistent shape. Only the shape changes - the address and credentials the provider supplied are kept as they are, and a URL with no user/password/id in it is left alone.{% if settings.norm_example %}&#10;Example: {{ settings.norm_example }}{% endif %}">{{ settings.norm_label }}{% if settings.norm_inherited %} <span class="text-faint sv-inherit">(global)</span>{% endif %}</span></div>
-        {{ m.stat_row('Automatic sync', 'On' if account.sync_enabled else 'Off', 'ok' if account.sync_enabled else 'faint') }}
-        <div class="srow"><span class="sk">Sync interval</span>
-          <span class="sv tip-plain" data-tip="Sync interval.&#10;How often this account is refreshed. (global) means it follows sync.sync_interval_hours in Settings rather than carrying its own value.">every {{ settings.interval_hours }}h{% if settings.interval_inherited %} <span class="text-faint sv-inherit">(global)</span>{% endif %}</span></div>
-        <div class="srow"><span class="sk">Max connections</span>
-          <span class="sv tip-plain" data-tip="Max simultaneous connections.&#10;The cap on concurrent connections ChannelBin opens to this provider - recordings, channel tests and previews combined. Account sync does not count against it.{% if settings.max_connections_logins %}&#10;The sum of the seats on this account's logins that are turned on. The login that comes with the playlist has as many seats as the Max connections setting says.{% endif %}">{{ settings.max_connections }}{% if settings.max_connections_logins %} <span class="text-faint sv-inherit">(logins: {{ settings.max_connections_logins }})</span>{% elif settings.max_connections_inherited %} <span class="text-faint sv-inherit">(global)</span>{% endif %}</span></div>
-        {% if is_xtream %}
-        {# What the provider itself reports in its auth response (dev/changelog/534) -
-           separate from the sync-health Status row above and the configured Max
-           connections row above. Missing fields render as faint "not reported" text
-           rather than being hidden, per this page's existing zero-is-faint convention -
-           providers vary in which fields they send. #}
-        <div class="srow"><span class="sk">Provider status</span>
-          <span class="sv{% if account.provider_status %} {{ 'ok' if account.provider_status|lower == 'active' else ('bad' if account.provider_status|lower in provider_inactive_statuses else 'warn') }}{% else %} faint{% endif %} tip-plain" data-tip="Provider status.&#10;The account status the provider itself reports, from its auth response - not whether ChannelBin's last sync succeeded (see Status above).">{{ account.provider_status or 'not reported' }}</span></div>
-        {{ m.stat_row('Trial account',
-                      'Yes' if account.provider_is_trial else ('No' if account.provider_is_trial is not none else 'not reported'),
-                      'warn' if account.provider_is_trial else ('faint' if account.provider_is_trial is none else none)) }}
-        {{ m.stat_row('Expires',
-                      own_expiry.short if own_expiry else 'not reported',
-                      own_expiry.tone if own_expiry else 'faint',
-                      tip="Expires.&#10;When this account's IPTV subscription ends, as its provider reports at each sync. A week before, the account is marked on the Accounts page and an alert says so.") }}
-        {# Amber only when ChannelBin may open MORE than the provider allows - that is the
-           case where a connection can be refused or end another stream. Using fewer than
-           the plan allows is safe, and says so in plain words (dev/changelog/1272). #}
-        {% set pmax = account.provider_max_connections %}
-        {% set pmax_over = pmax is not none and settings.max_connections > pmax %}
-        {% set pmax_under = pmax is not none and settings.max_connections < pmax %}
-        <div class="srow"><span class="sk">Provider max connections</span>
-          <span class="sv{% if pmax_over %} warn{% else %} faint{% endif %} tip-plain" data-tip="Provider max connections.&#10;The simultaneous-connection cap this provider reports for the account - separate from the Max connections setting above, which is what ChannelBin itself enforces.{% if pmax_over %}&#10;&#10;ChannelBin may open {{ settings.max_connections }} at once, more than the {{ pmax }} the provider allows, so a recording or check can be refused or cut another stream off. Lower Max connections to {{ pmax }} in Edit settings.{% elif pmax_under %}&#10;&#10;ChannelBin opens at most {{ settings.max_connections }} at once, fewer than the provider allows. That is safe. To use all {{ pmax }}, raise Max connections in Edit settings.{% endif %}">{{ pmax if pmax is not none else 'not reported' }}{% if pmax_over %} <span class="text-faint">(ChannelBin may open {{ settings.max_connections }})</span>{% elif pmax_under %} <span class="text-faint">(ChannelBin uses {{ settings.max_connections }})</span>{% endif %}</span></div>
-        {{ m.stat_row('Active connections (last sync)',
-                      account.provider_active_connections if account.provider_active_connections is not none else 'not reported',
-                      'faint',
-                      tip='Active connections (last sync).&#10;A snapshot of how many connections the provider reported as in use at the moment of the last sync - not a live count.') }}
-        {{ m.stat_row('Allowed output formats',
-                      account.provider_allowed_output_formats.replace(',', ', ') if account.provider_allowed_output_formats else 'not reported',
-                      'faint',
-                      tip='Allowed output formats.&#10;What the provider says it supports. Informational only - ChannelBin does not use this to decide how stream URLs are built.') }}
-        {% endif %}
-        {{ m.stat_row('Last sync', account.last_sync_at | local_time if account.last_sync_at else 'never', 'faint') }}
-        {{ m.stat_row('Next sync',
-                      (next_sync_at | time_until if next_sync_at else 'not scheduled') if account.sync_enabled else 'off',
-                      none if account.sync_enabled else 'faint') }}
-        {# The endpoint is wide, and it is MASKED: an account's own URL is secret in full,
-           because for a path-token provider the path IS the credential (§17.4).
-
-           The stream origin sits right under it, labeled by what it is for and saying out
-           loud when it is another host: two hosts side by side read as a fault until the
-           page said that is normal. They are never merged (CLAUDE.md, the API endpoint and
-           the stream endpoint are two different things; dev/changelog/1272). #}
-        <div class="srow wide"><span class="sk">{{ 'Server' if is_xtream else 'Playlist' }}</span>
-          <span class="sv endpoint tip-plain" data-tip="The address ChannelBin fetches this account's channel list and guide from. Shown masked: an account URL is secret in full, because some providers put the credential in the path itself.&#10;&#10;This is NOT where the streams come from. The provider names its stream server separately{% if is_xtream %} (Streams served from, below){% endif %}, and it is often a different host - that is normal.">{{ endpoint or 'not set' }}</span></div>
-        {% if is_xtream %}
-        <div class="srow wide"><span class="sk">Streams served from</span>
-          <span class="sv faint tip-plain" data-tip="Streams served from.&#10;Where the provider says its streams are served, from its own auth response (its declared stream origin). Providers often keep the channel list and the streams on separate servers, so a different host from the Server above is normal.">{{ account.provider_stream_origin or 'not reported' }}{% if stream_host_differs %}<span class="sv-note">A different host from the server, which is normal: the channel list and the streams come from separate servers.</span>{% endif %}</span></div>
-        {% endif %}
-        {% if account.username %}
-        <div class="srow wide"><span class="sk">Username</span><span class="sv endpoint">{{ account.username }}</span></div>
-        {% endif %}
-      </div>
-    </div>
+{# ── Overview: four big numbers, then the cards a person arranges (design/standard.md 4.4),
+     Content and Usage in the main column, Health and From the provider beside them. ──── #}
+<div data-tab-panel="overview"{{ ' hidden' if tab != 'overview' }}>
+{{ m.layout_first(layout, 'acct-layout-first') }}
+<div class="empty-state" id="acct-allhidden" hidden>{{ m.icon_tile('layout', 'blue') }}<p><strong>Every card is hidden</strong></p><p class="text-muted small">Customize this page brings them back, one at a time.</p></div>
+<div class="lg-cols" id="acct-layout">
+  <div class="stat-row row-4" id="acct-stats" data-section="stats">
+    <div class="mtile">{{ m.icon_tile('channel', 'blue') }}<div class="m-k">Channels</div><div class="m-v">{{ '{:,}'.format(account.channel_count or 0) }}</div><div class="m-s">{% if account.hidden_channel_count %}{{ m.hidden_channels_link(account.hidden_channel_count) }} by your hide rules{% else %}None hidden{% endif %}</div></div>
+    <div class="mtile tip-plain" data-tip="{{ stats.tips.in_group }}">{{ m.icon_tile('group', 'violet') }}<div class="m-k">In your groups</div><div class="m-v">{{ '{:,}'.format(cur.in_group) }}</div><div class="m-s">{{ '{:,}'.format(cur.guide_channels) }} in the TV Guide</div></div>
+    <div class="mtile tip-plain" data-tip="{{ stats.tips.avg }}">{{ m.icon_tile('health-score', 'green') }}<div class="m-k">Average score</div><div class="m-v">{% if cur.avg_score is none %}-{% else %}{{ cur.avg_score | round | int }}{% endif %}</div><div class="m-s">{% if cur.tested %}{{ '{:,}'.format(cur.failing) }} failing now{% else %}Not tested yet{% endif %}</div></div>
+    {%- set n_sources = epg_sources | selectattr('subscribed') | list | length %}
+    {%- set ran_out = guide_reach and guide_reach.ran_out %}
+    <div class="mtile{{ ' warn' if ran_out }}" data-tab-go="guide" role="button" tabindex="0" aria-label="Open the Guide tab">{{ m.icon_tile('nav-guide', 'amber') }}<div class="m-k">{{ 'Guide ran out' if ran_out else ('Guide reaches' if guide_reach else 'Guide') }}</div><div class="m-v">{{ reach_day or '-' }}</div><div class="m-s">{{ n_sources }} EPG source{{ 's' if n_sources != 1 }}</div></div>
   </div>
 
-  {# Hosts (DESIGN-account-providers.md §4, §6.3, §13): the other names the reseller handed
-     out for this account's server, one active, and the playlist's own host as a row the sync
-     lists (dev/changelog/1670). Every row has a Use switch, the user's; app/account_links.py
-     is its one writer, and the page only shows it. Every state a host can be in is named - a
-     trailing else would become the home for the next one somebody adds. Before an account's
-     first sync since the rows existed, the host the streams are on is a row of its own: the
-     stamped Account.stream_host, with no switch or menu because it has no host id to act on
-     (dev/changelog/1176). #}
-  {% set host_rows = (hosts | length) + (1 if unlisted_host else 0) %}
-  <div class="card" data-section="hosts">
-    <div class="card-head" id="acct-hosts-head"><h2>Hosts{% if host_rows %} <span class="cnt">{{ host_rows }}</span>{% endif %}</h2>
-      <div class="card-head-actions">
-        {% if hosts %}
-        {% set hosts_busy = hosts | selectattr('queue') | list %}
-        <button class="btn btn-sm" data-act="hosts-check"{% if hosts_busy %} disabled{% endif %}
-                data-tip="Check all.&#10;Tests the {{ hosts | length }} host{{ 's' if hosts | length != 1 }} on this account, one at a time about {{ host_spacing }} seconds apart. No login is sent and no stream is opened.">{{ 'Checking...' if hosts_busy else 'Check all' }}</button>
-        {% endif %}
-        <button class="btn btn-sm" data-act="host-add"
-                data-tip="Add another host name this account's streams can be reached on. When the active one stops resolving, ChannelBin swaps every stream URL on this account to the next one that is turned on and resolves.">+ Add host</button>
-      </div>
-    </div>
-    <div class="card-body" id="acct-hosts-body">
-      {% if not host_rows %}
-      <p class="card-note">No stream URLs yet. The host shows here after the first sync.</p>
-      {% else %}
-      <p class="card-note">{% if hosts %}Streams use the active host. If it stops resolving, ChannelBin moves to the next host that's turned on, picks one that answered at its last check first, and an alert says so. A check looks each name up, connects, and asks the server for an answer, without logging in. Turn off any host you don't want used, including the one from the playlist.{% else %}Add the other hosts your reseller gave you, and ChannelBin swaps to one that works when this one stops resolving.{% endif %}</p>
-      {% set own_host_logins = logins | selectattr('hosts') | map(attribute='name') | list %}
-      {% if own_host_logins %}
-      <p class="card-note" data-own-hosts>{{ own_host_logins | length }} login{{ ' uses its' if own_host_logins | length == 1 else 's use their' }} own hosts instead: {{ own_host_logins | join(', ') }}.</p>
-      {% if hosts and not (hosts | selectattr('enabled') | list) and (logins | selectattr('enabled') | selectattr('active_host') | list) %}
-      <p class="card-note" data-all-off-fine>Every host here is off. Streams go out on each login's own hosts.</p>
-      {% endif %}
-      {% endif %}
-      {% if host_progress %}
-      <div class="notice notice-info" data-host-progress>
-        <strong>{{ host_progress.title }}</strong><br>
-        {{ host_progress.body }}
-        <div class="acct-block-line"><button type="button" class="btn btn-sm" data-act="hosts-check-stop">Stop checking</button></div>
-      </div>
-      {% endif %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead><tr><th>Host</th><th>Use</th><th>Role</th><th>Answers</th><th></th></tr></thead>
-          <tbody>
-          {% if unlisted_host %}
-          <tr data-host-row="streams">
-            <td data-label="Host"><code>{{ unlisted_host }}</code><div class="text-faint small">Where the streams are</div></td>
-            <td data-label="Use"><span class="text-faint tip-plain" data-tip="The next sync lists this host as a row with a switch, and so does adding a host. Until then it has no switch.">Not listed yet</span></td>
-            <td data-label="Role">
-              {% if hosts %}<span class="tip-plain" data-tip="Most of this account's stream URLs are on this host, and it is not on the list, so a host swap does not move them.">{{ m.status_badge('b-warn', 'Not listed') }}</span>
-              {% else %}{{ m.status_badge('b-done', 'Active') }}{% endif %}</td>
-            <td data-label="Answers"><span class="text-faint tip-plain" data-tip="Only listed hosts are checked. Add a host and this one goes on the list too.">Not checked</span></td>
-            <td class="num"></td>
-          </tr>
-          {% endif %}
-          {% for h in hosts %}
-          <tr data-host-row="{{ h.id }}">
-            <td data-label="Host"><code>{{ h.host }}</code>{% if h.from_playlist %}<div class="text-faint small">From the playlist</div>{% endif %}</td>
-            <td data-label="Use"><label class="switch" aria-label="Use host {{ h.host }}"><input type="checkbox" data-switch="host" data-host-id="{{ h.id }}"{% if h.enabled %} checked{% endif %}><span class="knob"></span></label></td>
-            <td data-label="Role">
-              {% if not h.enabled %}<span class="text-faint">Off</span>{% if h.switched_at %}<div class="text-faint small">since {{ h.switched_at | local_time }}</div>{% endif %}
-              {% elif h.is_active %}{{ m.status_badge('b-done', 'Active') }}{% if h.activated_at %}<div class="text-faint small">since {{ h.activated_at | local_time }}</div>{% endif %}
-              {% else %}<span class="text-faint">Standby</span>{% endif %}</td>
-            <td data-label="Answers">
-              {% if h.queue == 'checking' %}<div><span class="badge b-auto tip-plain" data-tip="Checking.&#10;Looking the name up, connecting, and asking the server for an answer.">Checking</span></div>
-              {% elif h.queue == 'waiting' %}<div><span class="badge b-auto tip-plain" data-tip="Waiting its turn.&#10;Hosts are checked one at a time, about {{ host_spacing }} seconds apart.">Waiting</span></div><div class="text-faint small">{% if h.ahead %}{{ h.ahead }} host{{ 's' if h.ahead != 1 }} ahead{% else %}next{% endif %}</div>
-              {% endif %}
-              {% if h.check %}
-              <div{% if h.queue %} class="text-faint"{% endif %}>{% if h.queue %}<span class="small">Last time: </span>{% endif %}<span class="badge {{ h.check.badge }} tip-plain" data-tip="{{ h.check.tip }}">{{ h.check.label }}</span>{% if h.fastest %} <span class="badge b-auto tip-plain" data-tip="Fastest.&#10;The quickest answer of the hosts on this account that answered at their last check.">Fastest</span>{% endif %}</div>
-              <div class="small">{{ h.check.line }}</div>
-              <div class="text-faint small">{{ 'looked up' if h.check.from_lookup else 'checked' }} {{ h.check.at | local_time }}{% if h.checks %} &middot; answered {{ h.answered }} of {{ h.checks }} check{{ 's' if h.checks != 1 }}{% endif %}{% if h.still_resolves_at %} &middot; still resolves at {{ h.still_resolves_at | local_time }}{% endif %}</div>
-              {% elif h.lookup and h.set_aside %}
-              <span class="text-faint tip-plain" data-tip="Not checked since.&#10;The last check couldn't look the name up, but a lookup since then found it. Check now connects to it and asks for an answer.">Not checked since</span>
-              <div class="text-faint small">resolves{% if h.lookup.at %}, looked up {{ h.lookup.at | local_time }}{% endif %}{% if h.checks %} &middot; answered {{ h.answered }} of {{ h.checks }} check{{ 's' if h.checks != 1 }}{% endif %}</div>
-              {% elif h.lookup %}
-              <span class="text-faint tip-plain" data-tip="Not tested yet.&#10;The scheduled check only looks the name up. Check now connects to it and asks for an answer.">Not tested yet</span>
-              <div class="text-faint small">{% if h.lookup.ok %}resolves{% else %}doesn't resolve: {{ h.lookup.error }}{% endif %}{% if h.lookup.at %}, looked up {{ h.lookup.at | local_time }}{% endif %}</div>
-              {% elif not h.skipped_at %}
-              <span class="text-faint">Not checked yet</span>
-              {% endif %}
-              {% if h.skipped_at and not h.queue %}<div class="text-faint small tip-plain" data-tip="Not checked.&#10;Something was streaming from this host when its turn came, so it was left alone. A stream that keeps reconnecting holds its seat too, so the verdict above is still the last one that asked the host.">Not checked at {{ h.skipped_at | local_time }}: a stream was using it.</div>{% endif %}</td>
-            <td class="num">
-              <span class="menu-wrap">
-                <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ h.host }}">{{ icon('more') }}</button>
-                <div class="menu">
-                  {% if h.queue %}<button class="menu-item" disabled>Check now (already in line)</button>
-                  {% else %}<button class="menu-item" data-act="host-check" data-host-id="{{ h.id }}"{% if h.recent_until %} data-tip="Checked in the last 10 minutes. A host is checked at most once every 10 minutes; this one can be checked again at {{ h.recent_until | local_time }}."{% endif %}>Check now</button>{% endif %}
-                  <button class="menu-item" data-act="host-activate" data-host-id="{{ h.id }}" data-host="{{ h.host }}"{% if h.is_active or not h.enabled %} disabled{% endif %}
-                          data-tip="{% if not h.enabled %}Turned off. Turn it on to make it active.{% else %}Move every stream URL on this account to this host now.{% endif %}">Make active</button>
-                  <div class="sep"></div>
-                  {% if h.from_playlist %}
-                  <button class="menu-item" disabled>From the playlist, so it can't be removed. Turn it off instead.</button>
-                  {% else %}
-                  <button class="menu-item danger" data-act="host-remove" data-host-id="{{ h.id }}" data-host="{{ h.host }}" data-active="{{ '1' if h.is_active else '' }}" data-others="{{ hosts | length - 1 }}">Remove</button>
-                  {% endif %}
-                </div>
-              </span>
-            </td>
-          </tr>
-          {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-
-  {# Logins (DESIGN-account-providers.md §5, §6.3, §13): the username/passwords this account
-     accepts, each with its seats, and the playlist's own login as a row the sync lists
-     (dev/changelog/1670). A capture takes a seat on one and is launched with its
-     credentials. Every row has a Use switch, for this account only; app/account_links.py is
-     its one writer, and the page only shows it. Every refusal state is named; the password
-     is never in the view. The account's own login - what syncs use - is a row of its own
-     while no listed login is the same one (own_login_view(), dev/changelog/1176); its menu
-     edits the account, the only place its username and password live. #}
-  {% set own_row = own_login and not own_login.same_as %}
-  {% set login_rows = (logins | length) + (1 if own_row else 0) %}
-  {% set logins_on = logins | selectattr('enabled') | list | length %}
-  <div class="card" data-section="logins">
-    <div class="card-head" id="acct-logins-head"><h2>Logins <span class="cnt">{{ login_rows }}</span></h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="login-add"
-                data-tip="Add another username and password this account accepts, with its own seats. Recordings, health checks, previews and IPTV output plays take a seat on one login at a time and are launched with its credentials.">+ Add login</button>
-      </div>
-    </div>
-    <div class="card-body" id="acct-logins-body">
-      <p class="card-note">{% if logins %}Each login is good for its seats, so two logins means two streams at once. Recordings, health checks, previews and IPTV output plays take a seat on the first login that's turned on, isn't blocked and has one free, and each seat in use is named under Seats. {% if logins_on > 1 %}A login the server refuses is skipped for a while, and an alert says so.{% else %}If the server refuses it, an alert says so, and with no other login to take over, captures keep trying it.{% endif %} A login that lists hosts of its own streams on those; one that lists none uses this account's. Turn off any login you don't want used, including the one from the playlist.{% else %}Add another login to run more streams at once or keep a spare.{% endif %}</p>
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead><tr><th>Login</th><th>Use</th><th>Seats</th><th>Refused</th><th></th></tr></thead>
-          <tbody>
-          {% for lg in logins %}
-          <tr data-login-row="{{ lg.id }}">
-            <td data-label="Login">
-              {% if lg.from_playlist and lg.sync_listed %}<strong>From the playlist</strong><div class="text-faint small"><code>{{ lg.username }}</code></div>
-              {% else %}<strong>{{ lg.name }}</strong><div class="text-faint small"><code>{{ lg.username }}</code></div>{% if lg.from_playlist %}<div class="text-faint small">From the playlist</div>{% endif %}
-              {% endif %}
-              {% if lg.playlist_of %}<div class="text-faint small">From {{ lg.playlist_of }}'s playlist</div>{% endif %}
-              {% if lg.shared_with %}<div class="small">Shared with {{ lg.shared_with | join(', ') }}</div>{% endif %}
-              {# The end date of the IPTV subscription it is, when an Xtream account reports one
-                 for this login (app/account_expiry.py). #}
-              {% if lg.expiry %}<div class="small {{ 'text-faint' if not lg.expiry.tone else ('text-danger' if lg.expiry.tone == 'bad' else 'text-warning') }}">{{ lg.expiry.text }}{% if lg.expiry_of and lg.expiry_of != lg.playlist_of %} ({{ lg.expiry_of }}'s IPTV subscription){% endif %}</div>{% endif %}
-              {% if own_login and own_login.same_as == lg.id %}<div class="text-faint small">The account's own login, {{ 'which syncs still use' if not lg.enabled else 'also used by syncs' }}</div>{% endif %}
-              {# Where its streams go (DESIGN-account-providers.md §14.9, dev/changelog/1778). #}
-              {% if not lg.hosts %}<div class="text-faint small">Uses this account's hosts</div>
-              {% elif lg.active_host %}<div class="small">Hosts: <code>{{ lg.active_host }}</code> (active){% if lg.hosts | length > 1 %} and {{ lg.hosts | length - 1 }} more{% endif %}</div>
-              {% else %}<div class="small text-warning">Hosts: {{ lg.hosts | length }}, all off</div>
-              {% endif %}
-              <template data-login-hosts="{{ lg.id }}">{% include '_login_hosts_dialog.html' %}</template></td>
-            <td data-label="Use"><label class="switch" aria-label="Use login {{ lg.username }}"><input type="checkbox" data-switch="login" data-login-id="{{ lg.id }}"{% if lg.enabled %} checked{% endif %}><span class="knob"></span></label></td>
-            <td data-label="Seats">
-              {% if not lg.enabled %}<span class="text-faint">Off</span>{% if lg.switched_at %}<div class="text-faint small">since {{ lg.switched_at | local_time }}</div>{% endif %}{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
-              {% elif lg.blocked %}<span class="text-warning">Blocked until {{ lg.blocked.stop_label }}</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
-              {% elif lg.no_host == 'own' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;Every host on this login's own list is off, so it takes no new stream, on any account that holds it. Turn one on with Hosts... in its menu.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
-              {% elif lg.no_host == 'account' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;This login uses this account's hosts, and every one is off, so it takes no new stream here. Give it hosts of its own with Hosts... in its menu, or turn on a host on the Hosts card.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
-              {% else %}{{ lg.held }} of {{ lg.max_connections }} in use{{ seat_holders(lg.holders) }}
-              {% endif %}</td>
-            <td data-label="Refused">
-              {% if lg.refused %}{{ m.status_badge('b-fail', 'Yes') }}<div class="small">{{ lg.last_refused_at | local_time }}: {{ lg.last_refused_detail }}</div><div class="text-faint small">{% if logins_on > 1 %}Skipped while another login has a free seat.{% else %}Still used: it is this account's only login turned on, so captures keep trying it.{% endif %}</div>
-              {% elif lg.last_refused_at %}<span class="text-faint">Not lately</span><div class="text-faint small">last refused {{ lg.last_refused_at | local_time }}</div>
-              {% else %}<span class="text-faint">Never</span>
-              {% endif %}</td>
-            <td class="num">
-              <span class="menu-wrap">
-                <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for login {{ lg.name }}">{{ icon('more') }}</button>
-                <div class="menu">
-                  {% if lg.sync_listed %}
-                  <button class="menu-item" disabled>From {{ 'the' if lg.from_playlist else lg.playlist_of ~ "'s" }} playlist, so it follows the playlist and can't be edited.</button>
-                  {% else %}
-                  <button class="menu-item" data-act="login-edit" data-login-id="{{ lg.id }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Edit</button>
-                  {% endif %}
-                  <button class="menu-item" data-act="login-hosts" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}"
-                          data-tip="The host names of the reseller who sold this login. Its streams go out on them, on every account that holds it.">Hosts&hellip;</button>
-                  <button class="menu-item" data-act="login-move" data-login-id="{{ lg.id }}" data-direction="up"{% if lg.first %} disabled{% endif %}>Move up</button>
-                  <button class="menu-item" data-act="login-move" data-login-id="{{ lg.id }}" data-direction="down"{% if lg.last %} disabled{% endif %}>Move down</button>
-                  {% if lg.blocked %}
-                  <button class="menu-item" data-act="login-unblock" data-login-id="{{ lg.id }}">Unblock</button>
-                  {% else %}
-                  <button class="menu-item" data-act="login-block" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Block use&hellip;</button>
-                  {% endif %}
-                  <div class="sep"></div>
-                  {% if lg.from_playlist and lg.sync_listed %}
-                  <button class="menu-item" disabled>From the playlist, so it can't be removed. Turn it off instead.</button>
-                  {% else %}
-                  <button class="menu-item danger" data-act="login-remove" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}" data-held="{{ lg.held }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Remove</button>
-                  {% endif %}
-                </div>
-              </span>
-            </td>
-          </tr>
-          {% endfor %}
-          {% if own_row %}
-          <tr data-login-row="own">
-            <td data-label="Login"><strong>Account's own</strong><div class="text-faint small">{% if own_login.username %}<code>{{ own_login.username }}</code>{% else %}from the playlist{% endif %}</div></td>
-            <td data-label="Use">{% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Syncs always use the account's own login, and a sync takes no seat. Streams never use this row, so it has no switch.">Not for streams</span>{% else %}<span class="text-faint tip-plain" data-tip="When the playlist's stream URLs carry a username and password, the next sync lists them as a row with a switch, and so does adding a login. Until then this row has no switch.">Not listed yet</span>{% endif %}</td>
-            <td data-label="Seats">
-              {% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Recordings, health checks, previews and IPTV output plays use the logins above. Syncs use this one, and a sync takes no seat.">Syncs only</span>
-              {% else %}{{ own_login.held }} of {{ settings.max_connections }} in use{% if settings.max_connections_inherited %} <span class="text-faint">(global)</span>{% endif %}{{ seat_holders(own_login.holders) }}
-              {% endif %}</td>
-            <td data-label="Refused"><span class="text-faint tip-plain" data-tip="Refusals are tracked on listed logins, where another login can take over.">Not tracked</span></td>
-            <td class="num">
-              <span class="menu-wrap">
-                <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for the account's own login">{{ icon('more') }}</button>
-                <div class="menu">
-                  <button class="menu-item" data-act="settings">Edit account</button>
-                </div>
-              </span>
-            </td>
-          </tr>
-          {% endif %}
-          </tbody>
-        </table>
-      </div>
-      {# What the next stream would be launched with (account_links.next_stream(), the pick
-         try_acquire() makes), every state named. None for an account that lists nothing. #}
-      {% if next_stream %}
-      {% if next_stream.state == NEXT_STREAM.FREE %}
-      <p class="card-note" id="acct-next-stream">The next stream will use {% if next_stream.login %}login <strong>{{ next_stream.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if next_stream.host %} on host <code>{{ next_stream.host }}</code>{% endif %}.</p>
-      {% elif next_stream.state == NEXT_STREAM.FULL %}
-      <p class="card-note" id="acct-next-stream">No seat is free right now, so the next stream waits for one. A recording stops a preview or a channel test for its seat.</p>
-      {% elif next_stream.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
-      <p class="card-note text-warning" id="acct-next-stream">The next stream won't start: {{ next_stream.reason }}.</p>
-      {% else %}
-      <p class="card-note" id="acct-next-stream">{{ next_stream.state }}</p>
-      {% endif %}
-      {% endif %}
-    </div>
-  </div>
-
-  {# Content: what this account PRODUCED. Every number is a jump-off to the page that
-     lists what it counts; a zero is faint text rather than a link to an empty page. #}
-  <div class="card" data-section="content">
-    <div class="card-head"><h2>Content</h2>
+  {%- set cards = {} %}
+  {%- set card %}
+  {# Content: what this account PRODUCED. Every number is a jump-off to the page that lists
+     what it counts; a zero is faint text rather than a link to an empty page. #}
+  <section class="card" data-section="content" id="acct-content">
+    <div class="card-head"><h2>{{ m.icon_tile('channel', 'blue') }}Content</h2>
       <div class="card-head-actions">
         <a class="btn btn-sm" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id}) }}">Browse channels <span class="arw">{{ icon('forward') }}</span></a>
       </div>
@@ -691,23 +368,14 @@
                       '{:,}'.format(cur.epg.no_id),
                       'faint',
                       tip='No guide id.&#10;The provider gives these channels no guide id (EPG id), so no listings can be matched to them.') }}
-        {# What the account is right now - the list row's second line, here in full (DESIGN.md
-           §17.7). Failing right now is not a link: it counts losing streaks as well as the
-           failing band, and no channel-search filter finds exactly that set. #}
         <div class="srow"><span class="sk">In your groups</span><span class="sv tip-plain" data-tip="{{ stats.tips.in_group }}">
           {% if cur.in_group %}<a class="sv-link" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id, 'f.group': group_any}) }}">{{ '{:,}'.format(cur.in_group) }}</a>{% else %}<span class="text-faint">0</span>{% endif %}</span></div>
         <div class="srow"><span class="sk">Recording in groups</span><span class="sv tip-plain" data-tip="{{ stats.tips.rec_enabled }}">{{ acst.num(cur.recording_memberships) }}</span></div>
         <div class="srow"><span class="sk">Guide rows it can feed</span><span class="sv tip-plain" data-tip="{{ stats.rows_tip }}">{{ acst.num(cur.guide_rows_fed) }} <span class="text-faint">of {{ '{:,}'.format(cur.guide_rows_total) }}</span></span></div>
-        <div class="srow"><span class="sk">Average health score</span><span class="sv tip-plain" data-tip="{{ stats.tips.avg }}">
-          {%- if cur.avg_score is none %}<span class="text-faint">-</span>{% else %}<span class="{{ cur.avg_score | health_css(health_bands) }} hb-text">{{ cur.avg_score | round | int }}</span>{% endif -%}
-        </span></div>
-        <div class="srow"><span class="sk">Failing right now</span><span class="sv tip-plain" data-tip="{{ stats.failing_tip }}">
-          {%- if cur.failing %}<span class="hb-poor hb-text">{{ '{:,}'.format(cur.failing) }}</span>{% else %}<span class="text-faint">0</span>{% endif -%}
-        </span></div>
         {{ m.stat_row('Stream check',
                       stream_check.summary if stream_check else 'Never run',
                       stream_check.summary_tone if stream_check else 'faint',
-                      tip='Stream check.&#10;A few of this account\'s channels test-played, to show its stream URLs play at all. More actions, Test a few channels runs one.') }}
+                      tip='Stream check.&#10;A few of this account\'s channels test-played, to show its stream URLs play at all. Test a few channels in the page\'s menu runs one.') }}
         {{ m.stat_row('Constructed stream URLs',
                       '{:,}'.format(account.constructed_stream_url_count or 0),
                       'warn' if account.constructed_stream_url_count else 'faint',
@@ -727,374 +395,715 @@
                       usage_all_time.capture_seconds | duration if usage_all_time.capture_seconds else '-',
                       none if usage_all_time.capture_seconds else 'faint',
                       tip='Recorded time, all time.&#10;Hours of capture from this account\'s channels: the wall clock of every segment recorded on one of them, added up. A recording that failed over between accounts credits each account only the part it captured.' ~ all_time_note) }}
-        {% if stats.notice %}<p class="text-faint small">{{ stats.notice.text }}</p>{% endif %}
+      </div>
+      {% if stats.notice %}<p class="text-faint small">{{ stats.notice.text }}</p>{% endif %}
+    </div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'content': card}) %}
+  {%- set card %}
+  {# Usage: what this account did over the chosen window. The same macro a one-account
+     /accounts renders on its Usage tab, so the two are one component (§17.7). #}
+  {{ acst.usage_card(stats, account, 'overview') }}
+  {%- endset %}{% set _ = cards.update({'usage': card}) %}
+  {%- set card %}
+  {# Health: how the account's tested channels score right now (DESIGN.md §17.7). Failing
+     right now is not a link: it counts losing streaks as well as the failing band, and no
+     channel-search filter finds exactly that set. #}
+  <section class="card" data-section="health" id="acct-health">
+    <div class="card-head"><h2>{{ m.icon_tile('health-score', 'green') }}Health</h2></div>
+    <div class="card-body" id="acct-health-body">
+      <div class="statlist single">
+        <div class="srow"><span class="sk">Average health score</span><span class="sv tip-plain" data-tip="{{ stats.tips.avg }}">
+          {%- if cur.avg_score is none %}<span class="text-faint">-</span>{% else %}<span class="{{ cur.avg_score | health_css(health_bands) }} hb-text">{{ cur.avg_score | round | int }}</span>{% endif -%}
+        </span></div>
+        <div class="srow"><span class="sk">Failing right now</span><span class="sv tip-plain" data-tip="{{ stats.failing_tip }}">
+          {%- if cur.failing %}<span class="hb-poor hb-text">{{ '{:,}'.format(cur.failing) }}</span>{% else %}<span class="text-faint">0</span>{% endif -%}
+        </span></div>
       </div>
       <div class="acst-sub"><span class="tip-plain" data-tip="{{ stats.tips.bands }}">Tested channels by health band</span></div>
       {{ acst.band_bar(cur, health_bands) }}
     </div>
-  </div>
-
-  {# Lineups (mockup 101, DESIGN-provider-lineups.md 7.3, dev/changelog/2051): an account on
-     no provider owns its lineups and keeps them here, with its one setting behind Settings;
-     one on a provider is named by its provider's, which live on the provider's card. #}
-  {% if lineups.own %}
-  {% set lc = lineups.own %}
-  <div class="card" data-section="lineups" id="acct-lineups" {{ lu.owner_attrs(lc, '#acct-lineups') }}>
-    <div class="card-head" id="acct-lineups-head"><h2>{{ m.icon_tile('lineup', 'violet') }}Lineups{% if lc.lineups %} <span class="cnt">{{ lc.lineups | length }}</span>{% endif %}</h2>
-      <div class="card-head-actions">
-        <button type="button" class="btn btn-sm" data-act="lu-settings"
-                data-tip="{{ account.name }}'s lineup setting.&#10;Whether search and the channel pickers show the channels its lineups do not list.">{{ icon('nav-settings') }} Settings</button>
-        <button type="button" class="btn btn-sm" data-act="lu-add">{{ icon('add') }} Add lineup</button>
-      </div>
-    </div>
-    <div class="card-body" id="acct-lineups-body">{{ lu.rows(lc) }}</div>
-  </div>
-  {% else %}
-  <div class="card" data-section="lineups" id="acct-lineups">
-    <div class="card-head"><h2>{{ m.icon_tile('lineup', 'violet') }}Lineups</h2>
-      <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('accounts.accounts_list') }}#provider-{{ lineups.provider.id }}">{{ lineups.provider.name }}'s lineups {{ icon('forward') }}</a></div>
-    </div>
-    <div class="card-body" id="acct-lineups-body">
-      {% if lineups.names %}
-      <p class="card-note">{{ lineups.provider.name }}'s {{ 'lineup' if lineups.names | length == 1 else 'lineups' }} {{ lineups.names | join(', ') }} {{ 'names' if lineups.names | length == 1 else 'name' }} this account's channels. Channels no lineup lists are left out of search and the channel pickers, unless {{ lineups.provider.name }}'s settings show them.</p>
-      {% else %}
-      <p class="card-note">{{ lineups.provider.name }} has no lineup, so this account's channels keep the names it gives them.</p>
-      {% endif %}
-    </div>
-  </div>
-  {% endif %}
-
-  {# EPG sources (DESIGN-epg-sources.md §9.2): every source this account reads, in the
-     priority order that decides which one a channel's guide comes from. A url source's
-     address is account-owned and masked in full, like every other account URL (§17.4). #}
-  <div class="card" data-section="sources">
-    <div class="card-head" id="acct-sources-head"><h2>EPG sources{% if epg_sources %} <span class="cnt">{{ epg_sources | length }}</span>{% endif %}</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="source-add"
-                data-tip="Add an XMLTV guide file, or another account's guide, as a source for this account's channels.">+ Add source</button>
-      </div>
-    </div>
-    <div class="card-body" id="acct-sources-body">
-      {# On a provider, whether this account follows its EPG order (DESIGN-epg-sources.md §15.3). #}
-      {% if epg_order %}
-      {% set prov_href = url_for('accounts.accounts_list') ~ '#provider-' ~ epg_order.provider_id %}
-      {% if epg_order.follows %}
-      <p class="card-note" id="acct-epg-order">Follows <a href="{{ prov_href }}">{{ epg_order.provider_name }}</a>'s EPG order: the sources its list places come first, in its order, and this account's own sources come after.</p>
-      {% else %}
-      <p class="card-note" id="acct-epg-order">This account has its own EPG order, not <a href="{{ prov_href }}">{{ epg_order.provider_name }}</a>'s. A source {{ epg_order.provider_name }} adds later goes at the end.
-        <button class="btn btn-sm" data-act="source-follow">Follow {{ epg_order.provider_name }}'s order again</button></p>
-      {% endif %}
-      {% endif %}
-      {% if not epg_sources %}
-      <p class="card-note">This account reads no EPG source, so no guide data is imported for its channels. Add source takes an XMLTV URL or another account's guide.</p>
-      {% else %}
-      {% if epg_sources | selectattr('subscribed') | list | length > 1 %}
-      <p class="card-note">When more than one source has listings for a channel, its guide starts with the first one in this order that has a full schedule for it - a source listing one program all day gives way to one with a schedule. Where that source's listings end and a later one runs further with matching listings, the guide continues from the later one. A channel's own page can pick a different source for that channel, and says where each part of its guide comes from.</p>
-      {% endif %}
-      {# Cards below 900px of room: its seven columns need about 820px, and the card column is
-         619px in a 961px window (dev/docs/BUGS.md 2026-11-24 @ 08:50 PM). #}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards cards-under-900">
-          <thead><tr><th>Source</th><th>Last refresh</th>
-            <th><span class="tip-plain" data-tip="Reaches.&#10;The last day at least half of this source's channels have listings for, counted over every channel in its guide. Point at a date for the full count by day.">Reaches</span></th>
-            <th class="num">Entries</th>
-            <th class="num"><span class="tip-plain" data-tip="Channels covered.&#10;Channels reading this source that it has at least one listing for in the import window.">Covered</span></th>
-            <th class="num"><span class="tip-plain" data-tip="Guide from here.&#10;Channels on this account whose guide starts with this source right now. Where it says extends, it also continues that many channels' guides past the end of an earlier source.">Guide from here</span></th>
-            <th></th></tr></thead>
-          <tbody>
-          {% set n_read = epg_sources | selectattr('subscribed') | list | length %}
-          {% for s in epg_sources %}
-          <tr>
-            <td data-label="Source">{% if s.subscribed and n_read > 1 %}<span class="text-faint">{{ loop.index }}.</span> {% endif %}{{ s.name }}
-              <div class="text-faint small">{{ s.kind }}{% if not s.owned %} - from {% if s.owner_id %}<a href="{{ url_for('accounts.account_detail', account_id=s.owner_id) }}">{{ s.owner_name }}</a>{% else %}<a href="{{ url_for('accounts.accounts_list') }}#provider-{{ s.owner_provider_id }}">{{ s.owner_name }}</a>{% endif %}{% endif %}{% if s.own_guide and epg_order %} - this account's own guide{% endif %}{% if s.placed %} - placed by {{ epg_order.provider_name }}{% endif %}{% if not s.subscribed %} - not used by this account{% elif not s.enabled %} - turned off{% endif %}</div>
-              {% if s.expiry %}<div class="small{{ ' text-warning' if s.expiry.warn else ' text-faint' }}">{{ s.expiry.text }}</div>{% endif %}
-              {% if s.url %}<div class="small"><code>{{ s.url }}</code></div>{% endif %}
-              {% for f in s.findings %}<div class="small{{ ' text-warning' if f.warn }}"><span class="tip-plain" data-tip="{{ f.tip }}">{{ f.line }}</span>
-                {% if f.link %}<a href="{{ f.link[1] }}">{{ f.link[0] }} {{ icon('forward') }}</a>{% endif %}</div>{% endfor %}
-              {% if s.games %}<div class="small"><span class="tip-plain" data-tip="{{ s.games.tip }}">{{ s.games.line }}</span></div>{% endif %}
-              <div class="small" data-score-for="{{ s.id }}" hidden></div>
-              {% if s.readers %}<div class="text-faint small">Also read by {% for r in s.readers %}<a href="{{ url_for('accounts.account_detail', account_id=r.id) }}">{{ r.name }}</a> ({{ '{:,}'.format(r.guided) }} channel{{ '' if r.guided == 1 else 's' }} guided from here){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
-              {% if s.is_url and s.subscribed and s.enabled %}
-              <div class="text-faint small">{% if s.refresh_interval_hours %}Refreshes every {{ s.refresh_interval_hours }}h{% if s.next_refresh_at %}, next {{ s.next_refresh_at | local_time }}{% endif %}{% else %}Refreshes with this account's sync{% endif %}</div>
-              {% endif %}</td>
-            <td data-label="Last refresh">
-              {% if s.refreshing %}<span class="badge b-running"><span class="pulse"></span>Refreshing</span>
-              {% else %}{{ m.status_badge(s.status_badge, s.status_label) }}{% endif %}
-              {% if s.last_refresh_at %}<div class="text-faint small">{{ s.last_refresh_at | local_time }}</div>{% endif %}
-              {% if s.retry_at and not s.refreshing %}<div class="small">Waiting behind other work - retries {{ s.retry_at | local_time }}</div>{% endif %}
-              {% if s.last_error %}<div class="small">{{ s.last_error }}</div>{% endif %}
-              {% if s.ran_out_note %}<div class="small">{{ s.ran_out_note }}</div>{% endif %}</td>
-            <td data-label="Reaches">
-              {% if s.reach %}<span class="tip-plain" data-tip="{{ s.reach.tip }}">{% if s.reach.words.ran_out %}Ran out {{ s.reach.words.inline }}{% else %}{{ s.reach.words.text }}{% endif %}</span>
-              {% if s.reach.later %}<div class="text-faint small">{{ s.reach.later }}</div>{% endif %}
-              {% else %}<span class="text-faint">Nothing ahead</span>{% endif %}</td>
-            <td data-label="Entries" class="num">{% if s.entry_count %}{{ '{:,}'.format(s.entry_count) }}{% else %}<span class="text-faint">0</span>{% endif %}</td>
-            <td data-label="Covered" class="num">{% if s.channel_count %}{{ '{:,}'.format(s.channel_count) }}{% else %}<span class="text-faint">0</span>{% endif %}</td>
-            <td data-label="Guide from here" class="num">{% if s.active_here %}{{ '{:,}'.format(s.active_here) }}{% else %}<span class="text-faint">0</span>{% endif %}
-              {% if s.extends_here %}<div class="text-faint small">extends {{ '{:,}'.format(s.extends_here) }} more</div>{% endif %}</td>
-            <td class="num">
-              <span class="menu-wrap">
-                {%- set readers_attr %}{% for r in s.readers %}{{ r.name }} ({{ '{:,}'.format(r.guided) }} channel{{ '' if r.guided == 1 else 's' }} guided from here){{ ', ' if not loop.last }}{% endfor %}{% endset %}
-                <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ s.name }}">{{ icon('more') }}</button>
-                <div class="menu">
-                  {% if s.subscribed %}
-                  <a class="menu-item" href="{{ url_for('accounts.epg_source_review', source_id=s.id) }}"
-                     data-tip="Channels whose name matches one in this source's file, for you to accept or reject. Nothing changes until you accept one.">Name matches {{ icon('forward') }}</a>
-                  {% if n_read > 1 %}
-                  <button class="menu-item" data-act="source-move" data-direction="up" data-source-id="{{ s.id }}" data-source-name="{{ s.name }}"{% if loop.index == 1 %} disabled{% endif %}
-                          data-tip="Earlier sources win a channel when more than one has listings for it. Each channel's guide is re-decided from listings already here.">Move up</button>
-                  <button class="menu-item" data-act="source-move" data-direction="down" data-source-id="{{ s.id }}" data-source-name="{{ s.name }}"{% if loop.index == n_read %} disabled{% endif %}>Move down</button>
-                  {% endif %}
-                  {% endif %}
-                  {% if not s.subscribed %}
-                  <button class="menu-item" data-act="source-use" data-source-id="{{ s.id }}">Use again</button>
-                  {% elif s.is_url and s.owned %}
-                  <button class="menu-item" data-act="source-refresh" data-source-id="{{ s.id }}"{% if s.refreshing or not s.enabled %} disabled{% endif %}>Refresh now</button>
-                  <button class="menu-item" data-act="source-edit" data-source-id="{{ s.id }}">Edit&hellip;</button>
-                  {% if epg_order and not s.own_guide %}
-                  <button class="menu-item" data-act="source-to-provider" data-source-id="{{ s.id }}"
-                          data-source-name="{{ s.name }}" data-has-interval="{{ 1 if s.refresh_interval_hours else '' }}"
-                          data-tip="Make it {{ epg_order.provider_name }}'s, so every account on it reads it. Nothing is downloaded again.">Move to {{ epg_order.provider_name }}&hellip;</button>
-                  {% if account_type != 'xtream' %}
-                  <button class="menu-item" data-act="source-account-guide" data-source-id="{{ s.id }}"
-                          data-tip="The guide that fills {{ epg_order.provider_name }}'s &quot;Provider's EPG&quot; place for this account.">Make this account's own guide</button>
-                  {% endif %}
-                  {% endif %}
-                  <div class="sep"></div>
-                  <button class="menu-item danger" data-act="source-delete" data-source-id="{{ s.id }}"
-                          data-source-name="{{ s.name }}" data-active-here="{{ s.active_here }}" data-extends-here="{{ s.extends_here }}"
-                          data-readers="{{ readers_attr }}">Delete</button>
-                  {% else %}
-                  {% if s.provider_owned %}
-                  <button class="menu-item" data-act="source-refresh" data-source-id="{{ s.id }}"{% if s.refreshing or not s.enabled %} disabled{% endif %}>Refresh now</button>
-                  {% endif %}
-                  <button class="menu-item" data-act="source-stop" data-source-id="{{ s.id }}"
-                          data-source-name="{{ s.name }}" data-active-here="{{ s.active_here }}" data-extends-here="{{ s.extends_here }}"
-                          {% if not s.owned %}data-owner-name="{{ s.owner_name }}"{% endif %}
-                          {% if s.provider_owned %}data-provider-owned="1"{% endif %}
-                          data-readers="{{ readers_attr }}"
-                          data-tip="Stop using this guide on this account. Its listings go, and each channel switches to its next source.">Stop using</button>
-                  {% endif %}
-                </div>
-              </span>
-            </td>
-          </tr>
-          {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {# Followed games read from channel names belong to no one source (dev/changelog/1726). #}
-      {% if sports_names %}<p class="card-note" id="acct-sports-names"><span class="tip-plain" data-tip="{{ sports_names.tip }}">{{ sports_names.line }}</span></p>{% endif %}
-      {% endif %}
-    </div>
-  </div>
-
-  {# Usage: what this account did over the chosen window. The same macro a one-account
-     /accounts renders in the comparison's place, so the two are one component (§17.7). #}
-  {{ acst.usage_card(stats, account) }}
-
-  {# Sync history. The last {{ history_shown }} runs; "All N syncs" loads the rest into
-     this same section - account_logs.html and its route are retired (§17.1), so there is
-     no page to jump to and nothing is one navigation further away than it was.
-
-     ONE markup for both breakpoints. At =<960px the row reflows to two lines with the
-     error spanning full width; no column is dropped, because the error text is the only
-     place a failed sync says WHY (§16.5 item 5 beats §9.5, §17.5 item 5). #}
-  <div class="card" data-section="history">
-    <div class="card-head" id="acct-hist-head"><h2>Sync history{% if total_syncs %} <span class="cnt">{{ total_syncs }}</span>{% endif %}</h2>
-      {% if has_more_syncs %}
-      <div class="card-head-actions">
-        <button class="btn btn-sm" id="acct-hist-more" data-total="{{ total_syncs }}">All {{ '{:,}'.format(total_syncs) }} syncs</button>
-      </div>
-      {% endif %}
-    </div>
-    <div class="card-body" id="acct-hist-body">
-      {% if not logs %}
-      {# The empty state is server-rendered, and it renders INSIDE this card, head and all
-         (§17.3): a bare empty box floating where a card should be leaves the section
-         unlabelled, which is unidentifiable on a page whose sections the user reorders. #}
-      <div class="empty-state"><p><strong>No syncs yet</strong></p>
-        <p class="page-intro">This account has never been fetched.
-          Sync now runs the first one.</p></div>
-      {% else %}
-      {# One renderer for this region, in account-detail.js, fed from the JSON blob below -
-         the same shape the syncs API returns. A Jinja copy alongside the JS one is how a
-         first paint and a refresh end up disagreeing (the old health-check page did
-         exactly that). #}
-      <div class="hist" id="acct-hist"></div>
-      {% endif %}
-    </div>
-  </div>
-
-  {# Activity. Derived from data the app already has - this account's own sync log, the
-     alerts about it and its blocks - never invented (§17.3, app/account_activity.py,
-     dev/changelog/1475). The Sync history table above stays the full sync ledger; this is
-     the recent story of everything, cut down by the history-filter chips. #}
-  <div class="card" data-section="activity" id="acct-activity">
-    <div class="card-head" id="acct-activity-head"><h2>Activity{% if act_total %} <span class="cnt">{{ act_total }}</span>{% endif %}</h2>
-      <div class="card-head-actions">
-        <a class="btn btn-sm" href="{{ url_for('logs.logs_page') }}">Logs <span class="arw">{{ icon('forward') }}</span></a>
-      </div>
-    </div>
-    <div class="card-body" id="acct-activity-body">
-      {% if not act_total %}
-      {# Two different empties: an account nothing has ever happened on, and one whose
-         history is all older than the window - the table above may list hundreds of runs. #}
-      {% if total_syncs %}
-      <div class="empty-state"><p><strong>Nothing in the last {{ act_days }} days</strong></p>
-        <p class="page-intro">Sync history above has every sync.</p></div>
-      {% else %}
-      <div class="empty-state"><p><strong>Nothing has happened yet</strong></p>
-        <p class="page-intro">Activity appears here once this account has been synced.</p></div>
-      {% endif %}
-      {% else %}
-      {# Server-rendered, unlike the history region above: this is the page's own account
-         of what happened and it must survive with no JS. It reads the ORM rows directly -
-         a different region from the history table, and Jinja's time filters want the
-         datetimes rather than the ISO strings the JSON shape carries. #}
-      <p class="card-note">The last {{ act_days }} days on this account: its syncs, the alerts about it, the times it or one of its logins was blocked and the last time each host and login was turned on or off. Sync history above has every sync.</p>
-      {{ m.history_chips(act_chips) }}
-      {% if not act_entries %}
-      <p class="card-note">Nothing here for that filter.</p>
-      {% else %}
-      <div class="acct-activity">
-        {% for e in act_entries %}
-        {% if e.kind == 'sync' %}
-        {% set log = e.obj %}
-        {% set running = not log.status or log.status == SYNC_LOG.IN_PROGRESS %}
-        <div class="acct-act">
-          <span class="acct-act-dot {{ 'live' if running else ('bad' if log.status == SYNC_LOG.ERROR else ('warn' if log.status == SYNC_LOG.PARTIAL else ('faint' if log.status in (SYNC_LOG.CANCELLED, SYNC_LOG.SKIPPED) else 'ok'))) }}"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">
-              {% if running %}Sync started.
-              {% elif log.status == SYNC_LOG.SUCCESS %}Sync finished: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({% if log.channels_added %}<a href="{{ new_channels_url }}">{{ '{:,}'.format(log.channels_added) }} added</a>{% else %}<span class="text-faint">0 added</span>{% endif %}, {% if log.channels_removed %}<a href="{{ removed_channels_url }}">{{ '{:,}'.format(log.channels_removed) }} removed</a>{% else %}<span class="text-faint">0 removed</span>{% endif %}){% endif %}{{ skipped_clause(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries{% if log.completed_at and log.started_at %} in {{ (log.completed_at - log.started_at).total_seconds() | duration }}{% endif %}.{% if log.error_message %} {{ log.error_message }}{% endif %}
-              {% elif log.status == SYNC_LOG.PARTIAL %}Sync finished with gaps: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({% if log.channels_added %}<a href="{{ new_channels_url }}">{{ '{:,}'.format(log.channels_added) }} added</a>{% else %}<span class="text-faint">0 added</span>{% endif %}, {% if log.channels_removed %}<a href="{{ removed_channels_url }}">{{ '{:,}'.format(log.channels_removed) }} removed</a>{% else %}<span class="text-faint">0 removed</span>{% endif %}){% endif %}{{ skipped_clause(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries. {{ log.error_message or 'Part of the import did not complete.' }}
-              {% elif log.status == SYNC_LOG.ERROR %}Sync failed. {{ log.error_message or 'No reason was recorded.' }}
-              {% elif log.status == SYNC_LOG.CANCELLED %}Sync cancelled before it finished.
-                            {% elif log.status == SYNC_LOG.SKIPPED %}{# Not "skipped": since dev/changelog/941 most SKIPPED
-                 rows are a deferral with a retry queued, and the stored message says which of the
-                 two this one is. #}Sync did not run. {{ log.error_message or 'No reason was recorded.' }}
-              {% else %}{{ log.status }}
-              {% endif %}
-            </div>
-            {# Only when something changed: a line on every sync saying nothing moved is noise,
-               and an untracked diff (None) has nothing true to say. #}
-            {% set cats = log.category_changes() if log.status in (SYNC_LOG.SUCCESS, SYNC_LOG.PARTIAL) else none %}
-            {% if cats and cats.added %}<div class="acct-act-sub">New categories: {{ category_list(cats.added, account.id) }}</div>{% endif %}
-            {% if cats and cats.removed %}<div class="acct-act-sub">Categories gone: {{ category_list(cats.removed, account.id) }}</div>{% endif %}
-            <div class="acct-act-when">{{ log.started_at | local_time }}</div>
-          </div>
-        </div>
-        {% elif e.kind == 'alert' %}
-        {# An alert about this account, named as the Alerts page names it; its state is
-           in the time line, so a cleared or dismissed one still reads as history. #}
-        <div class="acct-act">
-          <span class="acct-act-dot {{ e.dot }}"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">{{ e.obj.title }}</div>
-            {% if e.obj.body %}<div class="acct-act-sub">{{ e.obj.body }}</div>{% endif %}
-            <div class="acct-act-when">{{ e.ts | local_time }}{% if e.cleared %} &middot; cleared itself {{ e.obj.dismissed_at | local_time }}{% elif e.dismissed %} &middot; dismissed{% endif %}</div>
-          </div>
-        </div>
-        {% elif e.kind == 'block' %}
-        {# A block is the user's own choice, not a problem: a faint dot. A block tied to a
-           recording reads that recording's window (app/account_blocks.py). #}
-        <div class="acct-act">
-          <span class="acct-act-dot faint"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">
-              {%- if e.recording %}Blocked for the recording <a href="{{ url_for('recordings.recording_detail', recording_id=e.recording.id) }}">{{ e.recording.name }}</a>
-              {%- elif e.obj.recording_id %}Blocked for a recording that has since been deleted
-              {%- else %}Blocked{% endif %}
-              {%- if e.start and e.no_end %} from {{ e.start | local_time }} until you unblock it
-              {%- elif e.start and e.stop %} from {{ e.start | local_time }} until {{ e.stop | local_time }}{% endif %}
-              {%- if e.obj.slots %}, {{ e.obj.slots }} of its connections{% endif %}.
-              {%- if e.active %} Still in force.{% endif %}
-            </div>
-            <div class="acct-act-when">{{ e.ts | local_time }}</div>
-          </div>
-        </div>
-        {% elif e.kind == 'login_block' %}
-        {# A block on a login this account holds (app/account_blocks.py, dev/changelog/1672):
-           the user's own choice, a faint dot like an account block. #}
-        <div class="acct-act">
-          <span class="acct-act-dot faint"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">Login "{{ e.login }}" blocked from {{ e.start | local_time }} {% if e.no_end %}until you unblock it{% else %}until {{ e.stop | local_time }}{% endif %}.{% if e.active %} Still in force.{% endif %}</div>
-            <div class="acct-act-when">{{ e.ts | local_time }}</div>
-          </div>
-        </div>
-        {% elif e.kind == 'stream_check' %}
-        {# A finished stream check (app/stream_check.py): its headline and count, and the
-           channel that played or the reasons none did. #}
-        <div class="acct-act">
-          <span class="acct-act-dot {{ e.dot }}"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">{{ e.view.title }}: {{ e.view.summary | lower }}.</div>
-            {% if e.view.rows %}<div class="acct-act-sub">{% for r in e.view.rows %}{{ r.name }}: {{ r.words }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
-            <div class="acct-act-when">{{ e.ts | local_time }}</div>
-          </div>
-        </div>
-        {% elif e.kind == 'switch' %}
-        {# A host, login or login's own host the user turned on or off
-           (account_links.set_host_enabled / set_login_enabled / set_login_host_enabled): the
-           user's own choice, a faint dot like a block. Named as the
-           row is now; a sync that makes the row name another host or login clears the time,
-           so the line never names one the user did not switch. Not "the playlist's": that
-           mark can move to another row after the flip. #}
-        <div class="acct-act">
-          <span class="acct-act-dot faint"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">{% if e.what == 'host' %}Host <code>{{ e.name }}</code> turned {{ 'on' if e.on else 'off' }}.{% elif e.what == 'login_host' %}Host <code>{{ e.name }}</code> on login "{{ e.login }}" turned {{ 'on' if e.on else 'off' }}.{% elif e.what == 'login' %}Login "{{ e.name }}" turned {{ 'on' if e.on else 'off' }} for this account.{% else %}A switch of an unknown kind ({{ e.what }}) moved.{% endif %} {{ 'New streams can use it.' if e.on else "New streams don't use it." }}</div>
-            <div class="acct-act-when">{{ e.ts | local_time }}</div>
-          </div>
-        </div>
-        {% else %}
-        {# Every kind app/account_activity.py::KINDS names is rendered above; a new one shows
-           its name here rather than vanishing. #}
-        <div class="acct-act">
-          <span class="acct-act-dot faint"></span>
-          <div class="acct-act-body">
-            <div class="acct-act-line">{{ e.kind }}</div>
-            <div class="acct-act-when">{{ e.ts | local_time }}</div>
-          </div>
-        </div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'health': card}) %}
+  {%- set card %}
+  {# From the provider: what this account IS and what its provider says about it (dev/changelog/534).
+     Missing fields render as faint "not reported" rather than being hidden: providers vary in
+     which fields they send. Its own settings are the Settings tab's. #}
+  <section class="card" data-section="provider" id="acct-provider">
+    <div class="card-head"><h2>{{ m.icon_tile('about', 'violet') }}From the provider</h2></div>
+    <div class="card-body" id="acct-provider-body">
+      <p class="card-note">{{ "What the provider said at the last sync." if is_xtream else "An M3U playlist says nothing about the account." }}</p>
+      <div class="statlist single has-wide">
+        {{ m.stat_row('Type', 'Xtream API' if is_xtream else 'M3U playlist') }}
+        <div class="srow"><span class="sk">Provider</span>
+          <span class="sv tip-plain" data-tip="Provider.&#10;The accounts on one provider reach the same backend, so they may share a login and count its seats once, and share their guides. Managed on the Accounts page's Providers tab.">{% if provider %}<a href="{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ provider.id }}">{{ provider.name }}</a>{% else %}<span class="text-faint">None</span>{% endif %}</span></div>
+        {% if is_xtream %}
+        <div class="srow"><span class="sk">Provider status</span>
+          <span class="sv{% if account.provider_status %} {{ 'ok' if account.provider_status|lower == 'active' else ('bad' if account.provider_status|lower in provider_inactive_statuses else 'warn') }}{% else %} faint{% endif %} tip-plain" data-tip="Provider status.&#10;The account status the provider itself reports, from its auth response - not whether ChannelBin's last sync succeeded (the status chip at the top says that).">{{ account.provider_status or 'not reported' }}</span></div>
+        {{ m.stat_row('Trial account',
+                      'Yes' if account.provider_is_trial else ('No' if account.provider_is_trial is not none else 'not reported'),
+                      'warn' if account.provider_is_trial else ('faint' if account.provider_is_trial is none else none)) }}
+        {{ m.stat_row('Expires',
+                      own_expiry.short if own_expiry else 'not reported',
+                      own_expiry.tone if own_expiry else 'faint',
+                      tip="Expires.&#10;When this account's IPTV subscription ends, as its provider reports at each sync. A week before, the account is marked on the Accounts page and an alert says so.") }}
+        {# Amber only when ChannelBin may open MORE than the provider allows - that is the
+           case where a connection can be refused or end another stream. Using fewer than
+           the plan allows is safe, and says so in plain words (dev/changelog/1272). #}
+        {% set pmax = account.provider_max_connections %}
+        {% set pmax_over = pmax is not none and settings.max_connections > pmax %}
+        {% set pmax_under = pmax is not none and settings.max_connections < pmax %}
+        <div class="srow"><span class="sk">Provider max connections</span>
+          <span class="sv{% if pmax_over %} warn{% else %} faint{% endif %} tip-plain" data-tip="Provider max connections.&#10;The simultaneous-connection cap this provider reports for the account - separate from Max simultaneous connections on the Settings tab, which is what ChannelBin itself enforces.{% if pmax_over %}&#10;&#10;ChannelBin may open {{ settings.max_connections }} at once, more than the {{ pmax }} the provider allows, so a recording or check can be refused or cut another stream off. Lower Max simultaneous connections to {{ pmax }} on the Settings tab.{% elif pmax_under %}&#10;&#10;ChannelBin opens at most {{ settings.max_connections }} at once, fewer than the provider allows. That is safe. To use all {{ pmax }}, raise Max simultaneous connections on the Settings tab.{% endif %}">{{ pmax if pmax is not none else 'not reported' }}{% if pmax_over %} <span class="text-faint">(ChannelBin may open {{ settings.max_connections }})</span>{% elif pmax_under %} <span class="text-faint">(ChannelBin uses {{ settings.max_connections }})</span>{% endif %}</span></div>
+        {{ m.stat_row('Active connections (last sync)',
+                      account.provider_active_connections if account.provider_active_connections is not none else 'not reported',
+                      'faint',
+                      tip='Active connections (last sync).&#10;A snapshot of how many connections the provider reported as in use at the moment of the last sync - not a live count.') }}
+        {{ m.stat_row('Allowed output formats',
+                      account.provider_allowed_output_formats.replace(',', ', ') if account.provider_allowed_output_formats else 'not reported',
+                      'faint',
+                      tip='Allowed output formats.&#10;What the provider says it supports. Informational only - ChannelBin does not use this to decide how stream URLs are built.') }}
         {% endif %}
-        {% endfor %}
+        {{ m.stat_row('Last sync', account.last_sync_at | local_time if account.last_sync_at else 'never', 'faint') }}
+        {{ m.stat_row('Next sync',
+                      (next_sync_at | time_until if next_sync_at else 'not scheduled') if account.sync_enabled else 'off',
+                      none if account.sync_enabled else 'faint') }}
+        {# The stream origin, labeled by what it is for and saying out loud when it is another
+           host than the server: two hosts side by side read as a fault until the page said
+           that is normal. They are never merged (CLAUDE.md, the API endpoint and the stream
+           endpoint are two different things; dev/changelog/1272). #}
+        {% if is_xtream %}
+        <div class="srow wide"><span class="sk">Streams served from</span>
+          <span class="sv faint tip-plain" data-tip="Streams served from.&#10;Where the provider says its streams are served, from its own auth response (its declared stream origin). Providers often keep the channel list and the streams on separate servers, so a different host from the server on the Settings tab is normal.">{{ account.provider_stream_origin or 'not reported' }}{% if stream_host_differs %}<span class="sv-note">A different host from the server, which is normal: the channel list and the streams come from separate servers.</span>{% endif %}</span></div>
+        {% endif %}
       </div>
-      {% if act_more %}
-      <div class="rl-more">
-        <a class="btn btn-sm" data-hist-more="1" href="{{ act_more_url }}">
-          {%- if act_more > act_page %}Show {{ act_page }} more of {{ act_more }}{% else %}Show {{ act_more }} more{% endif -%}
-        </a>
-      </div>
-      {% endif %}
-      {% endif %}
-      {% endif %}
     </div>
+  </section>
+  {%- endset %}{% set _ = cards.update({'provider': card}) %}
+  {#- Each card in the column it sits in on a desktop, the person's own when moved, so the page
+      never opens in one arrangement and moves to another. -#}
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout.sections if layout.at[key] == col %}{{ cards[key] }}{% endfor %}
   </div>
-
+  {%- endfor %}
+</div>
 </div>
 
-{# The phone's sticky bottom bar (§17.5 item 3). Hidden until the inline bar above scrolls
-   out of view, so a short page never shows the same action twice in one viewport - the
-   failure the browser pass found (dev/changelog/453). Its primary comes from the SAME
-   macro as the inline one, so the two cannot offer different things. #}
-<div class="acct-stickybar actbar-reveal" id="acct-stickybar" aria-hidden="true">
-  <div class="acct-stickybar-in" id="acct-stickybar-in">
-    {{ status_action(st, account) }}
-    <button class="btn btn-icon" data-act="page-actions" aria-label="More actions">{{ icon('more') }}</button>
+{# ── Logins and hosts ────────────────────────────────────────────────────── #}
+<div data-tab-panel="access"{{ ' hidden' if tab != 'access' }}>
+{# Logins (DESIGN-account-providers.md §5, §6.3, §13): the username/passwords this account
+   accepts, each with its seats, and the playlist's own login as a row the sync lists
+   (dev/changelog/1670). A capture takes a seat on one and is launched with its
+   credentials. Every row has a Use switch, for this account only; app/account_links.py is
+   its one writer, and the page only shows it. Every refusal state is named; the password
+   is never in the view. The account's own login - what syncs use - is a row of its own
+   while no listed login is the same one (own_login_view(), dev/changelog/1176); its menu
+   opens the Settings tab, the only place its username and password live. On a phone the
+   table is the phone card (design/standard.md 4.10): the name and its lines, the switch,
+   then the seats and refusals under the name. #}
+{% set logins_on = logins | selectattr('enabled') | list | length %}
+<section class="card" id="acct-logins">
+  <div class="card-head" id="acct-logins-head"><h2>{{ m.icon_tile('login', 'violet') }}Logins <span class="cnt">{{ login_rows }}</span></h2>
+    <div class="card-head-actions">
+      <button class="btn btn-sm" data-act="login-add"
+              data-tip="Add another username and password this account accepts, with its own seats. Recordings, health checks, previews and IPTV output plays take a seat on one login at a time and are launched with its credentials.">{{ icon('add') }} Add login</button>
+    </div>
   </div>
+  <div id="acct-logins-body">
+    <p class="card-note">{% if logins %}Each login is good for its seats, so two logins means two streams at once. Recordings, health checks, previews and IPTV output plays take a seat on the first login that's turned on, isn't blocked and has one free, and each seat in use is named under Seats. {% if logins_on > 1 %}A login the server refuses is skipped for a while, and an alert says so.{% else %}If the server refuses it, an alert says so, and with no other login to take over, captures keep trying it.{% endif %} A login that lists hosts of its own streams on those; one that lists none uses this account's. Turn off any login you don't want used, including the one from the playlist.{% else %}Add another login to run more streams at once or keep a spare.{% endif %}</p>
+    <div class="table-scroll">
+      <table class="tbl pcard">
+        <thead><tr><th>Login</th><th>Use</th><th>Seats</th><th>Refused</th><th></th></tr></thead>
+        <tbody>
+        {% for lg in logins %}
+        {% set seats_cell %}
+          {% if not lg.enabled %}<span class="text-faint">Off</span>{% if lg.switched_at %}<div class="text-faint small">since {{ lg.switched_at | local_time }}</div>{% endif %}{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+          {% elif lg.blocked %}<span class="text-warning">Blocked until {{ lg.blocked.stop_label }}</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+          {% elif lg.no_host == 'own' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;Every host on this login's own list is off, so it takes no new stream, on any account that holds it. Turn one on with Hosts... in its menu.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+          {% elif lg.no_host == 'account' %}<span class="text-warning tip-plain" data-tip="No hosts on.&#10;This login uses this account's hosts, and every one is off, so it takes no new stream here. Give it hosts of its own with Hosts... in its menu, or turn on a host on the Hosts card.">No hosts on</span>{% if lg.held %}<div class="text-faint small">Still on it:</div>{{ seat_holders(lg.holders) }}{% endif %}
+          {% else %}{{ lg.held }} of {{ lg.max_connections }} in use{{ seat_holders(lg.holders) }}
+          {% endif %}
+        {% endset %}
+        {% set refused_cell %}
+          {% if lg.refused %}{{ m.status_badge('b-fail', 'Yes') }}<div class="small">{{ lg.last_refused_at | local_time }}: {{ lg.last_refused_detail }}</div><div class="text-faint small">{% if logins_on > 1 %}Skipped while another login has a free seat.{% else %}Still used: it is this account's only login turned on, so captures keep trying it.{% endif %}</div>
+          {% elif lg.last_refused_at %}<span class="text-faint">Not lately</span><div class="text-faint small">last refused {{ lg.last_refused_at | local_time }}</div>
+          {% else %}<span class="text-faint">Never</span>
+          {% endif %}
+        {% endset %}
+        <tr data-login-row="{{ lg.id }}"{% if not lg.enabled %} class="row-dim"{% endif %}>
+          <td class="pc-main">
+            {% if lg.from_playlist and lg.sync_listed %}<strong>From the playlist</strong><div class="text-faint small"><code>{{ lg.username }}</code></div>
+            {% else %}<strong>{{ lg.name }}</strong><div class="text-faint small"><code>{{ lg.username }}</code></div>{% if lg.from_playlist %}<div class="text-faint small">From the playlist</div>{% endif %}
+            {% endif %}
+            {% if lg.playlist_of %}<div class="text-faint small">From {{ lg.playlist_of }}'s playlist</div>{% endif %}
+            {% if lg.shared_with %}<div class="small">Shared with {{ lg.shared_with | join(', ') }}</div>{% endif %}
+            {# The end date of the IPTV subscription it is, when an Xtream account reports one
+               for this login (app/account_expiry.py). #}
+            {% if lg.expiry %}<div class="small {{ 'text-faint' if not lg.expiry.tone else ('text-danger' if lg.expiry.tone == 'bad' else 'text-warning') }}">{{ lg.expiry.text }}{% if lg.expiry_of and lg.expiry_of != lg.playlist_of %} ({{ lg.expiry_of }}'s IPTV subscription){% endif %}</div>{% endif %}
+            {% if own_login and own_login.same_as == lg.id %}<div class="text-faint small">The account's own login, {{ 'which syncs still use' if not lg.enabled else 'also used by syncs' }}</div>{% endif %}
+            {# Where its streams go (DESIGN-account-providers.md §14.9, dev/changelog/1778). #}
+            {% if not lg.hosts %}<div class="text-faint small">Uses this account's hosts</div>
+            {% elif lg.active_host %}<div class="small">Hosts: <code>{{ lg.active_host }}</code> (active){% if lg.hosts | length > 1 %} and {{ lg.hosts | length - 1 }} more{% endif %}</div>
+            {% else %}<div class="small text-warning">Hosts: {{ lg.hosts | length }}, all off</div>
+            {% endif %}
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Seats</span> {{ seats_cell }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Refused</span> {{ refused_cell }}</div>
+            <template data-login-hosts="{{ lg.id }}">{% include '_login_hosts_dialog.html' %}</template></td>
+          <td class="pc-chips"><label class="switch" aria-label="Use login {{ lg.username }}"><input type="checkbox" data-switch="login" data-login-id="{{ lg.id }}"{% if lg.enabled %} checked{% endif %}><span class="knob"></span></label></td>
+          <td>{{ seats_cell }}</td>
+          <td>{{ refused_cell }}</td>
+          <td class="pc-menu row-menu">
+            <span class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for login {{ lg.name }}">{{ icon('more') }}</button>
+              <div class="menu">
+                {% if lg.sync_listed %}
+                <button class="menu-item" disabled>From {{ 'the' if lg.from_playlist else lg.playlist_of ~ "'s" }} playlist, so it follows the playlist and can't be edited.</button>
+                {% else %}
+                <button class="menu-item" data-act="login-edit" data-login-id="{{ lg.id }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Edit</button>
+                {% endif %}
+                <button class="menu-item" data-act="login-hosts" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}"
+                        data-tip="The host names of the reseller who sold this login. Its streams go out on them, on every account that holds it.">Hosts&hellip;</button>
+                <button class="menu-item" data-act="login-move" data-login-id="{{ lg.id }}" data-direction="up"{% if lg.first %} disabled{% endif %}>Move up</button>
+                <button class="menu-item" data-act="login-move" data-login-id="{{ lg.id }}" data-direction="down"{% if lg.last %} disabled{% endif %}>Move down</button>
+                {% if lg.blocked %}
+                <button class="menu-item" data-act="login-unblock" data-login-id="{{ lg.id }}">Unblock</button>
+                {% else %}
+                <button class="menu-item" data-act="login-block" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Block use&hellip;</button>
+                {% endif %}
+                <div class="sep"></div>
+                {% if lg.from_playlist and lg.sync_listed %}
+                <button class="menu-item" disabled>From the playlist, so it can't be removed. Turn it off instead.</button>
+                {% else %}
+                <button class="menu-item danger" data-act="login-remove" data-login-id="{{ lg.id }}" data-login="{{ lg.name }}" data-held="{{ lg.held }}" data-shared-with="{{ lg.shared_with | join(', ') }}">Remove</button>
+                {% endif %}
+              </div>
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+        {% if own_row %}
+        {% set own_use %}{% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Syncs always use the account's own login, and a sync takes no seat. Streams never use this row, so it has no switch.">Not for streams</span>{% else %}<span class="text-faint tip-plain" data-tip="When the playlist's stream URLs carry a username and password, the next sync lists them as a row with a switch, and so does adding a login. Until then this row has no switch.">Not listed yet</span>{% endif %}{% endset %}
+        {% set own_seats %}{% if own_login.syncs_only %}<span class="text-faint tip-plain" data-tip="Recordings, health checks, previews and IPTV output plays use the logins above. Syncs use this one, and a sync takes no seat.">Syncs only</span>{% else %}{{ own_login.held }} of {{ settings.max_connections }} in use{% if settings.max_connections_inherited %} <span class="text-faint">(global)</span>{% endif %}{{ seat_holders(own_login.holders) }}{% endif %}{% endset %}
+        <tr data-login-row="own">
+          <td class="pc-main"><strong>Account's own</strong><div class="text-faint small">{% if own_login.username %}<code>{{ own_login.username }}</code>{% else %}from the playlist{% endif %}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Seats</span> {{ own_seats }}</div></td>
+          <td class="pc-chips">{{ own_use }}</td>
+          <td>{{ own_seats }}</td>
+          <td><span class="text-faint tip-plain" data-tip="Refusals are tracked on listed logins, where another login can take over.">Not tracked</span></td>
+          <td class="pc-menu row-menu">
+            <span class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for the account's own login">{{ icon('more') }}</button>
+              <div class="menu">
+                <a class="menu-item" href="?tab=settings" data-tab-go="settings">Edit on the Settings tab</a>
+              </div>
+            </span>
+          </td>
+        </tr>
+        {% endif %}
+        </tbody>
+      </table>
+    </div>
+    {# What the next stream would be launched with (account_links.next_stream(), the pick
+       try_acquire() makes), every state named. None for an account that lists nothing. #}
+    {% if next_stream %}
+    {% if next_stream.state == NEXT_STREAM.FREE %}
+    <p class="card-note" id="acct-next-stream">The next stream will use {% if next_stream.login %}login <strong>{{ next_stream.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if next_stream.host %} on host <code>{{ next_stream.host }}</code>{% endif %}.</p>
+    {% elif next_stream.state == NEXT_STREAM.FULL %}
+    <p class="card-note" id="acct-next-stream">No seat is free right now, so the next stream waits for one. A recording stops a preview or a channel test for its seat.</p>
+    {% elif next_stream.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
+    <p class="card-note text-warning" id="acct-next-stream">The next stream won't start: {{ next_stream.reason }}.</p>
+    {% else %}
+    <p class="card-note" id="acct-next-stream">{{ next_stream.state }}</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</section>
+
+{# Hosts (DESIGN-account-providers.md §4, §6.3, §13): the other names the reseller handed
+   out for this account's server, one active, and the playlist's own host as a row the sync
+   lists (dev/changelog/1670). Every row has a Use switch, the user's; app/account_links.py
+   is its one writer, and the page only shows it. Every state a host can be in is named - a
+   trailing else would become the home for the next one somebody adds. Before an account's
+   first sync since the rows existed, the host the streams are on is a row of its own: the
+   stamped Account.stream_host, with no switch or menu because it has no host id to act on
+   (dev/changelog/1176). #}
+<section class="card" id="acct-hosts">
+  <div class="card-head" id="acct-hosts-head"><h2>{{ m.icon_tile('host', 'teal') }}Hosts{% if host_rows %} <span class="cnt">{{ host_rows }}</span>{% endif %}</h2>
+    <div class="card-head-actions">
+      {% if hosts %}
+      {% set hosts_busy = hosts | selectattr('queue') | list %}
+      <button class="btn btn-sm" data-act="hosts-check"{% if hosts_busy %} disabled{% endif %}
+              data-tip="Check all.&#10;Tests the {{ hosts | length }} host{{ 's' if hosts | length != 1 }} on this account, one at a time about {{ host_spacing }} seconds apart. No login is sent and no stream is opened.">{{ 'Checking...' if hosts_busy else 'Check all' }}</button>
+      {% endif %}
+      <button class="btn btn-sm" data-act="host-add"
+              data-tip="Add another host name this account's streams can be reached on. When the active one stops resolving, ChannelBin swaps every stream URL on this account to the next one that is turned on and resolves.">{{ icon('add') }} Add host</button>
+    </div>
+  </div>
+  <div id="acct-hosts-body">
+    {% if not host_rows %}
+    <div class="card-body"><p class="card-note">No stream URLs yet. The host shows here after the first sync.</p></div>
+    {% else %}
+    <p class="card-note">{% if hosts %}Streams use the active host. If it stops resolving, ChannelBin moves to the next host that's turned on, picks one that answered at its last check first, and an alert says so. A check looks each name up, connects, and asks the server for an answer, without logging in. Turn off any host you don't want used, including the one from the playlist.{% else %}Add the other hosts your reseller gave you, and ChannelBin swaps to one that works when this one stops resolving.{% endif %}</p>
+    {% set own_host_logins = logins | selectattr('hosts') | map(attribute='name') | list %}
+    {% if own_host_logins %}
+    <p class="card-note" data-own-hosts>{{ own_host_logins | length }} login{{ ' uses its' if own_host_logins | length == 1 else 's use their' }} own hosts instead: {{ own_host_logins | join(', ') }}.</p>
+    {% if hosts and not (hosts | selectattr('enabled') | list) and (logins | selectattr('enabled') | selectattr('active_host') | list) %}
+    <p class="card-note" data-all-off-fine>Every host here is off. Streams go out on each login's own hosts.</p>
+    {% endif %}
+    {% endif %}
+    {% if host_progress %}
+    <div class="notice notice-info" data-host-progress>
+      <strong>{{ host_progress.title }}</strong><br>
+      {{ host_progress.body }}
+      <div class="acct-block-line"><button type="button" class="btn btn-sm" data-act="hosts-check-stop">Stop checking</button></div>
+    </div>
+    {% endif %}
+    <div class="table-scroll">
+      <table class="tbl pcard">
+        <thead><tr><th>Host</th><th>Use</th><th>Role</th><th>Answers</th><th></th></tr></thead>
+        <tbody>
+        {% if unlisted_host %}
+        {% set un_role %}{% if hosts %}<span class="tip-plain" data-tip="Most of this account's stream URLs are on this host, and it is not on the list, so a host swap does not move them.">{{ m.status_badge('b-warn', 'Not listed') }}</span>{% else %}{{ m.status_badge('b-done', 'Active') }}{% endif %}{% endset %}
+        <tr data-host-row="streams">
+          <td class="pc-main"><code>{{ unlisted_host }}</code><div class="text-faint small">Where the streams are</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Role</span> {{ un_role }}</div></td>
+          <td class="pc-chips"><span class="text-faint tip-plain" data-tip="The next sync lists this host as a row with a switch, and so does adding a host. Until then it has no switch.">Not listed yet</span></td>
+          <td>{{ un_role }}</td>
+          <td><span class="text-faint tip-plain" data-tip="Only listed hosts are checked. Add a host and this one goes on the list too.">Not checked</span></td>
+          <td class="pc-menu row-menu"></td>
+        </tr>
+        {% endif %}
+        {% for h in hosts %}
+        {% set role_cell %}
+          {% if not h.enabled %}<span class="text-faint">Off</span>{% if h.switched_at %}<div class="text-faint small">since {{ h.switched_at | local_time }}</div>{% endif %}
+          {% elif h.is_active %}{{ m.status_badge('b-done', 'Active') }}{% if h.activated_at %}<div class="text-faint small">since {{ h.activated_at | local_time }}</div>{% endif %}
+          {% else %}<span class="text-faint">Standby</span>{% endif %}
+        {% endset %}
+        {% set answers_cell %}
+          {% if h.queue == 'checking' %}<div><span class="badge b-auto tip-plain" data-tip="Checking.&#10;Looking the name up, connecting, and asking the server for an answer.">Checking</span></div>
+          {% elif h.queue == 'waiting' %}<div><span class="badge b-auto tip-plain" data-tip="Waiting its turn.&#10;Hosts are checked one at a time, about {{ host_spacing }} seconds apart.">Waiting</span></div><div class="text-faint small">{% if h.ahead %}{{ h.ahead }} host{{ 's' if h.ahead != 1 }} ahead{% else %}next{% endif %}</div>
+          {% endif %}
+          {% if h.check %}
+          <div{% if h.queue %} class="text-faint"{% endif %}>{% if h.queue %}<span class="small">Last time: </span>{% endif %}<span class="badge {{ h.check.badge }} tip-plain" data-tip="{{ h.check.tip }}">{{ h.check.label }}</span>{% if h.fastest %} <span class="badge b-auto tip-plain" data-tip="Fastest.&#10;The quickest answer of the hosts on this account that answered at their last check.">Fastest</span>{% endif %}</div>
+          <div class="small">{{ h.check.line }}</div>
+          <div class="text-faint small">{{ 'looked up' if h.check.from_lookup else 'checked' }} {{ h.check.at | local_time }}{% if h.checks %} &middot; answered {{ h.answered }} of {{ h.checks }} check{{ 's' if h.checks != 1 }}{% endif %}{% if h.still_resolves_at %} &middot; still resolves at {{ h.still_resolves_at | local_time }}{% endif %}</div>
+          {% elif h.lookup and h.set_aside %}
+          <span class="text-faint tip-plain" data-tip="Not checked since.&#10;The last check couldn't look the name up, but a lookup since then found it. Check now connects to it and asks for an answer.">Not checked since</span>
+          <div class="text-faint small">resolves{% if h.lookup.at %}, looked up {{ h.lookup.at | local_time }}{% endif %}{% if h.checks %} &middot; answered {{ h.answered }} of {{ h.checks }} check{{ 's' if h.checks != 1 }}{% endif %}</div>
+          {% elif h.lookup %}
+          <span class="text-faint tip-plain" data-tip="Not tested yet.&#10;The scheduled check only looks the name up. Check now connects to it and asks for an answer.">Not tested yet</span>
+          <div class="text-faint small">{% if h.lookup.ok %}resolves{% else %}doesn't resolve: {{ h.lookup.error }}{% endif %}{% if h.lookup.at %}, looked up {{ h.lookup.at | local_time }}{% endif %}</div>
+          {% elif not h.skipped_at %}
+          <span class="text-faint">Not checked yet</span>
+          {% endif %}
+          {% if h.skipped_at and not h.queue %}<div class="text-faint small tip-plain" data-tip="Not checked.&#10;Something was streaming from this host when its turn came, so it was left alone. A stream that keeps reconnecting holds its seat too, so the verdict above is still the last one that asked the host.">Not checked at {{ h.skipped_at | local_time }}: a stream was using it.</div>{% endif %}
+        {% endset %}
+        <tr data-host-row="{{ h.id }}"{% if not h.enabled %} class="row-dim"{% endif %}>
+          <td class="pc-main"><code>{{ h.host }}</code>{% if h.from_playlist %}<div class="text-faint small">From the playlist</div>{% endif %}
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Role</span> {{ role_cell }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Answers</span> {{ answers_cell }}</div></td>
+          <td class="pc-chips"><label class="switch" aria-label="Use host {{ h.host }}"><input type="checkbox" data-switch="host" data-host-id="{{ h.id }}"{% if h.enabled %} checked{% endif %}><span class="knob"></span></label></td>
+          <td>{{ role_cell }}</td>
+          <td>{{ answers_cell }}</td>
+          <td class="pc-menu row-menu">
+            <span class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ h.host }}">{{ icon('more') }}</button>
+              <div class="menu">
+                {% if h.queue %}<button class="menu-item" disabled>Check now (already in line)</button>
+                {% else %}<button class="menu-item" data-act="host-check" data-host-id="{{ h.id }}"{% if h.recent_until %} data-tip="Checked in the last 10 minutes. A host is checked at most once every 10 minutes; this one can be checked again at {{ h.recent_until | local_time }}."{% endif %}>Check now</button>{% endif %}
+                <button class="menu-item" data-act="host-activate" data-host-id="{{ h.id }}" data-host="{{ h.host }}"{% if h.is_active or not h.enabled %} disabled{% endif %}
+                        data-tip="{% if not h.enabled %}Turned off. Turn it on to make it active.{% else %}Move every stream URL on this account to this host now.{% endif %}">Make active</button>
+                <div class="sep"></div>
+                {% if h.from_playlist %}
+                <button class="menu-item" disabled>From the playlist, so it can't be removed. Turn it off instead.</button>
+                {% else %}
+                <button class="menu-item danger" data-act="host-remove" data-host-id="{{ h.id }}" data-host="{{ h.host }}" data-active="{{ '1' if h.is_active else '' }}" data-others="{{ hosts | length - 1 }}">Remove</button>
+                {% endif %}
+              </div>
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</section>
+</div>
+
+{# ── Guide: its lineups, then its EPG sources ──────────────────────────────── #}
+<div data-tab-panel="guide"{{ ' hidden' if tab != 'guide' }}>
+{# Lineups (mockup 101, DESIGN-provider-lineups.md 7.3, dev/changelog/2051): an account on
+   no provider owns its lineups and keeps them here, with its one setting on the Settings
+   tab; one on a provider is named by its provider's, which live on the provider's card. #}
+{% if lineups.own %}
+{% set lc = lineups.own %}
+<section class="card" id="acct-lineups" {{ lu.owner_attrs(lc, '#acct-lineups,#acct-settings-data') }}>
+  <div class="card-head" id="acct-lineups-head"><h2>{{ m.icon_tile('lineup', 'violet') }}Lineups{% if lc.lineups %} <span class="cnt">{{ lc.lineups | length }}</span>{% endif %}</h2>
+    <div class="card-head-actions">
+      <button type="button" class="btn btn-sm" data-act="lu-add">{{ icon('add') }} Add lineup</button>
+    </div>
+  </div>
+  <div class="card-body" id="acct-lineups-body">{{ lu.rows(lc) }}</div>
+</section>
+{% else %}
+<div class="notice notice-info" id="acct-lineups">
+  <div>{% if lineups.names %}<strong>{{ lineups.provider.name }}'s {{ 'lineup' if lineups.names | length == 1 else 'lineups' }} {{ lineups.names | join(', ') }} {{ 'names' if lineups.names | length == 1 else 'name' }} this account's channels.</strong> Channels no lineup lists are left out of search and the channel pickers, unless {{ lineups.provider.name }}'s settings show them.
+  {%- else %}<strong>{{ lineups.provider.name }} has no lineup,</strong> so this account's channels keep the names it gives them.{% endif %}</div>
+  <div class="acct-block-line"><a class="btn btn-sm" href="{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ lineups.provider.id }}">{{ lineups.provider.name }}'s lineups {{ icon('forward') }}</a></div>
+</div>
+{% endif %}
+
+{# EPG sources (DESIGN-epg-sources.md §9.2): every source this account reads, in the
+   priority order that decides which one a channel's guide comes from. A url source's
+   address is account-owned and masked in full, like every other account URL (§17.4). On a
+   phone, and in a column under 900px of room, the phone card: the source and its lines, then
+   its refresh, its reach and its counts under them. #}
+{% set n_read = epg_sources | selectattr('subscribed') | list | length %}
+<section class="card" id="acct-sources">
+  <div class="card-head" id="acct-sources-head"><h2>{{ m.icon_tile('nav-epg-manager', 'green') }}EPG sources{% if epg_sources %} <span class="cnt">{{ epg_sources | length }}</span>{% endif %}</h2>
+    <div class="card-head-actions">
+      <button class="btn btn-sm" data-act="source-add"
+              data-tip="Add an XMLTV guide file, or another account's guide, as a source for this account's channels.">{{ icon('add') }} Add source</button>
+      <a class="btn btn-sm" href="{{ url_for('epg_manager.epg_manager') }}">EPG manager {{ icon('forward') }}</a>
+    </div>
+  </div>
+  <div id="acct-sources-body">
+    {# On a provider, whether this account follows its EPG order (DESIGN-epg-sources.md §15.3). #}
+    {% if epg_order %}
+    {% set prov_href = url_for('accounts.accounts_list', tab='providers') ~ '#provider-' ~ epg_order.provider_id %}
+    {% if epg_order.follows %}
+    <p class="card-note" id="acct-epg-order">Follows <a href="{{ prov_href }}">{{ epg_order.provider_name }}</a>'s EPG order: the sources its list places come first, in its order, and this account's own sources come after.</p>
+    {% else %}
+    <p class="card-note" id="acct-epg-order">This account has its own EPG order, not <a href="{{ prov_href }}">{{ epg_order.provider_name }}</a>'s. A source {{ epg_order.provider_name }} adds later goes at the end.
+      <button class="btn btn-sm" data-act="source-follow">Follow {{ epg_order.provider_name }}'s order again</button></p>
+    {% endif %}
+    {% endif %}
+    {% if not epg_sources %}
+    <p class="card-note">This account reads no EPG source, so no guide data is imported for its channels. Add source takes an XMLTV URL or another account's guide.</p>
+    {% else %}
+    {% if n_read > 1 %}
+    <p class="card-note">When more than one source has listings for a channel, its guide starts with the first one in this order that has a full schedule for it - a source listing one program all day gives way to one with a schedule. Where that source's listings end and a later one runs further with matching listings, the guide continues from the later one. A channel's own page can pick a different source for that channel, and says where each part of its guide comes from.</p>
+    {% endif %}
+    {# Cards below 900px of room: its seven columns need about 820px, and the card column is
+       619px in a 961px window (dev/docs/BUGS.md 2026-11-24 @ 08:50 PM). #}
+    <div class="table-scroll">
+      <table class="tbl pcard cards-under-900">
+        <thead><tr><th>Source</th><th>Last refresh</th>
+          <th><span class="tip-plain" data-tip="Reaches.&#10;The last day at least half of this source's channels have listings for, counted over every channel in its guide. Point at a date for the full count by day.">Reaches</span></th>
+          <th class="num">Entries</th>
+          <th class="num"><span class="tip-plain" data-tip="Channels covered.&#10;Channels reading this source that it has at least one listing for in the import window.">Covered</span></th>
+          <th class="num"><span class="tip-plain" data-tip="Guide from here.&#10;Channels on this account whose guide starts with this source right now. Where it says extends, it also continues that many channels' guides past the end of an earlier source.">Guide from here</span></th>
+          <th></th></tr></thead>
+        <tbody>
+        {% for s in epg_sources %}
+        {% set refresh_cell %}
+          {% if s.refreshing %}<span class="badge b-running"><span class="pulse"></span>Refreshing</span>
+          {% else %}{{ m.status_badge(s.status_badge, s.status_label) }}{% endif %}
+          {% if s.last_refresh_at %}<div class="text-faint small">{{ s.last_refresh_at | local_time }}</div>{% endif %}
+          {% if s.retry_at and not s.refreshing %}<div class="small">Waiting behind other work - retries {{ s.retry_at | local_time }}</div>{% endif %}
+          {% if s.last_error %}<div class="small">{{ s.last_error }}</div>{% endif %}
+          {% if s.ran_out_note %}<div class="small">{{ s.ran_out_note }}</div>{% endif %}
+        {% endset %}
+        {% set reach_cell %}
+          {% if s.reach %}<span class="tip-plain" data-tip="{{ s.reach.tip }}">{% if s.reach.words.ran_out %}Ran out {{ s.reach.words.inline }}{% else %}{{ s.reach.words.text }}{% endif %}</span>
+          {% if s.reach.later %}<div class="text-faint small">{{ s.reach.later }}</div>{% endif %}
+          {% else %}<span class="text-faint">Nothing ahead</span>{% endif %}
+        {% endset %}
+        <tr{% if not s.subscribed or not s.enabled %} class="row-dim"{% endif %}>
+          <td class="pc-main">{% if s.subscribed and n_read > 1 %}<span class="text-faint">{{ loop.index }}.</span> {% endif %}<strong>{{ s.name }}</strong>
+            <div class="text-faint small">{{ s.kind }}{% if not s.owned %} - from {% if s.owner_id %}<a href="{{ url_for('accounts.account_detail', account_id=s.owner_id) }}">{{ s.owner_name }}</a>{% else %}<a href="{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ s.owner_provider_id }}">{{ s.owner_name }}</a>{% endif %}{% endif %}{% if s.own_guide and epg_order %} - this account's own guide{% endif %}{% if s.placed %} - placed by {{ epg_order.provider_name }}{% endif %}{% if not s.subscribed %} - not used by this account{% elif not s.enabled %} - turned off{% endif %}</div>
+            {% if s.expiry %}<div class="small{{ ' text-warning' if s.expiry.warn else ' text-faint' }}">{{ s.expiry.text }}</div>{% endif %}
+            {% if s.url %}<div class="small"><code>{{ s.url }}</code></div>{% endif %}
+            {% for f in s.findings %}<div class="small{{ ' text-warning' if f.warn }}"><span class="tip-plain" data-tip="{{ f.tip }}">{{ f.line }}</span>
+              {% if f.link %}<a href="{{ f.link[1] }}">{{ f.link[0] }} {{ icon('forward') }}</a>{% endif %}</div>{% endfor %}
+            {% if s.games %}<div class="small"><span class="tip-plain" data-tip="{{ s.games.tip }}">{{ s.games.line }}</span></div>{% endif %}
+            <div class="small" data-score-for="{{ s.id }}" hidden></div>
+            {% if s.readers %}<div class="text-faint small">Also read by {% for r in s.readers %}<a href="{{ url_for('accounts.account_detail', account_id=r.id) }}">{{ r.name }}</a> ({{ '{:,}'.format(r.guided) }} channel{{ '' if r.guided == 1 else 's' }} guided from here){{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
+            {% if s.is_url and s.subscribed and s.enabled %}
+            <div class="text-faint small">{% if s.refresh_interval_hours %}Refreshes every {{ s.refresh_interval_hours }}h{% if s.next_refresh_at %}, next {{ s.next_refresh_at | local_time }}{% endif %}{% else %}Refreshes with this account's sync{% endif %}</div>
+            {% endif %}
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Last refresh</span> {{ refresh_cell }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Reaches</span> {{ reach_cell }}</div>
+            <div class="pc-only small text-muted">{{ '{:,}'.format(s.entry_count or 0) }} entries · {{ '{:,}'.format(s.channel_count or 0) }} covered · {{ '{:,}'.format(s.active_here or 0) }} guided from here{% if s.extends_here %}, extends {{ '{:,}'.format(s.extends_here) }} more{% endif %}</div></td>
+          <td>{{ refresh_cell }}</td>
+          <td>{{ reach_cell }}</td>
+          <td class="num">{% if s.entry_count %}{{ '{:,}'.format(s.entry_count) }}{% else %}<span class="text-faint">0</span>{% endif %}</td>
+          <td class="num">{% if s.channel_count %}{{ '{:,}'.format(s.channel_count) }}{% else %}<span class="text-faint">0</span>{% endif %}</td>
+          <td class="num">{% if s.active_here %}{{ '{:,}'.format(s.active_here) }}{% else %}<span class="text-faint">0</span>{% endif %}
+            {% if s.extends_here %}<div class="text-faint small">extends {{ '{:,}'.format(s.extends_here) }} more</div>{% endif %}</td>
+          <td class="pc-menu row-menu">
+            <span class="menu-wrap">
+              {%- set readers_attr %}{% for r in s.readers %}{{ r.name }} ({{ '{:,}'.format(r.guided) }} channel{{ '' if r.guided == 1 else 's' }} guided from here){{ ', ' if not loop.last }}{% endfor %}{% endset %}
+              <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ s.name }}">{{ icon('more') }}</button>
+              <div class="menu">
+                {% if s.subscribed %}
+                <a class="menu-item" href="{{ url_for('accounts.epg_source_review', source_id=s.id) }}"
+                   data-tip="Channels whose name matches one in this source's file, for you to accept or reject. Nothing changes until you accept one.">Name matches {{ icon('forward') }}</a>
+                {% if n_read > 1 %}
+                <button class="menu-item" data-act="source-move" data-direction="up" data-source-id="{{ s.id }}" data-source-name="{{ s.name }}"{% if loop.index == 1 %} disabled{% endif %}
+                        data-tip="Earlier sources win a channel when more than one has listings for it. Each channel's guide is re-decided from listings already here.">Move up</button>
+                <button class="menu-item" data-act="source-move" data-direction="down" data-source-id="{{ s.id }}" data-source-name="{{ s.name }}"{% if loop.index == n_read %} disabled{% endif %}>Move down</button>
+                {% endif %}
+                {% endif %}
+                {% if not s.subscribed %}
+                <button class="menu-item" data-act="source-use" data-source-id="{{ s.id }}">Use again</button>
+                {% elif s.is_url and s.owned %}
+                <button class="menu-item" data-act="source-refresh" data-source-id="{{ s.id }}"{% if s.refreshing or not s.enabled %} disabled{% endif %}>Refresh now</button>
+                <button class="menu-item" data-act="source-edit" data-source-id="{{ s.id }}">Edit&hellip;</button>
+                {% if epg_order and not s.own_guide %}
+                <button class="menu-item" data-act="source-to-provider" data-source-id="{{ s.id }}"
+                        data-source-name="{{ s.name }}" data-has-interval="{{ 1 if s.refresh_interval_hours else '' }}"
+                        data-tip="Make it {{ epg_order.provider_name }}'s, so every account on it reads it. Nothing is downloaded again.">Move to {{ epg_order.provider_name }}&hellip;</button>
+                {% if account_type != 'xtream' %}
+                <button class="menu-item" data-act="source-account-guide" data-source-id="{{ s.id }}"
+                        data-tip="The guide that fills {{ epg_order.provider_name }}'s &quot;Provider's EPG&quot; place for this account.">Make this account's own guide</button>
+                {% endif %}
+                {% endif %}
+                <div class="sep"></div>
+                <button class="menu-item danger" data-act="source-delete" data-source-id="{{ s.id }}"
+                        data-source-name="{{ s.name }}" data-active-here="{{ s.active_here }}" data-extends-here="{{ s.extends_here }}"
+                        data-readers="{{ readers_attr }}">Delete</button>
+                {% else %}
+                {% if s.provider_owned %}
+                <button class="menu-item" data-act="source-refresh" data-source-id="{{ s.id }}"{% if s.refreshing or not s.enabled %} disabled{% endif %}>Refresh now</button>
+                {% endif %}
+                <button class="menu-item" data-act="source-stop" data-source-id="{{ s.id }}"
+                        data-source-name="{{ s.name }}" data-active-here="{{ s.active_here }}" data-extends-here="{{ s.extends_here }}"
+                        {% if not s.owned %}data-owner-name="{{ s.owner_name }}"{% endif %}
+                        {% if s.provider_owned %}data-provider-owned="1"{% endif %}
+                        data-readers="{{ readers_attr }}"
+                        data-tip="Stop using this guide on this account. Its listings go, and each channel switches to its next source.">Stop using</button>
+                {% endif %}
+              </div>
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {# Followed games read from channel names belong to no one source (dev/changelog/1726). #}
+    {% if sports_names %}<p class="card-note" id="acct-sports-names"><span class="tip-plain" data-tip="{{ sports_names.tip }}">{{ sports_names.line }}</span></p>{% endif %}
+    {% endif %}
+  </div>
+</section>
+</div>
+
+{# ── History: every sync, then everything that happened on the account ─────── #}
+<div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
+{# Sync history. The last {{ history_shown }} runs; "All N syncs" loads the rest into this
+   same card - account_logs.html and its route are retired (§17.1), so there is no page to
+   jump to. ONE markup for both breakpoints: at =<960px the row reflows to two lines with the
+   error spanning full width; no column is dropped, because the error text is the only place
+   a failed sync says WHY (§16.5 item 5 beats §9.5, §17.5 item 5). #}
+<section class="card" id="acct-sync-history">
+  <div class="card-head" id="acct-hist-head"><h2>{{ m.icon_tile('refresh', 'blue') }}Sync history{% if total_syncs %} <span class="cnt">{{ total_syncs }}</span>{% endif %}</h2>
+    {% if has_more_syncs %}
+    <div class="card-head-actions">
+      <button class="btn btn-sm" id="acct-hist-more" data-total="{{ total_syncs }}">All {{ '{:,}'.format(total_syncs) }} syncs</button>
+    </div>
+    {% endif %}
+  </div>
+  <div class="card-body" id="acct-hist-body">
+    {% if not logs %}
+    {# The empty state renders INSIDE this card, head and all (§17.3). #}
+    <div class="empty-state">{{ m.icon_tile('refresh', 'blue') }}<p><strong>No syncs yet</strong></p>
+      <p class="page-intro">This account has never been fetched.
+        Sync now runs the first one.</p></div>
+    {% else %}
+    {# One renderer for this region, in account-detail.js, fed from the JSON blob below -
+       the same shape the syncs API returns. A Jinja copy alongside the JS one is how a
+       first paint and a refresh end up disagreeing. #}
+    <div class="hist" id="acct-hist"></div>
+    {% endif %}
+  </div>
+</section>
+
+{# Activity. Derived from data the app already has - this account's own sync log, the
+   alerts about it and its blocks - never invented (§17.3, app/account_activity.py,
+   dev/changelog/1475), drawn as an Activity timeline (design/standard.md 4.9): each row's
+   chip, what happened over its detail, then when. A sync's chip is its result; every other
+   entry is a Change, or a Problem when it reports one. #}
+<section class="card" id="acct-activity">
+  <div class="card-head" id="acct-activity-head"><h2>{{ m.icon_tile('timeline', 'violet') }}Activity{% if act_total %} <span class="cnt">{{ act_total }}</span>{% endif %}</h2>
+    <div class="card-head-actions">
+      <a class="btn btn-sm" href="{{ url_for('logs.logs_page') }}">Logs <span class="arw">{{ icon('forward') }}</span></a>
+    </div>
+  </div>
+  <div id="acct-activity-body">
+    {% if not act_total %}
+    {# Two different empties: an account nothing has ever happened on, and one whose
+       history is all older than the window - the table above may list hundreds of runs. #}
+    <div class="card-body">
+    {% if total_syncs %}
+    <div class="empty-state">{{ m.icon_tile('timeline', 'violet') }}<p><strong>Nothing in the last {{ act_days }} days</strong></p>
+      <p class="page-intro">Sync history above has every sync.</p></div>
+    {% else %}
+    <div class="empty-state">{{ m.icon_tile('timeline', 'violet') }}<p><strong>Nothing has happened yet</strong></p>
+      <p class="page-intro">Activity appears here once this account has been synced.</p></div>
+    {% endif %}
+    </div>
+    {% else %}
+    {# Server-rendered, unlike the history region above: this is the page's own account
+       of what happened and it must survive with no JS. It reads the ORM rows directly -
+       Jinja's time filters want the datetimes rather than the ISO strings the JSON carries. #}
+    <p class="card-note">The last {{ act_days }} days on this account: its syncs, the alerts about it, the times it or one of its logins was blocked and the last time each host and login was turned on or off. Sync history above has every sync.</p>
+    <div class="toolbar list-bar">{{ m.history_chips(act_chips) }}</div>
+    {% if not act_entries %}
+    <p class="card-note">Nothing here for that filter.</p>
+    {% else %}
+    <ul class="act-list">
+      {% for e in act_entries %}
+      {% if e.kind == 'sync' %}
+      {% set log = e.obj %}
+      {% set running = not log.status or log.status == SYNC_LOG.IN_PROGRESS %}
+      <li class="act-row">
+        <span class="act-lead">
+          {%- if running %}{{ m.status_badge('b-running', 'Sync') }}
+          {%- elif log.status == SYNC_LOG.SUCCESS %}{{ m.status_badge('b-done', 'Sync') }}
+          {%- elif log.status == SYNC_LOG.PARTIAL %}{{ m.status_badge('b-warn', 'Sync') }}
+          {%- elif log.status == SYNC_LOG.ERROR %}{{ m.status_badge('b-fail', 'Problem') }}
+          {%- elif log.status in (SYNC_LOG.CANCELLED, SYNC_LOG.SKIPPED) %}{{ m.status_badge('b-neutral', 'Sync') }}
+          {%- else %}{{ m.status_badge('b-neutral', log.status) }}{% endif -%}
+        </span>
+        <div class="row-main">
+          <div class="row-name">
+            {% if running %}Sync started.
+            {% elif log.status == SYNC_LOG.SUCCESS %}Sync finished: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({% if log.channels_added %}<a href="{{ new_channels_url }}">{{ '{:,}'.format(log.channels_added) }} added</a>{% else %}<span class="text-faint">0 added</span>{% endif %}, {% if log.channels_removed %}<a href="{{ removed_channels_url }}">{{ '{:,}'.format(log.channels_removed) }} removed</a>{% else %}<span class="text-faint">0 removed</span>{% endif %}){% endif %}{{ skipped_clause(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries{% if log.completed_at and log.started_at %} in {{ (log.completed_at - log.started_at).total_seconds() | duration }}{% endif %}.{% if log.error_message %} {{ log.error_message }}{% endif %}
+            {% elif log.status == SYNC_LOG.PARTIAL %}Sync finished with gaps: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({% if log.channels_added %}<a href="{{ new_channels_url }}">{{ '{:,}'.format(log.channels_added) }} added</a>{% else %}<span class="text-faint">0 added</span>{% endif %}, {% if log.channels_removed %}<a href="{{ removed_channels_url }}">{{ '{:,}'.format(log.channels_removed) }} removed</a>{% else %}<span class="text-faint">0 removed</span>{% endif %}){% endif %}{{ skipped_clause(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries. {{ log.error_message or 'Part of the import did not complete.' }}
+            {% elif log.status == SYNC_LOG.ERROR %}Sync failed. {{ log.error_message or 'No reason was recorded.' }}
+            {% elif log.status == SYNC_LOG.CANCELLED %}Sync cancelled before it finished.
+            {% elif log.status == SYNC_LOG.SKIPPED %}{# Not "skipped": since dev/changelog/941 most SKIPPED
+               rows are a deferral with a retry queued, and the stored message says which of the
+               two this one is. #}Sync did not run. {{ log.error_message or 'No reason was recorded.' }}
+            {% else %}{{ log.status }}
+            {% endif %}
+          </div>
+          {# Only when something changed: a line on every sync saying nothing moved is noise,
+             and an untracked diff (None) has nothing true to say. #}
+          {% set cats = log.category_changes() if log.status in (SYNC_LOG.SUCCESS, SYNC_LOG.PARTIAL) else none %}
+          {% if cats and cats.added %}<div class="row-sub">New categories: {{ category_list(cats.added, account.id) }}</div>{% endif %}
+          {% if cats and cats.removed %}<div class="row-sub">Categories gone: {{ category_list(cats.removed, account.id) }}</div>{% endif %}
+        </div>
+        <div class="act-when">{{ log.started_at | local_time }}</div>
+      </li>
+      {% elif e.kind == 'alert' %}
+      {# An alert about this account, named as the Alerts page names it; its state is in the
+         time line, so a cleared or dismissed one still reads as history. #}
+      <li class="act-row">
+        <span class="act-lead">{% if e.dot in ('bad', 'warn') %}{{ m.status_badge('b-fail' if e.dot == 'bad' else 'b-warn', 'Problem') }}{% else %}{{ m.status_badge('b-neutral', 'Alert') }}{% endif %}</span>
+        <div class="row-main">
+          <div class="row-name">{{ e.obj.title }}</div>
+          {% if e.obj.body %}<div class="row-sub">{{ e.obj.body }}</div>{% endif %}
+          {% if e.cleared %}<div class="row-sub text-faint">Cleared itself {{ e.obj.dismissed_at | local_time }}</div>{% elif e.dismissed %}<div class="row-sub text-faint">Dismissed</div>{% endif %}
+        </div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% elif e.kind == 'block' %}
+      {# A block is the user's own choice, not a problem. A block tied to a recording reads
+         that recording's window (app/account_blocks.py). #}
+      <li class="act-row">
+        <span class="act-lead">{{ m.status_badge('b-neutral', 'Change') }}</span>
+        <div class="row-main">
+          <div class="row-name">
+            {%- if e.recording %}Blocked for the recording <a href="{{ url_for('recordings.recording_detail', recording_id=e.recording.id) }}">{{ e.recording.name }}</a>
+            {%- elif e.obj.recording_id %}Blocked for a recording that has since been deleted
+            {%- else %}Blocked{% endif %}
+            {%- if e.start and e.no_end %} from {{ e.start | local_time }} until you unblock it
+            {%- elif e.start and e.stop %} from {{ e.start | local_time }} until {{ e.stop | local_time }}{% endif %}
+            {%- if e.obj.slots %}, {{ e.obj.slots }} of its connections{% endif %}.
+            {%- if e.active %} Still in force.{% endif %}
+          </div>
+        </div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% elif e.kind == 'login_block' %}
+      {# A block on a login this account holds (app/account_blocks.py, dev/changelog/1672). #}
+      <li class="act-row">
+        <span class="act-lead">{{ m.status_badge('b-neutral', 'Change') }}</span>
+        <div class="row-main">
+          <div class="row-name">Login "{{ e.login }}" blocked from {{ e.start | local_time }} {% if e.no_end %}until you unblock it{% else %}until {{ e.stop | local_time }}{% endif %}.{% if e.active %} Still in force.{% endif %}</div>
+        </div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% elif e.kind == 'stream_check' %}
+      {# A finished stream check (app/stream_check.py): its headline and count, and the
+         channel that played or the reasons none did. #}
+      <li class="act-row">
+        <span class="act-lead">{% if e.dot in ('bad', 'warn') %}{{ m.status_badge('b-fail' if e.dot == 'bad' else 'b-warn', 'Problem') }}{% else %}{{ m.status_badge('b-done', 'Stream check') }}{% endif %}</span>
+        <div class="row-main">
+          <div class="row-name">{{ e.view.title }}: {{ e.view.summary | lower }}.</div>
+          {% if e.view.rows %}<div class="row-sub">{% for r in e.view.rows %}{{ r.name }}: {{ r.words }}{{ '; ' if not loop.last }}{% endfor %}</div>{% endif %}
+        </div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% elif e.kind == 'switch' %}
+      {# A host, login or login's own host the user turned on or off
+         (account_links.set_host_enabled / set_login_enabled / set_login_host_enabled): the
+         user's own choice. Named as the row is now; a sync that makes the row name another
+         host or login clears the time, so the line never names one the user did not switch.
+         Not "the playlist's": that mark can move to another row after the flip. #}
+      <li class="act-row">
+        <span class="act-lead">{{ m.status_badge('b-neutral', 'Change') }}</span>
+        <div class="row-main">
+          <div class="row-name">{% if e.what == 'host' %}Host <code>{{ e.name }}</code> turned {{ 'on' if e.on else 'off' }}.{% elif e.what == 'login_host' %}Host <code>{{ e.name }}</code> on login "{{ e.login }}" turned {{ 'on' if e.on else 'off' }}.{% elif e.what == 'login' %}Login "{{ e.name }}" turned {{ 'on' if e.on else 'off' }} for this account.{% else %}A switch of an unknown kind ({{ e.what }}) moved.{% endif %}</div>
+          <div class="row-sub">{{ 'New streams can use it.' if e.on else "New streams don't use it." }}</div>
+        </div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% else %}
+      {# Every kind app/account_activity.py::KINDS names is rendered above; a new one shows
+         its name here rather than vanishing. #}
+      <li class="act-row">
+        <span class="act-lead">{{ m.status_badge('b-neutral', 'Change') }}</span>
+        <div class="row-main"><div class="row-name">{{ e.kind }}</div></div>
+        <div class="act-when">{{ e.ts | local_time }}</div>
+      </li>
+      {% endif %}
+      {% endfor %}
+    </ul>
+    {% if act_more %}
+    <div class="rl-more">
+      <a class="btn btn-sm" data-hist-more="1" href="{{ act_more_url }}">
+        {%- if act_more > act_page %}Show {{ act_page }} more of {{ act_more }}{% else %}Show {{ act_more }} more{% endif -%}
+      </a>
+    </div>
+    {% endif %}
+    {% endif %}
+    {% endif %}
+  </div>
+</section>
+</div>
+
+{# ── Settings (design/standard.md 4.14): one list, a band per subject, Basic and Advanced at
+     its top, drawn by account-detail.js from #acct-settings-data. One Save keeps the whole tab
+     (dev/changelog/2075); leaving with changes not saved asks first. ─────────────────── #}
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+<section class="card setlist" id="acct-settings" data-view="{{ settings_view }}">
+  <div class="card-head"><h2 id="acct-settings-head">{{ m.icon_tile('nav-settings', 'blue') }}Settings for {{ account.name }}</h2>
+    <div class="card-head-actions">
+      <button type="button" class="btn btn-sm btn-primary" id="acct-set-save" disabled>Save</button>
+    </div>
+  </div>
+  <p class="card-note">A setting left at its default follows <a href="{{ url_for('settings.settings') }}">Settings</a>. Changes are kept when you press Save.</p>
+  <div id="acct-settings-body"></div>
+  <p class="set-foot" id="acct-set-dates">Added {{ settings_form.added or '-' }}{% if settings_form.updated %} · Updated {{ settings_form.updated }}{% endif %}</p>
+</section>
 </div>
 {% endblock %}
 
 {% block scripts %}
 {# What a sync can change, as data: account-detail.js reads it at load and again after each
    refresh, which swaps this element with the regions above. The history rows are drawn
-   from `logs` by the page's one history renderer, so the status bar and the history come
+   from `logs` by the page's one history renderer, so the header and the history come
    from one render and cannot disagree. `syncSig` is the accounts.sync_signature() this page
    was read at, compared against /api/nav-status's account_sync (dev/changelog/1152). #}
 <script type="application/json" id="acct-state">{{ {
+  'name': account.name,
+  'maxConnections': settings.max_connections,
   'status': account.status,
   'channels': account.channel_count or 0,
   'epg': account.epg_entry_count or 0,
@@ -1103,13 +1112,14 @@
   'syncPrompt': sync_prompt,
   'syncSig': sync_sig,
 } | tojson }}</script>
+{# The Settings tab's values (routes/accounts.py::_settings_form): the account's URLs masked,
+   its password never, only whether one is stored. #}
+<script type="application/json" id="acct-settings-data">{{ settings_form | tojson }}</script>
+<script type="application/json" id="acct-layout-data">{{ {'sections': layout.sections, 'cols': layout.cols, 'names': layout.names, 'key': layout.key, 'pref': layout.pref, 'pref_phone': layout.pref_phone} | tojson }}</script>
 <script>
 window.ACCOUNT_DETAIL = {
   id: {{ account.id }},
-  name: {{ account.name | tojson }},
   accountType: {{ account_type | tojson }},
-  sections: {{ sections | tojson }},
-  sectionPref: {{ section_pref | tojson }},
   xtreamDebug: {{ 'true' if xtream_debug else 'false' }},
   browseUrl: {{ url_for('channels.channel_browser', **{'f.acct': account.id}) | tojson }},
   accountsUrl: {{ url_for('accounts.accounts_list') | tojson }},
@@ -1117,7 +1127,6 @@ window.ACCOUNT_DETAIL = {
   hostCount: {{ hosts | length }},
   sourceHours: {{ source_hours_choices | list | tojson }},
   epgProvider: {{ ({'id': epg_order.provider_id, 'name': epg_order.provider_name} if epg_order else none) | tojson }},
-  maxConnections: {{ settings.max_connections }},
 };
 </script>
 <script src="{{ url_for('static', filename='js/account-modal.js') }}"></script>
