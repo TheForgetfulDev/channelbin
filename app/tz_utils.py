@@ -7,6 +7,15 @@ log = logging.getLogger(__name__)
 
 UTC = ZoneInfo('UTC')
 _FALLBACK_TZ = 'America/New_York'
+#: The day ESPN's scoreboard answers for `dates=YYYYMMDD` is a US Eastern day: a 7 PM ET game
+#: is in its Eastern day although its UTC date is the next (measured 2026-12-17,
+#: DESIGN-sports-data.md 19.1). A fact about ESPN's API, never a display timezone.
+ESPN_DAY_TZ = ZoneInfo('America/New_York')
+
+
+def espn_day(dt_utc: datetime):
+    """The ESPN scoreboard day a naive-UTC instant falls in."""
+    return dt_utc.replace(tzinfo=UTC).astimezone(ESPN_DAY_TZ).date()
 
 
 def get_display_tz() -> ZoneInfo:

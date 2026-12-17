@@ -166,8 +166,10 @@ and hands them to whatever you already use to watch them.
 **Sports schedules**
 
 - Follow a league or specific teams and see who is playing, when and where for the next three weeks,
-  in your own timezone. Schedule data comes from [TheSportsDB](https://www.thesportsdb.com/); ChannelBin
-  fetches it for you, slowly and only for what you follow, and ships none of it.
+  in your own timezone. Schedule data comes from [TheSportsDB](https://www.thesportsdb.com/), with
+  [ESPN](https://www.espn.com/) kept beside it for the leagues ESPN has; ChannelBin fetches both for
+  you, slowly and only for what you follow, and ships none of it. ESPN can be turned off for every
+  league in Settings, or for one league on its page.
 - Each game is matched to the listings in your own guide that carry it, with the reason for every
   match and a Remove button that asks why and how far (this game, its league, its sport or every
   game), so a league's page says where a game is on and lets you record it

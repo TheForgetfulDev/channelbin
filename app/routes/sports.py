@@ -312,6 +312,27 @@ def set_feed_channel(league_id):
     return jsonify({'success': True, 'cut': _cut_unserved(before)})
 
 
+@sports_bp.route('/api/sports/leagues/<int:league_id>/espn', methods=['PUT'])
+def set_league_espn(league_id):
+    """A person's switch for asking ESPN about this league (app/sports_espn.py, dev/changelog/2066).
+    Off stops its ESPN calls and hides its ESPN facts; on registers its days and wakes the worker."""
+    from .. import sports_espn
+    from ..config import load_config
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get('enabled'), bool):
+        return jsonify({'error': 'enabled must be true or false.'}), 400
+    league = db.session.get(SportsLeague, league_id)
+    if league is None:
+        return jsonify({'error': 'That league no longer exists.'}), 404
+    if sports_espn.league_spec(league) is None:
+        return jsonify({'error': 'ESPN is not asked about this league.'}), 409
+    if not sports_espn.set_league_enabled(league_id, data['enabled'], load_config()):
+        return jsonify({'error': 'That league no longer exists.'}), 404
+    if data['enabled']:
+        sports_data.ensure_worker()
+    return jsonify({'success': True})
+
+
 @sports_bp.route('/api/sports/up-next', methods=['PUT'])
 def set_up_next():
     """Turn an Up next channel on the output feed on or off: a league's (`league_id`), or the one

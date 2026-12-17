@@ -64,7 +64,9 @@
       <li><strong>Update log</strong>: ChannelBin keeps the schedule current with a few calls to TheSportsDB a day, each
       asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record
       is recording, or a sports channel is playing, is also asked for every 30 minutes from 2 hours before it until it
-      ends, so a change made during it is seen. The log shows what it asked for and what came back.</li>
+      ends, so a change made during it is seen. The log shows what it asked for and what came back. For a league
+      ESPN has, ChannelBin also keeps a copy of ESPN's schedule for each day of your guide, and the log lists those
+      calls too.</li>
     </ul>
     <p>The list of leagues goes to another league, or to every league at once, and keeps the order you sort it in.
     Customize this page arranges the {{ many }} tab's cards, the same for every league.</p>
@@ -190,6 +192,7 @@
         {% endif %}
         <div class="srow"><span class="sk">Schedule</span><span class="sv sp-plain">{{ message }}</span></div>
         <div class="srow"><span class="sk">Start times</span><span class="sv sp-plain">{{ trust[0] }}{% if trust[1] %}<span class="sp-sub">{{ trust[1] }}</span>{% endif %}</span></div>
+        <div class="srow"><span class="sk">ESPN</span><span class="sv sp-plain">{{ espn.words }}</span></div>
         <div class="srow"><span class="sk">Added</span><span class="sv">{{ added }}</span></div>
       </div>
     </div>
@@ -246,6 +249,17 @@
       {% for k, v in auto.standing %}<div class="srow"><span class="sk">{{ k }}</span><span class="sv sp-plain">{{ v }}</span></div>{% endfor %}
     </div>
     {% endif %}
+  </div>
+  {#- ESPN, the second source beside TheSportsDB (app/sports_espn.py, dev/changelog/2066): a person's
+      switch for this league, under the switch for every league in Settings. -#}
+  <div class="set-block" data-tier="advanced" id="sp-espn">
+    <div class="band"><span class="band-name">ESPN</span></div>
+    <p class="card-note sp-block-note">ChannelBin keeps a copy of ESPN's schedule beside TheSportsDB's for each day of your guide, ties each of ESPN's {{ many }} to TheSportsDB's, and says how many {{ many }} ESPN lists that TheSportsDB has not sent. Everything that uses TheSportsDB works with it off.</p>
+    <div class="card-settings">
+      <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Ask ESPN about {{ league.name }}</span> <span class="tier-badge">Advanced</span></div>
+        <div class="fl-desc">{{ espn.words }}{% if not espn.all_on and espn.has_path %} <a href="{{ url_for('settings.settings', q='espn') }}">Settings {{ icon('forward') }}</a>{% endif %}</div></div>
+        <div class="fr-side"><div class="fr-ctl">{% if espn.has_path %}<label class="switch"><input type="checkbox" data-act="espn" aria-label="Ask ESPN about {{ league.name }}"{{ ' checked' if espn.on else '' }}{{ ' disabled' if not espn.all_on else '' }}><span class="knob"></span></label>{% endif %}</div></div></div>
+    </div>
   </div>
 </section>
 </div>
@@ -477,8 +491,35 @@
   {%- endif %}
   <div class="card-foot"><span>{{ message }}</span><a class="card-foot-link" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a></div>
 </section>
+{#- What ChannelBin last asked ESPN for this league, newest first (app/sports_espn.py): the same table. -#}
+<section class="card band-list" id="sp-espn-updates">
+  <div class="card-head">
+    <h2>{{ icon_tile('refresh', 'violet') }}ESPN updates{% if espn.updates %} <span class="cnt">{{ espn.updates | length }}</span>{% endif %}</h2>
+    <p class="card-note">The latest calls ChannelBin made to ESPN for this league, newest first: what it asked for and what came back.</p>
+  </div>
+  {%- if espn.updates %}
+  <div class="table-scroll">
+    <table class="tbl pcard">
+      <thead><tr><th>When</th><th>What it asked for</th><th>Result</th><th>Note</th></tr></thead>
+      <tbody>
+        {%- for u in espn.updates %}
+        <tr>
+          <td class="log-when">{{ u.when }}</td>
+          <td class="pc-main"><div class="row-name">{{ u.what }}</div>
+            <div class="row-sub pc-only">{{ u.when }}{% if u.note %} · {{ u.note }}{% endif %}</div></td>
+          <td class="pc-chips">{% if u.badge %}<span class="badge {{ u.badge[0] }}">{{ u.badge[1] }}</span>{% else %}<span class="text-faint pc-desk">-</span>{% endif %}</td>
+          <td class="log-note">{{ u.note }}</td>
+        </tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+  </div>
+  {%- else %}
+  <div class="empty-state">{{ icon_tile('refresh', 'violet') }}<p><strong>Not asking ESPN</strong></p><p class="text-muted small">{{ espn.words }}</p></div>
+  {%- endif %}
+</section>
 </div>
-<div class="sp-credit">Schedule data from <a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>.</div>
+<div class="sp-credit">Schedule data from <a href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB</a>{% if espn.shown %} and <a href="https://www.espn.com/" target="_blank" rel="noopener">ESPN</a>{% endif %}.</div>
 </div>
 </div>
 {# Record and Edit recording open the SAME schedule dialog the TV Guide opens, through

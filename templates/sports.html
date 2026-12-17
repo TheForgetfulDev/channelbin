@@ -74,6 +74,20 @@
   </div>
   {%- endif %}
 {%- endif %}
+{#- ESPN, the second source, while it is paused, slowed or changed shape (sports_espn.banner()):
+    its own banner, since TheSportsDB's schedules go on working through it. -#}
+{%- if espn_banner %}
+  <div class="notice-banner notice-banner-warn" id="sp-espn-banner">
+    <div class="notice-banner-body">
+      <div class="notice-banner-title">{{ espn_banner.title }}</div>
+      <div class="notice-banner-sub">{{ espn_banner.sub }}</div>
+    </div>
+    {%- if espn_banner.settings %}
+    <a class="btn btn-sm" href="{{ url_for('settings.settings', q='espn') }}"
+       data-tip="Whether ChannelBin asks ESPN at all, and how far apart its calls are.">Settings {{ icon('forward') }}</a>
+    {%- endif %}
+  </div>
+{%- endif %}
 </div>
 
 <div class="lp-wrap">

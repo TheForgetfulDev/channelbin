@@ -601,6 +601,8 @@ sports_data:                             # the schedules on the Sports Schedules
   horizon_days: 21                       # how far ahead a schedule is kept
   history_keep_days: 30                  # how long a past game is kept
   download_images: true                  # a matched recording's poster and background, for media servers
+  espn_enabled: true                     # keep ESPN's schedule beside TheSportsDB's; off, ESPN is never called
+  espn_call_spacing_seconds: 3           # between calls to ESPN, plus or minus a second
   game_times:                            # which time a game goes by when TheSportsDB and the guide disagree
     go_by: tsdb                          # tsdb, guide or both (cover both times)
     cover_both_minutes: 90               # under both: starts this far apart or closer are one recording

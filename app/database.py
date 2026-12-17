@@ -4578,6 +4578,11 @@ class SportsLeague(db.Model):
     # channels carry on the output feed (output_feed.logo_url, dev/changelog/1857). The download is
     # the sports_images row for this address, as a team's badge's is.
     badge_url = db.Column(db.Text)
+    # A person's switch: ask ESPN about this league (app/sports_espn.py, DESIGN-sports-data.md 19,
+    # dev/changelog/2066). On by default; read only where the league has an ESPN path and ESPN is on
+    # for the whole install (`sports_data.espn_enabled`). Off, its ESPN calls stop and its ESPN facts
+    # are not used or shown. Written only by sports_espn.set_league_enabled().
+    espn_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
 
 
 class SportsLeagueCategory(db.Model):
@@ -5216,6 +5221,136 @@ class SportsState(db.Model):
     # The matcher's last run, and a sentence on what it did or what it is waiting for (6.6).
     last_match_at        = db.Column(db.DateTime)
     match_note           = db.Column(db.Text)
+
+
+# An outside source's copy of a game, beside TheSportsDB's (DESIGN-sports-data.md 19, dev/changelog/2066).
+# ESPN is the only source built; every table below is keyed by `source` so a third needs no schema change.
+SPORTS_SOURCE_ESPN = 'espn'
+# One more outcome beside TheSportsDB's (19.8): JSON whose shape no longer reads as a schedule.
+SPORTS_FETCH_CHANGED = 'changed'
+# What a source fetch asks for: one US Eastern day of a league, or a racing series' season.
+SOURCE_FETCH_DAY = 'day'
+SOURCE_FETCH_SEASON = 'season'
+# What ESPN says about a game right now (19.6), ChannelBin's own words, every branch naming each.
+SOURCE_GAME_SCHEDULED = 'scheduled'
+SOURCE_GAME_IN_PROGRESS = 'in_progress'
+SOURCE_GAME_FINAL = 'final'
+SOURCE_GAME_POSTPONED = 'postponed'
+SOURCE_GAME_CANCELED = 'canceled'
+SOURCE_GAME_DELAYED = 'delayed'
+SOURCE_GAME_UNKNOWN = 'unknown'
+# How a source game is tied to a TheSportsDB game (19.3), best first.
+SOURCE_TIE_TEAMS = 'teams'
+SOURCE_TIE_ONE_TEAM = 'one_team'
+SOURCE_TIE_SESSION = 'session'
+
+
+class SportsSourceGame(db.Model):
+    """One game as an outside source lists it, tied to at most one TheSportsDB game by its event id
+    (never the local sports_events.id, which is reissued). Written only by app/sports_espn.py. The
+    parser keeps a list of what it reads, so no score ever reaches a column (19.7)."""
+    __tablename__ = 'sports_source_games'
+    __table_args__ = (
+        db.UniqueConstraint('source', 'source_id', 'session', name='uq_sports_source_games_id'),
+        db.Index('ix_sports_source_games_tie', 'source', 'tsdb_event_id', unique=True,
+                 sqlite_where=db.text('tsdb_event_id IS NOT NULL')),
+        db.Index('ix_sports_source_games_league_start', 'league_id', 'start_at'),
+    )
+    id              = db.Column(db.Integer, primary_key=True)
+    source          = db.Column(db.String(16), nullable=False)
+    source_id       = db.Column(db.String(32), nullable=False)
+    league_id       = db.Column(db.Integer, db.ForeignKey('sports_leagues.id'), nullable=False)
+    # '' for a matchup; a racing session's kind and number ('practice 1', 'qualifying', 'race'), one
+    # row per session (sports_match.SESSION_* words).
+    session         = db.Column(db.String(32), nullable=False, default='', server_default=db.text("''"))
+    start_at        = db.Column(db.DateTime, nullable=False)
+    name            = db.Column(db.String(255), nullable=False)
+    home_team_id    = db.Column(db.String(32))
+    away_team_id    = db.Column(db.String(32))
+    home_name       = db.Column(db.String(255))
+    away_name       = db.Column(db.String(255))
+    venue           = db.Column(db.String(255))
+    city            = db.Column(db.String(255))
+    state           = db.Column(db.String(16), nullable=False)
+    state_seen_at   = db.Column(db.DateTime, nullable=False)
+    # The source's own status name, kept only when it could not be read (state unknown).
+    raw_status      = db.Column(db.String(64))
+    # JSON [{name, kind, market}], kind TV / Streaming / Radio, market National / Home / Away.
+    networks        = db.Column(db.Text, nullable=False, default='[]', server_default=db.text("'[]'"))
+    season_kind     = db.Column(db.String(16))
+    first_seen      = db.Column(db.DateTime, nullable=False)
+    last_seen       = db.Column(db.DateTime, nullable=False)
+    # The queue row (its target) whose answer last listed this game. Only that row's next good
+    # answer can mark it missing, so a game ESPN files under another day than its start's is never
+    # read as gone by the day its start falls in.
+    listed_by       = db.Column(db.String(64))
+    # Missing from a good answer of the row that listed it: kept MISSING_KEEP_DAYS, since a game that
+    # moved days would otherwise lose its tie.
+    missing_since   = db.Column(db.DateTime)
+    tsdb_event_id   = db.Column(db.Integer)
+    tie_kind        = db.Column(db.String(16))
+    # The tie, or why there is none, as a sentence a person reads.
+    tie_reason      = db.Column(db.Text)
+
+
+class SportsSourceTeam(db.Model):
+    """A team as a source names it, and the TheSportsDB team it was learned to be (19.3 step 2). The
+    names come with every game, so this table costs no calls."""
+    __tablename__ = 'sports_source_teams'
+    __table_args__ = (db.UniqueConstraint('source', 'league_id', 'source_team_id', name='uq_sports_source_teams_id'),)
+    id             = db.Column(db.Integer, primary_key=True)
+    source         = db.Column(db.String(16), nullable=False)
+    league_id      = db.Column(db.Integer, db.ForeignKey('sports_leagues.id'), nullable=False)
+    source_team_id = db.Column(db.String(32), nullable=False)
+    names          = db.Column(db.Text, nullable=False, default='[]', server_default=db.text("'[]'"))
+    tsdb_team_id   = db.Column(db.Integer)
+    # The game the TheSportsDB team was learned from, as a sentence.
+    learned_from   = db.Column(db.Text)
+
+
+class SportsSourceFetch(db.Model):
+    """One thing a source is asked, its own queue beside sports_fetches (which is TheSportsDB's alone,
+    and read as such by every page). Same columns and meaning: NULL last_at never run, NULL next_due_at
+    nothing left to ask. Written only by app/sports_espn.py."""
+    __tablename__ = 'sports_source_fetches'
+    id             = db.Column(db.Integer, primary_key=True)
+    source         = db.Column(db.String(16), nullable=False)
+    # `espn:<league id>:<YYYYMMDD>` for a day, `espn:<league id>:<YYYY>` for a season.
+    target         = db.Column(db.String(64), nullable=False, unique=True)
+    kind           = db.Column(db.String(16), nullable=False)
+    league_id      = db.Column(db.Integer, db.ForeignKey('sports_leagues.id'), nullable=False, index=True)
+    next_due_at    = db.Column(db.DateTime, index=True)
+    last_at        = db.Column(db.DateTime)
+    outcome        = db.Column(db.String(16))
+    reason         = db.Column(db.Text)
+    row_count      = db.Column(db.Integer)
+    dropped_count  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    failing_since  = db.Column(db.DateTime)
+
+
+class SportsSourceState(db.Model):
+    """A source's own pace, one row per source (19.5): TheSportsDB's is sports_state. Stored so a
+    restart cannot burst, and so a refused source never slows the other."""
+    __tablename__ = 'sports_source_state'
+    id               = db.Column(db.Integer, primary_key=True)
+    source           = db.Column(db.String(16), nullable=False, unique=True)
+    next_call_at     = db.Column(db.DateTime)
+    last_call_at     = db.Column(db.DateTime)
+    backoff_seconds  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    clean_calls      = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # Refusals in a row; five pause the source (19.8).
+    refusals         = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # While paused, one call at the end of each pause sees whether it answers again.
+    paused_until     = db.Column(db.DateTime)
+    pause_seconds    = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # The last refusal's words, and when the refusals began, for the banner.
+    refused_since    = db.Column(db.DateTime)
+    refused_reason   = db.Column(db.Text)
+    # The last answer whose shape changed, and what went dark (19.8), shown for a day.
+    changed_at       = db.Column(db.DateTime)
+    changed_note     = db.Column(db.Text)
+    # When the days asked were last brought up to date with today and the guide's reach.
+    planned_at       = db.Column(db.DateTime)
 
 
 class SportsEvent(db.Model):

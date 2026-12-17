@@ -11,10 +11,10 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_
 
-from . import channel_avoids, db, game_check, sports_match, sports_skips, sports_words
+from . import channel_avoids, db, game_check, sports_espn, sports_match, sports_skips, sports_words
 from .database import (
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
-    SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
+    SPORTS_FETCH_CHANGED, SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
     SPORTS_KIND_TEAM, SPORTS_KIND_TEAM_NEXT,
     SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_STRONG, EPGEntry, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory, SportsState, SportsTeam,
 )
@@ -57,6 +57,8 @@ RESULTS = {
     SPORTS_FETCH_RATE_LIMITED: ('b-warn', 'Slowed down'),
     SPORTS_FETCH_CAPPED: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
     SPORTS_FETCH_CAPPED_PAST: ('b-warn', f'Cut at {ROUND_ROW_CAP}'),
+    # ESPN's answer no longer reads as a schedule (sports_espn, DESIGN-sports-data.md 19.8).
+    SPORTS_FETCH_CHANGED: ('b-warn', 'Changed'),
 }
 #: The latest queue rows Schedule updates shows. Team lookups only show when one has a problem.
 UPDATES_SHOWN = 12
@@ -935,6 +937,7 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
                          'autocheck': 'Automatic health checks', 'guidecheck': 'Last guide check',
                          'providers': PROVIDERS_TITLE, 'about': 'This league'},
         'league_url': f'https://www.thesportsdb.com/league/{league.tsdb_id}',
+        'espn': sports_espn.league_view(league, cfg, bool(follows), now, tz, h24, many),
     }
 
 # ---------------------------------------------------------------------------
@@ -1144,6 +1147,7 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
     banner = _banner(list(statuses.values()), fetches, follows, state, settings, now, tz, h24)
     return {
         'banner': banner if banner is None or banner['tone'] != 'ok' else None,
+        'espn_banner': sports_espn.banner(cfg, now, tz, h24),
         # Up to date is said where the events are, not as a banner over every visit.
         'up_to_date': f"{banner['title']} {banner['sub']}" if banner is not None and banner['tone'] == 'ok' else '',
         'followed_count': len(followed),

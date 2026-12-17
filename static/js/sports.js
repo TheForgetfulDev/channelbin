@@ -27,7 +27,8 @@
   // other column keeps its place (outerHTML replaces a node where it stands).
   const REGIONS = ON_LEAGUE
     ? ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-setsum', '#sp-autosum',
-       '#sp-guidecheck', '#sp-providers', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates']
+       '#sp-guidecheck', '#sp-providers', '#sp-about', '#sp-settings', '#sp-feed', '#sp-matching', '#sp-updates',
+       '#sp-espn-updates']
     : ['#sp-head', '#sp-notices', '#lp-all', '#lp-tiles', '#sp-stats', '#sp-games', '#sp-soon', '#sp-quiet',
        '#sp-providers', '#sp-kept', '#sp-settings'];
   // The cards that read a games link's address (?games=, ?every=, ?scope=): the games, and what
@@ -931,6 +932,13 @@
       .catch((err) => { showToast(err.message, { type: 'error' }); return refresh(); });
   }
 
+  /* Whether ESPN is asked about this league (app/sports_espn.py, dev/changelog/2066). */
+  function saveEspn(enabled) {
+    return jsonFetch(`/api/sports/leagues/${leagueId()}/espn`, { method: 'PUT', body: JSON.stringify({ enabled }) })
+      .then(() => { showToast('Saved.', { type: 'success' }); return refresh(); })
+      .catch((err) => { showToast(err.message, { type: 'error' }); return refresh(); });
+  }
+
   /* ---- Game time settings (mockup 58, dev/changelog/1630) ---------------------------------
      Each control saves on change, like the IPTV Output page's settings; the swap then draws the
      rows the answer shows. On a league page an empty choice or box is the default again. */
@@ -965,6 +973,8 @@
     if (feed) saveFeedChannel(Number(feed.dataset.team), feed.checked);
     const upNext = e.target.closest('input[data-act="up-next"]');
     if (upNext) saveUpNext(upNext.checked);
+    const espn = e.target.closest('input[data-act="espn"]');
+    if (espn) saveEspn(espn.checked);
   });
 
   /* ---- The rest of On your IPTV output (design/standard.md 4.8) ----------------------------
