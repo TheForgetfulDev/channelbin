@@ -6234,6 +6234,25 @@ def _m185_channel_list_copies(conn, cur):
     conn.commit()
 
 
+def _m188_standing_index_lineups(conn, cur):
+    """channels: ix_channels_standing also holds lineup_place, stream_carried and
+    provider_channel_id, the columns the standing breakdown reads once an owner has a
+    lineup, so it covers the breakdown again (dev/changelog/2056).
+
+    Asked of the index's own SQL, as migration 88 does, so a re-run does not rebuild it."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if not {'lineup_place', 'stream_carried', 'provider_channel_id'} <= have:
+        return
+    standing = cur.execute("SELECT sql FROM sqlite_master WHERE type = 'index' "
+                           "AND name = 'ix_channels_standing'").fetchone()
+    if standing is None or 'stream_carried' not in (standing[0] or ''):
+        cur.execute('DROP INDEX IF EXISTS ix_channels_standing')
+        cur.execute('CREATE INDEX ix_channels_standing ON channels '
+                    '(hidden, in_guide, url_normalizable, account_id, health_score, '
+                    'is_duplicate_loser, lineup_place, stream_carried, provider_channel_id)')
+    conn.commit()
+
+
 def _m186_show_uncarried(conn, cur):
     """providers.hide_uncarried becomes providers.show_uncarried, each value turned around, so
     the column reads the way its setting does on screen ("Show channels not on your
@@ -6696,6 +6715,8 @@ SCHEMA_MIGRATIONS = [
           'reads as its setting does', _m186_show_uncarried),
     (187, 'lineup_conversions + account_stat_days.lineup_id: an account that is really a '
           'curated list becomes a lineup', _m187_list_accounts),
+    (188, 'channels: ix_channels_standing holds the lineup columns, so it covers the standing '
+          'breakdown again once a lineup exists', _m188_standing_index_lineups),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

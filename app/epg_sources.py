@@ -1721,10 +1721,21 @@ def active_counts_by_accounts(account_ids) -> dict[int, dict[int, int]]:
         return {}
     out: dict[int, dict[int, int]] = {}
     for aid in chunked(account_ids, 500):
+        # One account: its own rows first, through the account index. Several: the provider
+        # channels that have a guide first (a fraction of the table), then their rows. Left
+        # to itself SQLite reads every row of every account asked about either way, since
+        # nothing tells it how few channels have a guide: 112 ms against 30 ms on prod's
+        # 298,040 rows, and 6 ms against 16 ms for one account (dev/changelog/2056).
+        if len(aid) == 1:
+            of_accounts = Channel.account_id.in_(aid)
+            guided = ProviderChannel.epg_source_id.isnot(None)
+        else:
+            of_accounts = (Channel.account_id + 0).in_(aid)
+            guided = func.unlikely(ProviderChannel.epg_source_id.isnot(None))
         rows = (db.session.query(Channel.account_id, ProviderChannel.epg_source_id,
                                  func.count(func.distinct(ProviderChannel.id)))
                 .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
-                .filter(Channel.account_id.in_(aid), ProviderChannel.epg_source_id.isnot(None))
+                .filter(of_accounts, guided)
                 .group_by(Channel.account_id, ProviderChannel.epg_source_id))
         for account_id, sid, n in rows:
             out.setdefault(account_id, {})[sid] = n
@@ -5498,12 +5509,15 @@ def filled_counts_by_accounts(account_ids) -> dict[int, dict[tuple[int, int], in
         later.c.provider_channel_id == EpgChannelStretch.provider_channel_id,
         later.c.outcome == EPG_STRETCH_FILLS,
         later.c.position > EpgChannelStretch.position).exists()
+    # `+ 0`: the stretches first (a few thousand rows), then their channels' rows. Through
+    # the account index SQLite reads every row of every account to find the few with a
+    # stretch: 105 ms against 3 ms on prod's data (dev/changelog/2056).
     for aid, first, sid, n in db.session.query(
             Channel.account_id, ProviderChannel.epg_source_id, EpgChannelStretch.source_id,
             func.count(func.distinct(EpgChannelStretch.id))).join(
             Channel, Channel.provider_channel_id == EpgChannelStretch.provider_channel_id).join(
             ProviderChannel, ProviderChannel.id == EpgChannelStretch.provider_channel_id).filter(
-            Channel.account_id.in_(account_ids), ProviderChannel.epg_source_id.isnot(None),
+            (Channel.account_id + 0).in_(account_ids), ProviderChannel.epg_source_id.isnot(None),
             EpgChannelStretch.outcome == EPG_STRETCH_FILLS, last).group_by(
             Channel.account_id, ProviderChannel.epg_source_id, EpgChannelStretch.source_id):
         out.setdefault(aid, {})[(first, sid)] = n

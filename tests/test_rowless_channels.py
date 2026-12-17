@@ -179,6 +179,50 @@ class SearchRowTests(_Rowless):
             self.assertIs(uncarried_channels(state, ctx), first)
         self.assertEqual(counted.queries, 0)
 
+    def test_a_typed_search_reads_the_lineups_once_for_each_word(self):
+        """dev/docs/BUGS.md 2026-12-16 @ 08:22:45 PM: every statement of a typed Channels
+        search carried its own LIKE over every lineup listing, once per word, about 12 times
+        for a two-word search, which made `breaking bad` three times slower once an account
+        became a lineup. The match is read once per word per request now."""
+        from sqlalchemy import event
+        from tests.support.iocount import all_engines
+        likes = []
+
+        def grab(conn, cursor, statement, params, context, executemany):
+            likes.extend([statement] * statement.count('lower(provider_lineup_entries.name) LIKE'))
+        for engine in all_engines():
+            event.listen(engine, 'before_cursor_execute', grab)
+            self.addCleanup(event.remove, engine, 'before_cursor_execute', grab)
+        client = self.t.app.test_client()
+        for path in ('/api/channels/search?q=sports+kids&facets=&standing=showuncarried',
+                     '/api/channels/search/counts?q=sports+kids&standing=showuncarried',
+                     '/api/channels/search?q=vault+-film&standing=showuncarried'):
+            likes.clear()
+            self.assertEqual(client.get(path).status_code, 200)
+            self.assertEqual(len(likes), 2, f'{path}: read {len(likes)} times')
+
+    def test_a_match_too_wide_for_a_list_finds_the_same_channels(self):
+        """dev/docs/BUGS.md 2026-12-16 @ 08:22:45 PM: past LINEUP_MATCH_IDS_MAX the match
+        stays a subquery, and either way the search finds the same rows and counts them
+        the same."""
+        from app import channel_search
+
+        def answers():
+            out = []
+            for kw in ({'q': 'sports'}, {'q': 'vault'}, {'q': 'vault -film'},
+                       {'q': 'kids sports'}, {'q': 'kids sports', 'match_all': False},
+                       {'q': 'classics', 'fields': ('cat',)}, {'q': 'alpha'}, {'q': 'zzz'}):
+                state = SearchState(standing=SHOWN, **kw)
+                ctx = SearchContext.build()
+                rows = sorted(r['name'] for r in build_rows(search(state, ctx), state, ctx))
+                out.append((kw, rows, search_counts(state, SearchContext.build())[1]))
+            return out
+        as_lists = answers()
+        self.assertIn(({'q': 'kids sports', 'match_all': False},
+                       ['Kids Central', 'Sports One'], 2), as_lists)
+        with mock.patch.object(channel_search, 'LINEUP_MATCH_IDS_MAX', 0):
+            self.assertEqual(answers(), as_lists)
+
     def test_pages_hold_every_row_once_in_either_direction(self):
         for n in range(12):
             self.channel(self.solo, 200 + n, f'Lane {n:02d}')

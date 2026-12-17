@@ -3420,8 +3420,15 @@ class Channel(db.Model):
         # channel-side predicates in `channel_search.py::_standing_reject()` read, or the
         # index silently stops covering and the scan returns. StandingIndexCoverageTests
         # checks that rather than trusting this comment.
+        #
+        # The last three are what the lineup options and "hidden" read once an owner has a
+        # lineup. Without them every Channels search with a lineup scanned the table: 127 ms
+        # against 76 ms for `channels counts no-q` on a copy of prod's data with two
+        # lineups, 139 against 85 for `channels no-q rows`. They cost a write that flips
+        # one of them about 55 ms more per 58,000 rows (dev/changelog/2056).
         db.Index('ix_channels_standing', 'hidden', 'in_guide', 'url_normalizable',
-                 'account_id', 'health_score', 'is_duplicate_loser'),
+                 'account_id', 'health_score', 'is_duplicate_loser', 'lineup_place',
+                 'stream_carried', 'provider_channel_id'),
         # health_score, manual_health_adjustment together: the health band shown in the UI
         # is the *effective* score (health_score + manual_health_adjustment), so an index on
         # health_score alone would not cover the aggregate and SQLite would fall back to the
