@@ -1092,18 +1092,21 @@ def current_stats(account_ids, cfg):
     # The membership counts are driven FROM the membership table: a member is a provider
     # channel, so an account's rows in a group are its rows of the members' streams
     # (dev/changelog/2032), each member's few carriers found by the provider_channel_id
-    # index. Left to itself SQLite starts from channels (the account_id index) and probes
-    # memberships for every channel of every account - 24 ms on 139k channels for 316
-    # memberships against 0.4 ms (dev/changelog/1029) - so the account test is written as
-    # `account_id + 0`, which no index answers, and the planner has only the one order.
+    # index. Left to itself SQLite starts from channels and probes memberships for every
+    # channel of every account - 24 ms on 139k channels for 316 memberships against 0.4 ms
+    # (dev/changelog/1029) - so neither the account test nor the member's side of the join
+    # is a column an index answers (`+ 0`), and the planner has only the one order. Both
+    # are needed: the join key is indexed on both tables, and with the member side bare
+    # SQLite scanned all 298k channels again (25 ms against 0.1 ms, dev/changelog/2055).
     account_of_row = Channel.account_id + 0
+    member_stream = ChannelGroupMember.provider_channel_id + 0
     for aid, in_group, recording in (
             db.session.query(Channel.account_id,
                              func.count(func.distinct(Channel.id)),
                              func.sum(case((ChannelGroupMember.recording_enabled.is_(True), 1),
                                            else_=0)))
             .select_from(ChannelGroupMember)
-            .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
+            .join(Channel, Channel.provider_channel_id == member_stream)
             .filter(account_of_row.in_(account_ids))
             .group_by(Channel.account_id)):
         out[aid]['in_group'] = in_group
@@ -1128,7 +1131,7 @@ def current_stats(account_ids, cfg):
         db.session.query(Channel.account_id, func.count(func.distinct(ChannelGroupMember.group_id)))
         .select_from(ChannelGroupMember)
         .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-        .join(Channel, Channel.provider_channel_id == ChannelGroupMember.provider_channel_id)
+        .join(Channel, Channel.provider_channel_id == member_stream)
         .filter(ChannelGroup.in_guide.is_(True), ChannelGroupMember.recording_enabled.is_(True),
                 account_of_row.in_(account_ids))
         .group_by(Channel.account_id).all())

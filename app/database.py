@@ -3512,12 +3512,15 @@ class ChannelGroupMember(db.Model):
         db.UniqueConstraint('group_id', 'provider_channel_id', name='uq_group_member'),
     )
 
-    # Joined, so iterating a group's memberships is one query, not one per member.
+    # Selectin, so iterating a group's memberships is one query more, not one per member.
+    # Never 'joined': through the secondary table that is a nested LEFT JOIN
+    # (provider_channels JOIN channels), which SQLite materializes by scanning every
+    # provider channel - 450 ms on 183k of them for a 200-member load (dev/changelog/2055).
     channel = db.relationship(
         'Channel', secondary=ProviderChannel.__table__,
         primaryjoin=lambda: ChannelGroupMember.provider_channel_id == ProviderChannel.id,
         secondaryjoin=lambda: ProviderChannel.lead_channel_id == Channel.id,
-        viewonly=True, uselist=False, lazy='joined')
+        viewonly=True, uselist=False, lazy='selectin')
     # The accounts this group does not reach the channel through, a person's answers.
     account_offs = db.relationship(
         'ChannelGroupMemberAccountOff', backref='member', lazy='selectin',

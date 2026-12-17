@@ -2488,9 +2488,13 @@ def _guide_scope_group_members_q():
     # Every account's row of a member's stream (dev/changelog/2032): the same set the
     # channel search folds into the group's row, so the two halves still OR to the whole.
     from .database import Channel
+    # Driven from the memberships, each member's carriers found by the channels'
+    # provider_channel_id index: `+ 0` leaves SQLite no index on the member side, which it
+    # otherwise prefers, scanning every channel to probe for a membership (60 ms on 298k
+    # channels against 0.2 ms, dev/changelog/2055).
     return (db.session.query(Channel.id)
             .join(ChannelGroupMember,
-                  ChannelGroupMember.provider_channel_id == Channel.provider_channel_id)
+                  ChannelGroupMember.provider_channel_id + 0 == Channel.provider_channel_id)
             .join(ChannelGroup, ChannelGroupMember.group_id == ChannelGroup.id)
             .filter(ChannelGroup.in_guide.is_(True)))
 

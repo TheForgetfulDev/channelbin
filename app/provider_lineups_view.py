@@ -193,7 +193,7 @@ def owner_cards(owners, names=None) -> dict:
         .order_by(order.position)).scalars())
     source_ids = sorted({x.epg_source_id for x in lineups if x.epg_source_id})
     sources = dict(db.session.execute(
-        select(EpgSource.id, EpgSource.name).where(EpgSource.id.in_(source_ids)))) \
+        select(EpgSource.id, EpgSource.name).where(EpgSource.id.in_(source_ids))).all()) \
         if source_ids else {}
     counts = _category_counts(by_id)
     refreshing = pl.refreshing_ids()
