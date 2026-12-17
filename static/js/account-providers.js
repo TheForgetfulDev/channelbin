@@ -21,7 +21,7 @@
         return swapFromServer(['#acct-providers']);
       })
       .catch((e) => {
-        showToast(e.message || 'Request failed.', { type: 'error' });
+        showToast(e.message || 'Request failed.', e.cancelled ? {} : { type: 'error' });
         throw e;
       });
   }

@@ -18,11 +18,12 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import db, duplicate_streams  # noqa: E402
+from app import db, duplicate_streams, lineup_conversion  # noqa: E402
 from app import account_links as links  # noqa: E402
 from app import provider_lineups as pl  # noqa: E402
 from app.accounts import _do_sync  # noqa: E402
-from app.database import (AccountSyncLog, Channel, ProviderChannel, ProviderLineup,  # noqa: E402
+from app.database import (Account, AccountLogin, AccountSyncLog, Channel,  # noqa: E402
+                          M3uAccount, ProviderChannel, ProviderLineup,
                           ProviderLineupEntry, ProviderLineupEvent, XtreamAccount,
                           LINEUP_REFRESH_OK)
 from sim import load_world, serve_for_test  # noqa: E402
@@ -127,6 +128,46 @@ class CuratedPlaylistTests(unittest.TestCase):
         everything = ' '.join(str(v) for e in entries for v in vars(e).values())
         for dropped in (curated_host(self.world.guide_sites[SITE]), 'listuser', 'listpass'):
             self.assertNotIn(dropped, everything)
+
+    def test_the_same_file_added_as_an_account_becomes_the_same_lineup(self):
+        """The file synced as an M3U account that streams through the subscription's login,
+        as people had to add one before lineups: the conversion makes its entries from the
+        rows held, and the first real refresh finds nearly every one of them again."""
+        pl.delete_lineup(db.session.get(ProviderLineup, self.lineup_id))
+        site = M3uAccount(name='Harbor Picks', status='OK',
+                          m3u_url=self.sim.curated_playlist_url(SITE))
+        db.session.add(site)
+        db.session.commit()
+        site_id = site.id
+        links.move_account_provider(site_id, self.provider.id)
+        mine, self.account = self.account, site
+        self.sync()
+        self.account = db.session.get(XtreamAccount, mine.id)
+        login = AccountLogin.query.filter_by(account_id=mine.id).first().login_id
+        links.share_login(login, site_id)
+        for row in AccountLogin.query.filter(AccountLogin.account_id == site_id,
+                                             AccountLogin.login_id != login).all():
+            links.set_login_enabled(site_id, row.login_id, False)
+        db.session.expire_all()
+        self.assertTrue(lineup_conversion.is_list(lineup_conversion.facts_for(site_id)))
+        rows = Channel.query.filter_by(account_id=site_id).count()
+
+        lineup_conversion.start(site_id)
+        self.assertEqual(lineup_conversion.run_pending(self.t.app), 0)
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(Account, site_id))
+        lineup = ProviderLineup.query.one()
+        self.lineup_id = lineup.id
+        made = {e.id: e.stream_key for e in self.entries()}
+        self.assertEqual(len(made), rows)
+        self.assertGreater(lineup.carried_count, 0)
+        self.assertEqual(Channel.query.filter_by(account_id=mine.id).count(),
+                         Channel.query.count())
+
+        self.refresh()
+        after = {e.id: e.stream_key for e in self.entries()}
+        self.assertEqual(len(after), len(self.world.site_lineups[SITE].playlist))
+        self.assertEqual({i: k for i, k in after.items() if i in made}, made)
 
     def test_a_second_refresh_of_the_same_file_changes_nothing(self):
         self.refresh()

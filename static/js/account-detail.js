@@ -76,6 +76,7 @@
         return res;
       })
       .catch((e) => {
+        if (e.cancelled) { showToast(e.message); throw e; }
         // Never swallowed: an action that fails silently is the defect the Alerts page
         // shipped with (dev/docs/BUGS.md 2026-08-03 @ 07:43:07 PM ET).
         showActionError(e.message || 'Request failed.');
@@ -527,6 +528,11 @@
       .then(() => refresh()).catch(() => {});
   }
 
+  // The notice of an account that is a curated list already: the server answers with the
+  // question, and jsonFetch asks it and sends the request again.
+  const becomeLineup = () => post(`/api/accounts/${A.id}/become-lineup`, { method: 'POST' })
+    .then(() => refresh()).catch(() => {});
+
   // ── The Use switches (dev/changelog/1671) ───────────────────────────────
   // One per host and per login row. The server is the authority: the page refreshes in place
   // after a flip so the Role/Seats cells, the notice and the next-stream line come from its
@@ -948,6 +954,7 @@
     })),
     unblock: (el) => accountUnblock(A.id, el.dataset.blockId, hooks()),
     sections: sectionLayout.open,
+    'become-lineup': becomeLineup,
     // The check runs in the background; the page's own refresh follows it from here, since
     // each channel it tests moves the account signature (dev/changelog/1665).
     'stream-check': () => post(`/api/accounts/${A.id}/stream-check`, { method: 'POST' })

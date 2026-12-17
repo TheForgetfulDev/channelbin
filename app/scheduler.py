@@ -374,6 +374,7 @@ def init_scheduler(app):
     schedule_output_categories_refresh(app)
     schedule_sports_worker(app)
     schedule_group_deletes()
+    schedule_lineup_conversions()
 
     # One-shot reconcile of every group's format state (auto-disable mismatched members /
     # re-enable conforming ones). Runs after migrations so schema-v6 columns exist.
@@ -3041,6 +3042,37 @@ def scheduler_app():
     """The app whose scheduler is running here, or None when no scheduler is (a test app, or the
     second instance init_scheduler refused)."""
     return _app if _scheduler is not None else None
+
+
+LINEUP_CONVERSIONS_JOB_ID = 'lineup_conversions'
+#: How often an account waiting to become a lineup is tried: it waits for a moment when nothing
+#: records, is checked or plays.
+LINEUP_CONVERSIONS_EVERY = timedelta(minutes=2)
+
+
+def schedule_lineup_conversions(soon: bool = False):
+    """Keep the job while an account is becoming a lineup (app/lineup_conversion.py), and
+    remove it when none is. `soon` runs it at once: a person has just said yes."""
+    from . import db
+    from .database import LINEUP_CONVERSION_ENDED, LineupConversion
+    if _scheduler is None:
+        return
+    with _app.app_context():
+        waiting = db.session.query(LineupConversion.id).filter(
+            LineupConversion.phase.notin_(LINEUP_CONVERSION_ENDED)).first() is not None
+    if not waiting:
+        remove_job_if_exists(LINEUP_CONVERSIONS_JOB_ID)
+        return
+    _add_job(func=_lineup_conversions_job, trigger='interval',
+             seconds=int(LINEUP_CONVERSIONS_EVERY.total_seconds()),
+             next_run_time=datetime.utcnow() + timedelta(seconds=1 if soon else 60),
+             id=LINEUP_CONVERSIONS_JOB_ID, replace_existing=True)
+
+
+def _lineup_conversions_job():
+    from .lineup_conversion import run_pending
+    if not run_pending(_app):
+        schedule_lineup_conversions()
 
 
 GROUP_DELETE_SWEEP_JOB_ID = 'group_delete_sweep'

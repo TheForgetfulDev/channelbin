@@ -65,9 +65,12 @@ def _resolve_alert_link(a: Alert) -> tuple[str, str] | None:
       3. `group:<id>:...` (GROUP_FORMAT_MISMATCH) -> the group.
       4. `account:<id>:...` (every other SYNC_*/PROVIDER_* standing alert, over-limit,
          url-drift, ...) -> the account.
-      5. `search-index:<name>` (SEARCH_INDEX_REBUILD_FAILED) -> Maintenance.
-      6. `od_job_<id>` (on-demand JOB_SKIPPED / HEALTH_CHECK_COMPLETE) -> the job.
-      7. `account_sync(_retry)?_<id>` (the two JOB_SKIPPED paths with no recording_id) ->
+      5. `provider-lineup:<id>` (a lineup's refresh failed, an account became a lineup) -> the
+         lineup, on its Activity tab; `lineup-conversion:<id>` (an account could not be turned
+         into one) -> the Accounts page, which says where it is.
+      6. `search-index:<name>` (SEARCH_INDEX_REBUILD_FAILED) -> Maintenance.
+      7. `od_job_<id>` (on-demand JOB_SKIPPED / HEALTH_CHECK_COMPLETE) -> the job.
+      8. `account_sync(_retry)?_<id>` (the two JOB_SKIPPED paths with no recording_id) ->
          the account.
     All parsing is defensive (digit checks, anchored regexes) rather than assuming the
     shape never changes.
@@ -89,6 +92,11 @@ def _resolve_alert_link(a: Alert) -> tuple[str, str] | None:
             return url_for('channel_groups.group_detail', group_id=int(parts[1])), 'Group'
         if parts[0] == 'account':
             return url_for('accounts.account_detail', account_id=int(parts[1])), 'Account'
+
+        if parts[0] == 'provider-lineup':
+            return url_for('providers.lineup_page', lineup_id=int(parts[1]), tab='activity'), 'Lineup'
+        if parts[0] == 'lineup-conversion':
+            return url_for('accounts.accounts_list'), 'Accounts'
 
     if parts[0] == 'search-index':
         return url_for('system.maintenance'), 'Maintenance'

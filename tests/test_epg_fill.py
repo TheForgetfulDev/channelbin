@@ -861,7 +861,8 @@ _PLACED_BY_CALLER = {
 #: listings, or become its whole guide (first source, continuing sources and stretch rows
 #: together) when it had none. The survivor is re-resolved after the recompute commits
 #: (epg_sources.settle_owed_guides(), dev/changelog/2039).
-_NEVER_MIXES = {'_fold_merged'}
+# add_from_account() copies channel rows into a lineup's entries, not listings.
+_NEVER_MIXES = {'_fold_merged', 'add_from_account'}
 
 
 def _module_functions(path):

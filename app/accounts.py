@@ -1092,6 +1092,15 @@ def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync:
                                      force=force_admission, ignoring=admission_ignoring)
         if not ticket.granted:
             return ticket
+        # Asked with the ticket held, which a conversion holds too, so neither can begin under
+        # the other (app/lineup_conversion.py).
+        with app.app_context():
+            from .lineup_conversion import open_for
+            converting = open_for(account_id)
+            if converting is not None:
+                log.info('Sync for account %d skipped: "%s" is being turned into a lineup',
+                         account_id, converting.account_name)
+                return None
         ran = True
 
         stop_event = threading.Event()

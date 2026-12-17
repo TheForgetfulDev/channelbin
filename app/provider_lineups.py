@@ -45,10 +45,12 @@ from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, bindparam, case, delete, func, null, or_, select, text, update
+from sqlalchemy import (DateTime, Text, and_, bindparam, case, cast, delete, func, insert, literal,
+                        null, or_, select, text, update)
 
 from . import admission, db
-from .database import (Account, Channel, EpgSource, Provider, ProviderChannel, ProviderLineup,
+from .database import (Account, Channel, EpgSource, LineupConversion, Provider,
+                       ProviderChannel, ProviderLineup,
                        ProviderLineupEntry, ProviderLineupEvent, ProviderListingOrder,
                        LINEUP_REFRESH_FAILED, LINEUP_REFRESH_OK, LINEUP_REFRESH_REFUSED,
                        LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NAMED, LINEUP_PLACE_NONE,
@@ -74,10 +76,11 @@ EVENT_OVERRIDE_LOST = 'override_lost'
 EVENT_ENTRY_OVERRIDE = 'entry_override'
 EVENT_HANDED_OVER = 'handed_over'
 EVENT_GUIDE_IDS = 'guide_ids_changed'
+EVENT_CONVERTED = 'converted'
 EVENT_KINDS = (EVENT_ADDED, EVENT_EDITED, EVENT_ENABLED, EVENT_DISABLED, EVENT_MOVED,
                EVENT_SWITCH, EVENT_REFRESHED, EVENT_REFRESH_FAILED, EVENT_CAME_BACK, EVENT_LEFT,
                EVENT_DELETED, EVENT_OVERRIDE_LOST, EVENT_ENTRY_OVERRIDE, EVENT_HANDED_OVER,
-               EVENT_GUIDE_IDS)
+               EVENT_GUIDE_IDS, EVENT_CONVERTED)
 
 SWITCH_SHOW_OUTSIDE = 'show_outside_lineups'
 SWITCH_SHOW_UNCARRIED = 'show_uncarried'
@@ -560,6 +563,62 @@ def add(owner: Owner, name, url, refresh_interval_hours=24, epg_source_id=None) 
     return lineup
 
 
+def add_from_account(account: Account, refresh_interval_hours: int) -> ProviderLineup:
+    """A curated-list account's channel rows as a lineup of its provider, with nothing
+    fetched (DESIGN-provider-lineups.md 9.3): one entry per row, each remembering the row it
+    was made from (`from_channel_id`). A hide override set on a row is its entry's. A hide
+    rule for this one account reaches no provider's lineup, so what it hides now becomes
+    "always hide" on those entries, for the caller to report. Places. Does not commit.
+
+    `file_id` is the row's stream id where the file gave its lines an id of their own; a line
+    whose id can only have come from its URL keeps none. Either way the first refresh finds
+    an entry made here by its stream, category and name too (store_lines()), and the curator's tags
+    come with that refresh."""
+    owner = provider_owner(account.provider_id)
+    name, n = account.name, 2
+    while True:
+        try:
+            name = _clean_name(owner, name)
+            break
+        except ValueError:
+            if n > 50:
+                raise
+            name, n = f'{account.name[:240]} ({n})', n + 1
+    lineup = add(owner, name, account.m3u_url, refresh_interval_hours)
+    entry, ch = ProviderLineupEntry, Channel
+    now = datetime.utcnow()
+    own_id = case((ch.provider_stream_id == cast(ch.stream_id, Text), null()),
+                  else_=cast(ch.stream_id, Text))
+    db.session.execute(insert(entry).from_select(
+        ['lineup_id', 'file_id', 'from_channel_id', 'position', 'stream_key', 'name', 'category',
+         'logo_url', 'guide_id', 'hidden', 'hidden_override', 'first_seen_at', 'last_seen_at'],
+        select(literal(lineup.id), own_id, ch.id,
+               func.row_number().over(order_by=(ch.provider_position.is_(None),
+                                                ch.provider_position, ch.id)) - 1,
+               func.nullif(ch.provider_stream_id, ''), func.coalesce(ch.name, '(no name)'),
+               func.nullif(ch.category_name, ''), func.nullif(ch.logo_url, ''),
+               func.nullif(ch.epg_channel_id, ''), literal(False), ch.hidden_override,
+               func.coalesce(ch.first_seen_at, literal(now, DateTime)),
+               func.coalesce(ch.last_seen_at, literal(now, DateTime)))
+        .where(ch.account_id == account.id)))
+    from .channel_hiding import load_rules
+    own_rules = [r for r in load_rules() if r.account_id == account.id]
+    if own_rules:
+        _hide_entries(lineup, own_rules, as_owner=account.id)
+        db.session.execute(
+            update(entry).where(entry.lineup_id == lineup.id, entry.hidden,
+                                entry.hidden_override.is_(None))
+            .values(hidden_override=True), execution_options={'synchronize_session': False})
+    if account.last_sync_at is not None:
+        lineup.last_refresh_at = lineup.last_success_at = account.last_sync_at
+        lineup.last_status = LINEUP_REFRESH_OK
+    db.session.flush()
+    _hide_entries(lineup)
+    place(owner)
+    db.session.flush()
+    return lineup
+
+
 _UNSET = object()
 
 
@@ -670,6 +729,11 @@ def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> l
     options = {'synchronize_session': False}
     db.session.execute(delete(ProviderLineupEntry).where(ProviderLineupEntry.lineup_id.in_(ids)),
                        execution_options=options)
+    # A lineup that was an account holds that account's old usage and its report.
+    from . import account_stats
+    account_stats.forget_lineups(ids)
+    db.session.execute(delete(LineupConversion).where(LineupConversion.lineup_id.in_(ids)),
+                       execution_options=options)
     _leave_order(owner, ids)
     for lineup in lineups:
         if owner_goes:
@@ -765,9 +829,9 @@ def apply_hide_rules(account_id=None) -> int:
     return moved
 
 
-def _hide_entries(lineup: ProviderLineup, rules=None) -> int:
+def _hide_entries(lineup: ProviderLineup, rules=None, as_owner=None) -> int:
     """One lineup's entries against the enabled hide rules (`rules`, read here when the
-    caller has not)."""
+    caller has not). `as_owner` reads them as that account's own list would."""
     from .channel_hiding import (HIDE_REASON_CATEGORY_EXACT, HIDE_REASON_CATEGORY_GLOB,
                                  HIDE_REASON_MANUAL, HIDE_REASON_NAME_GLOB,
                                  HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
@@ -778,7 +842,7 @@ def _hide_entries(lineup: ProviderLineup, rules=None) -> int:
     terms = {HIDE_REASON_NAME_GLOB: [], HIDE_REASON_CATEGORY_GLOB: [],
              HIDE_REASON_CATEGORY_EXACT: []}
     for rule in rules:
-        if rule.account_id is not None and rule.account_id != lineup.owner_account_id:
+        if rule.account_id is not None and rule.account_id != (as_owner or lineup.owner_account_id):
             continue
         # duplicated from app/channel_hiding.py::match_predicate - the same three targets
         # over an entry's columns, which are not `channels` columns
@@ -1166,10 +1230,14 @@ def _identities(rows, key_of):
     return out
 
 
+def _text_key(line):
+    return ('line', line['stream_key'], line['category'], line['name'])
+
+
 def _line_key(line):
     if line['file_id']:
         return ('file', line['file_id'])
-    return ('line', line['stream_key'], line['category'], line['name'])
+    return _text_key(line)
 
 
 _ENTRY_FIELDS = ('file_id', 'stream_key', 'name', 'category', 'logo_url', 'guide_id', 'tags')
@@ -1200,13 +1268,27 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
 
     entry = ProviderLineupEntry
     existing = db.session.execute(
-        select(entry.id, entry.position, entry.hidden_override,
+        select(entry.id, entry.position, entry.hidden_override, entry.from_channel_id,
                *[getattr(entry, f) for f in _ENTRY_FIELDS])
         .where(entry.lineup_id == lineup.id).order_by(entry.position, entry.id)).all()
     have = dict(zip(_identities(existing, lambda r: _line_key(r._mapping)), existing))
+    # An entry made from a channel row knows the file's own id only where the row's stream id
+    # says it (add_from_account()), so until a refresh has given it one it is also found by
+    # what the line says.
+    made = [r for r in existing if r.from_channel_id is not None]
+    by_line = dict(zip(_identities(made, lambda r: _text_key(r._mapping)), made)) if made else {}
+    text_ids = _identities(lines, _text_key) if made else [None] * len(lines)
+    by_id = {r.id: identity for identity, r in have.items()}
+    direct = {identity for identity in _identities(lines, _line_key)} if made else ()
     fresh, changed, guide_moved, rekeyed = [], [], 0, {}
-    for position, (identity, line) in enumerate(zip(_identities(lines, _line_key), lines)):
+    for position, (identity, text_id, line) in enumerate(
+            zip(_identities(lines, _line_key), text_ids, lines)):
         row = have.pop(identity, None)
+        if row is None and text_id in by_line:
+            other = by_line[text_id]
+            # Never one another line of the file names by its id.
+            if by_id[other.id] in have and by_id[other.id] not in direct:
+                row = have.pop(by_id[other.id])
         if row is None:
             fresh.append({'lineup_id': lineup.id, 'position': position, 'hidden': False,
                           'first_seen_at': now, 'last_seen_at': now, **line})
@@ -1407,6 +1489,9 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
             if lineup is None:
                 return None
             label = f'"{lineup.name}"'
+            from .lineup_conversion import open_for_lineup
+            if open_for_lineup(lineup_id) is not None:
+                return None     # the conversion schedules its first refresh when it is done
         ticket = admission.try_start(admission.KIND_SYNC, label, what=_REFRESH_WHAT)
         if not ticket.granted:
             return ticket
@@ -1446,6 +1531,9 @@ def start_refresh(app, lineup_id: int, force: bool = False) -> tuple:
     if lineup is None:
         return False, 'That lineup no longer exists.'
     name = lineup.name
+    from .lineup_conversion import open_for_lineup
+    if open_for_lineup(lineup_id) is not None:
+        return False, f'"{name}" is still being set up. Refresh it once that has finished.'
     ticket = admission.try_start(admission.KIND_SYNC, f'"{name}"', what=_REFRESH_WHAT)
     if not ticket.granted:
         reason = f'{ticket.reason[0].upper()}{ticket.reason[1:]}'

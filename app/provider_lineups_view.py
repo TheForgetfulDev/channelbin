@@ -19,15 +19,20 @@ from .database import (Account, Channel, EpgSource, Provider, ProviderChannel, P
                        ProviderLineupEntry, ProviderLineupEvent, ProviderListingOrder,
                        LINEUP_REFRESH_FAILED, LINEUP_REFRESH_OK, LINEUP_REFRESH_REFUSED,
                        LISTING_ORDER_LINEUP, LISTING_ORDER_OWN_LISTS)
+from .account_stats import lineup_totals
+from .account_stats_view import fmt_hours
 from .db_utils import LIKE_ESCAPE, chunked, contains_pattern
+from .tz_utils import full_date_label
 from .url_utils import mask_url_path
 from . import provider_lineups as pl
+from .lineup_conversion import open_for_lineup, open_lineup_ids, report_for, words
 
 log = logging.getLogger(__name__)
 
 #: What a lineup is doing, one chip each (lineup_state()). NEW is its first refresh running;
 #: WAITING is no refresh yet and none running (put off behind other work, or a restart came
-#: first). The templates compare against the LINEUP_STATE Jinja global, built from STATES.
+#: first). SETUP is an account still being turned into it (app/lineup_conversion.py): it cannot
+#: be refreshed or deleted until that is done. The templates compare against the LINEUP_STATE Jinja global, built from STATES.
 STATE_OK = 'ok'
 STATE_OFF = 'off'
 STATE_NEW = 'new'
@@ -35,11 +40,9 @@ STATE_WAITING = 'waiting'
 STATE_REFRESHING = 'refreshing'
 STATE_FAILED = 'failed'
 STATE_REFUSED = 'refused'
+STATE_SETUP = 'setup'
 STATES = {name[len('STATE_'):]: value for name, value in dict(globals()).items()
           if name.startswith('STATE_') and isinstance(value, str)}
-#: The states in which a refresh is running, so a page asks again until it ends.
-BUSY_STATES = (STATE_NEW, STATE_REFRESHING)
-
 #: Activity's chips: each event kind is under exactly one (tests/test_lineup_screens.py
 #: holds every kind in provider_lineups.EVENT_KINDS to a chip).
 ACTIVITY_REFRESH = 'refresh'
@@ -62,6 +65,7 @@ ACTIVITY_OF_KIND = {
     pl.EVENT_SWITCH: ACTIVITY_CHANGE,
     pl.EVENT_HANDED_OVER: ACTIVITY_CHANGE,
     pl.EVENT_DELETED: ACTIVITY_CHANGE,
+    pl.EVENT_CONVERTED: ACTIVITY_CHANGE,
 }
 #: (key, chip label, what it lists), in the chips' order.
 ACTIVITY_CHIPS = (
@@ -79,9 +83,11 @@ FIND_PER_CATEGORY = 10
 CATEGORY_COLUMNS_PREF = 'lineup_category_columns'
 
 
-def lineup_state(lineup: ProviderLineup, refreshing) -> str:
+def lineup_state(lineup: ProviderLineup, refreshing, converting=()) -> str:
     """The one state a lineup's chip, its row and its page's banner say. `refreshing` is
-    provider_lineups.refreshing_ids()."""
+    provider_lineups.refreshing_ids(), `converting` lineup_conversion.open_lineup_ids()."""
+    if lineup.id in converting:
+        return STATE_SETUP
     if not lineup.enabled:
         return STATE_OFF
     if lineup.id in refreshing:
@@ -148,11 +154,12 @@ def _outside_counts(owners) -> dict:
     return out
 
 
-def _lineup_row(lineup: ProviderLineup, counts: tuple, sources: dict, refreshing) -> dict:
+def _lineup_row(lineup: ProviderLineup, counts: tuple, sources: dict, refreshing,
+                converting=()) -> dict:
     cats, shown, by_hand = counts
     channels = (lineup.carried_count or 0) + (lineup.uncarried_count or 0)
     return {
-        'id': lineup.id, 'name': lineup.name, 'state': lineup_state(lineup, refreshing),
+        'id': lineup.id, 'name': lineup.name, 'state': lineup_state(lineup, refreshing, converting),
         'enabled': bool(lineup.enabled),
         'channels': channels, 'carried': lineup.carried_count or 0,
         'uncarried': lineup.uncarried_count or 0, 'dividers': lineup.no_id_count or 0,
@@ -190,6 +197,7 @@ def owner_cards(owners, names=None) -> dict:
         if source_ids else {}
     counts = _category_counts(by_id)
     refreshing = pl.refreshing_ids()
+    converting = open_lineup_ids() if by_id else frozenset()
     in_force = {pl.owner_of(x) for x in lineups if x.enabled and x.entry_count}
     outside = _outside_counts([o for o in owners if o in in_force])
     if names is None:
@@ -230,7 +238,7 @@ def owner_cards(owners, names=None) -> dict:
                 if r.lineup_id not in by_id:
                     continue
                 row = _lineup_row(by_id[r.lineup_id], counts.get(r.lineup_id, (0, 0, 0)),
-                                  sources, refreshing)
+                                  sources, refreshing, converting)
                 rows.append({'order_id': r.id, 'own': False, **row})
             elif r.entry == LISTING_ORDER_OWN_LISTS:
                 rows.append({'order_id': r.id, 'own': True})
@@ -320,7 +328,7 @@ def lineup_page(lineup: ProviderLineup) -> dict:
         source = db.session.get(EpgSource, lineup.epg_source_id) if lineup.epg_source_id else None
         row = _lineup_row(lineup, _category_counts([lineup.id]).get(lineup.id, (0, 0, 0)),
                           {lineup.epg_source_id: source.name} if source else {},
-                          pl.refreshing_ids())
+                          pl.refreshing_ids(), open_lineup_ids())
     others = [r for r in card['lineups'] if r['id'] != lineup.id]
     in_use = [r for r in others if r['enabled']]
     return {
@@ -338,7 +346,29 @@ def lineup_page(lineup: ProviderLineup) -> dict:
         'set_by_hand': row['set_by_hand'],
         'guides': card['sources'],
         'masked_url': mask_url_path(lineup.url),
+        **_once_an_account(lineup, row),
     }
+
+
+def _once_an_account(lineup: ProviderLineup, row: dict) -> dict:
+    """For a lineup made from an account (app/lineup_conversion.py): where that is while it is
+    still going on, its report once done, and the usage counted on the account before."""
+    conv = open_for_lineup(lineup.id) if row['state'] == STATE_SETUP else None
+    return {'setup_words': words(conv) if conv is not None else None,
+            'report': report_for(lineup.id),
+            'old_usage': _old_usage(lineup.id)}
+
+
+def _old_usage(lineup_id: int):
+    u = lineup_totals([lineup_id]).get(lineup_id)
+    if u is None:
+        return None
+    return {'span': (full_date_label(u['first']) if u['first'] == u['last'] else
+                     f"{full_date_label(u['first'])} to {full_date_label(u['last'])}"),
+            'cells': [('Recorded', fmt_hours(u['capture_seconds'])),
+                      ('Health checks', f"{u['checks_passed'] + u['checks_failed']:,}"),
+                      ('Checks passed', '-' if u['pass_rate'] is None else f"{u['pass_rate']:.0f}%"),
+                      ('Watched on IPTV Output', fmt_hours(u['output_seconds']))]}
 
 
 def find(lineup_id: int, q: str, chip: str, per: int = FIND_PER_CATEGORY) -> list:

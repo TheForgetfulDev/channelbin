@@ -361,7 +361,9 @@ def section_context(window, cfg, app, account_ids=None):
     if not accounts:
         return ctx
     shared = _shared_logins()
-    ctx['carrier_notice'] = _carrier_notice(ids, window, today, shared)
+    ctx['carrier_notice'] = ' '.join(filter(None, (
+        _carrier_notice(ids, window, today, shared),
+        _lineup_notice(accounts, window, today)))) or None
     ctx['provider_totals'] = _provider_totals(accounts, windowed, window, today)
 
     if len(accounts) == 1:
@@ -499,6 +501,29 @@ def _carrier_notice(ids, window, today, shared):
                 f'on {carried}. That changes with the next stream.')
     return (f"Before {full_date_label(since)}, time on {who}'s channels was counted on "
             f'{counted_on} and not on {carried}.')
+
+
+def _lineup_notice(accounts, window, today):
+    """The sentence the section owes while its window reaches into the days a lineup of one of
+    these accounts' providers was an account: what was counted on it is on none of them."""
+    provider_ids = {a.provider_id for a in accounts if a.provider_id is not None}
+    if not provider_ids:
+        return None
+    from .database import ProviderLineup
+    names = dict(db.session.query(ProviderLineup.id, ProviderLineup.name).filter(
+        ProviderLineup.owner_provider_id.in_(provider_ids)).order_by(ProviderLineup.id).all())
+    first, _last = account_stats.window_bounds(window, today)
+    held = {lid: t for lid, t in account_stats.lineup_totals(names).items()
+            if first is None or t['last'] >= first}
+    if not held:
+        return None
+    from .fmt_utils import join_labels, plural
+    from .tz_utils import full_date_label
+    who = join_labels([f'"{names[lid]}"' for lid in names if lid in held])
+    until = full_date_label(max(t['last'] for t in held.values()))
+    return (f'What was recorded, checked and watched up to {until} on {who}, '
+            + plural(len(held), 'an account that is a lineup now', 'accounts that are lineups now')
+            + f', is not in these numbers. It is on the {plural(len(held), "lineup")}\'s Activity tab.')
 
 
 def _show_output(cfg, ids, window, windowed):

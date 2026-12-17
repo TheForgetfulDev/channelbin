@@ -85,6 +85,7 @@ SAMPLE_IDS = {
     ('schedule_sports_worker', 'SPORTS_WORKER_JOB_ID'): ['sports_worker'],
     ('schedule_sports_worker', 'GAME_CHECK_SWEEP_JOB_ID'): ['game_check_sweep'],
     ('schedule_group_deletes', 'GROUP_DELETE_SWEEP_JOB_ID'): ['group_delete_sweep'],
+    ('schedule_lineup_conversions', 'LINEUP_CONVERSIONS_JOB_ID'): ['lineup_conversions'],
     ('queue_sports_match', 'SPORTS_MATCH_JOB_ID'): ['sports_match'],
     ('queue_epg_check', 'EPG_CHECK_JOB_ID'): ['epg_check'],
     ('queue_output_categories_refresh', 'OUTPUT_CATEGORIES_REFRESH_JOB_ID'): ['output_categories_refresh'],

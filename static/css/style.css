@@ -3742,6 +3742,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   align-items: center; gap: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* An account becoming a lineup says what it waits for here, whole (app/lineup_conversion.py). */
+.arow .a-meta-wrap { flex-wrap: wrap; white-space: normal; overflow: visible; }
 .arow .a-num {
   font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -5167,9 +5169,12 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    is there (CLAUDE.md, principle 1). */
 .act-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border-soft); }
 .act-row {
-  display: grid; grid-template-columns: 120px minmax(0, 1fr) 170px; align-items: start;
+  display: grid; grid-template-columns: 120px minmax(0, 1fr) 200px; align-items: start;
   gap: 4px 16px; padding: 11px 18px; border-top: 1px solid var(--border-soft);
 }
+.act-row.act-plain { display: block; }
+.act-row.act-plain details { margin-top: 4px; font-size: var(--fs-sm); color: var(--text-muted); }
+.act-row.act-plain summary { cursor: pointer; }
 .act-row:first-child { border-top: none; }
 .act-lead { min-width: 0; padding-top: 1px; }
 .act-lead .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -618,6 +618,155 @@ def keep_stream_history(channel_ids=None, account_id=None, going=None) -> int:
     return count
 
 
+def rehome_rows(channel_ids) -> dict:
+    """Move what these channel rows hold of their channels' past to the row that stays for
+    each channel, before they are deleted: every check, every timeline event but a change of
+    the row's own address, the exclusions that go with them, finished recordings and their
+    segments, plays, a group's events, rule picks and accepted replacements.
+
+    For a curated-list account becoming a lineup (app/lineup_conversion.py). Its rows could
+    open nothing of their own, so what they observed was observed through a subscription and
+    is the channel's history; keep_stream_history(), which an ordinary delete calls, moves
+    only what is known to be about the stream. An observation that names its carrier goes to
+    that account's row of the channel, anything else to the row the fold would keep among
+    those staying. A row that was itself replaced is left to
+    channel_successors.before_channel_delete(), which carries its history down its own link.
+
+    Nothing is moved for a channel with no other row. Queues the replay of every score that
+    gained history. Does not commit. Returns {'moves': {row: row it went to}, 'checks',
+    'checks_left', 'replacements', 'replacements_left'}."""
+    from . import db, duplicate_streams
+    from .database import (CHANNEL_NEEDING_STATUSES, CHANNEL_URL_CHANGED, Channel, ChannelEvent,
+                           ChannelGroupEvent, ChannelHealthExclusion, ChannelReplacement,
+                           ChannelTest, OutputFeedPlay, OutputFeedPlayStretch, Recording,
+                           RecordingSegment, RuleMatch)
+    from .db_utils import chunked
+    going = {int(c) for c in channel_ids}
+    stream = {}
+    for chunk in chunked(sorted(going), 900):
+        stream.update(db.session.query(Channel.id, Channel.provider_channel_id).filter(
+            Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None)).all())
+    first, on_account = {}, {}
+    for chunk in chunked(sorted(set(stream.values())), 900):
+        for pc_id, cid, account_id in db.session.query(
+                Channel.provider_channel_id, Channel.id, Channel.account_id).filter(
+                Channel.provider_channel_id.in_(chunk)).order_by(
+                Channel.hidden, duplicate_streams.unlisted_expr(),
+                Channel.health_score.desc(), Channel.id):
+            if cid not in going:
+                first.setdefault(pc_id, cid)
+                on_account.setdefault((pc_id, account_id), cid)
+    replaced = {cid for (cid,) in db.session.query(ChannelReplacement.old_channel_id).filter(
+        ChannelReplacement.old_channel_id.isnot(None)) if cid in going}
+    moves = {cid: first[pc] for cid, pc in stream.items() if pc in first and cid not in replaced}
+    out = {'moves': moves, 'checks': 0, 'checks_left': 0, 'replacements': 0,
+           'replacements_left': 0}
+
+    def _repoint(model, pairs):
+        table = model.__table__
+        for piece in chunked(pairs, 5000):
+            db.session.execute(
+                table.update().where(table.c.id == db.bindparam('b_id'))
+                .values(channel_id=db.bindparam('b_to')),
+                [{'b_id': row_id, 'b_to': to} for row_id, to in piece])
+
+    def _target(channel_id, carrier):
+        return on_account.get((stream[channel_id], carrier), moves[channel_id])
+
+    event_kinds = _event_kinds()
+    gained, moved_keys = set(), {}
+    tests, events, others = [], [], {}
+    mine = sorted(moves)
+    live = db.select(Recording.id).where(Recording.status.in_(CHANNEL_NEEDING_STATUSES))
+    for chunk in chunked(mine, 900):
+        for row_id, cid, carrier in db.session.query(
+                ChannelTest.id, ChannelTest.channel_id, ChannelTest.carrier_account_id).filter(
+                ChannelTest.channel_id.in_(chunk)):
+            to = _target(cid, carrier)
+            tests.append((row_id, to))
+            moved_keys[(SOURCE_TEST, row_id)] = to
+        for row_id, cid, carrier, event_type in db.session.query(
+                ChannelEvent.id, ChannelEvent.channel_id, ChannelEvent.carrier_account_id,
+                ChannelEvent.event_type).filter(
+                ChannelEvent.channel_id.in_(chunk),
+                ChannelEvent.event_type != CHANNEL_URL_CHANGED):
+            to = _target(cid, carrier)
+            events.append((row_id, to))
+            if event_type in event_kinds:
+                moved_keys[(event_kinds[event_type][0], row_id)] = to
+        for row_id, cid in db.session.query(Recording.id, Recording.channel_id).filter(
+                Recording.channel_id.in_(chunk),
+                Recording.status.notin_(CHANNEL_NEEDING_STATUSES)):
+            others.setdefault(Recording, []).append((row_id, moves[cid]))
+            gained.add(moves[cid])
+            for kind in RECORDING_SOURCE_KINDS:
+                moved_keys[(kind, row_id)] = moves[cid]
+        for row_id, cid, carrier in db.session.query(
+                RecordingSegment.id, RecordingSegment.channel_id,
+                RecordingSegment.carrier_account_id).filter(
+                RecordingSegment.channel_id.in_(chunk),
+                RecordingSegment.recording_id.notin_(live)):
+            others.setdefault(RecordingSegment, []).append((row_id, _target(cid, carrier)))
+        for model in (ChannelGroupEvent, OutputFeedPlay, OutputFeedPlayStretch):
+            others.setdefault(model, []).extend(
+                (row_id, moves[cid]) for row_id, cid in db.session.query(
+                    model.id, model.channel_id).filter(model.channel_id.in_(chunk)))
+        others.setdefault(RuleMatch, []).extend(
+            (row_id, moves[cid]) for row_id, cid in db.session.query(
+                RuleMatch.id, RuleMatch.channel_id).filter(
+                RuleMatch.channel_id.in_(chunk),
+                db.or_(RuleMatch.recording_id.is_(None), RuleMatch.recording_id.notin_(live))))
+    gained.update(moved_keys.values())
+    _repoint(ChannelTest, tests)
+    _repoint(ChannelEvent, events)
+    for model, pairs in others.items():
+        _repoint(model, pairs)
+    out['checks'] = len(tests)
+
+    held, kept, drop = set(), [], []
+    for chunk in chunked(sorted(going | set(moved_keys.values())), 900):
+        for row_id, cid, kind, source_id in db.session.query(
+                ChannelHealthExclusion.id, ChannelHealthExclusion.channel_id,
+                ChannelHealthExclusion.source_kind, ChannelHealthExclusion.source_id).filter(
+                ChannelHealthExclusion.channel_id.in_(chunk)).order_by(ChannelHealthExclusion.id):
+            if cid in going:
+                kept.append((row_id, (kind, source_id)))
+            else:
+                held.add((cid, kind, source_id))
+    pairs = []
+    for row_id, key in kept:
+        to = moved_keys.get(key)
+        if to is None or (to,) + key in held:
+            drop.append(row_id)     # its observation is gone, or the row that stays says it
+        else:
+            held.add((to,) + key)
+            pairs.append((row_id, to))
+    for piece in chunked(drop, 900):
+        ChannelHealthExclusion.query.filter(ChannelHealthExclusion.id.in_(piece)).delete(
+            synchronize_session=False)
+    _repoint(ChannelHealthExclusion, pairs)
+
+    for chunk in chunked(sorted(going), 900):
+        for link in ChannelReplacement.query.filter(ChannelReplacement.new_channel_id.in_(chunk)):
+            to = moves.get(link.new_channel_id)
+            if to is None or to == link.old_channel_id:
+                out['replacements_left'] += 1
+                continue
+            link.new_channel_id = to
+            gained.add(to)
+            out['replacements'] += 1
+        out['checks_left'] += db.session.query(db.func.count(ChannelTest.id)).filter(
+            ChannelTest.channel_id.in_(chunk)).scalar() or 0
+    db.session.flush()
+    duplicate_streams.queue_rescores(gained)
+    # Rows loaded before the bulk updates would take what just moved with them when the
+    # account's cascade runs.
+    for key, obj in list(db.session.identity_map.items()):
+        if isinstance(obj, Channel) and key[1][0] in going:
+            db.session.expire(obj, ['tests', 'events', 'health_exclusions'])
+    return out
+
+
 def backfill_stream_scores(cfg) -> int:
     """Give every provider channel somebody has observed its stream's score, for a database
     that just gained the column (channel_answers.backfill(), migration 181). A replay from

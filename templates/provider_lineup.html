@@ -17,9 +17,9 @@
 {% block content %}
 {% set r = row %}
 {% set card = owner %}
-<div id="lu-page" {{ lu.owner_attrs(card, '#lu-page') }} {{ lu.lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url) }}>
+<div id="lu-page" {{ lu.owner_attrs(card, '#lu-page') }} {{ lu.lineup_attrs(lineup, r, card, guides, last_one_outside, set_by_hand, others, hours, masked_url, was_account=(report is not none or old_usage is not none)) }}>
 {{ lu.head(lineup, r, card, owner_name) }}
-{{ lu.banners(lineup, r, card) }}
+{{ lu.banners(lineup, r, card, setup_words) }}
 {{ lu.tabs(lineup, r, tab, false) }}
 
 <div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
@@ -84,6 +84,36 @@
 </div>
 
 <div data-tab-panel="activity"{{ ' hidden' if tab != 'activity' }}>
+  {#- An account became this lineup (app/lineup_conversion.py): what moved and what did not,
+      each line with the names behind its count, and the usage counted before it did. #}
+  {%- if report %}
+  <section class="card band-list" id="lu-report">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('lineup', 'blue') }}From an account to a lineup</h2>
+      <p class="card-note">{{ report.account }} was an account until {{ report.at | local_time }}. This is what happened to what it held.</p>
+    </div>
+    <ul class="act-list">
+      {%- for line in report.lines %}
+      <li class="act-row act-plain"><div class="row-main"><div class="row-sub">{{ line.text }}</div>
+        {%- if line.names %}
+        <details><summary>Show {{ 'it' if line.names | length == 1 else 'all ' ~ '{:,}'.format(line.names | length + line.more) }}</summary>
+          <ul class="confirm-list">{% for n in line.names %}<li>{{ n }}</li>{% endfor %}{% if line.more %}<li class="text-faint">and {{ '{:,}'.format(line.more) }} more</li>{% endif %}</ul></details>
+        {%- endif %}</div></li>
+      {%- endfor %}
+    </ul>
+  </section>
+  {%- endif %}
+  {%- if old_usage %}
+  <section class="card" id="lu-old-usage">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('stats', 'violet') }}Usage from when it was an account</h2>
+      <p class="card-note">{{ old_usage.span }}. It ran on {{ owner_name }}'s accounts and nothing stored says which, so it is counted here and not on them. Everything since is counted on the account that carried it.</p>
+    </div>
+    <div class="card-body"><div class="statlist">
+      {%- for k, v in old_usage.cells %}{{ m.stat_row(k, v) }}{% endfor -%}
+    </div></div>
+  </section>
+  {%- endif %}
   <section class="card band-list" id="lu-activity">
     <div class="card-head">
       <h2>{{ m.icon_tile('timeline', 'violet') }}Activity{% if activity %} <span class="cnt">{{ activity | length }}</span>{% endif %}</h2>

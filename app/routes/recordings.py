@@ -1924,13 +1924,25 @@ def _segment_carriers(rec, seg_channels: dict) -> dict:
     return known
 
 
+def _segment_lineups(rec) -> dict:
+    """{lineup id: its name} for the segments recorded on an account that has since become a
+    lineup (RecordingSegment.counted_on_lineup_id). Nothing stored says which account carried
+    one, so the row names the lineup and never the account its channel is shown on now."""
+    from ..database import ProviderLineup
+    ids = {s.counted_on_lineup_id for s in rec.segments if s.counted_on_lineup_id is not None}
+    if not ids:
+        return {}
+    return dict(db.session.query(ProviderLineup.id, ProviderLineup.name)
+                .filter(ProviderLineup.id.in_(ids)).all())
+
+
 def _distinct_accounts(rec, seg_channels: dict) -> list:
     """Accounts this recording's segments actually used, in first-seen (chronological)
     order - the order a group recording moved through them, not arbitrary DB order."""
     seen = set()
     accounts = []
     for seg in rec.segments:
-        ch = seg_channels.get(seg.channel_id)
+        ch = seg_channels.get(seg.channel_id) if seg.counted_on_lineup_id is None else None
         acct = ch.account if ch else None
         if acct and acct.id not in seen:
             seen.add(acct.id)
@@ -2183,7 +2195,7 @@ def recording_detail(recording_id):
         row=row, video=video, video_basis=video_basis, audio=audio, tech_source=tech_source,
         fmt=_format_profile(rec),
         seg_offset=seg_offset, seg_stderr=seg_stderr, seg_channels=seg_channels,
-        seg_carriers=seg_carriers,
+        seg_carriers=seg_carriers, seg_lineups=_segment_lineups(rec),
         fast_delivery_segs=fast_delivery_segs,
         live_seg_id=live_seg_id, live_seg_bytes=live_seg_bytes,
         distinct_accounts=distinct_accounts,

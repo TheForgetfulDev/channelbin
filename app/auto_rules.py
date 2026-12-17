@@ -1072,6 +1072,20 @@ def _search_rule(state, run, capped=True):
         return (None if more else entries), wins
 
 
+def channels_found(search_params: str, ctx) -> set:
+    """The provider channels a rule's stored search finds a showing on now, whatever its
+    settings would then pick: what a change that moves channels compares before and after
+    (app/lineup_conversion.py). Raises SearchStateError for one that cannot be run."""
+    run = SimpleNamespace(ctx=ctx)
+    entries, _wins = _search_rule(parse_search(search_params), run, capped=False)
+    rows = {e.channel_id for e in entries}
+    out = set()
+    for chunk in chunked(sorted(rows), 900):
+        out.update(pc for (pc,) in db.session.query(Channel.provider_channel_id).filter(
+            Channel.id.in_(chunk)))
+    return out
+
+
 @dataclass
 class _EntrySnap:
     id: int

@@ -109,6 +109,9 @@ RECURRING_META = {
     'group_delete_sweep': ('Channel Group Delete Dates', '/channel-groups',
                            'Deletes a channel group and its health check when its delete date comes, '
                            'once nothing running or scheduled needs it. Only here while a group has one.'),
+    'lineup_conversions': ('Accounts becoming lineups', '/accounts',
+                           'Turns an account that is really a curated list into a lineup once '
+                           'nothing is recording, being checked or playing. Only here while one waits.'),
     # The one-shot a sync, a guide import or a schedule update queues (app/scheduler.py::queue_sports_match).
     'sports_match': ('Sports schedules match', '/sports',
                      'Finds the games you follow in the new listings and channel names.'),

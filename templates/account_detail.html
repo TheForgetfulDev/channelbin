@@ -141,6 +141,21 @@
     <button type="button" class="btn btn-sm btn-danger" data-examples-remove>Delete the examples</button></div>
 </div>
 {% endif %}
+{# The account is a curated list that streams through other accounts' logins
+   (app/lineup_conversion.py): on its way to being a lineup, or made one by a sync with nobody
+   there to ask, and then this is the only place that offers it. #}
+{% if becoming_lineup %}
+<div class="notice notice-info" id="acct-lineup">
+  <strong>This account is being turned into a lineup</strong><br>
+  {{ becoming_lineup }} Its groups, recordings, rules, guide and health history are kept, and it does not sync meanwhile.
+</div>
+{% elif could_be_lineup %}
+<div class="notice notice-info" id="acct-lineup">
+  <strong>This account looks like a curated list</strong><br>
+  It streams only through other accounts' logins, so it is a channel list and not an IPTV subscription of its own. As a lineup it names and sorts those accounts' channels without being a second copy of them.
+  <div class="acct-block-line"><button type="button" class="btn btn-sm" data-act="become-lineup">Turn into a lineup&hellip;</button></div>
+</div>
+{% endif %}
 {# An IPTV subscription that ends within the week, or has ended: the account's own and any
    login it uses that is another account's own (app/account_expiry.py, dev/changelog/2002).
    Before the sync failure: an ended subscription is usually why a sync failed. #}

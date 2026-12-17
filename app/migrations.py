@@ -204,6 +204,9 @@ _BF_GUIDE_ROWS = 'm182.guide_rows'
 #: from an account's row to its provider channel, which exists only once the fold's recompute
 #: has written it, and the matches of one stream's copies are folded into one (dev/changelog/2044).
 _BF_SPORTS_MATCH_CHANNELS = 'm183.sports_match_channels'
+#: Which accounts are really curated lists: found once, at the upgrade, by
+#: app/lineup_conversion.py::find_at_upgrade(), which registers a conversion for each.
+_BF_LIST_ACCOUNTS = 'm187.list_accounts'
 #: The matches as migration 183 found them, keyed on a channel row, kept until that backfill
 #: has read them.
 SPORTS_MATCHES_BEFORE_183 = 'sports_matches_m183'
@@ -2356,7 +2359,8 @@ def _m064_account_stat_ledger(conn, cur):
     cur.execute('''
         CREATE TABLE IF NOT EXISTS account_stat_days (
             id              INTEGER PRIMARY KEY,
-            account_id      INTEGER NOT NULL REFERENCES accounts(id),
+            account_id      INTEGER REFERENCES accounts(id),
+            lineup_id       INTEGER,
             day             VARCHAR(10) NOT NULL,
             capture_seconds FLOAT NOT NULL,
             segments        INTEGER NOT NULL,
@@ -2365,7 +2369,10 @@ def _m064_account_stat_ledger(conn, cur):
             checks_passed   INTEGER NOT NULL,
             checks_failed   INTEGER NOT NULL,
             failovers_away  INTEGER NOT NULL,
-            CONSTRAINT uq_account_stat_day UNIQUE (account_id, day)
+            CONSTRAINT uq_account_stat_day UNIQUE (account_id, day),
+            CONSTRAINT uq_account_stat_lineup_day UNIQUE (lineup_id, day),
+            CONSTRAINT ck_account_stat_days_one_owner
+                CHECK ((account_id IS NULL) != (lineup_id IS NULL))
         )
     ''')
     cur.execute('''
@@ -6247,6 +6254,71 @@ def _m186_show_uncarried(conn, cur):
     conn.commit()
 
 
+_ACCOUNT_STAT_DAYS_187_DDL = """CREATE TABLE account_stat_days_m187 (
+    id INTEGER NOT NULL,
+    account_id INTEGER,
+    lineup_id INTEGER,
+    day VARCHAR(10) NOT NULL,
+    capture_seconds FLOAT NOT NULL DEFAULT 0,
+    segments INTEGER NOT NULL DEFAULT 0,
+    recordings INTEGER NOT NULL DEFAULT 0,
+    stalls INTEGER NOT NULL DEFAULT 0,
+    checks_passed INTEGER NOT NULL DEFAULT 0,
+    checks_failed INTEGER NOT NULL DEFAULT 0,
+    failovers_away INTEGER NOT NULL DEFAULT 0,
+    output_seconds FLOAT NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_account_stat_day UNIQUE (account_id, day),
+    CONSTRAINT uq_account_stat_lineup_day UNIQUE (lineup_id, day),
+    CONSTRAINT ck_account_stat_days_one_owner CHECK ((account_id IS NULL) != (lineup_id IS NULL)),
+    FOREIGN KEY(account_id) REFERENCES accounts (id)
+)"""
+
+
+def _m187_list_accounts(conn, cur):
+    """An account that is really a curated list becomes a lineup (DESIGN-provider-lineups.md
+    9, dev/changelog/2053): where a conversion's phase and report are kept, a usage day that can
+    be a lineup's, and the failover observation's counted_on_lineup_id beside the one segments,
+    checks and stretches have. Which accounts convert is asked of models that do not exist
+    here, so the step registers that question as an obligation, first, and
+    lineup_conversion.find_at_upgrade() answers it once, from create_app(). Every statement is
+    guarded, so the step is re-runnable from the top."""
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts'").fetchone():
+        _register_backfill(conn, cur, _BF_LIST_ACCOUNTS)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS lineup_conversions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+            account_id INTEGER NOT NULL,
+            account_name VARCHAR(255) NOT NULL,
+            provider_id INTEGER NOT NULL,
+            lineup_id INTEGER,
+            started_by VARCHAR(16) NOT NULL,
+            phase VARCHAR(16) NOT NULL,
+            waiting_on TEXT,
+            last_error TEXT,
+            report TEXT,
+            created_at DATETIME NOT NULL,
+            started_at DATETIME,
+            finished_at DATETIME,
+            UNIQUE (account_id)
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_lineup_conversions_lineup_id '
+                'ON lineup_conversions (lineup_id)')
+    conn.commit()
+    if (cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_events'")
+            .fetchone() and not _has_column(cur, 'channel_events', 'counted_on_lineup_id')):
+        cur.execute('ALTER TABLE channel_events ADD COLUMN counted_on_lineup_id INTEGER')
+    if (cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                    "name='account_stat_days'").fetchone()
+            and not _has_column(cur, 'account_stat_days', 'lineup_id')):
+        cur.execute('DROP TABLE IF EXISTS account_stat_days_m187')
+        copied, _carried = _rebuild_table(conn, cur, 'account_stat_days',
+                                          _ACCOUNT_STAT_DAYS_187_DDL, 'account_stat_days_m187')
+        log.info('Migration 187: account_stat_days rebuilt (%d day(s)) so a day can be a '
+                 'lineup\'s', copied)
+    conn.commit()
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -6622,6 +6694,8 @@ SCHEMA_MIGRATIONS = [
           'leaves it out on', _m185_channel_list_copies),
     (186, 'providers.hide_uncarried -> show_uncarried, each value turned around: the column '
           'reads as its setting does', _m186_show_uncarried),
+    (187, 'lineup_conversions + account_stat_days.lineup_id: an account that is really a '
+          'curated list becomes a lineup', _m187_list_accounts),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

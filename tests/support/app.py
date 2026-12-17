@@ -469,6 +469,8 @@ def reset_module_globals():
     import app.provider_lineups as provider_lineups
     with provider_lineups._refreshing_lock:
         provider_lineups._refreshing.clear()
+    import app.lineup_conversion as lineup_conversion
+    lineup_conversion._retry_at.clear()
     # The host-check line and its pacing: a module that queued checks would hand the next
     # one a busy line and a gap still to wait out.
     import app.host_checks as host_checks
