@@ -1596,7 +1596,7 @@ def owner_view(owner: Owner) -> dict:
     lineups = {lu.id: lu for lu in lineups_of(owner)}
     source_ids = {lu.epg_source_id for lu in lineups.values() if lu.epg_source_id}
     sources = dict(db.session.execute(
-        select(EpgSource.id, EpgSource.name).where(EpgSource.id.in_(source_ids)))) \
+        select(EpgSource.id, EpgSource.name).where(EpgSource.id.in_(source_ids))).all()) \
         if source_ids else {}
     order = []
     for row in _order_rows(owner):
