@@ -66,45 +66,76 @@ def make_epg_source(account, kind=None, url=None, name=None, priority=None):
 
 def make_channel(account, stream_id=None, name='Test Channel', in_guide=False,
                  provider_channel=True, **kw):
-    if stream_id is None:
-        # Unique within the account (uq_channel_account_stream) - count existing + 1.
-        stream_id = Channel.query.filter_by(account_id=account.id).count() + 1
-    # A default rather than a fixture constant: "which EPG id does this channel carry" is
-    # the subject of a filter, a column and a warning banner, so a caller has to be able to
-    # seed two members sharing one id, or a member carrying none at all.
-    kw.setdefault('epg_channel_id', f'ch{stream_id}.test')
-    # The source a guide starts with and a person's override are the provider channel's
-    # (dev/changelog/2039); a fixture still names them on the row it is building.
-    guide = {k: kw.pop(k) for k in ('epg_source_id', 'epg_source_override_id') if k in kw}
-    ch = Channel(
-        account_id=account.id, stream_id=stream_id, name=name,
-        stream_url=f'http://example.test/live/{stream_id}',
-        raw_stream_url=f'http://example.test/live/{stream_id}.ts',
-        in_guide=in_guide, guide_sort_order=stream_id if in_guide else 0,
-        **kw)
-    db.session.add(ch)
+    """One channel row of `account`, with a provider channel of its own unless
+    `provider_channel=False`. Flushes. make_channels() makes many at once."""
+    return make_channels(account, [dict(kw, stream_id=stream_id, name=name, in_guide=in_guide,
+                                        provider_channel=provider_channel)])[0]
+
+
+def make_channels(account, rows, **common):
+    """make_channel() for each item of `rows`, a dict of its keywords or a bare name, with
+    `common` under each: the same rows, stream ids and provider channels as calling it once
+    per item in that order, written in three flushes for the lot. A row at a time costs three
+    flushes and two queries each, which was most of a several-hundred-channel seed's time
+    (dev/changelog/2058). Flushes; returns the rows in order."""
+    from app.database import CHANNEL_ANSWERS
+    specs = [dict(common, **({'name': row} if isinstance(row, str) else row)) for row in rows]
+    count = None
+    made = []
+    for i, kw in enumerate(specs):
+        stream_id = kw.pop('stream_id', None)
+        name = kw.pop('name', 'Test Channel')
+        in_guide = kw.pop('in_guide', False)
+        provider_channel = kw.pop('provider_channel', True)
+        if stream_id is None:
+            # Unique within the account (uq_channel_account_stream): the rows it held before,
+            # counted once, plus one for each row made ahead of this one.
+            if count is None:
+                count = Channel.query.filter_by(account_id=account.id).count()
+            stream_id = count + i + 1
+        # A default rather than a fixture constant: "which EPG id does this channel carry" is
+        # the subject of a filter, a column and a warning banner, so a caller has to be able to
+        # seed two members sharing one id, or a member carrying none at all.
+        kw.setdefault('epg_channel_id', f'ch{stream_id}.test')
+        # The source a guide starts with and a person's override are the provider channel's
+        # (dev/changelog/2039); a fixture still names them on the row it is building.
+        guide = {k: kw.pop(k) for k in ('epg_source_id', 'epg_source_override_id') if k in kw}
+        ch = Channel(
+            account_id=account.id, stream_id=stream_id, name=name,
+            stream_url=f'http://example.test/live/{stream_id}',
+            raw_stream_url=f'http://example.test/live/{stream_id}.ts',
+            in_guide=in_guide, guide_sort_order=stream_id if in_guide else 0,
+            **kw)
+        # A person's answers about the channel are the provider channel's, and the row holds
+        # a copy (app/channel_answers.py, dev/changelog/2042): a fixture that names one on
+        # the row it is building gets both, as the app's one writer would leave them.
+        values = dict(guide, **{a: getattr(ch, a) for a in CHANNEL_ANSWERS if a in kw})
+        if in_guide:
+            # Its own guide row is one of those answers (dev/changelog/2043).
+            values.update(in_guide=True, guide_sort_order=ch.guide_sort_order)
+        made.append((ch, values, provider_channel or bool(guide)))
+    db.session.add_all([ch for ch, _, _ in made])
     db.session.flush()
     # Every row names a provider channel once any fold recompute has committed, and the IPTV
     # output, a dynamic category and a picture-in-picture source point at that, never at the
     # row (dev/changelog/2036). A fixture row is a stream of its own until one_stream() or
     # a recompute says otherwise. `provider_channel=False` leaves the row as a sync inserts
-    # it, a moment before the fold stamps it.
-    if provider_channel or guide:
-        pc_id = stream_of(ch)
-        # A person's answers about the channel are the provider channel's, and the row holds
-        # a copy (app/channel_answers.py, dev/changelog/2042): a fixture that names one on
-        # the row it is building gets both, as the app's one writer would leave them.
-        from app.database import CHANNEL_ANSWERS, ProviderChannel
-        values = dict(guide, **{name: getattr(ch, name) for name in CHANNEL_ANSWERS
-                                if name in kw})
-        if in_guide:
-            # Its own guide row is one of those answers (dev/changelog/2043).
-            values.update(in_guide=True, guide_sort_order=ch.guide_sort_order)
-        if values:
+    # it, a moment before the fold stamps it. A row just inserted names none unless the
+    # caller gave it one, so it is not asked of the table as stream_of() asks.
+    fresh = [(ch, values) for ch, values, wanted in made
+             if wanted and ch.provider_channel_id is None]
+    given = [(ch.provider_channel_id, values) for ch, values, wanted in made
+             if wanted and values and ch.provider_channel_id is not None]
+    for (ch, _), pc in zip(fresh, _new_provider_channels([(ch.id, v) for ch, v in fresh])):
+        ch.provider_channel_id = pc.id
+    if given:
+        from app.database import ProviderChannel
+        for pc_id, values in given:
             db.session.query(ProviderChannel).filter(ProviderChannel.id == pc_id).update(
                 values, synchronize_session=False)  # epg-override-write-ok: fixture
-            db.session.flush()
-    return ch
+    if fresh or given:
+        db.session.flush()
+    return [ch for ch, _, _ in made]
 
 
 def stream_of(ch):
@@ -132,15 +163,23 @@ FIXTURE_PROVIDER_CHANNEL_BASE = 70001
 
 def _new_provider_channel(lead_channel_id):
     """One URL-keyed provider channel led by `lead_channel_id`, flushed."""
+    return _new_provider_channels([(lead_channel_id, {})])[0]
+
+
+def _new_provider_channels(leads):
+    """One URL-keyed provider channel per (lead channel id, column values) of `leads`, in
+    order, flushed together."""
     from app.database import ProviderChannel
+    if not leads:
+        return []
     first = db.session.query(ProviderChannel.id).first() is None
-    pc = ProviderChannel(key_kind='url', lead_channel_id=lead_channel_id, carried=True,
-                         first_seen_at=_UTC_NOW())
+    pcs = [ProviderChannel(key_kind='url', lead_channel_id=lead, carried=True,
+                           first_seen_at=_UTC_NOW(), **values) for lead, values in leads]
     if first:
-        pc.id = FIXTURE_PROVIDER_CHANNEL_BASE
-    db.session.add(pc)
+        pcs[0].id = FIXTURE_PROVIDER_CHANNEL_BASE
+    db.session.add_all(pcs)
     db.session.flush()
-    return pc
+    return pcs
 
 
 def set_on_output(ch, on: bool):
@@ -253,13 +292,14 @@ def make_group(name='Test Group', members=(), in_guide=True, disabled=None,
     by_stream = {}
     for pos, ch in enumerate(members):
         rec = recording and ch.id not in disabled
-        held = by_stream.get(stream_of(ch))
+        pc_id = stream_of(ch)
+        held = by_stream.get(pc_id)
         if held is None:
             member = ChannelGroupMember(
-                group_id=grp.id, provider_channel_id=stream_of(ch), position=pos,
+                group_id=grp.id, provider_channel_id=pc_id, position=pos,
                 recording_enabled=rec, test_enabled=ch.id not in test_disabled)
             db.session.add(member)
-            by_stream[stream_of(ch)] = (member, [(ch, rec)])
+            by_stream[pc_id] = (member, [(ch, rec)])
             continue
         member, rows = held
         rows.append((ch, rec))

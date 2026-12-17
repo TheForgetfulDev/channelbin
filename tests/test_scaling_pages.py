@@ -322,11 +322,14 @@ def _seed_guide_scope(n):
     group's format lock has something to read."""
     acc = seed.make_account(name='Provider')
     other = seed.make_account(name='Provider B')
+    # Made in one batch per account: a row at a time, these were a third of the class's
+    # channel-making time (dev/changelog/2058).
+    on_acc = seed.make_channels(acc, [row for i in range(n) for row in (
+        dict(name=f'Guide channel {i}', in_guide=True, category_name=f'Category {i % 3}'),
+        f'Member A {i}')])
+    on_other = seed.make_channels(other, [f'Member B {i}' for i in range(n)])
     for i in range(n):
-        ch = seed.make_channel(acc, name=f'Guide channel {i}', in_guide=True,
-                               category_name=f'Category {i % 3}')
-        a = seed.make_channel(acc, name=f'Member A {i}')
-        b = seed.make_channel(other, name=f'Member B {i}')
+        ch, a, b = on_acc[2 * i], on_acc[2 * i + 1], on_other[i]
         seed.make_channel_test(a, all_null=False, status='COMPLETED')
         grp = seed.make_group(name=f'Guide group {i}', members=[a, b])
         grp.guide_sort_order = 1000 + i
@@ -436,8 +439,7 @@ def _seed_dynamic(n):
     from app.database import OutputDynamicMember
     _seed_arrange(n)
     account = seed.make_account('Dynamic')
-    for i in range(n):
-        seed.make_channel(account, name=f'Film {i:04d}', category_name='Scaling Films')
+    seed.make_channels(account, [f'Film {i:04d}' for i in range(n)], category_name='Scaling Films')
     db.session.commit()
     made = dynamic_categories.make('Films by search', 'f.cat=Scaling+Films')
     members = OutputDynamicMember.query.filter_by(category_id=made['id']).order_by(OutputDynamicMember.id).all()
@@ -591,10 +593,10 @@ def _seed_sports_feed(n):
     db.session.flush()
     db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
     acc = seed.make_account(name='Sports feed')
-    channels = [seed.make_channel(acc, name=f'Local {i}') for i in range(n)]
-    # Asked once per channel, never per game: stream_of() queries and flushes, and n x n
+    channels = seed.make_channels(acc, [f'Local {i}' for i in range(n)])
+    # Read once per channel, never per game: stream_of() queries and flushes, and n x n
     # calls of it were most of this seed's time (dev/changelog/2057).
-    pc_ids = [_pc_of(ch) for ch in channels]
+    pc_ids = [ch.provider_channel_id for ch in channels]
     matches = []
     for i in range(n):
         db.session.add(SportsTeam(tsdb_id=3000 + i, full_name=f'Team {i}'))
@@ -641,16 +643,15 @@ def _seed_search_channels(n):
     queries per character typed."""
     acc = seed.make_account(name='Scaling Account')
     now = datetime.utcnow()
-    channels = []
-    for i in range(n):
-        ch = seed.make_channel(acc, name=f'Channel {i}', category_name='Sports',
-                               health_score=50.0 + (i % 40), last_seen_at=now)
+    channels = seed.make_channels(acc, [dict(name=f'Channel {i}', health_score=50.0 + (i % 40))
+                                        for i in range(n)],
+                                  category_name='Sports', last_seen_at=now)
+    for ch in channels:
         db.session.add(seed.EPGEntry(
             provider_channel_id=ch.provider_channel_id, title='Wembley Show', sub_title='Part One',
             description='Liverpool play at Wembley',
             start_time=now - timedelta(minutes=5),
             stop_time=now + timedelta(hours=1)))
-        channels.append(ch)
     for ch in channels[:3]:
         ch.stream_url = 'http://example.test/live/shared/cluster/1'
     # And a cluster keyed on the provider's stream id, the fold's other key
@@ -689,11 +690,12 @@ def _seed_search_groups(n):
     """
     acc = seed.make_account(name='Scaling Group Account')
     now = datetime.utcnow()
+    made = seed.make_channels(acc, [dict(name=f'Item {i:03d} Feed {j}', health_score=50.0 + j)
+                                    for i in range(n) for j in range(2)],
+                              category_name='Sports', last_seen_at=now)
     for i in range(n):
         members = []
-        for j in range(2):
-            ch = seed.make_channel(acc, name=f'Item {i:03d} Feed {j}', category_name='Sports',
-                                   health_score=50.0 + j, last_seen_at=now)
+        for ch in made[2 * i:2 * i + 2]:
             db.session.add(seed.EPGEntry(
                 provider_channel_id=ch.provider_channel_id, title='Wembley Show', sub_title='Part One',
                 description='Liverpool play at Wembley',
@@ -871,18 +873,16 @@ def _seed_sports_leagues(n):
                               SportsMatch)
     now = datetime.utcnow()
     acc = seed.make_account(name='Scaling sports list')
-    channels = []
-    slots = []
-    for i in range(n):
-        ch = seed.make_channel(acc, name=f'List sports {i}')
-        ch.health_score = 60 + i % 40
+    made = seed.make_channels(acc, [row for i in range(n) for row in (
+        dict(name=f'List sports {i}', health_score=60 + i % 40),
+        dict(name=f'NEXT | League slot {i}', category_name='Slots'))])
+    channels, slots = made[0::2], made[1::2]
+    for i, ch in enumerate(channels):
         seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 3 else 'FAILED',
                                resolution='1920x1080', fps=60)
-        channels.append(ch)
-        slots.append(seed.make_channel(acc, name=f'NEXT | League slot {i}', category_name='Slots'))
     # Once per channel, not per game (dev/changelog/2057).
-    channel_pcs = [_pc_of(ch) for ch in channels]
-    slot_pcs = [(slot, _pc_of(slot)) for slot in slots]
+    channel_pcs = [ch.provider_channel_id for ch in channels]
+    slot_pcs = [(slot, slot.provider_channel_id) for slot in slots]
     rule = AutoRule(name='Scaling sports games', search_params='grain=airings', enabled=True)
     db.session.add(rule)
     db.session.flush()
@@ -932,14 +932,10 @@ def _seed_sports_kept_off(n):
     event = SportsEvent.query.order_by(SportsEvent.id).first()
     acc1 = seed.make_account(name='Kept one')
     acc2 = seed.make_account(name='Kept two')
-    streams = []
-    for i in range(n * 3):
-        a = seed.make_channel(acc1, name=f'Kept {i}')
-        b = seed.make_channel(acc2, name=f'Kept {i}')
-        db.session.flush()
+    made = seed.make_channels(acc1, [f'Kept {i}' for i in range(n * 3)] + [f'By hand {i}' for i in range(n)])
+    streams, own = made[:n * 3], made[n * 3:]
+    for a, b in zip(streams, seed.make_channels(acc2, [f'Kept {i}' for i in range(n * 3)])):
         a.duplicate_cluster_id = b.duplicate_cluster_id = a.id
-        streams.append(a)
-    own = [seed.make_channel(acc1, name=f'By hand {i}') for i in range(n)]
     db.session.commit()
     for i in range(n):
         channel_avoids.act(channel_avoids.AVOID_LEAGUE, [streams[i].id], channel_avoids.REACH_STREAM,
@@ -976,8 +972,9 @@ def _seed_sports_league_page(n):
     db.session.flush()
     db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
     acc = seed.make_account(name='Scaling sports')
-    channels = [seed.make_channel(acc, name=f'Sports {i}', category_name=f'Scaling league {i}') for i in range(n)]
-    slots = [seed.make_channel(acc, name=f'NEXT | Scaling league slot {i}', category_name='Slots') for i in range(n)]
+    made = seed.make_channels(acc, [dict(name=f'Sports {i}', category_name=f'Scaling league {i}') for i in range(n)]
+                              + [dict(name=f'NEXT | Scaling league slot {i}', category_name='Slots') for i in range(n)])
+    channels, slots = made[:n], made[n:]
     events = []
     for i in range(n):
         db.session.add(SportsTeam(tsdb_id=1000 + i, full_name=f'Team {i}'))
@@ -1005,8 +1002,8 @@ def _seed_sports_league_page(n):
                                            event_name=event.name, strength='strong', airing='first', reason='x',
                                            linked_at=now, updated_at=now))
     # Once per channel, not per game (dev/changelog/2057).
-    channel_pcs = [_pc_of(ch) for ch in channels]
-    slot_pcs = [(slot, _pc_of(slot)) for slot in slots]
+    channel_pcs = [ch.provider_channel_id for ch in channels]
+    slot_pcs = [(slot, slot.provider_channel_id) for slot in slots]
     for i, event in enumerate(events):
         for pc_id in channel_pcs if i % 3 else ():
             db.session.add(SportsMatch(event_id=event.id, provider_channel_id=pc_id, kind='guide',
@@ -1379,6 +1376,10 @@ def _seed_name_match_review(n):
     src = seed.make_epg_source(acc, name='Scaling Name Source')
     src.last_status = 'OK'
     soon = datetime.utcnow() + timedelta(hours=1)
+    made = seed.make_channels(acc, [row for i in range(n) for row in (
+        [dict(name=f'Named {i}', epg_channel_id=f'other{i}.test' if i % 3 == 1 else None)]
+        + [dict(name=f'{word} {i}', epg_channel_id=f'trio{i}.test')
+           for word in ('Alpha', 'Bravo', 'Charlie')])])
     for i in range(n):
         db.session.add(EpgSourceChannel(
             source_id=src.id, xml_id=f'name{i}.test', display_names=_json.dumps([f'Named {i}']),
@@ -1388,8 +1389,7 @@ def _seed_name_match_review(n):
             source_id=src.id, xml_id=f'other{i}.test', display_names=_json.dumps([f'Other {i}']),
             entry_count=10, distinct_titles=5, horizon_until=soon,
             upcoming_titles=_json.dumps([[soon.isoformat(), f'Other show {i}']])))
-        ch = seed.make_channel(acc, name=f'Named {i}',
-                               epg_channel_id=f'other{i}.test' if i % 3 == 1 else None)
+        ch = made[4 * i]
         guide.set_first_source(ch, src.id if i % 2 else None)
         # Three channels of unrelated names on one id per i: the Shared ids view lists n of
         # them (dev/changelog/1716), each with its channels.
@@ -1397,11 +1397,8 @@ def _seed_name_match_review(n):
             source_id=src.id, xml_id=f'trio{i}.test', display_names=_json.dumps([f'Station {i}']),
             entry_count=10, distinct_titles=5, horizon_until=soon,
             upcoming_titles=_json.dumps([[soon.isoformat(), f'Station show {i}']])))
-        for word in ('Alpha', 'Bravo', 'Charlie'):
-            seed.make_channel(acc, name=f'{word} {i}', epg_channel_id=f'trio{i}.test')
         if i % 3 == 2:
-            db.session.flush()
-            db.session.add(EpgChannelKey(provider_channel_id=seed.stream_of(ch), source_id=src.id, key=None,
+            db.session.add(EpgChannelKey(provider_channel_id=ch.provider_channel_id, source_id=src.id, key=None,
                                          origin='name_match', status='rejected',
                                          matched_on=f'Named {i}'))
     db.session.commit()
@@ -1449,10 +1446,11 @@ def _seed_epg_manager(n):
     src = seed.make_epg_source(acc, name='Scaling Manager Source A')
     src2 = seed.make_epg_source(acc2, name='Scaling Manager Source B')
     base = datetime.utcnow() + timedelta(hours=1)
-    for i in range(n):
-        for acct, source, eid in ((acc, src, f'a{i}.test'), (acc2, src2, f'b{i}.test')):
-            ch = seed.make_channel(acct, name=f'Manager {i} on {source.name}',
-                                   epg_channel_id=eid, epg_source_id=source.id)
+    for acct, source, prefix in ((acc, src, 'a'), (acc2, src2, 'b')):
+        made = seed.make_channels(acct, [dict(name=f'Manager {i} on {source.name}',
+                                              epg_channel_id=f'{prefix}{i}.test') for i in range(n)],
+                                  epg_source_id=source.id)
+        for i, ch in enumerate(made):
             for h in range(3):
                 seed.make_epg_entry(ch, title=f'Station {i} show {h}', description='About it.',
                                     start_time=base + timedelta(hours=h), source_id=source.id)
@@ -1627,11 +1625,11 @@ def _seed_search_streams(n):
     now = datetime.utcnow()
     first = seed.make_account(name='Scaling Account')
     second = seed.make_account(name='Scaling Account Two')
-    for i in range(n):
-        a = seed.make_channel(first, name=f'Channel {i}', category_name='Sports',
-                              health_score=60.0, last_seen_at=now)
-        b = seed.make_channel(second, name=f'Canal {i}', category_name='Deportes',
-                              health_score=40.0, last_seen_at=now)
+    on_first = seed.make_channels(first, [f'Channel {i}' for i in range(n)], category_name='Sports',
+                                  health_score=60.0, last_seen_at=now)
+    on_second = seed.make_channels(second, [f'Canal {i}' for i in range(n)], category_name='Deportes',
+                                   health_score=40.0, last_seen_at=now)
+    for i, (a, b) in enumerate(zip(on_first, on_second)):
         a.stream_url = b.stream_url = f'http://example.test/live/stream/{i}'
     db.session.commit()
     duplicate_streams.recompute()
@@ -1695,9 +1693,9 @@ def _seed_lineup_pages(n):
     db.session.commit()
     provider = account_links.create_provider('Scaling Provider', [account.id])[0]
     for acc in (account, solo):
-        for i in range(n):
-            ch = seed.make_channel(acc, name=f'Lineup Channel {i}', last_seen_at=now,
-                                   provider_channel=False)
+        made = seed.make_channels(acc, [f'Lineup Channel {i}' for i in range(n)], last_seen_at=now,
+                                  provider_channel=False)
+        for i, ch in enumerate(made):
             ch.stream_url = ch.raw_stream_url = f'http://example.test/live/u/p/{i}.ts'
             ch.provider_stream_id = str(i)
     db.session.commit()
