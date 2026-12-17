@@ -1511,27 +1511,58 @@ def _prefilter_ids(fts_table: str, columns: tuple, term: Term):
 _LINEUP_COLUMNS = {'name': ProviderLineupEntry.name, 'cat': ProviderLineupEntry.category}
 
 
-def _lineup_side(term: Term, fields: tuple):
+#: The most provider channels a lineup text match is handed to a statement as a list of
+#: ids. Past it the match stays a subquery, which keeps a statement of several common words
+#: well inside SQLite's limit on bound values: on prod's two lineups `us` names 5,760
+#: channels, and as a list it was no faster than the subquery, and `us sport` slower
+#: (113 ms against 101, dev/changelog/2056).
+LINEUP_MATCH_IDS_MAX = 2000
+
+
+def _lineup_matches(term: Term, columns: list, ctx: 'SearchContext' = None):
+    """The provider channels a lineup lists under a name or category matching `term` on
+    `columns` (`_LINEUP_COLUMNS` fields): for `.in_()`, a tuple of ids resolved once per
+    request, or the subquery itself with no context or past `LINEUP_MATCH_IDS_MAX`.
+
+    A plain LIKE over the listings, tens of thousands of rows at most, so the search index
+    holds nothing of them (dev/changelog/2047). It costs about 4 ms on prod's 33,067
+    listings, and as a subquery it was paid in every statement of a request and once per
+    word: about 12 times for a two-word search, which took `breaking bad` from 19 ms to 55
+    (dev/changelog/2056). Same technique as `now_program_channel_ids()`."""
+    listed = _lineup_listings(ProviderLineupEntry.provider_channel_id).where(
+        or_(*[_column_like(f, term) for f in columns]))
+    if ctx is None:
+        return listed
+    key = (term.text, tuple(sorted(f.key for f in columns)))
+    if key not in ctx.lineup_match_cache:
+        found = db.session.execute(
+            listed.distinct().limit(LINEUP_MATCH_IDS_MAX + 1)).scalars().all()
+        ctx.lineup_match_cache[key] = (tuple(sorted(found))
+                                       if len(found) <= LINEUP_MATCH_IDS_MAX else None)
+    ids = ctx.lineup_match_cache[key]
+    return listed if ids is None else ids
+
+
+def _lineup_side(term: Term, fields: tuple, ctx: 'SearchContext' = None):
     """Predicate on Channel: a lineup lists this row's channel under a name or in a category
-    that matches, or None when no active field has a listing's value. A plain LIKE over the
-    listings, tens of thousands of rows at most, so the search index holds nothing of them
-    (dev/changelog/2047)."""
-    likes = [_column_like(replace(f, column=_LINEUP_COLUMNS[f.key], cast_text=False), term)
-             for f in fields if f.key in _LINEUP_COLUMNS]
-    if not likes:
+    that matches, or None when no active field has a listing's value."""
+    columns = [replace(f, column=_LINEUP_COLUMNS[f.key], cast_text=False)
+               for f in fields if f.key in _LINEUP_COLUMNS]
+    if not columns:
         return None
-    return Channel.provider_channel_id.in_(
-        _lineup_listings(ProviderLineupEntry.provider_channel_id).where(or_(*likes)))
+    return Channel.provider_channel_id.in_(_lineup_matches(term, columns, ctx))
 
 
-def _channel_side(term: Term, fields: tuple, indexed: bool, lineups: bool = False):
+def _channel_side(term: Term, fields: tuple, indexed: bool, lineups: bool = False,
+                  ctx: 'SearchContext' = None):
     """Predicate on Channel for the channel-side fields, or None when none are active.
     `lineups`: some lineup is enabled, so what the lineups call the row's channel matches
-    too (`_lineup_side()`); every caller building one predicate two ways passes the same."""
+    too (`_lineup_side()`); every caller building one predicate two ways passes the same.
+    `ctx` is the request's, which resolves that match once."""
     if not fields:
         return None
     clauses = []
-    listed = _lineup_side(term, fields) if lineups else None
+    listed = _lineup_side(term, fields, ctx) if lineups else None
     if listed is not None:
         clauses.append(listed)
     fts_fields = [f for f in fields if f.fts_column] if indexed else []
@@ -1724,7 +1755,7 @@ def _term_predicate(term: Term, fields: tuple, indexed: bool,
             term, tuple(f for f in fields if f.source == SOURCE_PROGRAM),
             ctx if ctx is not None else SearchContext())
     channel = _channel_side(term, tuple(f for f in fields if f.source == SOURCE_CHANNEL), indexed,
-                            lineups=ctx is not None and ctx.list_rules.any_lineup)
+                            lineups=ctx is not None and ctx.list_rules.any_lineup, ctx=ctx)
     if channel is not None and grain == GRAIN_AIRINGS and not on_carrier:
         channel = _on_any_carrier(channel, *carrier)
     sides = [s for s in (channel, program) if s is not None]
@@ -1736,7 +1767,8 @@ def _term_predicate(term: Term, fields: tuple, indexed: bool,
 
 
 def _airing_narrowing_conjuncts(include: list, fields: tuple, indexed: bool,
-                                match_all: bool, lineups: bool = False) -> list:
+                                match_all: bool, lineups: bool = False,
+                                ctx: 'SearchContext' = None) -> list:
     """The drivable half of the airing narrowing: `provider_channel_id IN (...)` as a top-level
     AND.
 
@@ -1768,7 +1800,7 @@ def _airing_narrowing_conjuncts(include: list, fields: tuple, indexed: bool,
 
     def ids_for(term):
         out = []
-        side = _channel_side(term, chan_fields, indexed, lineups=lineups)
+        side = _channel_side(term, chan_fields, indexed, lineups=lineups, ctx=ctx)
         if side is not None:
             out.append(select(Channel.provider_channel_id).where(
                 Channel.provider_channel_id.isnot(None), side))
@@ -1898,7 +1930,7 @@ def text_predicates(state: SearchState, ctx: 'SearchContext', skip: str = '',
             # the same narrowing restated as a top-level conjunct, which can.
             out.extend(_airing_narrowing_conjuncts(
                 include, fields, indexed, state.match_all,
-                lineups=ctx is not None and ctx.list_rules.any_lineup))
+                lineups=ctx is not None and ctx.list_rules.any_lineup, ctx=ctx))
     # An EXCLUDED term is never narrowed: `AND NOT (narrowing AND like)` is not the same
     # question as `AND NOT like`, and getting it wrong keeps rows the user asked to remove.
     out.extend(not_(_term_predicate(t, fields, indexed, state.grain, False, ctx, carrier,
@@ -3609,6 +3641,9 @@ class SearchContext:
     _lineup_categories: dict | None = None
     #: uncarried_channels()' answers for this request, by what was asked.
     uncarried_memo: dict = field(default_factory=dict)
+    #: {(term text, lineup field keys): provider channel ids, or None for too many}, filled
+    #: by `_lineup_matches()`.
+    lineup_match_cache: dict = field(default_factory=dict)
     #: ONE clock for the whole request. Every `when` value, the `past` option and the Record
     #: button's five states are answered against this, so a search cannot report a showing as
     #: "on now" in one predicate and "ended" in the next because the second ran a second later.
@@ -4234,7 +4269,7 @@ class UncarriedChannel:
     provider_id: int | None
 
 
-def _uncarried_text(state: SearchState) -> list | None:
+def _uncarried_text(state: SearchState, ctx: 'SearchContext') -> list | None:
     """What was typed, as predicates on ProviderChannel over its listings, or None when
     the typed text can match no channel with no row (a field is searched that only a row
     or a showing has, and no listing field is)."""
@@ -4248,9 +4283,7 @@ def _uncarried_text(state: SearchState) -> list | None:
     def one(term):
         if not columns:
             return db.false()
-        likes = [_column_like(f, term) for f in columns]
-        return ProviderChannel.id.in_(
-            _lineup_listings(ProviderLineupEntry.provider_channel_id).where(or_(*likes)))
+        return ProviderChannel.id.in_(_lineup_matches(term, columns, ctx))
 
     include = [t for t in terms if not t.exclude]
     out = []
@@ -4311,7 +4344,7 @@ def uncarried_channels(state: SearchState, ctx: 'SearchContext',
 
 def _uncarried_channels(state: SearchState, ctx: 'SearchContext', skip_dimension: str) -> tuple:
     from .provider_channels import no_row_expr
-    text = _uncarried_text(state)
+    text = _uncarried_text(state, ctx)
     if text is None:
         return [], {}
     pc = ProviderChannel
