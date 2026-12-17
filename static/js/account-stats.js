@@ -8,15 +8,16 @@
       user-prefs store first, so every page that shows these stats opens on it next time,
       then follows the link; a Ctrl/Cmd/middle click is left to the browser.
    2. **The comparison table sorts** on any column, both directions (a second click
-      reverses). The totals row is the table's footing and never moves; an account with no
-      pass rate sorts last either way, as the group page sorts untested channels. On a phone
-      the header row is gone, so the Sort chip's menu drives the same function.
+      reverses), through the shared Sort (sort-menu.js). The totals rows are the table's
+      footing and never move; an account with no pass rate sorts last either way. On a phone
+      the header row is gone, so the Sort button drives the same order.
    3. **The trend column tooltip.** util.js's [data-tip] tooltip is plain text by design,
       and this one has to carry each account's color, so it uses the guide's .dot-tooltip
       surface: fixed, above the column, flipped below near the top, clamped to the
       viewport. Hover on a desktop, tap on a phone, focus from the keyboard.
 
-   Depends on util.js (jsonFetch, followHref, wantsNewTab, closeMenus, escHtml).
+   Depends on util.js (jsonFetch, followHref, wantsNewTab, closeMenus, escHtml, icon) and
+   sort-menu.js (createSortMenu; the sort is skipped on a page without it).
 */
 (() => {
   'use strict';
@@ -38,64 +39,69 @@
       .finally(() => followHref(e, href));
   });
 
-  // ── 2. The table sort ─────────────────────────────────────────────────────
-  const LABELS = {};
-  let sortKey = null;
-  let sortDir = -1;
+})();
 
+// ── 2. The table sort ───────────────────────────────────────────────────────
+// Its own unit: it fills the Sort menu and never opens it, which util.js's [data-menu] does.
+(() => {
+  'use strict';
+
+  // One order, two ways in (design/standard.md 4.11, 4.15): a heading's click on a desktop, the
+  // Sort button on a phone, where the table is phone cards with no headings. Names read A to Z
+  // first, numbers biggest first; an account with no pass rate sorts last either way.
   function sortValue(tr, key) {
     if (key === 'name') return tr.dataset.name;
     const raw = tr.dataset[key];
     return raw === '' || raw === undefined ? null : Number(raw);
   }
 
-  function applySort(table) {
+  function applySort(table, { k, dir }) {
     const body = table.tBodies[0];
-    const total = body.querySelector('tr.acst-total');
+    const firstTotal = body.querySelector('tr.acst-total');
     const rows = Array.from(body.querySelectorAll('tr[data-id]'));
     rows.sort((x, y) => {
-      if (!sortKey) return Number(x.dataset.order) - Number(y.dataset.order);
-      const a = sortValue(x, sortKey);
-      const b = sortValue(y, sortKey);
-      if (a === null && b === null) return 0;
+      const a = sortValue(x, k);
+      const b = sortValue(y, k);
+      if (a === null && b === null) return Number(x.dataset.order) - Number(y.dataset.order);
       if (a === null) return 1;
       if (b === null) return -1;
-      return (a < b ? -1 : a > b ? 1 : 0) * sortDir;
+      if (a !== b) return (a < b ? -1 : 1) * dir;
+      return Number(x.dataset.order) - Number(y.dataset.order);
     });
-    rows.forEach((tr) => body.insertBefore(tr, total));
+    rows.forEach((tr) => body.insertBefore(tr, firstTotal));
     table.querySelectorAll('th[data-sort]').forEach((th) => {
-      if (!LABELS[th.dataset.sort]) LABELS[th.dataset.sort] = th.firstChild.textContent.trim();
-      const on = th.dataset.sort === sortKey;
+      const on = th.dataset.sort === k;
       th.classList.toggle('sorted', on);
-      th.setAttribute('aria-sort', on ? (sortDir < 0 ? 'descending' : 'ascending') : 'none');
-      th.querySelector('.arr').innerHTML = on ? ' ' + icon(sortDir < 0 ? 'sort-desc' : 'sort-asc') : '';
+      th.setAttribute('aria-sort', on ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+      th.querySelector('.arr').innerHTML = on ? ' ' + icon(dir < 0 ? 'sort-desc' : 'sort-asc') : '';
     });
-    const label = document.querySelector('#acst-sort-chip .acst-sort-label');
-    if (label) {
-      label.innerHTML = sortKey
-        ? `${escHtml(LABELS[sortKey])} ${icon(sortDir < 0 ? 'sort-desc' : 'sort-asc')}` : 'Account order';
-    }
   }
 
-  function setSort(key) {
-    const table = document.getElementById('acst-table');
-    if (!table) return;
-    if (sortKey === key) {
-      sortDir = -sortDir;
-    } else {
-      sortKey = key;
-      // Names read A to Z first; numbers biggest first.
-      sortDir = key === 'name' ? 1 : -1;
-    }
-    applySort(table);
+  const table = document.getElementById('acst-table');
+  if (table && typeof createSortMenu === 'function') {
+    const keys = Array.from(table.querySelectorAll('th[data-sort]')).map((th) => {
+      const name = th.dataset.sort === 'name';
+      return { k: th.dataset.sort, label: th.firstChild.textContent.trim(), start: name ? 1 : -1,
+        up: name ? 'A to Z' : 'least first', down: name ? 'Z to A' : 'most first' };
+    });
+    const sorter = createSortMenu({
+      btnEl: document.getElementById('acst-sort-btn'),
+      menuEl: document.getElementById('acst-sort-menu'),
+      keys,
+      state: { k: 'capture', dir: -1 },
+      onChange: (st) => { closeMenus(); applySort(table, st); },
+    });
+    applySort(table, sorter.get());
+    table.addEventListener('click', (e) => {
+      const th = e.target.closest('th[data-sort]');
+      if (th) sorter.set(th.dataset.sort);
+    });
   }
 
-  document.addEventListener('click', (e) => {
-    const el = e.target.closest('#acst-table th[data-sort], #acst-sort-chip + .menu [data-sort]');
-    if (!el) return;
-    closeMenus();
-    setSort(el.dataset.sort);
-  });
+})();
+
+(() => {
+  'use strict';
 
   // ── 3. The column tooltip ─────────────────────────────────────────────────
   let tip = null;

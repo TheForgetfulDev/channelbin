@@ -191,7 +191,7 @@ class HomePageConformanceTests(unittest.TestCase):
     def test_the_account_row_names_its_channels_and_how_many_are_hidden(self):
         card = _card(self.html, 'accounts')
         self.assertIn('100 channels', card)
-        self.assertIn('40 hidden.', card)
+        self.assertIn('40 hidden by your hide rules.', card)
         self.assertRegex(card, r'\d+ of \d+ in use')
 
     def test_the_layout_is_drawn_before_any_script_runs(self):

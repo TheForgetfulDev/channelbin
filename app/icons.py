@@ -147,6 +147,8 @@ ICONS = {
     # A lineup itself: its card, its page and an empty state (dev/changelog/2051).
     'lineup': 'playlist-star',
     'not-carried': 'access-point-off',
+    # A login on the Accounts pages (mockup 100, dev/changelog/2073).
+    'login': 'account-key',
 }
 
 

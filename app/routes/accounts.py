@@ -39,8 +39,8 @@ from ..database import (Account, AccountBlock, AccountHost, Alert, AccountLogin,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
                         EpgSourceSubscription,
                         EPG_FINDING_ADDS_NOTHING, EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
-                        EPG_FINDING_SHARED_ID, EPG_SOURCE_PROVIDER, EPG_SOURCE_URL, ACCOUNT_STATUS_SYNCING,
-                        ACCOUNT_STATUS_UNSYNCED, SYNC_LOG_SUCCESS, SYNC_LOG_CANCELLED,
+                        EPG_FINDING_SHARED_ID, EPG_SOURCE_PROVIDER, EPG_SOURCE_URL, ACCOUNT_STATUS_ERROR, ACCOUNT_STATUS_SYNCING,
+                        ACCOUNT_STATUS_UNSYNCED, EPG_STATUS_FAILED, EPG_STATUS_REFUSED, SYNC_LOG_SUCCESS, SYNC_LOG_CANCELLED,
                         SYNC_LOG_IMPORTED, HOST_CHECK_ANSWERS, HOST_CHECK_RESOLVES,
                         HOST_PROBE_LOOKUP, detach_channel_references)
 from ..db_utils import chunked, retry_on_locked
@@ -71,7 +71,7 @@ from ..storage_dirs import manual_screenshot_paths
 from ..tz_utils import date_label, format_local, get_display_tz, is_24h, parse_form_time
 from .. import account_activity, history_filter, host_checks, stream_check
 from ..stream_check import delete_for_account as delete_stream_checks
-from ..account_blocks import (NO_END, account_limits, add_account_block, add_login_block,
+from ..account_blocks import (NO_END, add_account_block, add_login_block,
                               block_views,
                               describe, end_account_block, end_login_block,
                               login_block_views, rearm_waiting_starts,
@@ -221,7 +221,7 @@ def accounts_list():
     queue = sync_queue.status()
     # First, before anything else is loaded: it may commit a ledger catch-up, which expires
     # every row already in the session. It also loads the accounts, so the rows' second
-    # line and the stats section below the list come from one call (dev/changelog/1029).
+    # health line and the Usage tab come from one call (dev/changelog/1029, 2073).
     cfg = load_config()
     stats = account_stats_view.section_context(window, cfg, current_app._get_current_object())
     accounts = stats['accounts']
@@ -229,42 +229,89 @@ def accounts_list():
     account_ids = [a.id for a in accounts]
     logs_by_account = _recent_logs_by_account(account_ids, limit=5)
     guide_counts_by_account = {aid: cur['guide_channels'] for aid, cur in stats['current'].items()}
-    # The header's channel total is the sum of the column beneath it, deliberately - a
+    # The Channels big number is the sum of the rows beneath it, deliberately - a
     # separately-queried total that disagreed with the visible rows would be worse than none.
     total_channels = sum(a.channel_count or 0 for a in accounts)
     total_hidden_channels = sum(a.hidden_channel_count or 0 for a in accounts)
     tz, now = get_display_tz(), datetime.utcnow()
-    # The row's Programs cell has room for one date: the day most of the account's channels
+    # The row's check column has room for one date: the day most of the account's channels
     # reach. The tooltip carries the whole span.
     guide_reach = {aid: {'date': reach_words((r.most, r.most), now, tz, with_days=False),
                          'most': reach_words((r.most, r.most), now, tz),
                          'span': reach_words(r, now, tz)}
                    for aid, r in accounts_reach(account_ids, tz).items()}
+    from .. import connection_limits as connlim
+    expiry = account_expiry.account_notices(account_ids, now, tz)
+    attention = _list_attention(accounts, expiry)
+    providers = providers_section(accounts)
+    tab = request.args.get('tab')
+    # A tab the page does not draw opens the list, never a blank page.
+    if (tab not in ('providers', 'usage') or (tab == 'providers' and not providers)
+            or (tab == 'usage' and not accounts)):
+        tab = 'list'
+    # The row's lookups, keyed by account id: the one shape templates/_account_row.html reads,
+    # Home's included (dev/changelog/2073).
+    row = {
+        'stats': stats, 'next_sync': next_sync, 'expiry': expiry,
+        'limits': connlim.limits_for_accounts(
+            accounts, cfg.get('accounts', {}).get('default_max_connections', 1)),
+        'in_use': connlim.holder_counts(), 'order': {a.id: i for i, a in enumerate(accounts)},
+        'attention': attention['accounts'], 'logs': logs_by_account, 'reach': guide_reach,
+        'blocks': block_views(account_ids), 'playlist_off': playlist_rows_off(account_ids),
+        'hosts': host_checks.account_summaries(account_ids),
+        'login_hosts_off': host_checks.not_answering_logins(account_ids),
+        'becoming': {aid: lineup_conversion.words(conv)
+                     for aid, conv in lineup_conversion.open_account_ids().items()},
+        'sync_prompts': _sync_prompts(accounts, next_sync, cfg),
+    }
     return render_template(
         'accounts.html',
-        guide_reach=guide_reach,
+        tab=tab,
+        row=row,
         accounts=accounts,
-        next_sync=next_sync,
-        sync_prompts=_sync_prompts(accounts, next_sync, cfg),
-        logs_by_account=logs_by_account,
-        guide_counts=guide_counts_by_account,
+        attention=attention,
+        programs=sum(a.epg_entry_count or 0 for a in accounts),
+        guide_channels=sum(guide_counts_by_account.values()),
+        syncs_failed=sum(1 for a in accounts if a.status == ACCOUNT_STATUS_ERROR),
         total_channels=total_channels,
         total_hidden_channels=total_hidden_channels,
         sync_sig=sync_sig,
         sync_queue=queue,
         stats=stats,
-        blocks=block_views(account_ids),
-        playlist_off=playlist_rows_off(account_ids),
-        conn_limits=account_limits(account_ids, cfg),
-        providers=providers_section(accounts),
-        expiry=account_expiry.account_notices(account_ids, now, tz),
-        becoming_lineup={aid: lineup_conversion.words(conv)
-                         for aid, conv in lineup_conversion.open_account_ids().items()},
-        host_summaries=host_checks.account_summaries(account_ids),
-        login_hosts_not_answering=host_checks.not_answering_logins(account_ids),
+        providers=providers,
+        provider_names=dict(db.session.query(Provider.id, Provider.name)),
         host_progress=host_checks.progress_view(),
         host_spacing=round(host_checks.spacing_seconds(cfg)),
     )
+
+
+def _list_attention(accounts, expiry) -> dict:
+    """What the Accounts list's Needs attention counts (mockup 100, dev/changelog/2073), each
+    thing once: the IPTV subscriptions ending within the week (an account's own or a login's,
+    counted per subscription), the guides whose last refresh failed or was refused, and the
+    accounts whose last sync failed. `accounts` is {account id: True} for every account any of
+    them touches, for the list's Needs attention chip. Two queries."""
+    ids = {a.id for a in accounts}
+    ending = {n['subscription_id'] for notes in expiry.values() for n in notes}
+    flagged = {aid for aid, notes in expiry.items() if notes}
+    flagged |= {a.id for a in accounts if a.status == ACCOUNT_STATUS_ERROR}
+    guides = {EPG_STATUS_REFUSED: 0, EPG_STATUS_FAILED: 0}
+    bad = (db.session.query(EpgSource.id, EpgSource.last_status)
+           .filter(EpgSource.enabled.is_(True),
+                   EpgSource.last_status.in_([EPG_STATUS_REFUSED, EPG_STATUS_FAILED])).all())
+    if bad:
+        readers = (db.session.query(EpgSourceSubscription.source_id, EpgSourceSubscription.account_id)
+                   .filter(EpgSourceSubscription.source_id.in_([sid for sid, _ in bad])).all())
+        read_here = {sid for sid, aid in readers if aid in ids}
+        for sid, status in bad:
+            if sid in read_here:
+                guides[status] += 1
+        flagged |= {aid for _sid, aid in readers if aid in ids}
+    return {'accounts': {aid: True for aid in flagged},
+            'ending': len(ending), 'refused': guides[EPG_STATUS_REFUSED],
+            'failed_guides': guides[EPG_STATUS_FAILED],
+            'total': (len(ending) + guides[EPG_STATUS_REFUSED] + guides[EPG_STATUS_FAILED]
+                      + sum(1 for a in accounts if a.status == ACCOUNT_STATUS_ERROR))}
 
 
 def _sync_log_json(log):

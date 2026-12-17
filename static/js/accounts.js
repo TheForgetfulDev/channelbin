@@ -1,59 +1,63 @@
-/* The Accounts list (templates/accounts.html, DESIGN.md §17.1/§17.2/§17.5).
+/* The Accounts list (templates/accounts.html, mockup 100, dev/changelog/2073).
 
-   Rows are server-rendered; this file adds the four things the list does:
+   Rows are server-rendered (templates/_account_row.html); this file adds what the page does:
 
-   1. **The row is the click target for the account page** (§3.9), with the recordings
-      list's guard: the actions cell and any real link swallow their own clicks. Nothing in
-      a row may stopPropagation on the way up - the kebab handler is delegated on document
-      in util.js, so a row that swallowed the event would stop the menu from ever opening.
+   1. **The tabs** (Accounts, Providers, Usage) switch in place and each has its address
+      (?tab=), through util.js's initTabs.
 
-   2. **Every action goes through the shared helpers in account-actions.js**, which is also
-      what the account page uses. The two surfaces offer the same list, so they run the same
-      code - including the conflict override, which is the thing most easily lost.
+   2. **The row opens its account** (design/standard.md 4.9), through bindNavClicks so a
+      Ctrl/Cmd/middle click opens a new tab. A control in the row does its own thing, and a
+      [data-tip] target shows its tooltip rather than navigating. Nothing in a row may
+      stopPropagation on the way up: the menu handler is delegated on document in util.js.
 
-   3. **On a phone the kebab becomes a bottom sheet** (§17.5 item 2), and the sheet is BUILT
-      FROM THE ROW'S OWN MENU. That makes "the same list, in the same order" structural
-      rather than a promise: there is one place the actions are written down, the template.
-      The sheet's markup is dropped when it closes, so a closed sheet can never leave a
-      second, invisible copy of an action aimed at whichever account it was last opened on
-      (§17.6). The interception is capture-phase, which is what lets it run before util.js's
-      own document-level menu handler rather than depending on script order.
+   3. **Every action goes through the shared helpers in account-actions.js**, which the account
+      page uses too, so the two surfaces run the same code, the conflict override included.
 
-   4. **The list keeps itself current** (dev/changelog/921) by swapping in a fresh server
-      render, never by patching rows from JSON - the template stays the only thing that
-      knows how a row looks. Because the rows are replaced wholesale, every handler above is
-      delegated on document; a listener bound to a row would go with the row.
+   4. **On a phone a row's menu is the bottom sheet**, built from the row's own menu, so the
+      two list the same actions in the same order. Capture phase, so util.js's own handler
+      never opens the popover as well.
 
-   5. **Sync All** is the sync queue's shared confirm (sync-queue.js). The queue itself runs on
-      the server (app/sync_queue.py); the button only starts it and reports on it.
+   5. **The list bar**: the search, the All / Needs attention / Auto-sync off chips and the
+      shared Sort (sort-menu.js). Sort orders the rows inside each provider's band, never
+      across them: the bands are the list's sections.
 
-   Depends on util.js (escHtml, buildModal, closeMenus, swapFromServer), account-actions.js,
-   account-modal.js (openAccountModal) and sync-queue.js (confirmSyncQueue).
+   6. **The list keeps itself current** (dev/changelog/921) by swapping in a fresh server
+      render, never by patching rows from JSON. A swap replaces the rows, so the search, the
+      chip and the order are applied again after it, and every handler is delegated.
+
+   7. **Sync all** is the sync queue's shared confirm (sync-queue.js).
+
+   Depends on util.js, account-actions.js, account-modal.js (openAccountModal), sync-queue.js
+   (confirmSyncQueue) and sort-menu.js (createSortMenu).
 */
 (() => {
   'use strict';
 
   const reload = () => window.location.reload();
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-  // ── Row navigation (§3.9) ────────────────────────────────────────────────
-  // A real link inside the row (Browse channels, the name itself) navigates on its
-  // own; the actions cell is the row's one dead zone. [data-tip] is excluded the
-  // same way index.html's recordings-list NO_NAV does it: hovering a tooltip target shows
-  // the tooltip, clicking it does nothing, and the rest of the row still navigates.
-  const NO_NAV = '.a-actions, .menu, a, [data-tip]';
+  // ── 1. Tabs ──────────────────────────────────────────────────────────────
+  const tabStrip = document.getElementById('acct-tabs');
+  initTabs(tabStrip, {
+    param: 'tab',
+    onSelect: (id) => { $$('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; }); },
+  });
+
+  // ── 2. A row opens its account ───────────────────────────────────────────
+  const NO_NAV = '.row-menu, .menu, a, button, [data-tip]';
   bindNavClicks(document, (e) => {
-    const row = e.target.closest('.acct-rows .arow');
+    const row = e.target.closest('.ac-row[data-href], .prov-acct-row[data-href]');
     return row && !e.target.closest(NO_NAV) ? row.dataset.href : null;
   });
 
-  // ── Actions ──────────────────────────────────────────────────────────────
+  // ── 3. Actions ───────────────────────────────────────────────────────────
   function run(act, row) {
-    const id = row.dataset.id;
+    const id = row.dataset.acct;
     const hooks = { onDone: reload };
     switch (act) {
       case 'sync':
-        confirmAccountSync(id, row.dataset.name, JSON.parse(row.dataset.syncPrompt || 'null'),
-          hooks);
+        confirmAccountSync(id, row.dataset.name, JSON.parse(row.dataset.syncPrompt || 'null'), hooks);
         return;
       case 'cancel-sync':
         accountCancelSync(id, hooks);
@@ -62,11 +66,10 @@
         confirmForceEpgResync(id, hooks);
         return;
       case 'block':
-        confirmBlockAccount({ id, name: row.dataset.name, limit: row.dataset.limit,
-          onDone: reload });
+        confirmBlockAccount({ id, name: row.dataset.name, limit: row.dataset.limit, onDone: reload });
         return;
       case 'settings':
-        // The SAME modal the account page opens - it takes an account id and nothing else.
+        // The SAME dialog the account page opens - it takes an account id and nothing else.
         openAccountModal({ accountId: id, onDone: reload });
         return;
       case 'examples-remove':
@@ -79,11 +82,7 @@
         return;
       case 'delete':
         confirmDeleteAccount({
-          id: id,
-          name: row.dataset.name,
-          channels: row.dataset.channels,
-          epg: row.dataset.epg,
-          onDone: reload,
+          id, name: row.dataset.name, channels: row.dataset.channels, epg: row.dataset.epg, onDone: reload,
         });
         return;
       default:
@@ -101,61 +100,165 @@
 
   document.addEventListener('click', (e) => {
     const all = e.target.closest('[data-hosts-check-all]');
-    if (all && !all.disabled) { postHostCheck('/api/accounts/hosts/check'); return; }
+    if (all && !all.disabled) { closeMenus(); postHostCheck('/api/accounts/hosts/check'); return; }
     const stop = e.target.closest('[data-hosts-check-stop]');
     if (stop) postHostCheck('/api/accounts/hosts/check/stop');
   });
 
   document.addEventListener('click', (e) => {
-    const item = e.target.closest('.arow .menu-item[data-act]');
+    const item = e.target.closest('.ac-row .menu-item[data-act]');
     if (!item || item.disabled) return;
     e.preventDefault();
     closeMenus();
-    run(item.dataset.act, item.closest('.arow'));
+    run(item.dataset.act, item.closest('.ac-row'));
   });
 
-  // ── The phone's bottom sheet (§17.5 item 2) - util.js's openMenuSheet ────────
-  function openRowSheet(row) {
-    const menu = row.querySelector('.menu');
-    if (!menu) return;
-    openMenuSheet(menu, { title: row.dataset.name, onAct: (act) => run(act, row) });
-  }
-
+  // ── 4. The phone's bottom sheet ──────────────────────────────────────────
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.arow [data-sheet]');
+    const btn = e.target.closest('.ac-row [data-sheet]');
     if (!btn || !isPhone()) return;
-    // Capture phase: stopping here means util.js's document-level handler never opens the
-    // popover, so the two can never both be on screen.
     e.preventDefault();
     e.stopPropagation();
-    openRowSheet(btn.closest('.arow'));
+    const row = btn.closest('.ac-row');
+    const menu = row.querySelector('.menu');
+    if (menu) openMenuSheet(menu, { title: row.dataset.name, onAct: (act) => run(act, row) });
   }, true);
 
-  // ── Live refresh (dev/changelog/921) ─────────────────────────────────────
-  // Driven by base.html's /api/nav-status poll rather than a timer of its own, which hands
-  // over accounts.sync_signature(). Two triggers, and each covers what the other cannot:
-  //   1. the signature differs from the one #acct-live was rendered at - a sync started,
-  //      finished, failed or was cancelled since. This is what stops a finished sync reading
-  //      SYNCING until somebody reloads;
-  //   2. the render is a minute old, so "Synced 4m ago" and "in 23h 44m" do not quietly
-  //      drift while nothing changes. Skipped in a background tab, where nobody reads them.
-  // A refresh waits while a row's menu or phone sheet is open - swapping the row out from
-  // under an open menu would close it mid-choice - and the next poll simply asks again.
-  const LIVE_REGIONS = ['#acct-live', '#acct-total', '#acct-sync-all', '#acct-host-check'];
+  // ── 5. The list bar ──────────────────────────────────────────────────────
+  const search = document.getElementById('acct-search');
+  let quick = 'all';
+  const QUICK = {
+    all: () => true,
+    attn: (row) => row.dataset.attn === '1',
+    syncoff: (row) => row.dataset.syncOff === '1',
+  };
+  const num = (v) => (v === '' || v === undefined ? null : Number(v));
+  const SORT_KEYS = [
+    { k: 'added', label: 'Added', start: 1, up: 'oldest first', down: 'newest first', get: (r) => Number(r.dataset.order) },
+    { k: 'name', label: 'Name', start: 1, up: 'A to Z', down: 'Z to A', get: (r) => r.dataset.search },
+    { k: 'channels', label: 'Channels', start: -1, up: 'fewest first', down: 'most first', get: (r) => Number(r.dataset.channels) },
+    { k: 'score', label: 'Average score', start: 1, up: 'lowest first', down: 'highest first', get: (r) => num(r.dataset.score) },
+    { k: 'synced', label: 'Last synced', start: -1, up: 'oldest first', down: 'newest first', get: (r) => r.dataset.synced || null },
+  ];
+  const keyOf = (k) => SORT_KEYS.find((x) => x.k === k);
+
+  function applySort() {
+    if (!sorter) return;
+    const st = sorter.get();
+    const key = keyOf(st.k);
+    $$('#acct-live [data-section]').forEach((sec) => {
+      const rows = Array.from(sec.querySelectorAll(':scope > .ac-row'));
+      rows.sort((a, b) => {
+        const av = key.get(a);
+        const bv = key.get(b);
+        if (av === null && bv === null) return Number(a.dataset.order) - Number(b.dataset.order);
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const c = typeof av === 'string' ? av.localeCompare(bv) : av - bv;
+        return c ? c * st.dir : Number(a.dataset.order) - Number(b.dataset.order);
+      });
+      rows.forEach((el) => sec.appendChild(el));
+    });
+  }
+
+  function applyFilter() {
+    const wrap = document.getElementById('acct-search-wrap');
+    const q = search ? search.value.trim().toLowerCase() : '';
+    if (wrap) wrap.classList.toggle('has-text', q.length > 0);
+    const rows = $$('#acct-live .ac-row');
+    let shown = 0;
+    rows.forEach((row) => {
+      const show = (!q || row.dataset.search.includes(q)) && QUICK[quick](row);
+      row.hidden = !show;
+      if (show) shown++;
+    });
+    $$('#acct-live [data-section]').forEach((sec) => {
+      const n = sec.querySelectorAll('.ac-row:not([hidden])').length;
+      sec.hidden = !n;
+      const count = sec.querySelector('.band-n');
+      if (count) count.textContent = `${n} ${n === 1 ? 'account' : 'accounts'}`;
+    });
+    const none = document.getElementById('acct-no-results');
+    if (none) none.hidden = !(rows.length && !shown);
+    const count = document.getElementById('acct-count');
+    if (count) count.textContent = String(shown);
+  }
+
+  function setQuick(k) {
+    quick = QUICK[k] ? k : 'all';
+    $$('#acct-quick [data-quick]').forEach((c) => {
+      const on = c.dataset.quick === quick;
+      c.classList.toggle('active', on);
+      c.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    applyFilter();
+  }
+
+  // The chips and the Needs attention number both say which chip they are; both are swapped
+  // by the live refresh, so the click is delegated.
+  const pickQuick = (q) => {
+    setQuick(q.dataset.quick);
+    if (q.closest('#acct-stats-row')) document.getElementById('ac-list').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  document.addEventListener('click', (e) => {
+    const q = e.target.closest('#acct-quick [data-quick], #acct-stats-row [data-quick]');
+    if (q) pickQuick(q);
+  });
+  // The big number is a role="button" div, so Enter and Space work it as they would a button.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const q = e.target.closest('#acct-stats-row [data-quick]');
+    if (!q) return;
+    e.preventDefault();
+    pickQuick(q);
+  });
+  if (search) {
+    search.addEventListener('input', applyFilter);
+    search.addEventListener('keydown', (e) => { if (e.key === 'Escape') { search.value = ''; applyFilter(); } });
+  }
+  const clear = document.getElementById('acct-search-clear');
+  if (clear) clear.addEventListener('click', () => { search.value = ''; applyFilter(); search.focus(); });
+
+  const sorter = document.getElementById('acct-sort-btn') ? createSortMenu({
+    btnEl: document.getElementById('acct-sort-btn'),
+    menuEl: document.getElementById('acct-sort-menu'),
+    keys: SORT_KEYS.map(({ k, label, start, up, down }) => ({ k, label, start, up, down })),
+    state: { k: 'added', dir: 1 },
+    onChange: () => { closeMenus(); applySort(); },
+  }) : null;
+  applySort();
+  applyFilter();
+
+  // ── 6. Live refresh (dev/changelog/921) ──────────────────────────────────
+  // Driven by base.html's /api/nav-status poll, which hands over accounts.sync_signature().
+  // Two triggers: the signature differs from the one #acct-live was rendered at, or the render
+  // is a minute old, so "synced 4m ago" does not quietly drift (skipped in a background tab).
+  // A refresh waits while a row's menu or phone sheet is open, and the next poll asks again.
+  const LIVE_REGIONS = ['#acct-live', '#acct-stats-row', '#acct-quick', '#acct-banners', '#acct-sync-all',
+    '#acct-host-check'];
   const RERENDER_MS = 60 * 1000;
   let renderedAt = Date.now();
   let inFlight = false;
 
-  const busy = () => Boolean(document.querySelector('.acct-rows .menu.open, .acct-sheet'));
-  const queueRunning = () => Boolean(document.querySelector('#acct-sync-all [data-queue-running]'));
+  const busy = () => Boolean(document.querySelector('#acct-live .menu.open, .acct-sheet'));
+  const queueRunning = () => Boolean(document.querySelector('#acct-sync-all[data-queue-running]'));
 
   function refreshList({ announceEnd = true } = {}) {
     if (inFlight) return;
     inFlight = true;
     const wasRunning = queueRunning();
+    const hadRows = Boolean(document.getElementById('acct-search'));
     swapFromServer(LIVE_REGIONS)
-      .then(() => {
+      .then((doc) => {
+        // The first account, or the last one gone, changes the page's shape (the tabs, the
+        // list bar, Usage), which no region swap brings: load it again, once.
+        if (Boolean(doc.getElementById('acct-search')) !== hadRows) {
+          reload();
+          return;
+        }
         renderedAt = Date.now();
+        applySort();
+        setQuick(quick);
         if (announceEnd && wasRunning && !queueRunning()) {
           showToast('The account syncs have finished. Each row shows how its sync went.');
         }
@@ -166,7 +269,8 @@
 
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-sync-all]');
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
+    closeMenus();
     confirmSyncQueue({
       url: btn.dataset.url,
       label: 'Sync all accounts',
@@ -184,7 +288,6 @@
     if (!changed && (Date.now() - renderedAt < RERENDER_MS || document.hidden)) return;
     refreshList();
   };
-// The call parens go OUTSIDE the wrapper, unlike account-detail.js's `(function () {}())`.
-// An arrow function is not a valid callee inside the group, so `(() => {}())` is a syntax
-// error that takes the whole file with it - nothing on this page would have run.
+// The call parens go OUTSIDE the wrapper: `(() => {}())` is a syntax error that would take the
+// whole file with it.
 })();

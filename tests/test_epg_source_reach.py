@@ -197,17 +197,17 @@ class AccountPagesTests(unittest.TestCase):
         return reach_words((day, day), datetime.utcnow(), tz)
 
     def test_the_list_row_says_how_far_the_guide_reaches(self):
-        """Under the Programs count, the date only - the column has no room for more - and
-        the count of days in its tooltip."""
+        """In the row's check column, the date only - the column has no room for more - and
+        the count of days in its tooltip (dev/changelog/2073)."""
         from app.tz_utils import date_label, get_display_tz
         tz = get_display_tz()
         day = epg_sources.last_local_day(self.until, tz)
         html = self.client.get('/accounts').get_data(as_text=True)
-        notes = re.findall(r'<span class="a-note tip-plain" data-tip="Guide reaches\.([^"]*)">'
+        notes = re.findall(r'<span class="tip-plain" data-tip="Guide reaches\.([^"]*)">'
                            r'([^<]*)</span>', html)
         self.assertEqual(len(notes), 1, 'only the account with a guided channel')
         tip, text = notes[0]
-        self.assertEqual(text, 'to ' + date_label(day, datetime.utcnow(), tz))
+        self.assertEqual(text, 'Guide reaches ' + date_label(day, datetime.utcnow(), tz))
         self.assertIn(f'listings through {self._expected()["inline"]}.', tip)
 
     def test_the_account_page_names_it_on_the_content_card_and_each_source(self):

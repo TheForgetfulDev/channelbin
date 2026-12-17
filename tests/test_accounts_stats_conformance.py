@@ -78,8 +78,9 @@ class _Regions(HTMLParser):
 
 
 def _section(html):
+    """The Usage tab's section: the comparison card, the pies and the trend charts."""
     start = html.index('id="acct-stats"')
-    return html[start:html.index('</section>', start)]
+    return html[start:html.index('<script', start)]
 
 
 class _StatsCase(unittest.TestCase):
@@ -131,7 +132,7 @@ class RenderingByAccountCountTests(_StatsCase):
         self.assertNotIn('id="usage-card"', html)
         for title in ('Recorded time', 'Health checks passed', 'In the TV Guide',
                       'In your groups'):
-            self.assertIn(f'<h2>{title}</h2>', _section(html))
+            self.assertRegex(_section(html), rf'<h2>(<span class="icon-tile[^"]*"[^>]*>.*?</span>)?{title}</h2>')
 
     def test_one_account_renders_the_usage_card_in_its_place(self):
         """dev/changelog/1027: with one account there is nothing to compare,
@@ -284,7 +285,7 @@ class FactsNotVerdictsTests(_StatsCase):
         section = _section(self.get())
         beta = section[section.index('<tr data-id="%d"' % self.b.id):]
         beta = beta[:beta.index('</tr>')]
-        rate = re.findall(r'<td class="num" data-label="Pass rate">(.*?)</td>', beta, re.S)[0]
+        rate = re.findall(r'<td class="num"[^>]*>(.*?)</td>', beta, re.S)[-1]
         self.assertIn('<span class="text-faint">-</span>', rate)
         self.assertNotIn('0%', rate)
 
@@ -309,6 +310,19 @@ class FactsNotVerdictsTests(_StatsCase):
         alpha = alpha[:alpha.index('</tr>')]
         self.assertEqual(alpha.count('data-tip='), 7)
 
+    def test_on_a_phone_each_row_is_a_card_naming_every_number(self):
+        """design/standard.md 4.10 (dev/changelog/2073): a phone shows no columns, so each row's
+        name cell carries every number of the row on its own line, words and all."""
+        section = _section(self.get())
+        self.assertIn('class="tbl pcard acst-tbl"', section)
+        alpha = section[section.index('<tr data-id="%d"' % self.a.id):]
+        alpha = alpha[:alpha.index('</tr>')]
+        line = re.search(r'<td class="pc-main">.*?<div class="row-sub pc-only">(.*?)</div>',
+                         alpha, re.S).group(1)
+        for words in ('1h recorded', '1 recording ·', 'stalls', 'failed away', '2 passed',
+                      '2 failed', '50% pass rate'):
+            self.assertIn(words, line)
+
     def test_the_totals_row_is_last(self):
         section = _section(self.get())
         body = section[section.index('<tbody>'):section.index('</tbody>')]
@@ -319,6 +333,8 @@ class FactsNotVerdictsTests(_StatsCase):
 class RowSecondLineTests(_StatsCase):
 
     def test_the_row_carries_the_current_numbers_from_current_stats(self):
+        """The list row's health line (mockup 100, dev/changelog/2073) is Home's, plus how many
+        channels are in your groups; the other counts are on the account's own page."""
         a = seed.make_account(name='Alpha')
         ch1 = seed.make_channel(a, name='One', health_score=95.0)
         ch2 = seed.make_channel(a, name='Two', health_score=20.0)
@@ -327,28 +343,27 @@ class RowSecondLineTests(_StatsCase):
         db.session.commit()
         cur = account_stats.current_stats([a.id], load_config())[a.id]
         html = self.get()
-        row = html[html.index('data-id="%d"' % a.id):html.index('id="acct-stats"')]
-        more = row[row.index('class="a-more"'):]
-        self.assertIn(f'In your groups</span>{cur["in_group"]}', more)
-        self.assertIn(f'Recording in groups</span>{cur["recording_memberships"]}', more)
-        self.assertIn('Failing now', more)
+        row = html[html.index('data-acct="%d"' % a.id):html.index('id="acct-no-results"')]
+        note = row[row.index('class="row-note"'):row.index('class="row-check')]
+        self.assertIn(f'>{cur["in_group"]} in your groups</span>', note)
         self.assertEqual(cur['tested'], 2)
         # Two tested channels: one Great, one Poor, each drawn and named in the band bar.
-        self.assertIn('class="stackbar-seg hb-great"', more)
-        self.assertIn('class="stackbar-seg hb-poor"', more)
+        self.assertIn('class="stackbar-seg hb-great"', note)
+        self.assertIn('class="stackbar-seg hb-poor"', note)
         self.assertEqual(cur['failing'], 1)
-        self.assertRegex(more, r'Failing now</span><span class="hb-poor hb-text">1</span>')
+        self.assertIn('<span class="hb-poor hb-text">1</span> failing', note)
 
-    def test_the_second_line_labels_carry_definitions_and_sit_inside_the_live_region(self):
-        seed.make_account(name='Alpha')
+    def test_the_health_line_carries_definitions_and_sits_inside_the_live_region(self):
+        a = seed.make_account(name='Alpha')
+        ch = seed.make_channel(a, name='One', health_score=95.0)
+        seed.make_group(name='G', members=[ch])
         db.session.commit()
         html = self.get()
-        live = html[html.index('id="acct-live"'):html.index('id="acct-stats"')]
-        self.assertIn('class="a-more"', live)
-        self.assertIn('class="a-bands"', live)
-        labels = re.findall(r'<span class="a-k" data-tip="[^"]+">([^<]+)</span>', live)
-        self.assertEqual(labels, ['In your groups', 'Recording in groups', 'Guide rows', 'With EPG',
-                                  'Avg score', 'Failing now', 'Health bands'])
+        live = html[html.index('id="acct-live"'):html.index('id="acct-no-results"')]
+        note = live[live.index('class="row-note"'):live.index('class="row-check')]
+        tips = re.findall(r'class="[^"]*tip-plain[^"]*" data-tip="([^"]+)"', note)
+        self.assertEqual(len(tips), 4, 'the band bar, avg, failing and in your groups')
+        self.assertTrue(all(t.strip() for t in tips))
 
     def test_an_untested_account_says_so_rather_than_drawing_an_empty_bar(self):
         seed.make_account(name='Alpha')

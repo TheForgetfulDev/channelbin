@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import '_macros.html' as m %}
 {% import '_account_stats.html' as st %}
+{% import '_account_row.html' as ar %}
 {% from "_macros.html" import page_head, page_about, customize_btn, icon_tile, logo_tile, status_badge %}
 {% from "_iptv_output_parts.html" import watching_row %}
 {% block title %}Home - ChannelBin{% endblock %}
@@ -239,26 +240,10 @@
     {%- if nav_replacements %}
     <div class="notice notice-warn h-repl"><div>{{ '{:,}'.format(nav_replacements) }} channel{{ '' if nav_replacements == 1 else 's' }} in your groups or guide {{ 'was' if nav_replacements == 1 else 'were' }} not in {{ 'its' if nav_replacements == 1 else 'their' }} account's last sync. <a href="{{ url_for('replacements.review_page') }}">Replacements {{ icon('forward') }}</a></div></div>
     {%- endif %}
+    {%- set acct_v = {'stats': acct_stats, 'bands': health_bands, 'next_sync': next_sync, 'expiry': expiry,
+                      'limits': limits, 'in_use': in_use} %}
     {%- for acc in accounts %}
-    {% set cur = acct_stats.current[acc.id] %}
-    {% set limit = limits.get(acc.id) %}
-    <div class="band-row side-row h-acct" data-acct="{{ acc.id }}" data-status="{{ acc.status }}" data-href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">
-      <div class="row-lead"><span class="color-dot" style="background: {{ acc.color }}"></span></div>
-      <div class="row-main">
-        <div class="row-name">{{ acc.name }}</div>
-        <div class="row-sub">
-          {%- if acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span> · {% endif -%}
-          {#- An IPTV subscription ending within the week (app/account_expiry.py). -#}
-          {%- for n in expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span> · {% endfor -%}
-          <span>{% if acc.last_sync_at %}synced {{ acc.last_sync_at | time_ago }}{% else %}never synced{% endif %}</span>
-          · <span>next {{ m.account_next_sync(acc, next_sync[acc.id]) }}</span>
-          · <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
-          {%- if limit %} · <span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
-        </div>
-        <div class="row-note">{{ st.row_compact(cur, acct_stats, health_bands) }}</div>
-      </div>
-      <div class="row-acts">{{ m.account_status_badge(acc.status) }}</div>
-    </div>
+    {{ ar.account_row(acc, acct_v) }}
     {%- endfor %}
     {%- if not accounts %}
     <p class="card-note side-empty">No accounts yet. Add an IPTV account to import channels and program data.</p>

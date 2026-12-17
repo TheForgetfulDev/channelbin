@@ -4338,12 +4338,13 @@ _VIS_MUTATION_RE = re.compile(
     r"|\.remove\(\)|appendChild\(")
 
 # Calls whose open and close already sync the scroll lock (util.js::wireModal): the two
-# builders, and the open/close of an overlay reached through a `*ModalEl()` accessor, the
-# shape guide.js gives each server-rendered dialog it wires. Deliberately not any
+# builders, util.js::openMenuSheet (the phone's sheet, built by buildModal), and the
+# open/close of an overlay reached through a `*ModalEl()` accessor, the shape guide.js gives
+# each server-rendered dialog it wires. Deliberately not any
 # `.closeModal(`: one sheet's close in a file wrapped in one IIFE would vouch for every
 # overlay in it.
 _SYNCED_BY_DEFINITION_RE = re.compile(
-    r"\b(?:buildModal|wireModal)\(|ModalEl\(\)\.(?:open|close)Modal\(")
+    r"\b(?:buildModal|wireModal|openMenuSheet)\(|ModalEl\(\)\.(?:open|close)Modal\(")
 
 _OVERLAY_SEL_RE = re.compile(r"const\s+OVERLAY_SEL\s*=\s*((?:'[^']*'\s*\+?\s*)+);")
 

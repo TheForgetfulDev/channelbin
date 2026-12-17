@@ -182,7 +182,8 @@ class WindowTests(_StatsCase):
         """A chip reloads the page; without the fragment it lands at the top, two cards
         above the Usage card (and on /accounts, a whole list above the stats)."""
         self.assertIn('href="?w=7d#usage-card"', self.usage())
-        self.assertIn('href="?w=7d#acct-stats"', self.get('/accounts'))
+        # On /accounts the chips also keep the page on its Usage tab (dev/changelog/2073).
+        self.assertIn('href="?w=7d&amp;tab=usage#acct-stats"', self.get('/accounts'))
 
     def test_a_missing_account_still_goes_back_to_the_list(self):
         resp = self.client.get('/accounts/9999')

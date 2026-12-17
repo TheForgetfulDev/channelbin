@@ -1,0 +1,155 @@
+{#  An account's row (design/standard.md 4.9, mockup 100, dev/changelog/2073): the one part the
+    Accounts list and Home's Accounts card draw, so the two cannot say different things about
+    one account. Home draws the short form; the list (`full`) adds the chips beside the name,
+    channels in your groups on the health line, the fact column (the last five syncs and how
+    far the guide reaches) and the row's menu.
+
+    `v` holds the page's lookups, each keyed by account id, so the macro asks no question of
+    its own: stats (account_stats_view's rows or section context), bands (health_bands),
+    next_sync, expiry, limits, in_use; and for `full`, logs, reach, blocks, playlist_off,
+    hosts, login_hosts_off, becoming and sync_prompts.
+
+    Badges carry no tooltip on the list: the row is the click target, and a chip's whole width
+    cannot also be a tooltip's trigger on a touch screen. The sparkline's bars carry the row's
+    one tooltip each, and the row's script skips [data-tip] when it opens the account. #}
+{% import '_macros.html' as m %}
+{% import '_account_stats.html' as st %}
+
+{% macro skipped_text(log) -%}
+{%- if log.skipped_malformed_urls %}, {{ '{:,}'.format(log.skipped_malformed_urls) }} skipped as malformed URLs{% endif -%}
+{%- if log.skipped_duplicate_stream_ids %}, {{ '{:,}'.format(log.skipped_duplicate_stream_ids) }} skipped as duplicate stream IDs{% endif -%}
+{%- endmacro %}
+
+{# The account page lists these by name; a tooltip carries the counts only. #}
+{% macro category_text(log) -%}
+{%- set cats = log.category_changes() -%}
+{%- if cats and cats.added %}, {{ '{:,}'.format(cats.added | length) }} new categor{{ 'ies' if cats.added | length != 1 else 'y' }}{% endif -%}
+{%- if cats and cats.removed %}, {{ '{:,}'.format(cats.removed | length) }} categor{{ 'ies' if cats.removed | length != 1 else 'y' }} gone{% endif -%}
+{%- endmacro %}
+
+{# One sync's detail, in the counts and words the account page's activity uses for the same
+   statuses, without the provider's own error text: why a sync failed is the account page's
+   to say (DESIGN.md §17.1, §17.6). #}
+{% macro sync_detail(log) -%}
+{%- if not log.status -%}Sync started.
+{%- elif log.status == SYNC_LOG.SUCCESS -%}
+Sync finished: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({{ '{:,}'.format(log.channels_added) }} added, {{ '{:,}'.format(log.channels_removed) }} removed){% endif %}{{ skipped_text(log) }}{{ category_text(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries{% if log.completed_at and log.started_at %} in {{ (log.completed_at - log.started_at).total_seconds() | duration }}{% endif %}.
+{%- elif log.status == SYNC_LOG.PARTIAL -%}
+Sync finished with gaps: {{ '{:,}'.format(log.channels_synced or 0) }} channels{% if log.channels_added is not none and log.channels_removed is not none %} ({{ '{:,}'.format(log.channels_added) }} added, {{ '{:,}'.format(log.channels_removed) }} removed){% endif %}{{ skipped_text(log) }}{{ category_text(log) }}, {{ '{:,}'.format(log.epg_entries_synced or 0) }} program entries. See the account page for why.
+{%- elif log.status == SYNC_LOG.ERROR -%}
+Sync failed. See the account page for why.
+{%- elif log.status == SYNC_LOG.CANCELLED -%}
+Sync cancelled before it finished.
+{%- else -%}
+{{ log.status }}
+{%- endif -%}
+{%- endmacro %}
+
+{# The last five syncs, oldest to newest so it reads left to right like time. Bars are a fixed
+   height per status, never a scaled duration, and there are always five: a shorter history
+   pads the old end, so two rows never read as a measurement of different lengths (§17.6). #}
+{% macro sparkline(logs) -%}
+{% set spark_class = {SYNC_LOG.SUCCESS: '', SYNC_LOG.ERROR: 'err', SYNC_LOG.PARTIAL: 'part', SYNC_LOG.CANCELLED: 'none'} -%}
+{% set recent = (logs | list)[:5] | reverse | list -%}
+<span class="spark" aria-hidden="true">
+{%- for _ in range(5 - recent | length) %}<i class="none"></i>{% endfor -%}
+{%- for log in recent %}<i class="{{ spark_class.get(log.status, 'none') }} tip-plain" data-tip="{{ log.started_at | local_time }}&#10;{{ sync_detail(log) }}"></i>{% endfor -%}
+</span>
+{%- endmacro %}
+
+{# The chips that are true of the account: beside the name on a desktop, under it on a phone. #}
+{% macro chips(acc, v) -%}
+{{ m.account_type_badge(acc.account_type or 'm3u', tip=false) }}
+{{ m.account_extra_badges(acc, tip=false) }}
+{%- if v.becoming.get(acc.id) %}<span class="badge b-running">Becoming a lineup</span>{% endif -%}
+{{ m.account_block_badge(v.blocks.get(acc.id, []), tip=false) }}
+{%- set po = v.playlist_off.get(acc.id) %}{% if po %}{{ m.account_playlist_badge(po.host, po.login, tip=false) }}{% endif -%}
+{%- set hs = v.hosts.get(acc.id) %}{% if hs and hs.active_not_answering %}<span class="badge b-warn">Active host not answering</span>{% endif -%}
+{%- if v.login_hosts_off.get(acc.id) %}<span class="badge b-warn">Login host not answering</span>{% endif -%}
+{%- endmacro %}
+
+{% macro sync_words(acc) -%}
+{%- if acc.status == ACCOUNT_STATUS.SYNCING %}syncing now
+{#- last_sync_at is the last sync that worked, never the one that failed. #}
+{%- elif acc.status == ACCOUNT_STATUS.ERROR %}<span class="text-danger">sync failed</span>{% if acc.last_sync_at %}, last worked {{ acc.last_sync_at | time_ago }}{% endif %}
+{%- elif acc.last_sync_at %}synced {{ acc.last_sync_at | time_ago }}
+{%- else %}never synced{% endif -%}
+{%- endmacro %}
+
+{% macro account_row(acc, v, full=false) -%}
+{%- set cur = v.stats.current[acc.id] %}
+{%- set limit = v.limits.get(acc.id) %}
+{%- set hs = v.hosts.get(acc.id) if full else none %}
+<div class="band-row {{ 'ac-row' if full else 'side-row h-acct' }}" data-acct="{{ acc.id }}" data-status="{{ acc.status }}"
+     data-href="{{ url_for('accounts.account_detail', account_id=acc.id) }}"
+     {%- if full %}
+     data-name="{{ acc.name }}" data-search="{{ acc.name | lower }}" data-order="{{ v.order[acc.id] }}"
+     data-channels="{{ acc.channel_count or 0 }}" data-epg="{{ acc.epg_entry_count or 0 }}"
+     data-score="{{ '' if cur.avg_score is none else cur.avg_score }}"
+     data-synced="{{ acc.last_sync_at.isoformat() if acc.last_sync_at else '' }}"
+     data-attn="{{ 1 if v.attention.get(acc.id) else 0 }}" data-sync-off="{{ 0 if acc.sync_enabled else 1 }}"
+     data-sync-prompt="{{ v.sync_prompts[acc.id] | tojson | forceescape }}" data-limit="{{ limit or 1 }}"
+     {%- endif %}>
+  <div class="row-lead"><span class="color-dot" style="background: {{ acc.color }}"></span></div>
+  <div class="row-main">
+    <div class="row-name"><a class="row-name-t row-open" href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">{{ acc.name }}</a>{% if full %}<span class="row-name-chips pc-desk">{{ chips(acc, v) }}</span>{% endif %}</div>
+    <div class="row-sub">
+      {#- The provider's error text is Home's alone: the list's status chip says it failed, and
+          the account's page says why. -#}
+      {%- if not full and acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span> · {% endif -%}
+      {#- An IPTV subscription or a login's ending within the week (app/account_expiry.py),
+          in words on both forms: a chip could not say whose it is. -#}
+      {%- for n in v.expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span> · {% endfor -%}
+      <span>{{ sync_words(acc) }}</span>
+      · <span>next {{ m.account_next_sync(acc, v.next_sync[acc.id]) }}</span>
+      · <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden by your hide rules.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
+      {%- if limit %} · <span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ v.in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
+      {%- if hs and hs.tested %} · <span>hosts: {{ hs.answering }} of {{ hs.tested }} answer{{ 's' if hs.answering == 1 }}</span>{% endif -%}
+    </div>
+    <div class="row-note">{{ st.row_compact(cur, v.stats, v.bands) }}
+      {%- if full %}<span class="tip-plain" data-tip="{{ v.stats.tips.in_group }}">{{ '{:,}'.format(cur.in_group or 0) }} in your groups</span>{% endif -%}
+      {%- if full and v.becoming.get(acc.id) %}<span data-becoming-lineup>{{ v.becoming[acc.id] }}</span>{% endif -%}
+    </div>
+  </div>
+  {%- if full %}
+  {%- set logs = v.logs.get(acc.id, []) | list %}
+  {%- set recent = logs[:5] %}
+  {%- set gr = v.reach.get(acc.id) %}
+  <div class="row-check pc-desk">
+    <div class="row-check-line">{{ sparkline(logs) }}<span class="row-check-n">{% if recent %}{{ recent | selectattr('status', 'equalto', SYNC_LOG.SUCCESS) | list | length }} of last {{ recent | length }} sync{{ 's' if recent | length != 1 }} worked{% else %}<span class="text-faint">No syncs yet</span>{% endif %}</span></div>
+    <div class="row-check-when">{% if gr %}<span class="tip-plain" data-tip="Guide reaches.&#10;{% if gr.most.ran_out %}The guide most of this account's channels read ran out {{ gr.most.inline }}.{% else %}Most of this account's channels have listings through {{ gr.most.inline }}.{% endif %}{% if gr.span.text != gr.most.text %} Its channels take their guide from sources that run out on different days: {{ gr.span.inline }}. The account's EPG sources card has each one.{% endif %}">Guide {{ 'ran out' if gr.date.ran_out else 'reaches' }} {{ gr.date.inline }}</span>{% else %}<span class="text-faint">No guide data</span>{% endif %}</div>
+  </div>
+  <div class="row-chips pc-only">{{ chips(acc, v) }}</div>
+  {%- endif %}
+  <div class="row-acts">{{ m.account_status_badge(acc.status, tip=not full) }}
+    {%- if full %}
+    <span class="row-menu menu-wrap">
+      <button class="btn btn-sm btn-icon" data-menu data-sheet aria-label="Actions for {{ acc.name }}">{{ icon('more') }}</button>
+      {# The desktop menu IS the phone sheet's list (accounts.js reads it), so the two cannot
+         offer different actions. Destructive last and red. #}
+      <div class="menu pop-left">
+        {%- if acc.status == ACCOUNT_STATUS.SYNCING %}
+        <button class="menu-item danger" data-act="cancel-sync">Cancel sync</button>
+        {%- else %}
+        <button class="menu-item" data-act="sync">Sync now</button>
+        {%- endif %}
+        <button class="menu-item" data-act="force-epg"{% if acc.status == ACCOUNT_STATUS.SYNCING %} disabled{% endif %}>Force EPG resync</button>
+        <div class="sep"></div>
+        <button class="menu-item" data-act="block">Block account use&hellip;</button>
+        {%- if hs and hs.hosts %}<button class="menu-item" data-act="hosts-check">Check hosts</button>{% endif %}
+        <button class="menu-item" data-act="settings">Edit settings</button>
+        <a class="menu-item" href="{{ url_for('channels.channel_browser', **{'f.acct': acc.id}) }}">Browse channels</a>
+        <div class="sep"></div>
+        {#- The example account's way out is the examples' own delete, which also takes the
+            example group a bare account delete would leave empty (dev/changelog/1288). #}
+        {%- if acc.is_example %}
+        <button class="menu-item danger" data-act="examples-remove">Delete the examples</button>
+        {%- else %}
+        <button class="menu-item danger" data-act="delete">Delete account</button>
+        {%- endif %}
+      </div>
+    </span>
+    {%- endif %}
+  </div>
+</div>
+{%- endmacro %}

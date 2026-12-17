@@ -287,8 +287,8 @@ class PageTests(_Case):
         connlim.try_acquire(self.dir_id, 'recording', 3)
         html = self._accounts_html()
         self.assertNotIn('Have more than one account for the same provider?', html)
-        self.assertIn('<h2>skyline</h2>', html)
-        self.assertIn('login: main (shared)', html)
+        self.assertIn('</span>skyline</h2>', html)
+        self.assertRegex(html, r'data-icon="login"[^>]*>.*?</svg>main \(shared\) <svg')
         self.assertIn('Login "main" &middot; 1 seat, 1 in use by a recording on skyline-direct', html)
         self.assertNotIn('Share with harbor-direct', html, 'not on this provider')
 

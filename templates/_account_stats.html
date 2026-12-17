@@ -13,6 +13,8 @@
       .color-dot does; every colored mark also carries the account's name. Health bands use
       the band classes, never an account color. #}
 
+{% from '_macros.html' import icon_tile %}
+
 {% macro num(n) -%}
 {%- if n %}{{ '{:,}'.format(n | int) }}{% else %}<span class="text-faint">0</span>{% endif -%}
 {%- endmacro %}
@@ -20,6 +22,13 @@
 {% macro capture(seconds) -%}
 {%- if seconds %}{{ seconds | duration }}{% else %}<span class="text-faint">0</span>{% endif -%}
 {%- endmacro %}
+
+{# The comparison table's phone card (design/standard.md 4.10): every number of the row on one
+   line under the name, since a phone shows no columns. #}
+{% macro phone_line(w, s) -%}
+<div class="row-sub pc-only">{{ capture(w.capture_seconds) }} recorded{% if s.show_output %} · {{ capture(w.output_seconds) }} streamed{% endif %} · {{ num(w.recordings) }} recording{{ 's' if w.recordings != 1 }} · {{ num(w.stalls) }} stall{{ 's' if w.stalls != 1 }} · {{ num(w.failovers_away) }} failed away · {{ num(w.checks_passed) }} passed · {{ num(w.checks_failed) }} failed · {{ rate(w.pass_rate) }} pass rate</div>
+{%- endmacro %}
+
 
 {% macro rate(r) -%}
 {%- if r is none %}<span class="text-faint">-</span>{% else %}{{ (r * 100) | round | int }}%{% endif -%}
@@ -29,11 +38,12 @@
    no script and open in a new tab like any link; account-stats.js saves the pick first on
    a plain click so every page that shows these stats opens on it next time. `anchor` is
    the section the chips sit in, so the reload lands back on it rather than at the top of
-   a page where the stats are below the list or below two other cards. #}
-{% macro window_chips(s, anchor) -%}
+   a page where the stats are below other cards; `tab` keeps the Accounts page on its Usage
+   tab. #}
+{% macro window_chips(s, anchor, tab=none) -%}
 <div class="acst-win" role="group" aria-label="Time window">
   {%- for key, label in s.windows %}
-  <a class="chip{% if key == s.window %} active{% endif %}" href="?w={{ key }}#{{ anchor }}" data-win="{{ key }}"
+  <a class="chip{% if key == s.window %} active{% endif %}" href="?w={{ key }}{% if tab %}&amp;tab={{ tab }}{% endif %}#{{ anchor }}" data-win="{{ key }}"
      {% if key == s.window %}aria-current="true"{% endif %}>{{ label }}</a>
   {%- endfor %}
 </div>
@@ -48,17 +58,18 @@
 {# One footing row of the comparison table: a provider's accounts added up, or every account. #}
 {% macro total_row(s, label, t) -%}
 <tr class="acst-total">
-  <td data-label="Account">{{ label }}</td>
-  <td class="num" data-label="Recorded time">{{ capture(t.capture_seconds) }}</td>
+  <td class="pc-main"><span class="row-name">{{ label }}</span>
+    {{ phone_line(t, s) }}</td>
+  <td class="num">{{ capture(t.capture_seconds) }}</td>
   {%- if s.show_output %}
-  <td class="num" data-label="Streamed to players">{{ capture(t.output_seconds) }}</td>
+  <td class="num">{{ capture(t.output_seconds) }}</td>
   {%- endif %}
-  <td class="num" data-label="Recordings">{{ num(t.recordings) }}</td>
-  <td class="num" data-label="Stalls">{{ num(t.stalls) }}</td>
-  <td class="num" data-label="Failed away from">{{ num(t.failovers_away) }}</td>
-  <td class="num" data-label="Checks passed">{{ num(t.checks_passed) }}</td>
-  <td class="num" data-label="Checks failed">{{ num(t.checks_failed) }}</td>
-  <td class="num" data-label="Pass rate">{{ rate(t.pass_rate) }}</td>
+  <td class="num">{{ num(t.recordings) }}</td>
+  <td class="num">{{ num(t.stalls) }}</td>
+  <td class="num">{{ num(t.failovers_away) }}</td>
+  <td class="num">{{ num(t.checks_passed) }}</td>
+  <td class="num">{{ num(t.checks_failed) }}</td>
+  <td class="num">{{ rate(t.pass_rate) }}</td>
 </tr>
 {%- endmacro %}
 
@@ -78,42 +89,9 @@
 {%- endif %}
 {%- endmacro %}
 
-{# The two cells that answer "is this account in trouble right now". Their own macros
-   because both row lines below show them and a second spelling of either would let one
-   surface call an account healthy while the other calls it failing. #}
-{% macro stat_avg(cur, s, bands) -%}
-<span class="a-x"><span class="a-k" data-tip="{{ s.tips.avg }}">Avg score</span>
-  {%- if cur.avg_score is none %}<span class="text-faint">-</span>
-  {%- else %}<span class="{{ cur.avg_score | health_css(bands) }} hb-text">{{ cur.avg_score | round | int }}</span>{% endif -%}
-</span>
-{%- endmacro %}
-
-{% macro stat_failing(cur, s) -%}
-<span class="a-x"><span class="a-k" data-tip="{{ s.failing_tip }}">Failing now</span>
-  {%- if cur.failing %}<span class="hb-poor hb-text">{{ '{:,}'.format(cur.failing) }}</span>{% else %}<span class="text-faint">0</span>{% endif -%}
-</span>
-{%- endmacro %}
-
-{# The Accounts list row's second line: what the account is right now, then its health
-   bands. The labels carry the definitions; nothing here navigates (accounts.js NO_NAV
-   skips [data-tip]). #}
-{% macro row_more(cur, s, bands) -%}
-<span class="a-more">
-  <span class="a-x"><span class="a-k" data-tip="{{ s.tips.in_group }}">In your groups</span>{{ num(cur.in_group) }}</span>
-  <span class="a-x"><span class="a-k" data-tip="{{ s.tips.rec_enabled }}">Recording in groups</span>{{ num(cur.recording_memberships) }}</span>
-  <span class="a-x"><span class="a-k" data-tip="{{ s.rows_tip }}">Guide rows</span>{{ num(cur.guide_rows_fed) }} <span class="text-faint">of {{ '{:,}'.format(cur.guide_rows_total) }}</span></span>
-  <span class="a-x"><span class="a-k" data-tip="{{ s.tips.epg }}">With EPG</span>{{ num(cur.epg.with_epg) }}</span>
-  {{ stat_avg(cur, s, bands) }}
-  {{ stat_failing(cur, s) }}
-</span>
-<span class="a-bands"><span class="a-k" data-tip="{{ s.tips.bands }}">Health bands</span>{{ band_bar(cur, bands) }}</span>
-{%- endmacro %}
-
-{# Home's account row's health line (mockup 92): the band bar, the average and how many are
-   failing, small, each word's definition in its tooltip. Deliberately a SUBSET of row_more
-   above, not a second version of it: Home answers "does anything need me right now", so it
-   carries what moves on its own and leaves the configuration counts to /accounts. The Usage
-   charts stay off Home for the same reason (dev/changelog/1063, 1992). #}
+{# An account row's health line (templates/_account_row.html, on Home and the Accounts list):
+   the band bar, the average and how many are failing, small, each word's definition in its
+   tooltip. The Usage charts stay off Home (dev/changelog/1063, 1992). #}
 {% macro row_compact(cur, s, bands) -%}
 {%- if cur.tested %}
 <span class="stackbar sm tip-plain" data-tip="{{ s.tips.bands }}&#10;{% for b in bands %}{{ b.name }}: {{ '{:,}'.format(cur.bands[b.key]) }}{% if not loop.last %}&#10;{% endif %}{% endfor %}">
@@ -147,13 +125,13 @@
 {%- endif %}
 {%- endmacro %}
 
-{% macro chart_head(title, c) -%}
-<h2>{{ title }}</h2>{% if c.unit %}<span class="acst-cardscope">per {{ c.unit }}</span>{% endif %}
+{% macro chart_head(title, c, tile=false) -%}
+<h2>{% if tile %}{{ icon_tile('timeline', 'blue') }}{% endif %}{{ title }}</h2>{% if c.unit %}<span class="acst-cardscope">per {{ c.unit }}</span>{% endif %}
 {%- endmacro %}
 
 {% macro pie_card(p) -%}
 <div class="card acst-share">
-  <div class="card-head"><h2>{{ p.title }}</h2><span class="acst-cardscope">{{ p.scope }}</span></div>
+  <div class="card-head"><h2>{{ icon_tile('stats', 'teal') }}{{ p.title }}</h2><span class="acst-cardscope">{{ p.scope }}</span></div>
   <div class="card-body">
     {% if not p.total -%}
     <div class="acst-share-empty">{{ p.empty }}</div>
@@ -176,10 +154,10 @@
 
 {# The Usage card: one account's windowed numbers and its two trends. The account page's
    section and a one-account /accounts both render this, so they are one component. #}
-{% macro usage_card(s, a) -%}
+{% macro usage_card(s, a, tab=none) -%}
 {% set w = s.windowed[a.id] %}
 <div class="card" data-section="usage" id="usage-card">
-  <div class="card-head"><h2>Usage</h2><div class="card-head-actions">{{ window_chips(s, 'usage-card') }}</div></div>
+  <div class="card-head"><h2>Usage</h2><div class="card-head-actions">{{ window_chips(s, 'usage-card', tab) }}</div></div>
   <div class="card-body acst-body">
     <p class="acst-scope">Everything in this card covers {% if s.window == 'all' %}all time{% else %}the last {{ s.window_label }}{% endif %}.</p>
     {{ notice(s) }}
@@ -239,11 +217,11 @@
 </div>
 {%- endmacro %}
 
-{# The comparison (two or more accounts): the window row, one windowed table whose every
-   column sorts, the part-of-the-whole pies, then the two trends stacked by account. #}
-{% macro comparison(s) -%}
-{%- set SORTS = [
-  ('name', 'Account', 'capture'),
+{# The comparison (two or more accounts): the By account table, its headings sorting it and on
+   a phone the Sort button (design/standard.md 4.11, 4.15; account-stats.js), the totals rows
+   last; the part-of-the-whole pies; then the two trends stacked by account. #}
+{% macro comparison(s, tab=none) -%}
+{%- set COLS = [
   ('capture', 'Recorded time', 'capture'),
 ] + ([('output', 'Streamed to players', 'output')] if s.show_output else []) + [
   ('recordings', 'Recordings', 'recordings'),
@@ -253,78 +231,76 @@
   ('failed', 'Checks failed', 'failed'),
   ('rate', 'Pass rate', 'rate'),
 ] -%}
-<div class="acst-top"><h2>Usage</h2>{{ window_chips(s, 'acct-stats') }}</div>
-<p class="acst-scope">Recorded time, {% if s.show_output %}time streamed to IPTV players, {% endif %}stalls, failovers and health checks {% if s.window == 'all' %}across all time{% else %}in the last {{ s.window_label }}{% endif %}. The guide and group shares, and the numbers on each account above, are always current.</p>
-{{ notice(s) }}
-<div class="card acst-table-card">
-  <div class="card-head"><h2>By account</h2>
-    <div class="card-head-actions">
-      {# Phones lose the header row to the card layout, so the sort moves to a chip
-         (DESIGN.md 9.4), the pattern the recordings list and the group page use. #}
-      <div class="menu-wrap sort-chip-wrap">
-        <button class="chip" type="button" id="acst-sort-chip" data-menu>Sort: <span class="acst-sort-label">Account order</span></button>
-        <div class="menu pop-left"><div class="pop-title">Sort by</div>
-          {%- for key, label, _ in SORTS %}<button class="menu-item" type="button" data-sort="{{ key }}">{{ label }}</button>{% endfor -%}
-        </div>
+<section class="card acst-table-card" id="acst-card">
+  <div class="card-head"><h2>{{ icon_tile('stats', 'teal') }}By account</h2>
+    <div class="card-head-actions">{{ window_chips(s, 'acct-stats', tab) }}</div>
+  </div>
+  <p class="card-note acst-scope">Recorded time, {% if s.show_output %}time streamed to IPTV players, {% endif %}stalls, failovers and health checks {% if s.window == 'all' %}across all time{% else %}in the last {{ s.window_label }}{% endif %}. The pies for guide and group shares are always current.</p>
+  {{ notice(s) }}
+  <div class="toolbar list-bar pc-sortbar">
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="acst-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="acst-sort-menu"></div>
       </div>
     </div>
   </div>
-  <div class="card-body">
-    <div class="table-scroll">
-      <table class="tbl tbl-cards cards-under-900 acst-tbl" id="acst-table">
-        <thead><tr>
-          {%- for key, label, tip in SORTS %}
-          <th class="sortable{% if key != 'name' %} num{% endif %}" data-sort="{{ key }}" aria-sort="none"
-              data-tip="{% if key != 'name' %}{{ s.tips[tip] }}&#10;&#10;{% endif %}Click to sort; click again to reverse.">{{ label }}<span class="arr"></span></th>
-          {%- endfor %}
-        </tr></thead>
-        <tbody>
-          {%- for a in s.accounts %}{% set w = s.windowed[a.id] %}
-          <tr data-id="{{ a.id }}" data-order="{{ loop.index0 }}" data-name="{{ a.name | lower }}"
-              data-capture="{{ w.capture_seconds }}"{% if s.show_output %} data-output="{{ w.output_seconds }}"{% endif %} data-recordings="{{ w.recordings }}"
-              data-stalls="{{ w.stalls }}" data-failovers="{{ w.failovers_away }}"
-              data-passed="{{ w.checks_passed }}" data-failed="{{ w.checks_failed }}"
-              data-rate="{{ '' if w.pass_rate is none else w.pass_rate }}">
-            <td data-label="Account"><a class="acst-acct" href="{{ url_for('accounts.account_detail', account_id=a.id) }}"><span class="color-dot" style="background:{{ a.color }}"></span><span class="nm">{{ a.name }}</span></a></td>
-            <td class="num" data-label="Recorded time"><span class="tip-plain" data-tip="{{ s.tips.capture }}">{{ capture(w.capture_seconds) }}</span></td>
-            {%- if s.show_output %}
-            <td class="num" data-label="Streamed to players"><span class="tip-plain" data-tip="{{ s.tips.output }}">{{ capture(w.output_seconds) }}</span></td>
-            {%- endif %}
-            <td class="num" data-label="Recordings"><span class="tip-plain" data-tip="{{ s.tips.recordings }}">{{ num(w.recordings) }}</span></td>
-            <td class="num" data-label="Stalls"><span class="tip-plain" data-tip="{{ s.tips.stalls }}">{{ num(w.stalls) }}</span></td>
-            <td class="num" data-label="Failed away from"><span class="tip-plain" data-tip="{{ s.tips.failovers }}">{{ num(w.failovers_away) }}</span></td>
-            <td class="num" data-label="Checks passed"><span class="tip-plain" data-tip="{{ s.tips.passed }}">{{ num(w.checks_passed) }}</span></td>
-            <td class="num" data-label="Checks failed"><span class="tip-plain" data-tip="{{ s.tips.failed }}">{{ num(w.checks_failed) }}</span></td>
-            <td class="num" data-label="Pass rate"><span class="tip-plain" data-tip="{{ s.tips.rate }}">{{ rate(w.pass_rate) }}</span></td>
-          </tr>
-          {%- endfor %}
-          {# The footings, not accounts: they never sort. Each provider's accounts added
-             up, then every account. #}
-          {%- for p in s.provider_totals %}
-          {{ total_row(s, 'All of ' ~ p.name ~ ' (' ~ p.count ~ ' accounts)', p.totals) }}
-          {%- endfor %}
-          {{ total_row(s, 'All accounts', s.totals) }}
-        </tbody>
-      </table>
-    </div>
+  <div class="table-scroll">
+    <table class="tbl pcard acst-tbl" id="acst-table">
+      <thead><tr>
+        <th class="sortable" data-sort="name" aria-sort="none">Account<span class="arr"></span></th>
+        {%- for key, label, tip in COLS %}
+        <th class="sortable num" data-sort="{{ key }}" aria-sort="none" data-tip="{{ s.tips[tip] }}">{{ label }}<span class="arr"></span></th>
+        {%- endfor %}
+      </tr></thead>
+      <tbody>
+        {%- for a in s.accounts %}{% set w = s.windowed[a.id] %}
+        <tr data-id="{{ a.id }}" data-order="{{ loop.index0 }}" data-name="{{ a.name | lower }}"
+            data-capture="{{ w.capture_seconds }}"{% if s.show_output %} data-output="{{ w.output_seconds }}"{% endif %} data-recordings="{{ w.recordings }}"
+            data-stalls="{{ w.stalls }}" data-failovers="{{ w.failovers_away }}"
+            data-passed="{{ w.checks_passed }}" data-failed="{{ w.checks_failed }}"
+            data-rate="{{ '' if w.pass_rate is none else w.pass_rate }}">
+          <td class="pc-main"><a class="acst-acct row-name" href="{{ url_for('accounts.account_detail', account_id=a.id) }}"><span class="color-dot" style="background:{{ a.color }}"></span><span class="nm">{{ a.name }}</span></a>
+            {#- The phone card's line: every number, in the columns' order. -#}
+            {{ phone_line(w, s) }}</td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.capture }}">{{ capture(w.capture_seconds) }}</span></td>
+          {%- if s.show_output %}
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.output }}">{{ capture(w.output_seconds) }}</span></td>
+          {%- endif %}
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.recordings }}">{{ num(w.recordings) }}</span></td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.stalls }}">{{ num(w.stalls) }}</span></td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.failovers }}">{{ num(w.failovers_away) }}</span></td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.passed }}">{{ num(w.checks_passed) }}</span></td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.failed }}">{{ num(w.checks_failed) }}</span></td>
+          <td class="num"><span class="tip-plain" data-tip="{{ s.tips.rate }}">{{ rate(w.pass_rate) }}</span></td>
+        </tr>
+        {%- endfor %}
+        {# The footings, not accounts: they never sort. Each provider's accounts added
+           up, then every account. #}
+        {%- for p in s.provider_totals %}
+        {{ total_row(s, 'All of ' ~ p.name ~ ' (' ~ p.count ~ ' accounts)', p.totals) }}
+        {%- endfor %}
+        {{ total_row(s, 'All accounts', s.totals) }}
+      </tbody>
+    </table>
   </div>
-</div>
+</section>
 <div class="acst-grid acst-grid-shares">
   {%- for p in s.pies %}{{ pie_card(p) }}{% endfor -%}
 </div>
 <div class="acst-grid acst-grid-trends">
-  <div class="card acst-trend"><div class="card-head">{{ chart_head('Recorded time', s.charts.capture) }}</div><div class="card-body">{{ chart(s.charts.capture) }}</div></div>
-  <div class="card acst-trend"><div class="card-head">{{ chart_head('Health checks', s.charts.checks) }}</div><div class="card-body">{{ chart(s.charts.checks) }}</div></div>
+  <div class="card acst-trend"><div class="card-head">{{ chart_head('Recorded time', s.charts.capture, tile=true) }}</div><div class="card-body">{{ chart(s.charts.capture) }}</div></div>
+  <div class="card acst-trend"><div class="card-head">{{ chart_head('Health checks', s.charts.checks, tile=true) }}</div><div class="card-body">{{ chart(s.charts.checks) }}</div></div>
 </div>
 {%- endmacro %}
 
 {# The section as /accounts shows it: the comparison for two or more accounts, the Usage
    card for one (deliberate, dev/changelog/1027). Nothing at all for none - the list's
    own empty state already says what to do. #}
-{% macro section(s) -%}
+{% macro section(s, tab=none) -%}
 {% if s.accounts %}
 <section class="acst" id="acct-stats">
-  {% if s.single %}{{ usage_card(s, s.accounts[0]) }}{% else %}{{ comparison(s) }}{% endif %}
+  {% if s.single %}{{ usage_card(s, s.accounts[0], tab) }}{% else %}{{ comparison(s, tab) }}{% endif %}
 </section>
 {% endif %}
 {%- endmacro %}

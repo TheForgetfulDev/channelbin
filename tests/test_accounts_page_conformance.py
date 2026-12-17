@@ -622,12 +622,13 @@ class AccountPageTests(unittest.TestCase):
 
 
 class AccountsListRowTests(unittest.TestCase):
-    """The converted /accounts list against section 17.1/17.2/17.5 (dev/changelog/456).
+    """The /accounts list as mockup 100 draws it (dev/changelog/2073): one card, a band a
+    provider, a row an account (templates/_account_row.html, the row Home draws too).
 
-    The row's job is to say which account this is, whether it is healthy and how big it is.
-    Each case below is a decision that a careless edit would quietly undo, and the two that
-    matter most are subtractions - what came OFF the row when the account page took it over.
-    A subtraction has no visible symptom when it silently comes back.
+    The row says which account this is, whether it is healthy and how big it is. Each case
+    below is a decision a careless edit would quietly undo; the ones that matter most are
+    subtractions (what came OFF the row when the account page took it over), since a
+    subtraction has no visible symptom when it silently comes back.
     """
 
     def setUp(self):
@@ -637,108 +638,150 @@ class AccountsListRowTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def _rows(self):
-        """(whole page, [one row's markup each]).
+    def _page(self, url='/accounts'):
+        return self.client.get(url).get_data(as_text=True)
 
-        Every "must not appear in a row" case below needs the ROW, not the page - a slice
-        that ran to the end of the document would find the chrome's own tooltips and pass
-        forever. The row div is the only element at two-space indentation inside the list,
-        so its own close is where each slice ends."""
-        html = self.client.get('/accounts').get_data(as_text=True)
-        self.assertIn('acct-rows', html)
-        body = html.split('<div class="acct-rows">')[1]
-        rows = []
-        for part in body.split('<div class="arow ')[1:]:
-            end = part.index('\n  </div>')
-            rows.append('<div class="arow ' + part[:end])
+    def _rows(self):
+        """(whole page, [one row's markup each]). Every "must not appear in a row" case needs
+        the ROW, not the page: a slice to the end of the document would find the chrome's own
+        tooltips and pass forever."""
+        html = self._page()
+        live = html.split('<div id="acct-live"')[1].split('id="acct-no-results"')[0]
+        rows = ['<div class="band-row ac-row"' + part
+                for part in live.split('<div class="band-row ac-row"')[1:]]
         return html, rows
 
-    def test_every_row_carries_exactly_one_enumerated_status_class(self):
-        """17.2: the edge means sync status, and every status is explicit. A row with two
-        of them, or none, is a row whose edge color is whatever the cascade decides."""
-        for status, expected in (('OK', 'st-ok'), ('SYNCING', 'st-sync'),
-                                 ('ERROR', 'st-bad'), ('UNSYNCED', 'st-none')):
-            _account(f'Row {status}', status)
+    def test_the_page_has_three_tabs_each_with_its_address(self):
+        """Standard 3.2: a page with views a person picks between shows one at a time, each
+        with its own address. Providers shows only where providers_section() has a card."""
+        _account('One', 'OK')
+        _account('Two', 'OK')
         db.session.commit()
-        _, rows = self._rows()
-        self.assertEqual(len(rows), 4)
-        seen = []
-        for row in rows:
-            head = row.split('>')[0]
-            found = [c for c in ('st-ok', 'st-sync', 'st-bad', 'st-none') if c in head]
-            self.assertEqual(len(found), 1, f'exactly one status class per row, got {found}')
-            seen.append(found[0])
-        self.assertEqual(seen, ['st-ok', 'st-sync', 'st-bad', 'st-none'])
+        html = self._page('/accounts?tab=usage')
+        strip = html.split('id="acct-tabs"')[1].split('</nav>')[0]
+        self.assertEqual(re.findall(r'data-tab="(\w+)"', strip), ['list', 'providers', 'usage'])
+        self.assertIn('class="tab active" data-tab="usage"', strip)
+        self.assertRegex(html, r'data-tab-panel="list" hidden')
+        self.assertRegex(html, r'data-tab-panel="usage">')
 
-    def test_an_unknown_status_gets_the_neutral_edge_and_prints_its_raw_value(self):
-        """No trailing branch quietly renders as healthy: the edge says "nothing known" and
-        the badge names the value, so a status nobody enumerated is visible rather than
-        disguised as OK (CLAUDE.md, states are enumerated)."""
+    def test_no_accounts_has_no_usage_tab_and_its_address_opens_the_list(self):
+        """A tab the page does not draw opens the list, never a blank page."""
+        html = self._page('/accounts?tab=usage')
+        strip = html.split('id="acct-tabs"')[1].split('</nav>')[0]
+        self.assertNotIn('data-tab="usage"', strip)
+        self.assertIn('class="tab active" data-tab="list"', strip)
+        self.assertRegex(html, r'data-tab-panel="list">')
+
+    def test_a_failed_sync_never_wears_the_last_good_sync_s_time(self):
+        """last_sync_at is the last sync that WORKED, so "sync failed 3d ago" would put a
+        time on the failure it never had. The row says when it last worked instead, on the
+        list and on Home alike."""
+        _account('Flaky', 'ERROR', last_sync_at=datetime.utcnow() - timedelta(days=3))
+        db.session.commit()
+        for url in ('/accounts', '/'):
+            html = self._page(url)
+            self.assertIn('sync failed</span>, last worked 3d', html, url)
+            self.assertNotRegex(html, r'sync failed \d', url)
+
+    def test_one_account_has_no_providers_tab(self):
+        _account('Alone', 'OK')
+        db.session.commit()
+        strip = self._page('/accounts?tab=providers').split('id="acct-tabs"')[1].split('</nav>')[0]
+        self.assertNotIn('data-tab="providers"', strip)
+        self.assertIn('class="tab active" data-tab="list"', strip,
+                      'a tab that is not there falls back to the list, never a blank page')
+
+    def test_every_status_is_named_and_an_unknown_one_prints_its_raw_value(self):
+        """States are enumerated (CLAUDE.md): each status is its own chip, and one nobody
+        enumerated shows its raw value rather than rendering as healthy."""
+        for status, word in (('OK', '>OK<'), ('SYNCING', 'Syncing<'), ('ERROR', '>Error<'),
+                             ('UNSYNCED', '>Never synced<')):
+            _account(f'Row {status}', status)
         _account('Weird', 'TELEPORTING')
         db.session.commit()
         _, rows = self._rows()
-        self.assertIn('st-none', rows[0].split('>')[0])
-        self.assertNotIn('st-ok', rows[0])
-        self.assertIn('TELEPORTING', rows[0])
+        self.assertEqual(len(rows), 5)
+        for row, word in zip(rows, ('>OK<', 'Syncing<', '>Error<', '>Never synced<')):
+            self.assertIn(word, row.split('class="row-acts"')[1])
+        weird = rows[4].split('class="row-acts"')[1]
+        self.assertIn('TELEPORTING', weird)
+        self.assertNotIn('b-done', weird)
 
-    def test_the_row_carries_all_five_numbers(self):
-        """17.1: channels, in guide, EPG and next sync as labelled cells, last sync on the
-        meta line. "Mostly just a list" was about the seven loose buttons and the inline
-        sync table, never about dropping the numbers that survived that cut."""
+    def test_the_row_carries_its_numbers(self):
+        """Last sync, next sync, channels, connections, and the fact column's syncs and guide
+        reach: "mostly just a list" was about the loose buttons, never the numbers."""
         acc = _account('Numbers', 'OK', channel_count=1234, epg_entry_count=98765,
                        last_sync_at=datetime.utcnow() - timedelta(minutes=90))
-        seed.make_channel(account=acc, name='In The Guide', in_guide=True)
         _sync_log(acc, minutes_ago=90)
         db.session.commit()
         _, rows = self._rows()
         row = rows[0]
-        for label in ('Channels', 'In guide', 'Programs', 'Next sync'):
-            self.assertIn(f'<span class="a-k">{label}</span>', row)
-        self.assertEqual(row.count('class="a-num"'), 4)
-        self.assertIn('1,234', row)
-        self.assertIn('98,765', row)
-        self.assertIn('Synced ', row, 'the fifth number is last sync, on the meta line')
+        self.assertIn('synced 1h', row)
+        self.assertIn('1,234 channels', row)
+        self.assertRegex(row, r'\d+ of \d+ in use')
+        self.assertIn('1 of last 1 sync worked', row)
+        self.assertIn('class="row-check pc-desk"', row)
 
-    def test_the_channels_number_names_how_many_are_hidden(self):
-        """dev/docs/DESIGN-channel-hiding.md §11 "Counts": hidden_channel_count is rendered
-        beside channel_count everywhere the latter already is. It goes inside the existing
-        Channels cell, not a fifth .a-num - the row already asserts exactly four above.
-
-        And on a line of its own (dev/docs/BUGS.md 2026-09-11 06:39). As a parenthetical it
-        shared the number's single nowrap line in a fixed-width column, which clipped it
-        mid-number - "57,024 (12,5…" - so it said neither how many nor what they were."""
+    def test_the_channels_count_says_how_many_are_hidden(self):
+        """DESIGN-channel-hiding.md 11: the hidden count beside the channel count, on the
+        row's tooltip (mockup 100), and as a link to the hide rules on the big number."""
         _account('Hidden', 'OK', channel_count=1234, hidden_channel_count=9441)
         db.session.commit()
-        _, rows = self._rows()
-        row = rows[0]
-        self.assertEqual(row.count('class="a-num"'), 4)
-        cell = row.split('<span class="a-k">Channels</span>')[1].split('class="a-num"')[0]
-        self.assertRegex(cell, r'<span class="a-note"><a class="hidden-link[^>]*>9,441 hidden</a></span>')
-        self.assertNotIn('(9,441', row)
-        css = open(os.path.join(REPO, 'static', 'css', 'style.css')).read()
-        rule = re.search(r'\.arow \.a-num \.a-note \{(.*?)\}', css, re.S)
-        self.assertIsNotNone(rule, 'the note needs its own rule')
-        self.assertIn('display: block', rule.group(1),
-                      'an inline note shares the number\'s one clipped line again')
+        html, rows = self._rows()
+        self.assertIn('data-tip="9,441 hidden by your hide rules."', rows[0])
+        tile = html.split('<div class="m-k">Channels</div>')[1].split('</div></div>')[0]
+        self.assertIn('9,441 hidden</a>', tile)
 
-    def test_no_hidden_note_when_nothing_is_hidden(self):
-        """No empty note line under a number when nothing is hidden."""
-        _account('NotHidden', 'OK', channel_count=1234, hidden_channel_count=0)
+    def test_the_big_numbers_add_up_the_rows(self):
+        """The Channels number is the sum of the rows beneath it, the hidden count beside it
+        the same, never a separate query that could disagree with the visible rows."""
+        _account('A', 'OK', channel_count=100, hidden_channel_count=40, epg_entry_count=7)
+        _account('B', 'ERROR', channel_count=50, hidden_channel_count=5, epg_entry_count=3)
         db.session.commit()
-        _, rows = self._rows()
-        self.assertNotIn('a-note', rows[0])
+        html = self._page()
+        stats = html.split('id="acct-stats-row"')[1].split('id="ac-list"')[0]
+        self.assertIn('<div class="m-v">150</div>', stats)
+        self.assertIn('45 hidden</a>', stats)
+        self.assertIn('<div class="m-v">10</div>', stats, 'Programs adds up the accounts')
+        self.assertIn('1 sync failing', stats)
+        self.assertIn('1 sync failed', stats, 'Needs attention names the failed sync')
 
-    def test_the_header_total_names_how_many_are_hidden(self):
-        """The header's channel total is the sum of the column beneath it - the hidden
-        total beside it follows the same rule rather than a separate query."""
-        _account('A', 'OK', channel_count=100, hidden_channel_count=40)
-        _account('B', 'OK', channel_count=50, hidden_channel_count=5)
+    def test_needs_attention_counts_each_thing_once_and_says_all_clear_otherwise(self):
+        from app.database import EpgSource, EpgSourceSubscription
+        a = _account('Fine', 'OK')
         db.session.commit()
-        html, _ = self._rows()
-        head = html.split('class="sub"')[1].split('</span>')[0]
-        self.assertIn('150', head)
-        self.assertIn('45', head)
-        self.assertIn('hidden', head)
+        stats = self._page().split('id="acct-stats-row"')[1].split('id="ac-list"')[0]
+        self.assertIn('<div class="m-v">All clear</div>', stats)
+        src = EpgSource(name='Refused guide', kind='url', url='http://example.test/x.xml',
+                        enabled=True, last_status='REFUSED', owner_account_id=a.id)
+        db.session.add(src)
+        db.session.flush()
+        db.session.add(EpgSourceSubscription(source_id=src.id, account_id=a.id, priority=1))
+        db.session.commit()
+        html, rows = self._rows()
+        stats = html.split('id="acct-stats-row"')[1].split('id="ac-list"')[0]
+        self.assertIn('1 guide refused', stats)
+        self.assertIn('data-quick="attn"', stats, 'the number opens the accounts it is about')
+        self.assertIn('data-attn="1"', rows[0], 'and the account it is about is in the chip')
+
+    def test_the_list_is_banded_by_provider_and_by_nothing_with_no_provider(self):
+        """Standard 3.3: a list of rows with no column headings keeps its bands."""
+        from app.database import Provider
+        p = Provider(name='Strong')
+        db.session.add(p)
+        db.session.flush()
+        _account('On it', 'OK').provider_id = p.id
+        _account('Loose', 'OK')
+        db.session.commit()
+        live = self._page().split('<div id="acct-live"')[1]
+        self.assertLess(live.index('>Strong<'), live.index('>On no provider<'))
+        self.assertLess(live.index('On it'), live.index('>On no provider<'))
+        db.session.delete(db.session.get(Provider, p.id))
+        for acc in Account.query.all():
+            acc.provider_id = None
+        db.session.commit()
+        live = self._page().split('<div id="acct-live"')[1]
+        self.assertNotIn('class="band"', live.split('id="acct-no-results"')[0])
 
     def test_the_sparkline_always_draws_five_bars(self):
         """17.1: the last five syncs. A shorter history pads with the "nothing" bar rather
@@ -755,25 +798,23 @@ class AccountsListRowTests(unittest.TestCase):
             spark = row.split('<span class="spark"')[1].split('</span>')[0]
             self.assertEqual(spark.count('<i '), 5, 'five bars, always')
 
-    def test_badges_carry_no_tooltip_but_the_sparkline_does(self):
-        """17.5 item 6, corrected 2026-08-13 (dev/changelog/616). The row is itself the tap
-        target that opens the account, and a full 40px badge can't also be a tooltip trigger
-        without the two fighting over the same touch - so badges stay tip=false and the
-        account page explains them. The sparkline's ~5px bars are the one exception: paired
-        with [data-tip], which accounts.js's NO_NAV excludes from row-navigation the same way
-        /recordings' NO_NAV (templates/index.html) already does."""
+    def test_chips_carry_no_tooltip_but_the_sparkline_does(self):
+        """17.5 item 6 (dev/changelog/616). The row is the tap target that opens the account,
+        and a whole chip cannot also be a tooltip trigger on a touch screen, so chips carry
+        none; the sparkline's bars are the exception, skipped by accounts.js's NO_NAV."""
         acc = _account('Tipless', 'ERROR', last_error='provider returned 403',
                        constructed_stream_url_count=9, sync_enabled=False)
         _sync_log(acc, status='ERROR', minutes_ago=30, error='provider returned 403')
         db.session.commit()
         _, rows = self._rows()
         row = rows[0]
-        badges = row.split('<span class="a-badges">')[1].split('</span>')[0]
-        status_badge = row.split('<span class="a-status">')[1].split('</span>')[0]
+        chips = row.split('class="row-chips pc-only">')[1].split('</div>')[0]
+        status = row.split('class="row-acts">')[1].split('<span class="row-menu')[0]
+        self.assertIn('Auto-sync off', chips)
         for attr in ('data-tip', 'tip-plain', 'title='):
-            self.assertNotIn(attr, badges, f'{attr} must not appear on a badge')
-            self.assertNotIn(attr, status_badge, f'{attr} must not appear on the status badge')
-        self.assertIn('data-tip', row, 'the sparkline bar must carry a tooltip')
+            self.assertNotIn(attr, chips, f'{attr} must not appear on a chip')
+            self.assertNotIn(attr, status, f'{attr} must not appear on the status chip')
+        self.assertIn('<i class="err tip-plain" data-tip=', row)
 
     def test_the_sparkline_tooltip_names_skip_counts_like_the_activity_feed(self):
         """sync_detail promises the tooltip and the account page's Activity line never say
@@ -794,19 +835,18 @@ class AccountsListRowTests(unittest.TestCase):
         self.assertIn('2 new categories, 1 category gone', rows[0])
 
     def test_the_provider_error_text_is_not_on_the_row(self):
-        """17.1: the status badge and the colored edge carry "this is broken"; the text
-        that says WHY lives on the account page, which is the page this row opens."""
+        """17.1: the status chip carries "this is broken"; the text that says WHY lives on
+        the account page, which is the page this row opens."""
         acc = _account('Broken', 'ERROR', last_error='provider returned 403 Forbidden')
         _sync_log(acc, status='ERROR', minutes_ago=20, error='provider returned 403 Forbidden')
         db.session.commit()
         html, rows = self._rows()
         self.assertNotIn('403 Forbidden', html)
-        self.assertNotIn('Recent syncs', html, 'the inline sync table is retired (17.1)')
+        self.assertIn('sync failed', rows[0])
 
-    def test_the_kebab_offers_exactly_the_settled_action_list(self):
-        """17.5 item 2. Re-normalize URLs is not offered here; everything else the
-        old card's seven loose buttons did has a home here or on the account page. Block
-        account use joined the list in dev/changelog/1151."""
+    def test_the_menu_offers_exactly_the_settled_action_list(self):
+        """17.5 item 2. Re-normalize URLs is not offered here; Block account use joined the
+        list in dev/changelog/1151."""
         _account('Kebab', 'OK')
         db.session.commit()
         _, rows = self._rows()
@@ -825,26 +865,31 @@ class AccountsListRowTests(unittest.TestCase):
         self.assertIn('data-act="cancel-sync"', rows[0])
         self.assertNotIn('data-act="sync"', rows[0])
 
-    def test_the_grid_tracks_are_one_shared_rule_of_fixed_lengths_and_fr(self):
-        """CLAUDE.md's list-grid rule (dev/changelog/390): the header and each row are
-        SEPARATE grid containers, so a content-sized track sizes itself per row and slides
-        every header label off its column. jsdom computes no layout, so this is asserted on
-        the stylesheet text - it is the only place the defect is visible without a browser.
+    def test_home_draws_the_same_row(self):
+        """One part for Home and the list (dev/changelog/2073): Home's is the short form."""
+        _account('Shared', 'OK', channel_count=12)
+        db.session.commit()
+        home = self._page('/')
+        self.assertIn('<div class="band-row side-row h-acct"', home)
+        # The name is a real link, so a keyboard reaches the account and a script that reads
+        # the page finds it (dev/sim's driver does).
+        self.assertRegex(home, r'<a class="row-name-t row-open" href="/accounts/\d+">Shared</a>')
+        self.assertNotIn('class="row-check', home.split('id="h-accounts"')[1].split('</section>')[0])
+        for name in ('accounts.html', 'dashboard.html'):
+            with open(os.path.join(REPO, 'templates', name)) as fh:
+                self.assertIn('account_row(', fh.read(), name)
 
-        minmax() of a fixed length and a fixed length or fr is allowed (dev/changelog/921):
-        both ends resolve against the container's width alone, never a cell's content."""
+    def test_the_grid_tracks_are_fixed_lengths_and_fr(self):
+        """Characterization, not a regression guard: CLAUDE.md's list-grid rule
+        (dev/changelog/390) says every row is its own grid, so a content-sized track would size
+        itself per row and walk the columns out of line. The account row takes the band row's
+        tracks and adds none; jsdom computes no layout, so this reads the stylesheet text."""
         css = open(os.path.join(REPO, 'static', 'css', 'style.css')).read()
-        rule = re.search(r'\.acct-head, \.acct-rows \.arow \{(.*?)\}', css, re.S)
-        self.assertIsNotNone(rule, 'the head and the rows must share ONE track definition')
-        track_list = re.search(r'grid-template-columns:([^;]+);', rule.group(1)).group(1)
-        tracks = re.findall(r'minmax\([^)]*\)|\S+', track_list)
-        self.assertEqual(len(tracks), 7)
-        length = r'(?:0|\d+(?:\.\d+)?(?:rem|px|em))'
-        flex = r'\d+(?:\.\d+)?fr'
-        allowed = rf'^(?:{length}|{flex}|minmax\(\s*{length}\s*,\s*(?:{length}|{flex})\s*\))$'
-        for track in tracks:
-            self.assertRegex(track, allowed,
-                             f'{track} is content-sized - it will desync the header')
+        rule = re.search(r'^\.band-row \{(.*?)\}', css, re.S | re.M)
+        tracks = re.search(r'grid-template-columns:([^;]+);', rule.group(1)).group(1)
+        self.assertNotRegex(tracks, r'fit-content|max-content|min-content')
+        self.assertNotRegex(css, r'\.ac-row[^{]*\{[^}]*grid-template-columns',
+                            'the account row adds no tracks of its own')
 
 
 class AccountSyncSignatureTests(unittest.TestCase):
@@ -1335,51 +1380,12 @@ class AddFirstAccountTests(unittest.TestCase):
         html = self.client.get('/accounts').get_data(as_text=True)
 
         def prompt(account):
-            row = html.split(f'data-id="{account.id}"')[1]
+            row = html.split(f'data-acct="{account.id}"')[1]
             raw = re.search(r'data-sync-prompt="([^"]*)"', row).group(1)
             return json.loads(raw.replace('&#34;', '"'))
 
         self.assertIs(prompt(never)['never_synced'], True)
         self.assertIs(prompt(synced)['never_synced'], False)
-
-
-class AccountsListLabelTests(unittest.TestCase):
-    """dev/docs/BUGS.md 2026-10-22 10:19:02 PM: the cell labels belong to the card layout
-    only; where the list has its header row they printed every heading twice."""
-
-    def setUp(self):
-        with open(os.path.join(REPO, 'static', 'css', 'style.css')) as fh:
-            self.css = fh.read()
-
-    def _block(self, opener):
-        start = self.css.index(opener)
-        depth, i = 0, self.css.index('{', start)
-        for j in range(i, len(self.css)):
-            depth += {'{': 1, '}': -1}.get(self.css[j], 0)
-            if depth == 0:
-                return self.css[i:j]
-        raise AssertionError(opener)
-
-    def test_the_list_row_hides_the_cell_labels(self):
-        base = re.search(r'^\.arow \.a-num \.a-k \{(.*?)\}', self.css, re.S | re.M)
-        self.assertIsNotNone(base)
-        self.assertIn('display: none', base.group(1))
-
-    def test_both_card_layouts_show_them(self):
-        phone = self._block('@media (max-width: 960px) {\n  /* §17.5 item 1')
-        self.assertIn('.acct-head { display: none; }', phone)
-        self.assertRegex(phone, r'\.arow \.a-num \.a-k \{ display: block;')
-        narrow = self._block('@container acct-list (max-width: 715px)')
-        self.assertIn('.acct-list .acct-head { display: none; }', narrow)
-        self.assertRegex(narrow, r'\.acct-list \.arow \.a-num \.a-k \{ display: block;')
-
-    def test_the_epg_column_says_what_it_counts(self):
-        with open(os.path.join(REPO, 'templates', 'accounts.html')) as fh:
-            html = fh.read()
-        head = html.split('<div class="acct-head">')[1].split('</div>')[0]
-        self.assertIn('>Programs</span>', head)
-        self.assertIn('Every listing of the channels this account carries', head)
-        self.assertNotIn('>EPG<', head)
 
 
 class KebabMenuFontTests(unittest.TestCase):
