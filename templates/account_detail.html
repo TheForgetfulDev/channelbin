@@ -313,11 +313,11 @@
 <div id="acct-action-error" class="gd-action-error" style="display:none;"></div>
 
 <nav class="tabs" id="acct-tabs" role="tablist">
-  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab">Overview</button>
-  <button type="button" class="tab{{ ' active' if tab == 'access' }}" data-tab="access" role="tab">Logins and hosts {{ tab_count('acct-tab-n-access', login_rows) }}</button>
-  <button type="button" class="tab{{ ' active' if tab == 'guide' }}" data-tab="guide" role="tab">Guide {{ tab_count('acct-tab-n-guide', epg_sources | length) }}</button>
-  <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab">History {{ tab_count('acct-tab-n-history', total_syncs) }}</button>
-  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab" aria-selected="{{ 'true' if tab == 'overview' else 'false' }}">Overview</button>
+  <button type="button" class="tab{{ ' active' if tab == 'access' }}" data-tab="access" role="tab" aria-selected="{{ 'true' if tab == 'access' else 'false' }}">Logins and hosts {{ tab_count('acct-tab-n-access', login_rows) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'guide' }}" data-tab="guide" role="tab" aria-selected="{{ 'true' if tab == 'guide' else 'false' }}">Guide {{ tab_count('acct-tab-n-guide', epg_sources | length) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab" aria-selected="{{ 'true' if tab == 'history' else 'false' }}">History {{ tab_count('acct-tab-n-history', total_syncs) }}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab" aria-selected="{{ 'true' if tab == 'settings' else 'false' }}">Settings</button>
 </nav>
 
 {# ── Overview: four big numbers, then the cards a person arranges (design/standard.md 4.4),
@@ -332,7 +332,7 @@
     <div class="mtile tip-plain" data-tip="{{ stats.tips.avg }}">{{ m.icon_tile('health-score', 'green') }}<div class="m-k">Average score</div><div class="m-v">{% if cur.avg_score is none %}-{% else %}{{ cur.avg_score | round | int }}{% endif %}</div><div class="m-s">{% if cur.tested %}{{ '{:,}'.format(cur.failing) }} failing now{% else %}Not tested yet{% endif %}</div></div>
     {%- set n_sources = epg_sources | selectattr('subscribed') | list | length %}
     {%- set ran_out = guide_reach and guide_reach.ran_out %}
-    <div class="mtile{{ ' warn' if ran_out }}" data-tab-go="guide" role="button" tabindex="0" aria-label="Open the Guide tab">{{ m.icon_tile('nav-guide', 'amber') }}<div class="m-k">{{ 'Guide ran out' if ran_out else ('Guide reaches' if guide_reach else 'Guide') }}</div><div class="m-v">{{ reach_day or '-' }}</div><div class="m-s">{{ n_sources }} EPG source{{ 's' if n_sources != 1 }}</div></div>
+    <div class="mtile{{ ' warn' if ran_out }}{{ ' tip-plain' if reach_day_full }}" data-tab-go="guide" role="button" tabindex="0" aria-label="Open the Guide tab"{% if reach_day_full %} data-tip="{{ 'Guide ran out' if ran_out else 'Guide reaches' }} {{ reach_day_full }}.&#10;The last day most of this account's channels have listings for. Opens the Guide tab."{% endif %}>{{ m.icon_tile('nav-guide', 'amber') }}<div class="m-k">{{ 'Guide ran out' if ran_out else ('Guide reaches' if guide_reach else 'Guide') }}</div><div class="m-v">{{ reach_day or '-' }}</div><div class="m-s">{{ n_sources }} EPG source{{ 's' if n_sources != 1 }}</div></div>
   </div>
 
   {%- set cards = {} %}
@@ -510,7 +510,7 @@
               data-tip="Add another username and password this account accepts, with its own seats. Recordings, health checks, previews and IPTV output plays take a seat on one login at a time and are launched with its credentials.">{{ icon('add') }} Add login</button>
     </div>
   </div>
-  <div id="acct-logins-body">
+  <div class="card-flush" id="acct-logins-body">
     <p class="card-note">{% if logins %}Each login is good for its seats, so two logins means two streams at once. Recordings, health checks, previews and IPTV output plays take a seat on the first login that's turned on, isn't blocked and has one free, and each seat in use is named under Seats. {% if logins_on > 1 %}A login the server refuses is skipped for a while, and an alert says so.{% else %}If the server refuses it, an alert says so, and with no other login to take over, captures keep trying it.{% endif %} A login that lists hosts of its own streams on those; one that lists none uses this account's. Turn off any login you don't want used, including the one from the playlist.{% else %}Add another login to run more streams at once or keep a spare.{% endif %}</p>
     <div class="table-scroll">
       <table class="tbl pcard">
@@ -640,7 +640,7 @@
               data-tip="Add another host name this account's streams can be reached on. When the active one stops resolving, ChannelBin swaps every stream URL on this account to the next one that is turned on and resolves.">{{ icon('add') }} Add host</button>
     </div>
   </div>
-  <div id="acct-hosts-body">
+  <div class="card-flush" id="acct-hosts-body">
     {% if not host_rows %}
     <div class="card-body"><p class="card-note">No stream URLs yet. The host shows here after the first sync.</p></div>
     {% else %}
@@ -667,7 +667,8 @@
         {% set un_role %}{% if hosts %}<span class="tip-plain" data-tip="Most of this account's stream URLs are on this host, and it is not on the list, so a host swap does not move them.">{{ m.status_badge('b-warn', 'Not listed') }}</span>{% else %}{{ m.status_badge('b-done', 'Active') }}{% endif %}{% endset %}
         <tr data-host-row="streams">
           <td class="pc-main"><code>{{ unlisted_host }}</code><div class="text-faint small">Where the streams are</div>
-            <div class="pc-only pc-fact"><span class="pc-fact-k">Role</span> {{ un_role }}</div></td>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Role</span> {{ un_role }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Answers</span> <span class="text-faint">Not checked</span></div></td>
           <td class="pc-chips"><span class="text-faint tip-plain" data-tip="The next sync lists this host as a row with a switch, and so does adding a host. Until then it has no switch.">Not listed yet</span></td>
           <td>{{ un_role }}</td>
           <td><span class="text-faint tip-plain" data-tip="Only listed hosts are checked. Add a host and this one goes on the list too.">Not checked</span></td>
@@ -770,7 +771,7 @@
       <a class="btn btn-sm" href="{{ url_for('epg_manager.epg_manager') }}">EPG manager {{ icon('forward') }}</a>
     </div>
   </div>
-  <div id="acct-sources-body">
+  <div class="card-flush" id="acct-sources-body">
     {# On a provider, whether this account follows its EPG order (DESIGN-epg-sources.md §15.3). #}
     {% if epg_order %}
     {% set prov_href = url_for('accounts.accounts_list', tab='providers') ~ '#provider-' ~ epg_order.provider_id %}
@@ -933,7 +934,7 @@
       <a class="btn btn-sm" href="{{ url_for('logs.logs_page') }}">Logs <span class="arw">{{ icon('forward') }}</span></a>
     </div>
   </div>
-  <div id="acct-activity-body">
+  <div class="card-flush" id="acct-activity-body">
     {% if not act_total %}
     {# Two different empties: an account nothing has ever happened on, and one whose
        history is all older than the window - the table above may list hundreds of runs. #}

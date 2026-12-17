@@ -1419,7 +1419,9 @@ function buildModal({ title = '', body = '', footer = [], dismissable = true, on
 
   if (dismissable) {
     const x = document.createElement('button');
+    x.type = 'button';
     x.className = 'modal-close';
+    x.setAttribute('aria-label', 'Close');
     x.innerHTML = icon('close');
     head.appendChild(x);
   }

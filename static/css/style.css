@@ -3964,6 +3964,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .pc-fact-k { color: var(--text-faint); font-size: var(--fs-2xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; margin-right: 4px; }
 /* A notice inside a card's body, above its table. */
 .card-body > .notice:not(:last-child) { margin-bottom: 12px; }
+/* A card body that holds a full-bleed table or list (no padding of its own): its notes sit in
+   the card's gutter, in line with the rows (design/standard.md 4.18, dev/changelog/2076). */
+.card-flush > .card-note { padding: 8px 18px 2px; margin: 0; }
+.card-flush > .card-note:last-child { padding-bottom: 14px; }
+.card-flush > .notice { margin: 8px 18px; }
 /* A masked endpoint. Wraps anywhere: a provider URL is one long hyphenless token as often
    as not, and truncating it would hide the host, which is the part worth reading. */
 .statlist .sv.endpoint { font-family: var(--font-mono); font-size: var(--fs-sm); word-break: break-all; }
@@ -4786,6 +4791,8 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   .act-row.hist-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main btn" "when btn"; }
   .hist-row > .act-when { text-align: left; }
   .oa-hits > .card-note { padding: 0 14px; }
+  .card-flush > .card-note { padding-left: 14px; padding-right: 14px; }
+  .card-flush > .notice { margin-left: 14px; margin-right: 14px; }
   /* The login picker takes the bar's width, so a long login name is not cut. */
   .oa-for { width: 100%; }
   .oa-for select.form-control { flex: 1 1 auto; min-width: 0; }

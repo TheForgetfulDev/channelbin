@@ -220,6 +220,25 @@ class AccountPagesTests(unittest.TestCase):
         self.assertIn('6 channels in this guide', cell)
         self.assertIn('1 channel runs later, to ', cell)
 
+    def test_the_big_number_is_short_and_its_tooltip_whole(self):
+        """The Guide reaches big number clipped "Sat Dec 20" to "Sat Dec ..." at 1280px
+        (dev/changelog/2076): it carries the date without the weekday or the year, and the
+        whole label in its tooltip."""
+        from app.tz_utils import date_label, get_display_tz, short_date_label
+        tz = get_display_tz()
+        day = epg_sources.last_local_day(self.until, tz)
+        html = self.client.get(f'/accounts/{self.guided.id}').get_data(as_text=True)
+        tile = re.search(r'<div class="mtile[^"]*"[^>]*data-tab-go="guide".*?</div></div>', html, re.S).group(0)
+        self.assertIn(f'<div class="m-v">{short_date_label(day, datetime.utcnow(), tz)}</div>', tile)
+        self.assertIn(f'data-tip="Guide reaches {date_label(day, datetime.utcnow(), tz)}.', tile)
+
+    def test_a_short_date_drops_the_weekday_and_the_year(self):
+        from app.tz_utils import short_date_label
+        self.assertEqual(short_date_label(date(2026, 11, 24), NOW, ET), 'Today')
+        self.assertEqual(short_date_label(date(2026, 11, 25), NOW, ET), 'Tomorrow')
+        self.assertEqual(short_date_label(date(2026, 11, 28), NOW, ET), 'Nov 28')
+        self.assertEqual(short_date_label(date(2027, 1, 4), NOW, ET), 'Jan 4')
+
     def test_an_account_guiding_nothing_shows_no_reach(self):
         html = self.client.get(f'/accounts/{self.bare.id}').get_data(as_text=True)
         self.assertNotIn('Guide reaches', html)
