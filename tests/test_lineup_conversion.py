@@ -400,6 +400,14 @@ class ConvertTests(_Case):
         self.assertEqual(len(lines), 1)
         self.assertIn('finds 1 channel it did not find before', lines[0]['text'])
 
+    def test_the_search_index_is_fresh_when_it_ends(self):
+        from app import search_index
+        search_index.rebuild_search_indexes('seed')
+        self.convert()
+        self.assertEqual({n: search_index.search_index_readiness(n)[0]
+                          for n in search_index.SEARCH_INDEX_NAMES},
+                         {n: True for n in search_index.SEARCH_INDEX_NAMES})
+
     def test_the_alert_leads_to_the_report(self):
         lu = self.convert()
         from app.routes.alerts import _resolve_alert_link

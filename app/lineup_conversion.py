@@ -929,6 +929,7 @@ def _finish(app, conversion_id: int) -> None:
     from .dynamic_categories import queue_refresh_guarded
     from .health_recompute import settle_stream_changes
     from .scheduler import schedule_provider_lineup_refresh
+    from .search_index import rebuild_search_indexes
     cfg = load_config()
     settle_stream_changes(cfg)
     epg_sources.settle_owed_guides()
@@ -962,6 +963,10 @@ def _finish(app, conversion_id: int) -> None:
     lineup_id, lineup_name = _write_and_commit()
     log.info('"%s" is the lineup "%s" now: %s', name, lineup_name,
              ' '.join(line['text'] for line in lines))
+    # As a sync does when it ends: deleting the account's rows left both indexes stale, and a
+    # search falls back to reading every row until something rebuilds them. Before the
+    # categories' refresh, whose searches read them. Never raises.
+    rebuild_search_indexes(f'"{name}" became a lineup', only_changes=True)
     schedule_provider_lineup_refresh(app, lineup_id)
     queue_refresh_guarded(DYNAMIC_TRIGGER_SYNC, f'"{name}" became a lineup')
 
