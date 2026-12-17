@@ -592,6 +592,9 @@ def _seed_sports_feed(n):
     db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
     acc = seed.make_account(name='Sports feed')
     channels = [seed.make_channel(acc, name=f'Local {i}') for i in range(n)]
+    # Asked once per channel, never per game: stream_of() queries and flushes, and n x n
+    # calls of it were most of this seed's time (dev/changelog/2057).
+    pc_ids = [_pc_of(ch) for ch in channels]
     matches = []
     for i in range(n):
         db.session.add(SportsTeam(tsdb_id=3000 + i, full_name=f'Team {i}'))
@@ -605,10 +608,10 @@ def _seed_sports_feed(n):
                             start_at=start, local_date=start.date(), feed_number=i + 1, **opened)
         db.session.add(event)
         db.session.flush()
-        matches += [dict(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', strength='strong',
+        matches += [dict(event_id=event.id, provider_channel_id=pc_id, kind='guide', strength='strong',
                          airing='first', program_start_time=start,
                          program_stop_time=start + timedelta(hours=3), title_key='game',
-                         reason='seeded') for ch in channels]
+                         reason='seeded') for pc_id in pc_ids]
     # n x n rows (6,400 at LARGE) in one executemany: through the ORM one object at a time they
     # were a quarter of this seed's CPU at LARGE, 2.44 s to 1.85 (dev/changelog/1906).
     db.session.execute(db.insert(SportsMatch), matches)
@@ -877,6 +880,9 @@ def _seed_sports_leagues(n):
                                resolution='1920x1080', fps=60)
         channels.append(ch)
         slots.append(seed.make_channel(acc, name=f'NEXT | League slot {i}', category_name='Slots'))
+    # Once per channel, not per game (dev/changelog/2057).
+    channel_pcs = [_pc_of(ch) for ch in channels]
+    slot_pcs = [(slot, _pc_of(slot)) for slot in slots]
     rule = AutoRule(name='Scaling sports games', search_params='grain=airings', enabled=True)
     db.session.add(rule)
     db.session.flush()
@@ -894,13 +900,13 @@ def _seed_sports_leagues(n):
         db.session.add(event)
         db.session.flush()
         if i % 5 == 0:
-            for slot in slots:
-                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(slot), kind='channel_name',
+            for slot, pc_id in slot_pcs:
+                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=pc_id, kind='channel_name',
                                            program_start_time=start, title_key=slot.name.lower(), episode_key='',
                                            program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
         else:
-            for ch in channels:
-                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide', program_start_time=start,
+            for pc_id in channel_pcs:
+                db.session.add(SportsMatch(event_id=event.id, provider_channel_id=pc_id, kind='guide', program_start_time=start,
                                            program_stop_time=start + timedelta(hours=3), title_key='game',
                                            program_title='Game', strength='strong', airing='first', reason='Matched.'))
         if i % 3 == 0:
@@ -998,14 +1004,17 @@ def _seed_sports_league_page(n):
             db.session.add(RecordingSports(recording_id=rec.id, tsdb_event_id=event.tsdb_id, league_name=league.name,
                                            event_name=event.name, strength='strong', airing='first', reason='x',
                                            linked_at=now, updated_at=now))
+    # Once per channel, not per game (dev/changelog/2057).
+    channel_pcs = [_pc_of(ch) for ch in channels]
+    slot_pcs = [(slot, _pc_of(slot)) for slot in slots]
     for i, event in enumerate(events):
-        for ch in channels if i % 3 else ():
-            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(ch), kind='guide',
+        for pc_id in channel_pcs if i % 3 else ():
+            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=pc_id, kind='guide',
                                        program_start_time=event.start_at, program_stop_time=event.start_at + timedelta(hours=3),
                                        title_key='scaling league', program_title='Scaling league', strength='strong',
                                        airing='first', reason='Matched.'))
-        for slot in slots:
-            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=_pc_of(slot), kind='channel_name',
+        for slot, pc_id in slot_pcs:
+            db.session.add(SportsMatch(event_id=event.id, provider_channel_id=pc_id, kind='channel_name',
                                        program_start_time=event.start_at, title_key=slot.name.lower(), episode_key='',
                                        program_title=slot.name, strength='strong', airing='unknown', reason='Read.'))
     # Every channel carrying a game has a health check and a score, so each row's summary of its
