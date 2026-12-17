@@ -93,23 +93,25 @@ Sync cancelled before it finished.
   <div class="row-lead"><span class="color-dot" style="background: {{ acc.color }}"></span></div>
   <div class="row-main">
     <div class="row-name"><a class="row-name-t row-open" href="{{ url_for('accounts.account_detail', account_id=acc.id) }}">{{ acc.name }}</a>{% if full %}<span class="row-name-chips pc-desk">{{ chips(acc, v) }}</span>{% endif %}</div>
-    <div class="row-sub">
+    {#- Each fact its own span: they wrap whole, and the dot between them is drawn by CSS
+        (.ac-facts), so a line that wraps never starts with one. #}
+    <div class="row-sub ac-facts"><div class="ac-facts-in">
       {#- The provider's error text is Home's alone: the list's status chip says it failed, and
           the account's page says why. -#}
-      {%- if not full and acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span> · {% endif -%}
+      {%- if not full and acc.last_error %}<span class="text-danger tip-plain" data-tip="{{ acc.last_error | truncate(300) }}">{{ acc.last_error | truncate(90) }}</span>{% endif -%}
       {#- An IPTV subscription or a login's ending within the week (app/account_expiry.py),
           in words on both forms: a chip could not say whose it is. -#}
-      {%- for n in v.expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span> · {% endfor -%}
+      {%- for n in v.expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span>{% endfor -%}
       <span>{{ sync_words(acc) }}</span>
-      · <span>next {{ m.account_next_sync(acc, v.next_sync[acc.id]) }}</span>
-      · <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden by your hide rules.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
-      {%- if limit %} · <span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ v.in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
-      {%- if hs and hs.tested %} · <span>hosts: {{ hs.answering }} of {{ hs.tested }} answer{{ 's' if hs.answering == 1 }}</span>{% endif -%}
-    </div>
-    <div class="row-note">{{ st.row_compact(cur, v.stats, v.bands) }}
+      <span>next {{ m.account_next_sync(acc, v.next_sync[acc.id]) }}</span>
+      <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden by your hide rules.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
+      {%- if limit %}<span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ v.in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
+      {%- if hs and hs.tested %}<span>hosts: {{ hs.answering }} of {{ hs.tested }} answer{{ 's' if hs.answering == 1 }}</span>{% endif -%}
+    </div></div>
+    <div class="row-note ac-facts"><div class="ac-facts-in">{{ st.row_compact(cur, v.stats, v.bands) }}
       {%- if full %}<span class="tip-plain" data-tip="{{ v.stats.tips.in_group }}">{{ '{:,}'.format(cur.in_group or 0) }} in your groups</span>{% endif -%}
       {%- if full and v.becoming.get(acc.id) %}<span data-becoming-lineup>{{ v.becoming[acc.id] }}</span>{% endif -%}
-    </div>
+    </div></div>
   </div>
   {%- if full %}
   {%- set logs = v.logs.get(acc.id, []) | list %}
