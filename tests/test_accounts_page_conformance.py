@@ -1498,7 +1498,7 @@ class LiveRegionCountTests(unittest.TestCase):
         block = re.search(r'const LIVE_REGIONS = \[(.*?)\];', script, re.S).group(1)
         live = set(re.findall(r"'#([\w-]+)'", block))
         cards = re.findall(r'<div class="card-head"( id="[\w-]+")?><h2>(.*?)</h2>.*?'
-                           r'<div (?:class="card-body" )?id="([\w-]+-body)"', template, re.S)
+                           r'<div (?:class="[\w -]+" )?id="([\w-]+-body)"', template, re.S)
         self.assertGreaterEqual(len(cards), 6, 'the card pattern no longer matches the page')
         checked = 0
         for head_id, heading, body_id in cards:

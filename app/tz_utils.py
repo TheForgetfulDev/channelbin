@@ -248,6 +248,16 @@ def date_label(day, now: datetime, tz: ZoneInfo) -> str:
     return full_date_label(day)
 
 
+def short_date_label(day, now: datetime, tz: ZoneInfo) -> str:
+    """date_label() without the weekday or the year, for a big number with little room and a
+    date near today ('Today', 'Tomorrow', 'Dec 19', 'Jan 4'): its tooltip carries the full
+    label."""
+    words = date_label(day, now, tz)
+    if words in ('Today', 'Tomorrow', 'Yesterday'):
+        return words
+    return day.strftime('%b ') + str(day.day)
+
+
 def full_date_label(day) -> str:
     """'Dec 31, 2026': a calendar date in full, for text that is read later than it is
     written (an alert body), where 'Tomorrow' would go stale."""

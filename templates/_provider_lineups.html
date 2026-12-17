@@ -147,7 +147,7 @@ data-lu-owner="{{ card.key }}" data-lu-api="{{ card.api }}" data-lu-kind="{{ car
 {%- if not card.lineups -%}
 <div class="empty-state">{{ icon_tile('lineup', 'violet') }}<b>No lineups</b>
   <span>A lineup is a channel list someone made for {{ card.name }}'s channels: better names, categories in a sensible order, often a guide. Its channels show under its names everywhere, and channels it does not list are left out of search and the channel pickers unless {{ card.name }}'s settings show them.</span>
-  <button type="button" class="btn btn-sm" data-act="lu-add">{{ icon('add') }} Add lineup</button></div>
+  <button type="button" class="btn btn-sm empty-act" data-act="lu-add">{{ icon('add') }} Add lineup</button></div>
 {%- else -%}
 <p class="card-note">A channel's name and logo come from the first lineup here that lists it. It shows in the categories of every lineup that lists it.</p>
 {%- for r in card.rows %}{% if r.own %}{{ own_row(card, r, sheet) }}{% else %}{{ lineup_row(card, r, sheet) }}{% endif %}{% endfor -%}

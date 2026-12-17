@@ -68,7 +68,7 @@ from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REFRESH_HOURS_CHOICES, com
                            stop_trial)
 from ..logo_cache import delete_cached_logos
 from ..storage_dirs import manual_screenshot_paths
-from ..tz_utils import date_label, format_local, get_display_tz, is_24h, parse_form_time
+from ..tz_utils import date_label, format_local, short_date_label, get_display_tz, is_24h, parse_form_time
 from .. import account_activity, history_filter, host_checks, stream_check
 from ..stream_check import delete_for_account as delete_stream_checks
 from ..account_blocks import (NO_END, add_account_block, add_login_block,
@@ -777,8 +777,10 @@ def _account_detail_payload(account, cfg, stats):
         'epg_sources': sources,
         'epg_order': account_order_view(account),
         'guide_reach': reach_words(span, now, tz),
-        # The Guide reaches big number: the last day, short ("Fri Dec 19", "Tomorrow").
-        'reach_day': date_label(span[1], now, tz) if span else None,
+        # The Guide reaches big number: the last day, short enough for a big number in a
+        # quarter of a 1280px page ("Dec 19", "Tomorrow"), and in full in its tooltip.
+        'reach_day': short_date_label(span[1], now, tz) if span else None,
+        'reach_day_full': date_label(span[1], now, tz) if span else None,
         'source_hours_choices': REFRESH_HOURS_CHOICES,
         # The filtered channel-browser links the new/missing counts point at. These were also
         # the deep-link targets of the SYNC_CHANNELS_NEW/SYNC_CHANNELS_MISSING alerts until
