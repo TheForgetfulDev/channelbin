@@ -515,7 +515,7 @@
     </table>
   </div>
   {%- else %}
-  <div class="empty-state">{{ icon_tile('refresh', 'violet') }}<p><strong>Not asking ESPN</strong></p><p class="text-muted small">{{ espn.words }}</p></div>
+  <div class="empty-state">{{ icon_tile('refresh', 'violet') }}<p><strong>{{ 'No calls to ESPN yet' if espn.ask == 'yes' else 'Not asking ESPN' }}</strong></p><p class="text-muted small">{{ espn.words }}</p></div>
   {%- endif %}
 </section>
 </div>

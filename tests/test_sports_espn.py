@@ -664,6 +664,17 @@ class PageTests(EspnCase):
         self.assertIn("ESPN lists 2 games from today on, 1 tied to TheSportsDB's and 1 that TheSportsDB has not sent.", page)
         self.assertIn('>ESPN</a>.', page)
 
+    def test_before_the_first_plan_the_updates_card_says_no_calls_yet(self):
+        """Between an upgrade and the worker's first plan an asked league has no rows: the card says
+        no calls yet, never that ESPN is not asked (dev/changelog/2067)."""
+        league_id = self.follow()
+        SportsSourceFetch.query.delete()
+        db.session.commit()
+        page = self.page(f'/sports/{league_id}')
+        card = page[page.index('id="sp-espn-updates"'):]
+        self.assertIn('No calls to ESPN yet', card)
+        self.assertNotIn('Not asking ESPN', card)
+
     def test_a_league_espn_does_not_have_says_so_and_has_no_switch(self):
         with patch.object(sports_espn, 'LEAGUES', {}):
             league_id = self.follow()
