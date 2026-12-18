@@ -813,5 +813,66 @@ class TeamChannelTests(_GuideCase):
         self.assertEqual(SportsMatch.query.filter_by(event_id=event.id, channel_id=ch.id).count(), 0)
 
 
+class NotTheGameTests(_GuideCase):
+    """Listings naming a game's teams that are not the game, through a real sync (dev/changelog/2083)."""
+
+    def listed(self, fault, shape, **settings):
+        """(channel, match, its next listing) for a slot the fault retitled as `shape`."""
+        aid = self.add_xtream()
+        self.sim.inject(fault, 'north-tv', **settings)
+        log = self.sync(aid)
+        self.assertEqual(log.status, 'SUCCESS', log.error_message)
+        for ch in Channel.query.filter_by(account_id=aid).all():
+            entry = (EPGEntry.query.filter(EPGEntry.provider_channel_id == pc(ch),
+                                           EPGEntry.start_time > datetime.utcnow() + timedelta(hours=2))
+                     .order_by(EPGEntry.start_time).first())
+            m = shape.match(entry.title) if entry is not None else None
+            if m:
+                return ch, m, entry
+        self.fail(f'the fault world carries no slot retitled by {fault}')
+
+    def game_at(self, entry, league, home, away, tsdb_id):
+        for tid, team in ((tsdb_id, home), (tsdb_id + 1, away)):
+            db.session.add(SportsTeam(tsdb_id=tid, full_name=team, names=json.dumps([team]), city='',
+                                      last_looked_up=self.now))
+        db.session.flush()
+        event = SportsEvent(tsdb_id=tsdb_id, league_id=league.id, name=f'{home} vs {away}', home_team_id=tsdb_id,
+                            away_team_id=tsdb_id + 1, home_name=home, away_name=away, start_at=entry.start_time,
+                            local_date=entry.start_time.date())
+        db.session.add(event)
+        db.session.commit()
+        sports_match.run(pause=0)
+        db.session.expire_all()
+        return event
+
+    def test_a_team_channels_next_game_slate_is_not_the_game(self):
+        """Guards dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM (the slate entry) through the simulator's
+        next_game_slates fault: a slate in the league's tied category, naming both teams, at the game's
+        own time, is not the game."""
+        from app.database import SportsLeagueCategory
+        ch, m, entry = self.listed('next_game_slates', re.compile(r'^Next Game: ([A-Za-z]+) @ ([A-Za-z]+) on '))
+        away, home = m.groups()
+        league = SportsLeague(tsdb_id=9107, name='Pretend League', match_terms=json.dumps(['Pretend League']))
+        db.session.add(league)
+        db.session.flush()
+        db.session.add(SportsLeagueCategory(league_id=league.id, category_name=ch.category_name))
+        event = self.game_at(entry, league, home, away, 971)
+        self.assertEqual(SportsMatch.query.filter_by(event_id=event.id).count(), 0)
+
+    def test_a_reair_of_an_earlier_season_is_not_the_game(self):
+        """Guards dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM (the re-air entry) through the simulator's
+        past_season_reairs fault: `<league> Game Re-Airs - 2022: <away> vs. <home>` at the game's own
+        time, in a league whose season is this year, is not the game."""
+        ch, m, entry = self.listed('past_season_reairs',
+                                   re.compile(r'^([A-Za-z]+) Game Re-Airs - 2022: ([A-Za-z]+) vs\. ([A-Za-z]+)$'))
+        sport, away, home = m.groups()
+        league = SportsLeague(tsdb_id=9108, name=sport, match_terms=json.dumps([sport]),
+                              current_season=str(self.now.year))
+        db.session.add(league)
+        db.session.flush()
+        event = self.game_at(entry, league, home, away, 981)
+        self.assertEqual(SportsMatch.query.filter_by(event_id=event.id).count(), 0)
+
+
 if __name__ == '__main__':
     unittest.main()

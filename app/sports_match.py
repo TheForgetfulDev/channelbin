@@ -5,7 +5,9 @@ claims, not what the stream carries, and every one stores its strength and a sen
 
 The rules, in short. A matchup row needs the league (a match term in its text, or a category a person
 tied to the league), both teams, and a start inside 13 hours of the event's listed start; the time
-then sets only strength and first-or-replay, never which game it is (6.3). A field event, such as a
+then sets only strength and first-or-replay, never which game it is (6.3). A row that names no league
+at all may take it from its two teams instead, when both face off by full names no other followed
+league's team has (PairListings, dev/changelog/2083). A field event, such as a
 race, is matched on the league and its local date, and its name only tells a match strong from weak
 (6.4). The title and sub-title are what is read: the description is where every wide false match
 came from. The one exception is a game's listing whose title names the league and no team, where the
@@ -175,6 +177,8 @@ _YEAR = re.compile(r'\b(19\d\d|20\d\d)\b')
 #: carries college basketball, volleyball and soccer too (dev/docs/BUGS.md 2026-11-14 @ 11:28:49 am).
 _SPORT_WORDS = frozenset('basketball baseball softball volleyball hockey soccer football lacrosse rugby cricket '
                          'wrestling tennis golf gymnastics swimming'.split())
+#: A league whose name says one of these is one of schools (LeagueText.schools).
+_SCHOOL_WORDS = frozenset(('ncaa', 'college'))
 _NOT_WORD = re.compile(r"[^\w']+")
 #: `&` is read as `and`, the way TheSportsDB spells `Texas A and M` and a guide `Texas A&M`.
 _SPELLING = str.maketrans({'’': "'", '‘': "'", '`': "'", '&': ' and '})
@@ -233,6 +237,9 @@ def time_disagrees(event) -> bool:
 class TeamText:
     names: list
     city: str = ''
+    #: TheSportsDB's full name for the team, normalized, each way a state in it is written: the
+    #: only names a row with no league may take its league from (PairListings).
+    full: tuple = ()
 
 
 @dataclass
@@ -255,7 +262,27 @@ class LeagueText:
     every_name: frozenset = frozenset()
     #: The words and lengths that keep a listing out (app/sports_skips.py), read once per run.
     skips: sports_skips.Skips = None
+    #: Every name and city of a team in another followed league's stored games: a full name that is
+    #: one of these never says this league (PairListings.foreign_to()).
+    foreign: frozenset = frozenset()
     _longer: dict = field(default_factory=dict)
+
+    @property
+    def schools(self) -> bool:
+        """The league's teams are schools (`NCAA Division 1 Football`), whose full name TheSportsDB
+        gives as the school alone (`Duke`, `UAB`), which every sport the school plays shares."""
+        return any(w in _SCHOOL_WORDS for w in normalize(self.league.name).split())
+
+    def pair_may_say(self, text: str, category: str | None) -> bool:
+        """A row may take this league from its two teams (6.3, dev/changelog/2083): it names no
+        league, this one's or another's, sits in no league's tied category, and names no sport but
+        sport_words(), so none when the league's sport is not known, and never the `football` a
+        soccer league allows elsewhere: ESPN+'s `Football: <school> vs. <school>` is American
+        football. Read only once evidence() has found nothing."""
+        own = self.sport_words()
+        return (not any(_has(text, t) for t in self.terms) and not any(_has(text, t) for t in self.other_terms)
+                and category not in self.categories and category not in self.other_categories
+                and not any(w in _SPORT_WORDS and w not in own for w in text.split()))
 
     def longer_names(self, phrase: str) -> tuple:
         """The stored team names that hold `phrase` as whole words and more: `texas tech` and
@@ -392,9 +419,15 @@ def _load_teams(lt: LeagueText, events: list, every_team: bool = False):
         folded = {normalize(n) for n in names if n and normalize(n)}
         every |= folded
         if tid in ids:
-            lt.teams[tid] = TeamText(sorted(folded, key=len, reverse=True), city)
+            lt.teams[tid] = TeamText(sorted(folded, key=len, reverse=True), city,
+                                     _full_names(team.full_name if team is not None else fallback.get(tid)))
     lt.every_name = frozenset(every)
     lt._longer.clear()
+
+
+def _full_names(full_name: str | None) -> tuple:
+    """A team's full name normalized, each way a state in it is written (TeamText.full)."""
+    return tuple(dict.fromkeys(n for n in (normalize(s) for s in state_spellings(full_name or '')) if n))
 
 
 def _phrase_spans(text: str, phrase: str) -> list:
@@ -513,13 +546,18 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
         conds.append(Channel.category_name.in_(list(lt.categories)))
     if not conds:
         return []
+    return _rows(model, (model.start_time >= lo, model.start_time < hi, or_(*conds), *scope))
+
+
+def _rows(model, filters) -> list:
+    """[Row] for the listings `filters` pick, read on each stream's lead carrier, never a filler row
+    and never on a hidden channel: what _candidate_rows() and PairListings.rows() both read."""
     q = (db.session.query(Channel.id, Channel.category_name, model.title, model.sub_title,
                           model.start_time, model.stop_time, model.is_live,
                           db.func.substr(model.description, 1, OPENING_CHARS), ProviderChannel.id)
          .join(ProviderChannel, ProviderChannel.id == model.provider_channel_id)
          .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
-         .filter(model.start_time >= lo, model.start_time < hi, or_(*conds), ~_filler(model), _offered(),
-                 *scope))
+         .filter(*filters, ~_filler(model), _offered()))
     out = []
     for channel_id, category, title, sub_title, start, stop, is_live, opening, stream in q.all():
         row = Row(channel_id, category, title, sub_title, start, stop, bool(is_live) or _marked_live(title))
@@ -528,6 +566,189 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
         row.stream = stream
         out.append(row)
     return out
+
+
+# ---------------------------------------------------------------------------
+# A league read from its two teams (6.3, dev/changelog/2083)
+# ---------------------------------------------------------------------------
+
+#: _JOINER as LIKE patterns, for the one read that narrows the guide to rows that could name two
+#: teams side by side. They only narrow: _faces_off() is the test.
+_JOINER_LIKES = ('% vs%', '% v %', '% v.%', '%versus%', '% at %', '%@%', '% x %', '%-%', '%–%', '%—%')
+
+
+class PairListings:
+    """The listings and channel names that may name a game by its two teams alone, read once for a
+    run and shared by every league (6.3, dev/changelog/2083).
+
+    A row naming no league may take its league from its teams: both named by TheSportsDB's full name
+    for them, side by side with only a joiner between them, neither name a name or city of a team
+    in another followed league. `Washington Wizards vs. Toronto Raptors` on TSN is the NBA's game,
+    and no other league has either team. Narrowing each league's own query by its teams' names cost
+    a LIKE per name, about 60 ms each over prod's guide, and took a run on the sports bench from 12
+    to 35 seconds; one read of the rows holding a joiner, grouped by title, is about 2 seconds, and
+    the names are found in Python. Only the rows of titles naming two full names are then fetched,
+    by id, so a run never holds the 400,000 rows that hold a joiner.
+
+    `model` and `scope` as for _candidate_rows(): source_games() reads one source's listings."""
+
+    def __init__(self, now: datetime, model=EPGEntry, scope=(), teams: 'PairListings' = None):
+        self.now, self.model, self.scope = now, model, tuple(scope)
+        #: {team id: (its full names, every name and city it has)}
+        self._teams = None
+        self._by_league = None
+        #: {first word: {full names starting with it}}: which names a text could hold.
+        self._first = None
+        self._foreign = {}
+        if teams is not None:
+            # Another read of the same run (one per source and table in source_games()): the teams
+            # do not depend on which listings are read, so they are loaded once.
+            teams._load()
+            self._teams, self._by_league, self._first, self._foreign = (
+                teams._teams, teams._by_league, teams._first, teams._foreign)
+        self._rows = None
+        self._lo = None
+        self._channels = None
+
+    def _load(self):
+        if self._teams is not None:
+            return
+        by_league, fallback = defaultdict(set), {}
+        for league_id, home, away, home_name, away_name in db.session.query(
+                SportsEvent.league_id, SportsEvent.home_team_id, SportsEvent.away_team_id,
+                SportsEvent.home_name, SportsEvent.away_name):
+            for tid, name in ((home, home_name), (away, away_name)):
+                if tid:
+                    by_league[league_id].add(tid)
+                    fallback.setdefault(tid, name)
+        stored = {}
+        for chunk in chunked(sorted(fallback), 500):
+            stored.update((t.tsdb_id, t) for t in SportsTeam.query.filter(SportsTeam.tsdb_id.in_(chunk)))
+        self._teams, self._first = {}, defaultdict(set)
+        for tid, name in fallback.items():
+            team = stored.get(tid)
+            full = _full_names(team.full_name if team is not None else name)
+            names = set(full)
+            # The city _load_teams() guesses for a team not looked up yet, whether or not it has been.
+            names |= {' '.join(n.split()[:-1]) for n in full if len(n.split()) > 1}
+            if team is not None:
+                more = json.loads(team.names or '[]') + json.loads(team.own_names or '[]') + [team.city or '']
+                names |= {normalize(s) for n in more if n for s in state_spellings(n)}
+            self._teams[tid] = (full, frozenset(n for n in names if n))
+            for n in full:
+                self._first[n.split()[0]].add(n)
+        self._by_league = by_league
+
+    def foreign_to(self, league_id: int) -> frozenset:
+        """Every name and city of the teams in other leagues' stored games that are not this league's
+        teams too (LeagueText.foreign). A team in two leagues is each one's own: which of the two a
+        listing is then goes by the 13-hour window around a stored game, as two games of one pair do."""
+        self._load()
+        if league_id not in self._foreign:
+            mine = self._by_league.get(league_id, set())
+            self._foreign[league_id] = frozenset(n for tid, (_, names) in self._teams.items() if tid not in mine
+                                                 for n in names)
+        return self._foreign[league_id]
+
+    def _names_two(self, text: str) -> bool:
+        """The normalized text holds two full names of any followed league's teams: the cheap test
+        that decides which rows are fetched at all."""
+        found = {n for w in set(text.split()) for n in self._first.get(w, ()) if _has(text, n)}
+        return len(found) >= 2
+
+    def rows(self, lo: datetime, hi: datetime) -> list:
+        """[Row] starting in [lo, hi) whose title or sub-title holds a joiner and two full names."""
+        if self._rows is None or lo < self._lo:
+            self._fetch(min(lo, self.now - LOOKBACK - WINDOW))
+        return [r for r in self._rows if lo <= r.start < hi]
+
+    def _fetch(self, lo: datetime):
+        self._load()
+        m = self.model
+        likes = [c for p in _JOINER_LIKES for c in (m.title.like(p), m.sub_title.like(p))]
+        # A source's read is bounded by stop_time as source_games()' own is: with no channel named,
+        # the guide's source index bounded by it reads the least. A row starting at or after `lo`
+        # stops after it, so the bound drops nothing.
+        bound = (m.stop_time > lo,) if self.scope else ()
+        ids = []
+        for title, sub_title, found in (db.session.query(m.title, m.sub_title, db.func.group_concat(m.id))
+                                        .filter(m.start_time >= lo, or_(*likes), *self.scope, *bound)
+                                        .group_by(m.title, m.sub_title)):
+            if self._names_two(normalize(f'{title} {sub_title or ""}')):
+                ids += [int(i) for i in found.split(',')]
+        self._rows = [r for chunk in chunked(sorted(ids), 500) for r in _rows(m, (m.id.in_(chunk), *self.scope))]
+        self._lo = lo
+
+    def channels(self) -> list:
+        """[NamedChannel] whose name holds a joiner and two full names, read as _candidate_names()
+        reads a league's."""
+        if self._channels is None:
+            from .database import ProviderLineupEntry
+            self._load()
+            self._channels = _named_channels(or_(*[Channel.name.like(p) for p in _JOINER_LIKES]),
+                                             or_(*[ProviderLineupEntry.name.like(p) for p in _JOINER_LIKES]),
+                                             self.now, keep=self._names_two)
+        return self._channels
+
+
+#: Words that make a full name another club's when they stand beside it: `Ironvale Bears FC`,
+#: `Ironvale Bears II` and `Ironvale Bears Women` are not the Ironvale Bears (dev/changelog/2083).
+_CLUB_WORDS = frozenset(('fc', 'sc', 'cf', 'afc', 'ac', 'cd', 'ud', 'sv', 'fk', 'sk', 'bk', 'united',
+                         'city', 'ii', 'iii', 'women', 'womens', 'reserves', 'academy',
+                         'u17', 'u18', 'u19', 'u20', 'u21', 'u23'))
+
+
+def _full_in(text: str, team: TeamText, lt: LeagueText) -> bool:
+    """The normalized text names the team by a full name no other league's team has, standing on its
+    own rather than inside a longer name of the league (_standing_spans) or beside a word that makes
+    it another club's (_CLUB_WORDS)."""
+    names = [n for n in team.full if n not in lt.foreign and _has(text, n)]
+    return any(not (set(text[:a].split()[-1:]) | set(text[b:].split()[:1])) & _CLUB_WORDS
+               for a, b in (_standing_spans(text, names, lt) if names else ()))
+
+
+def _pair_named(parts: tuple, text: str, home: TeamText, away: TeamText, lt: LeagueText) -> tuple:
+    """('name', 'name') when the row names both teams by a full name (_full_in) and one of `parts` (a
+    title, a sub-title, a channel's name) holds the two side by side with only a joiner between
+    them, else (None, None). A provider's team channels name their market's teams with nothing
+    between them, and so does a show about two teams."""
+    if not (_full_in(text, home, lt) and _full_in(text, away, lt)):
+        return None, None
+    a = TeamText([n for n in home.full if n not in lt.foreign])
+    b = TeamText([n for n in away.full if n not in lt.foreign])
+    for part in parts:
+        if part and _faces_off(_RANKING.sub('', _fold(part)), a, b, lt):
+            return 'name', 'name'
+    return None, None
+
+
+def _full_name_index(lt: LeagueText) -> dict:
+    """{first word: [(full name, team id)]} for this run's teams' full names that are no other
+    league's, so a row is tested only against the names it could hold."""
+    out = defaultdict(list)
+    for tid, team in lt.teams.items():
+        for n in team.full:
+            if n not in lt.foreign:
+                out[n.split()[0]].append((n, tid))
+    return out
+
+
+def _near_start(when: datetime, event) -> bool:
+    """Within DISAGREE of the game's start, TheSportsDB's or the one the guide gave it."""
+    return any(s is not None and abs(when - s) <= DISAGREE for s in (event.start_at, event.guide_start))
+
+
+def _pair_fits(lt: LeagueText, row, event, now: datetime) -> bool:
+    """A listing naming its game by the two teams alone names no other day in its title or sub-title
+    (a stale event slot's `St. Louis Blues vs Pittsburgh Penguins ... @ Nov 19 3:30 PM :Disney+ USA 64`
+    sat on the Blues' Dec 2 game), and in a league of schools starts within DISAGREE of the game's
+    start: a school's name is every sport's it plays, and the hour is what tells its football game
+    from its basketball game (dev/changelog/2083)."""
+    for part in (row.title, row.sub_title):
+        day = event_names.read(part, now).clock.day if part else None
+        if day is not None and abs(day - _event_day(event)) > NAME_DAY_SLACK:
+            return False
+    return not lt.schools or _near_start(row.start, event)
 
 
 #: How much of a description is read: its opening sentence is all _opening_teams() looks at.
@@ -723,17 +944,23 @@ def _not_a_game(lt: LeagueText, row) -> bool:
     return row.minutes < lt.skips.minutes(sports_skips.LENGTH_GAME) or lt.skips.says(sports_skips.KIND_GAME, row.text)
 
 
-def _identify_matchups(lt: LeagueText, events: list, rows: list) -> dict:
+def _identify_matchups(lt: LeagueText, events: list, rows: list, pair_rows=(), now: datetime = None) -> dict:
     """{event id: [(row, league evidence, home, away, from the description)]}: the rows that are each
     game, before strength. A row with two candidate games of the same pair goes to the nearer (NHL
     home-and-home series). A row whose title and sub-title name no game is read for the
-    description's opening clause or first line (_opening_teams)."""
+    description's opening clause or first line (_opening_teams). A row naming an earlier season's
+    year is a game long played: `NFL Game Re-Airs - 2022: Patriots vs. Vikings` was this season's
+    game's first airing on prod (dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM, the re-air entry).
+
+    `pair_rows` (PairListings.rows()) are read only when they name no league: their league is
+    'teams', both teams by full names, and `now` reads a date in them (_pair_fits)."""
     pairs = defaultdict(list)
     for e in events:
         pairs[frozenset((e.home_team_id, e.away_team_id))].append(e)
     out = defaultdict(list)
+    by_id = {e.id: e for e in events}
     for row in rows:
-        if _not_a_game(lt, row):
+        if _not_a_game(lt, row) or _names_past_year(row.text, lt.league.current_season):
             continue
         league = lt.evidence(row.text, row.category)
         if league is None:
@@ -747,6 +974,20 @@ def _identify_matchups(lt: LeagueText, events: list, rows: list) -> dict:
                 described = opening[2]
         for event_id, got_home, got_away in found:
             out[event_id].append((row, league, got_home, got_away, described))
+    by_word = _full_name_index(lt) if pair_rows else {}
+    for row in pair_rows:
+        if (_not_a_game(lt, row) or _names_past_year(row.text, lt.league.current_season)
+                or lt.evidence(row.text, row.category) is not None or not lt.pair_may_say(row.text, row.category)):
+            continue
+        named = {tid for w in set(row.text.split()) for n, tid in by_word.get(w, ()) if _has(row.text, n)}
+        if len(named) < 2:
+            continue
+        parts = (row.title, row.sub_title)
+        for event_id, got_home, got_away in _row_games(
+                lt, {p: c for p, c in pairs.items() if p <= named}, row,
+                lambda home, away: _pair_named(parts, row.text, home, away, lt)):
+            if _pair_fits(lt, row, by_id[event_id], now or datetime.utcnow()):
+                out[event_id].append((row, 'teams', got_home, got_away, ''))
     return out
 
 
@@ -977,7 +1218,16 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
             evidence = 'the teams by city' if home == away == 'city' else 'one team by name and one by city'
         if described:
             evidence += ' ' + OPENING_WORDS[described]
-        where = 'the league named in the listing' if league == 'text' else f'its category, {row.category}'
+        if league == 'teams':
+            evidence = 'named side by side'
+        if league == 'text':
+            where = 'the league named in the listing'
+        elif league == 'category':
+            where = f'its category, {row.category}'
+        elif league == 'teams':
+            where = 'its two teams, whose full names no other league has'
+        else:
+            raise ValueError(f'league evidence nothing handles: {league!r}')
         if checked and AGREE < abs(delta) <= OFF_LIMIT:
             if delta < timedelta(0) and -delta <= EARLY_CARRY:
                 past = row.stop - ref
@@ -1325,11 +1575,23 @@ def _candidate_names(lt: LeagueText, now: datetime) -> list:
     names need not say NHL. LIKE only narrows; the whole-word check is in Python. Whether the
     channel's guide lists something real at a game's time is _drop_listed's question, asked once a
     name has picked the game."""
-    conds = [Channel.name.ilike(f'%{needle}%') for needle in sorted(set(lt.needles) | lt.sport_words())]
+    from .database import ProviderLineupEntry
+    needles = sorted(set(lt.needles) | lt.sport_words())
+    conds = [Channel.name.ilike(f'%{needle}%') for needle in needles]
+    listed = [ProviderLineupEntry.name.ilike(f'%{needle}%') for needle in needles]
     if lt.categories:
         conds.append(Channel.category_name.in_(list(lt.categories)))
+        listed.append(ProviderLineupEntry.category.in_(list(lt.categories)))
     if not conds:
         return []
+    return _named_channels(or_(*conds), or_(*listed), now)
+
+
+def _named_channels(cond, lineup_cond, now: datetime, keep=None) -> list:
+    """[NamedChannel] for the visible channels whose row `cond` picks, then the lineup listings
+    `lineup_cond` picks (_lineup_names): what _candidate_names() and PairListings.channels() both
+    read. `keep`, given a normalized name, says which are read at all: event_names.read() is the
+    cost, and PairListings' joiners pick most of a provider's channels."""
     # Every visible row of a stream is read: accounts name one stream differently, and the row
     # the stream shows as can hold a name from an earlier day (dev/changelog/1579). The matches
     # are folded to one per provider channel afterwards (_one_per_stream()).
@@ -1337,7 +1599,7 @@ def _candidate_names(lt: LeagueText, now: datetime) -> list:
                           ProviderChannel.id, ProviderChannel.lead_channel_id, Account.name)
          .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
          .join(Account, Account.id == Channel.account_id)
-         .filter(or_(*conds), _offered()))
+         .filter(cond, _offered()))
     rows = q.all()
     # Only a name the account's latest sync still listed: a channel the provider dropped keeps its last
     # name forever, and that name would match the next game of the same pair. A sync stamps every
@@ -1345,13 +1607,14 @@ def _candidate_names(lt: LeagueText, now: datetime) -> list:
     accounts = {r[1] for r in rows}
     latest = dict(db.session.query(Channel.account_id, db.func.max(Channel.last_seen_at))
                   .filter(Channel.account_id.in_(accounts)).group_by(Channel.account_id).all()) if accounts else {}
-    out = [NamedChannel(cid, cat, name, normalize(name), event_names.read(name, now), pc, cid == lead, account or '')
+    out = [NamedChannel(cid, cat, name, text, event_names.read(name, now), pc, cid == lead, account or '')
            for cid, account_id, cat, name, seen, pc, lead, account in rows
-           if seen is None or latest.get(account_id) is None or seen >= latest[account_id]]
-    return out + _lineup_names(lt, now)
+           if seen is None or latest.get(account_id) is None or seen >= latest[account_id]
+           for text in (normalize(name),) if keep is None or keep(text)]
+    return out + _lineup_names(lineup_cond, now, keep)
 
 
-def _lineup_names(lt: LeagueText, now: datetime) -> list:
+def _lineup_names(cond, now: datetime, keep=None) -> list:
     """The same candidates read from what the lineups call a channel (DESIGN-provider-lineups.md
     5.2: sports matching reads every name a channel has): each listing of an enabled lineup that
     is not hidden, on a channel with a visible row to stand on. A curated list is where an event
@@ -1361,20 +1624,16 @@ def _lineup_names(lt: LeagueText, now: datetime) -> list:
     from . import provider_lineups
     from .database import ProviderLineup, ProviderLineupEntry
     entry = ProviderLineupEntry
-    conds = [entry.name.ilike(f'%{needle}%') for needle in sorted(set(lt.needles) | lt.sport_words())]
-    if lt.categories:
-        conds.append(entry.category.in_(list(lt.categories)))
-    if not conds:
-        return []
     rows = db.session.execute(
         provider_lineups.listings(Channel.id, entry.category, entry.name, ProviderChannel.id,
                                   ProviderChannel.name, ProviderLineup.name)
         .join(ProviderChannel, ProviderChannel.id == entry.provider_channel_id)
         .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
-        .where(or_(*conds), _offered())).all()
-    return [NamedChannel(cid, cat, name, normalize(name), event_names.read(name, now), pc,
+        .where(cond, _offered())).all()
+    return [NamedChannel(cid, cat, name, text, event_names.read(name, now), pc,
                          name == shown, f'the lineup {lineup}')
-            for cid, cat, name, pc, shown, lineup in rows]
+            for cid, cat, name, pc, shown, lineup in rows
+            for text in (normalize(name),) if keep is None or keep(text)]
 
 
 def _one_per_stream(named: dict) -> dict:
@@ -1402,7 +1661,9 @@ def _name_says(clock) -> str:
 def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: bool, now: datetime,
                          clock) -> dict:
     """{event id: [NameFound]} for a league's games. A name naming more than one game is not
-    matched: `NHL: MTL vs. TOR • NJ vs. NYI` is a schedule, not a slot."""
+    matched: `NHL: MTL vs. TOR • NJ vs. NYI` is a schedule, not a slot. A name naming no league may
+    take it from its two teams (league 'teams', _pair_named); in a league of schools only when the
+    name's clock, with a timezone, is within DISAGREE of the game's start (_pair_fits says why)."""
     pairs = defaultdict(list)
     for e in events:
         if e.home_team_id and e.away_team_id:
@@ -1414,12 +1675,19 @@ def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: 
             continue
         league = lt.name_evidence(ch.text, ch.category)
         if league is None:
-            continue
+            if not lt.pair_may_say(ch.text, ch.category):
+                continue
+            league = 'teams'
         named = []
         folded = None
         for pair, candidates in pairs.items():
             a, b = lt.teams.get(pair[0]), lt.teams.get(pair[1])
             if a is None or b is None:
+                continue
+            if league == 'teams':
+                got_a, got_b = _pair_named((ch.name,), ch.text, a, b, lt)
+                if got_a:
+                    named.append((candidates, got_a, got_b))
                 continue
             got_a, got_b = _team_in(ch.text, a, lt), _team_in(ch.text, b, lt)
             # A sport word is shared by every league of that sport, so with it a city is not enough:
@@ -1436,6 +1704,9 @@ def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: 
         if picked is None:
             continue
         event, others = picked
+        if league == 'teams' and lt.schools and not (ch.read.clock.level == event_names.LEVEL_TZ
+                                                     and _near_start(ch.read.clock.at, event)):
+            continue
         out[event.id].append(_judge_name(event, lt, ch, league, got_a, got_b, others, trusted, clock))
     return out
 
@@ -1506,6 +1777,8 @@ def _judge_name(event, lt: LeagueText, ch: NamedChannel, league: str, got_a: str
         where = 'the sport named in it'
     elif league == 'category':
         where = f'its category, {ch.category}'
+    elif league == 'teams':
+        where, evidence = 'its two teams, whose full names no other league has', 'named side by side'
     else:
         raise ValueError(f'league evidence nothing handles: {league!r}')
     when, strength, agrees = _name_when(event, ch.read.clock, strength, in_range, trusted, clock)
@@ -1894,12 +2167,13 @@ def _apply_answer(match, covered, now: datetime) -> None:
 
 
 def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, clock=None,
-                 last_run: datetime = None, skip_rules=None) -> dict:
+                 last_run: datetime = None, skip_rules=None, pairs: 'PairListings' = None) -> dict:
     """Match one league's events that the guide can still hold, then the event channels whose names
     name one. Returns counts for the run's note. `clock` writes a time into a reason sentence, in the
     display timezone; run() builds it once, as it does `skip_rules` (app/sports_skips.py). `last_run`
     is when the last run finished, so a game TheSportsDB moved after it started is logged on the
-    first run to see the move, not every run."""
+    first run to see the move, not every run. `pairs` is the run's one PairListings, shared by every
+    league; a league matched alone reads its own."""
     clock = clock or _clock()
     empty = {'events': 0, 'matched': 0, 'rows': 0, 'named': 0, 'channels': 0, 'lookups': 0, 'behind': 0,
              'kept': 0}
@@ -1921,24 +2195,29 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     lt = _league_text(league, [o for o in leagues if o.id != league.id], SportsLeagueCategory.query.all(),
                       skip_rules or sports_skips.SkipRules())
     _load_teams(lt, list({e.id: e for e in events + name_events}.values()), every_team=bool(capped))
+    pairs = pairs or PairListings(now)
+    lt.foreign = pairs.foreign_to(league_id)
     trusted = league_trusted(league)
     matchups = [e for e in events if e.home_team_id or e.away_team_id]
     fields = [e for e in events if not (e.home_team_id or e.away_team_id)]
     results = {}
     rows = []
+    pair_rows = []
     hits = {}
     unstored = []
     kept = 0
     spans = [(_anchor(e) - WINDOW, _anchor(e) + WINDOW) for e in matchups] + [_band(e) for e in fields] + capped
     if spans:
         rows = _candidate_rows(lt, min(s[0] for s in spans), max(s[1] for s in spans))
+    if matchups:
+        pair_rows = pairs.rows(min(_anchor(e) for e in matchups) - WINDOW, max(_anchor(e) for e in matchups) + WINDOW)
     # The standing answers, read once for the run: one given during its pauses rejected what it
     # covered then itself (channel_avoids.keep()), is left alone by this run (_apply_answer()
     # touches only the answers read here), and the next run reads it here.
     covered = channel_avoids.covered([e.id for e in events] + [e.id for e in name_events])
     if events:
         rejected = _rejected_anchors(events, covered)
-        hits = _identify_matchups(lt, matchups, rows)
+        hits = _identify_matchups(lt, matchups, rows, pair_rows, now)
         for event in matchups:
             results[event.id] = _judge_matchup(event, lt, hits.get(event.id, []), trusted, now, clock, rejected)
             if kept_start(event):
@@ -1957,6 +2236,8 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     named = {}
     if name_events:
         channels = _candidate_names(lt, now)
+        seen = {(c.channel_id, c.name, c.source) for c in channels}
+        channels += [c for c in pairs.channels() if (c.channel_id, c.name, c.source) not in seen]
         named = _match_name_matchups(lt, [e for e in name_events if e.home_team_id or e.away_team_id],
                                      channels, trusted, now, clock)
         named.update(_match_name_races(lt, [e for e in name_events if not (e.home_team_id or e.away_team_id)],
@@ -2004,11 +2285,12 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         db.session.rollback()
         totals = Counter()
         failed = []
+        pairs = PairListings(now)
         for league_id in league_ids:
             # One league's failure is that league's: it is logged and named in the note, and
             # the other leagues still match (dev/docs/BUGS.md 2026-12-07 @ 04:03:40 PM).
             try:
-                totals.update(match_league(league_id, now, pause, clock, last_run, skip_rules))
+                totals.update(match_league(league_id, now, pause, clock, last_run, skip_rules, pairs))
             except Exception as exc:  # noqa: BLE001 - logged with its traceback and named
                 db.session.rollback()
                 log.exception('Sports match: league %d stopped with an error', league_id)
@@ -2121,7 +2403,9 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
     """Which followed games still to come each source would match for this account's channels,
     judged by the matcher's own steps over that source's listings alone: the first source's and
     a continuing one's from the guide, the rest from the alternates, both through
-    _candidate_rows(). A dry run that writes nothing, so no run's matches change.
+    _candidate_rows(), and the rows that may name a game by its two teams alone through one
+    PairListings per source and table, shared by every league. A dry run that writes nothing, so no
+    run's matches change.
 
     Every event a run would judge is judged, followed or not, since a listing goes to the nearest
     game of its pair (_identify_matchups); only followed games still to come are counted. A listing
@@ -2148,6 +2432,7 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
     categories = SportsLeagueCategory.query.all()
     skip_rules = skip_rules or sports_skips.SkipRules()
     clock, tz = _clock(), get_display_tz()
+    pair_reads = {}
     for league in leagues:
         teams = follows.get(league.id)
         if not teams:
@@ -2160,6 +2445,7 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
         lt = _league_text(league, [o for o in leagues if o.id != league.id], categories, skip_rules)
         _load_teams(lt, events)
         trusted = league_trusted(league)
+        matchup_lo = min((_anchor(e) for e in events if e.home_team_id or e.away_team_id), default=None)
         matchups = [e for e in events if e.home_team_id or e.away_team_id]
         fields = [e for e in events if not (e.home_team_id or e.away_team_id)]
         spans = [(_anchor(e) - WINDOW, _anchor(e) + WINDOW) for e in matchups] + [_band(e) for e in fields]
@@ -2167,14 +2453,21 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
         rejected = _rejected_anchors(events)
         weekends = _weekends(league.id, fields)
         for sid in source_ids:
-            rows = []
+            rows, pair_rows = [], []
             for model in (EPGEntry, EpgAlternateEntry):
                 # The source compared plainly, never through epg_sources.of_sources(): with no
                 # channel named, the guide's source index bounded by stop_time reads the least.
                 # A row starting at or after `lo` stops after it, so the bound drops nothing.
-                rows += _candidate_rows(lt, lo, hi, model, (model.provider_channel_id.in_(carried),
-                                                            model.source_id == sid, model.stop_time > lo))
-            hits = _identify_matchups(lt, matchups, rows)
+                scope = (model.provider_channel_id.in_(carried), model.source_id == sid)
+                rows += _candidate_rows(lt, lo, hi, model, (*scope, model.stop_time > lo))
+                if matchup_lo is not None:
+                    reads = pair_reads.get((sid, model))
+                    if reads is None:
+                        reads = pair_reads[(sid, model)] = PairListings(now, model, scope,
+                                                                        next(iter(pair_reads.values()), None))
+                    lt.foreign = reads.foreign_to(league.id)
+                    pair_rows += reads.rows(matchup_lo - WINDOW, hi)
+            hits = _identify_matchups(lt, matchups, rows, pair_rows, now)
             found = {e.id: _judge_matchup(e, lt, hits.get(e.id, []), trusted, now, clock, rejected)[0]
                      for e in matchups}
             for event_id, judged in _judge_field_events(lt, fields, rows, trusted, now, weekends, rejected).items():

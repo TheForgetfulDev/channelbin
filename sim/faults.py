@@ -829,6 +829,37 @@ def _model_description_only_games(view, f):
     view.guide = list(view.guide) + extra
 
 
+def _retitle_game_slots(view, f, tag, title):
+    """Event slots naming a game get a guide whose every block is titled `title(sport, away, home)`."""
+    share, seed = f.params['share'], view.world.seed
+    rows, extra = [], []
+    for row in view.rows:
+        m = _GAME_SLOT.search(row.name) if row.channel.kind == KIND_EVENT else None
+        if m and frac(seed, f'fault-{tag}', view.name, row.channel.stream_id) < share:
+            tvg = row.tvg_id or f'{tag}{row.channel.stream_id}.slot'
+            row = _row(row, tvg_id=tvg)
+            extra.append(GuideChannel(tvg, row.name, None, True, None, filler=title(*m.groups())))
+        rows.append(row)
+    view.rows = rows
+    view.guide = list(view.guide) + extra
+
+
+def _model_next_game_slates(view, f):
+    """Event slots naming a game get a guide that lists the team channel's slate for its next game,
+    block after block, as prod's NBA team channels do (`Next Game: Orlando Magic @ Philadelphia 76ers
+    on 2026-12-12 at 07:30PM EST` from 11 AM)."""
+    _retitle_game_slots(view, f, 'slate',
+                        lambda sport, away, home: f'Next Game: {away} @ {home} on 2026-12-12 at 07:30PM EST')
+
+
+def _model_past_season_reairs(view, f):
+    """Event slots naming a game get a guide that lists a re-air of the same two teams' game from an
+    earlier season, block after block (`NFL Game Re-Airs - 2022: Patriots vs. Vikings` on prod)."""
+    year = f.params['year']
+    _retitle_game_slots(view, f, 'reair',
+                        lambda sport, away, home: f'{sport} Game Re-Airs - {year}: {away} vs. {home}')
+
+
 def _model_shared_guide_id(view, f):
     target = next((g.guide_id for g in view.guide if g.has_programs), None)
     if target is None:
@@ -1209,6 +1240,17 @@ _KINDS = (
           'event slots naming a game get a guide titled with the league alone, no sub-title, and the game '
           'named only in the description\'s opening sentence, home team first', {'share': (1.0, _share)},
           apply=_model_description_only_games),
+    _kind('next_game_slates', SCOPE_PANEL, LAYER_MODEL, _ROWS + (EP_GUIDE,), MEASURED,
+          'dev/changelog/2083, BUGS.md 2026-12-18 07:39 AM (the slate entry); on the sports bench over 15 '
+          'saved prod guides about 500 `Next Game: ... on <date> at <time>` listings on NBA team channels, '
+          '2 to 13 hours before their games, matched as the game',
+          'event slots naming a game get a guide that repeats the slate for the next game, block after block',
+          {'share': (1.0, _share)}, apply=_model_next_game_slates),
+    _kind('past_season_reairs', SCOPE_PANEL, LAYER_MODEL, _ROWS + (EP_GUIDE,), MEASURED,
+          'dev/changelog/2083, BUGS.md 2026-12-18 07:39 AM (the re-air entry); `NFL Game Re-Airs - 2022: '
+          'Patriots vs. Vikings` and `- 2023: Seahawks vs. Cowboys` matched as this season\'s games on prod',
+          'event slots naming a game get a guide that repeats a re-air of the same teams\' game from `year`',
+          {'share': (1.0, _share), 'year': (2022, _count(1900))}, apply=_model_past_season_reairs),
     _kind('guide_id_twins', SCOPE_PANEL, LAYER_MODEL, (EP_GUIDE,), MEASURED,
           'dev/changelog/1139 (2,297 channels), BUGS.md 2026-09-26 06:15 PM',
           'the guide lists a channel under a second id differing only in case, carrying '

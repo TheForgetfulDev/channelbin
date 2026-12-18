@@ -475,7 +475,7 @@ class SportsNameTests(_Case):
                      line(10, 'NHL extra feed', 'Backups')])
         lt = mock.Mock(needles={'nhl'}, categories=set())
         lt.sport_words.return_value = set()
-        found = sports_match._lineup_names(lt, self.now)
+        found = sports_match._candidate_names(lt, self.now)
         self.assertEqual({(n.channel_id, n.name, n.shown, n.source) for n in found},
                          {(lead.id, 'NHL | Toronto - Montreal', True, 'the lineup Curated'),
                           (lead.id, 'NHL extra feed', False, 'the lineup Curated')})

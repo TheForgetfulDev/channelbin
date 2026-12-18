@@ -357,6 +357,47 @@ class FalseMatchTests(NameCase):
         self.assertEqual([m.channel_id for m in self.named(event)], [ch.id])
 
 
+class PairNameTests(NameCase):
+    """An event channel's name naming no league takes it from its two teams' full names side by side,
+    when no other league has either (design 6.3, dev/changelog/2083): `US (ESPN+ 059) | Calgary Flames
+    vs. Tampa Bay Lightning Dec 17 6:30PM ET` on prod."""
+
+    def test_two_full_names_say_the_league(self):
+        event = self.game(11, 12)
+        ch = self.channel('US (PRETEND+ 059) | Harborview Lightning vs. Ironvale Blackhawks Nov 08 1:00PM ET')
+        self.run_match()
+        (m,) = self.named(event)
+        self.assertEqual((m.channel_id, m.strength), (ch.id, SPORTS_MATCH_STRONG))
+        self.assertIn('its two teams, whose full names no other league has, named side by side', m.reason)
+
+    def test_cities_or_a_full_name_another_league_has_do_not(self):
+        event = self.game(11, 12)
+        self.game(3, 1, league=self.football, start=FACEOFF + timedelta(days=2))
+        other = self.game(11, 13, start=FACEOFF + timedelta(days=1))
+        self.teams[13] = 'Northgate Panthers'
+        SportsTeam.query.filter_by(tsdb_id=13).one().full_name = 'Northgate Panthers'   # the football team's name
+        db.session.commit()
+        self.channel('US (PRETEND+ 060) | Harborview vs. Ironvale Nov 08 1:00PM ET')
+        self.channel('US (PRETEND+ 061) | Harborview Lightning vs. Northgate Panthers Nov 09 1:00PM ET')
+        self.run_match()
+        self.assertEqual(self.named(event) + self.named(other), [])
+
+    def test_a_league_of_schools_needs_a_clock_near_the_start(self):
+        """ESPN+'s `1:00PM ET` gives a date only (design 6.8), and a date cannot tell a school's
+        football game from its basketball game the same day; a clock with a timezone can."""
+        college = self.league(9010, ['NCAA Pretend Football', 'NCAAPF'], sport='American Football')
+        for tid, full in ((41, 'Duneport'), (42, 'Ironvale State')):
+            self.teams[tid] = full
+            db.session.add(SportsTeam(tsdb_id=tid, full_name=full, names=json.dumps([full]), last_looked_up=NOW))
+        db.session.commit()
+        game = self.game(42, 41, league=college)
+        self.channel('US (PRETEND+ 083) | Duneport vs. Ironvale State Nov 08 1:00PM ET')
+        live = self.channel('LIVE | DUNEPORT VS. IRONVALE STATE | Sun 08 Nov 13:00 EST (US) | 8K EXCLUSIVE')
+        self.channel('LIVE | DUNEPORT VS. IRONVALE STATE | Sun 08 Nov 19:00 EST (US) | 8K EXCLUSIVE')
+        self.run_match()
+        self.assertEqual([m.channel_id for m in self.named(game)], [live.id])
+
+
 class SportWordTests(NameCase):
     """ESPN+ names a college football game `Football: Duke vs. #7 Miami`, in a category that carries
     every sport, with no league in the name (dev/changelog/1562)."""
@@ -384,7 +425,8 @@ class SportWordTests(NameCase):
         self.assertEqual(self.named(event), [])
 
     def test_a_soccer_league_does_not_read_football(self):
-        """`Football: Duke vs. #7 Miami` is American football; only a soccer league's own word counts."""
+        """`Football: Duke vs. #7 Miami` is American football; only a soccer league's own word counts,
+        and the two teams' full names do not say the league past it either (pair_may_say)."""
         soccer = self.league(9005, ['Pretend Soccer League'], sport='Soccer')
         event = self.game(13, 14, league=soccer)
         self.channel('Football: Northgate Owls vs. Saint-Rémy Comets', category='ESPN+')
