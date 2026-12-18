@@ -416,9 +416,13 @@ class FalseMatchTests(MatchCase):
         self.assertEqual(self.matches(football), [])
 
     def test_no_league_in_the_text_does_not_match(self):
-        """`AFC TORONTO VS. MONTREAL ROSES FC` matched Canadiens at Maple Leafs."""
+        """`AFC TORONTO VS. MONTREAL ROSES FC` matched Canadiens at Maple Leafs. Cities are never a
+        full name, and a full name beside a club word (`Ironvale Bears FC`) is another club's, so the
+        two teams do not say the league either (PairTeamsTests, dev/changelog/2083)."""
         event = self.game(2, 1)
+        self.row('AFC HARBORVIEW VS. IRONVALE ROSES FC')
         self.row('HARBORVIEW GULLS VS. IRONVALE BEARS FC')
+        self.row('Harborview Gulls II vs. Ironvale Bears')
         self.run_match()
         self.assertEqual(self.matches(event), [])
 
@@ -468,6 +472,143 @@ class FalseMatchTests(MatchCase):
         self.row('PFL: Metro City at Harborview')
         self.run_match()
         self.assertEqual(self.matches(event), [])
+
+
+class PairTeamsTests(MatchCase):
+    """A listing naming no league takes it from its two teams when both are named by their full names
+    side by side and no other league has either (design 6.3, dev/changelog/2083): `Dallas Mavericks vs.
+    Philadelphia 76ers` sat unmatched on prod's channels whose titles named no league."""
+
+    def setUp(self):
+        super().setUp()
+        self.football.sport = 'American Football'
+        db.session.commit()
+
+    def test_two_full_names_side_by_side_match_strong_and_say_why(self):
+        event = self.game(2, 1)
+        self.row('Harborview Gulls at Ironvale Bears')
+        self.row('Ironvale Bears vs. Harborview Gulls', start=KICKOFF + timedelta(hours=4))
+        self.run_match()
+        first, later = self.matches(event)
+        self.assertEqual((first.strength, first.airing), (SPORTS_MATCH_STRONG, SPORTS_AIRING_FIRST))
+        self.assertIn('its two teams, whose full names no other league has, named side by side', first.reason)
+        self.assertEqual(later.strength, SPORTS_MATCH_STRONG)
+
+    def test_cities_or_nicknames_alone_never_say_the_league(self):
+        event = self.game(2, 1)
+        self.row('Harborview at Ironvale')
+        self.row('Gulls at Bears', start=KICKOFF + timedelta(minutes=5))
+        self.row('Harborview Gulls at Ironvale', start=KICKOFF + timedelta(minutes=10))
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_a_full_name_another_league_has_never_says_this_one(self):
+        """Northgate Panthers is a football team and a hockey team, as the Panthers are the NFL's and
+        the NHL's; with the hockey team's games stored, the name says neither league."""
+        football = self.game(3, 1)
+        self.game(13, 11, league=self.hockey, start=KICKOFF + timedelta(days=2))
+        self.row('Northgate Panthers vs. Harborview Gulls')
+        self.run_match()
+        self.assertEqual(self.matches(football), [])
+
+    def test_the_names_must_face_off(self):
+        """A show about two teams names both with more than a joiner between them."""
+        event = self.game(2, 1)
+        self.row('Harborview Gulls Magazine - The Ironvale Bears Rivalry')
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_another_sport_or_league_named_or_another_leagues_category(self):
+        event = self.game(2, 1)
+        self.row('College Basketball: Harborview Gulls vs. Ironvale Bears')
+        self.row('PHL Classic: Harborview Gulls vs. Ironvale Bears', start=KICKOFF + timedelta(minutes=5))
+        db.session.add(SportsLeagueCategory(league_id=self.hockey.id, category_name='PHL Package'))
+        db.session.commit()
+        self.row('Harborview Gulls vs. Ironvale Bears', start=KICKOFF + timedelta(minutes=10),
+                 channel=self.channel(category='PHL Package'))
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_a_listing_naming_another_day_is_not_this_game(self):
+        """dev/changelog/2083: a stale event slot's title, `St. Louis Blues vs Pittsburgh
+        Penguins (Blues Broadcast) @ Nov 19 3:30 PM :Disney+ USA 64`, sat on the Blues' Dec 2 game."""
+        event = self.game(2, 1)
+        self.row('Harborview Gulls vs Ironvale Bears @ Nov 1 3:30 PM :Pretend+ USA 64')
+        self.row('Harborview Gulls vs Ironvale Bears @ Nov 8 1:00 PM :Pretend+ USA 65',
+                 start=KICKOFF + timedelta(minutes=5))
+        self.run_match()
+        self.assertEqual([m.program_title for m in self.matches(event)],
+                         ['Harborview Gulls vs Ironvale Bears @ Nov 8 1:00 PM :Pretend+ USA 65'])
+
+    def test_one_read_of_the_guide_serves_every_league(self):
+        """The rows that may name a game by its teams are read once per run, not once per league."""
+        self.game(2, 1)
+        self.game(12, 11, league=self.hockey)
+        self.row('Harborview Gulls at Ironvale Bears')
+        with mock.patch.object(sports_match.PairListings, '_fetch', autospec=True,
+                               side_effect=sports_match.PairListings._fetch) as fetch:
+            self.run_match()
+        self.assertEqual(fetch.call_count, 1)
+
+
+class SchoolPairTests(MatchCase):
+    """A league of schools: TheSportsDB names a college team by the school alone, which every sport
+    the school plays shares, so a listing naming two schools and no league counts only near the
+    game's start, when the hour tells football from basketball (dev/changelog/2083)."""
+
+    def setUp(self):
+        super().setUp()
+        self.college = self.league(9010, 'NCAA Pretend Football', ['NCAA Pretend Football', 'NCAAPF'],
+                                   sport='American Football')
+        for tid, full, nick in ((41, 'Duneport', 'Herons'), (42, 'Ironvale State', 'Owls')):
+            self.teams[tid] = full
+            db.session.add(SportsTeam(tsdb_id=tid, full_name=full, names=json.dumps([full, nick]), last_looked_up=NOW))
+        db.session.commit()
+
+    def test_near_the_start_it_counts_and_hours_later_it_does_not(self):
+        game = self.game(42, 41, league=self.college)
+        self.row('Duneport vs. Ironvale State', start=KICKOFF)
+        self.row('Duneport vs. Ironvale State', start=KICKOFF + timedelta(hours=4))
+        self.run_match()
+        self.assertEqual([m.program_start_time for m in self.matches(game)], [KICKOFF])
+
+    def test_a_professional_league_takes_the_later_listing_too(self):
+        event = self.game(2, 1)
+        self.row('Harborview Gulls vs. Ironvale Bears', start=KICKOFF + timedelta(hours=4))
+        self.run_match()
+        self.assertEqual(len(self.matches(event)), 1)
+
+
+class LongPlayedAndSlateTests(MatchCase):
+    """Two kinds of listing that name a game's teams and are not the game."""
+
+    def test_a_reair_of_an_earlier_season_is_never_this_game(self):
+        """dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM (the re-air entry): `NFL Game Re-Airs - 2022: Patriots vs. Vikings` on 4 channels
+        ten hours before the game, against 2 listing it at its start, matched as this season's first
+        airing."""
+        self.football.current_season = '2099'
+        db.session.commit()
+        event = self.game(2, 1)
+        self.row('PFL Ironvale Bears vs. Harborview Gulls', start=KICKOFF)
+        for _ in range(2):
+            self.row('PFL Game Re-Airs - 2097: Gulls vs. Bears', start=KICKOFF - timedelta(hours=10))
+        self.run_match()
+        self.assertEqual([m.program_title for m in self.matches(event)], ['PFL Ironvale Bears vs. Harborview Gulls'])
+
+    def test_a_team_channels_next_game_slate_is_not_the_game(self):
+        """dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM (the slate entry): prod's NBA team channels list `Next Game: Orlando Magic @
+        Philadelphia 76ers on 2026-12-12 at 07:30PM EST` from 11 AM; the slate matched as the game and
+        gave it an 11 AM start."""
+        db.session.add(SportsLeagueCategory(league_id=self.football.id, category_name='US| PFL TEAM PPV'))
+        db.session.commit()
+        event = self.game(2, 1)
+        for _ in range(2):
+            self.row('Next Game: Harborview Gulls @ Ironvale Bears on 2099-11-08 at 01:00PM EST',
+                     start=KICKOFF - timedelta(hours=8), channel=self.channel(category='US| PFL TEAM PPV'))
+        self.run_match()
+        db.session.refresh(event)
+        self.assertEqual(self.matches(event), [])
+        self.assertIsNone(event.guide_start)
 
 
 class TimeTests(MatchCase):

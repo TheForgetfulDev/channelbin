@@ -59,7 +59,8 @@
       <li><strong>Settings</strong>: which time a {{ one }} goes by, which channels are checked before it, and the quality it is recorded and played at.</li>
       <li><strong>Guide matching</strong>: ChannelBin finds this league's {{ many }} in your guide by reading each
       listing's title for a name for the league and, for {{ a_teamed }}, the names of both teams. When a listing has
-      both, it counts as that {{ one }}. Here are those names, the categories that count as the league, and the words
+      both, it counts as that {{ one }}, and so does {{ a_teamed }} named by both teams' full names side by side with no
+      league named at all. Here are those names, the categories that count as the league, and the words
       and lengths that keep a listing out.</li>
       <li><strong>Update log</strong>: ChannelBin keeps the schedule current with a few calls to TheSportsDB a day, each
       asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record
@@ -360,7 +361,7 @@
     <section class="card" id="sp-terms">
       <div class="card-head">
         <h2>{{ icon_tile('nav-guide', 'blue') }}Names for this league <span class="cnt">{{ matching.terms | length }}</span></h2>
-        <p class="card-note">A listing counts as one of this league's {{ many }} when its title says one of these, and, for {{ a_teamed }}, the names of both teams.</p>
+        <p class="card-note">A listing counts as one of this league's {{ many }} when its title says one of these, and, for {{ a_teamed }}, the names of both teams. {{ a_teamed | capitalize }} also counts when its title names no league but names both teams by their full names, side by side.</p>
       </div>
       <div class="card-body">
         {%- for t in matching.suggested %}

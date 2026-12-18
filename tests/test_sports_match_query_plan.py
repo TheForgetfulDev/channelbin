@@ -62,5 +62,54 @@ class OfferedFilterPlanTests(unittest.TestCase):
         self.assertIn('PRIMARY KEY', plan[0])
 
 
+class PairReadPlanTests(unittest.TestCase):
+    """The run's one read of the listings that may name a game by its two teams alone
+    (sports_match.PairListings, dev/changelog/2083) is bounded by the start_time index, as every
+    league's own read is: over prod's 1.4 million listings it reads about 460,000 in 2 seconds."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+
+    def test_the_grouped_read_starts_from_the_start_time_index(self):
+        from datetime import datetime
+        seen = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            seen.append((statement, parameters))
+        event.listen(Engine, 'before_cursor_execute', capture)
+        try:
+            sports_match.PairListings(datetime(2099, 11, 8)).rows(datetime(2099, 11, 8), datetime(2099, 11, 9))
+        finally:
+            event.remove(Engine, 'before_cursor_execute', capture)
+        statement, parameters = next(s for s in seen if 'group_concat' in s[0])
+        with db.engine.connect() as conn:
+            plan = [r[-1] for r in conn.exec_driver_sql('EXPLAIN QUERY PLAN ' + statement, parameters).fetchall()]
+        self.assertTrue([step for step in plan if 'ix_epg_entries_start_stop' in step and 'start_time>?' in step], plan)
+
+    def test_a_sources_read_starts_from_the_source_index(self):
+        """source_games() reads one source's listings from either table; its pair read searches the
+        source's index, as its own league read does, and never scans the table."""
+        from datetime import datetime
+        from app.database import EPGEntry, EpgAlternateEntry
+        now = datetime(2099, 11, 8)
+        for model in (EPGEntry, EpgAlternateEntry):
+            seen = []
+
+            def capture(conn, cursor, statement, parameters, context, executemany):
+                seen.append((statement, parameters))
+            scope = (model.provider_channel_id.in_([1, 2, 3]), model.source_id == 1)
+            event.listen(Engine, 'before_cursor_execute', capture)
+            try:
+                sports_match.PairListings(now, model, scope).rows(now, datetime(2099, 11, 9))
+            finally:
+                event.remove(Engine, 'before_cursor_execute', capture)
+            statement, parameters = next(s for s in seen if 'group_concat' in s[0])
+            with db.engine.connect() as conn:
+                plan = [r[-1] for r in conn.exec_driver_sql('EXPLAIN QUERY PLAN ' + statement, parameters).fetchall()]
+            self.assertTrue([step for step in plan if step.startswith('SEARCH') and 'source_id=?' in step], plan)
+            self.assertFalse([step for step in plan if step.startswith('SCAN')], plan)
+
+
 if __name__ == '__main__':
     unittest.main()

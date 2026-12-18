@@ -40,8 +40,12 @@ MAX_MINUTES = 240
 MAX_WORD = 60
 
 BUILTIN_WORDS = {
+    # `next game` is a team channel's slate for its next game, listed in blocks for hours before it
+    # (`Next Game: Orlando Magic @ Philadelphia 76ers on 2026-12-12 at 07:30PM EST` from 11 AM on
+    # prod's NBA team channels), which matched as the game and gave it the slate's start
+    # (dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM, the slate entry; dev/changelog/2083).
     KIND_GAME: ('highlight', 'highlights', 'preview', 'pre game', 'post game', 'betting', 'odds', 'recap',
-                'condensed', 'countdown', 'in game', 'analysis'),
+                'condensed', 'countdown', 'in game', 'analysis', 'next game'),
     # The shows around a session (`Formula 1 Pre Qualifying`, `Las Vegas F1 GP: Qualifying Hlts`); a
     # race's side feeds, never its main one, which is what is recorded and played, as prod's providers
     # name them (`IT: F1 TV PIT LANE`, `Live | Onboard | Formel 1 ...`, `Driver Tracker`, `F1 DATA

@@ -108,7 +108,7 @@ class GuideColumnTests(LeaguePageCase):
         db.session.commit()
         text = self.page(league.id)
         self.assertIn('Not found in your guide', text)
-        self.assertIn('No listing names the league and both teams near this time.', text)
+        self.assertIn('No listing names the league and both teams, or both teams by their full names, near this time.', text)
         self.assertIn('Not in your guide yet', text)
         self.assertIn('Your guide reaches', text)
 
@@ -555,8 +555,9 @@ class NamesAndCategoriesTests(LeaguePageCase):
                                       city=full[:-len(nick)].strip(), last_looked_up=datetime.utcnow()))
         db.session.add(SportsState(id=1))
         # In the league's own sport: a listing naming another one is never read by its category
-        # (dev/changelog/1552).
-        make_epg_entry(ch[0], title='Pretend Ball: Harborview Gulls at Ironvale Bears', start_time=soon, duration_minutes=180)
+        # (dev/changelog/1552). By the teams' cities, since their full names alone would say the
+        # league (dev/changelog/2083).
+        make_epg_entry(ch[0], title='Pretend Ball: Harborview at Ironvale', start_time=soon, duration_minutes=180)
         db.session.commit()
         sports_match.run(now=soon - timedelta(hours=1), pause=0)
         self.assertEqual(SportsMatch.query.count(), 0)

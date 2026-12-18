@@ -1588,7 +1588,8 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
         reach = f'Your guide reaches {day_label(guide_end, now, tz)}. ' if guide_end else ''
         return {'state': 'later', 'text': 'Not in your guide yet', 'open': False,
                 'sub': f'{reach}Checked again after each guide update.'}
-    what = ('No listing names the league and both teams near this time.' if event_shape_is_matchup(event)
+    what = ('No listing names the league and both teams, or both teams by their full names, near this time.'
+            if event_shape_is_matchup(event)
             else 'No listing names the series on this day.')
     return {'state': 'missing', 'text': 'Not found in your guide', 'open': False, 'sub': what}
 
@@ -2888,7 +2889,8 @@ def _unlinked_note(rec):
                 f'there was nothing to match it to.{cut}')
     lead = (f'The one {league.name} event around then did not match its listing.' if nearby == 1 else
             f'None of the {nearby} {league.name} events around then matched its listing.')
-    return (f'{lead} A match needs the league and both teams, or for a race the series and the date, in the '
+    return (f'{lead} A match needs the league and both teams, or both teams by their full names side by side, '
+            f'or for a race the series and the date, in the '
             f'title or episode name. The description is read only for a game whose title names the league '
             f'and no team, and then only its first sentence, or its first line when that line is the two '
             f'teams alone.{cut}')

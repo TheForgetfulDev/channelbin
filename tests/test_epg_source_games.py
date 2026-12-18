@@ -133,6 +133,21 @@ class DryRunTests(GamesCase):
         self.assertEqual(got.listed[self.first.id][both.id].channels, {a.id})
         self.assertTrue(got.listed[self.first.id][both.id].live)
 
+    def test_a_listing_naming_the_game_by_its_two_teams_alone_counts_for_its_source(self):
+        """The dry run reads the listings a run takes its league from its two teams for
+        (sports_match.PairListings, dev/changelog/2083), from either table, as a run reads them."""
+        game = self.game(1, 2)
+        a, b = self.channel(), self.channel()
+        make_epg_entry(a, title='Ironvale Bears at Harborview Gulls', start_time=KICKOFF, duration_minutes=180,
+                       source_id=self.first.id)
+        db.session.add(EpgAlternateEntry(source_id=self.second.id, provider_channel_id=pc(b),
+                                         title='Ironvale Bears vs. Harborview Gulls', start_time=KICKOFF,
+                                         stop_time=KICKOFF + timedelta(hours=3)))
+        db.session.commit()
+        got = self.dry()
+        self.assertEqual(got.listed[self.first.id][game.id].channels, {a.id})
+        self.assertEqual(got.listed[self.second.id][game.id].channels, {b.id})
+
     def test_another_accounts_channels_on_a_shared_source_do_not_count(self):
         other = make_account(name='Other')
         db.session.add(EpgSourceSubscription(source_id=self.first.id, account_id=other.id, priority=1))
