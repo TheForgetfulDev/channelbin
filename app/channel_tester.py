@@ -793,7 +793,7 @@ def health_check_profile_payload(ct_cfg: dict, profiles) -> dict:
     return {'defaults': resolve_health_check_settings(ct_cfg, None), 'profiles': entries}
 
 
-def monitored_channel_ids():
+def monitored_channel_ids(system_targets=None):
     """Set of channel IDs covered by at least one *active recurring* health-check job -
     i.e. channels whose resolution/FPS drift will be re-checked on an ongoing basis.
 
@@ -814,13 +814,21 @@ def monitored_channel_ids():
     Which of the three a job is comes from check_owner, never from its columns.
 
     Single batched computation - call once and membership-test against the returned set.
+    `system_targets` is channel_groups.check_target_channels() of the TV Guide check's group
+    when the caller already holds it: working it out ranks every group's members, and a page
+    that needs both asks once.
     Must be called inside an app context."""
     from . import check_owner
     from .channel_groups import active_recurring_jobs
 
     monitored: set[int] = set()
     for job in active_recurring_jobs():
-        monitored.update(check_owner.run_ids(job))
+        if (system_targets is not None and check_owner.kind(job) == check_owner.OWNER_GROUP
+                and job.group.is_system):
+            channels, skipped = system_targets
+            monitored.update(ch.id for ch in channels if ch.id not in skipped)
+        else:
+            monitored.update(check_owner.run_ids(job))
     return monitored
 
 

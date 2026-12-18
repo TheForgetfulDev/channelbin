@@ -749,11 +749,12 @@ def groups_page():
         all_member_ids.update(m.channel_id for m in memberships if m.channel is not None)
     # The TV Guide's own check is not drawn here (it lives on the TV Guide, dev/changelog/1967);
     # only what it covers of each group's channels is (the row's "+ TV Guide check").
-    system_channels = []
+    system_channels, system_targets = [], None
     if system_group is not None:
-        system_channels, _ = check_target_channels(system_group)
+        system_targets = check_target_channels(system_group)
+        system_channels = system_targets[0]
     latest = _latest_tests_by_channel(list(all_member_ids))
-    monitored_ids = monitored_channel_ids()
+    monitored_ids = monitored_channel_ids(system_targets=system_targets)
     # Every check's per-channel results in ONE query. Per-check is an N+1 across the page
     # and every group carries a check.
     tests_by_job = get_job_result_counts_batch([j.id for j in job_by_group.values()],

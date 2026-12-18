@@ -1066,10 +1066,14 @@ class AccountStatusTests(_GuideToolApp):
             self.assertNotIn(secret, text)
 
     def test_queries_do_not_grow_with_the_accounts(self):
+        from app import kept_facts
         from app.database import AccountStreamCheck, STREAM_CHECK_DONE
         from tests.support.iocount import IOCounter, all_engines
 
         def count():
+            # Like with like: a count kept from the call before (app/kept_facts.py) is one
+            # statement fewer, and new accounts are a new count.
+            kept_facts.reset_for_tests()
             with IOCounter(all_engines()) as c:
                 self.call('account_status')
             return c.queries

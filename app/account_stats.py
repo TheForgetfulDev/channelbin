@@ -87,7 +87,7 @@ from .database import (Account, AccountStatDay, AccountStatLoginDay, AccountStat
                        CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION, TEST_STATUS_CANCELLED,
                        TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)
 from .db_utils import retry_on_locked
-from . import health_bands, tz_utils
+from . import health_bands, kept_facts, tz_utils
 
 log = logging.getLogger(__name__)
 
@@ -1040,10 +1040,29 @@ def epg_match_counts(account_ids):
     whichever account's source they came from, and accounts that carry one stream each
     count it.
 
-    The correlated EXISTS is backed by ix_epg_entries_provider_channel_stop."""
-    out = {aid: {'with_epg': 0, 'no_match': 0, 'no_id': 0} for aid in account_ids}
+    The correlated EXISTS is backed by ix_epg_entries_provider_channel_stop.
+
+    Kept between page loads (app/kept_facts.py): the count reads every channel row of every
+    account, 160 ms on 298,000 of them, and changes only when a channel's guide id, its
+    provider channel, the rows an account has or the guide's entries are written. Five
+    minutes is how long a channel whose listings have just run out can go on counting as
+    having a guide."""
+    account_ids = sorted(account_ids)
     if not account_ids:
-        return out
+        return {}
+    return kept_facts.kept(
+        'epg_match_counts', lambda: _count_epg_matches(account_ids),
+        reads=('channels.account_id', 'channels.epg_channel_id', 'channels.provider_channel_id',
+               'epg_entries'),
+        max_age=EPG_MATCH_KEPT_SECONDS, key=tuple(account_ids))
+
+
+#: How long epg_match_counts() keeps an answer no write has made old.
+EPG_MATCH_KEPT_SECONDS = 300
+
+
+def _count_epg_matches(account_ids) -> dict:
+    out = {aid: {'with_epg': 0, 'no_match': 0, 'no_id': 0} for aid in account_ids}
     now = datetime.utcnow()
     window_end = now + timedelta(hours=24)
     has_id = db.and_(Channel.epg_channel_id.isnot(None), Channel.epg_channel_id != '')

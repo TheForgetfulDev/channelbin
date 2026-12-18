@@ -444,6 +444,9 @@ def reset_module_globals():
     # is_running() (dev/changelog/1015).
     stop_channel_tester_run()
     channel_tester._state = channel_tester.RunState()
+    # A count kept for one module's database is not the next one's.
+    import app.kept_facts as kept_facts
+    kept_facts.reset_for_tests()
     routes_sports._checked_leagues.clear()
     routes_sports._checked_teams.clear()
     sports_screen._making.clear()

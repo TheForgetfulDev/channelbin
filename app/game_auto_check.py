@@ -227,9 +227,12 @@ class Progress:
         raise ValueError(f'a rule Progress.target() does not name: {rule!r}')
 
 
-def progress(events, cfg: dict, now: datetime) -> dict:
+def progress(events, cfg: dict, now: datetime, sums: dict = None) -> dict:
     """{event id: Progress} for `events`, read for all of them together: the streams checked for
-    each (one query), and what carries each and works (game_check.summaries(), a fixed handful)."""
+    each (one query), and what carries each and works (game_check.summaries(), a fixed handful).
+    `sums` is game_check.summaries() for these games or more, from a page that has already
+    built it for its rows: building it is the dearest read on a Sports page, and a game's
+    summary is the same whichever games are asked beside it."""
     from . import db
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, ChannelTest
     from .duplicate_streams import own_key, stream_keys
@@ -244,7 +247,8 @@ def progress(events, cfg: dict, now: datetime) -> dict:
     checked = {}
     for event_id, cid in stamped:
         checked.setdefault(event_id, set()).add(stream_of.get(cid, own_key(cid)))
-    sums = gc.summaries(events, cfg, now)
+    if sums is None:
+        sums = gc.summaries(events, cfg, now)
     out = {}
     for e in events:
         s = sums.get(e.id)
@@ -583,7 +587,7 @@ def _game_state(e, rule, team_names: dict, have: dict, now: datetime, one: str, 
     return answer, team, prog, started, line
 
 
-def lines_for(groups, team_names: dict, cfg: dict, now: datetime) -> dict:
+def lines_for(groups, team_names: dict, cfg: dict, now: datetime, sums: dict = None) -> dict:
     """{event id: words} for the games of several leagues at once, as each league's card gives its
     `lines`: `groups` is [(rule, follows, events, one, many)], one per league. The progress of every
     league with a check on is read together, so the count of leagues adds no queries."""
@@ -592,7 +596,7 @@ def lines_for(groups, team_names: dict, cfg: dict, now: datetime) -> dict:
     for rule, follows, events, one, many in groups:
         teams = {f.team_tsdb_id for f in follows}
         tracked.append((rule, [e for e in events if is_followed(e, teams)], one, many, _any_on(rule)))
-    have = progress([e for _r, evs, _o, _m, on in tracked if on for e in evs], cfg, now)
+    have = progress([e for _r, evs, _o, _m, on in tracked if on for e in evs], cfg, now, sums)
     lines = {}
     for rule, evs, one, many, on in tracked:
         for e in evs:
@@ -603,10 +607,10 @@ def lines_for(groups, team_names: dict, cfg: dict, now: datetime) -> dict:
 
 
 def card(league, rule, follows, team_names: dict, events, cfg: dict, now: datetime, one: str,
-         many: str) -> dict:
+         many: str, sums: dict = None) -> dict:
     """What the league page's Automatic health checks card draws, and each game's line
     (`lines`, {event id: words}) for `events`, the games on the page. One config read is the
-    caller's (`rule`); a fixed handful of queries whatever the count."""
+    caller's (`rule`); a fixed handful of queries whatever the count. `sums` as progress() takes it."""
     from .database import HealthCheckProfile
     from .sports_data import is_followed
     names = {p.id: p.name for p in HealthCheckProfile.query.all()}
@@ -629,7 +633,7 @@ def card(league, rule, follows, team_names: dict, events, cfg: dict, now: dateti
         teams.append({'id': team, 'name': name, 'words': words})
     any_on = _any_on(rule)
     tracked = [e for e in events if is_followed(e, {f.team_tsdb_id for f in follows})]
-    have = progress(tracked, cfg, now) if any_on else {}
+    have = progress(tracked, cfg, now, sums) if any_on else {}
     lines, on, off_by_team = {}, [], 0
     counts = {'done': 0, 'going': 0, 'waiting': 0, 'started': 0, 'checks': 0}
     for e in tracked:

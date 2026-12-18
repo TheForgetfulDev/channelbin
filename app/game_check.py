@@ -1439,7 +1439,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     from . import db
     from .channel_groups import effective_score, format_key
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
-    from .game_quality import Choice, judge, load_window
+    from .game_quality import _BITRATE_QUALITIES, Choice, judge, load_window
     from .test_lookup import latest_tests_by_channel
     from .duplicate_streams import own_key, stream_keys
     from .sports_match import carried_at_start, carrying_channels
@@ -1464,7 +1464,9 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         rule = rules.of(tsdb.get(e.league_id))
         choices[e.id] = Choice(SIDE_RECORD, rule.quality(SIDE_RECORD), rule.quality_format(SIDE_RECORD))
     # One window serves every league that ranks on bitrate: it is the same recency window over
-    # the same channels, whichever of the two strategies asks.
+    # the same channels, whichever of the two strategies asks. A league that does not rank on
+    # bitrate is judged without it, as its game's own page judges it (load_tests()), so a
+    # game's summary does not depend on which other leagues' games were asked for beside it.
     window = next((w for w in (load_window(ids, c, cfg) for c in choices.values()) if w is not None), None)
 
     def streams(pairs):
@@ -1477,7 +1479,8 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         done = [(c, t) for c in mine if (t := latest.get(c.id)) is not None and t.test_ended_at is not None
                 and t.status in (TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)]
         works = [(c, t) for c, t in done if t.status == TEST_STATUS_COMPLETED]
-        verdict = judge(choices[e.id], mine, latest, window_by_channel=window)
+        verdict = judge(choices[e.id], mine, latest,
+                        window_by_channel=window if choices[e.id].quality in _BITRATE_QUALITIES else None)
         keys = [k for _c, t in works if (k := format_key(t)) is not None]
         scores = [round(effective_score(c)) for c, _t in works if c.health_score is not None]
         working, checked = streams(works), streams(done)

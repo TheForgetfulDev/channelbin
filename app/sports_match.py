@@ -2728,12 +2728,21 @@ def _timed(event_ids: list, rows, now: datetime, rules) -> list:
               .join(SportsLeague, SportsLeague.id == SportsEvent.league_id)
               .filter(SportsEvent.id.in_(event_ids)).all()}
     out = []
+    # One listing is on every account's row of its stream, and a game's listings mostly share
+    # their times: the windows are worked out once for each (game, start, stop) and each
+    # league's answer read once, never once per row (dev/changelog/2097).
+    league_rule, windows = {}, {}
     for event_id, channel_id, account_id, start, stop in rows:
         found = events.get(event_id)
         if found is None:
             continue
-        event, tsdb_id = found
-        for begin, end in event_windows(start, stop, event, rules.of(tsdb_id), now):
+        key = (event_id, start, stop)
+        if key not in windows:
+            event, tsdb_id = found
+            if tsdb_id not in league_rule:
+                league_rule[tsdb_id] = rules.of(tsdb_id)
+            windows[key] = event_windows(start, stop, event, league_rule[tsdb_id], now)
+        for begin, end in windows[key]:
             out.append((event_id, channel_id, account_id, begin, end, start))
     return out
 

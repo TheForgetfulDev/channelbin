@@ -1843,6 +1843,12 @@ class PageScalingTests(unittest.TestCase):
             f'{path}: config.yaml parse count scales with row count '
             f'({small.config_parses} at {self.SMALL} rows vs {large.config_parses} at '
             f'{self.LARGE} rows) - a per-row code path is re-reading config from disk.')
+        self.assertEqual(
+            small.config_reads, large.config_reads,
+            f'{path}: load_config() calls scale with row count ({small.config_reads} at '
+            f'{self.SMALL} rows vs {large.config_reads} at {self.LARGE} rows) - something '
+            f'reads the settings once per row. Read it once and pass it down, or ask '
+            f'app/request_memo.py (dev/docs/BUGS.md 2026-12-18).')
 
     def test_index_page(self):
         self._assert_row_independent(_seed_recordings, '/recordings')
@@ -1979,6 +1985,29 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(_seed_sports_league_auto_checks,
                                      lambda: f'/sports/{_scaling_sports_league_id()}',
                                      configure=_automatic_checks_on)
+
+    def test_sports_pages_build_the_game_summaries_once(self):
+        """The rows' channel summaries and the automatic check's lines read one
+        game_check.summaries(): it is the dearest read on these pages, and each built its own
+        (dev/docs/BUGS.md 2026-12-18 02:28 PM)."""
+        from app import game_check
+        for seed_fn, path, configure in (
+                (_seed_sports_leagues, '/sports', _every_leagues_automatic_checks_on),
+                (_seed_sports_league_auto_checks, lambda: f'/sports/{_scaling_sports_league_id()}',
+                 _automatic_checks_on)):
+            t = make_test_app()
+            try:
+                configure(t)
+                seed_fn(self.SMALL)
+                url = path() if callable(path) else path
+                with mock.patch.object(game_check, 'summaries', wraps=game_check.summaries) as built:
+                    resp = t.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(built.call_count, 1, url)
+                # The lines the check draws came from that one build.
+                self.assertTrue(built.call_args.args[0], f'{url}: no game was summarized')
+            finally:
+                t.cleanup()
 
     def test_league_auto_check_dialog_read(self):
         """The dialog's read over every game on the page: no walk, no query per game."""

@@ -27,6 +27,13 @@ Usage:
     c.queries        # SQL statements executed on those engines during the block
     c.statements     # the statement text of each, for shape assertions
     c.config_parses  # real config.yaml parses on THIS thread during the block
+    c.config_reads   # reads of the cached config on THIS thread: each load_config() is one
+
+**A read is counted as well as a parse.** The mtime cache keeps a repeat load_config() off the
+disk, so a helper that calls it once per row never moves `config_parses`, and it is not free:
+each call copies the defaults and merges the file, 130 to 200 microseconds. The Channel
+groups list made 2,146 of them a load, 290 ms, with every parse-count guard green
+(dev/docs/BUGS.md 2026-12-18).
 """
 import threading
 
@@ -61,6 +68,7 @@ class IOCounter:
         # join" defect needs, since it changes the plan without changing the query count.
         self.statements = []
         self.config_parses = 0
+        self.config_reads = 0
         self._owner_thread = None
 
     def __enter__(self):
@@ -84,10 +92,22 @@ class IOCounter:
             return self._orig_parse()
 
         config_mod._parse_config_file = counting_parse
+
+        # The seam every reader goes through, looked up in the module on each call, so the
+        # count sees a load_config() imported by name anywhere in app/.
+        self._orig_read = config_mod._load_config_file
+
+        def counting_read(*args, **kwargs):
+            if threading.get_ident() == self._owner_thread:
+                self.config_reads += 1
+            return self._orig_read(*args, **kwargs)
+
+        config_mod._load_config_file = counting_read
         return self
 
     def __exit__(self, *exc):
         for engine in self._engines:
             event.remove(engine, 'before_cursor_execute', self._on_execute)
         config_mod._parse_config_file = self._orig_parse
+        config_mod._load_config_file = self._orig_read
         return False

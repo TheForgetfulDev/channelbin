@@ -3,6 +3,7 @@ import logging
 import logging.handlers
 import os
 import threading
+import time
 
 from flask import (Flask, current_app, flash, has_app_context, jsonify, redirect, request,
                    url_for)
@@ -467,6 +468,26 @@ def create_app(config_overrides=None, start_scheduler=True):
 
     from . import seat_moves as _seat_moves
 
+    # How long the server took to build a page, on the page's own response, where a
+    # browser's network tools show it (Server-Timing) and dev/tools/page_timing_check.py
+    # reads it: `total` is the wait, `cpu` the part this request's own thread worked. The
+    # two apart mean the request waited on something else (another thread, the disk).
+    # Stamped by the signal that fires before every before_request gate.
+    from flask import request_started as _request_started
+
+    def _stamp_request_start(sender, **_extra):
+        request.environ['channelbin.request_clock'] = (time.perf_counter(), time.thread_time())
+    _request_started.connect(_stamp_request_start, app, weak=False)
+
+    @app.after_request
+    def _server_timing(response):
+        started = request.environ.get('channelbin.request_clock')
+        if started is not None and response.mimetype == 'text/html':
+            total = (time.perf_counter() - started[0]) * 1000
+            cpu = (time.thread_time() - started[1]) * 1000
+            response.headers['Server-Timing'] = f'total;dur={total:.1f}, cpu;dur={cpu:.1f}'
+        return response
+
     @app.after_request
     def _settle_health_rescores(response):
         from .health_recompute import settle_owed_after_request
@@ -714,10 +735,13 @@ def _register_sqlite_pragmas(cache_size_mb, wal_size_limit_mb):
     wait one out. APScheduler's separate jobstore engine gets the same treatment in
     scheduler.py, so no writer against dvr.db is left unconfigured.
     """
+    from . import kept_facts
     from .db_utils import register_sqlite_pragmas
     for engine in db.engines.values():
         register_sqlite_pragmas(engine, cache_size_mb=cache_size_mb,
                                 wal_size_limit_mb=wal_size_limit_mb)
+        # Both pools: an answer kept for a page goes old on a write from either.
+        kept_facts.watch(engine)
 
 
 def _configure_sqlite(cache_size_mb, wal_size_limit_mb):
