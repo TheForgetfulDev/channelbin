@@ -734,6 +734,31 @@ class NamedRunningTests(Case):
         self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + POST))
 
 
+    def test_a_called_off_game_says_so_on_a_recording_made_from_a_name(self):
+        """dev/changelog/2081: before the early return for a game TheSportsDB has not moved."""
+        rid = self.recording(kind='record')
+        r = db.session.get(Recording, rid)
+        r.sports_start_from = 'tsdb'
+        ev = db.session.get(SportsEvent, self.event.id)
+        ev.espn_called_off, ev.espn_called_off_at = 'canceled', self.now
+        db.session.commit()
+        self.follow()
+        (kept,) = self.events(rid, RECORDING_SPORTS_TIME_KEPT)
+        self.assertIn('ESPN says the game is canceled', kept.detail)
+
+    def test_espn_holds_it_on_as_it_holds_a_listing(self):
+        """dev/changelog/2081."""
+        rid = self.named_rule_recording()
+        ev = db.session.get(SportsEvent, self.event.id)
+        ev.espn_on_until, ev.espn_on_seen_at = self.stop + timedelta(minutes=25), self.stop - timedelta(minutes=5)
+        db.session.commit()
+        self.assertEqual(self.follow()['extended'], 1)
+        self.assertEqual(self.window(rid)[1], self.stop + timedelta(minutes=25) + POST)
+        (retimed,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+        self.assertIn('ESPN said the game was still being played', retimed.detail)
+        self.assertEqual(self.follow()['extended'], 0)
+
+
 class HeldStartTests(Case):
     """A recording still SCHEDULED after its start (the recorder is holding it for a connection) is
     not moved to "now" by each pass (dev/docs/BUGS.md 2026-11-23 @ 11:12:32 PM): its start
@@ -925,6 +950,158 @@ class HookTests(Case):
         with mock.patch('app.sports_follow.follow_guarded', return_value={}) as follow:
             auto_rules._run(auto_rules.TRIGGER_CHECK, None)
         follow.assert_called_once()
+
+
+
+class EspnHeldOnTests(Case):
+    """A game ESPN says is still on keeps recording, and keeps playing on its sports channel
+    (dev/changelog/2081, DESIGN-sports-data.md 19.12): sports_events.espn_on_until, 30 minutes past
+    the last answer that said it was under way, is the end a listing of the game is held to, under
+    every answer to which time a game goes by, at most 6 hours past the listing's end. A recording
+    from the TV Guide is never changed, and a replay is never held on."""
+
+    early = timedelta(0)
+    ahead = timedelta(minutes=-30)
+    over = timedelta(minutes=40)
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch('app.scheduler.reschedule_recording_stop')
+        self.rearm_stop = p.start()
+        self.addCleanup(p.stop)
+
+    def hold(self, until=None, called_off=None):
+        ev = db.session.get(SportsEvent, self.event.id)
+        if called_off is None:
+            ev.espn_on_until = until or self.stop + self.over
+            ev.espn_on_seen_at = ev.espn_on_until - timedelta(minutes=30)
+        else:
+            ev.espn_called_off, ev.espn_called_off_at = called_off, self.now - timedelta(minutes=5)
+        db.session.commit()
+
+    def test_its_end_moves_to_where_espn_holds_it_and_says_espn_said_so(self):
+        rid = self.recording(status='IN_PROGRESS')
+        self.hold()
+        self.assertEqual(self.follow()['extended'], 1)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + self.over + POST))
+        (ev,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+        self.assertIn('ESPN said the game was still being played', ev.detail)
+        extra = json.loads(ev.extra_data)
+        self.assertEqual(extra['kind'], sports_follow.RETIMED_EXTENDED)
+        self.assertEqual(extra['espn_on_until'], (self.stop + self.over).isoformat())
+        self.rearm_stop.assert_called_once_with(rid, self.stop + self.over + POST)
+        self.assertEqual(self.follow()['extended'], 0)
+
+    def test_go_by_the_guide_is_held_on_too(self):
+        """The answer decides where a game starts, never whether one still being played is cut off."""
+        sports_times.set_league(9001, {'go_by': sports_times.GO_GUIDE})
+        rid = self.recording(status='IN_PROGRESS', kind='rule')
+        self.hold()
+        self.follow()
+        self.assertEqual(self.rec(rid).stop_time, self.stop + self.over + POST)
+
+    def test_never_more_than_six_hours_past_the_listing(self):
+        rid = self.recording(status='IN_PROGRESS')
+        self.hold(until=self.stop + timedelta(hours=9))
+        self.follow()
+        self.assertEqual(self.rec(rid).stop_time, self.stop + timedelta(hours=6) + POST)
+        (ev,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+        self.assertIn('6 hours past the end it had', ev.detail)
+
+    def test_a_later_end_thesportsdb_gives_is_not_credited_to_espn(self):
+        """TheSportsDB moved the started game 90 minutes later; ESPN's hold is inside that end, so the
+        recording says TheSportsDB's reason."""
+        rid = self.recording(status='IN_PROGRESS')
+        ev = db.session.get(SportsEvent, self.event.id)
+        ev.previous_start, ev.start_at = ev.start_at, self.listed + timedelta(minutes=90)
+        ev.start_changed_at = self.now - timedelta(minutes=5)
+        db.session.commit()
+        self.hold(until=self.stop + timedelta(minutes=40))
+        self.follow()
+        self.assertEqual(self.rec(rid).stop_time, self.stop + timedelta(minutes=90) + POST)
+        (retimed,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+        self.assertIn('after it had started', retimed.detail)
+        self.assertNotIn('ESPN', retimed.detail)
+
+    def test_a_hold_inside_the_listing_changes_nothing(self):
+        rid = self.recording(status='IN_PROGRESS')
+        self.hold(until=self.stop - timedelta(minutes=20))
+        self.assertEqual(self.follow()['extended'], 0)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + POST))
+
+    def test_a_tv_guide_recording_under_way_never_changes(self):
+        rid = self.recording(status='IN_PROGRESS', kind='guide')
+        self.hold()
+        self.follow()
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + POST))
+
+    def test_an_end_a_person_changed_is_kept_and_the_note_names_espn(self):
+        rid = self.recording(status='IN_PROGRESS')
+        r = db.session.get(Recording, rid)
+        r.stop_time = self.stop + timedelta(minutes=15)
+        db.session.commit()
+        self.hold()
+        self.follow()
+        self.assertEqual(self.rec(rid).stop_time, self.stop + timedelta(minutes=15))
+        (kept,) = self.events(rid, RECORDING_SPORTS_TIME_KEPT)
+        self.assertIn('ESPN said the game was still being played', kept.detail)
+
+    def test_the_sports_channel_plays_it_as_long_as_the_recording_holds(self):
+        """Recordings and plays judge a game the same way: one reader, kept_on()."""
+        from app import sports_feed
+        self.hold()
+        after = self.stop + timedelta(minutes=10)
+        self.assertEqual([r[0] for r in sports_match.airing_now([self.event.id], after)], [self.event.id])
+        ev = db.session.get(SportsEvent, self.event.id)
+        self.assertEqual(sports_feed.game_windows([ev], after)[ev.id][1], self.stop + self.over)
+
+    def test_a_replay_is_never_held_on(self):
+        ev = db.session.get(SportsEvent, self.event.id)
+        ev.espn_on_until = self.stop + self.over
+        db.session.commit()
+        later = self.listed + timedelta(hours=8)
+        rule = sports_times.Rules().of(9001)
+        self.assertEqual(sports_times.event_windows(later, later + timedelta(hours=3), ev, rule, self.now),
+                         [(later, later + timedelta(hours=3))])
+
+    def test_espn_is_asked_10_minutes_before_the_listing_ends(self):
+        """The read that keeps it on comes before the end it would keep it past (sports_espn.arm_live()):
+        the listing's end here, since the game has one, and the day row it brings forward is ESPN's day
+        of the game's start."""
+        from app import sports_espn
+        from app.database import SportsSourceFetch, SportsSourceGame
+        from app.tz_utils import espn_day
+        self.recording(status='IN_PROGRESS')
+        db.session.add(SportsSourceGame(source='espn', source_id='1', league_id=self.league.id, start_at=self.listed,
+                                        name=SUB, state='in_progress', state_seen_at=self.now, first_seen=self.now,
+                                        last_seen=self.now, tsdb_event_id=7001))
+        db.session.commit()
+        spec = {9001: sports_espn.EspnLeague('pretend/ball', 'day')}
+        target = f"espn:{self.league.id}:{espn_day(self.listed).strftime('%Y%m%d')}"
+        with mock.patch.object(sports_espn, 'LEAGUES', spec):
+            self.assertEqual(sports_espn.arm_live(self.stop - timedelta(minutes=11), {}), 0)
+            self.assertEqual(sports_espn.arm_live(self.stop - timedelta(minutes=9), {}), 1)
+        row = SportsSourceFetch.query.filter_by(target=target).one()
+        self.assertEqual((row.next_due_at, row.live_due), (self.stop - timedelta(minutes=9), True))
+
+    def test_a_called_off_game_is_recorded_anyway_and_said_once(self):
+        """ESPN's word alone never cancels a recording; a sports channel stops offering the game. Said
+        once however many answers repeat it, each moving espn_called_off_at."""
+        from app import sports_feed
+        rid = self.recording()
+        self.hold(called_off='postponed')
+        before = self.window(rid)
+        self.follow()
+        ev = db.session.get(SportsEvent, self.event.id)
+        ev.espn_called_off_at = self.now
+        db.session.commit()
+        self.follow()
+        self.assertEqual(self.window(rid), before)
+        (kept,) = self.events(rid, RECORDING_SPORTS_TIME_KEPT)
+        self.assertIn('ESPN says the game is postponed', kept.detail)
+        self.assertEqual(json.loads(kept.extra_data)['reason'], sports_follow.KEPT_ESPN_CALLED_OFF)
+        ev = db.session.get(SportsEvent, self.event.id)
+        self.assertIsNone(sports_feed.game_windows([ev], self.now)[ev.id])
 
 
 if __name__ == '__main__':

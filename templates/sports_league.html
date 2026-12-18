@@ -65,8 +65,9 @@
       asking for about a week of {{ many }}, which TheSportsDB calls a round. {{ a_one | capitalize }} a rule or Record
       is recording, or a sports channel is playing, is also asked for every 30 minutes from 2 hours before it until it
       ends, so a change made during it is seen. The log shows what it asked for and what came back. For a league
-      ESPN has, ChannelBin also keeps a copy of ESPN's schedule for each day of your guide, and the log lists those
-      calls too.</li>
+      ESPN has, ChannelBin also keeps a copy of ESPN's schedule for each day of your guide, asks ESPN again about 10
+      minutes before {{ a_one }} being recorded or played would end, and every 20 minutes while ESPN says it is still
+      on, and the log lists those calls too.</li>
     </ul>
     <p>The list of leagues goes to another league, or to every league at once, and keeps the order you sort it in.
     Customize this page arranges the {{ many }} tab's cards, the same for every league.</p>
@@ -254,7 +255,7 @@
       switch for this league, under the switch for every league in Settings. -#}
   <div class="set-block" data-tier="advanced" id="sp-espn">
     <div class="band"><span class="band-name">ESPN</span></div>
-    <p class="card-note sp-block-note">ChannelBin keeps a copy of ESPN's schedule beside TheSportsDB's for each day of your guide, ties each of ESPN's {{ many }} to TheSportsDB's, and says how many {{ many }} ESPN lists that TheSportsDB has not sent. Everything that uses TheSportsDB works with it off.</p>
+    <p class="card-note sp-block-note">ChannelBin keeps a copy of ESPN's schedule beside TheSportsDB's for each day of your guide, ties each of ESPN's {{ many }} to TheSportsDB's, says how many {{ many }} ESPN lists that TheSportsDB has not sent, and keeps {{ a_one }} ESPN says is still being played recording, and playing on its sports channel, past the end of its listing. Everything else that uses TheSportsDB works with it off.</p>
     <div class="card-settings">
       <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Ask ESPN about {{ league.name }}</span> <span class="tier-badge">Advanced</span></div>
         <div class="fl-desc">{{ espn.words }}{% if not espn.all_on and espn.has_path %} <a href="{{ url_for('settings.settings', q='espn') }}">Settings {{ icon('forward') }}</a>{% endif %}</div></div>

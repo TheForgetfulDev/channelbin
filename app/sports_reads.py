@@ -67,6 +67,15 @@ def _carried_ids(events: list, cfg: dict) -> set:
     return set(carriers(served_channels(), events))
 
 
+def acted_on(events: list, cfg: dict) -> set:
+    """The TheSportsDB ids of `events` something acts on (the module docstring's "followed"): an
+    automated recording not yet over, or a sports channel the output feed carries while it is on.
+    Shared with ESPN's live reads (app/sports_espn.py, dev/changelog/2081). Three queries at most."""
+    recorded = _recorded_ids({e.tsdb_id for e in events})
+    carried = _carried_ids([e for e in events if e.tsdb_id not in recorded], cfg)
+    return recorded | {e.tsdb_id for e in events if e.id in carried}
+
+
 def followed_in_reach(now: datetime, cfg: dict = None, rules=None) -> list:
     """[(SportsEvent, SportsLeague)] for each followed game whose reads are due to run at `now`: in a
     league going by TheSportsDB or covering both, from READ_LEAD before its earlier start until its
@@ -95,9 +104,8 @@ def followed_in_reach(now: datetime, cfg: dict = None, rules=None) -> list:
             out.append((event, league))
     if not out:
         return []
-    followed = _recorded_ids({e.tsdb_id for e, _l in out})
-    carried = _carried_ids([e for e, _l in out if e.tsdb_id not in followed], cfg)
-    out = [(e, lg) for e, lg in out if e.tsdb_id in followed or e.id in carried]
+    acting = acted_on([e for e, _l in out], cfg)
+    out = [(e, lg) for e, lg in out if e.tsdb_id in acting]
     if not out:
         return []
     listings = listing_windows([e.id for e, _l in out], now, rules)

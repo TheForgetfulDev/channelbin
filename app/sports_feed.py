@@ -49,7 +49,7 @@ from .database import Channel, SportsEvent, SportsFeedChannel, SportsFollow, Spo
 from .db_utils import retry_on_locked
 from .fmt_utils import counted, length_words
 from .sports_data import event_game_name, event_shape_is_matchup
-from .sports_times import Rules, kickoff as times_kickoff
+from .sports_times import Rules, called_off, kept_on, kickoff as times_kickoff
 
 log = logging.getLogger(__name__)
 
@@ -196,9 +196,10 @@ def served_channels(row_id: int = None) -> list:
 
 def _anchor(event) -> Optional[datetime]:
     """The start a game's own listings are told apart by: the guide's when the matcher has found
-    the game there (SportsEvent.guide_start), else TheSportsDB's. None for a postponed game, and
-    for a field event still at TheSportsDB's 00:00 placeholder (DESIGN-sports-data.md 7)."""
-    if event.postponed:
+    the game there (SportsEvent.guide_start), else TheSportsDB's. None for a postponed game (by
+    TheSportsDB, or by ESPN before it was under way: sports_times.called_off(), dev/changelog/2081),
+    and for a field event still at TheSportsDB's 00:00 placeholder (DESIGN-sports-data.md 7)."""
+    if event.postponed or called_off(event):
         return None
     start = event.guide_start or event.start_at
     if start is None:
@@ -216,14 +217,15 @@ def event_window(event, listings=(), named=None) -> Optional[tuple]:
     guide's start, so a block, its count, Start broadcast and the play read a listing the answer
     moved the same way (dev/docs/BUGS.md 2026-11-25 @ 10:54:34 PM); with no listing it is the
     anchor itself. The stop is the latest end among the game's own listings (with_the_game), else a
-    length by the event's shape. A postponed game has no time, and neither does a field event still
-    at TheSportsDB's 00:00 placeholder. A game no guide lists that an event channel's name gives
-    (`named`, a NameSource) is at its pick's start and end, the times Record would record it at
-    (dev/changelog/1643)."""
-    if event.postponed:
+    length by the event's shape. A postponed game has no time (by TheSportsDB, or by ESPN before it
+    was under way), and neither does a field event still at TheSportsDB's 00:00 placeholder. A game no
+    guide lists that an event channel's name gives (`named`, a NameSource) is at its pick's start and
+    end, the times Record would record it at (dev/changelog/1643), and held on while ESPN says it is
+    under way, as a listing is (sports_times.kept_on(), dev/changelog/2081)."""
+    if event.postponed or called_off(event):
         return None
     if named is not None and not listings:
-        begin, end = named.pick.start, named.pick.stop
+        begin, end = named.pick.start, kept_on(event, named.pick.stop)
         return begin, min(max(end, begin + MIN_LENGTH), begin + MAX_LENGTH)
     anchor = _anchor(event)
     if anchor is None:
@@ -943,6 +945,9 @@ def _live_now_problem(event, listings, usable: list, channels: list, now: dateti
     game = event_game_name(event)
     if event.postponed:
         return f'{game} is postponed, so there is no time to broadcast it for.'
+    off = called_off(event)
+    if off is not None:
+        return f'ESPN says {game} is {off}, so there is no time to broadcast it for.'
     mine = _game_listings(event, listings)
     if not mine and named is not None:
         if named.pick.stop <= now:

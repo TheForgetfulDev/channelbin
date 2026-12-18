@@ -25,8 +25,9 @@ from app.database import (  # noqa: E402
     SOURCE_FETCH_DAY, SOURCE_FETCH_SEASON, SOURCE_GAME_CANCELED, SOURCE_GAME_DELAYED, SOURCE_GAME_FINAL,
     SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_POSTPONED, SOURCE_GAME_SCHEDULED, SOURCE_GAME_UNKNOWN,
     SOURCE_TIE_ONE_TEAM, SOURCE_TIE_SESSION, SOURCE_TIE_TEAMS, SPORTS_FETCH_CHANGED, SPORTS_FETCH_EMPTY,
-    SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED, SportsEvent, SportsLeague,
-    SportsSourceFetch, SportsSourceGame, SportsSourceState, SportsSourceTeam, SportsTeam,
+    SOURCE_CALL_LIVE, SOURCE_CALL_SCHEDULE, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED, Recording,
+    SportsEvent, SportsLeague, SportsSourceCallDay, SportsSourceFetch, SportsSourceGame, SportsSourceOutcome,
+    SportsSourceState, SportsSourceTeam, SportsTeam,
 )
 
 PATH = 'pretend/ball'
@@ -199,7 +200,7 @@ class NoScoreTests(EspnCase):
     STORED = {'id', 'source', 'source_id', 'league_id', 'session', 'start_at', 'name', 'home_team_id',
               'away_team_id', 'home_name', 'away_name', 'venue', 'city', 'state', 'state_seen_at', 'raw_status',
               'networks', 'season_kind', 'first_seen', 'last_seen', 'listed_by', 'missing_since', 'tsdb_event_id', 'tie_kind',
-              'tie_reason'}
+              'tie_reason', 'on_first_seen', 'on_last_seen'}
 
     def test_the_stored_row_is_the_list_and_carries_no_score(self):
         self.assertEqual({c.name for c in SportsSourceGame.__table__.columns}, self.STORED)
@@ -648,6 +649,226 @@ class TieTests(EspnCase):
         self.assertEqual(self.game(500, 'qualifying').tsdb_event_id, 8001)
         self.assertEqual(self.game(500, 'race').tsdb_event_id, 8002)
         self.assertEqual(self.game(500, 'race').tie_kind, SOURCE_TIE_SESSION)
+
+
+class LiveTests(EspnCase):
+    """A game ESPN says is still on keeps recording (DESIGN-sports-data.md 19.12, dev/changelog/2081):
+    what an answer says of a tied game is copied onto its sports_events row, the league's day is read
+    early when a game something acts on is near its end, every call is counted by kind, and each game
+    gets one outcome row once an answer says it is over, kept for a month's review."""
+
+    IN = ('STATUS_SECOND_HALF', 'in', False)
+    SCHEDULED = ('STATUS_SCHEDULED', 'pre', False)
+    FINAL = ('STATUS_FINAL', 'post', True)
+    POSTPONED = ('STATUS_POSTPONED', 'post', False)
+
+    def setUp(self):
+        super().setUp()
+        self.league_id = self.follow()
+        self.start = self.now - timedelta(hours=2)
+        self.tsdb_event(5001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', self.start, self.league_id)
+
+    def run_day(self, status, when, day='20990302', start=None):
+        self.answer(day, [matchup(1, KINGS, JETS, espn_when(start or self.start), status=status)])
+        target = f'espn:{self.league_id}:{day}'
+        # Planned already: only this day is asked, so each call here is the one the test names.
+        sports_espn._state().planned_at = when
+        db.session.commit()
+        row = self.rows().get(target)
+        if row is None:
+            db.session.add(SportsSourceFetch(source='espn', target=target, kind=SOURCE_FETCH_DAY,
+                                             league_id=self.league_id, next_due_at=when))
+        for r in self.rows().values():
+            r.next_due_at = when if r.target == target else None
+        db.session.commit()
+        self.espn_turns(when, limit=3)
+
+    def event(self):
+        db.session.expire_all()
+        return SportsEvent.query.filter_by(tsdb_id=5001).one()
+
+    def test_under_way_holds_the_game_on_30_minutes_past_the_answer_and_only_later(self):
+        self.run_day(self.IN, self.now)
+        ev, game = self.event(), self.game(1)
+        self.assertEqual((ev.espn_on_seen_at, ev.espn_on_until), (self.now, self.now + timedelta(minutes=30)))
+        self.assertEqual((game.on_first_seen, game.on_last_seen), (self.now, self.now))
+        later = self.now + timedelta(minutes=20)
+        self.run_day(self.IN, later)
+        self.assertEqual(self.event().espn_on_until, later + timedelta(minutes=30))
+        self.assertEqual(self.game(1).on_first_seen, self.now)
+        self.run_day(self.FINAL, later + timedelta(minutes=20))
+        self.assertEqual(self.event().espn_on_until, later + timedelta(minutes=30))
+
+    def test_the_first_answer_that_says_it_is_over_writes_its_outcome_once(self):
+        self.run_day(self.IN, self.now)
+        over = self.now + timedelta(minutes=20)
+        self.run_day(self.FINAL, over)
+        self.run_day(self.FINAL, over + timedelta(hours=1))
+        (o,) = SportsSourceOutcome.query.all()
+        self.assertEqual((o.outcome, o.tsdb_event_id, o.source_start, o.tsdb_start),
+                         (SOURCE_GAME_FINAL, 5001, self.start, self.start))
+        self.assertEqual((o.on_first_seen, o.on_last_seen, o.seen_before, o.over_seen),
+                         (self.now, self.now, self.now, over))
+        self.assertEqual(o.on_until, self.now + timedelta(minutes=30))
+        self.assertFalse(o.recorded)
+
+    def test_a_recording_of_the_game_is_named_on_its_outcome(self):
+        db.session.add(Recording(name='Kings', url='http://example.test/1', start_time=self.start,
+                                 stop_time=self.now, status='COMPLETED', sports_record_tsdb_id=5001))
+        db.session.commit()
+        self.run_day(self.SCHEDULED, self.now - timedelta(hours=3))
+        self.run_day(self.FINAL, self.now)
+        self.assertTrue(SportsSourceOutcome.query.one().recorded)
+
+    def test_a_game_first_seen_already_final_writes_no_outcome(self):
+        """A season's or a day's first read after the fact watched nothing toward its end."""
+        self.run_day(self.FINAL, self.now)
+        self.assertEqual(SportsSourceOutcome.query.count(), 0)
+
+    def test_postponed_before_it_was_under_way_calls_it_off_and_scheduled_takes_that_back(self):
+        self.run_day(self.POSTPONED, self.now)
+        ev = self.event()
+        self.assertEqual((ev.espn_called_off, ev.espn_called_off_at), (SOURCE_GAME_POSTPONED, self.now))
+        self.assertEqual(SportsSourceOutcome.query.one().outcome, SOURCE_GAME_POSTPONED)
+        self.run_day(('STATUS_SCHEDULED', 'pre', False), self.now + timedelta(hours=1))
+        self.assertIsNone(self.event().espn_called_off)
+
+    def test_a_game_already_under_way_is_never_called_off(self):
+        self.run_day(self.IN, self.now)
+        self.run_day(self.POSTPONED, self.now + timedelta(minutes=20))
+        self.assertIsNone(self.event().espn_called_off)
+
+    def test_a_called_off_game_stands_a_day_then_nothing_acts_on_it(self):
+        self.run_day(self.POSTPONED, self.now)
+        state = SportsSourceState.query.filter_by(source='espn').one()
+        state.planned_at = None
+        db.session.commit()
+        sports_espn._plan_if_due(self.now + timedelta(hours=27), sports_data.load_config())
+        self.assertIsNone(self.event().espn_called_off)
+
+    def test_a_held_on_or_called_off_game_has_its_recordings_follow_at_once(self):
+        with patch('app.sports_follow.follow_guarded') as follow:
+            self.run_day(self.IN, self.now)
+            self.assertEqual(follow.call_count, 1)
+            self.run_day(self.FINAL, self.now + timedelta(minutes=20))
+            self.assertEqual(follow.call_count, 1)
+
+    def test_every_call_is_counted_by_its_kind(self):
+        self.run_day(self.IN, self.now)
+        row = self.rows()[f'espn:{self.league_id}:20990302']
+        row.live_due = True
+        db.session.commit()
+        self.run_day(self.IN, self.now + timedelta(minutes=20))
+        counts = {c.kind: c.calls for c in SportsSourceCallDay.query.all()}
+        self.assertEqual(counts, {SOURCE_CALL_SCHEDULE: 1, SOURCE_CALL_LIVE: 1})
+        self.assertFalse(self.rows()[f'espn:{self.league_id}:20990302'].live_due)
+
+    def recording(self, stop, status='IN_PROGRESS'):
+        db.session.add(Recording(name='Kings', url='http://example.test/1', start_time=self.start, stop_time=stop,
+                                 status=status, sports_record_tsdb_id=5001))
+        db.session.commit()
+
+    def arm(self, when):
+        sports_espn.arm_live(when, sports_data.load_config())
+        return self.rows()
+
+    def test_a_game_a_recording_holds_is_read_early_near_its_end(self):
+        self.run_day(self.IN, self.now - timedelta(minutes=30))
+        self.recording(self.now + timedelta(minutes=25))
+        target = f'espn:{self.league_id}:20990302'
+        self.assertFalse(self.arm(self.now)[target].live_due, 'not yet near its end')
+        rows = self.arm(self.now + timedelta(minutes=16))
+        self.assertEqual(rows[target].next_due_at, self.now + timedelta(minutes=16))
+        self.assertTrue(rows[target].live_due)
+
+    def test_a_tv_guide_recording_does_not_set_when_espn_is_asked(self):
+        """Only a recording the follow pass moves holds the reads: a TV Guide one linked to the game
+        never ends later."""
+        from app.database import RecordingSports
+        self.run_day(self.IN, self.now - timedelta(minutes=30))
+        self.recording(self.now + timedelta(minutes=50))
+        guide = Recording(name='Kings', url='http://example.test/2', start_time=self.start,
+                          stop_time=self.now + timedelta(minutes=5), status='IN_PROGRESS')
+        db.session.add(guide)
+        db.session.flush()
+        db.session.add(RecordingSports(recording_id=guide.id, tsdb_event_id=5001, league_name='Pretend League',
+                                       event_name='x', strength='strong', airing='first', reason='x',
+                                       linked_at=self.now, updated_at=self.now))
+        db.session.commit()
+        self.assertFalse(self.arm(self.now)[f'espn:{self.league_id}:20990302'].live_due)
+
+    def test_a_league_no_longer_asked_forgets_what_espn_said(self):
+        from app.database import SportsFollow
+        self.run_day(self.IN, self.now)
+        SportsFollow.query.filter_by(league_id=self.league_id).delete()
+        sports_espn._state().planned_at = None
+        db.session.commit()
+        sports_espn._plan_if_due(self.now + timedelta(minutes=5), sports_data.load_config())
+        self.assertIsNone(self.event().espn_on_until)
+
+    def test_nothing_acting_on_it_is_never_read_early(self):
+        self.run_day(self.IN, self.now - timedelta(minutes=30))
+        self.recording(self.now + timedelta(minutes=5), status='COMPLETED')
+        row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
+        self.assertFalse(row.live_due)
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+
+    def test_a_day_read_in_the_last_10_minutes_is_not_read_again(self):
+        self.run_day(self.IN, self.now - timedelta(minutes=5))
+        self.recording(self.now + timedelta(minutes=5))
+        row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
+        self.assertFalse(row.live_due)
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+
+    def test_a_game_espn_says_is_over_is_never_read_early(self):
+        self.run_day(self.FINAL, self.now - timedelta(minutes=30))
+        self.recording(self.now + timedelta(minutes=5))
+        row = self.arm(self.now)[f'espn:{self.league_id}:20990302']
+        self.assertFalse(row.live_due)
+        self.assertGreater(row.next_due_at, self.now + timedelta(hours=12))
+
+    def test_a_game_on_last_nights_list_asks_that_day_and_the_plan_leaves_it_due(self):
+        """A game ESPN files under yesterday's Eastern day, still on after midnight."""
+        last_night = datetime(2099, 3, 2, 3, 30)
+        ev = self.event()
+        ev.start_at = last_night
+        db.session.commit()
+        self.run_day(self.IN, self.now - timedelta(minutes=30), day='20990301', start=last_night)
+        self.recording(self.now + timedelta(minutes=5))
+        target = f'espn:{self.league_id}:20990301'
+        self.assertEqual(self.arm(self.now)[target].next_due_at, self.now)
+        state = SportsSourceState.query.filter_by(source='espn').one()
+        state.planned_at = None
+        db.session.commit()
+        sports_espn._plan_if_due(self.now, sports_data.load_config())
+        self.assertEqual(self.rows()[target].next_due_at, self.now)
+
+    def test_off_for_the_league_or_the_install_forgets_what_espn_said(self):
+        self.run_day(self.IN, self.now)
+        sports_espn.set_league_enabled(self.league_id, False, sports_data.load_config())
+        self.assertIsNone(self.event().espn_on_until)
+        sports_espn.set_league_enabled(self.league_id, True, sports_data.load_config())
+        self.run_day(self.IN, self.now + timedelta(minutes=20))
+        self.assertIsNotNone(self.event().espn_on_until)
+        self.t.sandbox_config({'sports_data': {'espn_enabled': False}})
+        self.assertIsNone(sports_espn.tick(self.now + timedelta(minutes=30), sports_data.load_config()))
+        self.assertIsNone(self.event().espn_on_until)
+
+    def test_outcomes_and_counts_are_kept_90_days_and_go_with_their_league(self):
+        self.run_day(self.IN, self.now)
+        self.run_day(self.FINAL, self.now + timedelta(minutes=20))
+        sports_espn.prune(self.now + timedelta(days=89), 30)
+        db.session.commit()
+        self.assertEqual((SportsSourceOutcome.query.count(), SportsSourceCallDay.query.count()), (1, 1))
+        sports_espn.prune(self.now + timedelta(days=91), 30)
+        db.session.commit()
+        self.assertEqual((SportsSourceOutcome.query.count(), SportsSourceCallDay.query.count()), (0, 0))
+        self.run_day(self.IN, self.now + timedelta(days=91))
+        self.run_day(self.FINAL, self.now + timedelta(days=91, minutes=20))
+        self.assertEqual(SportsSourceOutcome.query.count(), 1)
+        sports_data.delete_league(self.league_id)
+        db.session.expire_all()
+        self.assertEqual(SportsSourceOutcome.query.count(), 0)
 
 
 class PageTests(EspnCase):

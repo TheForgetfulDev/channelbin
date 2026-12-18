@@ -6330,6 +6330,63 @@ def _m189_sports_sources(conn, cur):
     conn.commit()
 
 
+def _m190_espn_kept_on(conn, cur):
+    """A game ESPN says is still on keeps recording (DESIGN-sports-data.md 19.12, dev/changelog/2081):
+    what ESPN's tied game says copied onto sports_events, when each source game was seen under way,
+    the live mark on a queue row, and two add-only tables kept for a month's review, each game's
+    outcome and each day's call count. New tables and nullable or defaulted columns, nothing
+    backfilled, so every statement is guarded and the step re-runs from the top."""
+    cur.executescript("""
+        CREATE TABLE IF NOT EXISTS sports_source_outcomes (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            source_id VARCHAR(32) NOT NULL,
+            session VARCHAR(32) DEFAULT '' NOT NULL,
+            league_id INTEGER NOT NULL,
+            outcome VARCHAR(16) NOT NULL,
+            written_at DATETIME NOT NULL,
+            tsdb_event_id INTEGER,
+            source_start DATETIME NOT NULL,
+            tsdb_start DATETIME,
+            guide_start DATETIME,
+            listing_end DATETIME,
+            on_first_seen DATETIME,
+            on_last_seen DATETIME,
+            seen_before DATETIME,
+            over_seen DATETIME NOT NULL,
+            on_until DATETIME,
+            recorded BOOLEAN DEFAULT 0 NOT NULL,
+            carried BOOLEAN DEFAULT 0 NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_sports_source_outcomes_game UNIQUE (source, source_id, session, outcome)
+        );
+        CREATE TABLE IF NOT EXISTS sports_source_call_days (
+            id INTEGER NOT NULL,
+            source VARCHAR(16) NOT NULL,
+            day DATE NOT NULL,
+            kind VARCHAR(16) NOT NULL,
+            calls INTEGER DEFAULT 0 NOT NULL,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_sports_source_call_days UNIQUE (source, day, kind)
+        );
+    """)
+    columns = (
+        ('sports_events', 'espn_on_seen_at', 'ALTER TABLE sports_events ADD COLUMN espn_on_seen_at DATETIME'),
+        ('sports_events', 'espn_on_until', 'ALTER TABLE sports_events ADD COLUMN espn_on_until DATETIME'),
+        ('sports_events', 'espn_called_off', 'ALTER TABLE sports_events ADD COLUMN espn_called_off VARCHAR(16)'),
+        ('sports_events', 'espn_called_off_at', 'ALTER TABLE sports_events ADD COLUMN espn_called_off_at DATETIME'),
+        ('sports_source_games', 'on_first_seen', 'ALTER TABLE sports_source_games ADD COLUMN on_first_seen DATETIME'),
+        ('sports_source_games', 'on_last_seen', 'ALTER TABLE sports_source_games ADD COLUMN on_last_seen DATETIME'),
+        ('sports_source_fetches', 'live_due',
+         'ALTER TABLE sports_source_fetches ADD COLUMN live_due BOOLEAN NOT NULL DEFAULT 0'),
+    )
+    for table, column, statement in columns:
+        if (cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                and not _has_column(cur, table, column)):
+            cur.execute(statement)
+    conn.commit()
+
+
 def _m188_standing_index_lineups(conn, cur):
     """channels: ix_channels_standing also holds lineup_place, stream_carried and
     provider_channel_id, the columns the standing breakdown reads once an owner has a
@@ -6815,6 +6872,8 @@ SCHEMA_MIGRATIONS = [
           'breakdown again once a lineup exists', _m188_standing_index_lineups),
     (189, 'sports_source_games, _teams, _fetches, _state + sports_leagues.espn_enabled: ESPN\'s '
           'copy of a followed league\'s games beside TheSportsDB\'s', _m189_sports_sources),
+    (190, 'sports_events.espn_on_* + espn_called_off*, sports_source_outcomes, _call_days: a game ESPN '
+          'says is still on keeps recording', _m190_espn_kept_on),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

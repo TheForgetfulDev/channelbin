@@ -169,6 +169,43 @@ class EventTimesTests(unittest.TestCase):
         self.assertEqual(st.kickoff(event(guide_start=None), rule(st.GO_GUIDE), NEAR), TSDB)
 
 
+class KeptOnTests(unittest.TestCase):
+    """A game ESPN says is still on (dev/changelog/2081): kept_on() holds a listing's end to
+    espn_on_until, never earlier, at most MAX_DELAY past it, under every answer; a replay is never
+    held; Cover both's two windows hold only the later one."""
+
+    def test_kept_on(self):
+        self.assertEqual(st.kept_on(event(), STOP), STOP)
+        self.assertEqual(st.kept_on(event(espn_on_until=STOP - H), STOP), STOP)
+        self.assertEqual(st.kept_on(event(espn_on_until=STOP + 40 * M), STOP), STOP + 40 * M)
+        self.assertEqual(st.kept_on(event(espn_on_until=STOP + 9 * H), STOP), STOP + 6 * H)
+
+    def test_every_answer_holds_the_game_s_own_listing(self):
+        ev = event(start_at=SEVEN, espn_on_until=STOP + 40 * M)
+        for go_by in st.GO_BY:
+            self.assertEqual(st.event_windows(SEVEN, STOP, ev, rule(go_by), NEAR), [(SEVEN, STOP + 40 * M)], go_by)
+
+    def test_a_replay_is_not_held(self):
+        ev = event(start_at=SEVEN, espn_on_until=STOP + 40 * M)
+        replay = SEVEN + 8 * H
+        self.assertEqual(st.event_windows(replay, replay + 3 * H, ev, rule(st.GO_TSDB), NEAR),
+                         [(replay, replay + 3 * H)])
+
+    def test_cover_both_holds_only_the_later_window(self):
+        ev = event(start_at=SEVEN + 3 * H, espn_on_until=SEVEN + 6 * H)
+        wins = st.event_windows(SEVEN, SEVEN + 2 * H, ev, rule(st.GO_BOTH), NEAR)
+        self.assertEqual(wins, [(SEVEN, SEVEN + 2 * H), (SEVEN + 3 * H, SEVEN + 6 * H)])
+
+    def test_cover_both_holds_the_window_espn_saw_the_game_in(self):
+        ev = event(start_at=SEVEN + 3 * H, espn_on_until=SEVEN + 2 * H + 30 * M, espn_on_seen_at=SEVEN + 2 * H)
+        wins = st.event_windows(SEVEN, SEVEN + 2 * H, ev, rule(st.GO_BOTH), NEAR)
+        self.assertEqual(wins, [(SEVEN, SEVEN + 2 * H + 30 * M), (SEVEN + 3 * H, SEVEN + 5 * H)])
+
+    def test_called_off(self):
+        self.assertIsNone(st.called_off(event()))
+        self.assertEqual(st.called_off(event(espn_called_off='canceled')), 'canceled')
+
+
 class StoredAnswersTests(unittest.TestCase):
     """The answers in config.yaml: the default, a league's own, and what a bad value falls back to."""
 
