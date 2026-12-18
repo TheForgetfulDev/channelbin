@@ -256,7 +256,7 @@ class FrameFindingsTests(_Page):
         block = css.split('@media (max-width: 960px) and (max-height: 500px) {\n  .page-actbar', 1)[1].split('\n}', 1)[0]
         for rule in ('.page-head.ph-detail { flex-wrap: nowrap;',
                      '.page-head.ph-detail .ph-chips { flex-wrap: nowrap; overflow-x: auto;',
-                     '#rec-tiles .mtile > .icon-tile, #rec-tiles .mtile .m-s { display: none; }'):
+                     '.detail-tiles .mtile > .icon-tile, .detail-tiles .mtile .m-s { display: none; }'):
             self.assertIn(rule, block)
 
 

@@ -116,14 +116,14 @@ class GuideSentenceTests(_DetailPage):
         seed.make_group(name='Fox Sports 1', members=[ch], in_guide=True)
         self.healthy(ch)
         body = self.page(ch)
-        self.assertNotIn('Not in the TV Guide.', body)
+        self.assertNotIn('>Not in the TV Guide</span>', body)
         self.assertIn('No guide row of its own', body)
         self.assertIn('through Fox Sports 1', body)
 
     def test_a_channel_in_the_guide_only_by_its_own_row_reads_as_before(self):
         ch = self.channel(in_guide=True)
         self.healthy(ch)
-        self.assertIn('In the guide and recordable.', self.page(ch))
+        self.assertIn('>In the guide and recordable</span>', self.page(ch))
 
     def test_both_at_once_says_both(self):
         ch = self.channel(in_guide=True)
@@ -137,7 +137,7 @@ class GuideSentenceTests(_DetailPage):
         the guide" unsayable."""
         ch = self.channel()
         self.healthy(ch)
-        self.assertIn('Not in the TV Guide.', self.page(ch))
+        self.assertIn('>Not in the TV Guide</span>', self.page(ch))
 
 
 class GroupChipTests(_DetailPage):
@@ -179,7 +179,7 @@ class GuideToggleCopyTests(_DetailPage):
         seed.make_group(name='Fox Sports 1', members=[ch], in_guide=True)
         db.session.commit()
         body = self.page(ch)
-        self.assertIn('+ Add to Guide', body)
+        self.assertIn('>Add to Guide</button>', body)
         self.assertIn('already in the guide through Fox Sports 1', body)
 
     def test_remove_from_guide_says_the_listings_survive_through_the_group(self):

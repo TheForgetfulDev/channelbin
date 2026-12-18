@@ -2145,17 +2145,17 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .page-head.ph-detail .ph-chips > * { flex: none; }
   .page-head.ph-detail .page-lede { margin-top: 2px; font-size: var(--fs-sm); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
   .notice-banner .banner-parts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
-  /* A recording's banner is one short line there: the title, then its facts scrolling beside it,
-     so the tabs and the top of the first card clear the tab bar (dev/changelog/2095). */
-  #status-strip-slot .notice-banner { flex-wrap: nowrap; gap: 10px; padding: 6px 12px 6px 15px; margin-bottom: 8px; }
-  #status-strip-slot .notice-banner-body { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-  #status-strip-slot .notice-banner-title { flex: 0 1 auto; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #status-strip-slot .banner-parts { margin-top: 0; min-width: 0; }
-  /* A recording's big numbers as a short strip: the label beside the number, no icon or line
-     under it (the Details card has them). */
-  #rec-tiles .mtile { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; }
-  #rec-tiles .mtile > .icon-tile, #rec-tiles .mtile .m-s { display: none; }
-  #rec-tiles .mtile .m-v { font-size: var(--fs-lg); }
+  /* A detail page's banner is one short line there: the title, then its facts scrolling beside
+     it, so the tabs and the top of the first card clear the tab bar (dev/changelog/2095). */
+  .detail-banners .notice-banner { flex-wrap: nowrap; gap: 10px; padding: 6px 12px 6px 15px; margin-bottom: 8px; }
+  .detail-banners .notice-banner-body { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+  .detail-banners .notice-banner-title { flex: 0 1 auto; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail-banners .banner-parts { margin-top: 0; min-width: 0; }
+  /* A detail page's big numbers as a short strip: the label beside the number, no icon or line
+     under it (the cards below have them). */
+  .detail-tiles .mtile { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; }
+  .detail-tiles .mtile > .icon-tile, .detail-tiles .mtile .m-s { display: none; }
+  .detail-tiles .mtile .m-v { font-size: var(--fs-lg); }
 }
 
 
@@ -3253,7 +3253,6 @@ th.gd-c-part { text-align: center; }
   font-size: var(--fs-2xl); font-weight: 700; color: var(--text);
   background: var(--bg3); border: 1px solid var(--border);
 }
-.acct-bar { width: 4px; height: 46px; border-radius: 999px; flex-shrink: 0; }
 .cd-name { font-size: var(--fs-3xl); font-weight: 600; }
 .cd-meta { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin-top: 3px; font-size: var(--fs-md); color: var(--text-muted); }
 .cd-meta .badge { font-size: var(--fs-xs); padding: 1px 8px; }
@@ -3549,8 +3548,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 }
 .mtile:has(> .icon-tile) { grid-template-columns: auto minmax(0, 1fr); }
 .mtile > .icon-tile { grid-row: span 3; align-self: start; }
-.mtile[data-href], .mtile[data-scroll], .mtile[data-quick] { cursor: pointer; }
-.mtile[data-href]:hover, .mtile[data-scroll]:hover, .mtile[data-quick]:hover { background: var(--bg2); }
+.mtile[data-href], .mtile[data-scroll], .mtile[data-quick], .mtile[data-tab-go] { cursor: pointer; }
+.mtile[data-href]:hover, .mtile[data-scroll]:hover, .mtile[data-quick]:hover,
+.mtile[data-tab-go]:hover { background: var(--bg2); }
 .mtile.warn { border-color: rgba(var(--warn-rgb), .45); background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg1); }
 .mtile.bad { border-color: rgba(var(--bad-rgb), .45); background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg1); }
 .mtile .m-v {

@@ -16,7 +16,11 @@ const tabs = (active) => ['a', 'b', 'c', 'd', 'e'].map((id) =>
   `<button class="tab${id === active ? ' active' : ''}" data-tab="${id}">${id}</button>`).join('');
 const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></head><body>
   <nav class="tabs" id="plain">${tabs('d')}</nav>
-  <nav class="tabs" id="addr">${tabs('a')}</nav>
+  <nav class="tabs" id="addr">${tabs('c')}</nav>
+  <nav class="tabs" id="go">${tabs('a')}</nav>
+  <div class="mtile" id="tile" data-tab-go="c" data-tab-scroll="#card-c" role="button" tabindex="0"><span id="tile-in">3</span></div>
+  <a id="chip" href="?view=d" data-tab-go="d">On 2 accounts</a>
+  <div id="card-c"></div>
 </body></html>`;
 
 const errors = [];
@@ -76,7 +80,40 @@ out.addrAfterB = { ...state(addr), search: w.location.search, length: w.history.
 w.history.back();
 await new Promise((r) => setTimeout(r, 50));
 out.addrAfterBack = { ...state(addr), search: w.location.search };
-out.picked = picked;
+out.picked = picked.slice();
 out.ariaSelected = Array.from(addr.querySelectorAll('.tab')).map((t) => t.getAttribute('aria-selected'));
+// Back once more, to the address the page opened on, which names no tab: the server chose c
+// for it, so c, not the first tab.
+w.history.back();
+await new Promise((r) => setTimeout(r, 50));
+out.addrBackToLanding = { ...state(addr), search: w.location.search };
+
+// goLinks: an element anywhere carrying data-tab-go chooses its tab.
+const go = d.getElementById('go');
+const goPicked = [];
+const scrolled = [];
+const opened = [];
+d.getElementById('card-c').scrollIntoView = () => scrolled.push('card-c');
+w.scrollTo = () => scrolled.push('top');
+w.open = (url) => { opened.push(url); return {}; };
+w.initTabs(go, { param: 'view', onSelect: (id) => goPicked.push(id), goLinks: true });
+w.initTabs(go, { param: 'view', onSelect: (id) => goPicked.push(id), goLinks: true });
+const click = (el, init = {}) => {
+  const e = new w.MouseEvent('click', { bubbles: true, cancelable: true, ...init });
+  el.dispatchEvent(e);
+  return e.defaultPrevented;
+};
+out.goTile = { prevented: click(d.getElementById('tile-in')) };
+out.goTile.picked = goPicked.slice();
+out.goTile.search = w.location.search;
+out.goTile.scrolled = scrolled.slice();
+out.goChip = { prevented: click(d.getElementById('chip')) };
+out.goChip.picked = goPicked.slice();
+out.goChip.scrolled = scrolled.slice();
+const key = new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+d.getElementById('tile').dispatchEvent(key);
+out.goKey = goPicked.slice();
+out.goCtrlTile = { prevented: click(d.getElementById('tile'), { ctrlKey: true }), opened: opened.slice(), picked: goPicked.slice() };
+out.goCtrlChip = { prevented: click(d.getElementById('chip'), { ctrlKey: true }), opened: opened.slice(), picked: goPicked.slice() };
 
 process.stdout.write(JSON.stringify(out));

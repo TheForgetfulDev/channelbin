@@ -3,17 +3,10 @@
 {% from '_macros.html' import csrf_field %}
 {% block title %}{{ channel.name }} - ChannelBin{% endblock %}
 
-{#  Channel detail page (revamp: dev/mockups/16-channel-detail-revamp.html desktop +
-    20-channel-detail-mobile.html mobile, approved 2026-07-26; rounds logged in
-    dev/changelog/339-342 and 347).
-
-    It deliberately shares the unified group/health-check page's shell - .gd-head,
-    .gd-actionbar, .gd-sections, .gd-setbar, .card - so the two read as one system.
-    Anything with no shared equivalent is styled in style.css under "CHANNEL DETAIL PAGE".
-
-    The header, status bar and the Recovery card are NOT reorderable: they are how you know
-    what you are looking at and what is wrong with it right now. Everything inside
-    #cd-sections is, via the Customize sections modal (static/js/channel-detail.js). #}
+{#  A channel's page (design/standard.md, mockup 102, dev/changelog/2084 to 2086): the header,
+    the banners, four big numbers and five tabs. The header, the banners and the Replacement
+    available card are on every tab: they are how you know what you are looking at and what is
+    wrong with it right now. #}
 
 {% block content %}
 <style>
@@ -50,35 +43,10 @@ tr.cd-inherited td { background: var(--bg2); }
    data, and this button renders either way. */
 .cd-epg-btn .cd-epg-icon { display: none; width: 16px; height: 16px; }
 
-/* The sticky bottom action bar is a phone affordance (9.5) - above the breakpoint the
-   action bar at the top of the page is already within reach. */
-.cd-stickybar { display: none; }
-
 /* On the chip bar the label and value sit on one baseline, so the row's two halves must
    not be a box between them. The note only exists for the mobile row form. */
 .gd-chip-main { display: contents; }
 .gd-chip-note { display: none; }
-
-/* Rows in the sticky bar's actions sheet. The app's .menu-item is styled only inside a
-   .menu popover, and guide.css's .guide-sheet-row is not loaded on a channel with no EPG
-   data, so this sheet carries its own row. */
-.cd-sheet-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 13px 4px;
-  border: 0;
-  border-bottom: 1px solid var(--border-soft);
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-lg);
-  text-align: left;
-  cursor: pointer;
-}
-.cd-sheet-row:last-child { border-bottom: none; }
-.cd-sheet-row:hover { background: var(--bg2); }
 
 /* Add-to-group radio row: same row shape as the shared section-layout list
    (.seclayout-row), but a genuinely different control - a group picker, not a
@@ -158,408 +126,328 @@ tr.cd-inherited td { background: var(--bg2); }
     color: var(--text-faint);
     font-size: var(--fs-xl);
   }
-
-  /* Fixed, not sticky: it must stay reachable regardless of scroll position. The body
-     reserves its height so the last card cannot end up underneath it.
-     duplicated from static/css/style.css .page-actbar - that bar stretches every button
-     equally (flex: 1 1 0 on each), where this one grows a single primary action and keeps the
-     rest, a <form> among them, at their natural width. */
-  .cd-stickybar {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: var(--shell-bottom);
-    z-index: 45;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 11px 14px;
-    background: var(--bg1);
-    border-top: 1px solid var(--border);
-    box-shadow: var(--shadow-bar);
-  }
-  .cd-stickybar .btn { padding: 11px 12px; }
-  .cd-stickybar .cd-sb-grow { flex: 1; }
-  .cd-stickybar .cd-sb-form { display: contents; }
-  body { padding-bottom: 74px; }
-}
-/* The kebab's Preview row exists for the phone sheet only (see the markup); above the phone
-   breakpoint the header button is the one Preview control. Written at the shared rule's own
-   specificity plus one (`.menu button.menu-item` in style.css sets display) - a bare
-   `.cd-phone-only` loses that cascade and the row shows on desktop, which is what the
-   browser verification of dev/changelog/1018 caught. */
-@media (min-width: 961px) {
-  .menu button.menu-item.cd-phone-only { display: none; }
 }
 </style>
 
-{# The channel's name is the page's one heading and the way back sits above it, the recording
-   page's shape (DESIGN.md 3.10). A "Channel Search" h1 (the page is Search since dev/changelog/1363) read as the page's title to both
-   first-time testers, even arriving from the guide (dev/changelog/1289). #}
-<a class="back" href="{{ url_for('channels.channel_browser') }}">{{ icon('back') }} Search</a>
-
-{# ── Header ─────────────────────────────────────────────────────────────── #}
-<div class="gd-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      {% if logo_url %}
-      <img src="{{ logo_url }}" class="ch-logo-lg" alt=""
-           onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-      {% endif %}
-      <div class="ch-logo-lg-fallback" {% if logo_url %}style="display:none"{% endif %}>
-        {{ (carriers.lineup.name if carriers.lineup else channel.name)[0] | upper }}
-      </div>
-      <div class="acct-bar" style="background: {{ channel.account.color }}"></div>
-      <div>
-        {# A channel a lineup names is shown under that name everywhere; this account's own
-           name for it is said beside it (DESIGN-provider-lineups.md 7.1). #}
-        <h1 class="cd-name">{{ carriers.lineup.name if carriers.lineup else channel.name }}</h1>
-        <div class="cd-meta">
-          {% if carriers.lineup %}
-          <span class="badge b-neutral tip-plain"
-                data-tip="Named by a lineup.&#10;The lineup &quot;{{ carriers.lineup.lineup }}&quot; lists this channel as &quot;{{ carriers.lineup.name }}&quot;{% for item in carriers.lineup.listings if item.category %}{% if loop.first %}, in:&#10;{% endif %}{{ item.category }}{% if item.name != carriers.lineup.name %} (as &quot;{{ item.name }}&quot;){% endif %}&#10;{% endfor %}&#10;{{ channel.account.name }} calls it &quot;{{ channel.name }}&quot;.">Lineup: {{ carriers.lineup.lineup }}</span>
-          {% elif carriers.in_lineup is sameas false %}
-          <span class="badge b-neutral tip-plain"
-                data-tip="Not in a lineup.&#10;None of this provider's lineups lists this stream. It plays and records like any other. Searches and pickers leave it out unless they show channels outside your lineups.">Not in a lineup</span>
-          {% endif %}
-          {# The owning account is a link, not text - same macro and same cross-entity
-             pattern the recording detail header uses (dev/changelog/1046). Unguarded on
-             purpose: account_id is NOT NULL and deleting an account cascades its channels
-             away, so a channel always has one - the same assumption .acct-bar above makes. #}
-          {{ m.account_pill(channel.account.name, url_for('accounts.account_detail', account_id=channel.account.id), channel.account.color, tip='From account "' ~ channel.account.name ~ '" - click for the account page.') }}
-          {% if channel.category_name %}
-          <span class="text-faint">&middot;</span>
-          <span>{{ channel.category_name }}</span>
-          {% endif %}
-          {% if final_health_score is not none %}
-          {% set hs_early = channel.health_score_sample_count < 3 %}
-          <span class="h-mini {{ final_health_score | health_css(health_bands) }}{{ ' hs-early' if hs_early }} tip-plain"
-                data-tip="Channel health {{ final_health_score }}{{ ', early' if hs_early }}.&#10;Lifetime 0-100 quality score from this channel's tests, recordings and IPTV output plays. {{ channel.health_score_sample_count }} observation{{ 's' if channel.health_score_sample_count != 1 else '' }}{{ ', too few to rely on yet' if hs_early }}.">{{ icon('health-score') }} {{ final_health_score }}</span>
-          {% endif %}
-          {% if channel.in_guide %}
-          <span class="badge b-done tip-plain"
-                data-tip="In Guide.&#10;This channel renders as a TV Guide row of its own and can be scheduled for recording.">In Guide</span>
-          {% endif %}
-          {# Two SEPARATE facts, never one merged badge: a channel can have its own guide
-             row, or reach the guide through a group's row, or both at once. Joining a
-             group stopped hiding a channel's own row in dev/changelog/751, so both being
-             true is now an ordinary state rather than an impossible one. #}
-          {% if guide_via_groups %}
-          <span class="badge b-auto tip-plain"
-                data-tip="In the guide through a group.&#10;{{ 'This channel has no guide row of its own, but its' if not channel.in_guide else 'As well as its own row, this channel&#39;s' }} listings reach the TV Guide through {{ 'this group, which has a row of its own' if guide_via_groups | length == 1 else 'these groups, each of which has a row' }}:&#10;{% for g in guide_via_groups %}{{ g.name }}&#10;{% endfor %}">In guide via {{ guide_via_groups[0].name }}{% if guide_via_groups | length > 1 %} +{{ guide_via_groups | length - 1 }}{% endif %}</span>
-          {% endif %}
-          {# The provider channel's two states, both named: carried by some subscription, or
-             by none (dev/changelog/2030). #}
-          {% if not carriers.carried %}
-          <span class="badge b-warn tip-plain"
-                data-tip="Not on your accounts.&#10;None of your accounts lists this stream right now, so nothing opens it: a recording waits, and a health check, a preview or an IPTV output play is skipped and says so. It works again by itself when a sync lists it.">Not on your accounts</span>
-          {% elif carriers.total > 1 %}
-          <a class="badge b-neutral tip-plain" href="#cd-carriers"
-             data-tip="One stream, {{ carriers.total }} ways to reach it.&#10;{{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }} this stream. See Accounts that carry it.">On {{ carriers.accounts }} account{{ '' if carriers.accounts == 1 else 's' }}</a>
-          {% endif %}
-          {% if lifecycle_state == 'missing' %}
-          <span class="badge b-warn tip-plain"
-                data-tip="Missing from the feed.&#10;{{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}. {% if channel.stream_carried %}Another of your accounts still lists the stream, so it is opened there.{% else %}Nothing opens it until a sync lists it again.{% endif %}">Missing since {{ lifecycle_since | local_date }}</span>
-          {% endif %}
-          {% if lifecycle_state == 'new' %}
-          <span class="badge b-auto tip-plain"
-                data-tip="New channel.&#10;First appeared in {{ channel.account.name }}'s synced feed on {{ lifecycle_since | local_date }}.">New</span>
-          {% endif %}
-          {% if not_normalizable %}
-          <span class="badge b-warn tip-plain"
-                data-tip="Not normalized.&#10;URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.">Not normalized</span>
-          {% endif %}
-          {# Memberships: a channel group and a health check are separate things, so two
-             chip kinds rather than one pile (dev/changelog/323). #}
-          {# The in-guide ones are marked, so which groups put this channel in the guide is
-             readable without hovering the badge above - deliberate, see dev/changelog/759.
-             A group is only in the guide if its own flag says so - being a group is not
-             enough, and the un-marked chips are groups that render no row at all. #}
-          {% for g in channel_kind_groups %}
-          <a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}" class="mem-chip grp{{ ' grp-guided' if g.in_guide }} tip-plain"
-             data-tip="Channel group &quot;{{ g.name }}&quot;.&#10;{{ 'In the TV Guide: it renders one row, filled by whichever member is serving it, and this channel is one of them.' if g.in_guide else 'Not in the TV Guide - it renders no row. Recordings from it pick its best-scoring member and fail over.' }} Click to open it."><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}{% if g.in_guide %} <span class="mc-mark">{{ icon('ok') }}</span>{% endif %}</a>
-          {% endfor %}
-          {% for job in health_checks %}
-          <a href="{{ url_for('channels.health_check_detail', job_id=job.id) }}" class="mem-chip chk tip-plain"
-             data-tip="Health check &quot;{{ job.name }}&quot;.&#10;Tests this channel on a schedule to confirm it still plays. Never appears in the guide, never records. Click to open it."><span class="mc-glyph">{{ icon('health-check') }}</span> {{ job.name }}</a>
-          {% endfor %}
-          {% if channel.notes %}
-          <span class="note-indicator tip-plain" data-tip="This channel has a note.&#10;{{ channel.notes }}">{{ icon('note') }}</span>
-          {% endif %}
-        </div>
-      </div>
-    </div>
-  </div>
-  <div class="gd-dates">
-    Added {{ channel.created_at | local_date if channel.created_at else '--' }}<br>
-    Synced {{ channel.last_seen_at | local_time if channel.last_seen_at else 'never' }}
-  </div>
-</div>
-
-{# ── Status / action bar ────────────────────────────────────────────────
-     Every state is named explicitly - no trailing else renders a real state, or the
-     next one added lands in it silently (CLAUDE.md, defect-class rules).
-     #cd-statusbar, and the Health, Activity Timeline and Test History cards, are swapped for
-     a fresh render whenever the health-check signature it carries moves
-     (channel-detail.js, dev/changelog/1158). #}
-{# What tests it next, for the two states no test has reached yet: a channel the guide's
-   own check enrolled read "never health-tested" beside a Testing chip naming that check
-   (dev/changelog/1271). #}
+{# What tests it next, for the two states no test has reached yet: a channel the guide's own
+   check enrolled read "never health-tested" beside a chip naming that check (dev/changelog/1271). #}
 {% set next_test_sentence -%}
 {% if next_check %}"{{ next_check[0].name }}" will test it {{ next_check[1] }}.
 {%- elif health_checks %}It is in "{{ health_checks[0].name }}", which has no schedule, so nothing tests it on its own.
 {%- else %}No health check includes it; Test now checks it once.{% endif %}
 {%- endset %}
 {# The newest test row is a FAILED placeholder until the test finishes
-   (channel_tester.py::_finalize_test), so while it runs the Health card and both Test buttons
-   say so rather than reading the placeholder as a test that measured nothing
-   (dev/changelog/1289). #}
+   (channel_tester.py::_finalize_test), so while it runs the page says so rather than reading
+   the placeholder as a test that measured nothing (dev/changelog/1289). #}
 {% set testing_now = latest_test is not none and latest_test.id == in_progress_test_id %}
-{# Replacements (DESIGN-channel-successors.md section 9): replaced, then missing, then not in
-   the last sync - three facts, each named, ahead of the health states. #}
+{# Replacements (DESIGN-channel-successors.md section 9): replaced, then missing, then not in the
+   last sync - three facts, each named, ahead of the health states. #}
 {% set sr = succession.replaced_by %}
 {% set offer = succession.offer %}
-<div class="gd-actionbar" id="cd-statusbar" data-hc-sig="{{ hc_sig }}">
-  {% if sr %}
-  <span class="badge b-auto">Replaced</span>
-  <span class="gd-ab-msg">
-    Replaced by {% if sr.new %}<a href="{{ url_for('channels.channel_detail', channel_id=sr.new.id) }}">{{ sr.new.name }}</a> on {{ sr.new.account.name if sr.new.account else 'a deleted account' }}{% else %}a deleted channel{% endif %}, {{ sr.accepted_at | local_date }}.
-    {% if sr.carried %}It brought over {{ sr.carried | join(', ') }}.{% endif %}
-    This channel keeps its recordings and tests.
-  </span>
-  {% elif lifecycle_state == 'missing' %}
-  <span class="badge b-warn">Missing from feed</span>
-  <span class="gd-ab-msg">
-    {{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}.
-    {% if offer and offer.matches %}The same stream is listed again - see Replacement available below.
-    {% elif channel.stream_carried %}Another of your accounts still lists the stream, so it is opened there.{% else %}Nothing opens it until a sync lists it again.{% endif %}
-  </span>
-  {% elif offer is not none %}
-  <span class="badge b-warn">Not in last sync</span>
-  <span class="gd-ab-msg">
-    {{ channel.account.name }}'s last sync did not list this channel.
-    {% if offer.matches %}The same stream is listed again - see Replacement available below.
-    {% else %}The stored URL may still play, but nothing updates it.{% endif %}
-  </span>
-  {% elif latest_test is none and final_health_score is none %}
-  <span class="badge b-abort">Never tested</span>
-  <span class="gd-ab-msg">No health test or recording has ever observed this channel, so it has no score. {{ next_test_sentence }}</span>
-  {% elif latest_test is none %}
-  <span class="badge b-auto">Scored from recordings</span>
-  {% set n_obs = channel.health_score_sample_count or 0 %}
-  {% set n_recs = health_rollback.recordings %}
-  <span class="gd-ab-msg">Not health-tested yet. Its score comes from {{ n_obs }} observation{{ 's' if n_obs != 1 else '' }}{% if n_recs %} made during {{ n_recs }} recording{{ 's' if n_recs != 1 else '' }}{% else %} made while recording{% endif %}. {{ next_test_sentence }}</span>
-  {% elif latest_test.id == in_progress_test_id %}
-  {{ m.status_badge('b-running', 'Testing now', pulse=true) }}
-  <span class="gd-ab-msg">A health check started {{ latest_test.test_started_at | local_time }} is still running.</span>
-  {% elif latest_test.status == TEST_STATUS.COMPLETED and not latest_test.error_detail %}
-  <span class="badge b-done">Healthy</span>
-  {# All four guide states named explicitly - own row, group's row, both, neither. The
-     two-state version read Channel.in_guide alone and so told a channel whose listings
-     were on screen through its group that it was "Not in the TV Guide"
-     (dev/docs/BUGS.md 2026-08-20, dev/changelog/759). #}
-  <span class="gd-ab-msg">
-    Last tested {{ latest_test.test_started_at | local_time }} &middot; passed.
-    {% if channel.in_guide and guide_via_groups %}
-    In the guide as its own row and through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}; recordable.
-    {% elif channel.in_guide %}
-    In the guide and recordable.
-    {% elif guide_via_groups %}
-    No guide row of its own - its listings are in the guide through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}.
-    {% else %}
-    Not in the TV Guide.
-    {% endif %}
-  </span>
-  {% elif latest_test.status == TEST_STATUS.COMPLETED %}
-  <span class="badge b-warn">Passed with warnings</span>
-  <span class="gd-ab-msg">Last tested {{ latest_test.test_started_at | local_time }} &middot; {{ latest_test.error_detail }}</span>
-  {% elif latest_test.status == TEST_STATUS.FAILED %}
-  <span class="badge b-fail">Failing</span>
-  <span class="gd-ab-msg">Last tested {{ latest_test.test_started_at | local_time }} &middot; {{ latest_test.error_detail or 'the test failed.' }}</span>
-  {% elif latest_test.status == TEST_STATUS.CANCELLED %}
-  <span class="badge b-abort">Last test cancelled</span>
-  <span class="gd-ab-msg">The check running on {{ latest_test.test_started_at | local_time }} was stopped before this channel finished.</span>
-  {% else %}
-  <span class="badge b-abort">{{ latest_test.status | title }}</span>
-  <span class="gd-ab-msg">Last test {{ latest_test.test_started_at | local_time }}.</span>
-  {% endif %}
-  {% if latest_test_copy %}
-  <span class="gd-ab-msg tip-plain" data-tip="Same stream, tested once.&#10;A health check tests each provider stream once. This is the same stream as that copy, and what a test learns about the stream is the same on every account that carries it.">That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream.</span>
-  {% endif %}
+{% set shown_name = carriers.lineup.name if carriers.lineup else channel.name %}
+{#- The button is only ever about this channel's own row, so its label does not change when a
+    group already carries its listings: what changes is that the tooltip stops implying the guide
+    has never heard of it. -#}
+{% set guide_tip -%}
+{% if channel.in_guide %}Remove from Guide.&#10;Stops this channel showing as a guide row{{ ', but its listings stay in the guide through %s.' % guide_via_groups[0].name if guide_via_groups else '.' }} Scheduled recordings are unaffected.{% elif guide_via_groups %}Add to Guide.&#10;Its listings are already in the guide through {{ guide_via_groups[0].name }}. This gives it a TV Guide row of its own as well.{% else %}Add to Guide.&#10;Makes this channel a TV Guide row so programs can be scheduled from it.{% endif %}{% if add_guide_note %} {{ add_guide_note }}{% endif %}
+{%- endset %}
 
-  <div class="gd-ab-actions">
-    {# Guide toggle stays a form post: the route flashes the outcome, which a
-       fire-and-forget fetch would swallow. An add asks first when the stream is already a
-       guide row (data-guide-add, channel-detail.js) and posts `confirm` on Add anyway. #}
-    <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" style="display:inline"{% if not channel.in_guide %} data-guide-add{% endif %}>
-      {{ csrf_field() }}
-      <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
-      <button type="submit" class="btn btn-sm tip-plain"
-              {# The button is only ever about THIS channel's own row, so the label does not
-                 change when a group already carries its listings - what changes is that
-                 the tooltip stops implying the guide has never heard of it. #}
-              data-tip="{% if channel.in_guide %}Remove from Guide.&#10;Stops this channel showing as a guide row{{ ', but its listings stay in the guide through %s.' % guide_via_groups[0].name if guide_via_groups else '.' }} Scheduled recordings are unaffected.{% elif guide_via_groups %}Add to Guide.&#10;Its listings are already in the guide through {{ guide_via_groups[0].name }}. This gives it a TV Guide row of its own as well.{% else %}Add to Guide.&#10;Makes this channel a TV Guide row so programs can be scheduled from it.{% endif %}{% if add_guide_note %} {{ add_guide_note }}{% endif %}">{{ 'Remove from Guide' if channel.in_guide else '+ Add to Guide' }}</button>
-    </form>
-    {# Preview is a look, Test is a measurement: a preview feeds nothing (no score, no row),
-       which is why it is its own verb rather than a mode of Test (DESIGN.md 4). #}
-    <button class="btn btn-sm tip-plain" data-act="preview"
-            data-tip="Preview.&#10;Plays this channel's live stream right here, so you can see it is the right channel and that it plays before a recording relies on it. Holds one of this account's connections while it runs, and gives it up to any recording that needs it.">Preview</button>
-    <button class="btn btn-sm tip-plain" data-act="screenshot"
-            data-tip="Capture screenshot.&#10;Grabs a single frame from the live stream right now, without a full test. Honors this account's connection limit.">Capture screenshot</button>
-    {# Disabled while this channel is being tested: the live refresh redraws this bar when
-       a test starts, and drew the button clickable again mid-test (dev/changelog/1289). #}
-    {% if testing_now %}
-    <button class="btn btn-primary btn-sm tip-plain" data-act="test-now" disabled
-            data-tip="Testing now.&#10;A test of this channel is already running. This page updates itself when it finishes.">{{ icon('test') }} Test now</button>
-    {% else %}
-    <button class="btn btn-primary btn-sm tip-plain" data-act="test-now"
-            data-tip="Test now.&#10;Runs a one-off &quot;does this play right now?&quot; check - a short capture and probe, distinct from a scheduled health check. Honors this account's connection limit.">{{ icon('test') }} Test now</button>
-    {% endif %}
-    <span class="menu-wrap">
-      <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-      {# Memberships are links in the title, so the kebab is actions only. #}
-      <div class="menu" id="cd-kebab">
-        {# Phone only: the sticky bar's sheet is built from this menu, and the bar itself has
-           no room for a fourth button. On desktop Preview is the header button above. #}
-        <button class="menu-item cd-phone-only" data-act="preview">Preview</button>
-        <button class="menu-item" data-act="screenshot">Capture screenshot</button>
-        <button class="menu-item" data-act="add-group">{{ icon('group') }} Add to channel group&hellip;</button>
-        <button class="menu-item" data-act="create-check">{{ icon('health-check') }} Create health check for this channel</button>
-        <div class="sep"></div>
-        <button class="menu-item" data-act="settings">Settings&hellip;</button>
-        <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
-        <div class="sep"></div>
-        {# Hide is its own verb: it is not Remove (which takes an item out of a list) and
-           not Delete (which destroys data). A hidden channel stops being offered anywhere
-           the channel search feeds, and keeps this page, its history and its recordings.
-           All three states are named rather than toggled, so "the user hid it" and "a rule
-           hid it" cannot collapse into one control that means different things.
-           `data-override` is the value posted: null hands the answer back to the rules. #}
-        {% if hide.override is sameas true %}
-        <button class="menu-item" data-act="hide-channel" data-override="null">Un-hide channel</button>
-        {% elif hide.override is sameas false %}
-        <button class="menu-item" data-act="hide-channel" data-override="null">Stop always showing this channel</button>
-        {% else %}
-        <button class="menu-item" data-act="hide-channel" data-override="true">Hide channel</button>
-        {% endif %}
-        {% if offer and offer.matches %}
-        <div class="sep"></div>
-        <button class="menu-item" data-act="replace">{{ icon('replace') }} Replace channel&hellip;</button>
-        {% endif %}
-        {# Offered only while the provider has stopped listing this channel. Deleting one
-           the provider still serves would be undone by the next sync, which upserts on
-           (account_id, stream_id) - see DESIGN-sync-resilience.md 7 and
-           dev/changelog/772. The route re-derives the same condition. #}
-        {% if lifecycle_state == 'missing' %}
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="delete-channel">{{ icon('delete') }} Delete channel&hellip;</button>
-        {% endif %}
-      </div>
-    </span>
+{# The channel's menu (design/standard.md 4.26): one list for the header's menu and the upright
+   phone's bar, so the two never offer different things. The bar's menu starts with Preview,
+   which the header shows as a button. The guide toggle stays a form post (the route flashes
+   the outcome): each surface's button submits the one #cd-guide-form. #}
+{% macro cd_menu(phone=false) -%}
+<div class="menu-wrap">
+  <button type="button" class="btn btn-icon" data-menu aria-label="More for this channel">{{ icon('more') }}</button>
+  <div class="menu{{ ' pop-up' if phone }}"{% if not phone %} id="cd-kebab"{% endif %}>
+    {%- if phone %}
+    <button class="menu-item" data-act="preview">Preview</button>
+    {%- endif %}
+    <button type="submit" form="cd-guide-form" class="menu-item tip-plain" data-tip="{{ guide_tip }}">{{ 'Remove from Guide' if channel.in_guide else 'Add to Guide' }}</button>
+    <button class="menu-item tip-plain" data-act="screenshot" data-tip="Capture screenshot.&#10;Grabs a single frame from the live stream right now, without a full test. Honors this account's connection limit.">Capture screenshot</button>
+    <button class="menu-item" data-act="add-group">{{ icon('group') }} Add to channel group&hellip;</button>
+    <button class="menu-item" data-act="create-check">{{ icon('health-check') }} Create health check for this channel</button>
+    <div class="sep"></div>
+    {#- Hide is its own verb: not Remove (out of a list) and not Delete (destroys data). All
+        three states are named rather than toggled, so "you hid it" and "a rule hid it" cannot
+        collapse into one control. `data-override` is the value posted: null hands the answer
+        back to the rules. #}
+    {%- if hide.override is sameas true %}
+    <button class="menu-item" data-act="hide-channel" data-override="null">Un-hide channel</button>
+    {%- elif hide.override is sameas false %}
+    <button class="menu-item" data-act="hide-channel" data-override="null">Stop always showing this channel</button>
+    {%- else %}
+    <button class="menu-item" data-act="hide-channel" data-override="true">Hide channel</button>
+    {%- endif %}
+    {%- if offer and offer.matches %}
+    <div class="sep"></div>
+    <button class="menu-item" data-act="replace">{{ icon('replace') }} Replace channel&hellip;</button>
+    {%- endif %}
+    {#- Offered only while the provider has stopped listing this channel: deleting one it still
+        serves would be undone by the next sync (DESIGN-sync-resilience.md 7,
+        dev/changelog/772). The route re-derives the same condition. #}
+    {%- if lifecycle_state == 'missing' %}
+    <div class="sep"></div>
+    <button class="menu-item danger" data-act="delete-channel">{{ icon('delete') }} Delete channel&hellip;</button>
+    {%- endif %}
   </div>
 </div>
-{# ── Continues the history of ... (DESIGN-channel-successors.md section 6) ──────────
-     One bar per replacement this channel took, with the link's health switch: the score
-     reads the old channel's history through the link, so turning it off replays the score
-     without it and turning it on brings it back. #}
+{%- endmacro %}
+
+{#- One banner (design/standard.md 4.17): its tone, its icon (or a pulse while a test runs), the
+    title, and its facts on one line. -#}
+{% macro banner(tone, ic, title, id=none) -%}
+<div class="notice-banner notice-banner-{{ tone }}"{% if id %} id="{{ id }}"{% endif %}>
+  {%- if ic == 'pulse' %}<span class="pulse" aria-hidden="true"></span>{% else %}{{ icon(ic) }}{% endif %}
+  <div class="notice-banner-body"><div class="notice-banner-title">{{ title }}</div><div class="banner-parts">{{ caller() }}</div></div>
+</div>
+{%- endmacro %}
+
+{#- A big number (design/standard.md 4.6). `go` is the tab it opens and `scroll` the card it
+    brings into view there. -#}
+{% macro tile(ic, tone, label, value, sub, go=none, scroll=none, warn=false, tip=none) -%}
+<div class="mtile{{ ' warn' if warn }}{{ ' tip-plain' if tip }}"{% if tip %} data-tip="{{ tip }}"{% endif %}{% if go %} data-tab-go="{{ go }}"{% if scroll %} data-tab-scroll="{{ scroll }}"{% endif %} role="button" tabindex="0"{% endif %}>{{ m.icon_tile(ic, tone) }}<div class="m-k">{{ label }}</div><div class="m-v">{{ value }}</div><div class="m-s">{{ sub }}</div></div>
+{%- endmacro %}
+
+
+{# The guide toggle every surface submits. An add asks first when the stream is already a guide
+   row (data-guide-add, channel-detail.js) and posts `confirm` on Add anyway. #}
+<form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" id="cd-guide-form" hidden{% if not channel.in_guide %} data-guide-add{% endif %}>
+  {{ csrf_field() }}
+  <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
+</form>
+
+{# ── Header (design/standard.md 4.1, mockup 102): the back link, the logo on the large tile, the
+   name with the chips under it, the category and dates on one line; Test now and Preview, then
+   the menu. The whole slot is swapped by the live refresh, so a test that starts or ends
+   disables or frees both Test buttons at once. #}
+<div id="cd-head-slot">
+{%- set head_mark %}{{ m.logo_tile(logo_url, head_initials, 'lg') }}{% endset %}
+{%- set head_chips %}
+  {#- A channel a lineup names is shown under that name everywhere; this account's own name for
+      it is said beside it (DESIGN-provider-lineups.md 7.1). -#}
+  {% if carriers.lineup %}
+  <span class="badge b-neutral tip-plain"
+        data-tip="Named by a lineup.&#10;The lineup &quot;{{ carriers.lineup.lineup }}&quot; lists this channel as &quot;{{ carriers.lineup.name }}&quot;{% for item in carriers.lineup.listings if item.category %}{% if loop.first %}, in:&#10;{% endif %}{{ item.category }}{% if item.name != carriers.lineup.name %} (as &quot;{{ item.name }}&quot;){% endif %}&#10;{% endfor %}&#10;{{ channel.account.name }} calls it &quot;{{ channel.name }}&quot;.">Lineup: {{ carriers.lineup.lineup }}</span>
+  {% elif carriers.in_lineup is sameas false %}
+  <span class="badge b-neutral tip-plain"
+        data-tip="Not in a lineup.&#10;None of this provider's lineups lists this stream. It plays and records like any other. Searches and pickers leave it out unless they show channels outside your lineups.">Not in a lineup</span>
+  {% endif %}
+  {#- Unguarded on purpose: account_id is NOT NULL and deleting an account cascades its channels
+      away, so a channel always has one (dev/changelog/1046). -#}
+  {{ m.account_pill(channel.account.name, url_for('accounts.account_detail', account_id=channel.account.id), channel.account.color, tip='From account "' ~ channel.account.name ~ '" - click for the account page.') }}
+  {% if final_health_score is not none %}
+  {% set hs_early = channel.health_score_sample_count < 3 %}
+  <span class="h-mini {{ final_health_score | health_css(health_bands) }}{{ ' hs-early' if hs_early }} tip-plain"
+        data-tip="Channel health {{ final_health_score }}{{ ', early' if hs_early }}.&#10;Lifetime 0-100 quality score from this channel's tests, recordings and IPTV output plays. {{ channel.health_score_sample_count }} observation{{ 's' if channel.health_score_sample_count != 1 else '' }}{{ ', too few to rely on yet' if hs_early }}.">{{ icon('health-score') }} {{ final_health_score }}</span>
+  {% endif %}
+  {% if channel.in_guide %}
+  <span class="badge b-done tip-plain"
+        data-tip="In Guide.&#10;This channel renders as a TV Guide row of its own and can be scheduled for recording.">In Guide</span>
+  {% endif %}
+  {#- Two separate facts, never one merged badge: a channel can have its own guide row, reach the
+      guide through a group's row, or both at once (dev/changelog/751). -#}
+  {% if guide_via_groups %}
+  <span class="badge b-auto tip-plain"
+        data-tip="In the guide through a group.&#10;{{ 'This channel has no guide row of its own, but its' if not channel.in_guide else 'As well as its own row, this channel&#39;s' }} listings reach the TV Guide through {{ 'this group, which has a row of its own' if guide_via_groups | length == 1 else 'these groups, each of which has a row' }}:&#10;{% for g in guide_via_groups %}{{ g.name }}&#10;{% endfor %}">In guide via {{ guide_via_groups[0].name }}{% if guide_via_groups | length > 1 %} +{{ guide_via_groups | length - 1 }}{% endif %}</span>
+  {% endif %}
+  {#- The provider channel's two states, both named: carried by some account, or by none
+      (dev/changelog/2030). -#}
+  {% if not carriers.carried %}
+  <span class="badge b-warn tip-plain"
+        data-tip="Not on your accounts.&#10;None of your accounts lists this stream right now, so nothing opens it: a recording waits, and a health check, a preview or an IPTV output play is skipped and says so. It works again by itself when a sync lists it.">Not on your accounts</span>
+  {% elif carriers.total > 1 %}
+  <a class="badge b-neutral tip-plain" href="?tab=accounts" data-tab-go="accounts"
+     data-tip="One stream, {{ carriers.total }} ways to reach it.&#10;{{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }} this stream. The Accounts tab has each one.">On {{ carriers.accounts }} account{{ '' if carriers.accounts == 1 else 's' }}</a>
+  {% endif %}
+  {% if lifecycle_state == 'missing' %}
+  <span class="badge b-warn tip-plain"
+        data-tip="Missing from the feed.&#10;{{ channel.account.name }} stopped listing this channel on {{ lifecycle_since | local_date }}. {% if channel.stream_carried %}Another of your accounts still lists the stream, so it is opened there.{% else %}Nothing opens it until a sync lists it again.{% endif %}">Missing since {{ lifecycle_since | local_date }}</span>
+  {% endif %}
+  {% if lifecycle_state == 'new' %}
+  <span class="badge b-auto tip-plain"
+        data-tip="New channel.&#10;First appeared in {{ channel.account.name }}'s synced feed on {{ lifecycle_since | local_date }}.">New</span>
+  {% endif %}
+  {% if not_normalizable %}
+  <span class="badge b-warn tip-plain"
+        data-tip="Not normalized.&#10;URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.">Not normalized</span>
+  {% endif %}
+  {#- A channel group and a health check are separate things, so two chip kinds (dev/changelog/323).
+      The groups that put this channel in the guide are marked (dev/changelog/759): being a group
+      is not enough, the group's own flag says so. -#}
+  {% for g in channel_kind_groups %}
+  <a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}" class="mem-chip grp{{ ' grp-guided' if g.in_guide }} tip-plain"
+     data-tip="Channel group &quot;{{ g.name }}&quot;.&#10;{{ 'In the TV Guide: it renders one row, filled by whichever member is serving it, and this channel is one of them.' if g.in_guide else 'Not in the TV Guide - it renders no row. Recordings from it pick its best-scoring member and fail over.' }} Click to open it."><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}{% if g.in_guide %} <span class="mc-mark">{{ icon('ok') }}</span>{% endif %}</a>
+  {% endfor %}
+  {% for job in health_checks %}
+  <a href="{{ url_for('channels.health_check_detail', job_id=job.id) }}" class="mem-chip chk tip-plain"
+     data-tip="Health check &quot;{{ job.name }}&quot;.&#10;Tests this channel on a schedule to confirm it still plays. Never appears in the guide, never records. Click to open it."><span class="mc-glyph">{{ icon('health-check') }}</span> {{ job.name }}</a>
+  {% endfor %}
+  {% if channel.notes %}
+  <span class="note-indicator tip-plain" data-tip="This channel has a note.&#10;{{ channel.notes }}">{{ icon('note') }}</span>
+  {% endif %}
+{%- endset %}
+{%- set head_lede -%}
+{{ (channel.category_name ~ ' · ') if channel.category_name }}Added {{ channel.created_at | local_date if channel.created_at else '--' }} · synced {{ channel.last_seen_at | local_time if channel.last_seen_at else 'never' }}
+{%- endset %}
+{#- Preview is a look, Test is a measurement: a preview feeds nothing (no score, no row), which is
+    why it is its own verb rather than a mode of Test (DESIGN.md 4). Test now is disabled while
+    this channel is being tested; the live refresh redraws this slot when a test starts and ends
+    (dev/changelog/1289). -#}
+{%- set test_tip %}{% if testing_now %}Testing now.&#10;A test of this channel is already running. This page updates itself when it finishes.{% else %}Test now.&#10;Runs a one-off &quot;does this play right now?&quot; check - a short capture and probe, distinct from a scheduled health check. Honors this account's connection limit.{% endif %}{% endset %}
+{% call m.page_head(shown_name, lede=head_lede, back=(url_for('channels.channel_browser'), 'Search'), id='cd-head', mark=head_mark, chips=head_chips) %}
+  <span class="ph-act"><button type="button" class="btn btn-primary tip-plain" data-act="test-now"{{ ' disabled' if testing_now }} data-tip="{{ test_tip }}">{{ icon('test') }} Test now</button></span>
+  <span class="ph-act"><button type="button" class="btn tip-plain" data-act="preview"
+        data-tip="Preview.&#10;Plays this channel's live stream right here, so you can see it is the right channel and that it plays before a recording relies on it. Holds one of this account's connections while it runs, and gives it up to any recording that needs it.">{{ icon('preview') }} Preview</button></span>
+  {{ cd_menu() }}
+  {{ m.customize_btn(act='sections', id='cd-customize', hidden=(tab != 'overview'), tip='Move a card on Overview up or down, or hide it.') }}
+  {% call m.page_about('this channel') %}<p>One channel: how well it plays, what is on it, where its guide comes from, and everything that has happened to it.</p><ul><li><b>Overview</b> is its health, its latest test and what is on now.</li><li><b>Guide</b> is which source its listings come from and why.</li><li><b>History</b> is its activity, the recordings that scored it and every test.</li><li><b>Accounts</b> is every account that carries this stream, and the address the next stream uses.</li><li><b>Settings</b> is what you have chosen for it.</li></ul>{% endcall %}
+{% endcall %}
+{#- An upright phone's bar above the tab bar: Test now and the guide row, or Replace and Test for a
+    missing channel a replacement is offered for; the rest in its menu. Held sideways there is
+    no bar and the header's buttons show (style.css, .page-actbar; dev/changelog/2085). -#}
+<div class="page-actbar">
+  {% if offer and offer.matches %}
+  <button type="button" class="btn btn-primary" data-act="replace">{{ icon('replace') }} Replace</button>
+  <button type="button" class="btn" data-act="test-now"{{ ' disabled' if testing_now }}>{{ icon('test') }} Test</button>
+  {% else %}
+  <button type="button" class="btn btn-primary" data-act="test-now"{{ ' disabled' if testing_now }}>{{ icon('test') }} Test now</button>
+  <button type="submit" form="cd-guide-form" class="btn">{{ 'Remove' if channel.in_guide else '+ Guide' }}</button>
+  {% endif %}
+  {{ cd_menu(phone=true) }}
+</div>
+</div>
+
+{# ── The banners (design/standard.md 4.17): how the channel stands, in its tone, every state
+   named (no trailing else renders a real state). Then one banner for each other fact the page
+   is in: history carried over, hidden or always shown, no guide data. The slot is swapped
+   whenever the health-check signature it carries moves (channel-detail.js, dev/changelog/1158). #}
+<div class="detail-banners" id="cd-banners" data-hc-sig="{{ hc_sig }}">
+{% if sr %}
+{% call banner('info', 'replace', 'Replaced', 'cd-status') %}
+  <span>Replaced by {% if sr.new %}<a href="{{ url_for('channels.channel_detail', channel_id=sr.new.id) }}">{{ sr.new.name }}</a> on {{ sr.new.account.name if sr.new.account else 'a deleted account' }}{% else %}a deleted channel{% endif %}, {{ sr.accepted_at | local_date }}</span>
+  {% if sr.carried %}<span>It brought over {{ sr.carried | join(', ') }}</span>{% endif %}
+  <span>This channel keeps its recordings and tests</span>
+{% endcall %}
+{% elif lifecycle_state == 'missing' %}
+{% call banner('bad', 'failed', 'Missing from ' ~ channel.account.name ~ "'s feed", 'cd-status') %}
+  <span>The provider stopped listing it on {{ lifecycle_since | local_date }}</span>
+  <span>{% if offer and offer.matches %}The same stream is listed again: see Replacement available below{% elif channel.stream_carried %}Another of your accounts still lists the stream, so it is opened there{% else %}Nothing opens it until a sync lists it again{% endif %}</span>
+{% endcall %}
+{% elif offer is not none %}
+{% call banner('warn', 'warning', 'Not in last sync', 'cd-status') %}
+  <span>{{ channel.account.name }}'s last sync did not list this channel</span>
+  <span>{% if offer.matches %}The same stream is listed again: see Replacement available below{% else %}The stored URL may still play, but nothing updates it{% endif %}</span>
+{% endcall %}
+{% elif latest_test is none and final_health_score is none %}
+{% call banner('info', 'about', 'Never tested', 'cd-status') %}
+  <span>No health test or recording has ever observed this channel, so it has no score</span>
+  <span>{{ next_test_sentence }}</span>
+{% endcall %}
+{% elif latest_test is none %}
+{% set n_obs = channel.health_score_sample_count or 0 %}
+{% set n_recs = health_rollback.recordings %}
+{% call banner('info', 'about', 'Scored from recordings', 'cd-status') %}
+  <span>Not health-tested yet. Its score comes from {{ n_obs }} observation{{ 's' if n_obs != 1 else '' }}{% if n_recs %} made during {{ n_recs }} recording{{ 's' if n_recs != 1 else '' }}{% else %} made while recording{% endif %}</span>
+  <span>{{ next_test_sentence }}</span>
+{% endcall %}
+{% elif testing_now %}
+{% call banner('info', 'pulse', 'Testing now', 'cd-status') %}
+  <span>A health check started {{ latest_test.test_started_at | local_time }} is still running</span>
+{% endcall %}
+{% elif latest_test.status == TEST_STATUS.COMPLETED and not latest_test.error_detail %}
+{% call banner('ok', 'ok', 'Healthy', 'cd-status') %}
+  <span>Last tested {{ latest_test.test_started_at | local_time }} and passed</span>
+  {#- All four guide states named: own row, group's row, both, neither. Reading Channel.in_guide
+      alone told a channel whose listings were in the guide through its group that it was not
+      in the TV Guide (dev/docs/BUGS.md 2026-08-20, dev/changelog/759). -#}
+  <span>{% if channel.in_guide and guide_via_groups %}In the guide as its own row and through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}; recordable
+  {%- elif channel.in_guide %}In the guide and recordable
+  {%- elif guide_via_groups %}No guide row of its own; its listings are in the guide through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}
+  {%- else %}Not in the TV Guide{% endif %}</span>
+  {% if latest_test_copy %}<span>That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream</span>{% endif %}
+{% endcall %}
+{% elif latest_test.status == TEST_STATUS.COMPLETED %}
+{% call banner('warn', 'warning', 'Passed with warnings', 'cd-status') %}
+  <span>Last tested {{ latest_test.test_started_at | local_time }}</span>
+  <span>{{ latest_test.error_detail }}</span>
+  {% if latest_test_copy %}<span>That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream</span>{% endif %}
+{% endcall %}
+{% elif latest_test.status == TEST_STATUS.FAILED %}
+{% call banner('bad', 'failed', 'Failing', 'cd-status') %}
+  <span>Last tested {{ latest_test.test_started_at | local_time }}</span>
+  <span>{{ latest_test.error_detail or 'The test failed' }}</span>
+  {% if latest_test_copy %}<span>That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream</span>{% endif %}
+{% endcall %}
+{% elif latest_test.status == TEST_STATUS.CANCELLED %}
+{% call banner('info', 'about', 'Last test cancelled', 'cd-status') %}
+  <span>The check running on {{ latest_test.test_started_at | local_time }} was stopped before this channel finished</span>
+{% endcall %}
+{% else %}
+{% call banner('info', 'about', latest_test.status | title, 'cd-status') %}
+  <span>Last test {{ latest_test.test_started_at | local_time }}</span>
+{% endcall %}
+{% endif %}
+{# Continues the history of ... (DESIGN-channel-successors.md section 6): one banner per
+   replacement this channel took, with the link's health switch. The score reads the old
+   channel's history through the link, so turning it off replays the score without it. #}
 {% for cont in succession.continues %}
-<div class="gd-actionbar">
-  <span class="badge b-auto">{{ 'History carried' if cont.health_carried else 'History not counted' }}</span>
-  <span class="gd-ab-msg">
-    Continues the history of {% if cont.old %}<a href="{{ url_for('channels.channel_detail', channel_id=cont.old.id) }}">{{ cont.old_name }}</a>{% else %}{{ cont.old_name }}{% endif %}
-    on {{ cont.old_account_name }} since {{ cont.accepted_at | local_date }}{% if not cont.old %}, deleted since{% endif %}.
-    {% if cont.health_carried %}Its score counts that channel's tests, recordings and IPTV output plays up to then, listed below with its own.{% else %}Its score counts only its own tests, recordings and IPTV output plays.{% endif %}
-  </span>
-  <div class="gd-ab-actions">
-    <label class="cd-switchlbl tip-plain" data-tip="Count its history.&#10;On: this channel's score includes {{ cont.old_name }}'s tests, recordings and IPTV output plays up to {{ cont.accepted_at | local_date }}. Off: only its own. Nothing is deleted either way, so you can switch back.">
-      <span class="small">Count its history</span>
-      <span class="switch"><input type="checkbox" data-act="history" data-link-id="{{ cont.link_id }}"{% if cont.health_carried %} checked{% endif %} aria-label="Count the history of {{ cont.old_name }}"><span class="knob"></span></span>
-    </label>
+<div class="notice-banner notice-banner-info">
+  {{ icon('about') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">{{ 'History carried' if cont.health_carried else 'History not counted' }}</div>
+    <div class="banner-parts">
+      <span>Continues the history of {% if cont.old %}<a href="{{ url_for('channels.channel_detail', channel_id=cont.old.id) }}">{{ cont.old_name }}</a>{% else %}{{ cont.old_name }}{% endif %} on {{ cont.old_account_name }} since {{ cont.accepted_at | local_date }}{% if not cont.old %}, deleted since{% endif %}</span>
+      <span>{% if cont.health_carried %}Its score counts that channel's tests, recordings and IPTV output plays up to then, listed with its own{% else %}Its score counts only its own tests, recordings and IPTV output plays{% endif %}</span>
+    </div>
   </div>
+  <label class="cd-switchlbl tip-plain" data-tip="Count its history.&#10;On: this channel's score includes {{ cont.old_name }}'s tests, recordings and IPTV output plays up to {{ cont.accepted_at | local_date }}. Off: only its own. Nothing is deleted either way, so you can switch back.">
+    <span class="small">Count its history</span>
+    <span class="switch"><input type="checkbox" data-act="history" data-link-id="{{ cont.link_id }}"{% if cont.health_carried %} checked{% endif %} aria-label="Count the history of {{ cont.old_name }}"><span class="knob"></span></span>
+  </label>
 </div>
 {% endfor %}
-{# ── Hidden-state bar ───────────────────────────────────────────────────
-     Rendered only when there is something to say. Reaching this page directly by id
-     always works, hidden or not - this is where you un-hide, so it cannot be a page the
-     hiding takes away from you.
-
-     A second .gd-actionbar rather than a new class: it is the same badge + sentence +
-     action shape, and the state above is about health while this one is about where the
-     channel is offered. Two separate facts, stated separately. #}
+{# Where the channel is offered: drawn only when there is something to say. Reaching this page
+   by id always works, hidden or not - this is where you un-hide, so it cannot be a page the
+   hiding takes away. A separate banner from the one above: that one is about health, this one
+   about where the channel is offered. #}
 {% if hide.label or hide.epg_gap %}
-<div class="gd-actionbar">
-  {% if hide.deferred %}
-  <span class="badge b-warn">Hidden, deferred</span>
-  {% elif hide.hidden %}
-  <span class="badge b-abort">Hidden</span>
-  {% elif hide.override is sameas false %}
-  <span class="badge b-auto">Always shown</span>
-  {% else %}
-  <span class="badge b-warn">No guide data</span>
-  {% endif %}
-  <span class="gd-ab-msg">
-    {{ hide.label }}
-    {% if hide.deferred %}It drops out of every list the moment that is no longer true.{% endif %}
-    {# The gap a hide leaves behind: hiding the last visible copy of a channel deletes its
-       EPG entries and un-hiding does not bring them back, so its guide is empty until an
-       account that carries it next syncs (dev/changelog/2039). Said
-       out loud here because an empty guide row is otherwise indistinguishable from a
-       broken channel. The sentence lives in the template rather than in hide_state()
-       because it needs a timestamp rendered in the user's timezone. #}
-    {% if hide.epg_gap %}
-    No guide data is stored for this channel. Its listings went while every account's copy of it was hidden, and showing it again does not bring them back.
-    {{ channel.account.name }} will fill it in on its next sync
-    {%- if channel.account.sync_enabled and next_sync_at %}, {{ next_sync_at | time_until }}.
-    {%- elif not channel.account.sync_enabled %}, but automatic sync is off for that account.
-    {%- else %}.{% endif %}
-    {% endif %}
-  </span>
-  {% if hide.deferred %}
-  <div class="gd-ab-actions">
-    {% if channel.in_guide %}
-    <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" style="display:inline">
-      {{ csrf_field() }}
-      <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
-      <button type="submit" class="btn btn-sm">Remove from Guide</button>
-    </form>
-    {% endif %}
-    {% for g in channel_kind_groups %}
-    <a class="btn btn-sm" href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}">{{ g.name }} {{ icon('forward') }}</a>
-    {% endfor %}
+{% set hide_tone, hide_icon, hide_title = ('warn', 'conceal', 'Hidden, deferred') if hide.deferred
+     else ('warn', 'conceal', 'Hidden') if hide.hidden
+     else ('info', 'reveal', 'Always shown') if hide.override is sameas false
+     else ('warn', 'nav-guide', 'No guide data') %}
+<div class="notice-banner notice-banner-{{ hide_tone }}" id="cd-hide-banner">
+  {{ icon(hide_icon) }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">{{ hide_title }}</div>
+    <div class="banner-parts">
+      {% if hide.label %}<span>{{ hide.label }}</span>{% endif %}
+      {% if hide.deferred %}<span>It drops out of every list the moment that is no longer true</span>{% endif %}
+      {#- The gap a hide leaves: hiding the last visible copy of a channel deletes its listings and
+          un-hiding does not bring them back, so its guide is empty until an account that carries
+          it next syncs (dev/changelog/2039). Said out loud because an empty guide is otherwise
+          indistinguishable from a broken channel. -#}
+      {% if hide.epg_gap %}
+      <span>No guide data is stored for this channel: its listings went while every account's copy of it was hidden, and showing it again does not bring them back</span>
+      <span>{{ channel.account.name }} will fill it in on its next sync
+      {%- if channel.account.sync_enabled and next_sync_at %}, {{ next_sync_at | time_until }}
+      {%- elif not channel.account.sync_enabled %}, but automatic sync is off for that account{% endif %}</span>
+      {% endif %}
+    </div>
   </div>
+  {% if hide.deferred %}
+  {% if channel.in_guide %}<button type="submit" form="cd-guide-form" class="btn btn-sm">Remove from Guide</button>{% endif %}
+  {% for g in channel_kind_groups %}
+  <a class="btn btn-sm" href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}">{{ g.name }} {{ icon('forward') }}</a>
+  {% endfor %}
   {% endif %}
 </div>
 {% endif %}
+</div>
 <div id="cd-action-error" class="gd-action-error" style="display:none;"></div>
 
-{# ── Sticky bottom action bar (DESIGN.md 9.5, mockup 20) ──────────────────
-     Phone widths only. It exists IN ADDITION to the bar above rather than instead of it,
-     so the top bar keeps its buttons and its status message and this is purely a second
-     reach: the actions land where a thumb is. Rendered at every width and
-     hidden by CSS above 960px, so there is one markup path and one set of handlers.
-
-     The kebab here opens a SHEET, not the dropdown the top bar uses - a menu opening
-     upward out of a fixed bottom bar is exactly the clipping case 9.6 warns about. It
-     builds itself from #cd-kebab's own items (channel-detail.js), so the two can never
-     list different actions. #}
-<div class="cd-stickybar">
-  {% if offer and offer.matches %}
-  <button type="button" class="btn btn-primary cd-sb-grow" data-act="replace">{{ icon('replace') }} Replace</button>
-  <button type="button" class="btn" data-act="test-now"{% if testing_now %} disabled{% endif %}>{{ icon('test') }} Test</button>
-  {% else %}
-  <button type="button" class="btn btn-primary cd-sb-grow" data-act="test-now"{% if testing_now %} disabled{% endif %}>{{ icon('test') }} Test now</button>
-  <form method="POST" action="{{ url_for('channels.toggle_channel', channel_id=channel.id) }}" class="cd-sb-form"{% if not channel.in_guide %} data-guide-add{% endif %}>
-    {{ csrf_field() }}
-    <input type="hidden" name="next" value="{{ url_for('channels.channel_detail', channel_id=channel.id) }}">
-    <button type="submit" class="btn">{{ 'Remove' if channel.in_guide else '+ Guide' }}</button>
-  </form>
-  {% endif %}
-  <button type="button" class="btn btn-icon" data-act="actions-sheet" aria-label="More actions">{{ icon('more') }}</button>
-</div>
-
-{# ── Replacement available (DESIGN-channel-successors.md section 9, mockup 66) ─────
-     An accent-bordered card at the top of the body, not a banner. It is conditional alert
-     chrome, so it is not part of the reorderable set. #}
+{# ── Replacement available (DESIGN-channel-successors.md section 9, mockup 66): conditional
+   alert chrome above the tabs, so it is on every tab. #}
 {% if offer and offer.matches %}
 {% set first = offer.matches[0] %}
 <div class="recovery-card">
@@ -579,9 +467,38 @@ tr.cd-inherited td { background: var(--bg2); }
 </div>
 {% endif %}
 
-{# ── Reorderable sections ───────────────────────────────────────────────── #}
-<div class="gd-sections" id="cd-sections">
+{# ── Four numbers (design/standard.md 4.6), each opening the tab it is about. Swapped with the
+   banners, since a test moves the first two. #}
+<div class="stat-row row-4 detail-tiles" id="cd-tiles">
+  {% set hs_n = channel.health_score_sample_count or 0 %}
+  {{ tile('health-score', 'green', 'Health',
+          ('<span class="%s hb-text">%d</span>' | format(final_health_score | health_css(health_bands), final_health_score)) | safe if final_health_score is not none else '-',
+          (('Early: ' if hs_n < 3 else '') ~ hs_n ~ ' observation' ~ ('' if hs_n == 1 else 's')) if final_health_score is not none else 'Not scored yet',
+          go='overview', scroll='#cd-health',
+          tip='Channel health.\nLifetime 0-100 quality score from its tests, recordings and IPTV output plays.') }}
+  {{ tile('test', 'green', 'Latest test',
+          ('Testing' if testing_now else (latest_test | test_status_label)) if latest_test else '-',
+          (latest_test.test_started_at | time_ago) if latest_test else 'Not tested yet',
+          go='history', scroll='#cd-tests', warn=(latest_test is not none and not testing_now and (latest_test | test_status_badge) in ('b-fail', 'b-warn'))) }}
+  {{ tile('nav-accounts', 'blue', 'On accounts', carriers.accounts if carriers.carried else 0,
+          ('one stream, any of them can play it' if carriers.accounts > 1 else 'only this account') if carriers.carried else 'none lists it right now',
+          go='accounts', warn=(not carriers.carried)) }}
+  {{ tile('nav-guide', 'violet', 'Guide reaches', guide_reach.day if guide_reach else '-',
+          ('from ' ~ guide_reach.source) if guide_reach else 'no guide',
+          go='guide', tip=('Guide reaches %s.\nThe last listing this channel has, across every source that continues its guide.' | format(guide_reach.full)) if guide_reach else none) }}
+</div>
 
+{# ── Tabs (design/standard.md 4.5), each its own address (?tab=). The History count follows the
+   live refresh of the Activity card it counts. #}
+<nav class="tabs" id="cd-tabs" role="tablist">
+  {% for k, label, n in [('overview', 'Overview', none), ('guide', 'Guide', guide_source.rows | length), ('history', 'History', timeline_total), ('accounts', 'Accounts', carriers.accounts if carriers.carried else none), ('settings', 'Settings', none)] %}
+  <button type="button" class="tab{{ ' active' if tab == k }}" data-tab="{{ k }}" role="tab" aria-selected="{{ 'true' if tab == k else 'false' }}">{{ label }}{% if n %} <span class="count"{% if k == 'history' %} id="cd-tab-n-history"{% endif %}>{{ '{:,}'.format(n) }}</span>{% endif %}</button>
+  {% endfor %}
+</nav>
+
+{# ── The tabs' panels. Each card keeps its data-section, so Customize this page orders them
+   within their panel. #}
+<div data-tab-panel="overview" class="gd-sections"{{ ' hidden' if tab != 'overview' }}>
   {# Health: the score is a full-width header; under it the screenshot and the latest test
      are two columns split by the rule, so their labels start on the same line (round 4). #}
   <div class="card" data-section="health" id="cd-health">
@@ -628,7 +545,7 @@ tr.cd-inherited td { background: var(--bg2); }
         No health score - all {{ health_rollback.excluded_count }} observation{{ 's' if health_rollback.excluded_count != 1 else '' }}
         {{ 'have' if health_rollback.excluded_count != 1 else 'has' }} been rolled back by hand,
         so this channel counts as never observed. The next health check or recording starts it
-        over. See the Activity Timeline below for what was unwound.
+        over. The Activity card on History says what was unwound.
       </p>
       {% endif %}
 
@@ -807,21 +724,6 @@ tr.cd-inherited td { background: var(--bg2); }
     </div>
   </div>
 
-  {# Settings: one chip per setting, each opening the Settings modal focused on its block.
-     The bar is rendered by channel-detail.js from CHANNEL_DETAIL so the chip and the modal
-     read the same values - a second Jinja copy would be a second source of truth. #}
-  <div class="card" data-section="settings">
-    <div class="card-head">
-      <h2>Settings</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="settings">Edit settings</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="gd-setbar" id="cd-setbar"></div>
-    </div>
-  </div>
-
   {# Kept off games: the answers given with Remove on a game or Move on Watching now, and a -100
      or a hide set from that dialog (app/channel_avoids.py::channel_card, dev/changelog/1889).
      Drawn only when something stands. An answer that reaches this channel only through another
@@ -883,7 +785,7 @@ tr.cd-inherited td { background: var(--bg2); }
       {% if total_epg_count == 0 and guide_source.hidden %}
       <p class="card-note">No account's copy of this channel is visible, so no guide data is imported for it. Hiding one account's copy keeps the guide while another copy is visible.</p>
       {% elif total_epg_count == 0 and not guide_source.keyed %}
-      <p class="card-note">No source read by an account that carries this channel has a key for it, so no program guide data can be matched to it. Set a key in Guide source below.</p>
+      <p class="card-note">No source read by an account that carries this channel has a key for it, so no program guide data can be matched to it. Set a key on the Guide tab.</p>
       {% elif total_epg_count == 0 %}
       <p class="card-note">This channel is matched{% if guide_source.key %} on <code>{{ guide_source.key }}</code>{% endif %} but no program data has been loaded yet. Try syncing the account.</p>
       {% else %}
@@ -1051,7 +953,8 @@ tr.cd-inherited td { background: var(--bg2); }
       {% endif %}
     </div>
   </div>
-
+</div>
+<div data-tab-panel="guide" class="gd-sections"{{ ' hidden' if tab != 'guide' }}>
   {# Guide source (DESIGN-epg-sources.md §9.3): which source this channel's listings come
      from and why, then what every source read by an account that carries it says about it. A channel
      listing one title is shown WITH that title, never called filler: the same shape is how
@@ -1138,10 +1041,11 @@ tr.cd-inherited td { background: var(--bg2); }
       {% endif %}
     </div>
   </div>
-
+</div>
+<div data-tab-panel="history" class="gd-sections"{{ ' hidden' if tab != 'history' }}>
   {# Activity timeline: the same event-log component the recording detail page uses
      (channels/_timeline.html, styled in style.css). #}
-  <div class="card" data-section="timeline" id="cd-timeline">
+  <div class="card" data-section="timeline" id="cd-timeline" data-count="{{ timeline_total }}">
     <div class="card-head"><h2>Activity Timeline</h2></div>
     <div class="card-body">
       {% if not timeline_total %}
@@ -1175,142 +1079,6 @@ tr.cd-inherited td { background: var(--bg2); }
       {% include 'channels/_timeline.html' with context %}
       {% endif %}
       {% endif %}
-    </div>
-  </div>
-
-  {# The provider channel: one stream, and each account's row of it as a way to reach it
-     (DESIGN-provider-lineups.md 7.1). Notes, the default profile, pacing and the health
-     check switch are the channel's (app/channel_answers.py); the rest of the page is this
-     account's row. #}
-  <div class="card" data-section="carriers" id="cd-carriers">
-    <div class="card-head"><h2>Accounts that carry it</h2></div>
-    <div class="card-body">
-      <p class="card-note">
-        {% if not carriers.carried %}
-        None of your accounts lists this stream right now, so nothing opens it: a recording of it waits, and a health check, a preview or an IPTV output play is skipped and says so. Everything you set up on it is kept, and it works again by itself when a sync lists it.
-        {% elif carriers.total == 1 %}
-        One of your accounts lists this stream. If another account on the same provider lists it too, it joins this channel.
-        {% elif carriers.key and carriers.key.kind == 'provider' %}
-        One stream (id {{ carriers.key.stream_id }} on {{ carriers.key.provider }}) that {{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }}{{ ' ' ~ carriers.total ~ ' times' if carriers.total > carriers.accounts else '' }}. Channel search shows it once. A recording, a check or a play picks the account when it starts.
-        {% else %}
-        One stream URL listed {{ carriers.total }} times. Channel search shows it once.
-        {% endif %}
-        Notes, the default profile, pacing and the health check switch belong to the channel, whichever account's page you set them on. The stream address, hiding, the score adjustment and the timeline on this page are {{ channel.account.name }}'s copy.
-      </p>
-      <p class="card-note">
-        {% if carriers.stream_score is not none %}
-        The stream itself scores <strong>{{ carriers.stream_score }}</strong>, from {{ carriers.stream_observations }} observation{{ '' if carriers.stream_observations == 1 else 's' }} of the stream on any account. Each account's score below adds what happened on that account alone, like a refused login, and is what decides which account is tried first.
-        {% else %}
-        Nothing has been observed about the stream itself yet. Each account's score below counts what happened on that account, and decides which account is tried first.
-        {% endif %}
-      </p>
-      {% if carriers.also %}
-      <p class="card-note">Also listed as: {% for name in carriers.also[:12] %}<strong>{{ name }}</strong>{{ ', ' if not loop.last else '' }}{% endfor %}{% if carriers.also | length > 12 %} and {{ carriers.also | length - 12 }} more{% endif %}. Searching any of these names finds this channel.</p>
-      {% endif %}
-      {% if carriers.categories | length > 1 %}
-      <p class="card-note">Listed in: {% for cat in carriers.categories[:12] %}<span class="badge b-neutral">{{ cat }}</span> {% endfor %}{% if carriers.categories | length > 12 %}and {{ carriers.categories | length - 12 }} more{% endif %}</p>
-      {% endif %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead>
-            <tr>
-              <th>Account</th>
-              <th>Listed as</th>
-              <th>Category</th>
-              <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
-              <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
-              <th class="tip-plain" data-tip="Health score.&#10;This account's score for the stream: what is known about the stream itself, plus what happened on this account alone, plus this copy's adjustment.">Health score</th>
-              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check kept on this account's copy. A check tests a stream once, on one account, and what a deleted account's check found out about the stream is kept on a copy that stayed. Test History names the account each one ran through.">Latest test</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for c in carriers.rows %}
-            <tr{% if c.missing or c.hidden %} class="row-dim"{% endif %}>
-              <td data-label="Account">{% if c.account %}{{ m.account_pill(c.account.name, url_for('accounts.account_detail', account_id=c.account.id), c.account.color) }}{% else %}--{% endif %}</td>
-              <td data-label="Listed as">
-                {% if c.this %}<strong>{{ c.name }}</strong> <span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>
-                {% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
-                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then the best health score.">Shown in search</span>{% endif %}
-                {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}
-              </td>
-              <td data-label="Category">{{ c.category or '--' }}</td>
-              <td data-label="In its feed">
-                {% if c.missing %}<span class="badge b-warn">Missing{% if c.since %} since {{ c.since | local_date }}{% endif %}</span>
-                {% else %}<span class="badge b-done">Listed</span>{% endif %}
-              </td>
-              <td data-label="Next stream">
-                {% set nxt = c.next %}
-                {% if not nxt %}The playlist's own login and host
-                {% elif nxt.state == NEXT_STREAM.FREE %}{% if nxt.login %}{{ nxt.login.name }}{% else %}The playlist's login{% endif %}{% if nxt.host %} on <code>{{ nxt.host }}</code>{% endif %}
-                {% elif nxt.state == NEXT_STREAM.FULL %}<span class="text-muted">No seat free right now</span>
-                {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
-                {% else %}{{ nxt.state }}{% endif %}
-              </td>
-              <td data-label="Health score">{% if c.score is not none %}{{ c.score }}{% else %}<span class="text-muted">Not scored</span>{% endif %}</td>
-              <td data-label="Latest test">
-                {# A test row is stored as FAILED until it finishes; the tester says which is running. #}
-                {% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>
-                {% elif c.test %}{{ m.status_badge(c.test | test_status_badge, c.test | test_status_label, tip=c.test.error_detail) }} <span class="text-muted small">{{ c.test.test_started_at | local_time }}</span>
-                {% else %}<span class="text-muted">Never tested on this account</span>{% endif %}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% if carriers.more %}
-      <p class="card-note">And {{ carriers.more }} more row{{ '' if carriers.more == 1 else 's' }} of this stream that this list does not show.</p>
-      {% endif %}
-    </div>
-  </div>
-
-  {# Stream URL: the address this account's copy is opened at. #}
-  <div class="card" data-section="url">
-    <div class="card-head"><h2>Stream URL</h2></div>
-    <div class="card-body">
-      <div>
-        {# The URL the next stream would be launched with: on the active host, with the
-           credentials of the login it would take a seat on (routes/channels.py::
-           _stream_url_view, dev/changelog/1671). Every next-stream state is named. #}
-        {% set nxt = stream_view.next %}
-        <div class="url-display">
-          <code id="stream-url-text" data-full-url="{{ stream_view.copy_url }}">{{ stream_view.shown }}</code>
-          <button class="btn btn-sm" data-act="copy-url" id="copy-btn" style="flex-shrink:0">Copy</button>
-        </div>
-        {% if nxt %}
-        {% if nxt.state == NEXT_STREAM.FREE %}
-        <div class="url-raw">The next stream will use {% if nxt.login %}login <strong>{{ nxt.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if nxt.host %} on host <code>{{ nxt.host }}</code>{% endif %}.</div>
-        {% elif nxt.state == NEXT_STREAM.FULL %}
-        <div class="url-raw">No seat on {{ channel.account.name }} is free right now, so the next stream waits for one.</div>
-        {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
-        <div class="url-raw text-warning">Can't stream right now: {{ nxt.reason }}.</div>
-        {% else %}
-        <div class="url-raw">{{ nxt.state }}</div>
-        {% endif %}
-        {% endif %}
-        {% if channel.raw_stream_url and (stream_view.playlist_skipped or channel.raw_stream_url != channel.stream_url) %}
-        <div class="url-raw">
-          {{ 'In the playlist (not used)' if stream_view.playlist_skipped else 'Original' }}: <code>{{ channel.raw_stream_url | mask_creds }}</code>
-        </div>
-        {% endif %}
-        <div class="url-meta">
-          {% if guide_source.key %}
-          Guide key: <code>{{ guide_source.key }}</code> in {{ guide_source.active.name }}
-          <span class="text-faint">&middot;</span>
-          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
-          {% elif total_epg_count %}
-          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
-          {% elif guide_source.keyed %}
-          Matched, no programs in database yet
-          {% else %}
-          No guide key
-          {% endif %}
-          {% if channel.stream_id %}
-          <span class="text-faint">&middot;</span>
-          Stream ID: {{ channel.stream_id }}
-          {% endif %}
-        </div>
-      </div>
     </div>
   </div>
 
@@ -1510,7 +1278,159 @@ tr.cd-inherited td { background: var(--bg2); }
       {% endif %}
     </div>
   </div>
+</div>
+<div data-tab-panel="accounts" class="gd-sections"{{ ' hidden' if tab != 'accounts' }}>
+  {# The provider channel: one stream, and each account's row of it as a way to reach it
+     (DESIGN-provider-lineups.md 7.1). Notes, the default profile, pacing and the health
+     check switch are the channel's (app/channel_answers.py); the rest of the page is this
+     account's row. #}
+  <div class="card" data-section="carriers" id="cd-carriers">
+    <div class="card-head"><h2>Accounts that carry it</h2></div>
+    <div class="card-body">
+      <p class="card-note">
+        {% if not carriers.carried %}
+        None of your accounts lists this stream right now, so nothing opens it: a recording of it waits, and a health check, a preview or an IPTV output play is skipped and says so. Everything you set up on it is kept, and it works again by itself when a sync lists it.
+        {% elif carriers.total == 1 %}
+        One of your accounts lists this stream. If another account on the same provider lists it too, it joins this channel.
+        {% elif carriers.key and carriers.key.kind == 'provider' %}
+        One stream (id {{ carriers.key.stream_id }} on {{ carriers.key.provider }}) that {{ carriers.accounts }} of your accounts list{{ 's' if carriers.accounts == 1 else '' }}{{ ' ' ~ carriers.total ~ ' times' if carriers.total > carriers.accounts else '' }}. Channel search shows it once. A recording, a check or a play picks the account when it starts.
+        {% else %}
+        One stream URL listed {{ carriers.total }} times. Channel search shows it once.
+        {% endif %}
+        Notes, the default profile, pacing and the health check switch belong to the channel, whichever account's page you set them on. The stream address, hiding, the score adjustment and the timeline on this page are {{ channel.account.name }}'s copy.
+      </p>
+      <p class="card-note">
+        {% if carriers.stream_score is not none %}
+        The stream itself scores <strong>{{ carriers.stream_score }}</strong>, from {{ carriers.stream_observations }} observation{{ '' if carriers.stream_observations == 1 else 's' }} of the stream on any account. Each account's score below adds what happened on that account alone, like a refused login, and is what decides which account is tried first.
+        {% else %}
+        Nothing has been observed about the stream itself yet. Each account's score below counts what happened on that account, and decides which account is tried first.
+        {% endif %}
+      </p>
+      {% if carriers.also %}
+      <p class="card-note">Also listed as: {% for name in carriers.also[:12] %}<strong>{{ name }}</strong>{{ ', ' if not loop.last else '' }}{% endfor %}{% if carriers.also | length > 12 %} and {{ carriers.also | length - 12 }} more{% endif %}. Searching any of these names finds this channel.</p>
+      {% endif %}
+      {% if carriers.categories | length > 1 %}
+      <p class="card-note">Listed in: {% for cat in carriers.categories[:12] %}<span class="badge b-neutral">{{ cat }}</span> {% endfor %}{% if carriers.categories | length > 12 %}and {{ carriers.categories | length - 12 }} more{% endif %}</p>
+      {% endif %}
+      <div class="table-scroll">
+        <table class="tbl tbl-cards">
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Listed as</th>
+              <th>Category</th>
+              <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
+              <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
+              <th class="tip-plain" data-tip="Health score.&#10;This account's score for the stream: what is known about the stream itself, plus what happened on this account alone, plus this copy's adjustment.">Health score</th>
+              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check kept on this account's copy. A check tests a stream once, on one account, and what a deleted account's check found out about the stream is kept on a copy that stayed. Test History names the account each one ran through.">Latest test</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in carriers.rows %}
+            <tr{% if c.missing or c.hidden %} class="row-dim"{% endif %}>
+              <td data-label="Account">{% if c.account %}{{ m.account_pill(c.account.name, url_for('accounts.account_detail', account_id=c.account.id), c.account.color) }}{% else %}--{% endif %}</td>
+              <td data-label="Listed as">
+                {% if c.this %}<strong>{{ c.name }}</strong> <span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>
+                {% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
+                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then the best health score.">Shown in search</span>{% endif %}
+                {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}
+              </td>
+              <td data-label="Category">{{ c.category or '--' }}</td>
+              <td data-label="In its feed">
+                {% if c.missing %}<span class="badge b-warn">Missing{% if c.since %} since {{ c.since | local_date }}{% endif %}</span>
+                {% else %}<span class="badge b-done">Listed</span>{% endif %}
+              </td>
+              <td data-label="Next stream">
+                {% set nxt = c.next %}
+                {% if not nxt %}The playlist's own login and host
+                {% elif nxt.state == NEXT_STREAM.FREE %}{% if nxt.login %}{{ nxt.login.name }}{% else %}The playlist's login{% endif %}{% if nxt.host %} on <code>{{ nxt.host }}</code>{% endif %}
+                {% elif nxt.state == NEXT_STREAM.FULL %}<span class="text-muted">No seat free right now</span>
+                {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
+                {% else %}{{ nxt.state }}{% endif %}
+              </td>
+              <td data-label="Health score">{% if c.score is not none %}{{ c.score }}{% else %}<span class="text-muted">Not scored</span>{% endif %}</td>
+              <td data-label="Latest test">
+                {# A test row is stored as FAILED until it finishes; the tester says which is running. #}
+                {% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>
+                {% elif c.test %}{{ m.status_badge(c.test | test_status_badge, c.test | test_status_label, tip=c.test.error_detail) }} <span class="text-muted small">{{ c.test.test_started_at | local_time }}</span>
+                {% else %}<span class="text-muted">Never tested on this account</span>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if carriers.more %}
+      <p class="card-note">And {{ carriers.more }} more row{{ '' if carriers.more == 1 else 's' }} of this stream that this list does not show.</p>
+      {% endif %}
+    </div>
+  </div>
 
+  {# Stream URL: the address this account's copy is opened at. #}
+  <div class="card" data-section="url">
+    <div class="card-head"><h2>Stream URL</h2></div>
+    <div class="card-body">
+      <div>
+        {# The URL the next stream would be launched with: on the active host, with the
+           credentials of the login it would take a seat on (routes/channels.py::
+           _stream_url_view, dev/changelog/1671). Every next-stream state is named. #}
+        {% set nxt = stream_view.next %}
+        <div class="url-display">
+          <code id="stream-url-text" data-full-url="{{ stream_view.copy_url }}">{{ stream_view.shown }}</code>
+          <button class="btn btn-sm" data-act="copy-url" id="copy-btn" style="flex-shrink:0">Copy</button>
+        </div>
+        {% if nxt %}
+        {% if nxt.state == NEXT_STREAM.FREE %}
+        <div class="url-raw">The next stream will use {% if nxt.login %}login <strong>{{ nxt.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if nxt.host %} on host <code>{{ nxt.host }}</code>{% endif %}.</div>
+        {% elif nxt.state == NEXT_STREAM.FULL %}
+        <div class="url-raw">No seat on {{ channel.account.name }} is free right now, so the next stream waits for one.</div>
+        {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
+        <div class="url-raw text-warning">Can't stream right now: {{ nxt.reason }}.</div>
+        {% else %}
+        <div class="url-raw">{{ nxt.state }}</div>
+        {% endif %}
+        {% endif %}
+        {% if channel.raw_stream_url and (stream_view.playlist_skipped or channel.raw_stream_url != channel.stream_url) %}
+        <div class="url-raw">
+          {{ 'In the playlist (not used)' if stream_view.playlist_skipped else 'Original' }}: <code>{{ channel.raw_stream_url | mask_creds }}</code>
+        </div>
+        {% endif %}
+        <div class="url-meta">
+          {% if guide_source.key %}
+          Guide key: <code>{{ guide_source.key }}</code> in {{ guide_source.active.name }}
+          <span class="text-faint">&middot;</span>
+          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+          {% elif total_epg_count %}
+          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+          {% elif guide_source.keyed %}
+          Matched, no programs in database yet
+          {% else %}
+          No guide key
+          {% endif %}
+          {% if channel.stream_id %}
+          <span class="text-faint">&middot;</span>
+          Stream ID: {{ channel.stream_id }}
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<div data-tab-panel="settings" class="gd-sections"{{ ' hidden' if tab != 'settings' }}>
+  {# Settings: one chip per setting, each opening the Settings modal focused on its block.
+     The bar is rendered by channel-detail.js from CHANNEL_DETAIL so the chip and the modal
+     read the same values - a second Jinja copy would be a second source of truth. #}
+  <div class="card" data-section="settings">
+    <div class="card-head">
+      <h2>Settings</h2>
+      <div class="card-head-actions">
+        <button class="btn btn-sm" data-act="settings">Edit settings</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="gd-setbar" id="cd-setbar"></div>
+    </div>
+  </div>
 </div>
 
 {# The one-off / recurring schedule picker for the Create-health-check modal, same

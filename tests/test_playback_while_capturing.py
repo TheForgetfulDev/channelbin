@@ -140,7 +140,7 @@ class PageTests(_Rig):
     @staticmethod
     def _bar(html):
         start = html.index('<div class="page-actbar">')
-        bar = html[start:html.index('<div id="status-strip-slot">', start)]
+        bar = html[start:html.index('id="status-strip-slot"', start)]
         menu_at = bar.index('<div class="menu-wrap">')
         return bar[:menu_at], bar[menu_at:]
 

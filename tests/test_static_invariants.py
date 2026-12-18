@@ -4435,7 +4435,10 @@ def _script_blocks(path, text):
     start, buf = 0, None
     for i, line in enumerate(lines):
         if buf is None:
-            if re.search(r'<script(?![^>]*\bsrc=)', line):
+            opener = re.search(r'<script(?![^>]*\bsrc=)', line)
+            # A block opened and closed on one line (a boot JSON) holds no script to scan, and
+            # reading on from it took the markup below as script.
+            if opener and '</script>' not in line[opener.end():]:
                 buf, start = [], i + 1
             continue
         if '</script>' in line:

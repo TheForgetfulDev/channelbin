@@ -4,13 +4,16 @@
 
    What it is for: when another row of the channel's stream is already in the guide, Add to
    Guide asks before it posts, and posts `confirm` only on Add anyway (dev/changelog/1895).
-   Nothing of that is visible in the page's markup.
+   And the Count its history switch on a replacement's page moves and posts when clicked,
+   which the page's click delegate once stopped (dev/changelog/2100). Nothing of that is
+   visible in the page's markup.
 
    Real: each page is what the Flask app rendered, and util.js + channel-detail.js are the
    shipped files evaluated the way their <script src> would have been. Faked: the network,
    and HTMLFormElement.submit(), which jsdom does not implement and which is recorded.
 
-   argv: <fixture dir> <repo root>. The fixture dir holds conflict.html and clean.html. */
+   argv: <fixture dir> <repo root>. The fixture dir holds conflict.html, clean.html and
+   replaced.html. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
@@ -24,16 +27,17 @@ function boot(page) {
   vc.on('jsdomError', (e) => { if (!/navigation/i.test(e.message)) errors.push(`jsdomError: ${e.message}`); });
   vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
   const submitted = [];
+  const fetched = [];
   const dom = new JSDOM(fs.readFileSync(`${DIR}/${page}.html`, 'utf8'), {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     url: 'http://localhost:5000/channels/1',
     virtualConsole: vc,
     beforeParse(w) {
-      w.fetch = () => Promise.resolve({
+      w.fetch = (url) => { fetched.push(String(url)); return Promise.resolve({
         ok: true, status: 200, headers: { get: () => 'application/json' },
         json: () => Promise.resolve({}), text: () => Promise.resolve('{}'),
-      });
+      }); };
       w.matchMedia = (query) => ({
         media: query, matches: false, onchange: null,
         addEventListener() {}, removeEventListener() {},
@@ -51,7 +55,7 @@ function boot(page) {
   const { window } = dom;
   window.scrollTo = () => {};
   JS.forEach((src) => window.eval(src));
-  return { window, document: window.document, errors, submitted };
+  return { window, document: window.document, errors, submitted, fetched };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 30));
@@ -87,7 +91,22 @@ async function scenario(page, answer) {
   return out;
 }
 
+// A click on the switch itself, then one on its label, the way a person turns it.
+async function historySwitch() {
+  const c = boot('replaced');
+  const sw = c.document.querySelector('input[data-act="history"]');
+  const out = { found: !!sw, errors: c.errors };
+  if (!sw) return out;
+  out.before = sw.checked;
+  sw.click();
+  out.afterClick = sw.checked;
+  await settle();
+  out.posted = c.fetched.filter((u) => u.endsWith('/health'));
+  return out;
+}
+
 const result = {
+  historySwitch: await historySwitch(),
   conflictAddAnyway: await scenario('conflict', 'Add anyway'),
   conflictCancel: await scenario('conflict', 'Cancel'),
   clean: await scenario('clean', null),

@@ -284,7 +284,7 @@ class NamedRowTests(_Case):
                 if r.kind == output_feed.KIND_CHANNEL]
         self.assertEqual([(r.name, r.category) for r in rows], [('Sports One', 'Sports')])
         page = self.client.get(f'/channels/{lead.id}').get_data(as_text=True)
-        self.assertIn('<h1 class="cd-name">Sports One</h1>', page)
+        self.assertIn('<h1>Sports One</h1>', page)
         self.assertIn('Lineup: Curated', page)
 
 

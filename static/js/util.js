@@ -2472,8 +2472,12 @@ document.addEventListener('DOMContentLoaded', () => { initSecretReveal(); initLo
 // With `onSelect(id, { fromHistory })`, initTabs also does the choosing: a click on a tab
 // carrying data-tab marks it active and calls onSelect. With `param` as well, each tab has its
 // own address (`?<param>=<id>`), so a link and a reload land on it and the browser's back
-// button goes to the previous tab. Safe to call twice on one strip.
-function initTabs(strip, { param = null, onSelect = null } = {}) {
+// button goes to the previous tab. With `goLinks` as well, an element anywhere on the page
+// carrying data-tab-go="<id>" (a big number, a chip, a banner's link) chooses that tab: a plain
+// click switches in place, Ctrl/Cmd and the middle button open its address in a new tab, and
+// Enter or Space works on one with role="button". data-tab-scroll names a card to bring into
+// view on that tab; without it the page goes back to its top. Safe to call twice on one strip.
+function initTabs(strip, { param = null, onSelect = null, goLinks = false } = {}) {
   if (!strip) return;
   if (!strip.tabsWired) {
     strip.tabsWired = true;
@@ -2519,12 +2523,43 @@ function initTabs(strip, { param = null, onSelect = null } = {}) {
     };
     if (param && !strip.tabsPopWired) {
       strip.tabsPopWired = true;
+      // An address with no tab is the one the page opened on, so it goes back to the tab
+      // the server chose for it (a history link opens History), not to the first.
+      const landed = strip.querySelector('.tab.active[data-tab]') || strip.querySelector('.tab[data-tab]');
       window.addEventListener('popstate', () => {
-        const first = strip.querySelector('.tab[data-tab]');
-        const id = fromAddress() || (first && first.dataset.tab);
+        const id = fromAddress() || (landed && landed.dataset.tab);
         if (id) strip.tabsSelect(id, true);
       });
     }
+  }
+  if (goLinks && onSelect && !strip.tabsGoWired) {
+    strip.tabsGoWired = true;
+    const go = (el, e) => {
+      if (wantsNewTab(e)) {
+        // A link opens its own address; a big number has none, so it is given its tab's.
+        if (!el.closest('a[href]') && param) {
+          e.preventDefault();
+          const url = new URL(location.href);
+          url.searchParams.set(param, el.dataset.tabGo);
+          followHref(e, url.toString());
+        }
+        return;
+      }
+      e.preventDefault();
+      closeMenus();
+      strip.tabsSelect(el.dataset.tabGo, false);
+      const card = el.dataset.tabScroll ? document.querySelector(el.dataset.tabScroll) : null;
+      if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      else window.scrollTo(0, 0);
+    };
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest && e.target.closest('[data-tab-go]');
+      if (el) go(el, e);
+    });
+    document.addEventListener('keydown', (e) => {
+      const el = e.target.closest && e.target.closest('[data-tab-go][role="button"]');
+      if (el && (e.key === 'Enter' || e.key === ' ')) go(el, e);
+    });
   }
   strip.revealTab(strip.querySelector('.tab.active'));
 }

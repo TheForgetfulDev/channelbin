@@ -637,6 +637,11 @@ class WhatReadsItTests(LongFill):
         html = self.t.app.test_client().get(f'/channels/{self.ch.id}').get_data(as_text=True)
         self.assertIn('and the guide continues from', html)
         self.assertIn('Continues the guide from', html)
+        # The Guide reaches big number reads the last stretch's end, named from the first source.
+        tile = html[html.index('<div class="m-k">Guide reaches</div>'):]
+        tile = tile[:tile.index('</div></div>')]
+        self.assertNotIn('<div class="m-v">-</div>', tile)
+        self.assertIn(f'from {self.src.name}', tile)
 
     def test_the_channel_page_says_why_a_source_was_not_used(self):
         from app.epg_sources import channel_guide_view

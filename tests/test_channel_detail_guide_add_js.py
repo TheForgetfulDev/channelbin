@@ -6,6 +6,11 @@ question naming the guide row and its account, and posts the form with `confirm`
 anyway. Before, the route redirected with query parameters nothing read, so the click did
 nothing and said nothing (dev/docs/BUGS.md 2026-12-05 @ 07:48:23 PM, dev/changelog/1895).
 
+The Count its history switch on a replacement's page moves and posts when it is clicked: the
+page's click delegate cancelled every click on a `[data-act]`, the switch's input included, so
+the box never changed and its change handler never ran (dev/docs/BUGS.md 2026-12-18 @
+05:53:49 PM, dev/changelog/2100).
+
 tests/support/channel_detail_guide_add.mjs runs the shipped util.js and channel-detail.js
 against the pages the Flask app really rendered and reports; every assertion lives here.
 
@@ -19,12 +24,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
+from app import channel_successors as successors  # noqa: E402
+from app.config import load_config  # noqa: E402
+from app.database import AccountSyncLog  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'channel_detail_guide_add.mjs')
@@ -50,10 +59,25 @@ def _observe():
         # now that a guide row is its provider channel's on every account (dev/changelog/2043).
         b.stream_url = a.stream_url
         other.stream_url = 'http://a.example.test/live/u/p/303'
+        # A channel the last sync dropped and the one it found in its place
+        # (tests/test_channel_successors_pages.py seeds the same).
+        acc_c = seed.make_account(name='Strong C')
+        sync_start = datetime.utcnow() - timedelta(hours=1)
+        acc_c.last_sync_at = sync_start + timedelta(minutes=5)
+        db.session.add(AccountSyncLog(account_id=acc_c.id, started_at=sync_start,
+                                      completed_at=acc_c.last_sync_at, status='SUCCESS'))
+        old = seed.make_channel(acc_c, stream_id=404, name='ESPN')
+        new = seed.make_channel(acc_c, stream_id=505, name='ESPN HD')
+        old.provider_stream_id = new.provider_stream_id = '1001'
+        old.last_seen_at = sync_start - timedelta(hours=3)
+        new.last_seen_at = sync_start + timedelta(minutes=1)
         db.session.commit()
+        ids = {'conflict': b.id, 'clean': other.id, 'replaced': new.id}
+        successors.accept(old.id, new.id, successors.CARRY_PIECES, cfg=load_config())
+        db.session.remove()
         client = t.app.test_client()
-        for name, ch in (('conflict', b), ('clean', other)):
-            resp = client.get(f'/channels/{ch.id}')
+        for name, ch_id in ids.items():
+            resp = client.get(f'/channels/{ch_id}')
             assert resp.status_code == 200, resp.status_code
             with open(os.path.join(tmp, f'{name}.html'), 'w', encoding='utf-8') as fh:
                 fh.write(resp.get_data(as_text=True))
@@ -94,6 +118,13 @@ class ChannelPageGuideAddTests(unittest.TestCase):
     def test_cancel_posts_nothing(self):
         r = _observe()['conflictCancel']
         self.assertEqual(r['submitted'], [])
+
+    def test_the_history_switch_moves_and_posts_when_clicked(self):
+        r = _observe()['historySwitch']
+        self.assertTrue(r['found'], 'the replacement page has no history switch')
+        self.assertEqual(r['errors'], [])
+        self.assertNotEqual(r['afterClick'], r['before'], 'a click must move the switch')
+        self.assertEqual(len(r['posted']), 1, r['posted'])
 
     def test_no_conflict_lets_the_post_through_unasked(self):
         r = _observe()['clean']
