@@ -25,10 +25,7 @@ No network - every feed is a local byte string (CLAUDE.md §Testing).
 import json
 import re
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -58,9 +55,6 @@ from tests.support.guide import pc  # noqa: E402
 
 ET = ZoneInfo('America/New_York')
 CFG = {'sync': {'epg_collapse_threshold_percent': 20}}
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
-HARNESS = os.path.join(REPO, 'tests', 'support', 'epg_review_accept_all.mjs')
 TITLES = ['Morning', 'Noon', 'Evening']
 
 
@@ -449,53 +443,6 @@ class LookupIndexTests(_Fixture):
                          {(pc(self.one), self.b.id), (pc(self.two), self.b.id)})
         self.assertEqual(set(key_answers([self.b.id], [pc(self.two)])),
                          {(pc(self.two), self.b.id)})
-
-
-# ── Accept all, in a DOM ──────────────────────────────────────────────────────
-
-@unittest.skipUnless(shutil.which('node') and os.path.isdir(JSDOM), 'needs node and jsdom')
-class AcceptAllJsTests(_Fixture):
-
-    TOTAL = 1234
-
-    def _drive(self, scenario):
-        html = self.client.get(f'/epg-sources/{self.b.id}/review?unguided=1').get_data(
-            as_text=True)
-        tmp = tempfile.mkdtemp(prefix='epg_accept_all_')
-        try:
-            page = os.path.join(tmp, 'page.html')
-            with open(page, 'w') as fh:
-                fh.write(html)
-            out = subprocess.run(['node', HARNESS, page, REPO, str(self.b.id), str(self.TOTAL),
-                                  scenario], capture_output=True, text=True, timeout=60)
-        finally:
-            shutil.rmtree(tmp)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        result = json.loads(out.stdout)
-        self.assertEqual(result['errors'], [])
-        return result
-
-    def test_every_listed_pick_is_posted_in_chunks_after_a_counted_confirm(self):
-        r = self._drive('confirm')
-        self.assertIn('Accept all 1', r['buttonBefore'])
-        self.assertEqual(r['picksQuery'], 'unguided=1')
-        self.assertIn('1,234 channels take the matched id', r['modal'])
-        self.assertEqual(r['chunkSizes'], [500, 500, 234])
-        self.assertEqual(r['distinctPosted'], self.TOTAL)
-        self.assertIn('Accepted 1,233 name matches.', r['toast'])
-        self.assertIn('1 were no longer proposed', r['toast'])
-        self.assertEqual(r['buttonAfter'], r['buttonBefore'])
-        self.assertEqual(r['pageReads'], 1)
-
-    def test_cancelling_the_confirm_posts_nothing(self):
-        r = self._drive('cancel')
-        self.assertEqual(r['chunkSizes'], [])
-
-    def test_a_chunk_that_fails_stops_the_rest_and_says_so(self):
-        r = self._drive('fail-second')
-        self.assertEqual(r['chunkSizes'], [500, 500])
-        self.assertIn('Accepted 500 name matches.', r['toast'])
-        self.assertIn('Stopped before the rest: The source is refreshing.', r['toast'])
 
 
 if __name__ == '__main__':

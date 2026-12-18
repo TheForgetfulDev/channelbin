@@ -4030,7 +4030,8 @@ def rejected_name_matches(source_id: int) -> list[dict]:
     """The channels whose proposal for this source a person rejected, for the review page's
     Rejected view, each as the row its provider channel shows as. One query."""
     rows = (db.session.query(Channel.id, EpgChannelKey.matched_on,
-                             EpgChannelKey.updated_at, Channel.name, Channel.account_id)
+                             EpgChannelKey.updated_at, Channel.name, Channel.account_id,
+                             EpgChannelKey.provider_channel_id)
             .join(ProviderChannel, ProviderChannel.id == EpgChannelKey.provider_channel_id)
             .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
             .filter(EpgChannelKey.source_id == source_id,
@@ -4039,8 +4040,8 @@ def rejected_name_matches(source_id: int) -> list[dict]:
                                 EpgChannelKey.matched_on.isnot(None))))
             .order_by(Channel.account_id, func.lower(Channel.name), Channel.id))
     return [{'channel_id': cid, 'matched_on': matched_on, 'rejected_at': at,
-             'channel_name': name, 'account_id': account_id}
-            for cid, matched_on, at, name, account_id in rows]
+             'channel_name': name, 'account_id': account_id, 'provider_channel_id': pc}
+            for cid, matched_on, at, name, account_id, pc in rows]
 
 
 class NameMatchDecision(NamedTuple):

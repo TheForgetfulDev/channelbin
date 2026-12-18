@@ -14,6 +14,7 @@ import random
 import shutil
 import sys
 import unittest
+from pathlib import Path
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -237,23 +238,22 @@ class _AppCase(unittest.TestCase):
 class LifecycleTests(_AppCase):
 
     def test_add_account_opt_in_owes_a_check_after_the_first_sync(self):
-        token = csrf_token(self.client, '/accounts/new')
+        token = csrf_token(self.client, '/accounts')
         with mock.patch('app.scheduler.schedule_account_sync'):
-            resp = self.client.post('/accounts/new', data={
-                'csrf_token': token, 'name': 'New One', 'account_type': 'm3u',
-                'm3u_url': 'http://example.test/new.m3u', 'stream_check': 'on'})
-        self.assertEqual(resp.status_code, 302)
+            resp = self.client.post('/api/accounts', headers={'X-CSRFToken': token}, json={
+                'name': 'New One', 'account_type': 'm3u',
+                'm3u_url': 'http://example.test/new.m3u', 'stream_check': True})
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
         acc = Account.query.filter_by(name='New One').one()
         checks = AccountStreamCheck.query.filter_by(account_id=acc.id).all()
         self.assertEqual([(c.status, c.trigger) for c in checks],
                          [(STREAM_CHECK_PENDING_SYNC, sc.TRIGGER_FIRST_SYNC)])
 
     def test_add_account_without_the_opt_in_owes_nothing(self):
-        token = csrf_token(self.client, '/accounts/new')
+        token = csrf_token(self.client, '/accounts')
         with mock.patch('app.scheduler.schedule_account_sync'):
-            self.client.post('/accounts/new', data={
-                'csrf_token': token, 'name': 'Plain', 'account_type': 'm3u',
-                'm3u_url': 'http://example.test/plain.m3u'})
+            self.client.post('/api/accounts', headers={'X-CSRFToken': token}, json={
+                'name': 'Plain', 'account_type': 'm3u', 'm3u_url': 'http://example.test/plain.m3u'})
         acc = Account.query.filter_by(name='Plain').one()
         self.assertEqual(AccountStreamCheck.query.filter_by(account_id=acc.id).count(), 0)
 
@@ -460,10 +460,9 @@ class PageTests(_AppCase):
         self.assertIn('Stream check waiting', html)
         self.assertIn('A recording is using it.', html)
 
-    def test_add_account_page_offers_the_opt_in_off(self):
-        html = self.client.get('/accounts/new').get_data(as_text=True)
-        self.assertIn('name="stream_check"', html)
-        self.assertNotIn('name="stream_check"\n                 checked', html)
+    def test_add_account_dialog_offers_the_opt_in_off(self):
+        js = (Path(__file__).resolve().parent.parent / 'static/js/account-modal.js').read_text()
+        self.assertIn("sw('aa-check', false, 'Test a few channels after the first sync')", js)
 
 
 class RealTesterTests(_AppCase):

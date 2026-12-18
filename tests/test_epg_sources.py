@@ -481,10 +481,10 @@ class XtreamProviderSourceTests(unittest.TestCase):
         self.t.app.config['WTF_CSRF_ENABLED'] = False
         client = self.t.app.test_client()
         with mock.patch('app.scheduler.schedule_account_sync'):
-            resp = client.post('/accounts/new', data={
+            resp = client.post('/api/accounts', json={
                 'name': 'Fresh', 'account_type': 'xtream', 'base_url': 'http://xt.test',
                 'username': 'u', 'password': 'p', 'color': '#58a6ff'})
-        self.assertIn(resp.status_code, (302, 303), resp.get_data(as_text=True)[:500])
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True)[:500])
         acct = Account.query.filter_by(name='Fresh').one()
         self.assertEqual(EpgSource.query.filter_by(owner_account_id=acct.id,
                                                    kind='provider').count(), 1)

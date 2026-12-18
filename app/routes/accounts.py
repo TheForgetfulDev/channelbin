@@ -47,7 +47,7 @@ from ..db_utils import chunked, retry_on_locked
 from ..epg_scorecard import (finding_text, followed_noun, games_text, name_games_text, recheck_soon,
                              stored_findings, stored_source_games)
 from ..sports_match import name_games
-from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REFRESH_HOURS_CHOICES, comparison_title,
+from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REAL_SCHEDULE_MIN_TITLES, REFRESH_HOURS_CHOICES, comparison_title,
                            directory_row_summary,
                            case_sensitive_matching,
                            accept_name_matches, account_reach, account_sources_view, filled_counts_by_accounts, place_stretches,
@@ -295,6 +295,7 @@ def accounts_list():
         provider_names=dict(db.session.query(Provider.id, Provider.name)),
         host_progress=host_checks.progress_view(),
         host_spacing=round(host_checks.spacing_seconds(cfg)),
+        add_form=add_account_form(cfg),
     )
 
 
@@ -960,94 +961,158 @@ def account_detail(account_id):
     )
 
 
-@accounts_bp.route('/accounts/new', methods=['GET', 'POST'])
+@accounts_bp.route('/accounts/new')
 def new_account():
-    cfg = load_config()
-    global_sync_hours = cfg.get('sync', {}).get('sync_interval_hours', config_default('sync.sync_interval_hours'))
-    global_max_connections = cfg.get('accounts', {}).get('default_max_connections', 1)
+    """Add account is a dialog on the list (dev/changelog/2077): this address opens it, so a
+    link here (an empty TV Guide, Get started) keeps working."""
+    return redirect(url_for('accounts.accounts_list', add=1))
 
-    if request.method == 'POST':
-        errors = _validate_account_form(request.form, new=True)
-        xmltv = _form_xmltv_fields(request.form, errors)
-        if errors:
-            for e in errors:
-                flash(e, 'error')
-            return render_template(
-                'account_form.html',
-                account=None,
-                form=request.form,
-                preset_colors=PRESET_COLORS,
-                default_color=DEFAULT_COLOR,
-                norm_options=_norm_options(cfg),
-                norm_table=_NORM_TABLE,
-                global_sync_hours=global_sync_hours,
-                global_max_connections=global_max_connections,
-            )
 
-        account_type = request.form.get('account_type', 'm3u')
-        dup = _find_duplicate_account(request.form, account_type)
-        form = request.form
+# The account Add account is making, in the lineup question's list of a provider's accounts:
+# it has no id until it is made, and nothing ever has this one.
+_NEW_ACCOUNT = -1
 
-        # Only the insert is retried, and the retry re-reads nothing that could have
-        # changed. Decorating the whole view would put the scheduler call inside the
-        # retried unit AND re-run the insert from the top on a lock error, creating a
-        # SECOND account row - the exact duplicate-row defect CLAUDE.md's commit rule was
-        # written about (it was caught in new_recording_json during that rollout).
-        @retry_on_locked()
-        def _create():
-            sync_hours_raw = _field(form, 'sync_interval_hours')
-            max_conn_raw = _field(form, 'max_connections')
-            account = Account(
-                name=_field(form, 'name'),
-                account_type=account_type,
-                color=form.get('color', DEFAULT_COLOR),
-                url_normalization=coerce_normalization_mode(
-                    form.get('url_normalization', '')),
-                sync_interval_hours=int(sync_hours_raw) if sync_hours_raw else None,
-                sync_enabled=_checkbox(form.get('sync_enabled')),
-                max_connections=int(max_conn_raw) if max_conn_raw else None,
-                **_type_fields(form, account_type),
-            )
-            db.session.add(account)
-            db.session.flush()
-            if account_type == 'xtream':
-                ensure_provider_source(account)
-            # An M3U account's EPG URL is its own guide, the one that fills its provider's
-            # "Provider's EPG" slot (DESIGN-epg-sources.md §15.3).
-            source_id = (add_url_source(account, xmltv, account_guide=account_type != 'xtream').id
-                         if xmltv else None)
-            if _checkbox(form.get('stream_check')):
-                stream_check.owe_after_first_sync(account.id)
-            db.session.commit()
-            return account.id, account.name, source_id
 
-        account_id, account_name, source_id = _create()
+def add_account_form(cfg) -> dict:
+    """The Add account dialog's boot data (account-modal.js::openAddAccount): what the
+    settings offer and inherit, and the providers an account can go on."""
+    counts = dict(db.session.query(Account.provider_id, db.func.count(Account.id))
+                  .filter(Account.provider_id.isnot(None)).group_by(Account.provider_id))
+    return {**account_form_choices(cfg), 'norm_table': _NORM_TABLE,
+            'providers': [{'id': p.id, 'name': p.name, 'accounts': counts.get(p.id, 0)}
+                          for p in Provider.query.order_by(db.func.lower(Provider.name))]}
 
-        from ..scheduler import schedule_account_sync
-        app_obj = current_app._get_current_object()
-        schedule_account_sync(app_obj, account_id)
-        if source_id is not None:
-            # The source's directory is empty until its first import, so it covers nothing
-            # until then - fetch it now rather than at the account's first sync.
-            _, refresh_message = start_source_refresh(app_obj, source_id)
-            flash(refresh_message, 'info')
 
-        if dup is not None:
-            flash(_duplicate_warning(dup, account_type), 'warning')
-        flash(_added_message(account_id, account_name), 'success')
-        return redirect(url_for('accounts.accounts_list'))
+def _add_provider_choice(data) -> tuple[int | None, str | None]:
+    """(an existing provider's id, a new provider's name) from the dialog's Provider choice,
+    either both None for no provider. Raises ValueError with words for the person."""
+    from ..account_links import _check_provider_name, normalize_provider_name
+    choice = data.get('provider')
+    if choice in (None, '', 'none'):
+        return None, None
+    if choice == 'new':
+        name = normalize_provider_name(str(data.get('provider_name') or ''))
+        _check_provider_name(name)
+        return None, name
+    try:
+        pid = int(choice)
+    except (TypeError, ValueError):
+        raise ValueError('Pick a provider from the list.')
+    if db.session.get(Provider, pid) is None:
+        raise ValueError('That provider no longer exists.')
+    return pid, None
 
-    return render_template(
-        'account_form.html',
-        account=None,
-        form={'sync_enabled': True},
-        preset_colors=PRESET_COLORS,
-        default_color=DEFAULT_COLOR,
-        norm_options=_norm_options(cfg),
-        norm_table=_NORM_TABLE,
-        global_sync_hours=global_sync_hours,
-        global_max_connections=global_max_connections,
-    )
+
+@accounts_bp.route('/api/accounts', methods=['POST'])
+def create_account_api():
+    """Add an account (the list's Add account dialog). Body: the settings an account page
+    saves, plus `password`, `epg_url`, `stream_check` and the Provider choice (`provider`:
+    none, a provider's id or 'new' with `provider_name`). Answers the account's page address
+    and the words to show there.
+
+    Joining a provider asks the lineup question first, for the accounts already there, which
+    get another account (lineup_conversion.joining()); the one being made has no id yet and
+    no login, so it stands in as _NEW_ACCOUNT and is never asked about itself. Everything
+    that can refuse is asked before the account is made, so a refusal adds nothing."""
+    data = request.get_json(silent=True) or {}
+    account_type = data.get('account_type')
+    if account_type not in ('xtream', 'm3u'):
+        return jsonify({'error': 'Pick Xtream Codes or M3U playlist.'}), 400
+    errors = _validate_account_form(data, new=True)
+    xmltv = _form_xmltv_fields(data, errors)
+    try:
+        provider_id, provider_name = _add_provider_choice(data)
+    except ValueError as exc:
+        errors.append(str(exc))
+    if errors:
+        return jsonify({'error': ' '.join(errors)}), 400
+    asking = []
+    if provider_id is not None:
+        from ..epg_sources import provider_account_ids
+        there = provider_account_ids(provider_id)
+        halfway = lineup_conversion.locked(there)
+        if halfway:
+            return jsonify({'error': halfway}), 409
+        name = db.session.get(Provider, provider_id).name
+        asking = [aid for aid, _with in lineup_conversion.joining(_NEW_ACCOUNT, there)
+                  if aid != _NEW_ACCOUNT]
+        for aid in asking:
+            asked = lineup_conversion.ask_first(data, aid, with_accounts=[*there, _NEW_ACCOUNT],
+                                                provider_id=provider_id, provider_name=name)
+            if asked:
+                return jsonify(asked), 409
+    dup = _find_duplicate_account(data, account_type)
+
+    # Only the insert is retried, and the retry re-reads nothing that could have changed.
+    # The provider, the scheduler and the source fetch come after it: a lock error retrying
+    # a unit that held them would make a SECOND account row (CLAUDE.md's commit rule).
+    @retry_on_locked()
+    def _create():
+        sync_hours_raw = _field(data, 'sync_interval_hours')
+        max_conn_raw = _field(data, 'max_connections')
+        account = Account(
+            name=_field(data, 'name'),
+            account_type=account_type,
+            color=_field(data, 'color') or DEFAULT_COLOR,
+            url_normalization=coerce_normalization_mode(_field(data, 'url_normalization')),
+            sync_interval_hours=int(sync_hours_raw) if sync_hours_raw else None,
+            sync_enabled=_checkbox(data.get('sync_enabled', True)),
+            max_connections=int(max_conn_raw) if max_conn_raw else None,
+            **_type_fields(data, account_type),
+        )
+        db.session.add(account)
+        db.session.flush()
+        if account_type == 'xtream':
+            ensure_provider_source(account)
+        # An M3U account's EPG URL is its own guide, the one that fills its provider's
+        # "Provider's EPG" slot (DESIGN-epg-sources.md §15.3).
+        source_id = (add_url_source(account, xmltv, account_guide=account_type != 'xtream').id
+                     if xmltv else None)
+        if _checkbox(data.get('stream_check')):
+            stream_check.owe_after_first_sync(account.id)
+        db.session.commit()
+        return account.id, account.name, source_id
+
+    account_id, account_name, source_id = _create()
+    messages = []
+    try:
+        if provider_name is not None:
+            from ..account_links import create_provider_full
+            create_provider_full(provider_name, [account_id])
+            messages.append(f'It is on the new provider "{provider_name}".')
+        elif provider_id is not None:
+            from ..account_links import move_account_provider
+            move_account_provider(account_id, provider_id)
+            messages.append(f'It is on {db.session.get(Provider, provider_id).name}.')
+    except (LookupError, ValueError) as exc:
+        # The provider was taken or deleted between the check above and now: the account
+        # stands, and the person is told it is on no provider.
+        current_app.logger.warning('Account %d added, but not put on its provider: %s', account_id, exc)
+        messages.append(f'It could not go on the provider ({exc}); put it on one from the '
+                        'Providers tab.')
+    except Exception:  # noqa: BLE001 - the account exists: answering 500 would invite a second
+        # press of Add account, and a second account. Logged whole, and said in the answer.
+        current_app.logger.exception('Account %d added, but putting it on its provider failed',
+                                     account_id)
+        messages.append('It could not go on the provider (see the log); put it on one from '
+                        'the Providers tab.')
+    for aid in asking:
+        messages.append(lineup_conversion.after_yes(data, aid).strip())
+    messages = [m for m in messages if m]
+
+    from ..scheduler import schedule_account_sync
+    app_obj = current_app._get_current_object()
+    schedule_account_sync(app_obj, account_id)
+    if source_id is not None:
+        # The source's directory is empty until its first import, so it covers nothing
+        # until then - fetch it now rather than at the account's first sync.
+        _, refresh_message = start_source_refresh(app_obj, source_id)
+        messages.append(refresh_message)
+    if dup is not None:
+        messages.append(_duplicate_warning(dup, account_type))
+    return jsonify({'success': True, 'id': account_id,
+                    'url': url_for('accounts.account_detail', account_id=account_id),
+                    'message': ' '.join([_added_message(account_id, account_name), *messages])})
 
 
 def _xtream_debug_enabled(account) -> bool:
@@ -1090,9 +1155,9 @@ def _stream_host_differs(account) -> bool:
 
 
 def _added_message(account_id: int, name: str) -> str:
-    """The toast after Add Account: when the first sync actually starts, as the scheduler
-    registered it, and where Sync now is on the page the toast lands on - the row's menu
-    (dev/changelog/1272)."""
+    """The toast after Add account: when the first sync actually starts, as the scheduler
+    registered it, and where Sync now is on the page the toast lands on - the account page's
+    header (dev/changelog/1272, 2077)."""
     from .recordings import time_until_filter
 
     # A column query, not the identity map: schedule_account_sync() wrote next_sync_at
@@ -1101,8 +1166,8 @@ def _added_message(account_id: int, name: str) -> str:
                              .filter(Account.id == account_id).one())
     added = f'Account "{name}" added.'
     if not sync_enabled:
-        return (f'{added} Automatic sync is off, so nothing is fetched until you choose '
-                'Sync now from its ⋯ menu.')
+        return (f'{added} Automatic sync is off, so nothing is fetched until you press '
+                'Sync now.')
     # A first sync is registered a minute out (scheduler.schedule_account_sync), and the page
     # shows it running at the next status poll after that: "under a minute" was a hair true
     # and read as broken at 70 seconds (dev/changelog/1291).
@@ -1114,7 +1179,7 @@ def _added_message(account_id: int, name: str) -> str:
     else:
         when = f'starts {time_until_filter(next_at)}'
     return (f'{added} Its first sync {when} and fetches its channels and guide. '
-            'To start it right away, choose Sync now from its ⋯ menu.')
+            'To start it right away, press Sync now.')
 
 
 def _start_sync(account, *, force=False, force_epg_resync=False, restart_schedule=False):
@@ -2909,7 +2974,6 @@ def epg_readers_api(account_id):
 
 # ── Name matching review (DESIGN-epg-sources.md §7.5, dev/changelog/1105) ─────────
 
-_REVIEW_PER_PAGE = 100
 _REVIEW_VIEWS = ('proposals', 'disagreements', 'rejected', 'shared')
 
 
@@ -2935,82 +2999,141 @@ def _file_row_view(entry, tz, h24) -> dict:
 
 @accounts_bp.route('/epg-sources/<int:source_id>/review')
 def epg_source_review(source_id):
-    """Name matches a source's file proposes for the channels reading it (§7.5). Nothing
-    here is applied until a person accepts it; the provider's id stays the match for
-    every channel nobody reviews. A fixed number of queries whatever the channel count -
-    proposals are computed in Python over one directory read and one channel read."""
+    """Name matches a source's file proposes for the channels reading it (§7.5), as a plain
+    table (design/standard.md 4.11 to 4.13, dev/changelog/2077). Nothing here is applied
+    until a person accepts it; the provider's id stays the match for every channel nobody
+    reviews. A fixed number of queries whatever the channel count - proposals are computed
+    in Python over one directory read and one channel read.
+
+    A proposal is for a channel, and a channel is every account's row of one stream (a
+    guide is the provider channel's, dev/changelog/2039): rows proposing one id for one
+    provider channel are one row, its accounts a column. Every proposal is computed with
+    the one-program channels in, each marked, so both chips are the page's own;
+    `?single=1`, `?unguided=1` and `?account=` are where the page starts."""
     source = db.session.get(EpgSource, source_id)
     if source is None:
         abort(404)
     view = request.args.get('view', 'proposals')
     if view not in _REVIEW_VIEWS:
         view = 'proposals'
-    include_single = request.args.get('single') == '1'
-    unguided_only = request.args.get('unguided') == '1'
     only_account = request.args.get('account', type=int)
-    page = max(request.args.get('page', 1, type=int) or 1, 1)
 
-    result, new, disagree = _review_proposals(source, include_single, unguided_only,
-                                              only_account)
+    result, new, disagree = _review_proposals(source, True, False)
     rejected = rejected_name_matches(source_id)
     # One id shared by channels whose names disagree (dev/changelog/1716); counted for
     # the tab on every view, so it is computed whichever view is shown.
     shared = shared_ids([source_id], subscriber_ids(source_id), _case_sensitive())
-    listed = {'proposals': new, 'disagreements': disagree, 'rejected': rejected,
-              'shared': shared}[view]
-    pages = max((len(listed) + _REVIEW_PER_PAGE - 1) // _REVIEW_PER_PAGE, 1)
-    page = min(page, pages)
-    shown = listed[(page - 1) * _REVIEW_PER_PAGE:page * _REVIEW_PER_PAGE]
+    carriers = _reader_carriers(source_id)
+    folded = {'proposals': _fold_proposals(new), 'disagreements': _fold_proposals(disagree)}
 
     account_names = dict(db.session.query(Account.id, Account.name))
     source_names = dict(db.session.query(EpgSource.id, EpgSource.name))
     tz, h24 = get_display_tz(), is_24h()
-    rows = []
-    for item in shown:
-        if view == 'shared':
-            rows.append(_shared_row_view(item, account_names, source_names, tz, h24))
-            continue
-        if view == 'rejected':
-            rows.append({**item, 'account_name': account_names.get(item['account_id'], '?'),
-                         'rejected_at': format_local(item['rejected_at'], 'monthday_time',
-                                                     tz=tz, h24=h24)})
-            continue
-        ch = item.channel
-        row = {'channel_id': ch.id, 'channel_name': ch.name, 'account_id': ch.account_id,
-               'account_name': account_names.get(ch.account_id, '?'),
-               'provider_id': ch.epg_channel_id,
-               'guide_from': source_names.get(ch.epg_source_id) if ch.epg_source_id else None,
-               'matched_on': item.matched_on, 'file': _file_row_view(item.entry, tz, h24),
-               'current': _file_row_view(item.current, tz, h24) if item.current else None}
-        row['same_listings'] = bool(
-            row['current'] and row['file']['upcoming']
-            and [comparison_title(u['title']) for u in row['file']['upcoming']]
-            == [comparison_title(u['title']) for u in row['current']['upcoming']])
-        rows.append(row)
+    today_ends = _local_day_end(tz)
+    if view == 'shared':
+        rows = [_shared_row_view(item, account_names, source_names, tz, h24) for item in shared]
+    elif view == 'rejected':
+        rows = [{**item, 'key': str(item['channel_id']),
+                 'url': url_for('channels.channel_detail', channel_id=item['channel_id']),
+                 'accounts': carriers.get(item['provider_channel_id'], [item['account_id']]),
+                 'rejected_at': format_local(item['rejected_at'], 'monthday_time',
+                                             tz=tz, h24=h24),
+                 'rejected_iso': iso_or_none(item['rejected_at'])} for item in rejected]
+    else:
+        rows = [_proposal_row_view(group, carriers, source_names, tz, h24, today_ends)
+                for group in folded[view]]
 
     owner = _review_owner(source, only_account)
-    has_upcoming = any(r.get('file', {}).get('upcoming') for r in rows)
     return render_template(
-        'epg_source_review.html', source=source, owner=owner, view=view, rows=rows,
-        page=page, pages=pages, total=len(listed), per_page=_REVIEW_PER_PAGE,
-        counts={'proposals': len(new), 'disagreements': len(disagree),
+        'epg_source_review.html', source=source, owner=owner, view=view,
+        counts={'proposals': len(folded['proposals']),
+                'disagreements': len(folded['disagreements']),
                 'rejected': len(rejected), 'shared': len(shared)},
-        ambiguous=result.ambiguous, single_hidden=result.single_hidden,
-        include_single=include_single, unguided_only=unguided_only,
-        only_account=only_account,
-        only_account_name=account_names.get(only_account) if only_account else None,
-        refreshed=has_directory(source.id), has_upcoming=has_upcoming,
+        ambiguous=result.ambiguous,
+        boot={'view': view, 'rows': rows,
+              'accounts': [{'id': a.id, 'name': a.name, 'color': a.color,
+                            'url': url_for('accounts.account_detail', account_id=a.id)}
+                           for a in Account.query.filter(
+                               Account.id.in_(subscriber_ids(source_id))).order_by(
+                               db.func.lower(Account.name))],
+              'start': {'single': request.args.get('single') == '1',
+                        'unguided': request.args.get('unguided') == '1',
+                        'account': only_account}},
+        refreshed=has_directory(source.id),
         # Refresh goes through an account's route; a provider's source no account is on any
         # more has none to go through.
         can_refresh=source.kind == EPG_SOURCE_URL and source.enabled and owner is not None)
 
 
+def _reader_carriers(source_id: int) -> dict[int, list[int]]:
+    """{provider channel id: the accounts reading the source that carry it}, for On
+    accounts: accepting a match gives every one of them the guide. One query."""
+    out: dict[int, list[int]] = {}
+    accounts = subscriber_ids(source_id)
+    if not accounts:
+        return out
+    for pc, aid in (db.session.query(Channel.provider_channel_id, Channel.account_id)
+                    .filter(Channel.account_id.in_(accounts), Channel.hidden.is_(False),
+                            Channel.provider_channel_id.isnot(None))
+                    .distinct().order_by(Channel.account_id)):
+        out.setdefault(pc, []).append(aid)
+    return out
+
+
+def _fold_proposals(proposals) -> list[list]:
+    """Proposals in channel order, those naming one id for one provider channel together.
+    A key answer is the provider channel's (epg_sources.set_channel_key), so accepting any
+    row of a group answers for all of it. A row no recompute has given a provider channel
+    yet stands alone."""
+    groups: dict[tuple, list] = {}
+    for p in proposals:
+        pc = p.channel.provider_channel_id
+        groups.setdefault((pc if pc is not None else f'row:{p.channel.id}', p.entry.xml_id),
+                          []).append(p)
+    return list(groups.values())
+
+
+def _local_day_end(tz) -> datetime:
+    """The end of today in the display timezone, as naive UTC: "its listings run past today"."""
+    from datetime import time as dtime
+    from ..tz_utils import to_naive_utc
+    tomorrow = today_local(tz) + timedelta(days=1)
+    return to_naive_utc(datetime.combine(tomorrow, dtime(0), tzinfo=tz))
+
+
+def _proposal_row_view(group, carriers, source_names, tz, h24, today_ends) -> dict:
+    """One row of Proposals or Disagreements: the first proposal of a fold speaks for it."""
+    p = group[0]
+    ch, entry = p.channel, p.entry
+    pc = ch.provider_channel_id
+    file = _file_row_view(entry, tz, h24)
+    current = _file_row_view(p.current, tz, h24) if p.current else None
+    return {
+        'key': f'{pc if pc is not None else "row" + str(ch.id)}:{entry.xml_id}',
+        'channel_id': ch.id, 'channel': ch.name,
+        'url': url_for('channels.channel_detail', channel_id=ch.id),
+        'provider_id': ch.epg_channel_id,
+        'guide_from': source_names.get(ch.epg_source_id) if ch.epg_source_id else None,
+        'accounts': (carriers.get(pc) if pc is not None else None)
+        or sorted({q.channel.account_id for q in group}),
+        'matched_on': p.matched_on, 'xml_id': entry.xml_id, 'file': file, 'current': current,
+        'listings': entry.entry_count or 0,
+        'one_program': (entry.distinct_titles or 0) < REAL_SCHEDULE_MIN_TITLES,
+        'past_today': bool(entry.horizon_until and entry.horizon_until > today_ends),
+        'same_listings': bool(
+            current and file['upcoming']
+            and [comparison_title(u['title']) for u in file['upcoming']]
+            == [comparison_title(u['title']) for u in current['upcoming']]),
+    }
+
+
 def _review_proposals(source, include_single: bool, unguided_only: bool,
                       account_id: int | None = None):
-    """(NameMatchResult, proposals, disagreements) as the review page lists them: the
-    page and Accept all read this one filter, so what is accepted is what was listed.
-    `account_id` keeps one reading account's channels, the set an account's finding counts
-    (dev/changelog/1718)."""
+    """(NameMatchResult, proposals, disagreements) under these filters. The EPG manager's
+    Accept all (the picks API) reads it with a finding's own filters, so what is accepted is
+    what the finding counted; the review page reads every proposal, the one-program channels
+    in, and filters on the page (dev/changelog/2077). `account_id` keeps one reading
+    account's channels, the set an account's finding counts (dev/changelog/1718)."""
     result = name_match_review(source, _case_sensitive(), include_single)
     mine = [p for p in result.proposals
             if account_id is None or p.channel.account_id == account_id]
@@ -3023,9 +3146,9 @@ def _review_proposals(source, include_single: bool, unguided_only: bool,
 
 @accounts_bp.route('/api/epg-sources/<int:source_id>/name-matches', methods=['GET'])
 def name_match_picks_api(source_id):
-    """Every proposal the Proposals tab lists under `single` and `unguided`, as picks, for
-    Accept all (dev/changelog/1718). The page counts them in its confirm and posts them in
-    chunks to the accept endpoint, which checks each again: the ids a person was shown
+    """Every proposal under `single`, `unguided` and `account`, as picks, for the EPG
+    manager's Accept all (dev/changelog/1718). It counts them in its confirm and posts them
+    in chunks to the accept endpoint, which checks each again: the ids a person was shown
     are what is applied, never a match worked out at write time (DESIGN-epg-sources.md
     §16)."""
     source, err = _review_source_or_error(source_id)
@@ -3041,12 +3164,15 @@ def name_match_picks_api(source_id):
 def _shared_row_view(finding, account_names, source_names, tz, h24) -> dict:
     """One shared id on the review page: what the id lists, and the channels it misleads."""
     return {
+        'key': f'{finding.account_id}:{finding.entry.xml_id}',
         'account_id': finding.account_id,
         'account_name': account_names.get(finding.account_id, '?'),
+        'xml_id': finding.entry.xml_id,
         'file': _file_row_view(finding.entry, tz, h24),
         'guide_name': (finding.entry.display_names or [finding.entry.xml_id])[0],
         'total': len(finding.channels),
         'wrong': [{'id': ch.id, 'name': ch.name,
+                   'url': url_for('channels.channel_detail', channel_id=ch.id),
                    'guide_from': source_names.get(ch.epg_source_id)
                    if ch.epg_source_id else None} for ch in finding.wrong],
         'kept': [ch.name for ch in finding.named],

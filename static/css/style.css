@@ -323,7 +323,6 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .form-label-row label { margin-bottom: 0; }
 .form-label-link { font-size: var(--fs-xs); color: var(--accent); text-decoration: none; white-space: nowrap; }
 .form-label-link:hover { text-decoration: underline; }
-.form-actions { display: flex; align-items: center; gap: 0.75rem; margin-top: 1.25rem; }
 .required { color: var(--bad); }
 .tz-label { font-size: var(--fs-xs); font-weight: normal; color: var(--text-muted); }
 /* Every native date/time picker, not only the ones a page remembered to scope: an unscoped
@@ -479,7 +478,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 @media (max-width: 480px) {
   .form-row { grid-template-columns: 1fr; }
   .form-card { padding: 1rem; }
-  .form-actions { flex-wrap: wrap; }
 }
 
 /* ── Channel health shared styles ─────────────────────────────────── */
@@ -2443,6 +2441,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* A control with a button that acts on its value puts the button on a line of its own under it. */
 .fr-ctl:has(> .fr-ctl-act) { flex-wrap: wrap; justify-content: flex-end; }
 .fr-ctl > .fr-ctl-act { flex: none; }
+/* A line under a row's control (Add account's new provider name and its hint, dev/changelog/2077):
+   the control keeps its width and the line takes the row's whole width under it. */
+.fr-ctl:has(> .fr-ctl-line) { flex-wrap: wrap; }
+.fr-ctl > .fr-ctl-line { flex: 1 1 100%; text-align: left; }
+.fr-ctl > .fr-ctl-line[hidden] { display: none; }
 .fr-ctl textarea { background: var(--bg2); font-family: var(--font-mono); font-size: var(--fs-sm); padding: 6px 10px;
   width: 100%; resize: vertical; }
 
@@ -2758,6 +2761,20 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .bulk-bar[hidden] { display: none; }
 .bulk-bar .bulk-all { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
 .bulk-bar .gd-action-error { margin: 0; }
+/* What can be done to the ticked rows, at the bar's right; under the count when it wraps. */
+.bulk-bar .bulk-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+
+/* ── A plain table (design/standard.md 4.11 to 4.13, static/js/plain-table.js,
+   dev/changelog/2077): its list bar, the bulk bar, the table and a foot counting its rows.
+   Its headings sort it on a desktop; the Sort button is the phone's, where there are none. */
+.ptable > .table-scroll { border-top: 1px solid var(--border-soft); }
+.tbl .pt-sel { width: 36px; }
+.ptable .pt-sort, .ptable .list-bar.pt-sort-only { display: none; }
+.ptable > .card-foot > .btn { margin-left: auto; }
+/* What a guide lists next, a line a program (Name matches' Coming up). */
+.up-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: var(--fs-sm); display: grid; gap: 2px; }
+/* A folded list of channels inside a cell (Name matches' Shared ids). */
+.sid-list ul { margin: 4px 0 0; padding-left: 1.1rem; max-height: 16rem; overflow-y: auto; }
 @media (max-width: 960px) { .bulk-bar { padding: 10px 14px; } }
 
 
@@ -5203,6 +5220,18 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
     grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
   }
   table.pcard tr.band-head + tr { border-top: none; }
+  /* A row whose actions are buttons, not a menu (Name matches' Accept and Reject), puts them on
+     a line of their own under its words (mockup 100, dev/changelog/2077). */
+  table.pcard.acts-under tbody > tr:not(.band-head) {
+    grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "lead main" "lead chips" "lead menu";
+  }
+  table.pcard.acts-under tbody > tr:not(.band-head):not(:has(> .pc-lead)) {
+    grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "chips" "menu";
+  }
+  table.pcard.acts-under td.pc-menu { justify-self: start; }
+  .ptable .pt-sort { display: flex; }
+  .ptable .list-bar.pt-sort-only { display: flex; }
+  .bulk-bar .bulk-acts { margin-left: 0; }
   table.pcard td { display: none; padding: 0; border: none; }
   table.pcard td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }

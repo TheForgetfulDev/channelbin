@@ -16,7 +16,7 @@
 {% block content %}
 {% set _ = row.update({'bands': health_bands}) %}
 {% call m.page_head('Accounts', lede='Your IPTV providers: what each brings in, and how each is doing.') %}
-  <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">{{ icon('add') }}Add account</a>
+  <button type="button" class="btn btn-primary" data-add-account>{{ icon('add') }}Add account</button>
   <span class="menu-wrap">
     <button type="button" class="btn btn-icon" data-menu aria-label="More for accounts">{{ icon('more') }}</button>
     <div class="menu pop-left">
@@ -116,7 +116,7 @@
     {{ icon_tile('nav-accounts', 'amber') }}
     <b>No accounts yet</b>
     <span>Add one to start browsing channels and importing guide data.</span>
-    <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">{{ icon('add') }}Add account</a>
+    <button type="button" class="btn btn-primary" data-add-account>{{ icon('add') }}Add account</button>
   </div>
   {%- else %}
   {%- if host_progress %}
@@ -168,7 +168,10 @@
 {% endblock %}
 
 {% block scripts %}
+{# Add account's choices (routes/accounts.py::add_account_form), outside the live region. #}
+<script type="application/json" id="acct-add-data">{{ add_form | tojson }}</script>
 <script src="{{ url_for('static', filename='js/account-actions.js') }}"></script>
+<script src="{{ url_for('static', filename='js/account-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sync-queue.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/accounts.js') }}"></script>
