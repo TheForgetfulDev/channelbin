@@ -4,9 +4,10 @@ dev/changelog/2077).
 Invariants:
   (a) A proposal is for a channel: rows of one provider channel proposing one id are one row,
       its On accounts naming every account that reads the source and carries it.
-  (b) Every proposal is computed with the one-program channels in and each is marked, so the
-      page's two chips are its own; `?single=1`, `?unguided=1` and `?account=` are where the
-      page starts.
+  (b) Every proposal is computed with the one-program channels in and each is marked; their
+      rows reach the page only under `?single=1` (a lineup's source holds thousands), counted
+      in `one_held` otherwise, and the chip's first click loads them. `?single=1`,
+      `?unguided=1` and `?account=` are where the page starts.
   (c) No Accept all: Select all, then Accept selected. The bulk bar appears once a row is
       ticked, and Accept sends one pick a row.
   (d) A heading sorts the table and a second click reverses it.
@@ -104,18 +105,24 @@ class _Fixture(unittest.TestCase):
 class RouteTests(_Fixture):
 
     def test_a_channel_on_two_accounts_is_one_row_naming_both(self):
-        rows = {r['channel']: r for r in self._boot()['rows']}
+        rows = {r['channel']: r for r in self._boot('?single=1')['rows']}
         self.assertEqual(sorted(rows), ['Event 1', 'Solo', 'UK: Two'])
         self.assertEqual(sorted(rows['UK: Two']['accounts']), sorted([self.alpha.id, self.beta.id]))
         self.assertEqual(rows['Solo']['accounts'], [self.alpha.id])
         self.assertIn('>Proposals <span class="count">3</span>', self._page())
 
     def test_every_proposal_is_listed_and_a_one_program_one_is_marked(self):
-        rows = {r['channel']: r for r in self._boot()['rows']}
+        rows = {r['channel']: r for r in self._boot('?single=1')['rows']}
         self.assertTrue(rows['Event 1']['one_program'])
         self.assertFalse(rows['Solo']['one_program'])
         self.assertEqual(rows['Solo']['xml_id'], 'solo.g')
         self.assertEqual(rows['Solo']['listings'], 3)
+
+    def test_one_program_rows_wait_for_the_chip(self):
+        boot = self._boot()
+        self.assertEqual(sorted(r['channel'] for r in boot['rows']), ['Solo', 'UK: Two'])
+        self.assertEqual(boot['one_held'], 1)
+        self.assertEqual(self._boot('?single=1')['one_held'], 0)
 
     def test_the_address_says_where_the_page_starts(self):
         self.assertEqual(self._boot()['start'], {'single': False, 'unguided': False, 'account': None})
@@ -155,15 +162,17 @@ class RouteTests(_Fixture):
 class PageJsTests(_Fixture):
 
     def _drive(self, query=''):
-        before = self._page(query)
+        single = (query + '&' if query else '?') + 'single=1'
+        before, before1 = self._page(query), self._page(single)
         accept_name_matches(db.session.get(EpgSource, self.src.id),
                             [(self.two_a.id, 'two.g'), (self.solo.id, 'solo.g')], False)
         db.session.expire_all()
-        after = self._page(query)
+        after, after1 = self._page(query), self._page(single)
         tmp = tempfile.mkdtemp(prefix='epg_review_page_')
         try:
             paths = []
-            for name, html in (('before.html', before), ('after.html', after)):
+            for name, html in (('before.html', before), ('before1.html', before1),
+                               ('after.html', after), ('after1.html', after1)):
                 paths.append(os.path.join(tmp, name))
                 with open(paths[-1], 'w') as fh:
                     fh.write(html)
@@ -186,6 +195,8 @@ class PageJsTests(_Fixture):
         self.assertTrue(r['start']['bulk']['hidden'], 'no bulk bar until a row is ticked')
         self.assertFalse(r['hasAcceptAll'])
         self.assertEqual(r['withOne'], ['Event 1', 'Solo', 'UK: Two'])
+        self.assertEqual(r['withOneAddress'], '?single=1', 'a reload keeps them')
+        self.assertEqual(r['getsAfterOne'], [True], 'loaded once, with ?single=1')
         self.assertEqual(r['sortStart'], 'ascending')
         self.assertEqual(r['sortAfter'], {'aria': 'descending', 'rows': ['UK: Two', 'Solo']})
         self.assertEqual(r['oneTicked'], {'hidden': False, 'n': '1 selected', 'all': 'Select all 2'})

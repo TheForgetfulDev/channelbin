@@ -3008,8 +3008,9 @@ def epg_source_review(source_id):
     A proposal is for a channel, and a channel is every account's row of one stream (a
     guide is the provider channel's, dev/changelog/2039): rows proposing one id for one
     provider channel are one row, its accounts a column. Every proposal is computed with
-    the one-program channels in, each marked, so both chips are the page's own;
-    `?single=1`, `?unguided=1` and `?account=` are where the page starts."""
+    the one-program channels in, each marked; their rows are sent only under `?single=1`
+    (`one_held` counts them otherwise, and the chip loads them). `?single=1`, `?unguided=1`
+    and `?account=` are where the page starts."""
     source = db.session.get(EpgSource, source_id)
     if source is None:
         abort(404)
@@ -3042,6 +3043,12 @@ def epg_source_review(source_id):
     else:
         rows = [_proposal_row_view(group, carriers, source_names, tz, h24, today_ends)
                 for group in folded[view]]
+    # A lineup's source can hold thousands of one-program event channels (6,642 of 6,708 on
+    # one of prod's): they stay off the page until the chip asks for them (?single=1).
+    single = request.args.get('single') == '1'
+    held = 0 if single else sum(1 for r in rows if r.get('one_program'))
+    if held:
+        rows = [r for r in rows if not r['one_program']]
 
     owner = _review_owner(source, only_account)
     return render_template(
@@ -3050,13 +3057,13 @@ def epg_source_review(source_id):
                 'disagreements': len(folded['disagreements']),
                 'rejected': len(rejected), 'shared': len(shared)},
         ambiguous=result.ambiguous,
-        boot={'view': view, 'rows': rows,
+        boot={'view': view, 'rows': rows, 'one_held': held,
               'accounts': [{'id': a.id, 'name': a.name, 'color': a.color,
                             'url': url_for('accounts.account_detail', account_id=a.id)}
                            for a in Account.query.filter(
                                Account.id.in_(subscriber_ids(source_id))).order_by(
                                db.func.lower(Account.name))],
-              'start': {'single': request.args.get('single') == '1',
+              'start': {'single': single,
                         'unguided': request.args.get('unguided') == '1',
                         'account': only_account}},
         refreshed=has_directory(source.id),
