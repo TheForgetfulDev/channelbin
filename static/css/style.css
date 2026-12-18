@@ -1832,7 +1832,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .seg-why { display: inline-block; margin-left: 5px; vertical-align: middle; }
 .seg-why > summary { cursor: pointer; font-size: var(--fs-2xs); color: var(--text-faint); }
 .seg-why > summary:hover { color: var(--accent); }
-.seg-tbl td.seg-file { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.seg-tbl td.seg-file { font-size: var(--fs-xs); }
+/* A file's name on one line, cut short with its whole path in the tooltip, and a start or end
+   clock never wrapped: the row was 193px tall at 1440 (dev/changelog/2096). */
+.seg-tbl .seg-fname { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.seg-tbl .seg-at { white-space: nowrap; }
 /* Cards have no headings, on a phone or in a narrow window (the table's cards-under-900), so the
    Sort button is the way to sort them there. The card is the container: its width is the
    table's box, and nothing in it sticks. */
@@ -2183,7 +2187,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   box-shadow: var(--shadow-card); display: grid; place-items: center; cursor: pointer;
 }
 .pic-play .icon { width: 34px; height: 34px; }
-.pic-play:hover { background: var(--accent); }
+.pic-play:hover { filter: brightness(1.12); }
 
 /* Run Timeline bar (DESIGN.md 3.8 - replaces the standalone panel), recording_detail.html only.
    Named `.run-tl*` rather than the bare `.tl*` the dashboard's timeline (16.3) uses lower in

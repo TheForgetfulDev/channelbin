@@ -1147,12 +1147,14 @@
               the facts its card still needs (design/standard.md 4.10). -#}
           <td class="pc-main">
             <div class="row-name pc-only">Segment {{ seg.segment_number + seg_offset }}</div>
-            <span class="mono pc-desk">{{ seg.started_at | local_time_sec if seg.started_at else '-' }}</span>
+            {#- The clock on a desktop, the date and zone in its tooltip: the whole stamp took four
+                lines a row at 1440 (dev/changelog/2096). -#}
+            {% if seg.started_at %}<span class="mono pc-desk seg-at tip-plain" data-tip="{{ seg.started_at | local_time_sec }}">{{ seg.started_at | local_clock_sec }}</span>{% else %}<span class="muted pc-desk">-</span>{% endif %}
             <div class="row-sub pc-only">{{ seg.started_at | local_time_sec if seg.started_at else '-' }} · {{ seg_len }} · {{ seg_size }}</div>
             {% if seg.stall_count %}<div class="pc-only pc-fact"><span class="pc-fact-k">Stalls</span>{{ seg.stall_count }}</div>{% endif %}
             {% if seg_ch %}<div class="pc-only pc-fact"><span class="pc-fact-k">Channel</span>{{ seg_ch.name }}</div>{% endif %}
           </td>
-          <td class="mono">{% if seg.ended_at %}{{ seg.ended_at | local_time_sec }}{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td class="mono">{% if seg.ended_at %}<span class="seg-at tip-plain" data-tip="{{ seg.ended_at | local_time_sec }}">{{ seg.ended_at | local_clock_sec }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
           <td class="num">{{ seg_len }}</td>
           {#- How much content the finished segment file holds, against the Length beside it (its wall
               clock). A plus is content that arrived faster than real time, which means the provider
@@ -1237,7 +1239,7 @@
           {#- The file's own name; the folder is the recording's and the same on every row, and
               spelled out in full it was the column the table squeezed to one character a line at
               1280px (dev/changelog/1345). The whole path is the tooltip. -#}
-          <td class="mono muted seg-file"><span class="tip-plain" data-tip="{{ seg.file_path }}">{{ seg.file_path.rsplit('/', 1)[-1] }}</span>
+          <td class="mono muted seg-file"><span class="seg-fname tip-plain" data-tip="{{ seg.file_path }}">{{ seg.file_path.rsplit('/', 1)[-1] }}</span>
             {%- if seg.id in seg_files_gone %} <span class="tip-plain" data-tip="This segment's own file is no longer on disk.{% if rec.output_path %} The segments were joined into the finished file and then deleted, which is what happens to every recording{{ ' - this one was discarded, so its video was left out' if seg.excluded else '' }}.{% endif %}">· no longer on disk</span>{% endif %}</td>
         </tr>
         {% endfor %}
@@ -1592,7 +1594,9 @@ window.onScheduleSaved = () => window.location.reload();
     const more = document.getElementById('ev-more');
     if (more) {
       more.parentElement.hidden = found.length <= evState.shown;
-      more.textContent = `Show ${Math.min(EV_STEP, found.length - evState.shown)} more of ${found.length}`;
+      if (!more.parentElement.hidden) {
+        more.textContent = `Show ${Math.min(EV_STEP, found.length - evState.shown)} more of ${found.length}`;
+      }
     }
   };
   document.addEventListener('input', (e) => {

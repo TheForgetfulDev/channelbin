@@ -131,6 +131,20 @@ class SegmentsTabTests(_Base):
         self.assertIn('<div class="pc-only pc-fact"><span class="pc-fact-k">Channel</span>Northwind One</div>', self.card)
         self.assertIn('<td class="pc-chips">', self.card)
 
+    def test_a_row_stays_one_line_tall_on_a_desktop(self):
+        # The whole stamp in Started and Ended and a file name broken anywhere made a row 193px
+        # tall at 1440 (dev/changelog/2096): the clock shows, the stamp is its tooltip, the name
+        # is cut short with the path in its tooltip.
+        self.assertRegex(self.card, r'<span class="mono pc-desk seg-at tip-plain" data-tip="[^"]+">'
+                                    r'\d+:\d\d:\d\d [AP]M</span>')
+        self.assertRegex(self.card, r'<span class="seg-at tip-plain" data-tip="[^"]+">\d+:\d\d:\d\d [AP]M</span>')
+        self.assertIn('<span class="seg-fname tip-plain" data-tip="/tmp/seed_', self.card)
+        css = _read('static/css/style.css')
+        self.assertIn('.seg-tbl .seg-at { white-space: nowrap; }', css)
+        rule = _between(css, '.seg-tbl .seg-fname {', '}')
+        self.assertIn('text-overflow: ellipsis', rule)
+        self.assertNotIn('overflow-wrap: anywhere', _between(css, '.seg-tbl td.seg-file {', '}'))
+
     def test_how_it_ended_is_a_badge_in_its_reasons_tone(self):
         self.assertIn('<span class="badge b-warn tip-plain" data-tip="The file stopped growing.', self.card)
         self.assertIn('>STALL_KILLED</span>', self.card)
@@ -285,6 +299,9 @@ class PageScriptTests(_Base):
         self.assertEqual(self.out['search']['shown'], needles)
         self.assertTrue(self.out['search']['none'])
         self.assertTrue(self.out['search']['foot']['hidden'])
+        # A hidden foot keeps the last words it showed, never a count gone below zero
+        # (dev/changelog/2096).
+        self.assertNotIn('-', self.out['search']['foot']['text'])
         self.assertEqual(self.out['nothing'], {'shown': [], 'none': False})
 
     def test_a_swap_keeps_what_someone_is_typing_and_what_it_finds(self):
