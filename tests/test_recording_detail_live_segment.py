@@ -94,7 +94,7 @@ class LiveSegmentRowTests(unittest.TestCase):
         first render counts the open segment the way the SSE frames that follow it do."""
         html = self._page()
         self.assertIn(f'id="live-bytes">{filesize_filter(DONE_BYTES + LIVE_BYTES)}<', html)
-        stat = html.split('id="hero-right"', 1)[1].split('id="panel-segments-slot"', 1)[0]
+        stat = html.split('id="rec-details"', 1)[1].split('</section>', 1)[0]
         self.assertNotIn('<span class="sk">Size</span>', stat)
 
     def test_content_tip_does_not_blame_old_data_while_recording(self):

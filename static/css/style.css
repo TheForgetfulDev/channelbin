@@ -496,8 +496,10 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   background: var(--purple-soft);
   box-shadow: inset 3px 0 0 var(--purple);
 }
+/* The dot between two parts rides at the end of the first, so a wrapped line can end with one but
+   never starts with one (dev/changelog/2093). */
 .banner-parts { display: flex; flex-wrap: wrap; gap: 2px 0; margin-top: 2px; color: var(--text-muted); font-size: var(--fs-sm); }
-.banner-parts > span + span::before { content: "\00B7"; margin: 0 8px; color: var(--text-faint); }
+.banner-parts > span:not(:last-child)::after { content: "\00B7"; margin: 0 8px; color: var(--text-faint); }
 .banner-parts .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .banner-parts b { color: var(--text); font-weight: 600; }
 /* ── Mobile breakpoint (≤960px) ────────────────────────────────────── */
@@ -2121,27 +2123,29 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 @media (max-width: 960px) and (max-height: 500px) {
   .page-actbar { display: none; }
   .page-head .ph-acts .ph-act { display: inline-flex; }
+  /* Held sideways the page is about 340px tall under the bars, so a detail page's header is one
+     row: the title on one line beside the buttons, the chips and the window line each one line
+     that scrolls sideways (dev/changelog/2093). */
+  .page-head.ph-detail { flex-wrap: nowrap; margin-bottom: 10px; }
+  .page-head.ph-detail .ph-acts { flex-basis: auto; flex-wrap: nowrap; margin-left: auto; }
+  .page-head.ph-detail .ph-title { gap: 10px; }
+  .page-head.ph-detail .ph-title > .logo-tile.lg { width: 32px; height: 32px; }
+  .page-head.ph-detail h1 { display: block; font-size: var(--fs-xl); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .page-head.ph-detail .ph-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-top: 4px; }
+  .page-head.ph-detail .ph-chips > * { flex: none; }
+  .page-head.ph-detail .page-lede { margin-top: 2px; font-size: var(--fs-sm); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .notice-banner .banner-parts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+  /* A recording's big numbers as a short strip: the label beside the number, no icon or line
+     under it (the Details card has them). */
+  #rec-tiles .mtile { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; }
+  #rec-tiles .mtile > .icon-tile, #rec-tiles .mtile .m-s { display: none; }
+  #rec-tiles .mtile .m-v { font-size: var(--fs-lg); }
 }
 
-/* Section picker container (DESIGN.md 9.5/10.2) - a real flex column so JS can
-   reorder sections with plain `order`, at both the desktop (3-section) and mobile
-   (5-section) counts. Children's own margin-top is redundant with `gap`. */
-#detail-sections { display: flex; flex-direction: column; gap: 18px; margin-top: 18px; }
-#detail-sections > * { margin-top: 0; }
 
-/* hero: the "Details" section (DESIGN.md 10.2) - screenshot + timeline + statlist,
-   one card with a card-head like every other section. .hero-grid carries the actual
-   grid layout so .hero itself can stack a header above it. */
-.hero {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-  box-shadow: var(--shadow-row);
-}
-.hero-grid {
-  display: grid; grid-template-columns: 340px 1fr; gap: 22px; align-items: start; padding: 18px;
-}
-/* mobile-only section card header text (DESIGN.md 9.5); hidden on desktop, where
-   #details-section's single card-head ("Details") already labels the whole thing. */
-.sec-title { display: none; }
+/* A recording's Picture card (mockup 102): the live or last frame, or the channel's logo; Play
+   over it when there is something to play. */
+.pic-body { position: relative; }
 .bigthumb {
   width: 100%; aspect-ratio: 16/9; border-radius: var(--radius-sm); border: 1px solid var(--border-soft);
   background: var(--bg2); position: relative; overflow: hidden;
@@ -2159,7 +2163,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* Nothing written for a while: the frame shown is the last one there is, not live video. */
 .bigthumb .live-tag.stale .pulse { display: none; }
 .bigthumb .shot-age { position: absolute; bottom: 8px; right: 8px; font-size: var(--fs-2xs); color: rgba(255,255,255,.55); background: rgba(0,0,0,.5); border-radius: 999px; padding: 2px 7px; font-family: var(--font-mono); }
-.hero-right { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.pic-play {
+  position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%; border: 0;
+  background: var(--tooltip-bg); color: var(--on-solid); opacity: .9; display: grid; place-items: center; cursor: pointer;
+}
+.pic-play .icon { width: 34px; height: 34px; }
+.pic-play:hover { background: var(--accent-solid); opacity: 1; }
 
 /* Run Timeline bar (DESIGN.md 3.8 - replaces the standalone panel), recording_detail.html only.
    Named `.run-tl*` rather than the bare `.tl*` the dashboard's timeline (16.3) uses lower in
@@ -2199,6 +2208,21 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .run-tl-times { display: flex; justify-content: space-between; margin-top: 8px; font-size: var(--fs-sm); color: var(--text-muted); font-family: var(--font-mono); }
 .run-tl-times .now { color: var(--live); font-weight: 600; }
 .run-tl-times .fail { color: var(--bad); font-weight: 600; }
+/* The run timeline card's key: what each color and mark means (mockup 102). */
+.run-tl-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 12px; color: var(--text-muted); font-size: var(--fs-sm); }
+.run-tl-key i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.run-tl-key .k-rec { background: var(--ok); }
+.run-tl-key .k-gap { background: var(--bad); }
+.run-tl-key .k-slip { background: var(--text-faint); }
+.run-tl-key .k-dot { border-radius: 50%; border: 2px solid transparent; }
+.run-tl-key .k-dot.d-start { background: var(--ok); }
+.run-tl-key .k-dot.d-stall { background: var(--warn); }
+.run-tl-key .k-dot.d-restart { background: var(--accent); }
+.run-tl-key .k-dot.d-fail { background: var(--bad); }
+.run-tl-key .k-dot.d-stop, .run-tl-key .k-dot.d-neutral { background: var(--text-faint); }
+.run-tl-key .k-dot.d-paused { background: var(--purple); }
+.run-tl-key .k-dot.d-scheduled { background: var(--bg2); border-color: var(--text-muted); }
+.run-tl-key .k-dot.d-program { background: var(--bg2); border-color: var(--accent); }
 
 /* ── Event log timeline (DESIGN.md 3.8) ────────────────────────────── */
 .evlog { list-style: none; margin: 8px 0 4px; position: relative; padding-left: 26px; }
@@ -2616,17 +2640,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
      desktop, give them their own full-width row here rather than squeezing into the
      76px thumb column via unassigned grid-area auto-placement. */
   .rows .row [data-col="account"], .rows .row [data-col="output"] { grid-column: 1 / -1; }
-  /* Detail page mobile section split (DESIGN.md 9.5): #details-section dissolves
-     through .hero-grid/.hero-right so its 3 sub-regions become independent
-     #detail-sections children, each its own card - the Details card-head is
-     replaced by each sub-region's own .sec-title. */
-  #details-section, #details-section .hero-grid, #details-section .hero-right { display: contents; }
-  #details-section > .card-head { display: none; }
-  [data-sec="shot"], [data-sec="tl"], [data-sec="stats"] {
-    background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-    box-shadow: var(--shadow-row); padding: 14px 16px;
-  }
-  .sec-title { display: block; font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 10px; }
   /* Modals are bottom sheets at mobile widths (DESIGN.md 9.6) - confirms and the
      manual-record modal both go through buildModal(), so this is one rule for the
      whole component rather than a per-caller variant. */

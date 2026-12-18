@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from '_macros.html' import csrf_field, status_badge, channel_pill, account_pill, stat_row, history_chips, record_dialog_config, page_head, page_about, customize_btn, icon_tile, logo_tile %}
+{% from '_macros.html' import csrf_field, status_badge, channel_pill, account_pill, stat_row, history_chips, record_dialog_config, page_head, page_about, customize_btn, icon_tile, logo_tile, layout_first %}
 {% block title %}{{ rec.name }} - ChannelBin{% endblock %}
 
 {% block content %}
@@ -86,7 +86,7 @@
   {% if page_acts.main %}<span class="ph-act">{{ act_btn(page_acts.main, true) }}</span>{% endif %}
   {% for k in page_acts.side %}<span class="ph-act">{{ act_btn(k) }}</span>{% endfor %}
   {{ act_menu(page_acts.menu) }}
-  {{ customize_btn(act='sections', id='rec-customize', hidden=(tab != 'overview'), tip='Move a card on Overview up or down, or hide it.') }}
+  {{ customize_btn(act='sections', id='rec-customize', hidden=(tab != 'overview'), tip='Move a card on Overview up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
   {% call page_about('this recording') %}<p>One recording: what it is recording or recorded, how it went, and what you can do with it now.</p><ul><li><b>Overview</b> has the run timeline, every stall and restart on it, what happened in a few plain lines, and the picture.</li><li><b>Segments</b> is each stretch ffmpeg captured, how it ended and why.</li><li><b>Event log</b> is everything ChannelBin did, newest first, with a filter by kind.</li></ul><p>A finished file is opened only when you press Play or Download, since it may be on storage that is asleep.</p>{% endcall %}
 {% endcall %}
 {#- An upright phone's bar above the tab bar: the main button and the next two, the rest first in
@@ -361,10 +361,27 @@
     fourth (dev/changelog/2092). -#}
 {% set live_window = rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
 {% set sched_secs = rec.scheduled_duration_seconds | int %}
-{% set health_tile = tile('health-score', 'green', 'Health',
-     row.health.score if row.health.score is not none else '-',
+{#- The number in its health band's color; the tile's own tone is what it is about, never how it
+    is doing (design/standard.md 2.4). Before it starts, the channel it starts on is scored. -#}
+{% macro health_num(score) -%}
+{%- if score is not none %}<span class="{{ score | health_css(health_bands) }} hb-text">{{ score | round | int }}</span>{% else %}-{% endif -%}
+{%- endmacro %}
+{% if rec.status == REC_STATUS.SCHEDULED %}
+{% set ch_score = rec.channel.health_score if rec.channel else none %}
+{% set health_tile = tile('health-score', 'green', 'Health', health_num(ch_score),
+     ('the channel it starts on' if ch_score is not none else 'its channel is not scored yet') if rec.channel
+     else 'its group picks a channel at the start',
+     tip='The health score of the channel this recording starts on, from its health checks and recordings.') %}
+{% else %}
+{% set health_tile = tile('health-score', 'green', 'Health', health_num(row.health.score),
      (row.health.text or 'Not scored') if row.health.score is not none else 'Not scored yet',
      tip=row.health.tip) %}
+{% endif %}
+{#- Restarts in their own words: a restart after a launch that failed is no stall, so "1 restart
+    got the stream back" under "Stalls 0" read as a contradiction (dev/changelog/2093). -#}
+{% set restarts_back = rec.total_restart_count or 0 %}
+{% set restart_line = ('Restarts: ' ~ restart_attempts ~ ' tried, ' ~ restarts_back ~ ' worked') if restart_attempts
+     else (('Restarts: ' ~ restarts_back ~ ' worked') if restarts_back else 'No restarts') %}
 {% if live_window %}
 {% set seg_total = (rec.segments | map(attribute='bytes_recorded') | map('default', 0, true) | sum) + (live_seg_bytes or 0) %}
 <div class="stat-row row-4" id="rec-tiles">
@@ -377,7 +394,7 @@
   {% endif %}
   {{ tile('time', 'blue', 'Ends', rec.stop_time | local_time_only, 'in ' ~ (((rec.stop_time - now).total_seconds() | int) | duration) if rec.stop_time > now else 'any moment now') }}
   {{ tile('disk', 'teal', 'Recorded', ((live_capture.total_bytes if live_capture and live_capture.total_bytes else seg_total) | filesize), (rec.segments | length) ~ ' segment' ~ ('' if (rec.segments | length) == 1 else 's'), vid='tile-bytes') }}
-  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0, ((rec.total_restart_count or 0) ~ ' restart' ~ ('' if rec.total_restart_count == 1 else 's') ~ ' got the stream back'), warn=((rec.total_stall_count or 0) > 0), vid='tile-stalls') }}
+  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0, restart_line, warn=((rec.total_stall_count or 0) > 0), vid='tile-stalls') }}
 </div>
 {% elif rec.status == REC_STATUS.SCHEDULED %}
 <div class="stat-row{{ ' row-4' if game_channels }}" id="rec-tiles">
@@ -396,8 +413,7 @@
   {{ tile('record', 'red', 'Captured', row.dur_long or 'Nothing', 'of ' ~ (sched_secs | duration) ~ ' scheduled', warn=(row.dur_flag == 'partial' or not row.dur_long), tip=cap_tip) }}
   {{ tile('disk', 'teal', 'Written' if rec.status == REC_STATUS.CONVERTING else 'Size',
           (row.size_num ~ ' ' ~ row.size_unit) if row.size_num else '-', row.rate or 'no file') }}
-  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0,
-          ((rec.total_restart_count or 0) ~ ' restart' ~ ('' if rec.total_restart_count == 1 else 's') ~ ' got the stream back'), warn=((rec.total_stall_count or 0) > 0)) }}
+  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0, restart_line, warn=((rec.total_stall_count or 0) > 0)) }}
   {{ health_tile }}
 </div>
 {% endif %}
@@ -412,32 +428,15 @@
 </nav>
 
 <div data-tab-panel="overview"{{ ' hidden' if tab != 'overview' }}>
-{# ── What happened (dev/changelog/1270): the plain account of a recording that hit trouble,
-   in sentences on the page itself. Its only home used to be the Recordings list's hover
-   tooltip, which a tap on a phone cannot open. Worded in app/recording_story.py, which the
-   list's tooltip and the retry alert share. The slot always renders so the 15s swap has a
-   node on both sides. #}
-{#- A game's channels (dev/changelog/1806, mockup 68): drawn by static/js/game-channels.js from
-    GET /api/sports/events/<id>/channels?recording=<id>, outside the slots the page's refresh swaps. -#}
-{% if game_channels %}
-<div class="card" id="gc-card" data-event="{{ game_channels.event_id }}" data-recording="{{ rec.id }}">
-  <div class="card-head"><h2>Channels for this {{ game_channels.one }}</h2>
-    <div class="card-head-actions"><button class="btn btn-sm tip-plain" data-gc="check" data-tip="Checks the channels in this list now, down the list until enough have worked on different accounts or the most checks one pass makes are done, as the check before the recording does. It uses free connections only, so it never takes this recording's.">Check now</button></div>
-  </div>
-  <div class="card-body" id="gc-card-body"><p class="card-note">Loading the channels carrying this {{ game_channels.one }}...</p></div>
-</div>
-{% endif %}
-<div id="story-slot">
-{% if story %}
-<div class="card" id="panel-story">
-  <div class="card-head"><h2>What happened</h2></div>
-  <div class="card-body">
-    <ul class="story">{% for line in story %}<li>{{ line }}</li>{% endfor %}</ul>
-    <p class="card-note">The Event log tab has the technical detail.</p>
-  </div>
-</div>
-{% endif %}
-</div>
+{#- Overview's cards (design/standard.md 3.4, 4.4; mockup 102): the run timeline, How it went, the
+    game's channels and the program in the main column, the picture and the details beside them;
+    a phone is one column with the picture first. Customize this page arranges them, a desktop
+    and a phone each their own (app/recording_page.py, dev/changelog/2093), and the server draws
+    the first paint already arranged. Each card is swapped whole by the 15s refresh, so it keeps
+    its place. -#}
+{{ layout_first(layout, 'rec-layout-first') }}
+<div class="empty-state" id="rec-allhidden" hidden>{{ icon_tile('layout', 'blue') }}<p><strong>Every card is hidden</strong></p><p class="text-muted small">Customize this page brings them back, one at a time.</p></div>
+{% set cards = {} %}
 
 {# ── Run Timeline data prep: one chronological milestone list from a Start
    anchor, curated events, and non-stall segment boundaries. Same clustering
@@ -582,51 +581,16 @@
 {% endif %}
 {% set all_milestones = ns_ms.items | sort(attribute='ts') %}
 
-{# ── Section-picker container (DESIGN.md 9.5/10.2): desktop orders/hides 3 top-level
-   [data-sec] children (details/segs/log); mobile additionally dissolves #details-section
-   into its own 3 sub-cards (shot/tl/stats) via display:contents, for 5 total. Both
-   modes reorder via flex `order` on this container - see the section-picker script
-   at the bottom of this template. #}
-<div id="detail-sections">
-
-{# ── Details section (DESIGN.md 10.2): screenshot + Run Timeline bar + statlist,
-   one card on desktop. data-sec marks the sub-regions the MOBILE section picker
-   (9.5) splits into their own cards - #details-section itself is desktop's unit.
-   The thumb cell is owned by the live-thumbnail refresher while live, so the
-   15s swap only replaces #hero-right. #}
-<div class="hero" id="details-section" data-sec="details">
-  <div class="card-head"><h2>Details</h2></div>
-  <div class="hero-grid">
-  <div id="hero-thumb" data-sec="shot">
-    <div class="sec-title">Screenshot</div>
-    {% if rec.status == REC_STATUS.IN_PROGRESS and thumb_enabled %}
-    {#- What the box says before its first picture lands follows what the server knows: a
-        recording with data on disk is waiting on the frame grab, not on the stream, and "WAITING
-        FOR STREAM DATA" under a LIVE tag with 80 MB recorded said both (dev/changelog/1285). -#}
-    {% set capturing_now = live_capture and live_capture.capturing %}
-    <div class="bigthumb has-img" id="live-bigthumb">
-      <img id="live-thumb-img" alt="Live frame" style="display:none">
-      <span id="live-thumb-placeholder">{% if live_capture and live_capture.total_bytes %}LOADING THE PICTURE&#8230;{% else %}WAITING FOR STREAM DATA&#8230;{% endif %}</span>
-      <span class="live-tag{% if not capturing_now %} stale{% endif %}" id="live-thumb-tag"><span class="pulse"></span><span id="live-thumb-tag-text">{{ 'LIVE' if capturing_now else 'NO NEW VIDEO' }}</span></span>
-      <span class="shot-age" id="live-thumb-captured"></span>
-    </div>
-    {% elif has_shot %}
-    <div class="bigthumb has-img" id="final-bigthumb" data-shot="{{ url_for('recordings.live_thumbnail', recording_id=rec.id) }}">
-      <img src="{{ url_for('recordings.live_thumbnail', recording_id=rec.id) }}" alt="Last captured frame"
-           onerror="this.parentElement.classList.remove('has-img'); this.replaceWith('NO SCREENSHOT');">
-      {% if shot_mtime %}<span class="shot-age">captured {{ shot_mtime | local_time_only }}</span>{% endif %}
-    </div>
-    {% elif (row.member_pill or row.pill) and (row.member_pill or row.pill).logo_url %}
-    <div class="bigthumb logo-fallback">
-      <img src="{{ (row.member_pill or row.pill).logo_url }}" alt="{{ (row.member_pill or row.pill).label }} logo"
-           onerror="this.parentElement.classList.remove('logo-fallback'); this.remove();">
-      <span class="shot-age">{% if rec.status == REC_STATUS.SCHEDULED %}NOT STARTED YET{% else %}NO SCREENSHOT{% endif %}</span>
-    </div>
-    {% else %}
-    <div class="bigthumb">{% if rec.status == REC_STATUS.SCHEDULED %}NOT STARTED YET{% else %}NO SCREENSHOT{% endif %}</div>
-    {% endif %}
-  </div>
-  <div class="hero-right" id="hero-right">
+{#- The run timeline (DESIGN.md 3.8): the window, what was captured and the gaps, a mark for each
+    thing that happened. Not drawn before the recording starts: a scheduled one has no run. -#}
+{%- set card %}
+{% if rec.status != REC_STATUS.SCHEDULED %}
+{% set seg_n = rec.segments | length %}
+{% set marks = namespace(kinds=[]) %}
+<section class="card" id="rec-run" data-section="run">
+  <div class="card-head"><h2>{{ icon_tile('timeline', 'blue') }}Run timeline</h2>
+    <p class="card-note">{{ seg_n }} segment{{ '' if seg_n == 1 else 's' }}, {{ rec.total_stall_count or 0 }} stall{{ '' if (rec.total_stall_count or 0) == 1 else 's' }}. Hover a mark for what happened then.</p></div>
+  <div class="card-body">
     {% if all_milestones and all_milestones | length > 1 %}
       {% set first_ts = all_milestones[0].ts %}
       {% set last_ts = all_milestones[-1].ts %}
@@ -657,8 +621,7 @@
       {% if rec.scheduled_stop_time and last_seg_end and rec.scheduled_stop_time > last_seg_end %}
         {% set _ = bg.items.append({'start': last_seg_end, 'end': rec.scheduled_stop_time, 'cls': 'slip'}) %}
       {% endif %}
-      <div class="run-tl" data-sec="tl">
-        <div class="sec-title">Run timeline</div>
+      <div class="run-tl">
         <div class="run-tl-bar">
           {% for b in bg.items %}
             {% set sp = (b.start - first_ts).total_seconds() / total_span * 100 %}
@@ -693,6 +656,7 @@
           {% endfor %}
           {% for g in groups.list %}
             {% set rep = (g.ms | sort(attribute='prio', reverse=true))[0] %}
+            {% if rep.kind not in marks.kinds %}{% set _ = marks.kinds.append(rep.kind) %}{% endif %}
             {% set tns = namespace(tip='') %}
             {% for it in g.ms %}
               {% set line = (it.ts | local_time_sec) ~ ' - ' ~ it.label %}
@@ -720,10 +684,192 @@
       </div>
       {% endif %}
     {% endif %}
+    {% if not (all_milestones and all_milestones | length > 1) %}<p class="card-note">Nothing ran to draw: no capture started.</p>{% endif %}
+    {#- The key names the bar's colors and only the kinds of mark this bar has, each in the words
+        that cover every event drawn in it (event_dot above), so a failure is never read as a
+        failed restart (dev/changelog/2093). -#}
+    {% set mark_words = {
+      'start': 'Started', 'stall': 'Stall, or a wait before trying again', 'fail': 'Failed',
+      'restart': 'Back: a restart, a move to another channel or the picture', 'stop': 'Stopped',
+      'paused': 'Paused', 'neutral': 'Something else, said on the mark',
+      'scheduled': 'Scheduled start or stop', 'program': "The program's own start or end",
+    } %}
+    <div class="run-tl-key">
+      <span><i class="k-rec"></i>Capturing</span><span><i class="k-gap"></i>Nothing written</span><span><i class="k-slip"></i>Outside the capture</span>
+      {%- for k in mark_words if k in marks.kinds %}<span><i class="k-dot d-{{ k }}"></i>{{ mark_words[k] }}</span>{% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+{%- endset %}{% set _ = cards.update({'run': card}) %}
 
+{#- How it went (dev/changelog/1270, 2093): always there. Before it runs it says so, after a clean
+    run it says how it went in a line or two, after trouble it lists the trouble; worded in
+    app/recording_story.py, which the list's tooltip and the retry alert share. -#}
+{%- set card %}
+<section class="card" id="rec-story" data-section="story">
+  <div class="card-head"><h2>{{ icon_tile('about', 'blue') }}How it went</h2>
+    {% if how_trouble %}<p class="card-note">The Event log tab has the technical detail.</p>{% endif %}</div>
+  <div class="card-body"><ul class="story">{% for line in how_lines %}<li>{{ line }}</li>{% endfor %}</ul></div>
+</section>
+{%- endset %}{% set _ = cards.update({'story': card}) %}
+
+{#- A game's channels (dev/changelog/1806, mockup 68): drawn by static/js/game-channels.js from
+    GET /api/sports/events/<id>/channels?recording=<id>, never swapped by the page's refresh. -#}
+{%- set card %}
+{% if game_channels %}
+<section class="card" id="gc-card" data-section="game" data-event="{{ game_channels.event_id }}" data-recording="{{ rec.id }}">
+  <div class="card-head"><h2>{{ icon_tile('channel', 'violet') }}Channels for this {{ game_channels.one }}</h2>
+    <div class="card-head-actions"><button class="btn btn-sm tip-plain" data-gc="check" data-tip="Checks the channels in this list now, down the list until enough have worked on different accounts or the most checks one pass makes are done, as the check before the recording does. It uses free connections only, so it never takes this recording's.">Check now</button></div>
+  </div>
+  <div class="card-body" id="gc-card-body"><p class="card-note">Loading the channels carrying this {{ game_channels.one }}...</p></div>
+</section>
+{% endif %}
+{%- endset %}{% set _ = cards.update({'game': card}) %}
+
+{%- set card %}
+{# ── Program (dev/changelog/1055): what the guide says this recording is, read straight
+   off the recording's own columns. The synopsis/genre/rating are refreshed once at record
+   start and then frozen - the epg_entries row they came from is pruned a day after the
+   program airs, so this card is the only place they survive. Renders nothing for a manual
+   URL recording, which has no program behind it. No query of its own: every value is a
+   column on `rec`, per CLAUDE.md's no-hidden-I/O rule. #}
+{#- The card also renders with nothing in it when sidecars are switched on globally: a
+    manual URL recording has no program behind it, but it does get a .nfo, and Edit details
+    is the only way to give it one (dev/changelog/1058). -#}
+{% if rec.program_title or rec.metadata_description or rec.metadata_category or rec.metadata_rating or meta_panel.sidecar_global %}
+{#- data-meta rides ON the card rather than in the script block below, because this node is
+    swapped every 15s and a payload baked into the page would go stale behind it. tojson
+    inside a double-quoted attribute needs forceescape (CLAUDE.md, Jinja hazards). -#}
+<section class="card" id="panel-program" data-section="program" data-meta="{{ meta_panel | tojson | forceescape }}">
+  <div class="card-head"><h2>{{ icon_tile('airings', 'violet') }}Program</h2>
+    <div class="card-head-actions">
+      <button class="btn btn-sm" data-meta-edit>Edit details</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <div class="statlist has-wide">
+      {% if rec.program_title %}{{ stat_row('Title', rec.program_title) }}{% endif %}
+      {% if rec.program_sub_title %}{{ stat_row('Episode', rec.program_sub_title) }}{% endif %}
+      {% if rec.metadata_title %}
+      {{ stat_row('Written as', rec.metadata_title,
+                  tip='What a media server will call this item. It was typed by hand, so it is what gets written instead of the guide\'s own title above.') }}
+      {% endif %}
+      {% if rec.program_start_time %}
+      {{ stat_row('Airs', rec.program_start_time | local_time,
+                  tip='The program\'s own air time as the guide gave it when this recording was set up. It does not move, even if the recording started late or was trimmed.') }}
+      {% endif %}
+      {#- TheSportsDB's event for this listing (app/sports_view.py::recording_context,
+          dev/changelog/1464): a snapshot, so it reads the same after the event is pruned. -#}
+      {% if sports and sports.state == 'linked' %}
+      {{ stat_row('Event', sports.event,
+                  tip='The event TheSportsDB says this listing is. It is what the guide\'s text claims, not something read from the video.') }}
+      {{ stat_row('Season', sports.season) }}
+      {% if sports.where %}{{ stat_row('Venue', sports.where) }}{% endif %}
+      {% if sports.start %}
+      {{ stat_row('Listed start', sports.start, sv_cls='warn',
+                  tip=('When TheSportsDB says the event starts. It is shown because it differs from the guide. ChannelBin made this recording for the ' ~ sports.one ~ ', so while it is scheduled its times follow the time its league goes by, and once it is recording its end moves later if TheSportsDB moves the start later, unless you change them.' if sports.follows else 'When TheSportsDB says the event starts. It is shown because it differs from the guide, and it never changes when this recording starts or stops: ChannelBin did not set its times, so it keeps the times it was given.')) }}
+      {% endif %}
+      {% if sports.pair %}
+      {#- Cover both's two recordings of one game (app/sports_view.py::_cover_pair, dev/changelog/1631).
+          duplicated from _macros.html stat_row - the value carries a link, which stat_row escapes. -#}
+      <div class="srow wide"><span class="sk">{{ sports.pair.label }}</span><span class="sv">{{ sports.pair.before }}<a href="{{ url_for('recordings.recording_detail', recording_id=sports.pair.other_id) }}">Recording #{{ sports.pair.other_id }}</a>{{ sports.pair.after }}</span></div>
+      {% endif %}
+      {{ stat_row('Matched', ('Strong' if sports.strong else 'Weak') ~ ', ' ~ sports.airing ~ '. ' ~ sports.reason,
+                  sv_cls=('ok' if sports.strong else 'warn'), wide=true) }}
+      {% if sports.file_name %}
+      {{ stat_row('File name', sports.file_name, wide=true,
+                  tip='What the file will be called when the recording is saved, with TheSportsDB\'s fields in its filename template filled in from this event. The recording takes the same name then. Wrong match leaves those fields empty, and a file already saved is never renamed.') }}
+      {% endif %}
+      {#- Its poster and background from TheSportsDB (app/sports_view.py::_artwork, dev/changelog/1465).
+          duplicated from _macros.html stat_row - the value carries View links, which stat_row escapes. -#}
+      <div class="srow wide"><span class="sk">Artwork</span><span class="sv {{ sports.art.cls }} tip-plain" data-tip="Downloaded once from TheSportsDB to this server, and written beside the recording as its poster and background for Plex, Jellyfin and Kodi when its metadata file is on. An image pinned to the recording's profile comes first, unless the profile is set to use TheSportsDB's images when the game has them.">{{ sports.art.text }}{% for l in sports.art.links %} <a href="{{ url_for('recordings.recording_sports_image', recording_id=rec.id, role=l.role) }}" target="_blank" rel="noopener">View {{ l.label }}</a>{% endfor %}</span></div>
+      {% endif %}
+      {% if rec.metadata_category %}{{ stat_row('Genre', rec.metadata_category) }}{% endif %}
+      {% if rec.metadata_rating %}{{ stat_row('Rating', rec.metadata_rating) }}{% endif %}
+      {% if rec.metadata_description %}
+      {{ stat_row('Synopsis', rec.metadata_description, wide=true) }}
+      {% endif %}
+      {% if meta_panel.sidecar_global %}
+      {{ stat_row('Metadata file',
+                  ('On' if meta_panel.sidecar_effective else 'Off')
+                  ~ ({'recording': ' for this recording', 'profile': ' via its profile', 'global': ''}[meta_panel.sidecar_level]),
+                  sv_cls=('ok' if meta_panel.sidecar_effective else 'na'),
+                  tip='Whether a .nfo file, a poster and a background are written beside this recording for Plex, Jellyfin, Emby and Kodi to read. Set per recording here, per profile on the Profiles page, or globally in Settings - the narrowest answer wins.') }}
+      {% endif %}
+      {% if rec.metadata_locked %}
+      {{ stat_row('Details', 'Locked', sv_cls='ok',
+                  tip='These details are locked, so the refresh that runs when a recording starts leaves them alone. Unlock them to let the guide update them again.') }}
+      {% endif %}
+      {% if not (rec.program_title or rec.metadata_description or rec.metadata_category or rec.metadata_rating) %}
+      <div class="empty-state">Nothing is known about what this recording contains. Edit details to write a title and a synopsis for your media server.</div>
+      {% endif %}
+    </div>
+    {% if sports %}
+    <p class="card-note sports-credit">
+      {% if sports.state == 'linked' %}
+      <span>Event details from TheSportsDB.</span>
+      <a href="{{ sports.tsdb_url }}" target="_blank" rel="noopener">Edit on TheSportsDB {{ icon('forward') }}</a>
+      <button class="btn btn-sm" data-sports-remove data-event="{{ sports.event }}">Wrong match</button>
+      {% elif sports.state == 'removed' %}
+      <span>You removed the match to the {{ sports.league }} event "{{ sports.event }}" ({{ sports.removed_on }}).{% if sports.keeps_name %} TheSportsDB's fields in its name stay empty.{% endif %}</span>
+      <button class="btn btn-sm" data-sports-restore>Undo</button>
+      {% elif sports.state == 'none' %}
+      <span>TheSportsDB: {{ sports.note }}</span>
+      {% endif %}
+    </p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{%- endset %}{% set _ = cards.update({'program': card}) %}
+
+{#- The picture: the live frame while it records (owned by the live-thumbnail refresher, so never
+    swapped), else the last frame, else the channel's logo. Play sits on it when there is
+    something to play. -#}
+{%- set card %}
+<section class="card" id="rec-picture" data-section="picture">
+  <div class="card-head"><h2>{{ icon_tile('picture', 'red') }}Picture</h2>
+    <p class="card-note">{% if rec.status == REC_STATUS.IN_PROGRESS and thumb_enabled %}A new frame every {{ thumb_auto_refresh_seconds }} seconds while it records.{% elif rec.status == REC_STATUS.SCHEDULED %}The channel's logo until it starts.{% else %}The last frame, or the channel's logo when there is none.{% endif %}</p></div>
+  <div class="card-body pic-body">
+    {% if rec.status == REC_STATUS.IN_PROGRESS and thumb_enabled %}
+    {#- What the box says before its first picture lands follows what the server knows: a
+        recording with data on disk is waiting on the frame grab, not on the stream, and "WAITING
+        FOR STREAM DATA" under a LIVE tag with 80 MB recorded said both (dev/changelog/1285). -#}
+    {% set capturing_now = live_capture and live_capture.capturing %}
+    <div class="bigthumb has-img" id="live-bigthumb">
+      <img id="live-thumb-img" alt="Live frame" style="display:none">
+      <span id="live-thumb-placeholder">{% if live_capture and live_capture.total_bytes %}LOADING THE PICTURE&#8230;{% else %}WAITING FOR STREAM DATA&#8230;{% endif %}</span>
+      <span class="live-tag{% if not capturing_now %} stale{% endif %}" id="live-thumb-tag"><span class="pulse"></span><span id="live-thumb-tag-text">{{ 'LIVE' if capturing_now else 'NO NEW VIDEO' }}</span></span>
+      <span class="shot-age" id="live-thumb-captured"></span>
+    </div>
+    {% elif has_shot %}
+    <div class="bigthumb has-img" id="final-bigthumb" data-shot="{{ url_for('recordings.live_thumbnail', recording_id=rec.id) }}">
+      <img src="{{ url_for('recordings.live_thumbnail', recording_id=rec.id) }}" alt="Last captured frame"
+           onerror="this.parentElement.classList.remove('has-img'); this.replaceWith('NO SCREENSHOT');">
+      {% if shot_mtime %}<span class="shot-age">captured {{ shot_mtime | local_time_only }}</span>{% endif %}
+    </div>
+    {% elif (row.member_pill or row.pill) and (row.member_pill or row.pill).logo_url %}
+    <div class="bigthumb logo-fallback">
+      <img src="{{ (row.member_pill or row.pill).logo_url }}" alt="{{ (row.member_pill or row.pill).label }} logo"
+           onerror="this.parentElement.classList.remove('logo-fallback'); this.remove();">
+      <span class="shot-age">{% if rec.status == REC_STATUS.SCHEDULED %}NOT STARTED YET{% else %}NO SCREENSHOT{% endif %}</span>
+    </div>
+    {% else %}
+    <div class="bigthumb">{% if rec.status == REC_STATUS.SCHEDULED %}NOT STARTED YET{% else %}NO SCREENSHOT{% endif %}</div>
+    {% endif %}
+    {% if play_offer.play %}<button type="button" class="pic-play" data-act="play" aria-label="Play">{{ icon('play') }}</button>{% endif %}
+  </div>
+</section>
+{%- endset %}{% set _ = cards.update({'picture': card}) %}
+
+{#- Details: the numbers of the capture, one column beside the main one. -#}
+{%- set card %}
+<section class="card" id="rec-details" data-section="details">
+  <div class="card-head"><h2>{{ icon_tile('stats', 'teal') }}Details</h2></div>
+  <div class="card-body">
     {% set has_output_row = rec.output_path or rec.status == REC_STATUS.FAILED %}
-    <div class="statlist{% if has_output_row %} has-wide{% endif %}" data-sec="stats">
-      <div class="sec-title">Stats</div>
+    <div class="statlist single{% if has_output_row %} has-wide{% endif %}">
       {% if rec.status == REC_STATUS.SCHEDULED %}
         {{ stat_row('Starts', rec.start_time | local_time) }}
         {{ stat_row('Stops', rec.stop_time | local_time) }}
@@ -754,7 +900,7 @@
         {% set cap_tip = ([row.dur_tip, none if live_window else 'This is the length of the finished video. An account\'s Recorded time counts the wall clock of every connection instead, retries included, so it reads a little higher.'] | select | join('\n')) or none %}
         {#- "of 8m scheduled" for a 30-minute program was the time left when it was scheduled,
             and nothing on the row said so (dev/changelog/1285). The length carries its
-            seconds, as What happened's does: "2m" here beside "2m 35s of video" there read as
+            seconds, as How it went's does: "2m" here beside "2m 35s of video" there read as
             two files (dev/changelog/1287). -#}
         <div class="srow"><span class="sk">Captured</span><span class="sv{% if row.dur_flag == 'partial' %} warn{% endif %}{% if cap_tip %} tip-plain" data-tip="{{ cap_tip }}{% endif %}">{% if row.dur_flag %}<span class="dur-flag{% if row.dur_flag == 'partial' %} dur-amber{% elif row.dur_flag == 'stopped' %} dur-quiet{% endif %}">{{ icon('partial') }}</span>{% endif %}{{ row.dur_long or '-' }} of {{ (rec.scheduled_duration_seconds | int) | duration }} scheduled{% if into >= 60 %}, from {{ into | int | duration }} into the program{% endif %}</span></div>
         {% endif %}
@@ -894,105 +1040,19 @@
       {% endif %}
     </div>
   </div>
-  </div>
-</div>
+</section>
+{%- endset %}{% set _ = cards.update({'details': card}) %}
 
-{# ── Program (dev/changelog/1055): what the guide says this recording is, read straight
-   off the recording's own columns. The synopsis/genre/rating are refreshed once at record
-   start and then frozen - the epg_entries row they came from is pruned a day after the
-   program airs, so this card is the only place they survive. Renders nothing for a manual
-   URL recording, which has no program behind it. No query of its own: every value is a
-   column on `rec`, per CLAUDE.md's no-hidden-I/O rule. #}
-{#- The card also renders with nothing in it when sidecars are switched on globally: a
-    manual URL recording has no program behind it, but it does get a .nfo, and Edit details
-    is the only way to give it one (dev/changelog/1058). -#}
-{% if rec.program_title or rec.metadata_description or rec.metadata_category or rec.metadata_rating or meta_panel.sidecar_global %}
-{#- data-meta rides ON the card rather than in the script block below, because this node is
-    swapped every 15s and a payload baked into the page would go stale behind it. tojson
-    inside a double-quoted attribute needs forceescape (CLAUDE.md, Jinja hazards). -#}
-<div class="card" id="panel-program" data-sec="program" data-meta="{{ meta_panel | tojson | forceescape }}">
-  <div class="card-head"><h2>Program</h2>
-    <div class="card-head-actions">
-      <button class="btn btn-sm" data-meta-edit>Edit details</button>
-    </div>
+{#- Each card in the column it sits in on a desktop, the person's own when moved, so the page never
+    opens in one arrangement and moves to another. -#}
+<div class="lg-cols" id="rec-layout">
+  {%- for col in ('main', 'side') %}
+  <div class="lg-col" data-layout-col="{{ col }}">
+    {%- for key in layout.sections if layout.at[key] == col %}{{ cards[key] }}{% endfor %}
   </div>
-  <div class="card-body">
-    <div class="statlist has-wide">
-      {% if rec.program_title %}{{ stat_row('Title', rec.program_title) }}{% endif %}
-      {% if rec.program_sub_title %}{{ stat_row('Episode', rec.program_sub_title) }}{% endif %}
-      {% if rec.metadata_title %}
-      {{ stat_row('Written as', rec.metadata_title,
-                  tip='What a media server will call this item. It was typed by hand, so it is what gets written instead of the guide\'s own title above.') }}
-      {% endif %}
-      {% if rec.program_start_time %}
-      {{ stat_row('Airs', rec.program_start_time | local_time,
-                  tip='The program\'s own air time as the guide gave it when this recording was set up. It does not move, even if the recording started late or was trimmed.') }}
-      {% endif %}
-      {#- TheSportsDB's event for this listing (app/sports_view.py::recording_context,
-          dev/changelog/1464): a snapshot, so it reads the same after the event is pruned. -#}
-      {% if sports and sports.state == 'linked' %}
-      {{ stat_row('Event', sports.event,
-                  tip='The event TheSportsDB says this listing is. It is what the guide\'s text claims, not something read from the video.') }}
-      {{ stat_row('Season', sports.season) }}
-      {% if sports.where %}{{ stat_row('Venue', sports.where) }}{% endif %}
-      {% if sports.start %}
-      {{ stat_row('Listed start', sports.start, sv_cls='warn',
-                  tip=('When TheSportsDB says the event starts. It is shown because it differs from the guide. ChannelBin made this recording for the ' ~ sports.one ~ ', so while it is scheduled its times follow the time its league goes by, and once it is recording its end moves later if TheSportsDB moves the start later, unless you change them.' if sports.follows else 'When TheSportsDB says the event starts. It is shown because it differs from the guide, and it never changes when this recording starts or stops: ChannelBin did not set its times, so it keeps the times it was given.')) }}
-      {% endif %}
-      {% if sports.pair %}
-      {#- Cover both's two recordings of one game (app/sports_view.py::_cover_pair, dev/changelog/1631).
-          duplicated from _macros.html stat_row - the value carries a link, which stat_row escapes. -#}
-      <div class="srow wide"><span class="sk">{{ sports.pair.label }}</span><span class="sv">{{ sports.pair.before }}<a href="{{ url_for('recordings.recording_detail', recording_id=sports.pair.other_id) }}">Recording #{{ sports.pair.other_id }}</a>{{ sports.pair.after }}</span></div>
-      {% endif %}
-      {{ stat_row('Matched', ('Strong' if sports.strong else 'Weak') ~ ', ' ~ sports.airing ~ '. ' ~ sports.reason,
-                  sv_cls=('ok' if sports.strong else 'warn'), wide=true) }}
-      {% if sports.file_name %}
-      {{ stat_row('File name', sports.file_name, wide=true,
-                  tip='What the file will be called when the recording is saved, with TheSportsDB\'s fields in its filename template filled in from this event. The recording takes the same name then. Wrong match leaves those fields empty, and a file already saved is never renamed.') }}
-      {% endif %}
-      {#- Its poster and background from TheSportsDB (app/sports_view.py::_artwork, dev/changelog/1465).
-          duplicated from _macros.html stat_row - the value carries View links, which stat_row escapes. -#}
-      <div class="srow wide"><span class="sk">Artwork</span><span class="sv {{ sports.art.cls }} tip-plain" data-tip="Downloaded once from TheSportsDB to this server, and written beside the recording as its poster and background for Plex, Jellyfin and Kodi when its metadata file is on. An image pinned to the recording's profile comes first, unless the profile is set to use TheSportsDB's images when the game has them.">{{ sports.art.text }}{% for l in sports.art.links %} <a href="{{ url_for('recordings.recording_sports_image', recording_id=rec.id, role=l.role) }}" target="_blank" rel="noopener">View {{ l.label }}</a>{% endfor %}</span></div>
-      {% endif %}
-      {% if rec.metadata_category %}{{ stat_row('Genre', rec.metadata_category) }}{% endif %}
-      {% if rec.metadata_rating %}{{ stat_row('Rating', rec.metadata_rating) }}{% endif %}
-      {% if rec.metadata_description %}
-      {{ stat_row('Synopsis', rec.metadata_description, wide=true) }}
-      {% endif %}
-      {% if meta_panel.sidecar_global %}
-      {{ stat_row('Metadata file',
-                  ('On' if meta_panel.sidecar_effective else 'Off')
-                  ~ ({'recording': ' for this recording', 'profile': ' via its profile', 'global': ''}[meta_panel.sidecar_level]),
-                  sv_cls=('ok' if meta_panel.sidecar_effective else 'na'),
-                  tip='Whether a .nfo file, a poster and a background are written beside this recording for Plex, Jellyfin, Emby and Kodi to read. Set per recording here, per profile on the Profiles page, or globally in Settings - the narrowest answer wins.') }}
-      {% endif %}
-      {% if rec.metadata_locked %}
-      {{ stat_row('Details', 'Locked', sv_cls='ok',
-                  tip='These details are locked, so the refresh that runs when a recording starts leaves them alone. Unlock them to let the guide update them again.') }}
-      {% endif %}
-      {% if not (rec.program_title or rec.metadata_description or rec.metadata_category or rec.metadata_rating) %}
-      <div class="empty-state">Nothing is known about what this recording contains. Edit details to write a title and a synopsis for your media server.</div>
-      {% endif %}
-    </div>
-    {% if sports %}
-    <p class="card-note sports-credit">
-      {% if sports.state == 'linked' %}
-      <span>Event details from TheSportsDB.</span>
-      <a href="{{ sports.tsdb_url }}" target="_blank" rel="noopener">Edit on TheSportsDB {{ icon('forward') }}</a>
-      <button class="btn btn-sm" data-sports-remove data-event="{{ sports.event }}">Wrong match</button>
-      {% elif sports.state == 'removed' %}
-      <span>You removed the match to the {{ sports.league }} event "{{ sports.event }}" ({{ sports.removed_on }}).{% if sports.keeps_name %} TheSportsDB's fields in its name stay empty.{% endif %}</span>
-      <button class="btn btn-sm" data-sports-restore>Undo</button>
-      {% elif sports.state == 'none' %}
-      <span>TheSportsDB: {{ sports.note }}</span>
-      {% endif %}
-    </p>
-    {% endif %}
-  </div>
+  {%- endfor %}
 </div>
-{% endif %}
-
-</div>{# /#detail-sections #}
+<script type="application/json" id="rec-layout-data">{{ layout | tojson }}</script>
 </div>{# /overview #}
 
 {# ── Segments (DESIGN.md 3.2/5): 1-based #, every row shown, exit pills with
@@ -1454,7 +1514,7 @@ window.onScheduleSaved = () => window.location.reload();
   // ── Screenshot lightbox (3.9) - delegated; covers live + persisted thumbs.
   document.addEventListener('click', (e) => {
     const bt = e.target.closest('.bigthumb.has-img');
-    if (!bt) return;
+    if (!bt || e.target.closest('[data-act]')) return;
     const img = bt.querySelector('img');
     if (img && img.src && img.style.display !== 'none') openLightbox(img.src);
   });
@@ -1565,110 +1625,38 @@ window.onScheduleSaved = () => window.location.reload();
 })();
 </script>
 <script>
+/* ── Customize this page (design/standard.md 4.4): Overview's cards, a desktop and a phone each
+   their own layout, a desktop's in two columns. The server drew the first paint with the same
+   rules (#rec-layout-first), which this takes over from. The cards are swapped whole by the 15s
+   refresh and keep their place (the layout is a stylesheet), so a swap only puts a card's tool
+   strip back while someone is arranging (dev/changelog/2093). */
 (() => {
-  'use strict';
-  // ── Section picker (DESIGN.md 9.5 mobile / 10.2 desktop), opened by the header's
-  //    Customize button on Overview: hide/show + reorder, persisted server-side. Desktop
-  //    picks over #details-section and #panel-program; mobile picks over #details-section's
-  //    3 sub-regions (display:contents at ≤960px promotes them to real flex items) plus
-  //    program. Decided once at load - this page doesn't re-layout
-  //    across a live desktop<->mobile resize, matching how the rest of the app treats
-  //    breakpoints.
-  //    'program' renders only when the recording has a program behind it, so it is absent
-  //    for a manual URL capture. Both apply() and the picker's render() skip a key whose
-  //    node is missing, which is the same tolerance a section added after a user's prefs
-  //    were saved already relies on.
-  //    Segments and the Event log are tabs of their own now (design/standard.md 4.5), so the
-  //    picker arranges Overview's cards alone; an order saved with them in it keeps its other
-  //    keys, and apply() skips a key with no node.
-  const isMobile = isPhone();
-  const SECTIONS = isMobile
-    ? [{ key: 'shot', label: 'Screenshot' }, { key: 'tl', label: 'Run timeline' },
-       { key: 'stats', label: 'Stats' }, { key: 'program', label: 'Program' }]
-    : [{ key: 'details', label: 'Details' }, { key: 'program', label: 'Program' }];
-  const PREF_KEY = isMobile ? 'recording_detail_sections_mobile' : 'recording_detail_sections_desktop';
-
-  // Re-queried per call, never cached: the 15s auto-refresh replaces whole
-  // [data-sec] nodes via outerHTML, so any handle held from load time is
-  // detached afterwards and writing to it would be a silent no-op.
-  const secEl = (key) => document.querySelector(`[data-sec="${key}"]`);
-
-  let state = { order: SECTIONS.map(s => s.key), hidden: [] };
-
-  // The layout lives only in inline styles, so a swapped-in node comes back
-  // with order:auto (= 0, sorting it above every kept section) and unhidden.
-  // Anything that rebuilds a [data-sec] node must call this hook afterwards.
-  const apply = () => {
-    state.order.forEach((key, i) => {
-      const el = secEl(key);
-      if (!el) return;
-      el.style.order = i + 1;
-      el.style.display = state.hidden.includes(key) ? 'none' : '';
-    });
-  };
-  window.__applySectionLayout = apply;
-
-  jsonFetch(`/api/user-prefs/${PREF_KEY}`).then(d => {
-    if (d.value && Array.isArray(d.value.order)) {
-      state = d.value;
-      // tolerate prefs saved before a section existed
-      SECTIONS.forEach(s => { if (!state.order.includes(s.key)) state.order.push(s.key); });
-    }
-    apply();
-  }).catch(() => apply());
-
-  const save = () => {
-    jsonFetch(`/api/user-prefs/${PREF_KEY}`, { method: 'POST', body: JSON.stringify({ value: state }) })
-      .catch(() => showToast('Could not save section layout', { type: 'error' }));
-  };
-
-  function openPicker() {
-    closeMenus();
-    const listId = 'secs-list-' + Date.now();
-    buildModal({
-      title: 'Customize sections',
-      body: `<div id="${listId}"></div>`,
-      footer: [{ label: 'Done', class: 'btn btn-primary', onClick: (close) => close() }],
-    });
-    const list = document.getElementById(listId);
-    const render = () => {
-      list.innerHTML = '';
-      state.order.forEach(key => {
-        const s = SECTIONS.find(x => x.key === key);
-        if (!s || !secEl(key)) return;
-        const item = document.createElement('label');
-        item.className = 'col-item';
-        item.draggable = true;
-        item.dataset.key = key;
-        item.innerHTML = `<span class="grip">${icon('drag')}</span><input type="checkbox" ${state.hidden.includes(key) ? '' : 'checked'}> ${s.label}`;
-        item.querySelector('input').addEventListener('change', (e) => {
-          if (e.target.checked) state.hidden = state.hidden.filter(k => k !== key);
-          else if (!state.hidden.includes(key)) state.hidden.push(key);
-          apply();
-          save();
-        });
-        item.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', key); });
-        item.addEventListener('dragover', (e) => e.preventDefault());
-        item.addEventListener('drop', (e) => {
-          e.preventDefault();
-          const from = e.dataTransfer.getData('text/plain');
-          if (!from || from === key) return;
-          const order = state.order.filter(k => k !== from);
-          order.splice(order.indexOf(key), 0, from);
-          state.order = order;
-          apply();
-          save();
-          render();
-        });
-        list.appendChild(item);
-      });
-    };
-    render();
-  }
-
-  document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-act="sections"]')) openPicker();
+  const LAY = readBootJson('rec-layout-data');
+  const host = document.getElementById('rec-layout');
+  if (!LAY || !host) return;
+  const layout = initSectionLayout({
+    config: { sections: LAY.sections, sectionCols: LAY.cols, sectionPref: LAY.pref,
+      sectionPrefPhone: LAY.pref_phone },
+    saveUrl: `/api/user-prefs/${LAY.key}`,
+    names: LAY.names,
+    perDevice: true,
+    barBefore: host,
   });
+  const first = document.getElementById('rec-layout-first');
+  if (first) first.remove();
+  // Every card hidden is a state Customize can reach, so it gets a real answer.
+  function allHidden() {
+    const note = document.getElementById('rec-allhidden');
+    if (!note) return;
+    const cards = [...host.querySelectorAll('[data-section]')];
+    note.hidden = !cards.length || cards.some((c) => getComputedStyle(c).display !== 'none');
+  }
+  window.__applySectionLayout = () => { layout.redraw(); allHidden(); };
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act="sections"]')) { closeMenus(); layout.open(); }
+    setTimeout(allHidden, 0);
+  });
+  allHidden();
 })();
 </script>
 {% if is_active %}
@@ -1881,7 +1869,13 @@ window.onScheduleSaved = () => window.location.reload();
     if (!t) return;
     if (strip && strip.tabsSelect) strip.tabsSelect('overview', false);
     const card = document.querySelector(t.dataset.scroll);
-    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (!card) return;
+    // A card Customize this page hid is said, rather than a click that scrolls to nothing.
+    if (getComputedStyle(card).display === 'none') {
+      showToast('That card is hidden on Overview. Customize this page brings it back.');
+      return;
+    }
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 })();
 </script>
@@ -2101,31 +2095,37 @@ window.onScheduleSaved = () => window.location.reload();
   const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'ABORTED'];
   // One updater per DOM region: while live, #status-strip-slot is owned by the
   // SSE handler (its stat spans), so the swap list excludes it - the SSE
-  // handler reloads the whole page on any state change. #hero-thumb is owned
-  // by the live-thumbnail refresher and is never swapped. Anything added to
-  // SWAP_IDS that contains a [data-sec] node needs the section-layout re-apply
-  // below - a fresh node has no inline order/display.
+  // handler reloads the whole page on any state change. #rec-picture is owned
+  // by the live-thumbnail refresher and is never swapped. Overview's cards are
+  // swapped whole and keep their place: the layout is a stylesheet, not inline
+  // styles on the nodes (util.js::initSectionLayout).
   const initialStatus = '{{ rec.status }}';
   // panel-program is in the list because the record-start refresh can rewrite the synopsis
   // while this page is open on a SCHEDULED recording. swapFromServer needs the node on
   // both sides, so a manual capture - which never has the card - simply skips it.
-  const SWAP_IDS = ['detail-head-slot', 'story-slot', 'hero-right', 'panel-program',
+  const SWAP_IDS = ['detail-head-slot', 'rec-run', 'rec-story', 'rec-details', 'panel-program',
                     'panel-segments-slot', 'panel-eventlog'];
   const REC = statusVocab('REC_STATUS');
   if (initialStatus !== REC.IN_PROGRESS && initialStatus !== REC.PAUSED) {
     SWAP_IDS.push('status-strip-slot');
   }
+  // The live frame is the thumbnail refresher's; any other picture follows the page, so a join
+  // that finishes brings its frame and Play.
+  if (initialStatus !== REC.IN_PROGRESS) SWAP_IDS.push('rec-picture');
   let timer = null;
 
   // A move into or out of IN_PROGRESS or PAUSED reloads the page. Those two pages render
   // regions no swap reaches - the strip (SSE-owned), the live screenshot and the scripts
   // that drive them - so swapping only the header left a RETRYING badge over a strip still
   // saying "Recording" beside a LIVE screenshot (dev/docs/BUGS.md 2026-10-22 08:13:55 PM).
+  // A move out of SCHEDULED reloads too: a scheduled page has no run timeline card for the
+  // swap to fill (dev/changelog/2093).
   const LIVE_PAGES = [REC.IN_PROGRESS, REC.PAUSED];
   let reloading = false;
   window.__reloadOnStatusChange = (status) => {
     if (reloading || !status || status === initialStatus) return reloading;
-    if (!LIVE_PAGES.includes(initialStatus) && !LIVE_PAGES.includes(status)) return false;
+    if (!LIVE_PAGES.includes(initialStatus) && !LIVE_PAGES.includes(status)
+        && initialStatus !== REC.SCHEDULED) return false;
     reloading = true;
     clearInterval(timer);
     location.reload();
@@ -2145,11 +2145,7 @@ window.onScheduleSaved = () => window.location.reload();
   async function refreshPage() {
     try {
       await swapFromServer(SWAP_IDS.map((id) => `#${id}`));
-      // Re-apply every piece of client-held state the swap blew away. The
-      // section layout is mandatory here: it lives in inline order/display on
-      // the [data-sec] nodes, two of which (segs/log) are swapped outright and
-      // two more (tl/stats) ride inside #hero-right, so without this the
-      // Details card sinks below them within 15s and hidden sections return.
+      // Re-apply every piece of client-held state the swap blew away.
       if (window.__applyEvOrder) window.__applyEvOrder();
       if (window.__applyEvShowAll) window.__applyEvShowAll();
       if (window.__applyEvDisclosures) window.__applyEvDisclosures();

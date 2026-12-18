@@ -167,7 +167,7 @@ class MovingTotalsShownOnceTests(_Live):
     the card beside it is swapped every 15 s and showed other values for the same thing."""
 
     def _stats(self, html):
-        return html.split('id="hero-right"', 1)[1].split('id="panel-segments-slot"', 1)[0]
+        return html.split('id="rec-details"', 1)[1].split('</section>', 1)[0]
 
     def test_details_leaves_the_strips_numbers_to_the_strip(self):
         stats = self._stats(self._html())
