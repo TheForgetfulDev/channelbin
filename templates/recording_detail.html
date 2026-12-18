@@ -102,7 +102,7 @@
    its tone, every status explicit, then four numbers that say how it stands. While live, the
    banner's numbers and the live tiles are owned by the SSE handler (one updater per region:
    the auto-refresh swap skips this slot while it records or is paused). #}
-<div id="status-strip-slot">
+<div class="detail-banners" id="status-strip-slot">
 {% if rec.status == REC_STATUS.IN_PROGRESS %}
 {#- The watchdog's state, not the recording's status: IN_PROGRESS covers every restart that
     got nothing, and a banner that said "Recording" through all of them contradicted the
@@ -384,7 +384,7 @@
      else (('Restarts: ' ~ restarts_back ~ ' worked') if restarts_back else 'No restarts') %}
 {% if live_window %}
 {% set seg_total = (rec.segments | map(attribute='bytes_recorded') | map('default', 0, true) | sum) + (live_seg_bytes or 0) %}
-<div class="stat-row row-4" id="rec-tiles">
+<div class="stat-row row-4 detail-tiles" id="rec-tiles">
   {% if rec.status == REC_STATUS.PAUSED %}
   {{ tile('record', 'red', 'Paused at', (paused_at | duration) if paused_at is not none else '-', 'of ' ~ (sched_secs | duration) ~ ' scheduled',
           tip='How far into its window the recording was when it was paused.') }}
@@ -397,7 +397,7 @@
   {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0, restart_line, warn=((rec.total_stall_count or 0) > 0), vid='tile-stalls') }}
 </div>
 {% elif rec.status == REC_STATUS.SCHEDULED %}
-<div class="stat-row{{ ' row-4' if game_channels }}" id="rec-tiles">
+<div class="stat-row detail-tiles{{ ' row-4' if game_channels }}" id="rec-tiles">
   {{ tile('time', 'blue', 'Starts', rec.start_time | local_time_only, row.rel) }}
   {{ tile('record', 'red', 'Window', sched_secs | duration,
           ('the program and the padding' if rec.program_duration_seconds and rec.program_duration_seconds < sched_secs else 'as scheduled')) }}
@@ -409,7 +409,7 @@
 </div>
 {% else %}
 {% set cap_tip = ([row.dur_tip, 'This is the length of the finished video. An account\'s Recorded time counts the wall clock of every connection instead, retries included, so it reads a little higher.'] | select | join('\n')) or none %}
-<div class="stat-row row-4" id="rec-tiles">
+<div class="stat-row row-4 detail-tiles" id="rec-tiles">
   {{ tile('record', 'red', 'Captured', row.dur_long or 'Nothing', 'of ' ~ (sched_secs | duration) ~ ' scheduled', warn=(row.dur_flag == 'partial' or not row.dur_long), tip=cap_tip) }}
   {{ tile('disk', 'teal', 'Written' if rec.status == REC_STATUS.CONVERTING else 'Size',
           (row.size_num ~ ' ' ~ row.size_unit) if row.size_num else '-', row.rate or 'no file') }}

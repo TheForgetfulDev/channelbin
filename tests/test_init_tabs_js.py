@@ -71,9 +71,46 @@ class InitTabsTests(unittest.TestCase):
         self.assertEqual(self.obs['addrAfterBack']['active'], ['e'])
         self.assertEqual(self.obs['picked'], [['e', False], ['b', False], ['e', True]])
 
+    def test_back_to_the_opening_address_goes_to_the_tab_it_opened_on(self):
+        """The page opened on an address with no tab, and the server chose the third tab for it
+        (a channel page's history link opens History): back to that address chooses the third
+        again, not the first (dev/changelog/2100)."""
+        self.assertEqual(self.obs['addrBackToLanding']['search'], '?x=1')
+        self.assertEqual(self.obs['addrBackToLanding']['active'], ['c'])
+
     def test_a_second_call_wires_nothing_twice(self):
         """Two initTabs() calls on one strip still give one onSelect per click."""
         self.assertEqual(len(self.obs['picked']), 3)
+
+    def test_a_go_link_chooses_its_tab_and_brings_its_card_into_view(self):
+        """A big number (a div) opens its tab where it stands, and the card it is about."""
+        tile = self.obs['goTile']
+        self.assertTrue(tile['prevented'])
+        self.assertEqual(tile['picked'], ['c'])
+        self.assertIn('view=c', tile['search'])
+        self.assertEqual(tile['scrolled'], ['card-c'])
+
+    def test_a_go_link_with_no_card_goes_back_to_the_top(self):
+        chip = self.obs['goChip']
+        self.assertTrue(chip['prevented'])
+        self.assertEqual(chip['picked'], ['c', 'd'])
+        self.assertEqual(chip['scrolled'], ['card-c', 'top'])
+
+    def test_enter_on_a_go_button_chooses_it(self):
+        self.assertEqual(self.obs['goKey'], ['c', 'd', 'c'])
+
+    def test_ctrl_click_opens_the_tab_in_a_new_tab(self):
+        """A div has no address of its own, so it is given its tab's; a link keeps its own and
+        the browser opens it."""
+        tile = self.obs['goCtrlTile']
+        self.assertTrue(tile['prevented'])
+        self.assertEqual(len(tile['opened']), 1)
+        self.assertIn('view=c', tile['opened'][0])
+        self.assertEqual(tile['picked'], ['c', 'd', 'c'])
+        chip = self.obs['goCtrlChip']
+        self.assertFalse(chip['prevented'])
+        self.assertEqual(chip['opened'], tile['opened'])
+        self.assertEqual(chip['picked'], ['c', 'd', 'c'])
 
 
 if __name__ == '__main__':

@@ -37,7 +37,7 @@ class AccountPillTests(unittest.TestCase):
 
     def test_header_links_the_owning_account(self):
         html = self._html()
-        head = html.split('class="cd-meta"', 1)[1].split('</div>', 1)[0]
+        head = html.split('class="ph-chips"', 1)[1].split('</div>', 1)[0]
         self.assertIn(f'href="/accounts/{self.acc.id}"', head)
 
     def test_account_name_is_rendered_through_the_shared_pill_macro(self):
@@ -50,8 +50,8 @@ class AccountPillTests(unittest.TestCase):
         self.assertIsNotNone(pill, 'owning account not rendered as an acct-pill link')
 
     def test_pill_carries_the_account_color(self):
-        """Scoped to the pill's own dot: the .acct-bar stripe further up the header
-        paints the same color, so an unscoped search passes without the pill at all."""
+        """Scoped to the pill's own dot: the color can appear elsewhere on the page, so an
+        unscoped search could pass without the pill at all."""
         self.acc.color = '#ff8800'
         db.session.commit()
         html = self._html()

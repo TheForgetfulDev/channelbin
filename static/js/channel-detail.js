@@ -1,11 +1,6 @@
-// Channel detail page (templates/channels/detail.html).
-// Design: dev/mockups/16-channel-detail-revamp.html (desktop) + 20-channel-detail-mobile.html
-// (mobile), approved 2026-07-26; rounds logged in dev/changelog/339-342 and 347.
-//
-// Deliberately mirrors static/js/group-detail.js: the section-layout machinery, the
-// settings-bar/settings-modal pair and the action dispatch are the same components on both
-// pages, so the two read as one system. Shared helpers (buildModal, fieldRow, escHtml,
-// showToast, jsonFetch) come from util.js and are never re-declared here.
+// A channel's page (templates/channels/detail.html; design/standard.md, mockup 102,
+// dev/changelog/2084 to 2086). Shared helpers (buildModal, fieldRow, escHtml, showToast,
+// jsonFetch, initTabs) come from util.js and are never re-declared here.
 (() => {
   'use strict';
 
@@ -23,16 +18,14 @@
   // Same mechanism as the group page: a generated stylesheet keyed on [data-section]
   // over a flex column, so nothing in the page's DOM is moved or rebuilt.
 
-  const SEC_NAMES = {
-    health: 'Channel Health', settings: 'Settings', games: 'Kept off games', whatson: "What's On", guide: 'Guide source',
-    timeline: 'Activity Timeline', carriers: 'Accounts that carry it', url: 'Stream URL',
-    recordings: 'Recording Observations', tests: 'Test History',
-  };
+  // Overview's cards only (CHANNEL_OVERVIEW_SECTIONS): a card on another tab has no rule, so
+  // a card hidden when the page was one column still shows on its tab.
+  const SEC_NAMES = { health: 'Channel Health', games: 'Kept off games', whatson: "What's On" };
   const sectionLayout = initSectionLayout({
     config: C,
     saveUrl: C.urls.sectionPref,
     names: SEC_NAMES,
-    note: 'The title, status bar and the recovery notice always show.',
+    note: 'Arranges the cards on Overview. The header, the banners, Replacement available and the other tabs always show.',
   });
 
   // ── Settings bar + modal ──────────────────────────────────────────────────
@@ -459,17 +452,18 @@
 
   // ── Live refresh (dev/changelog/1158) ─────────────────────────────────────
   // Driven by base.html's /api/nav-status poll, which hands over
-  // channel_tester.health_check_signature(). When it differs from the one #cd-statusbar
-  // was rendered at - a test of this channel started or finished, from Test now, a group's
-  // check or the nightly one alike - the status bar and the three cards a result lands in
-  // are swapped for a fresh render of this same URL, so the test history keeps its page.
+  // channel_tester.health_check_signature(). When it differs from the one #cd-banners was
+  // rendered at - a test of this channel started or finished, from Test now, a group's check
+  // or the nightly one alike - the header (both Test buttons), the banners, the big numbers
+  // and the three cards a result lands in are swapped for a fresh render of this same URL, so
+  // the test history keeps its page.
   // The What's on card is never swapped: guide.js owns it. The section order and hidden
   // sections are a stylesheet keyed on [data-section], so swapping whole cards cannot
   // disturb them. The rollback confirms read the swapped #cd-health-state, never a
   // load-time copy, and open score breakdowns are re-opened by the entry they belong to.
-  // The swap waits while a menu, a dialog or the actions sheet is open (the preview is a
-  // dialog too), and the next poll asks again.
-  const LIVE_REGIONS = ['#cd-statusbar', '#cd-health', '#cd-timeline', '#cd-tests'];
+  // The swap waits while a menu or a dialog is open (the preview is a dialog too), and the
+  // next poll asks again.
+  const LIVE_REGIONS = ['#cd-head-slot', '#cd-banners', '#cd-tiles', '#cd-health', '#cd-timeline', '#cd-tests'];
   let hcInFlight = false;
   const refreshBusy = overlayOpen;
 
@@ -482,11 +476,9 @@
       document.querySelectorAll('#cd-timeline details[data-bd]').forEach(d => {
         if (openBd.includes(d.dataset.bd)) d.open = true;
       });
-      // The phone's sticky bar is not a swapped region, so its Test buttons follow the
-      // status bar's, which the server renders disabled while this channel is testing.
-      const barTest = document.querySelector('#cd-statusbar [data-act="test-now"]');
-      const testing = Boolean(barTest && barTest.disabled);
-      document.querySelectorAll('.cd-stickybar [data-act="test-now"]').forEach(b => { b.disabled = testing; });
+      applyHistoryCount();
+      const active = tabStrip && tabStrip.querySelector('.tab.active[data-tab]');
+      if (active) showCustomize(active.dataset.tab);
     });
   }
 
@@ -495,7 +487,7 @@
     // Read on every poll, not only on a swap: the create-check dialog words its Run now
     // option from it, and the tester can go busy without this channel's regions moving.
     C.testerBusy = Boolean(hc.busy);
-    const bar = byId('cd-statusbar');
+    const bar = byId('cd-banners');
     if (!bar || hcInFlight || refreshBusy() || hc.sig === bar.dataset.hcSig) return;
     hcInFlight = true;
     refreshLive()
@@ -724,32 +716,6 @@
     });
   }
 
-  // The sticky bottom bar's kebab (DESIGN.md 9.6: a dropdown opening upward out of a fixed
-  // bar clips). Its items are READ FROM #cd-kebab rather than re-listed here, so the two
-  // surfaces cannot offer different actions - the server-rendered menu stays the one source.
-  function openActionsSheet() {
-    const src = byId('cd-kebab');
-    if (!src) return;
-    // .cd-sheet-row, not guide.css's .guide-sheet-row: guide.css is only loaded when this
-    // channel has EPG data, and these actions exist on every channel.
-    const items = Array.from(src.querySelectorAll('.menu-item'));
-    const rows = items.map((b, i) =>
-      `<button type="button" class="cd-sheet-row" data-sheet-act="${b.dataset.act}" data-sheet-i="${i}">${b.innerHTML}</button>`
-    ).join('');
-    // buildModal already renders as a bottom sheet at phone widths (style.css 9.6), and the
-    // bar that opens this is phone-only, so no panel variant is needed.
-    const sheet = buildModal({ title: C.channelName, body: rows });
-    sheet.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-sheet-act]');
-      if (!row) return;
-      // Closed before dispatching: several of these open a modal of their own, and stacking
-      // one on top of the sheet leaves two overlays and two backdrops.
-      sheet.closeModal();
-      // The menu's own item, not the copy: an action reads its data attributes (data-override).
-      pageAction(row.dataset.sheetAct, items[Number(row.dataset.sheetI)] || row);
-    });
-  }
-
   /* Roll the health score back by hand - a full reset, or one observation at a time.
      Both open a confirm naming exactly what will happen and what the score will become,
      because the server has already computed both (#cd-health-state, from the same replay
@@ -929,7 +895,6 @@
   function pageAction(act, el) {
     switch (act) {
       case 'settings': openSettingsModal(el && el.dataset.focus); return;
-      case 'actions-sheet': openActionsSheet(); return;
       case 'sections': sectionLayout.open(); return;
       case 'copy-url': copyStreamUrl(el); return;
       case 'replace': replaceChannel(); return;
@@ -948,7 +913,10 @@
       case 'delete-test': deleteTest(el); return;
       case 'undo-avoid': undoAvoid(el); return;
       case 'jump': {
+        // A card on another tab opens that tab first.
         const target = document.querySelector(`[data-section="${el.dataset.jumpSection}"]`);
+        const panel = target && target.closest('[data-tab-panel]');
+        if (panel && panel.hidden && tabStrip && tabStrip.tabsSelect) tabStrip.tabsSelect(panel.dataset.tabPanel, false);
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return;
       }
@@ -958,10 +926,46 @@
 
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');
-    if (!el) return;
+    // A switch's own change handler acts on it; preventing its click would stop it moving.
+    if (!el || el.matches('input')) return;
     e.preventDefault();
     pageAction(el.dataset.act, el);
   });
+
+  // ── The tabs (design/standard.md 4.5): each its own address (?tab=), the back button going
+  //    to the one before; a big number or a chip carrying data-tab-go opens its tab. A tab not
+  //    on screen is hidden, never torn down, so its state survives.
+  const tabStrip = byId('cd-tabs');
+  function showTab(id) {
+    document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== id; });
+    // What's on's grid measures its room when it draws; one drawn while hidden measures 0.
+    if (id === 'overview') window.dispatchEvent(new Event('resize'));
+    showCustomize(id);
+  }
+  // Customize arranges Overview's cards, so it shows on that tab alone. The live refresh
+  // redraws the header from the address, so it asks again after a swap.
+  function showCustomize(id) {
+    const cust = byId('cd-customize');
+    if (cust) cust.hidden = id !== 'overview';
+  }
+  if (tabStrip) initTabs(tabStrip, { param: 'tab', onSelect: (id) => showTab(id), goLinks: true });
+
+  // The History tab's count follows the Activity card, which the live refresh swaps.
+  function applyHistoryCount() {
+    const card = byId('cd-timeline');
+    const tab = tabStrip && tabStrip.querySelector('.tab[data-tab="history"]');
+    if (!card || !tab) return;
+    const n = Number(card.dataset.count) || 0;
+    let el = byId('cd-tab-n-history');
+    if (!n) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('span');
+      el.className = 'count';
+      el.id = 'cd-tab-n-history';
+      tab.append(' ', el);
+    }
+    el.textContent = n.toLocaleString();
+  }
 
   renderSettingsBar();
 })();

@@ -844,6 +844,15 @@ def _health_checks_for_channel(channel):
 CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'games', 'whatson', 'guide', 'timeline',
                            'carriers', 'url', 'recordings', 'tests')
 
+#: The cards Customize this page arranges: Overview's. A card on another tab always shows
+#: there, whatever a layout saved when the page was one column hid (dev/changelog/2100).
+CHANNEL_OVERVIEW_SECTIONS = ('health', 'games', 'whatson')
+#: The channel page's tabs, each its own address (?tab=), in the strip's order (mockup 102).
+CHANNEL_PAGE_TABS = ('overview', 'guide', 'history', 'accounts', 'settings')
+#: A link into the channel's history (a chip, a page of the timeline or of the tests) opens the
+#: History tab, where those live.
+_HISTORY_ARGS = ('hist', 'timeline_page', 'timeline_per_page', 'page', 'per_page')
+
 #: How many of a provider channel's carriers the channel page lists. One stream is one row
 #: per account in the usual case, but a playlist can name one stream hundreds of times (a
 #: divider line), and each of those is a row.
@@ -1404,8 +1413,25 @@ def channel_detail(channel_id):
         epg_gap=(not channel.hidden and guide_source['keyed'] and total_epg_count == 0))
 
     carriers = _carriers_view(channel, cfg)
+    tab = request.args.get('tab')
+    if tab not in CHANNEL_PAGE_TABS:
+        tab = 'history' if any(k in request.args for k in _HISTORY_ARGS) else 'overview'
+    # The Guide reaches big number: the last listing across every source that continues the
+    # guide, short enough for a big number ("Dec 24", "Tomorrow") and in full in its tooltip.
+    guide_reach = None
+    if guide_source['chain']:
+        from ..tz_utils import date_label, short_date_label, to_local
+        tz, now = get_display_tz(), datetime.utcnow()
+        last_day = to_local(max(c['until'] for c in guide_source['chain']), tz).date()
+        guide_reach = {'day': short_date_label(last_day, now, tz),
+                       'full': date_label(last_day, now, tz),
+                       'source': guide_source['chain'][0]['name']}
+    shown_name = carriers['lineup']['name'] if carriers['lineup'] else channel.name
     return render_template('channels/detail.html',
         channel=channel,
+        tab=tab,
+        guide_reach=guide_reach,
+        head_initials=fmt_utils.initials(shown_name),
         next_sync_at=(next_sync_map([channel.account])[channel.account_id]
                       if channel.account is not None else None),
         logo_url=resolve_logo_url(channel, (carriers['lineup'] or {}).get('logo_url')),
@@ -1459,7 +1485,7 @@ def channel_detail(channel_id):
             cfg.get('channel_testing', {}), health_check_profiles),
         tester_status=tester_status,
         guide_check_job_id=guide_check_job_id,
-        sections=list(CHANNEL_DETAIL_SECTIONS),
+        sections=list(CHANNEL_OVERVIEW_SECTIONS),
         section_pref=json.loads(sec_pref.value) if sec_pref and sec_pref.value else None,
         profiles=recording_profiles,  # _record_modal.html + GUIDE_CONFIG.profiles expect this name
         tags=tags,

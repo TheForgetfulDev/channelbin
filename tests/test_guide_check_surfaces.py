@@ -104,7 +104,7 @@ class ScoredFromRecordingsTests(_Case):
     def test_the_status_bar_counts_recordings_not_observations(self):
         self._scored_once()
         body = self.t.client.get(f'/channels/{self.ch.id}').get_data(as_text=True)
-        self.assertIn('Its score comes from 2 observations made during 1 recording.', body)
+        self.assertIn('Its score comes from 2 observations made during 1 recording<', body)
         self.assertNotIn('2 recording observation', body)
 
     def test_the_status_bar_says_which_check_will_test_it(self):

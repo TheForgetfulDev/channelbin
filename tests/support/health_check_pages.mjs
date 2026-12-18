@@ -230,9 +230,9 @@ await record('channel_boot', async (start) => {
   return {
     errors: c.errors,
     hook: typeof c.window.__applyHealthCheck,
-    barSig: c.$('#cd-statusbar').dataset.hcSig,
+    barSig: c.$('#cd-banners').dataset.hcSig,
     navSig: STATES.running.nav.health_check.sig,
-    bar: c.text('#cd-statusbar .badge'),
+    bar: c.text('#cd-status .notice-banner-title'),
     testerBusy: c.window.CHANNEL_DETAIL.testerBusy,
     pageFetches: c.pageFetches(),
     // The What's on card's record dialog, in the DOM and hidden from the first paint.
@@ -248,10 +248,8 @@ await record('channel_finished', async (start) => {
   const tests = c.$('#cd-tests');
   const bd = c.$('#cd-timeline details[data-bd]');
   bd.open = true;
-  const sticky = c.$('.cd-stickybar [data-act="test-now"]');
-  sticky.disabled = true;
   const before = {
-    bar: c.text('#cd-statusbar .badge'),
+    bar: c.text('#cd-status .notice-banner-title'),
     rows: c.$$('#cd-tests tbody tr').length,
     inProgress: c.$$('#cd-tests .badge.b-running').length,
     available: state(c).healthRollback.available,
@@ -264,16 +262,17 @@ await record('channel_finished', async (start) => {
     before,
     pageFetches: c.pageFetches(),
     swapped: c.$('#cd-tests') !== tests,
-    barSig: c.$('#cd-statusbar').dataset.hcSig,
+    barSig: c.$('#cd-banners').dataset.hcSig,
     navSig: STATES.done.nav.health_check.sig,
-    bar: c.text('#cd-statusbar .badge'),
+    bar: c.text('#cd-status .notice-banner-title'),
     rows: c.$$('#cd-tests tbody tr').length,
     inProgress: c.$$('#cd-tests .badge.b-running').length,
     whatsonKept: c.$('[data-section="whatson"]') === whatson,
     openKeys: c.$$('#cd-timeline details[data-bd][open]').map((d) => d.dataset.bd),
     testerBusy: c.window.CHANNEL_DETAIL.testerBusy,
     available: state(c).healthRollback.available,
-    stickyEnabled: !sticky.disabled,
+    // The phone bar's Test now is swapped with the header, so it follows the run as well.
+    stickyEnabled: !c.$('.page-actbar [data-act="test-now"]').disabled,
   };
   await c.poll();
   after.pageFetchesAfterNextPoll = c.pageFetches();
@@ -286,7 +285,7 @@ await record('channel_finished', async (start) => {
 await record('channel_test_now', async (start) => {
   const c = start('channel', 'idle');
   await c.settle();
-  c.click(c.$('#cd-statusbar [data-act="test-now"]'));
+  c.click(c.$('#cd-head [data-act="test-now"]'));
   // Past the retired reload poll's first 1.5s tick.
   await c.settle(2000);
   return {
@@ -294,12 +293,12 @@ await record('channel_test_now', async (start) => {
     posts: c.posts,
     statusPolls: c.sent.filter((p) => p === '/api/channel-tests/status').length,
     navigations: c.navigations.length,
-    disabled: c.$('#cd-statusbar [data-act="test-now"]').disabled,
+    disabled: c.$('#cd-head [data-act="test-now"]').disabled,
   };
 });
 
 // A test of this channel starts and ends while the page is open: every Test button follows
-// it, the phone bar's included, which is not a swapped region (dev/changelog/1289).
+// it, the phone bar's included (dev/changelog/1289).
 await record('channel_test_follows_the_run', async (start) => {
   const c = start('channel', 'idle');
   await c.settle();
@@ -317,8 +316,8 @@ await record('channel_screenshot', async (start) => {
   const c = start('channel', 'idle');
   await c.settle();
   const inKebab = Boolean(c.$('#cd-kebab [data-act="screenshot"]'));
-  c.click(c.$('#cd-statusbar [data-act="screenshot"]'));
-  const disabledWhileRunning = c.$('#cd-statusbar [data-act="screenshot"]').disabled;
+  c.click(c.$('#cd-kebab [data-act="screenshot"]'));
+  const disabledWhileRunning = c.$('#cd-kebab [data-act="screenshot"]').disabled;
   await c.settle(200);
   const lb = c.$('#app-lightbox');
   return {
@@ -341,12 +340,12 @@ await record('channel_menu_open', async (start) => {
   const menuOpen = c.$('#cd-kebab').classList.contains('open');
   c.server.state = 'done';
   await c.poll();
-  const whileOpen = { pageFetches: c.pageFetches(), bar: c.text('#cd-statusbar .badge') };
+  const whileOpen = { pageFetches: c.pageFetches(), bar: c.text('#cd-status .notice-banner-title') };
   c.window.closeMenus();
   await c.poll();
   return {
     errors: c.errors, menuOpen, whileOpen,
-    afterClose: { pageFetches: c.pageFetches(), bar: c.text('#cd-statusbar .badge') },
+    afterClose: { pageFetches: c.pageFetches(), bar: c.text('#cd-status .notice-banner-title') },
   };
 });
 

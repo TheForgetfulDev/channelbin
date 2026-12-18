@@ -191,7 +191,7 @@ class ChannelPageTileTests(unittest.TestCase):
     def test_both_capture_buttons_render(self):
         html = self._page()
         self.assertIn('data-act="screenshot"', html)
-        self.assertEqual(html.count('>Capture screenshot</button>'), 2)   # action bar + kebab
+        self.assertEqual(html.count('>Capture screenshot</button>'), 2)   # the header's menu + the phone bar's
         self.assertIn('Grabs a single frame from the live stream right now', html)
 
     def test_a_never_tested_channel_shows_its_hand_capture(self):

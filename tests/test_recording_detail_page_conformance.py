@@ -247,9 +247,9 @@ class BrowserCheckFixesTests(unittest.TestCase):
     def test_the_banner_is_one_line_on_a_phone_held_sideways(self):
         block = self.css[self.css.index('@media (max-width: 960px) and (max-height: 500px) {\n  .page-actbar { display: none; }'):]
         block = block[:block.index('\n}\n')]
-        self.assertIn('#status-strip-slot .notice-banner { flex-wrap: nowrap;', block)
-        self.assertIn('#status-strip-slot .notice-banner-body { display: flex;', block)
-        self.assertIn('#status-strip-slot .banner-parts { margin-top: 0;', block)
+        self.assertIn('.detail-banners .notice-banner { flex-wrap: nowrap;', block)
+        self.assertIn('.detail-banners .notice-banner-body { display: flex;', block)
+        self.assertIn('.detail-banners .banner-parts { margin-top: 0;', block)
 
     def test_a_wide_details_row_goes_under_its_key_in_the_side_column(self):
         self.assertIn('[data-layout-col="side"] .statlist .srow.wide { display: block; }', self.css)

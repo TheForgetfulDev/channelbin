@@ -166,7 +166,7 @@ class HealthCheckSignatureTests(unittest.TestCase):
         groups = self.client.get('/channel-groups').get_data(as_text=True)
         self.assertIn(f'id="grp-lists" data-hc-sig="{sig}"', groups)
         detail = self.client.get(f'/channels/{self.ch_id}').get_data(as_text=True)
-        self.assertIn(f'id="cd-statusbar" data-hc-sig="{sig}"', detail)
+        self.assertIn(f'id="cd-banners" data-hc-sig="{sig}"', detail)
 
 
 if __name__ == '__main__':
