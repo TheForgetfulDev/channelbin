@@ -416,6 +416,9 @@ def reset_module_globals():
 
     # A check's kept estimate is the last module's database's, not this one's.
     check_window._estimates.clear()
+    # ESPN's look for games near their end is held to once a minute; a test's clock starts fresh.
+    import app.sports_espn as sports_espn
+    sports_espn._armed_at = None
     # A game the sweep looked at in one module must not be skipped as already looked at in the next.
     game_auto_check.forget_looks()
     # A start or stop that raised in one module must not count as a retry in the next.

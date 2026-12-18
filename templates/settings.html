@@ -879,9 +879,9 @@
          sportscfg.get('download_images', true), tier='advanced') }}
       </div>
       <div data-sub>
-      <div class="sec-sub"><strong>ESPN</strong>A second source beside TheSportsDB, for the leagues it has: a copy of ESPN's schedule, each of its games tied to TheSportsDB's, so a league's page can say which games TheSportsDB has not sent. Each league can be turned off on its own page.</div>
+      <div class="sec-sub"><strong>ESPN</strong>A second source beside TheSportsDB, for the leagues it has: a copy of ESPN's schedule, each of its games tied to TheSportsDB's, so a league's page can say which games TheSportsDB has not sent, and a game ESPN says is still being played keeps recording and keeps playing on its sports channel past its listing. Each league can be turned off on its own page.</div>
       {{ field_bool('sports_data.espn_enabled', 'Ask ESPN',
-         'Keep a copy of ESPN\'s schedule for each followed league ESPN has (the NFL, NBA, NHL, college football, the Premier League, Formula 1 and NASCAR\'s top two series), beside TheSportsDB\'s, for each day of your guide: about 5 or 6 calls a day for a team league and one for a racing series. Off, ESPN is never called and nothing it said is used or shown. Everything that uses TheSportsDB works either way.',
+         'Keep a copy of ESPN\'s schedule for each followed league ESPN has (the NFL, NBA, NHL, college football, the Premier League, Formula 1 and NASCAR\'s top two series), beside TheSportsDB\'s, for each day of your guide: about 5 or 6 calls a day for a team league and one for a racing series. On a day a game is being recorded or is on a sports channel, one more call about 10 minutes before it would end, and one about every 20 minutes while ESPN says it is still on. Off, ESPN is never called and nothing it said is used or shown, so a recording ends with its listing even when the game runs long. Everything else that uses TheSportsDB works either way.',
          sportscfg.get('espn_enabled', true), tier='advanced') }}
       {{ field_number('sports_data.espn_call_spacing_seconds', 'Seconds between ESPN calls',
          'How long to wait between one call to ESPN and the next, plus or minus a second. ESPN sets no limit; ChannelBin makes one call at a time.',

@@ -367,9 +367,44 @@ def _windows(start, stop, tsdb, rule: Rule) -> list:
     raise ValueError(f'unknown answer {rule.go_by!r}')
 
 
+def kept_on(event, end):
+    """`end`, or later while ESPN says the game is still on: SportsEvent.espn_on_until, at most
+    MAX_DELAY past `end` (DESIGN-sports-data.md 19.12, dev/changelog/2081). The one reader of that
+    column. It applies under every answer to which time a game goes by: that answer decides where a
+    game starts, never whether one still being played is cut off. A stale ESPN never holds a game
+    on, since the column is 30 minutes past the last answer that said it was under way."""
+    on = getattr(event, 'espn_on_until', None)
+    if end is None or on is None or on <= end:
+        return end
+    return min(on, end + MAX_DELAY)
+
+
+def called_off(event) -> str | None:
+    """SOURCE_GAME_POSTPONED or SOURCE_GAME_CANCELED when ESPN says so of a game it never saw under
+    way, else None (SportsEvent.espn_called_off, 19.12). The one reader of that column. A sports
+    channel does not offer such a game, as it does not offer one TheSportsDB marks postponed; a
+    recording keeps its time and says why (app/sports_follow.py)."""
+    return getattr(event, 'espn_called_off', None) or None
+
+
+def _the_game_s(start, event) -> bool:
+    """A listing that starts with the game, near the start its own listings are told apart by, and
+    not a later airing: only those are held on while the game is."""
+    anchor = listed_start(event) or tsdb_start(event) or getattr(event, 'start_at', None)
+    return start is not None and anchor is not None and abs(start - anchor) <= OFF_LIMIT
+
+
 def event_windows(start, stop, event, rule: Rule, now: datetime) -> list:
-    """windows() for a listing of `event`."""
-    return windows(start, stop, listed_start(event), tsdb_start(event), rule, now, running_late(event))
+    """windows() for a listing of `event`, a listing that starts with the game held on while ESPN says
+    it is under way (kept_on()). Under Cover both's two windows, the one ESPN saw the game being played
+    in is held (espn_on_seen_at inside it), else the later."""
+    wins = windows(start, stop, listed_start(event), tsdb_start(event), rule, now, running_late(event))
+    if getattr(event, 'espn_on_until', None) is None or stop is None or not _the_game_s(start, event):
+        return wins
+    seen = getattr(event, 'espn_on_seen_at', None)
+    inside = [i for i, (b, e) in enumerate(wins) if seen is not None and b <= seen <= e]
+    held = inside[-1] if inside else max(range(len(wins)), key=lambda i: wins[i][1])
+    return [(b, kept_on(event, e) if i == held else e) for i, (b, e) in enumerate(wins)]
 
 
 def kickoff(event, rule: Rule, now: datetime, listed_fallback=None):

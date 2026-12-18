@@ -76,6 +76,7 @@ KEPT_UNDER_WAY = 'under_way'
 KEPT_LISTING_THERE = 'listing_there'   # its rule's ledger already holds a listing at the new start
 KEPT_POSTPONED = 'postponed'           # TheSportsDB marks the game postponed
 KEPT_OVER = 'over'                     # the new time has already passed
+KEPT_ESPN_CALLED_OFF = 'espn_called_off'  # ESPN says the game is postponed or canceled (dev/changelog/2081)
 
 #: The plan warnings that say the account has no connection for the window (auto_rules.NO_SEAT_WARNINGS).
 _NO_SEAT = ('connection_limit_warning', 'account_block_warning')
@@ -468,6 +469,8 @@ def _owned_second(s) -> bool:
 
 def _follow_one(rec, ctx, run, counts):
     game = ctx.games[ctx.game_of[rec.id]]
+    if _note_called_off(rec.id, game, run):
+        counts['kept'] += 1
     raw = game_windows(rec, game, run.rules, run.now)
     kind, owned = _owner(rec, ctx)
     pad = padding(rec, kind, ctx.profiles, ctx.stored)
@@ -563,7 +566,8 @@ def _follow_running(rec, ctx, run, counts):
     if stop > rec.stop_time:
         if not _owned_running(rec, ctx):
             if _kept_new(rec.id, (start, stop)):
-                _note_kept(rec.id, kind, game, run, raw, (start, stop))
+                _note_kept(rec.id, kind, game, run, raw, (start, stop),
+                           why=_late_why(game, run, raw, _listing_of(rec)))
                 counts['kept'] += 1
             return
         if _extend(rec.id, kind, start, rec.stop_time, stop, pad, game, run, raw):
@@ -584,22 +588,27 @@ def _follow_named(rec, ctx, run, counts):
     """A rule's recording from an event channel's name, under way: its end moves later by what
     sports_times.name_late() says, from the end its pick gave it (the program stop and its padding),
     so a second pass lands on the same end and never adds the delay twice. Its start stays."""
-    from .sports_times import name_late
+    from .sports_times import kept_on, name_late
     game = ctx.games[ctx.game_of[rec.id]]
     if rec.stop_time <= run.now:
         return
-    late = name_late(game.event, rec.program_start_time)
-    if not late:
+    ev = game.event
+    late = name_late(ev, rec.program_start_time)
+    moved_end = rec.program_stop_time + late
+    end = kept_on(ev, moved_end)
+    if end == rec.program_stop_time:
         return
     pad = padding(rec, KIND_RULE, ctx.profiles, ctx.stored)
-    stop = rec.program_stop_time + pad[1] + late
+    stop = end + pad[1]
     if stop <= rec.stop_time:
         return
     start = rec.scheduled_start_time or rec.start_time
-    ev = game.event
-    why = (f'TheSportsDB now has the {game.one} at {run.clock(ev.start_at)}, later than the '
-           f"{run.clock(rec.program_start_time)} the recording started from, and it changed that after the "
-           f'recording had started, so it should end about {counted(_minutes(late), "minute")} later.')
+    if end > moved_end:
+        why = _held_on_why(game, run, moved_end)
+    else:
+        why = (f'TheSportsDB now has the {game.one} at {run.clock(ev.start_at)}, later than the '
+               f"{run.clock(rec.program_start_time)} the recording started from, and it changed that after the "
+               f'recording had started, so it should end about {counted(_minutes(late), "minute")} later.')
     if not _owned_running(rec, ctx):
         if _kept_new(rec.id, (start, stop)):
             _note_kept(rec.id, KIND_RULE, game, run, None, (start, stop), why=why)
@@ -621,6 +630,8 @@ def _follow_named_scheduled(rec, ctx, run, counts):
     from .sports_times import GO_GUIDE
     game = ctx.games[ctx.game_of[rec.id]]
     ev = game.event
+    if _note_called_off(rec.id, game, run):
+        counts['kept'] += 1
     start = ev.start_at
     if (start is None or start == rec.program_start_time
             or (not event_shape_is_matchup(ev) and (start.hour, start.minute) == (0, 0))
@@ -734,6 +745,10 @@ def _extra(old, new, pad, game, run, kind) -> dict:
            'new_start': iso_seconds_or_none(new[0]), 'new_stop': iso_seconds_or_none(new[1])}
     if pad is not None:
         out['pre_minutes'], out['post_minutes'] = _minutes(pad[0]), _minutes(pad[1])
+    if getattr(game.event, 'espn_on_until', None) is not None:
+        # What ESPN said and when, for anything that acted on it (DESIGN-sports-data.md 19.10).
+        out['espn_on_seen'] = iso_seconds_or_none(game.event.espn_on_seen_at)
+        out['espn_on_until'] = iso_seconds_or_none(game.event.espn_on_until)
     return out
 
 
@@ -842,17 +857,21 @@ def _move_named(rec_id, kind, old, new, program, pad, game, run, why) -> bool:
 
 
 def _kept_new(rec_id, want) -> bool:
-    """Not said already for this window: the pass runs after every matcher run and rule check."""
-    last = (RecordingEvent.query.filter_by(recording_id=rec_id, event_type=RECORDING_SPORTS_TIME_KEPT)
-            .order_by(RecordingEvent.id.desc()).first())
+    """Not said already for this window: the pass runs after every matcher run and rule check. ESPN's
+    called-off note (_note_called_off) says nothing about a window and is passed over."""
+    rows = [e.extra_data for e in (RecordingEvent.query.filter_by(recording_id=rec_id,
+                                                                    event_type=RECORDING_SPORTS_TIME_KEPT)
+                                   .order_by(RecordingEvent.id.desc()))]
     db.session.rollback()
-    if last is None:
-        return True
-    try:
-        extra = json.loads(last.extra_data or '{}')
-    except ValueError:
-        return True
-    return (extra.get('new_start'), extra.get('new_stop')) != (iso_seconds_or_none(want[0]), iso_seconds_or_none(want[1]))
+    for raw in rows:
+        try:
+            extra = json.loads(raw or '{}')
+        except ValueError:
+            return True
+        if extra.get('reason') == KEPT_ESPN_CALLED_OFF:
+            continue
+        return (extra.get('new_start'), extra.get('new_stop')) != (iso_seconds_or_none(want[0]), iso_seconds_or_none(want[1]))
+    return True
 
 
 def _note_kept(rec_id, kind, game, run, raw, want, why=None, whose=None, reason=KEPT_EDITED):
@@ -886,13 +905,73 @@ def _note_kept(rec_id, kind, game, run, raw, want, why=None, whose=None, reason=
 def _late_why(game, run, raw, listing) -> str:
     """Why a recording under way ends later: the move TheSportsDB made after the game started, or,
     for a game that had not started by the time it used, the window the league's answer gives."""
-    from .sports_times import running_late
+    from .sports_times import listed_start, running_late, tsdb_start, windows
     ev = game.event
     late = running_late(ev)
+    on = getattr(ev, 'espn_on_until', None)
+    if on is not None and listing[0] is not None and listing[1] is not None:
+        # The end the league's answer gives the listing without ESPN: only past it is the end ESPN's.
+        base = max(e for _b, e in windows(listing[0], listing[1], listed_start(ev), tsdb_start(ev),
+                                          run.rules.of(game.league.tsdb_id), run.now, late))
+        if on > base:
+            return _held_on_why(game, run, base)
     if late:
         return (f'TheSportsDB moved the {game.one} from {run.clock(ev.previous_start)} to {run.clock(ev.start_at)} after '
                 f'it had started, so it should end about {counted(_minutes(late), "minute")} later.')
     return _why(game, run, raw, listing)
+
+
+def _held_on_why(game, run, end) -> str:
+    """Why a recording under way ends later than `end`, the end it would have without ESPN: ESPN said
+    the game was still being played (sports_times.kept_on(), dev/changelog/2081)."""
+    from .sports_match import MAX_DELAY
+    ev = game.event
+    words = (f'ESPN said the {game.one} was still being played at {run.clock(ev.espn_on_seen_at)}, so it is held '
+             f'on until at least {run.clock(min(ev.espn_on_until, end + MAX_DELAY))}, and ChannelBin asks ESPN again '
+             'before then.')
+    if ev.espn_on_until > end + MAX_DELAY:
+        words += f' That is as far as it goes: {MAX_DELAY.seconds // 3600} hours past the end it had.'
+    return words
+
+
+def _note_called_off(rec_id, game, run) -> bool:
+    """A recording still to start of a game ESPN says is postponed or canceled keeps its time, and says
+    so once for each of the two (dev/changelog/2081), however many answers repeat it: ESPN's word alone
+    never cancels a recording. True when it said so now."""
+    from .sports_times import called_off
+    ev = game.event
+    off = called_off(ev)
+    if off is None:
+        return False
+    said = [e.extra_data for e in RecordingEvent.query.filter_by(recording_id=rec_id,
+                                                                 event_type=RECORDING_SPORTS_TIME_KEPT)]
+    db.session.rollback()
+    for raw in said:
+        try:
+            extra = json.loads(raw or '{}')
+        except ValueError:
+            continue
+        if extra.get('reason') == KEPT_ESPN_CALLED_OFF and extra.get('espn_called_off') == off:
+            return False
+
+    @retry_on_locked()
+    def _write():
+        rec = db.session.get(Recording, rec_id)
+        if rec is None or rec.status != REC_STATUS_SCHEDULED:
+            db.session.rollback()
+            return False
+        add_recording_event(
+            rec_id, RECORDING_SPORTS_TIME_KEPT,
+            detail=(f'ESPN says the {game.one} is {off} (at {run.clock(ev.espn_called_off_at)}). ChannelBin keeps this '
+                    "recording at its time anyway: ESPN's word alone never cancels a recording, so a game played "
+                    'after all is still recorded. Cancel it yourself if you do not want it.'),
+            extra={**_extra(None, (rec.start_time, rec.stop_time), None, game, run, 'kept'),
+                   'reason': KEPT_ESPN_CALLED_OFF, 'espn_called_off': off,
+                   'espn_called_off_at': iso_seconds_or_none(ev.espn_called_off_at)})
+        db.session.commit()
+        return True
+
+    return _write()
 
 
 def _extend(rec_id, kind, start, old_stop, new_stop, pad, game, run, raw, why=None) -> bool:

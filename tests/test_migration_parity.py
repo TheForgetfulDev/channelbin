@@ -666,6 +666,9 @@ class SportsDefaultRebuildTests(unittest.TestCase):
         ('sports_source_fetches', 'dropped_count', '0'), ('sports_source_state', 'backoff_seconds', '0'),
         ('sports_source_state', 'clean_calls', '0'), ('sports_source_state', 'refusals', '0'),
         ('sports_source_state', 'pause_seconds', '0'),
+        ('sports_source_fetches', 'live_due', '0'), ('sports_source_outcomes', 'session', "''"),
+        ('sports_source_outcomes', 'recorded', '0'), ('sports_source_outcomes', 'carried', '0'),
+        ('sports_source_call_days', 'calls', '0'),
     })
 
     def test_the_list_is_what_the_models_declare(self):

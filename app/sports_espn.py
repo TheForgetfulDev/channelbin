@@ -22,19 +22,20 @@ import requests
 
 from . import db
 from .database import (
-    SOURCE_FETCH_DAY, SOURCE_FETCH_SEASON, SOURCE_GAME_CANCELED, SOURCE_GAME_DELAYED, SOURCE_GAME_FINAL,
-    SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_POSTPONED, SOURCE_GAME_SCHEDULED, SOURCE_GAME_UNKNOWN,
-    SOURCE_TIE_ONE_TEAM, SOURCE_TIE_SESSION, SOURCE_TIE_TEAMS, SPORTS_FETCH_CHANGED, SPORTS_FETCH_EMPTY,
-    SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED, SPORTS_SOURCE_ESPN, SportsEvent,
-    SportsFollow, SportsLeague, SportsSourceFetch, SportsSourceGame, SportsSourceState, SportsSourceTeam,
-    SportsTeam,
+    REC_STATUS_SCHEDULED, SOURCE_CALL_LIVE, SOURCE_CALL_SCHEDULE, SOURCE_FETCH_DAY, SOURCE_FETCH_SEASON,
+    SOURCE_GAME_CANCELED, SOURCE_GAME_DELAYED, SOURCE_GAME_FINAL, SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_POSTPONED,
+    SOURCE_GAME_SCHEDULED, SOURCE_GAME_UNKNOWN, SOURCE_TIE_ONE_TEAM, SOURCE_TIE_SESSION, SOURCE_TIE_TEAMS,
+    SPORTS_AIRING_REPLAY, SPORTS_FETCH_CHANGED, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED,
+    SPORTS_FETCH_REFUSED, SPORTS_SOURCE_ESPN, WINDOW_OPEN_STATUSES, Recording, RecordingSports, SportsEvent,
+    SportsFollow, SportsLeague, SportsMatch, SportsSourceCallDay, SportsSourceFetch, SportsSourceGame,
+    SportsSourceOutcome, SportsSourceState, SportsSourceTeam, SportsTeam,
 )
 from .db_utils import retry_on_locked
 from .fmt_utils import counted, join_labels
 from .sports_data import MISSING_KEEP_DAYS, _parse_when, retry_after_seconds
 from .sports_match import (
-    SESSION_PRACTICE, SESSION_QUALIFYING, SESSION_RACE, SESSION_SPRINT, SESSION_SPRINT_QUALIFYING, event_session,
-    normalize,
+    MAX_DELAY, OFF_LIMIT, SESSION_PRACTICE, SESSION_QUALIFYING, SESSION_RACE, SESSION_SPRINT,
+    SESSION_SPRINT_QUALIFYING, event_session, normalize,
 )
 from .tz_utils import espn_day, format_local, get_display_tz
 
@@ -100,6 +101,27 @@ CHANGED_SHOWN = timedelta(days=1)
 MISSING_KEEP = timedelta(days=MISSING_KEEP_DAYS)
 #: A state seen longer ago than this is shown with its time and acted on by nothing (19.6).
 STATE_FRESH = timedelta(minutes=30)
+
+#: A game something acts on is asked about this long before its current end (19.12,
+#: dev/changelog/2081): its league's day is read early, and the answer covers every game in it.
+LIVE_LEAD = timedelta(minutes=10)
+#: An answer that says a game is under way (in progress or delayed) holds it on until this long after
+#: the answer; the next read comes LIVE_LEAD before that, so about every 20 minutes while it runs over,
+#: and a game that has ended runs on for at most this long. Equal to STATE_FRESH: a game is never held
+#: on by a state too old to act on.
+KEEP_ON = STATE_FRESH
+#: A league's day read this recently is not read again for a game near its end: its answer is fresh.
+LIVE_FRESH = timedelta(minutes=10)
+#: How far back a game's start may be and its end still be near: the longest a sports channel plays a
+#: game plus the furthest a game is held on.
+LIVE_REACH = timedelta(hours=12) + MAX_DELAY
+#: ESPN's postponed or canceled stands this long after the last answer that said it, a day of
+#: schedule reads and some, then nothing acts on it.
+CALLED_OFF_KEEP = timedelta(hours=26)
+#: The outcome rows and the daily call counts are kept this long, so a month of them can be read back.
+OUTCOME_KEEP_DAYS = 90
+#: How often the worker looks for a game near its end.
+LIVE_ARM_EVERY = timedelta(seconds=60)
 
 #: How far apart an ESPN game and a TheSportsDB game of the same two teams may start and still tie:
 #: wide enough for TheSportsDB's 7 PM Saturday placeholder (18 hours measured), short of the 24 hours
@@ -184,8 +206,31 @@ def set_league_enabled(league_id: int, on: bool, cfg: dict) -> bool:
         plan(datetime.utcnow(), cfg, [league_id])
     else:
         drop_queue(league_id)
+        forget_facts(league_id)
     db.session.commit()
     return True
+
+
+def _facts_q(league_id=None):
+    q = SportsEvent.query.filter(db.or_(SportsEvent.espn_on_until.isnot(None), SportsEvent.espn_on_seen_at.isnot(None),
+                                        SportsEvent.espn_called_off.isnot(None)))
+    return q.filter(SportsEvent.league_id == league_id) if league_id is not None else q
+
+
+def forget_facts(league_id=None):
+    """Clear what ESPN said from the games (sports_events.espn_*), for one league or all, inside the
+    caller's unit: off, nothing ESPN said is used (19.2)."""
+    _facts_q(league_id).update({'espn_on_seen_at': None, 'espn_on_until': None, 'espn_called_off': None,
+                                'espn_called_off_at': None}, synchronize_session=False)
+
+
+@retry_on_locked()
+def _forget_facts_unit():
+    if _facts_q().first() is None:
+        db.session.rollback()
+        return
+    forget_facts()
+    db.session.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -457,6 +502,8 @@ def plan(now: datetime, cfg: dict, league_ids=None):
         if spec is None or not on or not league.espn_enabled or league.id not in followed:
             if spec is not None and on:
                 drop_queue(league.id)
+            # Nothing ESPN said is used for a league it is not asked about (19.2).
+            forget_facts(league.id)
             continue
         wanted = set(_keys_wanted(spec, today, last))
         have = {r.target: r for r in SportsSourceFetch.query.filter_by(source=SOURCE, league_id=league.id).all()}
@@ -469,7 +516,7 @@ def plan(now: datetime, cfg: dict, league_ids=None):
             elif row.next_due_at is None:
                 row.next_due_at = now
         for target, row in have.items():
-            if target_key(target) not in wanted and row.next_due_at is not None:
+            if target_key(target) not in wanted and row.next_due_at is not None and not row.live_due:
                 row.next_due_at = None
 
 
@@ -485,8 +532,9 @@ def drop_queue(league_id: int):
 
 
 def forget_league(league_id: int):
-    """Everything ESPN holds for a league being removed (19.2 teardown), inside the delete's unit."""
-    for model in (SportsSourceFetch, SportsSourceGame, SportsSourceTeam):
+    """Everything ESPN holds for a league being removed (19.2 teardown), inside the delete's unit: its
+    games' outcome rows too. The day counts are the source's, not a league's, and stay."""
+    for model in (SportsSourceFetch, SportsSourceGame, SportsSourceTeam, SportsSourceOutcome):
         model.query.filter_by(source=SOURCE, league_id=league_id).delete(synchronize_session=False)
 
 
@@ -554,6 +602,8 @@ def _plan_if_due(now: datetime, cfg: dict):
         db.session.rollback()
         return
     plan(now, cfg)
+    _facts_q().filter(SportsEvent.espn_called_off_at < now - CALLED_OFF_KEEP).update(
+        {'espn_called_off': None, 'espn_called_off_at': None}, synchronize_session=False)
     state.planned_at = now
     db.session.commit()
 
@@ -563,12 +613,14 @@ def tick(now: datetime, cfg: dict) -> str | None:
     so the worker goes on to TheSportsDB's turn. Called under the worker's client lock."""
     s = settings(cfg)
     if not s['enabled']:
+        _forget_facts_unit()
         return None
     held = _held_until(SportsSourceState.query.filter_by(source=SOURCE).first())
     db.session.rollback()
     if held is not None and held > now:
         return None
     _plan_if_due(now, cfg)
+    _arm_live_if_due(now, cfg)
     due = _due_query(now).first()
     db.session.rollback()  # holds no read transaction across the outbound call
     if due is None:
@@ -580,12 +632,17 @@ def tick(now: datetime, cfg: dict) -> str | None:
     answer = call(spec, target_key(due.target))
     log.info('ESPN %s: %s%s', due.target, answer.outcome, f' ({answer.reason})' if answer.reason else '')
     try:
-        outcome = _apply(due.id, answer, s, now)
+        outcome, changed = _apply(due.id, answer, s, now, cfg)
     except Exception:  # the pace below must survive whatever an answer does to the write
         db.session.rollback()
         log.exception('ESPN %s: the answer could not be stored', due.target)
         _record_unstorable(due.id, answer, s, now)
         return f'espn {SPORTS_FETCH_REFUSED}'
+    if changed:
+        # A game held on or called off: its recordings follow now, before their stop comes. The
+        # sports channels read it at their next look (sports_times.kept_on()).
+        from .sports_follow import follow_guarded
+        follow_guarded(now=now)
     return f'espn {outcome}'
 
 
@@ -640,11 +697,14 @@ def _record(row, outcome: str, reason: str, now: datetime):
 
 
 @retry_on_locked()
-def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime) -> str:
-    """The whole write for one answer, re-read inside the unit: the pace, the row, the games, the
-    teams and the ties. A row deleted while the call was out still counts toward the pace."""
+def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime, cfg: dict) -> tuple:
+    """The whole write for one answer, re-read inside the unit: the pace, the day's call count, the
+    row, the games, the teams, the ties, and what the games now say on TheSportsDB's (19.12). A row
+    deleted while the call was out still counts toward the pace. Returns (outcome, whether a game
+    was held on or called off)."""
     state = _state()
     row = db.session.get(SportsSourceFetch, fetch_id)
+    _count_call(now, row is not None and row.live_due)
     league = db.session.get(SportsLeague, row.league_id) if row is not None else None
     outcome, reason = answer.outcome, answer.reason
     parsed = None
@@ -660,7 +720,8 @@ def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime) -> str:
     _note_call(state, s, outcome, answer.retry_after, reason, now)
     if row is None or league is None:
         db.session.commit()
-        return outcome
+        return outcome, False
+    changed = False
     if outcome == SPORTS_FETCH_CHANGED:
         state.changed_at, state.changed_note = now, parsed.unreadable
         log.warning('ESPN %s changed shape: %s', row.target, parsed.unreadable)
@@ -668,19 +729,22 @@ def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime) -> str:
         state.changed_at, state.changed_note = now, parsed.note
         log.warning('ESPN %s: %s', row.target, parsed.note)
     if outcome == SPORTS_FETCH_OK:
-        _store(row, league, parsed, now)
+        seen = _store(row, league, parsed, now)
         reason = ' '.join(t for t in (dropped_words(parsed.dropped), parsed.note) if t)
         row.row_count = len(parsed.games)
         row.dropped_count = sum(parsed.dropped.values())
         tie_league(league.id, now)
+        changed = _say_on_events(seen, now)
+        _write_outcomes(league.id, seen, now, cfg)
     elif outcome == SPORTS_FETCH_EMPTY:
         row.row_count = 0
         row.dropped_count = 0
     _record(row, outcome, reason, now)
     if outcome != SPORTS_FETCH_RATE_LIMITED:
         row.next_due_at = _next_due(row.kind, target_key(row.target), outcome, now)
+        row.live_due = False
     db.session.commit()
-    return outcome
+    return outcome, changed
 
 
 @retry_on_locked()
@@ -688,29 +752,37 @@ def _record_unstorable(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime
     state = _state()
     _note_call(state, s, answer.outcome, answer.retry_after, answer.reason, now)
     row = db.session.get(SportsSourceFetch, fetch_id)
+    _count_call(now, row is not None and row.live_due)
     if row is not None:
         _record(row, SPORTS_FETCH_REFUSED, 'The answer could not be stored.', now)
         row.next_due_at = now + REFUSED_RETRY
+        row.live_due = False
     db.session.commit()
 
 
-def _store(row, league, parsed: Parsed, now: datetime):
+def _store(row, league, parsed: Parsed, now: datetime) -> dict:
     """Write each game over its stored copy, or as a new one, and its teams' names. A stored game of
-    the day (or season) asked that a good answer left out is marked missing, never deleted here."""
+    the day (or season) asked that a good answer left out is marked missing, never deleted here.
+    Returns {(source id, session): when the answer before this one saw it, or None} for the games
+    this answer listed, and keeps when each was first and last seen under way (19.12)."""
     ids = list({g['source_id'] for g in parsed.games})
     existing = {(g.source_id, g.session): g for g in SportsSourceGame.query.filter(
         SportsSourceGame.source == SOURCE, SportsSourceGame.source_id.in_(ids)).all()} if ids else {}
-    seen = set()
+    seen, before = set(), {}
     for fields in parsed.games:
         key = (fields['source_id'], fields['session'])
         if key in seen:
             continue
         seen.add(key)
         game = existing.get(key)
+        before[key] = game.state_seen_at if game is not None else None
         if game is None:
             game = SportsSourceGame(source=SOURCE, source_id=fields['source_id'], session=fields['session'],
                                     first_seen=now)
             db.session.add(game)
+        if fields['state'] in (SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_DELAYED):
+            game.on_first_seen = game.on_first_seen or now
+            game.on_last_seen = now
         for name in ('start_at', 'name', 'home_team_id', 'away_team_id', 'home_name', 'away_name', 'venue',
                      'city', 'state', 'raw_status', 'season_kind'):
             setattr(game, name, fields[name])
@@ -741,6 +813,7 @@ def _store(row, league, parsed: Parsed, now: datetime):
         if merged != have:
             team.names = json.dumps(merged)
     db.session.flush()
+    return before
 
 
 # ---------------------------------------------------------------------------
@@ -945,12 +1018,258 @@ def _tie_unit(league_id: int, now: datetime):
 
 
 # ---------------------------------------------------------------------------
+# A game still on, a game called off (19.12)
+# ---------------------------------------------------------------------------
+
+_UNDER_WAY = (SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_DELAYED)
+_CALLED_OFF = (SOURCE_GAME_POSTPONED, SOURCE_GAME_CANCELED)
+_OVER = (SOURCE_GAME_FINAL, SOURCE_GAME_POSTPONED, SOURCE_GAME_CANCELED)
+
+
+def _count_call(now: datetime, live: bool):
+    """One call more on today's count, inside the caller's unit (19.12)."""
+    day, kind = espn_day(now), SOURCE_CALL_LIVE if live else SOURCE_CALL_SCHEDULE
+    row = SportsSourceCallDay.query.filter_by(source=SOURCE, day=day, kind=kind).first()
+    if row is None:
+        row = SportsSourceCallDay(source=SOURCE, day=day, kind=kind, calls=0)
+        db.session.add(row)
+    row.calls = (row.calls or 0) + 1
+
+
+def _seen_games(seen: dict) -> list:
+    if not seen:
+        return []
+    ids = list({k[0] for k in seen})
+    return [g for g in SportsSourceGame.query.filter(SportsSourceGame.source == SOURCE,
+                                                     SportsSourceGame.source_id.in_(ids)).all()
+            if (g.source_id, g.session) in seen]
+
+
+def _say_on_events(seen: dict, now: datetime) -> bool:
+    """Copy what this answer says of each tied game onto its sports_events row, inside the caller's
+    unit, after the tie: under way holds the game on until KEEP_ON from now, never earlier than it
+    was; postponed or canceled marks a game this source never saw under way, since one already played
+    is never cut; scheduled or final clears that mark. True when a game was held on later or newly
+    called off, so its recordings follow."""
+    games = [g for g in _seen_games(seen) if g.tsdb_event_id is not None]
+    if not games:
+        return False
+    events = {e.tsdb_id: e for e in SportsEvent.query.filter(
+        SportsEvent.tsdb_id.in_({g.tsdb_event_id for g in games})).all()}
+    changed = False
+    for g in games:
+        e = events.get(g.tsdb_event_id)
+        if e is None:
+            continue
+        if g.state in _UNDER_WAY:
+            until = now + KEEP_ON
+            e.espn_on_seen_at = now
+            if e.espn_on_until is None or until > e.espn_on_until:
+                e.espn_on_until = until
+                changed = True
+            e.espn_called_off = e.espn_called_off_at = None
+        elif g.state in _CALLED_OFF:
+            if e.espn_on_seen_at is None:
+                changed = changed or e.espn_called_off != g.state
+                e.espn_called_off, e.espn_called_off_at = g.state, now
+        elif g.state in (SOURCE_GAME_SCHEDULED, SOURCE_GAME_FINAL):
+            e.espn_called_off = e.espn_called_off_at = None
+        elif g.state == SOURCE_GAME_UNKNOWN:
+            continue
+        else:
+            raise ValueError(f'unknown source game state {g.state!r}')
+    return changed
+
+
+def _recorded_any(tsdb_ids: set) -> set:
+    """The games among `tsdb_ids` an automated recording was made of, whatever its status now."""
+    if not tsdb_ids:
+        return set()
+    automated = db.or_(Recording.rule_id.isnot(None), Recording.sports_record_tsdb_id.isnot(None),
+                       Recording.sports_cover_for_id.isnot(None))
+    marked = {t for (t,) in db.session.query(Recording.sports_record_tsdb_id).filter(
+        Recording.sports_record_tsdb_id.in_(list(tsdb_ids)))}
+    linked = {t for (t,) in db.session.query(RecordingSports.tsdb_event_id)
+              .join(Recording, Recording.id == RecordingSports.recording_id)
+              .filter(automated, RecordingSports.removed_at.is_(None),
+                      RecordingSports.tsdb_event_id.in_(list(tsdb_ids)))}
+    return marked | linked
+
+
+def _listing_ends(events: list) -> dict:
+    """{event id: the latest end among its own guide listings, as listed}: not a replay, and starting
+    within OFF_LIMIT of the game's start. One query."""
+    if not events:
+        return {}
+    anchors = {e.id: e.guide_start or e.start_at for e in events}
+    out = {}
+    for event_id, start, stop in (db.session.query(SportsMatch.event_id, SportsMatch.program_start_time,
+                                                   SportsMatch.program_stop_time)
+                                  .filter(SportsMatch.event_id.in_(list(anchors)),
+                                          SportsMatch.airing != SPORTS_AIRING_REPLAY,
+                                          SportsMatch.program_start_time.isnot(None),
+                                          SportsMatch.program_stop_time.isnot(None))):
+        anchor = anchors.get(event_id)
+        if anchor is not None and abs(start - anchor) <= OFF_LIMIT and (event_id not in out or stop > out[event_id]):
+            out[event_id] = stop
+    return out
+
+
+def _write_outcomes(league_id: int, seen: dict, now: datetime, cfg: dict):
+    """An outcome row for each game this answer is the first to say is over, postponed or canceled,
+    inside the caller's unit: written once, never changed (19.12). A handful of queries per answer."""
+    # A game this source first sees already final (a season's or a day's first read, after the fact)
+    # was never watched toward its end, so it is no observation of one. A first sight postponed or
+    # canceled still is: that is the whole of what there was to see.
+    over = [g for g in _seen_games(seen) if g.state in _OVER
+            and not (g.state == SOURCE_GAME_FINAL and seen.get((g.source_id, g.session)) is None)]
+    if not over:
+        return
+    have = {(o.source_id, o.session, o.outcome) for o in SportsSourceOutcome.query.filter(
+        SportsSourceOutcome.source == SOURCE, SportsSourceOutcome.source_id.in_(list({g.source_id for g in over})))}
+    todo = [g for g in over if (g.source_id, g.session, g.state) not in have]
+    if not todo:
+        return
+    events = {e.tsdb_id: e for e in SportsEvent.query.filter(
+        SportsEvent.tsdb_id.in_({g.tsdb_event_id for g in todo if g.tsdb_event_id is not None})).all()}
+    from .sports_reads import _carried_ids
+    recorded = _recorded_any(set(events))
+    carried = _carried_ids(list(events.values()), cfg)
+    ends = _listing_ends(list(events.values()))
+    for g in todo:
+        e = events.get(g.tsdb_event_id) if g.tsdb_event_id is not None else None
+        db.session.add(SportsSourceOutcome(
+            source=SOURCE, source_id=g.source_id, session=g.session, league_id=league_id, outcome=g.state,
+            written_at=now, tsdb_event_id=g.tsdb_event_id, source_start=g.start_at,
+            tsdb_start=e.start_at if e is not None else None, guide_start=e.guide_start if e is not None else None,
+            listing_end=ends.get(e.id) if e is not None else None, on_first_seen=g.on_first_seen,
+            on_last_seen=g.on_last_seen, seen_before=seen.get((g.source_id, g.session)), over_seen=now,
+            on_until=e.espn_on_until if e is not None else None,
+            recorded=e is not None and e.tsdb_id in recorded, carried=e is not None and e.id in carried))
+
+
+_armed_at = None
+
+
+def _arm_live_if_due(now: datetime, cfg: dict):
+    """arm_live() at most once every LIVE_ARM_EVERY, from the worker's tick, whose own call must not
+    stop for it."""
+    global _armed_at
+    if _armed_at is not None and timedelta(0) <= now - _armed_at < LIVE_ARM_EVERY:
+        return
+    _armed_at = now
+    try:
+        arm_live(now, cfg)
+    except Exception:  # a fault here must never cost the schedule's own calls
+        db.session.rollback()
+        log.exception('ESPN: the reads of games near their end could not be brought forward')
+
+
+def _rec_stops(tsdb_ids: set) -> dict:
+    """{TheSportsDB id: [stop times]} of the automated recordings not yet over of these games."""
+    from .sports_reads import _recorded_ids
+    ids = _recorded_ids(tsdb_ids)
+    if not ids:
+        return {}
+    live = Recording.status.in_((REC_STATUS_SCHEDULED, *WINDOW_OPEN_STATUSES))
+    # Only a recording the follow pass moves: a TV Guide one linked to the game never ends later, so
+    # its stop must not hold the reads open.
+    automated = db.or_(Recording.rule_id.isnot(None), Recording.sports_record_tsdb_id.isnot(None),
+                       Recording.sports_cover_for_id.isnot(None))
+    out = {}
+    rows = (db.session.query(Recording.sports_record_tsdb_id, Recording.stop_time)
+            .filter(live, Recording.sports_record_tsdb_id.in_(list(ids))).all()
+            + db.session.query(RecordingSports.tsdb_event_id, Recording.stop_time)
+            .join(Recording, Recording.id == RecordingSports.recording_id)
+            .filter(live, automated, RecordingSports.removed_at.is_(None),
+                    RecordingSports.tsdb_event_id.in_(list(ids))).all())
+    for tsdb_id, stop in rows:
+        if stop is not None:
+            out.setdefault(tsdb_id, []).append(stop)
+    return out
+
+
+def arm_live(now: datetime, cfg: dict) -> int:
+    """Bring forward the read of each league's day that holds a game near its end (19.12): a game ESPN
+    has not called over, tied to TheSportsDB's, that an automated recording or a sports channel is
+    acting on (sports_reads.acted_on(), under every answer to which time a game goes by), within
+    LIVE_LEAD of its current end: its sports channel's end, or with no listing its recordings' earliest
+    stop, and until its last recording stops. One read answers every game of the day, and a day read
+    within LIVE_FRESH is not read again. Returns how many reads it brought forward."""
+    if not settings(cfg)['enabled']:
+        return 0
+    rows = (db.session.query(SportsSourceGame, SportsEvent, SportsLeague)
+            .join(SportsEvent, SportsEvent.tsdb_id == SportsSourceGame.tsdb_event_id)
+            .join(SportsLeague, SportsLeague.id == SportsSourceGame.league_id)
+            .filter(SportsSourceGame.source == SOURCE, SportsSourceGame.tsdb_event_id.isnot(None),
+                    SportsSourceGame.state.notin_(_OVER), SportsSourceGame.start_at <= now,
+                    SportsSourceGame.start_at > now - LIVE_REACH, SportsLeague.espn_enabled.is_(True)).all())
+    rows = [r for r in rows if league_spec(r[2]) is not None]
+    if not rows:
+        db.session.rollback()
+        return 0
+    from .sports_feed import event_window, with_the_game
+    from .sports_match import listing_windows
+    from .sports_reads import acted_on
+    from .sports_times import Rules
+    acting = acted_on([e for _g, e, _l in rows], cfg)
+    rows = [r for r in rows if r[1].tsdb_id in acting]
+    if not rows:
+        db.session.rollback()
+        return 0
+    listings = listing_windows([e.id for _g, e, _l in rows], now, Rules(cfg))
+    stops = _rec_stops({e.tsdb_id for _g, e, _l in rows})
+    wanted = {}
+    for g, e, league in rows:
+        mine = listings.get(e.id, ())
+        window = event_window(e, mine) if with_the_game(mine, e) else None
+        recs = stops.get(e.tsdb_id, [])
+        due = window[1] if window is not None else (min(recs) if recs else None)
+        if due is None:
+            continue
+        last = max([due, *recs])
+        if now < due - LIVE_LEAD or now >= last:
+            continue
+        spec = league_spec(league)
+        day = espn_day(g.start_at)
+        key = str(day.year) if spec.kind == SOURCE_FETCH_SEASON else day.strftime('%Y%m%d')
+        wanted.setdefault(target_for(league.id, key), (spec.kind, league.id, g.name))
+    db.session.rollback()
+    return _bring_forward(wanted, now) if wanted else 0
+
+
+@retry_on_locked()
+def _bring_forward(wanted: dict, now: datetime) -> int:
+    rows = {r.target: r for r in SportsSourceFetch.query.filter(SportsSourceFetch.target.in_(list(wanted)))}
+    moved = []
+    for target, (kind, league_id, name) in wanted.items():
+        row = rows.get(target)
+        if row is None:
+            db.session.add(SportsSourceFetch(source=SOURCE, target=target, kind=kind, league_id=league_id,
+                                             next_due_at=now, live_due=True))
+            moved.append((target, name))
+            continue
+        if row.last_at is not None and now - row.last_at < LIVE_FRESH:
+            continue
+        if row.live_due and row.next_due_at is not None and row.next_due_at <= now:
+            continue
+        row.next_due_at = now if row.next_due_at is None else min(row.next_due_at, now)
+        row.live_due = True
+        moved.append((target, name))
+    db.session.commit()
+    for target, name in moved:
+        log.info('ESPN %s: asked now, %s is near its end', target, name)
+    return len(moved)
+
+
+# ---------------------------------------------------------------------------
 # Retention
 # ---------------------------------------------------------------------------
 
 def prune(now: datetime, keep_days: int):
     """Inside sports_data._prune's unit: past games after history_keep_days, missing ones after 7 days,
-    a tie whose TheSportsDB game is gone, and queue rows with nothing left to ask."""
+    a tie whose TheSportsDB game is gone, queue rows with nothing left to ask, and the outcome rows
+    and day counts after OUTCOME_KEEP_DAYS."""
     cutoff = now - timedelta(days=keep_days)
     SportsSourceGame.query.filter(
         SportsSourceGame.source == SOURCE,
@@ -966,6 +1285,11 @@ def prune(now: datetime, keep_days: int):
         SportsSourceFetch.source == SOURCE, SportsSourceFetch.next_due_at.is_(None),
         db.or_(SportsSourceFetch.last_at.is_(None), SportsSourceFetch.last_at < cutoff)
     ).delete(synchronize_session=False)
+    kept = now - timedelta(days=OUTCOME_KEEP_DAYS)
+    SportsSourceOutcome.query.filter(SportsSourceOutcome.source == SOURCE, SportsSourceOutcome.written_at < kept
+                                     ).delete(synchronize_session=False)
+    SportsSourceCallDay.query.filter(SportsSourceCallDay.source == SOURCE, SportsSourceCallDay.day < espn_day(kept)
+                                     ).delete(synchronize_session=False)
 
 
 def worker_needed() -> bool:

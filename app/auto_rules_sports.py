@@ -86,6 +86,10 @@ class Game:
     # Practice, qualifying or a shootout: recorded by a rule only when it asks (Scope.sessions,
     # dev/changelog/1633). A sprint is a race.
     session: bool = False
+    # SportsEvent.espn_on_until, so a rule reads a game ESPN holds on the way the follow pass does
+    # (sports_times.kept_on(), dev/changelog/2081).
+    espn_on_until: datetime | None = None
+    espn_on_seen_at: datetime | None = None
 
 
 def game_windows(game, start, stop, rule, now) -> list:
@@ -96,7 +100,8 @@ def game_windows(game, start, stop, rule, now) -> list:
     as_event = SimpleNamespace(start_at=game.start, guide_start=game.guide_start,
                                guide_behind_start=game.guide_behind_start, previous_start=game.previous_start,
                                start_changed_at=game.start_changed_at, home_team_id=game.home_id,
-                               away_team_id=game.away_id, postponed=game.postponed)
+                               away_team_id=game.away_id, postponed=game.postponed,
+                               espn_on_until=game.espn_on_until, espn_on_seen_at=game.espn_on_seen_at)
     return event_windows(start, stop, as_event, rule, now)
 
 
@@ -208,7 +213,8 @@ class GameIndex:
                 start_changed_at=e.start_changed_at, venue=e.venue or '', city=e.city or '',
                 season=e.season or '', round=e.round, postponed=bool(e.postponed),
                 matchup=bool(e.home_team_id or e.away_team_id), guide_start=e.guide_start,
-                guide_behind_start=e.guide_behind_start, session=event_session(e).kind in NOT_RACES)
+                guide_behind_start=e.guide_behind_start, session=event_session(e).kind in NOT_RACES,
+                espn_on_until=e.espn_on_until, espn_on_seen_at=e.espn_on_seen_at)
         out.by_tsdb = {g.tsdb_id: g for g in out.games.values()}
         if not out.games:
             return out

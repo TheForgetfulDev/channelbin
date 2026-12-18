@@ -5243,6 +5243,11 @@ SOURCE_GAME_UNKNOWN = 'unknown'
 SOURCE_TIE_TEAMS = 'teams'
 SOURCE_TIE_ONE_TEAM = 'one_team'
 SOURCE_TIE_SESSION = 'session'
+# Which kind of call a source call was, for its daily count (sports_source_call_days): a day or
+# season of the schedule, or one asked early because a game something acts on was near its end
+# (DESIGN-sports-data.md 19.12, dev/changelog/2081).
+SOURCE_CALL_SCHEDULE = 'schedule'
+SOURCE_CALL_LIVE = 'live'
 
 
 class SportsSourceGame(db.Model):
@@ -5291,6 +5296,57 @@ class SportsSourceGame(db.Model):
     tie_kind        = db.Column(db.String(16))
     # The tie, or why there is none, as a sentence a person reads.
     tie_reason      = db.Column(db.Text)
+    # The first and the last answer that said the game was under way (in progress or delayed),
+    # for its outcome row (19.12).
+    on_first_seen   = db.Column(db.DateTime)
+    on_last_seen    = db.Column(db.DateTime)
+
+
+class SportsSourceOutcome(db.Model):
+    """What happened to one source game, written once when an answer first says it is over, postponed
+    or canceled, and never changed after: the starts each source and the guide gave it, when it was
+    last seen under way and first seen over, how far it was held on, and whether a recording or a
+    sports channel was acting on it. Kept OUTCOME_KEEP_DAYS, past the games themselves, so a month
+    of it can be read back (DESIGN-sports-data.md 19.12, dev/changelog/2081). Written only by
+    app/sports_espn.py."""
+    __tablename__ = 'sports_source_outcomes'
+    __table_args__ = (db.UniqueConstraint('source', 'source_id', 'session', 'outcome',
+                                          name='uq_sports_source_outcomes_game'),)
+    id              = db.Column(db.Integer, primary_key=True)
+    source          = db.Column(db.String(16), nullable=False)
+    source_id       = db.Column(db.String(32), nullable=False)
+    session         = db.Column(db.String(32), nullable=False, default='', server_default=db.text("''"))
+    league_id       = db.Column(db.Integer, nullable=False)
+    # SOURCE_GAME_FINAL, _POSTPONED or _CANCELED.
+    outcome         = db.Column(db.String(16), nullable=False)
+    written_at      = db.Column(db.DateTime, nullable=False)
+    tsdb_event_id   = db.Column(db.Integer)
+    source_start    = db.Column(db.DateTime, nullable=False)
+    tsdb_start      = db.Column(db.DateTime)
+    guide_start     = db.Column(db.DateTime)
+    # The latest end among the game's own guide listings (no replays), as listed.
+    listing_end     = db.Column(db.DateTime)
+    on_first_seen   = db.Column(db.DateTime)
+    on_last_seen    = db.Column(db.DateTime)
+    # The answer before the one that said it was over: the real end lies between the two.
+    seen_before     = db.Column(db.DateTime)
+    over_seen       = db.Column(db.DateTime, nullable=False)
+    # sports_events.espn_on_until when it was over: how far it was held on.
+    on_until        = db.Column(db.DateTime)
+    recorded        = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    carried         = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+
+
+class SportsSourceCallDay(db.Model):
+    """How many calls a source was sent on one US Eastern day, by kind (SOURCE_CALL_*), counted as
+    each call is stored. Add-only, kept OUTCOME_KEEP_DAYS (19.12, dev/changelog/2081)."""
+    __tablename__ = 'sports_source_call_days'
+    __table_args__ = (db.UniqueConstraint('source', 'day', 'kind', name='uq_sports_source_call_days'),)
+    id     = db.Column(db.Integer, primary_key=True)
+    source = db.Column(db.String(16), nullable=False)
+    day    = db.Column(db.Date, nullable=False)
+    kind   = db.Column(db.String(16), nullable=False)
+    calls  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
 
 
 class SportsSourceTeam(db.Model):
@@ -5326,6 +5382,9 @@ class SportsSourceFetch(db.Model):
     row_count      = db.Column(db.Integer)
     dropped_count  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
     failing_since  = db.Column(db.DateTime)
+    # Brought forward because a game something acts on is near its end (19.12): the call counts as
+    # live, and the hourly plan leaves the row due even when its day is past.
+    live_due       = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
 
 
 class SportsSourceState(db.Model):
@@ -5422,6 +5481,17 @@ class SportsEvent(db.Model):
     # so it checks a game once, and the game's channel list shows both.
     channel_check_at = db.Column(db.DateTime)
     channel_check    = db.Column(db.Text)
+    # What ESPN's tied game says, copied here so every reader of a game's window reads it without a
+    # join (DESIGN-sports-data.md 19.12, dev/changelog/2081). Written only by app/sports_espn.py,
+    # cleared when ESPN is turned off for the league or the install. `espn_on_until` is when the
+    # game is held on until, 30 minutes past the last answer that said it was under way, and only
+    # ever moves later; sports_times.kept_on() is its one reader. `espn_called_off` is
+    # SOURCE_GAME_POSTPONED or _CANCELED from an answer that never saw the game under way, cleared by
+    # a later answer and a day after it was seen; sports_times.called_off() is its one reader.
+    espn_on_seen_at    = db.Column(db.DateTime)
+    espn_on_until      = db.Column(db.DateTime)
+    espn_called_off    = db.Column(db.String(16))
+    espn_called_off_at = db.Column(db.DateTime)
 
 
 # A match's strength, kind and airing (DESIGN-sports-data.md 6, 9).
