@@ -2234,6 +2234,7 @@ def recording_detail(recording_id):
         distinct_accounts=distinct_accounts,
         event_channel_links=event_channel_links,
         ev_chips=ev_chips, ev_events=ev_events, ev_filter=ev_filter,
+        ev_kinds=history_filter.RECORDING_LABELS,
         shot_mtime=shot_mtime, has_shot=has_shot,
         stop_utc_iso=rec.stop_time.strftime('%Y-%m-%dT%H:%M:%SZ'),
         thumb_enabled=thumb_enabled,
@@ -4486,6 +4487,11 @@ def local_time_filter(dt):
 @recordings_bp.app_template_filter('local_time_sec')
 def local_time_sec_filter(dt):
     return format_local(dt, 'datetime_sec')
+
+
+@recordings_bp.app_template_filter('local_clock_sec')
+def local_clock_sec_filter(dt):
+    return format_local(dt, 'clock_sec')
 
 
 @recordings_bp.app_template_filter('local_time_only')

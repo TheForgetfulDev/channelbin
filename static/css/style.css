@@ -1784,8 +1784,6 @@ details.notice-fold > .nf-body { margin-top: 6px; }
 .icon-tile.it-teal { background: var(--tile-teal); color: var(--tile-teal-fg); }
 .icon-tile.it-rose { background: var(--tile-rose); color: var(--tile-rose-fg); }
 .icon-tile.it-red { background: var(--bad-soft); color: var(--bad); }
-.check-label { display: flex; align-items: center; gap: 7px; font-size: var(--fs-sm); font-weight: 400; color: var(--text-muted); cursor: pointer; margin: 0; }
-.check-label input { accent-color: var(--accent); }
 
 /* ── Table (DESIGN.md 3.2) ─────────────────────────────────────────── */
 /* overflow-x:auto also clips vertical overflow, but popovers/tooltips escape via
@@ -1820,15 +1818,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .fp-all-warn { color: var(--warn); }
 .tbl .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tbl .muted { color: var(--text-muted); }
-.exit-pill { display: inline-flex; font-size: var(--fs-xs); font-weight: 600; border-radius: 999px; padding: 1px 9px; }
-.exit-pill.warn { background: var(--warn-soft); color: var(--warn); }
-.exit-pill.live { background: var(--bad-soft); color: var(--live); }
-.exit-pill.ok { background: var(--ok-soft); color: var(--ok); }
-.exit-pill.bad { background: var(--bad-soft); color: var(--bad); }
-.exit-pill.na { background: var(--bg3); color: var(--text-muted); }
-/* ffmpeg's own exit status, shown beside the exit pill in the Segments table. Deliberately
-   quieter than the pill: the pill is ChannelBin's verdict, this is the raw code behind it
-   (dev/changelog/430). Unmodified = a signal we sent; .bad = ffmpeg gave up by itself. */
+/* ffmpeg's own exit status, shown beside How it ended's badge in the Segments table.
+   Deliberately quieter than the badge: the badge is ChannelBin's verdict, this is the raw code
+   behind it (dev/changelog/430). Unmodified = a signal we sent; .bad = ffmpeg gave up by itself. */
 .exit-code {
   display: inline-flex; margin-left: 5px; font-size: var(--fs-2xs); font-family: var(--font-mono);
   border-radius: var(--radius-sm); padding: 1px 5px; background: var(--bg3); color: var(--text-muted);
@@ -1840,6 +1832,16 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .seg-why { display: inline-block; margin-left: 5px; vertical-align: middle; }
 .seg-why > summary { cursor: pointer; font-size: var(--fs-2xs); color: var(--text-faint); }
 .seg-why > summary:hover { color: var(--accent); }
+.seg-tbl td.seg-file { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+/* Cards have no headings, on a phone or in a narrow window (the table's cards-under-900), so the
+   Sort button is the way to sort them there. The card is the container: its width is the
+   table's box, and nothing in it sticks. */
+#rec-segs { container-type: inline-size; container-name: rec-segs; }
+@media (max-width: 960px) { .seg-sorthint { display: none; } }
+@container rec-segs (max-width: 900px) {
+  #rec-segs .seg-sorthint { display: none; }
+  .toolbar.pc-sortbar { display: flex; }
+}
 .seg-stderr {
   margin: 5px 0 0; padding: 6px 9px; max-height: 190px; overflow: auto;
   background: var(--bg2); border-radius: var(--radius-sm); font-size: var(--fs-xs);
@@ -2041,10 +2043,14 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .statlist .sv.warn { color: var(--warn); }
 .statlist .sv.bad { color: var(--bad); }
 .statlist .srow.wide { grid-column: 1 / -1; }
-.statlist .srow.wide .sv { font-weight: 500; word-break: break-all; }
+.statlist .srow.wide .sv { font-weight: 500; overflow-wrap: anywhere; }
 /* a trailing full-width row means every normal row has content below it */
 .statlist.has-wide .srow:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
 .statlist.has-wide .srow.wide:last-child { border-bottom: none; }
+/* In a page's side column a wide row's value goes under its key, as on a phone, and wraps
+   between words: right-aligned beside its key it broke a path mid-word (dev/changelog/2095). */
+[data-layout-col="side"] .statlist .srow.wide { display: block; }
+[data-layout-col="side"] .statlist .srow.wide .sv { display: block; text-align: left; margin-top: 3px; }
 /* A CLICKABLE row. `.srow-act` strips the UA button chrome and nothing else - the flex
    layout, the padding and the divider all come from `.srow` above, and restating
    border-bottom here would fight the :nth-last-child pair that decides which rows get one.
@@ -2135,6 +2141,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .page-head.ph-detail .ph-chips > * { flex: none; }
   .page-head.ph-detail .page-lede { margin-top: 2px; font-size: var(--fs-sm); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
   .notice-banner .banner-parts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
+  /* A recording's banner is one short line there: the title, then its facts scrolling beside it,
+     so the tabs and the top of the first card clear the tab bar (dev/changelog/2095). */
+  #status-strip-slot .notice-banner { flex-wrap: nowrap; gap: 10px; padding: 6px 12px 6px 15px; margin-bottom: 8px; }
+  #status-strip-slot .notice-banner-body { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+  #status-strip-slot .notice-banner-title { flex: 0 1 auto; max-width: 60%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #status-strip-slot .banner-parts { margin-top: 0; min-width: 0; }
   /* A recording's big numbers as a short strip: the label beside the number, no icon or line
      under it (the Details card has them). */
   #rec-tiles .mtile { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; }
@@ -2163,12 +2175,15 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* Nothing written for a while: the frame shown is the last one there is, not live video. */
 .bigthumb .live-tag.stale .pulse { display: none; }
 .bigthumb .shot-age { position: absolute; bottom: 8px; right: 8px; font-size: var(--fs-2xs); color: rgba(255,255,255,.55); background: rgba(0,0,0,.5); border-radius: 999px; padding: 2px 7px; font-family: var(--font-mono); }
+/* The primary button's fill, ringed, so it stands out on a light placeholder and on a frame
+   alike (a tooltip's fill was white on white in a light theme). */
 .pic-play {
-  position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%; border: 0;
-  background: var(--tooltip-bg); color: var(--on-solid); opacity: .9; display: grid; place-items: center; cursor: pointer;
+  position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%;
+  border: 3px solid var(--on-solid); background: var(--accent-solid); color: var(--on-solid);
+  box-shadow: var(--shadow-card); display: grid; place-items: center; cursor: pointer;
 }
 .pic-play .icon { width: 34px; height: 34px; }
-.pic-play:hover { background: var(--accent-solid); opacity: 1; }
+.pic-play:hover { background: var(--accent); }
 
 /* Run Timeline bar (DESIGN.md 3.8 - replaces the standalone panel), recording_detail.html only.
    Named `.run-tl*` rather than the bare `.tl*` the dashboard's timeline (16.3) uses lower in
@@ -2224,38 +2239,17 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .run-tl-key .k-dot.d-scheduled { background: var(--bg2); border-color: var(--text-muted); }
 .run-tl-key .k-dot.d-program { background: var(--bg2); border-color: var(--accent); }
 
-/* ── Event log timeline (DESIGN.md 3.8) ────────────────────────────── */
-.evlog { list-style: none; margin: 8px 0 4px; position: relative; padding-left: 26px; }
-.evlog::before { content: ""; position: absolute; left: 8px; top: 6px; bottom: 6px; width: 2px; background: var(--border-soft); border-radius: 999px; }
-.ev { position: relative; padding: 7px 0; }
-.ev::before {
-  content: ""; position: absolute; left: -23px; top: 13px; width: 9px; height: 9px; border-radius: 50%;
-  background: var(--bg3); border: 2px solid var(--text-faint);
-}
-.ev.info::before { border-color: var(--accent); }
-.ev.ok::before   { border-color: var(--ok); }
-.ev.warn::before { border-color: var(--warn); }
-.ev.bad::before  { border-color: var(--bad); }
-.ev-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.ev-type { font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted); }
-.ev.info .ev-type { color: var(--accent-text); }
-.ev.ok .ev-type   { color: var(--ok); }
-.ev.warn .ev-type { color: var(--warn); }
-.ev.bad .ev-type  { color: var(--bad); }
-.ev-time { font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); }
-.ev-seg { font-size: var(--fs-xs); color: var(--text-faint); background: var(--bg2); border-radius: 999px; padding: 0 8px; }
+/* ── A recording's Event log (mockup 102): the Activity timeline's rows (.act-row), the type's
+   own code in small print in each row's note and the day under its time. ── */
 .ev-code { font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); overflow-wrap: anywhere; }
-.ev-detail { font-size: var(--fs-md); color: var(--text-muted); margin-top: 1px; overflow-wrap: anywhere; }
-/* A finished recording's log ran to ~7,800px on a phone, burying everything else on the
-   page (dev/changelog/1275). The phone shows the first ten in the chosen order until asked;
-   the desktop has the width to show them all. recording_detail.html re-applies "show all"
-   after the 15s panel swap. */
-.ev-more { display: none; }
-@media (max-width: 960px) {
-  .evlog.ev-clip > .ev:nth-child(n+11) { display: none; }
-  .ev-more { display: inline-flex; }
-}
-/* DIAGNOSTICS disclosure (dev/changelog/334): the headline numbers stay in .ev-detail,
+.act-day { color: var(--text-faint); font-size: var(--fs-sm); }
+.rec-evlist .row-sub { overflow-wrap: anywhere; }
+/* The line between rows starts after the first row shown, so a search or the order that hides
+   the list's first row leaves no double line under the list bar. */
+.rec-evlist > .act-row { border-top: none; }
+.rec-evlist > .act-row:not([hidden]) ~ .act-row { border-top: 1px solid var(--border-soft); }
+.ev-foot { justify-content: center; }
+/* DIAGNOSTICS disclosure (dev/changelog/334): the headline numbers stay in the row's detail line,
    the measured-but-not-column-worthy rest hides behind this. Open state is re-applied
    after the 15s panel swap by recording_detail.html's __applyEvDisclosures. A game's channel
    list folds its words under the same disclosure (.gc-about, dev/changelog/2091). */
@@ -5035,7 +5029,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .band-row.ev-row:hover { background: none; }
 .ev-day.folded > .ev-out, .ev-day:not(.folded) > .fold-row { display: none; }
 .ev-when { display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
-.ev-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+.ev-time { font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); font-weight: 700; font-variant-numeric: tabular-nums; }
 .ev-notime { color: var(--text-faint); font-size: var(--fs-sm); }
 .ev-guide-time { color: var(--warn-text); font-size: var(--fs-sm); }
 /* An event's name is what the row is for, so it wraps rather than being cut short beside the

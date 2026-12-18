@@ -637,7 +637,7 @@ class DetailPageTests(unittest.TestCase):
         html = resp.get_data(as_text=True)
         for ev_type, cls in ((CAPTURE_VIDEO_STOPPED, 'warn'), (CAPTURE_VIDEO_RESUMED, 'ok')):
             li = html[:html.index(f'<span class="ev-code">{ev_type}</span>')]
-            self.assertTrue(li[li.rindex('<li class="ev '):].startswith(f'<li class="ev {cls}"'),
+            self.assertTrue(li[li.rindex('<li class="act-row"'):].startswith(f'<li class="act-row" data-tone="{cls}"'),
                             ev_type)
         self.assertIn('stopped-detail', html)
 

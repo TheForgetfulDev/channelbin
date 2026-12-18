@@ -190,29 +190,27 @@ class ConvertingStripSaysWhyTests(_PageHarness):
         self.assertIn('/settings?q=recording.post_process.enabled', html)
 
 
-class PhoneEventLogClipTests(_PageHarness):
-    """A completed recording's page was ~7,800px tall at 375 wide, nearly all event log.
-    jsdom computes no layout, so this checks the markup the phone CSS keys on; the CSS rule
-    itself is checked by reading style.css."""
+class EventLogShowMoreTests(_PageHarness):
+    """A completed recording's page was ~7,800px tall at 375 wide, nearly all event log
+    (dev/changelog/1275). The log draws its newest 25 rows and hides the rest behind Show 25
+    more, on a phone and a desktop alike (dev/changelog/2095): every row is in the markup, so
+    the page's search finds in all of them."""
 
-    def test_a_long_log_is_clipped_with_a_show_all_button(self):
-        html = self._page(REC_STATUS_COMPLETED, events=14)
-        self.assertIn('class="evlog ev-clip"', html)
-        self.assertIn('Show all 14 events', html)
+    def test_a_long_log_shows_25_and_offers_the_rest(self):
+        html = self._page(REC_STATUS_COMPLETED, events=40)
+        rows = re.findall(r'<li class="act-row"[^>]*>', html)
+        self.assertEqual(len(rows), 40)
+        self.assertEqual(sum(1 for r in rows if ' hidden' in r), 15)
+        self.assertNotIn(' hidden', ''.join(rows[:25]))
+        self.assertIn('id="ev-more">Show 15 more of 40</button>', html)
+        self.assertNotIn('<div class="card-foot ev-foot" hidden>', html)
 
-    def test_a_short_log_is_left_alone(self):
+    def test_a_short_log_has_no_more_button_showing(self):
         html = self._page(REC_STATUS_COMPLETED, events=4)
-        self.assertIn('class="evlog" id="evlog"', html)
-        self.assertNotIn('id="ev-more"', html)
-
-    def test_the_clip_and_the_button_exist_on_the_phone_only(self):
-        css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                'static', 'css', 'style.css'), encoding='utf-8').read()
-        self.assertRegex(css, r'\.ev-more \{ display: none; \}')
-        block = css[css.index('.ev-more { display: none; }'):]
-        media = block[block.index('@media (max-width: 960px)'):block.index('}\n}') + 3]
-        self.assertIn('.evlog.ev-clip > .ev:nth-child(n+11) { display: none; }', media)
-        self.assertIn('.ev-more { display: inline-flex; }', media)
+        rows = re.findall(r'<li class="act-row"[^>]*>', html)
+        self.assertEqual(len(rows), 4)
+        self.assertFalse(any(' hidden' in r for r in rows))
+        self.assertIn('<div class="card-foot ev-foot" hidden>', html)
 
 
 if __name__ == '__main__':

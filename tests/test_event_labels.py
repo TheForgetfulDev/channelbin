@@ -76,13 +76,13 @@ class RecordingEventLogTests(unittest.TestCase):
         cls.t.cleanup()
 
     def test_the_row_leads_with_the_plain_name(self):
-        self.assertIn('<span class="ev-type">Created after the program started</span>', self.html)
+        self.assertIn('<div class="row-name">Created after the program started</div>', self.html)
 
     def test_the_type_itself_stays_on_the_row(self):
         """Logs and support bundles spell the type; the row keeps it to match on."""
         self.assertIn(f'<span class="ev-code">{RECORDING_CREATED_AFTER_EVENT_START}</span>',
                       self.html)
-        self.assertNotIn(f'<span class="ev-type">{RECORDING_CREATED_AFTER_EVENT_START}', self.html)
+        self.assertNotIn(f'<div class="row-name">{RECORDING_CREATED_AFTER_EVENT_START}', self.html)
 
 
 class TimelineLabelTests(unittest.TestCase):

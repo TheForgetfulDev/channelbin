@@ -65,15 +65,15 @@ class LiveSegmentRowTests(unittest.TestCase):
 
     def _live_row(self, html):
         panel = html.split('id="panel-segments-slot"', 1)[1]
-        rows = re.findall(r'<tr>(.*?)</tr>', panel.split('<tbody>', 1)[1], re.S)
-        live = [r for r in rows if 'exit-pill live' in r]
+        rows = re.findall(r'<tr\b[^>]*>(.*?)</tr>', panel.split('<tbody>', 1)[1], re.S)
+        live = [r for r in rows if 'badge b-live' in r]
         self.assertEqual(len(live), 1)
         return live[0]
 
     def test_open_segment_row_shows_live_size(self):
         row = self._live_row(self._page())
-        self.assertIn(f'<td class="num" data-label="Size">{filesize_filter(LIVE_BYTES)}</td>', row)
-        self.assertNotIn('<td class="num" data-label="Size">0 B</td>', row)
+        self.assertIn(f'<td class="num">{filesize_filter(LIVE_BYTES)}</td>', row)
+        self.assertNotIn('<td class="num">0 B</td>', row)
 
     def test_open_segment_row_shows_avg_rate(self):
         row = self._live_row(self._page())

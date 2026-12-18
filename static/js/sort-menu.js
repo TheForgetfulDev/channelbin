@@ -74,3 +74,71 @@ function createSortMenu(opts) {
   render();
   return { get: () => ({ ...state }), set, words };
 }
+
+/* A table the template drew whose headings sort it (design/standard.md 4.11): the rows are put
+   in order where they are, an arrow beside the heading in use says which way, and the Sort
+   button drives the same order where a phone's cards have no headings. First written for the
+   account stats (dev/changelog/1029), shared once the recording's Segments needed it
+   (dev/changelog/2095).
+
+   createTableSort({
+     table,          // the <table>; a sortable heading is th[data-sort="<key>"] holding a .arr
+     btnEl, menuEl,  // the Sort button and its .menu, as createSortMenu takes them
+     keys, state,    // as createSortMenu takes them
+     value,          // (tr, k) -> a number, a string or null; null sorts last either way.
+                     //   Default: the row's data-<k>, a number when it reads as one.
+     onChange,       // told of each new order
+   }) -> createSortMenu's { get(), set(k), words() }
+
+   The rows that move are tbody's tr[data-order], which is the order the server drew them in
+   and breaks a tie; any other row (a total) stays after them. A table swapped in from the server
+   is a new table: call this again on it with the order get() last gave. */
+function createTableSort(o) {
+  const value = o.value || ((tr, k) => {
+    const raw = tr.dataset[k];
+    if (raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    return Number.isNaN(n) ? raw : n;
+  });
+  function apply({ k, dir }) {
+    const body = o.table.tBodies[0];
+    if (!body) return;
+    const rows = Array.from(body.querySelectorAll(':scope > tr[data-order]'));
+    const rest = Array.from(body.children).find((tr) => !tr.matches('tr[data-order]')) || null;
+    const order = (tr) => Number(tr.dataset.order);
+    rows.sort((x, y) => {
+      const a = value(x, k);
+      const b = value(y, k);
+      if (a === null && b === null) return order(x) - order(y);
+      if (a === null) return 1;
+      if (b === null) return -1;
+      if (a !== b) return (a < b ? -1 : 1) * dir;
+      return order(x) - order(y);
+    });
+    rows.forEach((tr) => body.insertBefore(tr, rest));
+    o.table.querySelectorAll('th[data-sort]').forEach((th) => {
+      const on = th.dataset.sort === k;
+      th.classList.toggle('sorted', on);
+      th.setAttribute('aria-sort', on ? (dir < 0 ? 'descending' : 'ascending') : 'none');
+      const arr = th.querySelector('.arr');
+      if (arr) arr.innerHTML = on ? ` ${icon(dir < 0 ? 'sort-desc' : 'sort-asc')}` : '';
+    });
+  }
+  const sorter = createSortMenu({
+    btnEl: o.btnEl,
+    menuEl: o.menuEl,
+    keys: o.keys,
+    state: o.state,
+    onChange: (st) => {
+      closeMenus();
+      apply(st);
+      if (o.onChange) o.onChange(st);
+    },
+  });
+  apply(sorter.get());
+  o.table.addEventListener('click', (e) => {
+    const th = e.target.closest('th[data-sort]');
+    if (th) sorter.set(th.dataset.sort);
+  });
+  return sorter;
+}

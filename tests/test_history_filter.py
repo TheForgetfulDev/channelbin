@@ -109,18 +109,18 @@ class RecordingPageTests(unittest.TestCase):
         got = [(k, ' '.join(t), a) for k, t, a, _h in chips(html, 'panel-eventlog')]
         self.assertEqual(got, [('all', 'All 4', True), ('stream', 'Stream trouble 2', False),
                                ('file', 'File 1', False), ('tech', 'Technical detail 1', False)])
-        self.assertEqual(len(re.findall(r'<li class="ev ', html)), 4)
+        self.assertEqual(len(re.findall(r'<li class="act-row" data-tone=', html)), 4)
 
     def test_a_chip_narrows_the_log_and_the_heading_still_counts_everything(self):
         html = self.get('?hist=stream')
-        self.assertEqual(len(re.findall(r'<li class="ev ', html)), 2)
+        self.assertEqual(len(re.findall(r'<li class="act-row" data-tone=', html)), 2)
         self.assertIn('Event log <span class="cnt">4</span>', html)
         self.assertIn(('stream', ['Stream', 'trouble', '2'], True, f'/recordings/{self.rec.id}?hist=stream'),
                       chips(html, 'panel-eventlog'))
 
     def test_an_unknown_chip_is_all(self):
         html = self.get('?hist=nonsense')
-        self.assertEqual(len(re.findall(r'<li class="ev ', html)), 4)
+        self.assertEqual(len(re.findall(r'<li class="act-row" data-tone=', html)), 4)
 
 
 class ChannelPageTests(unittest.TestCase):

@@ -176,7 +176,7 @@ class DetailPageTests(_Seeded):
         html = self._page(rec.id)
         for ev_type in (RECORDING_FORMAT_OVERRIDE, RECORDING_FORMAT_CHANGED):
             li = html[:html.index(f'<span class="ev-code">{ev_type}</span>')]
-            self.assertTrue(li[li.rindex('<li class="ev '):].startswith('<li class="ev warn"'),
+            self.assertTrue(li[li.rindex('<li class="act-row"'):].startswith('<li class="act-row" data-tone="warn"'),
                             ev_type)
 
     def test_the_video_row_flags_a_mixed_file(self):

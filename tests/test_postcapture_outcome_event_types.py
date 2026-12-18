@@ -221,7 +221,7 @@ class EventLogClassTests(unittest.TestCase):
         db.session.expire_all()
         for evt in RecordingEvent.query.filter_by(recording_id=rec.id):
             cls = expected[evt.event_type]
-            self.assertIn(f'<li class="ev {cls}" data-ev-id="{evt.id}">', html,
+            self.assertIn(f'<li class="act-row" data-tone="{cls}" data-ev-id="{evt.id}">', html,
                           f'{evt.event_type} must render as {cls}')
 
 
