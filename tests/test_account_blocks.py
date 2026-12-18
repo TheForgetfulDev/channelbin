@@ -198,6 +198,8 @@ class NoEndBlockTests(_Case):
         row = AccountBlock.query.one()
         self.assertIsNone(row.stop_time)
         self.assertIsNone(row.recording_id)
+        # The id, so a caller that set the block can end it by name (dev/changelog/2094).
+        self.assertEqual(resp.get_json()['block_id'], row.id)
 
         listing = _desktop_chips(self.t.client.get('/accounts').get_data(as_text=True))
         self.assertEqual(listing.count('Blocked until you unblock it'), 1)

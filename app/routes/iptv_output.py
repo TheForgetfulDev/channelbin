@@ -8,8 +8,10 @@ is here are the actions that route has no shape for.
 """
 import json
 import logging
+import time
 
-from flask import Blueprint, abort, current_app, get_template_attribute, jsonify, render_template, request
+from flask import (Blueprint, abort, current_app, get_template_attribute, jsonify, render_template, request,
+                   send_file)
 from sqlalchemy.exc import IntegrityError
 
 from .. import db, output_feed, output_feed_view, pip_channels, proxy_trust
@@ -673,6 +675,83 @@ def watching_list():
 def stop_play(session_id):
     if not output_feed.stop_session(session_id):
         return jsonify({'error': 'That play has already ended'}), 404
+    return jsonify({'success': True})
+
+
+def plays_answer(cfg: dict) -> dict:
+    """The live plays with what each is receiving (output_feed.live_play_facts()), and each
+    account's seats: its limit, what holds them now, and whether a block keeps ChannelBin off it.
+    Shared by /api/iptv-output/plays and the MCP server's iptv_output_plays."""
+    from .. import account_blocks, connection_limits as connlim
+    accounts = Account.query.order_by(Account.id).all()
+    limits = connlim.limits_for_accounts(
+        accounts, cfg.get('accounts', {}).get('default_max_connections', 1))
+    blocked = account_blocks.blocked_account_ids([a.id for a in accounts])
+    names = {a.id: a.name for a in accounts}
+    plays = output_feed.live_play_facts()
+    for play in plays:
+        play['account_name'] = names.get(play['account_id'])
+    return {
+        'plays': plays,
+        'accounts': [{'id': a.id, 'name': a.name, 'limit': limits.get(a.id),
+                      'held_by': sorted(kind for kind, _ in connlim.account_holders(a.id)),
+                      'blocked': a.id in blocked} for a in accounts]}
+
+
+@iptv_output_bp.route('/api/iptv-output/plays')
+def plays_now():
+    """Every live play and what it is receiving right now, for a play that looks wrong on the
+    TV (dev/changelog/2094). Masked like the play's own log lines: no stream address."""
+    return jsonify({'success': True, **plays_answer(load_config())})
+
+
+@iptv_output_bp.route('/api/iptv-output/plays/<session_id>/sample', methods=['POST'])
+def start_play_sample(session_id):
+    body = request.get_json(silent=True) or {}
+    low, high = output_feed.SAMPLE_SECONDS_BOUNDS
+    try:
+        seconds = float(body.get('seconds', 60))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'seconds must be a number'}), 400
+    if not low <= seconds <= high:
+        return jsonify({'error': f'seconds must be from {low} to {high}'}), 400
+    try:
+        sample = output_feed.start_sample(session_id, seconds)
+    except output_feed.SampleRefused as exc:
+        return jsonify({'error': f'No sample: {exc}.'}), 409
+    if sample is None:
+        return jsonify({'error': 'That play has already ended'}), 404
+    return jsonify({'success': True, 'sample': sample.view(time.monotonic())})
+
+
+@iptv_output_bp.route('/api/iptv-output/plays/<session_id>/sample')
+def play_sample(session_id):
+    sample = output_feed.sample_of(session_id)
+    if sample is None:
+        return jsonify({'error': 'That play has no sample'}), 404
+    return jsonify({'success': True, 'sample': sample.view(time.monotonic())})
+
+
+@iptv_output_bp.route('/api/iptv-output/plays/<session_id>/sample.ts')
+def play_sample_file(session_id):
+    sample = output_feed.sample_of(session_id)
+    if sample is None:
+        return jsonify({'error': 'That play has no sample'}), 404
+    if sample.state == output_feed.SAMPLE_RUNNING:
+        return jsonify({'error': 'The sample is still being taken'}), 409
+    try:
+        fh = open(sample.path, 'rb')
+    except OSError:
+        # Deleted or swept between the lookup and here.
+        return jsonify({'error': 'That play has no sample'}), 404
+    return send_file(fh, mimetype='video/mp2t', as_attachment=True,
+                     download_name=f'play-{session_id}-sample.ts')
+
+
+@iptv_output_bp.route('/api/iptv-output/plays/<session_id>/sample', methods=['DELETE'])
+def delete_play_sample(session_id):
+    if not output_feed.drop_sample(session_id):
+        return jsonify({'error': 'That play has no sample'}), 404
     return jsonify({'success': True})
 
 

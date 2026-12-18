@@ -310,7 +310,7 @@ class ProtocolTests(_McpApp):
         self.assertEqual([t['name'] for t in tools],
                          ['alerts', 'list_recordings', 'recording_story', 'support_summary',
                           'search_guide', 'channel_health', 'account_status', 'epg_findings',
-                          'recent_log'])
+                          'recent_log', 'iptv_output_plays'])
         for tool in tools:
             self.assertIs(tool['annotations']['readOnlyHint'], True, tool['name'])
 

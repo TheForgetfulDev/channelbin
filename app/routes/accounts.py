@@ -1763,8 +1763,8 @@ def block_account_api(account_id):
             return jsonify({'error': 'Slots must be a whole number.'}), 400
         if slots < 1:
             return jsonify({'error': 'Slots must be at least 1.'}), 400
-    add_account_block(account_id, stop, start=now, slots=slots)
-    return jsonify({'success': True,
+    block_id = add_account_block(account_id, stop, start=now, slots=slots)
+    return jsonify({'success': True, 'block_id': block_id,
                     'message': f'{describe(account.name, stop or NO_END, capital=True)}.'})
 
 
