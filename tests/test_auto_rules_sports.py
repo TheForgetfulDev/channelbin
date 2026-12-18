@@ -529,6 +529,30 @@ class PageTests(_Case):
         self.assertNotIn('data-section="games"', page)
         self.assertNotIn('rl-game', page)
 
+    def test_every_expected_game_carries_espns_networks(self):
+        """ESPN's networks on every expected game, the guide's or not (dev/changelog/2091, mockup
+        104): words in Where it's on, never a channel."""
+        from app import sports_espn
+        from app.database import SOURCE_FETCH_DAY, SOURCE_GAME_SCHEDULED, SportsSourceGame
+        listed, *_ = self.mnf()
+        later = self.game(start=_at(24 * 6), home=GULLS, away=OTTERS, tsdb_id=7200)
+        db.session.add(SportsState(id=1, last_match_at=datetime.utcnow()))
+        for g in (listed, later):
+            db.session.add(SportsSourceGame(
+                source='espn', source_id=str(g.tsdb_id), league_id=self.league.id, start_at=g.start_at, name=g.name,
+                state=SOURCE_GAME_SCHEDULED, state_seen_at=g.start_at, first_seen=g.start_at, last_seen=g.start_at,
+                tsdb_event_id=g.tsdb_id, networks=json.dumps([{'name': 'Fox', 'kind': 'TV', 'market': 'National'},
+                                                              {'name': 'WGN', 'kind': 'TV', 'market': 'Home'}])))
+        db.session.commit()
+        rid = self.rule(sports_league_id=self.league.id)
+        with patch.dict(sports_espn.LEAGUES, {self.league.tsdb_id: sports_espn.EspnLeague('pretend/ball', SOURCE_FETCH_DAY)}):
+            page = self.t.client.get(f'/rules/{rid}').get_data(as_text=True)
+        games = page[page.index('data-section="games"'):page.index('data-section="coming"')]
+        self.assertIn('Not in your guide yet', games)
+        self.assertEqual(games.count('>ESPN lists it on Fox</span>'), 2)
+        self.assertEqual(games.count('<span class="s">Home: WGN</span>'), 2)
+        self.assertIn('Networks from ESPN.', games)
+
     def test_a_scheduled_game_reads_as_scheduled_on_its_row(self):
         self.mnf()
         rid = self.rule(sports_league_id=self.league.id)

@@ -165,6 +165,11 @@ class CutRoundTests(_Case):
         text = self.t.client.get(f'/sports/{league.id}').get_data(as_text=True)
         self.assertIn('Cut at 50', text)
         self.assertIn('TheSportsDB sends at most 50 games for one call', text)
+        # Folded to its title: it ran to a phone's whole first screen (dev/changelog/2091, mockup 104).
+        self.assertIn('<details class="notice notice-info notice-fold"><summary><strong>Some games may be missing '
+                      "from TheSportsDB&#39;s answer.</strong><span class=\"nf-more\">Show why", text)
+        note = text[text.index('notice-fold'):text.index('</details>', text.index('notice-fold'))]
+        self.assertIn('<div class="nf-body">TheSportsDB sends at most 50 games for one call', note)
         self.assertIn('10 more lookups waiting', text)
         # Lookups about one game are not the schedule, so they never read as still getting it.
         self.assertNotIn('Getting schedule', text)

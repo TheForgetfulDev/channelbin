@@ -896,6 +896,9 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
     for _m, e in sorted(pairs, key=lambda p: (p[1]['start'], p[1]['id'])):
         if e.get('game_id'):
             by_game.setdefault(e['game_id'], []).append(e)
+    # ESPN's networks on every expected game, words that never pick a channel (dev/changelog/2091).
+    from .sports_espn import networks_for
+    nets = networks_for(list(events.values()), {league.id: league} if league is not None else {}, cfg)
     rows = []
     for g in shown:
         where = _guide_cell(events[g.id], counts.get(g.id), names.get(g.id), checked_at, guide_end, now, tz)
@@ -905,6 +908,7 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
             'venue': ', '.join(x for x in (g.venue, g.city) if x),
             'postponed': g.postponed,
             'where': where,
+            'networks': nets.get(g.id),
             'rule': _rule_cell(g, by_game.get(g.id, []), games, where, unrecordable, search_url,
                                scope, rule.id, now, recordable),
         })

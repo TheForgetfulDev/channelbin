@@ -196,6 +196,76 @@ def facts_shown(league, cfg: dict) -> bool:
     return league_spec(league) is not None and settings(cfg)['enabled'] and bool(league.espn_enabled)
 
 
+# The networks ESPN lists for a game, by market (19.10). Radio is never shown: ESPN lists a radio
+# feed for most college games, and a radio feed is nothing a viewer can tune to here.
+MARKET_NATIONAL = 'National'
+MARKET_HOME = 'Home'
+MARKET_AWAY = 'Away'
+KIND_TV = 'TV'
+KIND_RADIO = 'Radio'
+
+
+def network_words(raw: str, home_name: str = '', away_name: str = '') -> dict | None:
+    """One game's stored networks (`SportsSourceGame.networks`) in words, or None when ESPN lists no
+    TV or streaming network for it: {'national': the line a row shows first, 'local': a line for
+    each team's own networks ("Home: ...", "Away: ..."), 'nat' / 'home' / 'away': the names, 'tip':
+    every network by market, and that a network is not a channel}. TV before streaming inside each
+    market, ESPN's order otherwise. A network is words only: it never picks a channel."""
+    try:
+        nets = json.loads(raw or '[]')
+    except ValueError:
+        log.warning('ESPN networks not readable as JSON: %r', (raw or '')[:80])
+        return None
+    by = {MARKET_NATIONAL: [], MARKET_HOME: [], MARKET_AWAY: []}
+    for n in nets if isinstance(nets, list) else []:
+        if not isinstance(n, dict) or not n.get('name') or n.get('kind') == KIND_RADIO:
+            continue
+        market = n.get('market')
+        if market not in by:
+            # A market ESPN has not used before is still where ESPN says it airs: shown with the
+            # national ones rather than dropped.
+            log.debug('ESPN network %r in a market not named here: %r', n['name'], market)
+            market = MARKET_NATIONAL
+        by[market].append(n)
+    names = {m: [n['name'] for n in xs if n.get('kind') == KIND_TV] + [n['name'] for n in xs if n.get('kind') != KIND_TV]
+             for m, xs in by.items()}
+    nat, home, away = names[MARKET_NATIONAL], names[MARKET_HOME], names[MARKET_AWAY]
+    if not (nat or home or away):
+        return None
+    local = ([f"Home: {', '.join(home)}"] if home else []) + ([f"Away: {', '.join(away)}"] if away else [])
+    tip = ['Where ESPN says this game airs.']
+    if nat:
+        tip.append(f"National: {', '.join(nat)}")
+    if home:
+        tip.append(f"{home_name or 'The home team'} (home): {', '.join(home)}")
+    if away:
+        tip.append(f"{away_name or 'The away team'} (away): {', '.join(away)}")
+    tip.append("A network is not one of your channels: the channel a recording uses still comes from your "
+               "guide's listings.")
+    return {'national': f'ESPN lists it on {join_labels(nat)}' if nat else 'ESPN lists local networks only',
+            'local': local, 'nat': nat, 'home': home, 'away': away, 'tip': '\n'.join(tip)}
+
+
+def networks_for(events, leagues: dict, cfg: dict) -> dict:
+    """{event id: network_words()} for each of `events` tied to an ESPN game that lists a network,
+    in one query. `leagues` is {league id: league}; a league whose ESPN facts are not shown
+    (facts_shown()) gives none, whatever is stored."""
+    shown = {lid for lid, lg in leagues.items() if lg is not None and facts_shown(lg, cfg)}
+    by_tsdb = {e.tsdb_id: e.id for e in events if e.league_id in shown and e.tsdb_id}
+    if not by_tsdb:
+        return {}
+    # One row per tie: ix_sports_source_games_tie is unique on (source, tsdb_event_id).
+    rows = db.session.query(SportsSourceGame.tsdb_event_id, SportsSourceGame.networks, SportsSourceGame.home_name,
+                            SportsSourceGame.away_name).filter(
+        SportsSourceGame.source == SOURCE, SportsSourceGame.tsdb_event_id.in_(list(by_tsdb)))
+    out = {}
+    for tsdb_id, raw, home, away in rows:
+        words = network_words(raw, home or '', away or '')
+        if words is not None:
+            out[by_tsdb[tsdb_id]] = words
+    return out
+
+
 @retry_on_locked()
 def set_league_enabled(league_id: int, on: bool, cfg: dict) -> bool:
     """A person's switch for one league, the only writer of sports_leagues.espn_enabled. Off drops

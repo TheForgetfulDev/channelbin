@@ -406,15 +406,22 @@ broadcast** on a game puts it on air on those channels early, and stops by itsel
 broadcast** takes it back to its own time, which is the "start early by" minutes before the game. In Redirect
 mode the waiting screen ends on its own and you tune in again when the game is on.
 
-**Channel it would use.** Beside Record on a league's page, this button opens the game's channels. At the top it says which of your channels
-ChannelBin would record the game from, and play it from on its sports channel, if the game
-started right now, and why when the two differ or there is something to say (the IPTV output may
-not use that account, a recording is already scheduled somewhere else). Below that is every
-channel carrying the game, in the order a recording would start on them and move along them if
-one stopped working, each with its health and its latest check: worked, failed and why, or never
-checked. **Check channels** checks them now, down the list until enough have worked on different
+**Channel it would use.** Beside Record on a league's page, this button opens the game's channels:
+every channel carrying the game, in the order a recording would start on them and move along them
+if one stopped working, each with its health and its latest check: worked, failed and why, or never
+checked. The channel a recording would start on, and the one its sports channel would play, are
+marked on their rows. **Details**, above the list and closed until you open it, says the same in
+a line each, and why when the two differ or there is something to say (the IPTV output may not use
+that account, a recording is already scheduled somewhere else), with the league's quality, the
+last check of the game and how far a check goes. **Check channels** checks them now, down the list until enough have worked on different
 accounts. It is greyed out until your guide lists the game. A scheduled or running recording of a
 game has the same list on its page, with **Check now**.
+
+**The networks a game is on.** For a league ESPN covers, each game's row says where ESPN lists it, under
+its venue: the national networks first, then the home and away teams' own. They are words only. The
+channel a recording or a sports channel uses still comes from your guide's listings, never from a
+network's name. A rule's Expected games and Channel it would use's Details show them too. Turning
+ESPN off for the league, or in Settings, takes them away.
 
 **Checking a game's channels before it starts.** Each league's Game time settings card has
 **Check channels before**: every game, the games you record (the default), the games you record

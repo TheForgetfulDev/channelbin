@@ -1522,6 +1522,15 @@ html.wide { --page-max: none; }
 .notice-bad { background: var(--bad-soft); border: 1px solid rgba(var(--bad-rgb),.4); color: var(--bad-text); }
 .notice-info { background: var(--accent-soft); border: 1px solid rgba(var(--accent-rgb),.35); color: var(--accent-text); }
 .notice-ok { background: var(--ok-soft); border: 1px solid rgba(var(--ok-rgb),.4); color: var(--ok-text); }
+/* A note long enough to cost a phone its first screen shows its title; Show why opens the rest
+   (design/standard.md 4.18, dev/changelog/2091). */
+details.notice-fold > summary { display: flex; align-items: baseline; gap: 10px; cursor: pointer; list-style: none; }
+details.notice-fold > summary::-webkit-details-marker { display: none; }
+details.notice-fold > summary > strong { flex: 1; min-width: 0; }
+.nf-more { display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-sm); white-space: nowrap; opacity: .85; }
+.nf-more .icon { transition: transform .15s; }
+details.notice-fold[open] .nf-more .icon { transform: rotate(180deg); }
+details.notice-fold > .nf-body { margin-top: 6px; }
 .rec-block-list { margin: 0.4rem 0 0 1.1rem; font-size: var(--fs-md); }
 .rec-block-list li { margin-bottom: 2px; }
 /* The explainer above the warning-banner stack (DESIGN-channel-groups-model.md §16), and
@@ -2200,7 +2209,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 }
 /* DIAGNOSTICS disclosure (dev/changelog/334): the headline numbers stay in .ev-detail,
    the measured-but-not-column-worthy rest hides behind this. Open state is re-applied
-   after the 15s panel swap by recording_detail.html's __applyEvDisclosures. */
+   after the 15s panel swap by recording_detail.html's __applyEvDisclosures. A game's channel
+   list folds its words under the same disclosure (.gc-about, dev/changelog/2091). */
 .ev-extra { margin-top: 4px; }
 .ev-extra > summary {
   font-size: var(--fs-xs); color: var(--text-faint); cursor: pointer; width: fit-content;
@@ -4425,7 +4435,11 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 .gc-tbl tr.gc-out .gc-ch > a, .gc-tbl tr.gc-out .h-mini { opacity: .55; }
 .gc-tbl tr.gc-now { background: var(--accent-soft); }
 .gc-more { margin-top: 8px; }
-.gc-plan { color: var(--text-muted); font-size: var(--fs-sm); margin: 0 0 10px; }
+/* The words about a game's channel list, folded under Details (dev/changelog/2091). */
+.gc-about { margin: 0 0 10px; }
+.gc-about > summary { font-size: var(--fs-sm); }
+.gc-about .ev-extra-rows dd { margin: 0; color: var(--text); font-family: inherit; white-space: normal; }
+.gc-about .ev-extra-rows dd .sp-why { display: block; margin: 2px 0 0; }
 .gc-progress { color: var(--accent-text); font-size: var(--fs-sm); margin: 0 0 10px; }
 /* A game's health check you set up (game-channels.js openGameCheck, dev/changelog/1835, mockup
    71): Channels to check is a number and its All button on one line. */
@@ -5003,6 +5017,9 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
    where-it's-on column (dev/changelog/1976). */
 .ev-row .row-name { display: flex; align-items: center; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
 .ev-league { font-weight: 600; color: var(--text); }
+/* ESPN's networks under the venue wrap rather than lose a team's networks to an ellipsis
+   (dev/changelog/2091). */
+.ev-row .row-sub.ev-net { white-space: normal; overflow-wrap: anywhere; }
 .ev-row .row-note { flex-wrap: wrap; gap: 4px 10px; }
 .ev-where { gap: 4px; }
 .ev-on { align-self: flex-start; padding: 0; border: none; background: none; font: inherit; font-weight: 600; color: var(--accent-hover); cursor: pointer; text-align: left; }
@@ -5145,13 +5162,19 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
      content, and a no-wrap line inside set the games card 548px wide (dev/changelog/1974). */
   .lg-cols { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
   .lg-col { display: contents; }
-  /* The event row as the phone card (4.10): when on top, the event under it with Record on the
-     right, then where it is on across the card. */
+  /* The event row as the phone card (4.10, mockup 104): when on top with Record and the menu on
+     its line, the event under them across the card, then where it is on in a soft block of its
+     own, its padding setting it in from the card's edge (dev/changelog/2091). The health check
+     lines are drawn twice, in the event's column for a desktop (.pc-desk) and in the block for a
+     phone (.pc-only), so they sit beside the check bar. */
   .band-row.ev-row {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "lead acts" "main acts" "check check"; gap: 6px 12px;
+    grid-template-areas: "lead acts" "main main" "check check"; gap: 8px 12px;
   }
   .ev-row > .row-lead { grid-area: lead; flex-direction: row; gap: 10px; }
+  .band-row.ev-row > .row-lead, .band-row.ev-row > .row-acts { align-self: center; }
+  .band-row.ev-row > .row-check { gap: 6px; background: var(--bg2); border-radius: var(--radius-sm); padding: 9px 11px; }
+  .band-row.ev-row .row-check > .pc-only { display: flex; margin-top: 0; }
   /* The band row's phone name is a two-line clamp, which would stack the league's mark over the
      name; an event's name keeps its mark beside it and wraps. */
   .band-row.ev-row .row-name { display: flex; }

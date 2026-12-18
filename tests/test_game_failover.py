@@ -340,12 +340,13 @@ class QualityListTests(_Quality):
         self.assertEqual((q['record']['choice'], q['record']['format']), ('highest_resolution', '1920x1080 @ 60'))
         self.assertIn('the largest picture of 2 formats', q['record']['words'])
         self.assertEqual(q['output']['choice'], 'healthiest')
-        self.assertIn('Chosen per league', q['settings'])
+        self.assertIn('time settings card; a channel group follows its own format setting', q['settings'])
         passed = {c['id']: c['passed'] for c in body['channels']}
         self.assertIn('measured 1280x720 @ 60', passed[self.wide[0].id]['record'])
         self.assertNotIn('output', passed[self.wide[0].id])
         self.assertEqual(passed[self.wide[1].id], {})
-        self.assertIn('A check counts only channels in 1920x1080 @ 60', body['plan'])
+        self.assertNotIn('How far it goes', body['plan'], 'how far a check goes is its own field')
+        self.assertEqual(body['how'], 'until 2 work on different accounts, at most 6 checks')
 
     def test_channel_it_would_use_says_a_passed_over_start_moves_after_the_check(self):
         self.quality(record_quality='highest_resolution')
@@ -353,8 +354,7 @@ class QualityListTests(_Quality):
         rec = body['record']
         self.assertIsNotNone(rec['channel'], rec.get('why'))
         self.assertEqual(rec['channel']['id'], self.lone.id, 'Record starts on the lone listing')
-        self.assertIn("which the league's recording quality (Highest resolution: 1920x1080 @ 60) passes over",
-                      rec['note'])
+        self.assertIn("It measured 1280x720 @ 60, not the league's 1920x1080 @ 60", rec['note'])
         self.assertIn('the check before the game moves a recording', rec['note'])
 
 

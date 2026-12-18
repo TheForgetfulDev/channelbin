@@ -1221,5 +1221,104 @@ class EspnStandsInTests(EspnCase):
         self.assertEqual((event.found_by, event.found_via), (SPORTS_KIND_TEAM_NEXT, row.target))
 
 
+def _net(name, kind='TV', market='National'):
+    return {'name': name, 'kind': kind, 'market': market}
+
+
+class NetworkWordsTests(unittest.TestCase):
+    """A game's stored networks in words (dev/changelog/2091, mockup 104): TV and streaming,
+    national first, then each team's own on a line of its own; radio never."""
+
+    def words(self, nets):
+        return sports_espn.network_words(json.dumps(nets), 'Philadelphia Flyers', 'Detroit Red Wings')
+
+    def test_national_first_then_home_and_away_each_on_its_own_line_and_no_radio(self):
+        w = self.words([_net('NBC Sports Phil', market='Home'), _net('97.5 The Fanatic', 'Radio', 'Home'),
+                        _net('ESPN+', 'Streaming'), _net('DSN', market='Away'), _net('Scripps Sports', market='Away')])
+        self.assertEqual(w['national'], 'ESPN lists it on ESPN+')
+        self.assertEqual(w['local'], ['Home: NBC Sports Phil', 'Away: DSN, Scripps Sports'])
+        self.assertNotIn('Fanatic', json.dumps(w))
+        self.assertIn('Philadelphia Flyers (home): NBC Sports Phil', w['tip'])
+        self.assertIn('Detroit Red Wings (away): DSN, Scripps Sports', w['tip'])
+        self.assertIn('not one of your channels', w['tip'])
+
+    def test_tv_comes_before_streaming_inside_a_market(self):
+        w = self.words([_net('ESPN+', 'Streaming'), _net('ABC'), _net('Hulu', 'Streaming'), _net('ESPN')])
+        self.assertEqual(w['nat'], ['ABC', 'ESPN', 'ESPN+', 'Hulu'])
+        self.assertEqual(w['national'], 'ESPN lists it on ABC, ESPN, ESPN+ and Hulu')
+        self.assertEqual(w['local'], [])
+
+    def test_local_networks_only(self):
+        w = self.words([_net('MSG2', market='Home'), _net('MSGSN', market='Home')])
+        self.assertEqual((w['national'], w['local']), ('ESPN lists local networks only', ['Home: MSG2, MSGSN']))
+
+    def test_radio_alone_or_nothing_says_nothing(self):
+        self.assertIsNone(self.words([_net('WIP', 'Radio')]))
+        self.assertIsNone(self.words([]))
+        self.assertIsNone(sports_espn.network_words('not json'))
+
+    def test_a_market_espn_has_not_used_before_is_shown_with_the_national_ones(self):
+        self.assertEqual(self.words([_net('Peacock', 'Streaming', 'Regional')])['nat'], ['Peacock'])
+
+
+class NetworkPageTests(EspnCase):
+    """ESPN's networks on a game's row, in Channel it would use and on Every league, as words that
+    never pick a channel (dev/changelog/2091)."""
+
+    def setUp(self):
+        super().setUp()
+        self.league_id = self.follow()
+        start = (datetime.utcnow() + timedelta(days=1)).replace(microsecond=0)
+        self.tsdb_event(7001, 101, 'Los Angeles Kings', 102, 'Winnipeg Jets', start, self.league_id)
+        db.session.add(SportsSourceGame(
+            source='espn', source_id='1', league_id=self.league_id, start_at=start, name='Jets at Kings',
+            home_name='Los Angeles Kings', away_name='Winnipeg Jets', state=SOURCE_GAME_SCHEDULED,
+            state_seen_at=start, first_seen=start, last_seen=start, tsdb_event_id=7001,
+            networks=json.dumps([_net('ESPN+', 'Streaming'), _net('FanDuel Sports Network West', market='Home'),
+                                 _net('TSN3', market='Away'), _net('Sportsnet 650', 'Radio', 'Away')])))
+        db.session.commit()
+        self.event_id = SportsEvent.query.filter_by(tsdb_id=7001).one().id
+
+    def row(self, url):
+        page = self.page(url)
+        start = page.index(f'data-event="{self.event_id}"')
+        return page[start:page.index('class="row-check', start)]
+
+    def test_the_row_shows_them_under_the_venue_home_and_away_each_on_a_wrapping_line(self):
+        row = self.row(f'/sports/{self.league_id}')
+        self.assertIn('<div class="row-sub ev-net tip-plain"', row)
+        self.assertIn('>ESPN lists it on ESPN+</div>', row)
+        self.assertIn('<div class="row-sub ev-net">Home: FanDuel Sports Network West</div>', row)
+        self.assertIn('<div class="row-sub ev-net">Away: TSN3</div>', row)
+        self.assertNotIn('Sportsnet 650', row)
+
+    def test_every_league_shows_them_too(self):
+        self.assertIn('>ESPN lists it on ESPN+</div>', self.row('/sports'))
+
+    def test_espn_off_for_the_league_or_everywhere_shows_none(self):
+        db.session.get(SportsLeague, self.league_id).espn_enabled = False
+        db.session.commit()
+        self.assertNotIn('ev-net', self.row(f'/sports/{self.league_id}'))
+        db.session.get(SportsLeague, self.league_id).espn_enabled = True
+        db.session.commit()
+        self.t.sandbox_config({'sports_data': {'espn_enabled': False}, 'sync': {'epg_days_ahead': 3}})
+        self.assertNotIn('ev-net', self.row(f'/sports/{self.league_id}'))
+
+    def test_channel_it_would_use_carries_them_beside_its_answer(self):
+        body = self.client.get(f'/api/sports/events/{self.event_id}/channel-now').get_json()
+        self.assertEqual(body['networks']['nat'], ['ESPN+'])
+        self.assertEqual(body['networks']['local'], ['Home: FanDuel Sports Network West', 'Away: TSN3'])
+        self.assertIsNone(body['record'].get('channel'), 'a network never picks a channel')
+
+    def test_one_query_for_every_game_on_the_page(self):
+        events = SportsEvent.query.all()
+        league = db.session.get(SportsLeague, self.league_id)
+        from tests.support.iocount import IOCounter, all_engines
+        with IOCounter(all_engines()) as counter:
+            got = sports_espn.networks_for(events, {league.id: league}, sports_data.load_config())
+        self.assertEqual(set(got), {self.event_id})
+        self.assertEqual(counter.queries, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

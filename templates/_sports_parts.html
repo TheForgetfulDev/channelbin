@@ -33,6 +33,14 @@
 {#- One event's row (4.9): when, the event and where it is played, where it is on with the score
     and check bar, then Record and its menu. `lg` is the league's mark on a list of several
     leagues, none on a league's own page. Every fact today's row showed is on one of its lines. -#}
+{#- A game's health check lines: a running check and its league's automatic check. Drawn twice
+    by event_row, in the game's column for a desktop (pc-desk) and under where it's on for a phone
+    (pc-only), so on a phone they sit beside the check bar (dev/changelog/2091). -#}
+{% macro check_lines(g, one, cls) -%}
+{%- if g.checking %}<div class="row-note {{ cls }}"><a class="badge b-running tip-plain" href="{{ url_for('sports.game_check_page', event_id=g.id) }}" data-tip="Checking channels.&#10;A health check of this {{ one }}'s channels is running. Open its page to follow it or stop it."><span class="pulse"></span>Checking channels</a><span>{{ g.checking.done }} of up to {{ g.checking.total }} checked</span></div>{% endif %}
+{%- if g.auto %}<div class="row-note {{ cls }}">{{ g.auto }}</div>{% endif %}
+{%- endmacro %}
+
 {% macro event_row(g, one, lg=none) -%}
 {%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
 {%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
@@ -46,12 +54,13 @@
     <div class="row-name">{% if lg %}{{ league_mark(lg, 'sm') }}{% endif %}{{ g.game }}</div>
     {%- if lg %}<div class="row-sub"><b class="ev-league">{{ lg.name }}</b>{% if g.where %} &middot; {{ g.where }}{% endif %}</div>
     {%- elif g.where %}<div class="row-sub">{{ g.where }}</div>{% endif %}
+    {%- if g.networks %}{% set nw = g.networks %}<div class="row-sub ev-net tip-plain" data-tip="{{ nw.tip }}">{{ nw.national }}</div>
+    {%- for ln in nw.local %}<div class="row-sub ev-net">{{ ln }}</div>{% endfor %}{% endif %}
     {%- for n in g.notes %}<div class="row-note warn">{{ n }}</div>{% endfor %}
     {%- set h = g.held or g.replay_held or g.failed %}
     {%- if h %}<div class="row-note"><span class="badge {{ h.badge }}">{% if h.pulse %}<span class="pulse"></span>{% elif h.mark %}{{ icon('record') }}{% endif %}{{ h.text }}</span><span>{{ h.sub }}</span></div>{% endif %}
-    {%- if g.checking %}<div class="row-note"><a class="badge b-running tip-plain" href="{{ url_for('sports.game_check_page', event_id=g.id) }}" data-tip="Checking channels.&#10;A health check of this {{ one }}'s channels is running. Open its page to follow it or stop it."><span class="pulse"></span>Checking channels</a><span>{{ g.checking.done }} of up to {{ g.checking.total }} checked</span></div>{% endif %}
     {%- if g.live and g.live.on %}<div class="row-note">Broadcasting early until {{ g.live.until }}, on {{ g.live.channels | join(', ') }}</div>{% endif %}
-    {%- if g.auto %}<div class="row-note" data-ac-line="{{ g.id }}">{{ g.auto }}</div>{% endif %}
+    {{- check_lines(g, one, 'pc-desk') }}
   </div>
   <div class="row-check ev-where">
     {%- if g.guide.open %}<button type="button" class="ev-on" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>
@@ -60,6 +69,7 @@
     {%- elif g.guide.sub %}<span class="ev-line{{ ' tip-plain' if g.guide.sub_tip else '' }}"{% if g.guide.sub_tip %} data-tip="{{ g.guide.sub_tip }}"{% endif %}>{{ g.guide.sub }}</span>{% endif %}
     {%- if g.guide.also %}<span class="ev-line{{ ' tip-plain' if g.guide.also_tip else '' }}"{% if g.guide.also_tip %} data-tip="{{ g.guide.also_tip }}"{% endif %}>{{ g.guide.also }}</span>{% endif %}
     {{- game_summary(g.summary) -}}
+    {{- check_lines(g, one, 'pc-only') }}
   </div>
   <div class="row-acts">
     {{- game_record_controls(g, one) -}}
