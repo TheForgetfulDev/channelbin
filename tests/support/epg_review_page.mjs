@@ -3,16 +3,20 @@
 
    What is real: the pages the app rendered (before a decision and after it), util.js,
    sort-menu.js, filter-bar.js, plain-table.js and epg-source-review.js as shipped. Faked:
-   the network, which records every POST and answers the second page for the swap.
+   the network, which records every POST and answers a GET with the page as the app renders
+   it for that address (?single=1 or not) before any POST, or after one.
 
-   argv: <before.html> <after.html> <repo root> <the page's path and query>. */
+   argv: <before.html> <before-single.html> <after.html> <after-single.html> <repo root>
+   <the page's path and query>. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const [, , BEFORE, AFTER, REPO, PATH] = process.argv;
+const [, , BEFORE, BEFORE1, AFTER, AFTER1, REPO, PATH] = process.argv;
 const URL_ = `http://localhost:5000${PATH}`;
 const before = fs.readFileSync(BEFORE, 'utf8');
-const after = fs.readFileSync(AFTER, 'utf8');
+const pages = [[before, fs.readFileSync(BEFORE1, 'utf8')],
+  [fs.readFileSync(AFTER, 'utf8'), fs.readFileSync(AFTER1, 'utf8')]];
+const gets = [];
 const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'epg-source-review.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -38,7 +42,10 @@ const dom = new JSDOM(before, {
         posts.push({ path: new URL(String(target), URL_).pathname, body: JSON.parse(opts.body || '{}') });
         return answer(200, { success: true, message: 'Accepted 2 name matches.' });
       }
-      return answer(200, after, 'text/html');
+      const u = new URL(String(target), URL_);
+      const single = u.searchParams.get('single') === '1';
+      if (u.pathname.endsWith('/review')) gets.push(single);
+      return answer(200, pages[posts.length ? 1 : 0][single ? 1 : 0], 'text/html');
     };
     w.matchMedia = (query) => ({
       media: query, matches: false, onchange: null,
@@ -74,10 +81,13 @@ async function main() {
   out.start = { rows: rows(), bulk: bulk(), chips: chips(), filters: filterChips(), foot: $('[data-pt-count]').textContent };
   out.hasAcceptAll = /Accept all/.test(document.body.textContent);
 
-  // The one-program chip brings its channels in.
+  // The one-program chip brings its channels in, loading them the first time.
   click($('[data-pt-toggle="one"]'));
+  await wait(40);
   out.withOne = rows().map((r) => r.channel);
+  out.withOneAddress = window.location.search;
   click($('[data-pt-toggle="one"]'));
+  out.getsAfterOne = gets.slice();
 
   // A heading sorts; a second click reverses it.
   const th = $('#nm-table th[data-pt-sort="channel"]');
@@ -99,7 +109,7 @@ async function main() {
   // The fresh rows answer the chips, and a ticked row a search hides stays ticked, said so.
   const one = $('[data-pt-toggle="one"]');
   const wasOn = one.classList.contains('active');
-  if (!wasOn) click(one);
+  if (!wasOn) { click(one); await wait(40); }
   out.afterOne = rows().map((r) => r.channel);
   const pick = document.querySelector('#nm-table tbody input[data-pt-pick]');
   if (pick) {

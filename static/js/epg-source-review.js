@@ -62,8 +62,11 @@
     match: (r, v) => (r.accounts || []).includes(Number(v)) };
   const untilDim = { k: 'until', label: 'Its listings run', values: [{ v: 'today', label: 'Until today' }, { v: 'later', label: 'Past today' }],
     match: (r, v) => (r.past_today ? v === 'later' : v === 'today') };
+  // The server leaves the one-program channels out until asked (a lineup's source holds
+  // thousands); the chip's first click loads them and keeps ?single=1 in the address.
+  let oneHeld = B.one_held || 0;
   const oneToggle = { k: 'one', label: 'Include channels listing one program', on: !!B.start.single,
-    test: (r, on) => on || !r.one_program, count: (r) => r.one_program,
+    test: (r, on) => on || !r.one_program, count: (r) => r.one_program, held: () => oneHeld,
     tip: 'Include channels listing one program.\nAlso propose channels whose match in the file lists one title all day, the way an event channel repeating its one game looks. Off: they are left out.' };
   const noGuideToggle = { k: 'noguide', label: 'Only channels with no guide today', on: !!B.start.unguided,
     test: (r, on) => !on || !r.guide_from, count: (r) => !r.guide_from,
@@ -241,7 +244,15 @@
     else if (act === 'again') send(btn, api('propose-again'), { channel_ids: rows.map((r) => r.channel_id) });
   };
 
-  table = createPlainTable({
+  const onToggle = (k, on) => {
+    if (k !== 'one' || !on || !oneHeld) return;
+    const url = new URL(location.href);
+    url.searchParams.set('single', '1');
+    history.replaceState(null, '', url);
+    oneHeld = 0;
+    refresh();
+  };
+  table = createPlainTable({ onToggle,
     el: holder, rows: B.rows, key: (r) => r.key, per: 100, onAct,
     empty: `<div class="empty-state">${iconTile('nav-epg-manager', 'green')}<b>${escHtml(EMPTY[0])}</b><span>${escHtml(EMPTY[1])}</span></div>`,
     ...DEFS[view],

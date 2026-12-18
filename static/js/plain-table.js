@@ -20,7 +20,8 @@
                 //   sortable; null goes last whichever way), start (1 or -1), up, down}]
      sort,      // {k, dir}, the order to start in
      search,    // {hint, text(row) -> what the box finds}; none: no search box
-     toggles,   // [{k, label, on, test(row, on), count(row), tip}]
+     toggles,   // [{k, label, on, test(row, on), count(row), held(), tip}]: held() counts
+                //   rows the page has not loaded yet; onToggle(k, on) is told of a click
      dims,      // createFilterBar's dimensions; none: no + Filter
      filters,   // entries to start + Filter with ([[k, v], ...])
      select,    // {noun, acts: [{act, label, cls}]}: a checkbox a row; onAct(act, rows)
@@ -78,10 +79,12 @@ function createPlainTable(o) {
     const drawn = list.slice(0, st.shown);
     const picked = (r) => st.picked.has(keyOf(r));
     const span = o.cols.length + (sel ? 1 : 0);
+    // Rows a chip has not loaded yet still count, so the foot and the empty state tell the truth.
+    const total = rows.length + (o.toggles || []).reduce((n, t) => n + (t.held ? t.held() : 0), 0);
     $('tbody').innerHTML = drawn.map((r) => `<tr data-key="${escHtml(keyOf(r))}">` +
       (sel ? `<td class="pt-sel pc-lead"><input type="checkbox" data-pt-pick${picked(r) ? ' checked' : ''} aria-label="Select"></td>` : '') +
       o.cols.map((c) => `<td class="${c.cls || ''}">${c.cell(r)}</td>`).join('') + '</tr>').join('')
-      || `<tr><td colspan="${span}">${rows.length ? '<div class="empty-state"><b>Nothing matches</b><span>Clear the search, a chip or a filter.</span></div>'
+      || `<tr><td colspan="${span}">${total ? '<div class="empty-state"><b>Nothing matches</b><span>Clear the search, a chip or a filter.</span></div>'
         : (o.empty || '')}</td></tr>`;
     el.querySelectorAll('th[data-pt-sort]').forEach((th) => {
       const on = th.dataset.ptSort === st.sort.k;
@@ -93,10 +96,10 @@ function createPlainTable(o) {
       const b = Array.from(el.querySelectorAll('[data-pt-toggle]')).find((x) => x.dataset.ptToggle === t.k);
       b.classList.toggle('active', st.on.has(t.k));
       b.setAttribute('aria-pressed', String(st.on.has(t.k)));
-      b.querySelector('.chip-n').textContent = nf(rows.filter(t.count).length);
+      b.querySelector('.chip-n').textContent = nf(rows.filter(t.count).length + (t.held ? t.held() : 0));
     });
-    $('[data-pt-count]').textContent = list.length === rows.length ? counted(rows.length, noun)
-      : `${nf(list.length)} of ${counted(rows.length, noun)} shown`;
+    $('[data-pt-count]').textContent = list.length === total ? counted(total, noun)
+      : `${nf(list.length)} of ${counted(total, noun)} shown`;
     const more = $('[data-pt-more]');
     more.hidden = list.length <= drawn.length;
     more.textContent = `Show ${nf(Math.min(per, list.length - drawn.length))} more`;
@@ -142,6 +145,7 @@ function createPlainTable(o) {
       if (st.on.has(k)) st.on.delete(k); else st.on.add(k);
       st.shown = per;
       paint();
+      if (o.onToggle) o.onToggle(k, st.on.has(k));
       return;
     }
     if (e.target.closest('[data-pt-more]')) { st.shown += per; paint(); return; }
