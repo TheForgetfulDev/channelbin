@@ -1256,6 +1256,8 @@ def _iptv_output_plays(arguments: dict) -> dict:
         readings = play['readings']
         readings['ffmpeg_streams'] = [scrub(line) for line in readings['ffmpeg_streams']]
         readings['ffmpeg_progress'] = scrub(readings['ffmpeg_progress'])
+        messages = readings['ffmpeg_messages']
+        messages['lines'] = [scrub(line) for line in messages['lines']]
         if play['sample'] is not None:
             # The byte offsets are for the sample's own download, not for reading.
             play['sample'].pop('arrivals', None)

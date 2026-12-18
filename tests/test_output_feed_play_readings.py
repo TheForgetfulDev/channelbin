@@ -26,7 +26,7 @@ from tests.support.seed import make_account, make_channel  # noqa: E402
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 from app import db  # noqa: E402
-from app.proc_utils import read_capture_stream_lines  # noqa: E402
+from app.proc_utils import read_capture_messages, read_capture_stream_lines  # noqa: E402
 
 FEED_ON = {'integrations': {'output_feed': {'enabled': True, 'reserve_seconds': 0}}}
 SECRET_URL = 'http://cdn.example.test/live/someuser/s3cretpass/123.ts'
@@ -117,6 +117,29 @@ class StreamLinesTests(unittest.TestCase):
         self.assertEqual(read_capture_stream_lines(path + '.missing'), [])
         self.assertEqual(read_capture_stream_lines(''), [])
 
+    def test_what_ffmpeg_said_while_it_ran_counts_reconnects_without_the_address(self):
+        fd, path = tempfile.mkstemp()
+        self.addCleanup(os.remove, path)
+        with os.fdopen(fd, 'w') as fh:
+            fh.write(SPOOL_HEAD + progress(120, 2.0)
+                     + '[http @ 0x55aa] Will reconnect at 1234 in 0 second(s), error=End of file.\n'
+                     + f"[http @ 0x55ab] Opening '{SECRET_URL}' for reading\n"
+                     + progress(240, 4.0)
+                     + '[mpegts @ 0x55ac] [warning] Packet corrupt (stream = 0, dts = 1)\n'
+                     + '[http @ 0x55aa] Will reconnect at 5678 in 1 second(s), error=timed out.\n')
+        out = read_capture_messages(path)
+        self.assertEqual((out['count'], out['reconnects'], out['complete']), (4, 2, True))
+        self.assertEqual(out['lines'][2], '[mpegts @ 0x55ac] Packet corrupt (stream = 0, dts = 1)')
+        joined = '\n'.join(out['lines'])
+        for secret in ('s3cretpass', 'someuser', 'cdn.example.test'):
+            self.assertNotIn(secret, joined)
+        self.assertEqual(len(read_capture_messages(path, keep=1)['lines']), 1)
+        # A spool longer than the read is a floor, not a fact.
+        short = read_capture_messages(path, max_bytes=200)
+        self.assertFalse(short['complete'])
+        self.assertEqual(short['reconnects'], 1)
+        self.assertEqual(read_capture_messages(path + '.missing')['count'], 0)
+
 
 class _Case(unittest.TestCase):
     def setUp(self):
@@ -168,6 +191,11 @@ class ReadingsTests(_Case):
             self.assertEqual(out[key]['video_frames_per_program_second'], 60.0, key)
         self.assertEqual(len(out['ffmpeg_streams']), 5)
         self.assertIn('speed=2.0x', out['ffmpeg_progress'])
+        self.assertEqual(out['ffmpeg_messages']['reconnects'], 0)
+        with open(self.spool, 'a') as fh:
+            fh.write(f"[http @ 0x1] Will reconnect at 9 in 0 second(s) {SECRET_URL}\n")
+        out = feed.play_readings(s, start + 10)
+        self.assertEqual(out['ffmpeg_messages']['reconnects'], 1)
         self.assertNotIn('s3cretpass', str(out))
 
     def test_a_new_ffmpeg_starts_its_readings_over(self):
