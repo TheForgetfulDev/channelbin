@@ -4551,6 +4551,9 @@ SPORTS_KIND_EVENT = 'event'
 SPORTS_KIND_SEARCH = 'search'
 # One team's next game, home or away, where a round answer was cut (eventsnext, dev/changelog/1553).
 SPORTS_KIND_TEAM_NEXT = 'team_next'
+# One game ESPN lists that no TheSportsDB game is tied to, looked up by its two teams and its day
+# (searchevents, DESIGN-sports-data.md 19.13, dev/changelog/2082).
+SPORTS_KIND_ESPN_SEARCH = 'espn_search'
 
 
 class SportsLeague(db.Model):
@@ -5492,6 +5495,12 @@ class SportsEvent(db.Model):
     espn_on_until      = db.Column(db.DateTime)
     espn_called_off    = db.Column(db.String(16))
     espn_called_off_at = db.Column(db.DateTime)
+    # How the game was first found: the SPORTS_KIND_* of the call whose answer first stored it, and
+    # that call's queue target, which for SPORTS_KIND_ESPN_SEARCH names ESPN's game. Set once, when the
+    # row is made, and never changed (DESIGN-sports-data.md 19.13, dev/changelog/2082). NULL for a game
+    # stored before this was recorded: that is not known, and never guessed.
+    found_by           = db.Column(db.String(16))
+    found_via          = db.Column(db.String(96))
 
 
 # A match's strength, kind and airing (DESIGN-sports-data.md 6, 9).

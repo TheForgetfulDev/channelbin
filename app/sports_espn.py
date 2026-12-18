@@ -26,8 +26,8 @@ from .database import (
     SOURCE_GAME_CANCELED, SOURCE_GAME_DELAYED, SOURCE_GAME_FINAL, SOURCE_GAME_IN_PROGRESS, SOURCE_GAME_POSTPONED,
     SOURCE_GAME_SCHEDULED, SOURCE_GAME_UNKNOWN, SOURCE_TIE_ONE_TEAM, SOURCE_TIE_SESSION, SOURCE_TIE_TEAMS,
     SPORTS_AIRING_REPLAY, SPORTS_FETCH_CHANGED, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED,
-    SPORTS_FETCH_REFUSED, SPORTS_SOURCE_ESPN, WINDOW_OPEN_STATUSES, Recording, RecordingSports, SportsEvent,
-    SportsFollow, SportsLeague, SportsMatch, SportsSourceCallDay, SportsSourceFetch, SportsSourceGame,
+    SPORTS_FETCH_REFUSED, SPORTS_KIND_ESPN_SEARCH, SPORTS_KIND_SEARCH, SPORTS_KIND_TEAM_NEXT, SPORTS_SOURCE_ESPN,
+    WINDOW_OPEN_STATUSES, Recording, RecordingSports, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsMatch, SportsSourceCallDay, SportsSourceFetch, SportsSourceGame,
     SportsSourceOutcome, SportsSourceState, SportsSourceTeam, SportsTeam,
 )
 from .db_utils import retry_on_locked
@@ -129,6 +129,10 @@ LIVE_ARM_EVERY = timedelta(seconds=60)
 TIE_WINDOW = timedelta(hours=20)
 #: One team at the same minute is that team's game (19.3 step 2); sports_match.AGREE.
 TIE_AGREE = timedelta(minutes=5)
+#: A day ESPN last answered longer ago than this no longer stands in for TheSportsDB's lookups (19.13):
+#: days 3 on are asked every other day and an empty day every third, so a good answer is never older
+#: than this while ESPN works.
+COVER_FRESH = timedelta(days=4)
 
 #: ESPN's racing session words (`competitions[].type.abbreviation`, measured 2026-12-17 on F1 2026:
 #: FP1 25, FP2 19, FP3 19, Qual 25, Race 25, SS 6, SR 6; NASCAR's one race carries no type), as
@@ -218,15 +222,22 @@ def _facts_q(league_id=None):
 
 
 def forget_facts(league_id=None):
-    """Clear what ESPN said from the games (sports_events.espn_*), for one league or all, inside the
-    caller's unit: off, nothing ESPN said is used (19.2)."""
+    """Clear what ESPN said from the games (sports_events.espn_*), for one league or all, and drop the
+    TheSportsDB lookups ESPN's list asked for that have not run, inside the caller's unit: off,
+    nothing ESPN said is used (19.2, 19.13). A lookup that ran keeps its answer, as a guide lookup does."""
     _facts_q(league_id).update({'espn_on_seen_at': None, 'espn_on_until': None, 'espn_called_off': None,
                                 'espn_called_off_at': None}, synchronize_session=False)
+    _waiting_lookups_q(league_id).delete(synchronize_session=False)
+
+
+def _waiting_lookups_q(league_id=None):
+    q = SportsFetch.query.filter(SportsFetch.kind == SPORTS_KIND_ESPN_SEARCH, SportsFetch.last_at.is_(None))
+    return q.filter(SportsFetch.league_id == league_id) if league_id is not None else q
 
 
 @retry_on_locked()
 def _forget_facts_unit():
-    if _facts_q().first() is None:
+    if _facts_q().first() is None and _waiting_lookups_q().first() is None:
         db.session.rollback()
         return
     forget_facts()
@@ -518,6 +529,7 @@ def plan(now: datetime, cfg: dict, league_ids=None):
         for target, row in have.items():
             if target_key(target) not in wanted and row.next_due_at is not None and not row.live_due:
                 row.next_due_at = None
+        _retire_lookups(league, now, cfg)
 
 
 def enqueue_league(league, now: datetime):
@@ -721,7 +733,7 @@ def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime, cfg: dict)
     if row is None or league is None:
         db.session.commit()
         return outcome, False
-    changed = False
+    changed, untied_pairs = False, None
     if outcome == SPORTS_FETCH_CHANGED:
         state.changed_at, state.changed_note = now, parsed.unreadable
         log.warning('ESPN %s changed shape: %s', row.target, parsed.unreadable)
@@ -733,7 +745,7 @@ def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime, cfg: dict)
         reason = ' '.join(t for t in (dropped_words(parsed.dropped), parsed.note) if t)
         row.row_count = len(parsed.games)
         row.dropped_count = sum(parsed.dropped.values())
-        tie_league(league.id, now)
+        _tied, _untied, untied_pairs = tie_league(league.id, now)
         changed = _say_on_events(seen, now)
         _write_outcomes(league.id, seen, now, cfg)
     elif outcome == SPORTS_FETCH_EMPTY:
@@ -743,6 +755,9 @@ def _apply(fetch_id: int, answer: EspnAnswer, s: dict, now: datetime, cfg: dict)
     if outcome != SPORTS_FETCH_RATE_LIMITED:
         row.next_due_at = _next_due(row.kind, target_key(row.target), outcome, now)
         row.live_due = False
+    if untied_pairs is not None:
+        # After the row's outcome, so the day this answer covers counts (covered_days()).
+        queue_lookups(league, untied_pairs, now, cfg)
     db.session.commit()
     return outcome, changed
 
@@ -876,10 +891,12 @@ def tie_league(league_id: int, now: datetime) -> tuple:
     unit. Recomputed whole for the league, best tie first (both teams before one, nearer start before
     farther), so a tie only ever changes for a better one and a TheSportsDB game that is gone leaves
     its ESPN game untied. Names are read inside this league's teams only, a name two teams share never
-    counts, and an abbreviation is never read. Returns (tied, untied)."""
+    counts, and an abbreviation is never read. Returns (tied, untied, {untied game id: (home, away)
+    TheSportsDB team ids}) for the untied matchups whose two teams both read as one of TheSportsDB's,
+    which is what looking one up by name needs (19.13)."""
     games = SportsSourceGame.query.filter_by(source=SOURCE, league_id=league_id).all()
     if not games:
-        return 0, 0
+        return 0, 0, {}
     events = SportsEvent.query.filter(SportsEvent.league_id == league_id, SportsEvent.start_at.isnot(None)).all()
     by_tsdb = {e.tsdb_id: e for e in events}
     teams = {t.source_team_id: t for t in SportsSourceTeam.query.filter_by(source=SOURCE, league_id=league_id).all()}
@@ -907,7 +924,7 @@ def tie_league(league_id: int, now: datetime) -> tuple:
                 by_team.setdefault(tid, []).append(e)
     races = [e for e in events if not (e.home_team_id or e.away_team_id)]
     race_kinds = {e.id: _session_of(e) for e in races}
-    candidates, why = [], {}
+    candidates, why, pairs = [], {}, {}
     for g in games:
         if g.session:
             kind, number = _split_session(g.session)
@@ -921,6 +938,7 @@ def tie_league(league_id: int, now: datetime) -> tuple:
             continue
         home, away = mapped(g.home_team_id), mapped(g.away_team_id)
         if home and away and home != away:
+            pairs[g.id] = (home, away)
             hits = [e for e in by_team.get(home, []) if {e.home_team_id, e.away_team_id} == {home, away}
                     and abs(e.start_at - g.start_at) <= TIE_WINDOW]
             for e in hits:
@@ -994,7 +1012,7 @@ def tie_league(league_id: int, now: datetime) -> tuple:
         else:
             g.tie_kind = None
             g.tie_reason = why.get(g.id, "TheSportsDB's game is tied to another ESPN game starting nearer it.")
-    return tied, len(games) - tied
+    return tied, len(games) - tied, {gid: pair for gid, pair in pairs.items() if gid not in pick}
 
 
 def tie_after_tsdb(league_id: int, now: datetime):
@@ -1013,8 +1031,158 @@ def _tie_unit(league_id: int, now: datetime):
     if db.session.query(SportsSourceGame.id).filter_by(source=SOURCE, league_id=league_id).first() is None:
         db.session.rollback()
         return
-    tie_league(league_id, now)
+    _tied, _untied, untied_pairs = tie_league(league_id, now)
+    from .config import load_config
+    queue_lookups(db.session.get(SportsLeague, league_id), untied_pairs, now, load_config())
     db.session.commit()
+
+
+# ---------------------------------------------------------------------------
+# The games TheSportsDB has not sent (19.13)
+# ---------------------------------------------------------------------------
+
+def _league_followed(league_id: int) -> bool:
+    return SportsFollow.query.filter_by(league_id=league_id).first() is not None
+
+
+def covered_days(league, cfg: dict, now: datetime) -> set:
+    """The Eastern days of a league that ESPN's own answers cover right now, so the lookups a cut
+    TheSportsDB answer needs stand down for them (19.13): ESPN asked about the league (on for the
+    install and the league, followed), not paused, and the day's last answer good (ok or empty) and
+    no older than COVER_FRESH. A refused or changed day is not covered, so its lookups go on as
+    before. Empty for a racing series, which asks by season and has none of those lookups."""
+    spec = league_spec(league)
+    if (spec is None or spec.kind != SOURCE_FETCH_DAY
+            or ask_state(league, cfg, _league_followed(league.id)) != ASK_YES):
+        return set()
+    state = SportsSourceState.query.filter_by(source=SOURCE).first()
+    if state is not None and state.paused_until is not None and state.paused_until > now:
+        return set()
+    rows = (db.session.query(SportsSourceFetch.target)
+            .filter(SportsSourceFetch.source == SOURCE, SportsSourceFetch.league_id == league.id,
+                    SportsSourceFetch.kind == SOURCE_FETCH_DAY,
+                    SportsSourceFetch.outcome.in_((SPORTS_FETCH_OK, SPORTS_FETCH_EMPTY)),
+                    SportsSourceFetch.last_at >= now - COVER_FRESH).all())
+    return {key_day(target_key(t)) for (t,) in rows}
+
+
+def covers_league(league, cfg: dict, now: datetime) -> bool:
+    """Whether ESPN's answers cover every day of the league from today to the day before the guide's
+    last, so no team need be asked for its next game (19.13). The guide's last day is left out: the plan
+    adds it at midnight and ESPN answers it minutes later, and a cut answer in between would otherwise
+    ask every team again."""
+    days = covered_days(league, cfg, now)
+    today = espn_day(now)
+    return bool(days) and all(today + timedelta(days=n) in days for n in range(_guide_days(cfg)))
+
+
+def handled_pairs(league, cfg: dict, now: datetime) -> set:
+    """{(UTC day, frozenset of two TheSportsDB team ids)} that ESPN's list accounts for (19.13): a game
+    of that pair ESPN lists, still to come or just begun, that is tied to a TheSportsDB game or has a
+    lookup of its own from ESPN's list. A guide listing of the pair on that day needs no lookup by name.
+    The days are the UTC days of the start and of an hour before it, the two a listing that opens before
+    the game asks about (sports_data.lookup_days()). Empty while ESPN's facts are not used. Three queries."""
+    from .sports_data import LOOKUP_LEAD, search_parts
+    if not facts_shown(league, cfg):
+        return set()
+    asked = {t.rsplit(':', 1)[1]: search_parts(t)[1:] for (t,) in db.session.query(SportsFetch.target).filter(
+        SportsFetch.league_id == league.id, SportsFetch.kind == SPORTS_KIND_ESPN_SEARCH).all()}
+    games = SportsSourceGame.query.filter(
+        SportsSourceGame.source == SOURCE, SportsSourceGame.league_id == league.id, SportsSourceGame.session == '',
+        SportsSourceGame.missing_since.is_(None), SportsSourceGame.start_at >= now - timedelta(days=1)).all()
+    tied = {g.tsdb_event_id for g in games if g.tsdb_event_id is not None}
+    teams = ({e.tsdb_id: (e.home_team_id, e.away_team_id) for e in SportsEvent.query.filter(
+        SportsEvent.tsdb_id.in_(list(tied))).all()} if tied else {})
+    out = set()
+    for g in games:
+        pair = teams.get(g.tsdb_event_id) if g.tsdb_event_id is not None else asked.get(g.source_id)
+        if pair and all(pair):
+            for when in (g.start_at - LOOKUP_LEAD, g.start_at):
+                out.add((when.date().isoformat(), frozenset(pair)))
+    return out
+
+
+def agreed_games(league, events: list, cfg: dict, now: datetime) -> set:
+    """The TheSportsDB ids among `events` whose tied ESPN game, on a covered day and not missing from
+    its answer, starts within TIE_AGREE of TheSportsDB's start: re-reading one by its number could only
+    confirm the time already stored (19.13). Two queries."""
+    days = covered_days(league, cfg, now)
+    starts = {e.tsdb_id: e.start_at for e in events if e.start_at is not None}
+    if not days or not starts:
+        return set()
+    out = set()
+    for g in SportsSourceGame.query.filter(SportsSourceGame.source == SOURCE,
+                                           SportsSourceGame.tsdb_event_id.in_(list(starts)),
+                                           SportsSourceGame.missing_since.is_(None)).all():
+        if espn_day(g.start_at) in days and abs(g.start_at - starts[g.tsdb_event_id]) <= TIE_AGREE:
+            out.add(g.tsdb_event_id)
+    return out
+
+
+def lookup_target(league, day: str, home: int, away: int, source_id: str) -> str:
+    return f'espnsearch:{league.tsdb_id}:{day}:{home}:{away}:{source_id}'
+
+
+def queue_lookups(league, untied_pairs: dict, now: datetime, cfg: dict) -> int:
+    """One TheSportsDB lookup by name for each game ESPN lists that no TheSportsDB game is tied to, in
+    the tie's own unit (19.13): a matchup whose two teams both read as TheSportsDB's (`untied_pairs`,
+    from tie_league()), not started and not called off, on a covered day, of a followed league and
+    team. Its home and away and its UTC day are ESPN's, so it is one call where a guide listing asks
+    up to four. Asked once: a row that exists is never made due again, and a pair the guide already
+    asked about on that day is not asked again, so "not found" stays an answer. The queue takes these
+    after every other schedule call due (sports_data._due_query()), so a college Saturday's burst never
+    holds up a followed game's read. A waiting lookup whose
+    game has since tied, or no longer qualifies, is dropped. Returns how many were queued."""
+    from .sports_data import _teams_followed
+    if league is None:
+        return 0
+    waiting = {r.target: r for r in SportsFetch.query.filter(
+        SportsFetch.league_id == league.id, SportsFetch.kind == SPORTS_KIND_ESPN_SEARCH,
+        SportsFetch.last_at.is_(None)).all()}
+    days = covered_days(league, cfg, now) if untied_pairs else set()
+    wanted = {}
+    if days:
+        followed = _teams_followed(league)
+        for g in SportsSourceGame.query.filter(SportsSourceGame.id.in_(list(untied_pairs))).all():
+            home, away = untied_pairs[g.id]
+            if (g.session or g.missing_since is not None or g.state != SOURCE_GAME_SCHEDULED
+                    or g.start_at <= now or espn_day(g.start_at) not in days):
+                continue
+            if followed is not None and home not in followed and away not in followed:
+                continue
+            day = g.start_at.date().isoformat()
+            wanted[lookup_target(league, day, home, away, g.source_id)] = f'search:{league.tsdb_id}:{day}:{home}:{away}'
+    for target, row in waiting.items():
+        if target not in wanted:
+            db.session.delete(row)
+    if not wanted:
+        return 0
+    have = {t for (t,) in db.session.query(SportsFetch.target).filter(
+        SportsFetch.target.in_(list(wanted) + list(wanted.values()))).all()}
+    new = sorted(t for t, guide in wanted.items() if t not in have and guide not in have)
+    for target in new:
+        db.session.add(SportsFetch(target=target, kind=SPORTS_KIND_ESPN_SEARCH, league_id=league.id, next_due_at=now))
+    if new:
+        log.info('ESPN: %d %s game(s) TheSportsDB has not sent, to look up by name', len(new), league.name)
+    return len(new)
+
+
+def _retire_lookups(league, now: datetime, cfg: dict):
+    """Inside plan()'s unit: drop the TheSportsDB lookups ESPN's answers stand in for (19.13). Every
+    team-next row while ESPN covers the league's days, and the guide's lookups that have not run for a
+    pair and day ESPN's list accounts for (handled_pairs()). When ESPN stops covering a day the next cut
+    answer or matching run makes them again, so nothing is lost when ESPN breaks."""
+    from .sports_data import search_parts
+    if covers_league(league, cfg, now):
+        SportsFetch.query.filter_by(league_id=league.id, kind=SPORTS_KIND_TEAM_NEXT).delete(synchronize_session=False)
+    handled = handled_pairs(league, cfg, now)
+    if not handled:
+        return
+    for row in SportsFetch.query.filter(SportsFetch.league_id == league.id, SportsFetch.kind == SPORTS_KIND_SEARCH,
+                                        SportsFetch.last_at.is_(None)).all():
+        day, home, away = search_parts(row.target)
+        if (day, frozenset((home, away))) in handled:
+            db.session.delete(row)
 
 
 # ---------------------------------------------------------------------------
@@ -1334,6 +1502,18 @@ def banner(cfg: dict, now: datetime, tz, h24: bool) -> dict | None:
 _UPDATES_SHOWN = 12
 
 
+def _lookup_words(league_id: int, now: datetime, many: str) -> str:
+    """What became of the lookups ESPN's list asked for, for games still to come (19.13). One query."""
+    from .sports_view import _coming_lookups, _found
+    rows = _coming_lookups(SportsFetch.query.filter_by(league_id=league_id, kind=SPORTS_KIND_ESPN_SEARCH).all(), now)
+    asked = [r for r in rows if r.last_at is not None]
+    found = sum(1 for r in asked if _found(r))
+    words = (f" ChannelBin asked TheSportsDB for {len(asked)} of ESPN's {many} by name, and it had {found}."
+             if asked else '')
+    waiting = len(rows) - len(asked)
+    return words + (f' {counted(waiting, "more lookup")} waiting.' if waiting else '')
+
+
 def league_view(league, cfg: dict, followed: bool, now: datetime, tz, h24: bool, many: str = 'games') -> dict:
     """What the league page says about ESPN: whether it is asked and why not, a sentence on what its
     copy holds, its latest calls for Update log, and the switch. A few queries, once per page."""
@@ -1382,6 +1562,7 @@ def league_view(league, cfg: dict, followed: bool, now: datetime, tz, h24: bool,
         words = f"ESPN lists {len(upcoming)} {unit} from today on"
         words += (f", {len(upcoming) - only} tied to TheSportsDB's" if upcoming else '')
         words += (f" and {only} that TheSportsDB has not sent." if only else '.')
+        words += _lookup_words(league.id, now, many)
         failing = next((r for r in rows if r.last_at is not None), None)
         if failing is not None and failing.outcome in (SPORTS_FETCH_REFUSED, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_CHANGED):
             words += f' Its last call did not work: {failing.reason or failing.outcome}'

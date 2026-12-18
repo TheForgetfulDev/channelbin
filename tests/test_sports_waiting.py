@@ -544,9 +544,13 @@ class WaitingScreenTeardownTests(_Waiting):
         return resp, s, s.proc
 
     def assert_gone(self, s, proc, reason):
+        """dev/docs/BUGS.md 2026-12-18 (the flaky teardown check): when the play ends while the still is
+        being swapped for the moving clip, the swap (output_feed._stop_current) kills the still's ffmpeg
+        outside the lock, a moment after _finish has marked the play stopped. Waited for, not read at
+        that instant; an ffmpeg nothing kills still fails here after 10 s."""
         self.assertTrue(_wait(lambda: not s.live, 10), s)
         self.assertEqual(s.reason, reason)
-        self.assertIsNotNone(proc.poll(), "the clip's ffmpeg is dead")
+        self.assertTrue(_wait(lambda: proc.poll() is not None, 10), "the clip's ffmpeg is dead")
         self.assertFalse(os.path.exists(s.stderr_path))
 
     def test_the_player_leaving(self):

@@ -6330,6 +6330,21 @@ def _m189_sports_sources(conn, cur):
     conn.commit()
 
 
+def _m191_sports_found_by(conn, cur):
+    """How each sports game was first found (DESIGN-sports-data.md 19.13, dev/changelog/2082): two
+    nullable columns, nothing backfilled, since how a stored game was found was never recorded and is
+    not guessed. Guarded, so the step re-runs from the top."""
+    columns = (
+        ('found_by', 'ALTER TABLE sports_events ADD COLUMN found_by VARCHAR(16)'),
+        ('found_via', 'ALTER TABLE sports_events ADD COLUMN found_via VARCHAR(96)'),
+    )
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sports_events'").fetchone():
+        for column, statement in columns:
+            if not _has_column(cur, 'sports_events', column):
+                cur.execute(statement)
+    conn.commit()
+
+
 def _m190_espn_kept_on(conn, cur):
     """A game ESPN says is still on keeps recording (DESIGN-sports-data.md 19.12, dev/changelog/2081):
     what ESPN's tied game says copied onto sports_events, when each source game was seen under way,
@@ -6874,6 +6889,7 @@ SCHEMA_MIGRATIONS = [
           'copy of a followed league\'s games beside TheSportsDB\'s', _m189_sports_sources),
     (190, 'sports_events.espn_on_* + espn_called_off*, sports_source_outcomes, _call_days: a game ESPN '
           'says is still on keeps recording', _m190_espn_kept_on),
+    (191, 'sports_events.found_by + found_via: how each game was first found', _m191_sports_found_by),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

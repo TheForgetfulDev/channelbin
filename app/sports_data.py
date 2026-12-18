@@ -26,8 +26,8 @@ from .database import (
     SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, ChannelGroupMember, Recording, RecordingEvent, RecordingSports,
     add_recording_event,
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
-    SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
-    SPORTS_KIND_TEAM, SPORTS_KIND_TEAM_NEXT, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory, SportsMatch, SportsState,
+    SPORTS_FETCH_SHRUNK, SPORTS_KIND_ESPN_SEARCH, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND,
+    SPORTS_KIND_SEARCH, SPORTS_KIND_TEAM, SPORTS_KIND_TEAM_NEXT, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory, SportsMatch, SportsState,
     SportsTeam,
 )
 from .db_utils import retry_on_locked
@@ -70,6 +70,9 @@ TEAM_REREAD_DAYS = 7
 ROUND_ROW_CAP = 50
 #: A stored game a cut answer left out is re-read by its number when it starts within this long.
 EVENT_RECHECK_DAYS = 7
+#: A left-out game ESPN agrees on is still re-read once no TheSportsDB answer has carried it this long,
+#: so a game TheSportsDB really deleted is marked missing within days (DESIGN-sports-data.md 19.13).
+AGREED_REREAD_EVERY = timedelta(days=3)
 #: How far past a cut round's first and last stored games a guide listing still counts as in that week.
 CAPPED_SPAN_MARGIN = timedelta(hours=13)
 #: parse_event's reason for a row of another league. A lookup by name that finds only such a row found
@@ -89,7 +92,9 @@ TEAM_NEXT_MIN_WAIT = timedelta(hours=3)
 #: Calls about one game, made after a round answer was cut. They are not the schedule itself, so they
 #: never make a league read as still getting it, and Schedule updates shows one only when it failed;
 #: the league's notice counts them.
-ONE_GAME_KINDS = (SPORTS_KIND_EVENT, SPORTS_KIND_SEARCH, SPORTS_KIND_TEAM_NEXT)
+ONE_GAME_KINDS = (SPORTS_KIND_EVENT, SPORTS_KIND_SEARCH, SPORTS_KIND_TEAM_NEXT, SPORTS_KIND_ESPN_SEARCH)
+#: The lookups by two teams and a day (searchevents): one from the guide, one from ESPN's list.
+SEARCH_KINDS = (SPORTS_KIND_SEARCH, SPORTS_KIND_ESPN_SEARCH)
 
 #: The Add league or team picks, in the order the dialog shows them: alphabetical. Names and numbers only,
 #: ChannelBin ships no event data (design 8), and following one is always the user's own click.
@@ -416,7 +421,9 @@ def _due_query(now: datetime):
                              SportsFetch.league_id, SportsFetch.last_at, rank)
             .join(SportsLeague, SportsLeague.id == SportsFetch.league_id)
             .filter(SportsFetch.next_due_at.isnot(None), SportsFetch.next_due_at <= now)
-            .order_by(rank, SportsFetch.next_due_at, SportsFetch.id))
+            # Lookups from ESPN's list after every other schedule call due: a college Saturday can queue
+            # dozens at once, and a followed game's read must not wait behind them (19.13).
+            .order_by(rank, SportsFetch.kind == SPORTS_KIND_ESPN_SEARCH, SportsFetch.next_due_at, SportsFetch.id))
 
 
 def queue_line(now: datetime) -> list:
@@ -489,9 +496,10 @@ def _parse_rows(rows: list, league: SportsLeague) -> tuple:
     return parsed, dropped
 
 
-def _store_parsed(league: SportsLeague, parsed: list, now: datetime):
-    """Write each parsed event over its stored copy, or as a new one. Being in an answer is what
-    clears a game's missing mark. A game that had started when TheSportsDB first moved it keeps the
+def _store_parsed(league: SportsLeague, parsed: list, now: datetime, found: SportsFetch):
+    """Write each parsed event over its stored copy, or as a new one, which records `found`, the
+    queue row whose answer this is, as how the game was found (dev/changelog/2082). Being in an
+    answer is what clears a game's missing mark. A game that had started when TheSportsDB first moved it keeps the
     start it had before then as its previous one, whatever moves follow: a delay entered in steps
     (8:00, 9:00, 10:00, 10:30) would otherwise stop reading as a started game once the steps passed
     OFF_LIMIT, and be shifted forward over the game on the air (dev/changelog/1632)."""
@@ -501,7 +509,8 @@ def _store_parsed(league: SportsLeague, parsed: list, now: datetime):
     for fields in parsed:
         event = existing.get(fields['tsdb_id'])
         if event is None:
-            event = SportsEvent(tsdb_id=fields['tsdb_id'], league_id=league.id, first_seen=now)
+            event = SportsEvent(tsdb_id=fields['tsdb_id'], league_id=league.id, first_seen=now,
+                                found_by=found.kind, found_via=found.target)
             db.session.add(event)
         elif (fields['start_at'] and event.start_at and fields['start_at'] != event.start_at):
             if not kept_start(event):
@@ -518,15 +527,21 @@ def _recheck_left_out(league: SportsLeague, season: str, number: int, ids: list,
     """After a cut answer: the round's stored games it left out, starting within EVENT_RECHECK_DAYS,
     each get one lookup by number, so a moved time still reaches the matcher. Their missing marks are
     cleared, since a cut answer is no evidence; the lookup marks a game again if TheSportsDB has
-    really dropped it."""
+    really dropped it. A game ESPN's fresh answer lists at the same start, that a TheSportsDB answer
+    carried within AGREED_REREAD_EVERY, is not read again (DESIGN-sports-data.md 19.13,
+    dev/changelog/2082): ESPN says the game is on at that time, and the wait bounds how long a game
+    TheSportsDB really deleted goes unmarked."""
+    from .sports_espn import agreed_games
     left_out = SportsEvent.query.filter(
         SportsEvent.league_id == league.id, SportsEvent.season == season, SportsEvent.round == number,
         SportsEvent.tsdb_id.notin_(ids)).all()
     soon = now + timedelta(days=EVENT_RECHECK_DAYS)
+    agreed = agreed_games(league, left_out, load_config(), now) if left_out else set()
     for event in left_out:
         event.missing_since = None
         start = event.start_at or datetime.combine(event.local_date, time(23, 59))
-        if now - timedelta(hours=3) <= start <= soon:
+        skip = event.tsdb_id in agreed and event.last_seen is not None and now - event.last_seen < AGREED_REREAD_EVERY
+        if now - timedelta(hours=3) <= start <= soon and not skip:
             _ensure_fetch(f'event:{event.tsdb_id}', SPORTS_KIND_EVENT, league.id, now)
 
 
@@ -534,7 +549,7 @@ def _apply_round(row: SportsFetch, league: SportsLeague, answer: Answer, season:
                  settings: dict, offset: int, now: datetime):
     parsed, dropped = _parse_rows(answer.rows, league)
     ids = [e['tsdb_id'] for e in parsed]
-    _store_parsed(league, parsed, now)
+    _store_parsed(league, parsed, now, row)
     capped = len(answer.rows) >= ROUND_ROW_CAP
 
     # A smaller answer is named and deletes nothing. A stored event missing from a good answer may
@@ -670,9 +685,12 @@ def _ask_teams_next(league: SportsLeague, team_ids: set, now: datetime):
     """A row asking each team for its next game, due now, for the followed teams among `team_ids`. A row
     already waiting keeps its time: it is set for after the game its last answer named, and that game is
     the team's next. One that stopped is made due again after EMPTY_RECHECK_DAYS."""
+    from .sports_espn import covers_league
     followed = _teams_followed(league)
     wanted = {t for t in team_ids if t and (followed is None or t in followed)}
-    if not wanted:
+    # ESPN's answers list every game of the league's days, and the ones TheSportsDB left out are
+    # looked up from there (DESIGN-sports-data.md 19.13): no team is asked while they cover it.
+    if not wanted or covers_league(league, load_config(), now):
         return
     targets = {f'teamnext:{league.tsdb_id}:{t}': t for t in wanted}
     rows = {r.target: r for r in SportsFetch.query.filter(SportsFetch.target.in_(list(targets))).all()}
@@ -700,9 +718,11 @@ def _apply_team_next(row, league, answer, team_id, now):
     elsewhere = dropped.pop(WRONG_LEAGUE, 0)
     row.row_count = len(answer.rows)
     row.dropped_count = sum(dropped.values())
+    from .sports_espn import covers_league
     starts = [s for s in (_raw_start(r) for r in answer.rows) if s is not None]
     followed = _teams_followed(league)
-    again = _league_is_cut(league) and (followed is None or team_id in followed)
+    again = (_league_is_cut(league) and (followed is None or team_id in followed)
+             and not covers_league(league, load_config(), now))
     if starts and again:
         row.next_due_at = max(max(starts) + TEAM_NEXT_AFTER_START, now + TEAM_NEXT_MIN_WAIT)
     else:
@@ -710,7 +730,7 @@ def _apply_team_next(row, league, answer, team_id, now):
     if parsed:
         game = parsed[0]
         stored = SportsEvent.query.filter_by(tsdb_id=game['tsdb_id']).first() is not None
-        _store_parsed(league, parsed, now)
+        _store_parsed(league, parsed, now, row)
         _ensure_team_rows(league, parsed, now)
         said = f'Its next {sports_words.teamed(league.sport)}, {game["name"]}, was already stored.' if stored else f'Found {game["name"]}, which the schedule had left out.'
         _record_outcome(row, SPORTS_FETCH_OK, said, now)
@@ -772,7 +792,7 @@ def _apply_next(row, league, answer, settings, offset, now):
     stored = SportsEvent.query.filter_by(tsdb_id=event['tsdb_id']).first() is not None
     # Stored, so the round it names reads as the league's current one (_is_current_round) even when a
     # cut answer of that round leaves it out.
-    _store_parsed(league, [event], now)
+    _store_parsed(league, [event], now, row)
     _ensure_team_rows(league, [event], now)
     # The self-check: whatever its number, this is what finds NFL round 160 in January without a
     # list of rounds, since rounds are not consecutive (4.3). It runs for a stored event too, because
@@ -858,7 +878,7 @@ def _apply_event(row, league, answer, tsdb_id, now):
     row.row_count = len(answer.rows)
     row.dropped_count = sum(dropped.values())
     if parsed:
-        _store_parsed(league, parsed, now)
+        _store_parsed(league, parsed, now, row)
         _ensure_team_rows(league, parsed, now)
         _record_outcome(row, SPORTS_FETCH_OK, '', now)
         return
@@ -876,14 +896,15 @@ def _apply_event(row, league, answer, tsdb_id, now):
 
 
 def _apply_search(row, league, answer, name, now):
-    """One game the guide names, by its name on TheSportsDB. Asked once: not found stays an answer."""
+    """One game the guide names or ESPN lists, by its name on TheSportsDB. Asked once: not found stays
+    an answer."""
     row.next_due_at = None
     parsed, dropped = _parse_rows(answer.rows, league)
     elsewhere = dropped.pop(WRONG_LEAGUE, 0)
     row.row_count = len(answer.rows)
     row.dropped_count = sum(dropped.values())
     if parsed:
-        _store_parsed(league, parsed, now)
+        _store_parsed(league, parsed, now, row)
         _ensure_team_rows(league, parsed, now)
         _record_outcome(row, SPORTS_FETCH_OK, f'Found {parsed[0]["name"]}.', now)
         return
@@ -942,8 +963,15 @@ def queue_guide_lookups(league_id: int, wants: list, now: datetime) -> int:
     exists is never made due again, so "not found" stays an answer. By day, never by season: two
     teams can meet several times a season, and a search by season finds whichever one it likes
     (dev/changelog/1550). Only for a followed league. Returns how many were queued."""
+    from .sports_espn import handled_pairs
     league = db.session.get(SportsLeague, league_id)
     followed = SportsFollow.query.filter_by(league_id=league_id).first() is not None
+    if league is not None:
+        # A pair ESPN lists on that day is stored already (tied) or looked up from ESPN's list, one call
+        # with the order and the day known (DESIGN-sports-data.md 19.13). Every other listing is looked
+        # up as before, whatever ESPN covers.
+        handled = handled_pairs(league, load_config(), now)
+        wants = [w for w in wants if (w[0], frozenset(w[1:])) not in handled]
     targets = {f'search:{league.tsdb_id}:{day}:{home}:{away}' for day, home, away in wants} if league else set()
     if not (followed and targets):
         db.session.rollback()
@@ -973,8 +1001,9 @@ def _is_day(when: str) -> bool:
 
 def search_parts(target: str) -> tuple:
     """(day or season, home tsdb id, away tsdb id) from a `search:<league>:<day>:<home>:<away>`
-    target. Neither a day nor a season holds a colon."""
-    _, _, when, home, away = target.split(':')
+    target, or an `espnsearch:` one with ESPN's game id after them. Neither a day, a season nor an id
+    holds a colon."""
+    _, _, when, home, away = target.split(':')[:5]
     return when, int(home), int(away)
 
 
@@ -1000,7 +1029,7 @@ def _call_for(kind: str, target: str, tsdb_league_id: int) -> Answer:
         return _call('lookupevent', {'id': parts[1]}, 'events')
     if kind == SPORTS_KIND_TEAM_NEXT:
         return _call('eventsnext', {'id': parts[2]}, 'events')
-    if kind == SPORTS_KIND_SEARCH:
+    if kind in SEARCH_KINDS:
         when, name = _search_teams(target)
         db.session.rollback()  # holds no read transaction across the outbound call
         # TheSportsDB's own spelling of a name in a URL: underscores for spaces. The key is `event`,
@@ -1128,7 +1157,7 @@ def _apply_answer(fetch_id: int, answer: Answer, settings: dict, now: datetime):
             _apply_team(row, answer, int(row.target.split(':')[1]), now)
         elif row.kind == SPORTS_KIND_EVENT:
             _apply_event(row, league, answer, int(row.target.split(':')[1]), now)
-        elif row.kind == SPORTS_KIND_SEARCH:
+        elif row.kind in SEARCH_KINDS:
             _apply_search(row, league, answer, _search_teams(row.target)[1], now)
         elif row.kind == SPORTS_KIND_TEAM_NEXT:
             _apply_team_next(row, league, answer, int(row.target.split(':')[2]), now)
