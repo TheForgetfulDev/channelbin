@@ -14,7 +14,7 @@ from sqlalchemy import func, or_
 from . import channel_avoids, db, game_check, sports_espn, sports_match, sports_skips, sports_words
 from .database import (
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
-    SPORTS_FETCH_CHANGED, SPORTS_FETCH_SHRUNK, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
+    SPORTS_FETCH_CHANGED, SPORTS_FETCH_SHRUNK, SPORTS_KIND_ESPN_SEARCH, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
     SPORTS_KIND_TEAM, SPORTS_KIND_TEAM_NEXT,
     SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_STRONG, EPGEntry, SportsEvent, SportsFetch, SportsFollow, SportsLeague, SportsLeagueCategory, SportsState, SportsTeam,
 )
@@ -22,7 +22,7 @@ from .config import load_config
 from .sports_times import QUALITY_FORMAT, Rules
 from .fmt_utils import counted, fmt_duration_phrase, join_labels, length_words, plural
 from .sports_data import (
-    MISSING_KEEP_DAYS, ONE_GAME_KINDS, ROUND_ROW_CAP, SHIPPED_LEAGUES, search_parts, _settings, capped_spans, event_game_name, event_shape_is_matchup,
+    MISSING_KEEP_DAYS, ONE_GAME_KINDS, ROUND_ROW_CAP, SEARCH_KINDS, SHIPPED_LEAGUES, search_parts, _settings, capped_spans, event_game_name, event_shape_is_matchup,
     is_followed, link_has_time, queue_line, seconds_until_call, still_ahead, _is_day,
 )
 from .tz_utils import ago, date_label, day_label, format_local, get_display_tz, is_24h, to_local, to_naive_utc
@@ -556,6 +556,10 @@ def _update_row(fetch, rounds, one, many, now, tz, h24, teams=None, games=None) 
         what = f'A {one} from your guide, looked up by name'
         _season, home, away = search_parts(fetch.target)
         sub = f'{(teams or {}).get(away, away)} at {(teams or {}).get(home, home)}'
+    elif fetch.kind == SPORTS_KIND_ESPN_SEARCH:
+        what = f"A {one} ESPN lists, looked up by name"
+        _day, home, away = search_parts(fetch.target)
+        sub = f'{(teams or {}).get(away, away)} at {(teams or {}).get(home, home)}'
     elif fetch.kind == SPORTS_KIND_TEAM_NEXT:
         what = f"A team's next {one}"
         team = int(fetch.target.split(':')[2])
@@ -608,7 +612,7 @@ def _coming_lookups(fetches, now: datetime) -> list:
     day and is left out too."""
     today = now.date().isoformat()
     return [f for f in fetches
-            if f.kind != SPORTS_KIND_SEARCH or (_is_day(search_parts(f.target)[0]) and search_parts(f.target)[0] >= today)]
+            if f.kind not in SEARCH_KINDS or (_is_day(search_parts(f.target)[0]) and search_parts(f.target)[0] >= today)]
 
 
 def _cut_notice(fetches, rounds, one, many, teams, now: datetime) -> tuple | None:
@@ -641,7 +645,10 @@ def _cut_notice(fetches, rounds, one, many, teams, now: datetime) -> tuple | Non
         # eventsnext sends one game, so a team is asked again after each game it plays (dev/changelog/1553).
         named = sum(1 for f in asked if _found(f))
         text += (f' ChannelBin asked {counted(len(asked), "team")} for its next {one}, and {named} named one in '
-                 f'this league. Each is asked again after that {one}, so the one after it is found before it starts.')
+                 f'this league.')
+        if any(f.next_due_at is not None for f in asked):
+            # A team is not asked again while ESPN's answers cover the league (DESIGN-sports-data.md 19.13).
+            text += f' Each is asked again after that {one}, so the one after it is found before it starts.'
     reread = [f for f in fetches if f.kind == SPORTS_KIND_EVENT and f.last_at is not None]
     waiting = sum(1 for f in fetches if f.kind in ONE_GAME_KINDS and f.last_at is None)
     pairs = _lookups_by_game(fetches)

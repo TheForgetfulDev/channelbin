@@ -22,8 +22,8 @@ from tests.support.seed import stream_of as _stream_of  # noqa: E402
 from app import admission, db, sports_data, sports_match, sports_skips, sports_times  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (  # noqa: E402
-    EPGEntry, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK,
-    SportsEvent, SportsLeague, SportsLeagueCategory, SportsMatch, SportsState, SportsTeam,
+    EPGEntry, SPORTS_AIRING_FIRST, SPORTS_KIND_EVENT, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK,
+    SportsEvent, SportsFetch, SportsLeague, SportsLeagueCategory, SportsMatch, SportsState, SportsTeam,
 )
 
 NOW = datetime(2099, 11, 8, 12, 0)
@@ -890,7 +890,9 @@ class StartedGameMovedTests(MatchCase):
         league = db.session.get(SportsLeague, self.football.id)
         for step in range(1, 5):
             seen = KICKOFF + timedelta(minutes=15 + 30 * (step - 1))
-            _store_parsed(league, [{'tsdb_id': self.event.tsdb_id, 'start_at': KICKOFF + timedelta(minutes=30 * step)}], seen)
+            reread = SportsFetch(kind=SPORTS_KIND_EVENT, target=f'event:{self.event.tsdb_id}')
+            _store_parsed(league, [{'tsdb_id': self.event.tsdb_id, 'start_at': KICKOFF + timedelta(minutes=30 * step)}], seen,
+                          reread)
             db.session.commit()
             self.run_match(now=seen + timedelta(minutes=5))
         event = db.session.get(SportsEvent, self.event.id)
