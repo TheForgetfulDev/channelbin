@@ -153,7 +153,7 @@ class PageTests(_Rig):
 
     @staticmethod
     def _bar(html):
-        start = html.index('<div class="mobile-actbar">')
+        start = html.index('<div class="page-actbar">')
         bar = html[start:html.index('<div id="status-strip-slot">', start)]
         menu_at = bar.index('<div class="menu-wrap">')
         return bar[:menu_at], bar[menu_at:]
@@ -275,18 +275,21 @@ class PageTests(_Rig):
         html = self._page(self._rec(output_path=self._file('kept.ts')))
         self.assertNotIn('data-act="retry-convert"', html)
 
-    def test_phone_bar_on_a_finished_recording_is_play_and_delete(self):
+    def test_phone_bar_on_a_finished_recording_is_play_and_download(self):
+        """Delete is in the menu on a phone too, as on a desktop (mockup 102, dev/changelog/2084)."""
         html = self._page(self._rec(output_path=os.path.join(self.dvr, 'a.mp4')))
         bar, kebab = self._bar(html)
-        self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), ['play', 'delete'])
+        self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), ['play', 'download'])
         self.assertNotIn('Record again', bar)
         self.assertIn('Record again', kebab)
-        self.assertIn('data-act="download"', kebab)
+        self.assertIn('data-act="delete"', kebab)
 
-    def test_phone_bar_with_nothing_to_play_is_delete_alone(self):
+    def test_phone_bar_with_nothing_to_play_is_record_again(self):
         bar, kebab = self._bar(self._page(self._rec(status='ABORTED', output_path=None)))
-        self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), ['delete'])
-        self.assertIn('Record again', kebab)
+        self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), [])
+        self.assertIn('Record again', bar)
+        self.assertNotIn('Record again', kebab)
+        self.assertIn('data-act="delete"', kebab)
 
     def test_phone_bar_with_a_retry_promoted_keeps_retry_and_play(self):
         """The bar holds two of retry, Play, Delete in that order; Delete goes to the kebab."""
@@ -302,9 +305,9 @@ class PageTests(_Rig):
         self.assertIn('data-act="download"', html)
         self.assertIn('data-act="play"', html)
         bar, kebab = self._bar(html)
-        # The phone bar keeps its two recovery actions; Play waits in the kebab.
-        self.assertNotIn('data-act="play"', bar)
-        self.assertIn('data-act="play"', kebab)
+        # The recovery action leads the bar and Play sits beside it; Delete is in the kebab.
+        self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), ['retry-convert', 'play'])
+        self.assertIn('data-act="delete"', kebab)
 
     def test_failed_recording_without_a_kept_file_offers_no_play(self):
         html = self._page(self._rec(status='FAILED', output_path=os.path.join(self.dvr, 'gone.ts')))

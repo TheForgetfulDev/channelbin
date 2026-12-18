@@ -16,6 +16,7 @@ ffmpeg is never started here: preview.start_file_playback is replaced by a recor
 arguments. tests/test_preview.py::FollowerTests runs the real follower.
 """
 import os
+import re
 import sys
 import time
 import unittest
@@ -138,22 +139,27 @@ class PageTests(_Rig):
 
     @staticmethod
     def _bar(html):
-        start = html.index('<div class="mobile-actbar">')
+        start = html.index('<div class="page-actbar">')
         bar = html[start:html.index('<div id="status-strip-slot">', start)]
         menu_at = bar.index('<div class="menu-wrap">')
         return bar[:menu_at], bar[menu_at:]
 
-    def test_live_header_offers_play_and_the_phone_kebab_leads_with_it(self):
-        """The phone bar's two slots stay Pause/Resume and Stop (DESIGN.md 9.5)."""
-        for status in ('IN_PROGRESS', 'PAUSED', 'RETRYING'):
+    def test_live_header_offers_play_and_the_phone_bar_or_its_kebab_has_it(self):
+        """One list per state (app/recording_page.py): the header offers Play, and the upright
+        phone's bar holds the main button and the next two, the rest leading its menu
+        (dev/changelog/2085)."""
+        bars = {'IN_PROGRESS': ['stop', 'play', 'extend'], 'PAUSED': ['resume', 'stop', 'extend'],
+                'RETRYING': ['stop', 'play']}
+        for status, want in bars.items():
             with self.subTest(status=status):
                 html = self._page(self._rec(status=status, segments=[(0, 60, None)]))
-                head = html[html.index('<div class="dh-actions">'):html.index('<div class="mobile-actbar">')]
+                head = html[html.index('<div class="ph-acts">'):html.index('<div class="page-actbar">')]
                 self.assertIn('data-act="play"', head)
                 self.assertNotIn('data-act="download"', html)
                 bar, kebab = self._bar(html)
-                self.assertNotIn('data-act="play"', bar)
-                self.assertLess(kebab.index('data-act="play"'), kebab.index('class="sep"'))
+                self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), want)
+                if 'play' not in want:
+                    self.assertLess(kebab.index('data-act="play"'), kebab.index('class="sep"'))
 
     def test_mpeg2_capture_still_shows_play_which_says_why(self):
         html = self._page(self._rec(segments=[(0, 60, None)], vcodec='mpeg2video'))

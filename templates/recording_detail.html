@@ -1,362 +1,154 @@
 {% extends "base.html" %}
-{% from '_macros.html' import csrf_field, status_badge, channel_pill, account_pill, stat_row, history_chips, record_dialog_config %}
+{% from '_macros.html' import csrf_field, status_badge, channel_pill, account_pill, stat_row, history_chips, record_dialog_config, page_head, page_about, customize_btn, icon_tile, logo_tile %}
 {% block title %}{{ rec.name }} - ChannelBin{% endblock %}
-{% block main_class %}detail-page{% endblock %}
 
 {% block content %}
-<a class="back" href="{{ url_for('recordings.index') }}">{{ icon('back') }} Recordings</a>
+{#- ── The page's buttons (app/recording_page.py::page_actions): one list per state, drawn in
+    the header on a desktop and on a phone held sideways, and in the bar above the tab bar on an
+    upright phone (design/standard.md 4.1, mockup 102). Every button keeps its data-act, so the
+    handlers below are delegated on document and survive the 15s swap of #detail-head-slot. -#}
+{% macro act_btn(k, primary=false) -%}
+{%- set A = {
+  'stop': ('stop', 'Stop', 'End the recording now, for good.&#10;Capture stops and what was captured is joined into the final file.&#10;It cannot be resumed.'),
+  'play': ('play', 'Play', 'Watch the recording: as it is captured while it records, or the finished file. A finished file is opened only when you press this, since it may be on storage that is asleep.'),
+  'extend': ('time', '+30 min', 'Push the stop time 30 minutes later.'),
+  'pause': ('pause', 'Pause', 'Pause capturing, keep the recording open.&#10;ffmpeg stops and the connection slot is freed; Resume later.&#10;The paused span becomes a gap in the output.'),
+  'resume': ('resume', 'Resume', none),
+  'edit': ('edit-recording', 'Edit schedule', none),
+  'cancel-convert': ('stop', 'Cancel conversion', none),
+  'cancel-analysis': ('stop', 'Cancel processing', none),
+  'retry-convert': ('refresh', 'Retry conversion', none),
+  'retry-convert-gaps': ('refresh', 'Retry conversion', none),
+  'retry-concat': ('refresh', 'Retry join', none),
+  'download': ('download', 'Download', 'Check the file is still there, then download it.'),
+} -%}
+{%- set danger = k in ('cancel-convert', 'cancel-analysis') -%}
+{%- set cls = 'btn' ~ (' btn-danger' if danger else (' btn-primary' if primary else '')) -%}
+{%- if k == 'again' -%}
+<a class="{{ cls }}" href="{{ find_airing_url }}">{{ icon('record-again') }} Record again</a>
+{%- elif k in A -%}
+{%- set a = A[k] -%}
+<button type="button" class="{{ cls }}{{ ' tip-plain' if a[2] }}" data-act="{{ k }}"{% if a[2] %} data-tip="{{ a[2] | safe }}"{% endif %}>{{ icon(a[0]) }} {{ a[1] }}</button>
+{%- endif -%}
+{%- endmacro %}
+{% macro act_item(k) -%}
+{%- set L = {
+  'stop': 'Stop', 'play': 'Play', 'extend': '+30 min', 'pause': 'Pause', 'resume': 'Resume',
+  'edit': 'Edit schedule', 'switch': 'Switch channel...', 'block': 'Block accounts...',
+  'download': 'Download file', 'retry-convert': 'Retry conversion', 'retry-convert-gaps': 'Retry conversion',
+  'retry-concat': 'Retry join', 'cancel-convert': 'Cancel conversion', 'cancel-analysis': 'Cancel processing',
+} -%}
+{%- set D = {'abort': 'Abort (discard segments)', 'cancel': 'Cancel recording', 'delete': 'Delete recording'} -%}
+{%- if k == '-' %}<div class="sep"></div>
+{%- elif k == 'find' %}<a href="{{ find_airing_url }}">Find another airing</a>
+{%- elif k == 'again' %}<a href="{{ find_airing_url }}">Record again</a>
+{%- elif k == 'logs' %}<a href="{{ url_for('logs.logs_page') }}">View log lines</a>
+{%- elif k == 'url' %}<button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
+{%- elif k == 'path' %}<button class="menu-item" data-copy="{{ rec.output_path }}">Copy output path</button>
+{%- elif k in D %}<button class="menu-item danger" data-act="{{ 'delete' if k == 'delete' else k }}">{{ D[k] }}</button>
+{%- elif k in L %}<button class="menu-item" data-act="{{ k }}">{{ L[k] }}</button>
+{%- endif -%}
+{%- endmacro %}
+{% macro act_menu(keys, extra_cls='') -%}
+<div class="menu-wrap">
+  <button type="button" class="btn btn-icon" data-menu aria-label="More for this recording">{{ icon('more') }}</button>
+  <div class="menu{{ ' ' ~ extra_cls if extra_cls }}">{% for k in keys %}{{ act_item(k) }}{% endfor %}</div>
+</div>
+{%- endmacro %}
+{#- A big number (design/standard.md 4.6). `vid` names the number's element where the page keeps
+    it current itself (the live capture's, from the same stream as the banner). -#}
+{% macro tile(ic, tone, label, value, sub, warn=false, tip=none, vid=none, attrs='') -%}
+<div class="mtile{{ ' warn' if warn }}{{ ' tip-plain' if tip }}"{% if tip %} data-tip="{{ tip }}"{% endif %}{{ attrs | safe }}>{{ icon_tile(ic, tone) }}<div class="m-k">{{ label }}</div><div class="m-v"{% if vid %} id="{{ vid }}"{% endif %}>{{ value }}</div><div class="m-s">{{ sub }}</div></div>
+{%- endmacro %}
 
-{# ── Header (DESIGN.md 3.8/3.10): h1 + badge + pills; contextual actions right.
-   The whole slot is swapped by the 15s auto-refresh, so action handlers below
-   are delegated on document, never bound per element. #}
+{# ── Header (design/standard.md 4.1): the back link, the channel's logo on the large tile, the
+   title with the chips under it, the window on one line; the state's buttons on the right.
+   The whole slot is swapped by the 15s auto-refresh. #}
 <div id="detail-head-slot">
-<div class="detail-head">
-  <div>
-    <h1>{{ rec.name }}</h1>
-    <div class="dh-meta">
-      <span id="status-badge" data-status="{{ rec.status }}">{{ status_badge(row.badge_class, row.badge_label, pulse=row.badge_pulse, lg=true) }}</span>
-      {#- Words here, where the list has a column heading to lean on and this page has none:
-          a bare green check beside the status read as nothing at all. -#}
-      {% if row.health.tip %}<span class="h-mini {{ row.health.cls }} tip-plain" data-tip="{{ row.health.tip }}">{% if row.health.icon %}{{ icon(row.health.icon) }} {% endif %}{{ row.health.text or row.health.label }}{% if row.health.score is not none %} · {{ row.health.score }}/100{% endif %}</span>
-      {% else %}<span class="h-mini na">-</span>{% endif %}
-      {% if row.pill %}{{ channel_pill(row.pill.label, row.pill.url, logo_url=row.pill.logo_url, initials=row.pill.initials, acct_color=row.pill.acct_color) }}{% endif %}
-      {% if row.member_pill %}{{ channel_pill(row.member_pill.label, row.member_pill.url, logo_url=row.member_pill.logo_url, initials=row.member_pill.initials, acct_color=row.member_pill.acct_color, tip=row.member_pill.tip) }}{% endif %}
-      {% for acct in distinct_accounts %}{{ account_pill(acct.name, url_for('accounts.account_detail', account_id=acct.id), acct.color, tip='Recorded via account "' ~ acct.name ~ '" - click for the account page.') }}{% endfor %}
-      {% if made_by_rule %}
-      {# dev/changelog/1189. Cancelling a rule's recording sticks: the rule's ledger keeps the
-         decision, so the tooltip says so where the cancel is offered. #}
-      <a class="tip-plain" href="{{ made_by_rule.url }}"
-         data-tip="Made by an auto-record rule.&#10;Cancelling it here sticks: the rule does not schedule this program again.">Scheduled by rule {{ made_by_rule.name }} {{ icon('forward') }}</a>
-      {% endif %}
-    </div>
-  </div>
-  <div class="dh-actions">
-    {% if rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED) %}
-      {#- Watching the capture as it is written, or what was captured before a pause
-          (dev/changelog/1316). -#}
-      {% if play_offer.play %}<button class="btn tip-plain" data-act="play" data-tip="Watch this recording as it is captured, or skip back into what it has so far.">Play</button>{% endif %}
-      {% if rec.status == REC_STATUS.PAUSED %}
-      <button class="btn" data-act="resume">{{ icon('resume') }} Resume</button>
-      {% else %}
-      <button class="btn tip-plain" data-act="extend" data-tip="Push the stop time 30 minutes later.">+30 min</button>
-      <button class="btn tip-plain" data-act="pause" data-tip="Pause capturing, keep the recording open.&#10;ffmpeg stops and the connection slot is freed; Resume later.&#10;The paused span becomes a gap in the output.">{{ icon('pause') }} Pause</button>
-      {% if rec.group_id %}
-      {# A group recording only: the Switch channel dialog (static/js/recording-switch.js,
-         dev/changelog/1254). "Channel", not "member" - a group's member is a channel
-         everywhere but on the group's own page. #}
-      <button class="btn tip-plain" data-act="switch" data-tip="Move this recording to another channel in the group now.&#10;You pick the channel; the recording carries on from it.">Switch channel</button>
-      {% endif %}
-      {% endif %}
-      <button class="btn btn-danger tip-plain" data-act="stop" data-tip="End the recording now, for good.&#10;Capture stops and the segments are joined into the final file.&#10;Can't be resumed.">{{ icon('stop') }} Stop</button>
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <button class="menu-item" data-act="block">Block accounts...</button>
-          <div class="sep"></div>
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <a href="{{ find_airing_url }}">Find another airing</a>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="abort">Abort (discard segments)</button>
-        </div>
-      </div>
-    {% elif rec.status == REC_STATUS.RETRYING %}
-      {% if play_offer.play %}<button class="btn tip-plain" data-act="play" data-tip="Watch what was captured before the stream dropped.">Play</button>{% endif %}
-      <button class="btn btn-danger tip-plain" data-act="stop" data-tip="End the recording now, for good.&#10;Whatever was captured before the retry is joined into the final file.&#10;Can't be resumed.">{{ icon('stop') }} Stop</button>
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <button class="menu-item" data-act="block">Block accounts...</button>
-          <div class="sep"></div>
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <a href="{{ find_airing_url }}">Find another airing</a>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="abort">Abort (discard segments)</button>
-        </div>
-      </div>
-    {% elif rec.status == REC_STATUS.SCHEDULED %}
-      <button class="btn" onclick="openEditModal()">Edit schedule</button>
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <a href="{{ find_airing_url }}">Find another airing</a>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="cancel">Cancel recording</button>
-        </div>
-      </div>
-    {% elif rec.status == REC_STATUS.FAILED %}
-      {# Recovery outranks re-recording whenever there is something on disk to recover
-         from. Buried in the kebab, the only visible action on a recording that had
-         finished capturing was "Record again", which re-records what the box already
-         has (dev/docs/BUGS.md 2026-08-24). Both stay visible - Record again is still the
-         right call when the recovery attempt is not the one you want. #}
-      {#- recover_act is decided once in the route (dev/changelog/990). -#}
-      {% if recover_act == 'retry-convert' %}
-      <button class="btn btn-primary" data-act="retry-convert">Retry conversion</button>
-      {% elif recover_act == 'retry-concat' %}
-      <button class="btn btn-primary" data-act="retry-concat">Retry join</button>
-      {% endif %}
-      {#- A kept .ts plays through the preview pipeline (dev/changelog/1314). -#}
-      {% if play_offer.play %}<button class="btn" data-act="play">Play</button>{% endif %}
-      <a class="btn" href="{{ find_airing_url }}">{{ icon('record-again') }} Record again</a>
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          {% if rec.output_path %}<button class="menu-item" data-copy="{{ rec.output_path }}">Copy output path</button>{% endif %}
-          {% if play_offer.download %}<button class="menu-item" data-act="download">Download file</button>{% endif %}
-          {% if not ts_source_available and not segment_files_on_disk %}
-          <button class="menu-item" data-act="retry-concat">Retry join</button>
-          {% endif %}
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="delete">Delete recording</button>
-        </div>
-      </div>
-    {% elif rec.status in (REC_STATUS.COMPLETED, REC_STATUS.ABORTED) %}
-      {% if gaps_retry %}<button class="btn btn-primary" data-act="retry-convert-gaps">Retry conversion</button>{% endif %}
-      {#- A cancelled row whose joined .ts was kept promotes the conversion the strip tells
-          the user to run, the way the FAILED header promotes recovery - the kebab was the
-          only place it lived (dev/changelog/1247). recover_act is 'retry-convert' or nothing
-          on an ABORTED row. -#}
-      {% if recover_act == 'retry-convert' %}<button class="btn btn-primary" data-act="retry-convert">Retry conversion</button>{% endif %}
-      {#- Play is the page's main action on a finished recording, unless a retry is promoted
-          beside it (dev/changelog/1312). Offered from the row alone: the file is first
-          touched when it is clicked. -#}
-      {% if play_offer.play %}<button class="btn{{ '' if (gaps_retry or recover_act == 'retry-convert') else ' btn-primary' }}" data-act="play">Play</button>{% endif %}
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <a href="{{ find_airing_url }}">Record again</a>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          {% if rec.output_path %}<button class="menu-item" data-copy="{{ rec.output_path }}">Copy output path</button>{% endif %}
-          {% if play_offer.download %}<button class="menu-item" data-act="download">Download file</button>{% endif %}
-          {% if ts_source_available and recover_act != 'retry-convert' %}<button class="menu-item" data-act="retry-convert">Retry conversion</button>{% endif %}
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="delete">Delete recording</button>
-        </div>
-      </div>
-    {% elif rec.status in (REC_STATUS.CONCATENATING, REC_STATUS.ANALYZING, REC_STATUS.CONVERTING) %}
-      {#- CONCATENATING offers no cancel: that step is unreachable from here and is the one
-          that makes the file. ANALYZING does, because the file is already whole on disk by
-          then and the work still running only reads it (dev/changelog/867). -#}
-      {% if rec.status == REC_STATUS.CONVERTING %}<button class="btn btn-danger" data-act="cancel-convert">{{ icon('stop') }} Cancel conversion</button>{% endif %}
-      {% if rec.status == REC_STATUS.ANALYZING %}<button class="btn btn-danger" data-act="cancel-analysis">{{ icon('stop') }} Cancel processing</button>{% endif %}
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu">
-          <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-          <button class="menu-item" data-secs-open>Customize sections...</button>
-          <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-          {% if rec.status == REC_STATUS.CONCATENATING %}<button class="menu-item" data-act="retry-concat">Retry join</button>{% endif %}
-          {% if rec.status == REC_STATUS.CONVERTING and ts_source_available %}<button class="menu-item" data-act="retry-convert">Retry conversion</button>{% endif %}
-        </div>
-      </div>
-    {% else %}
-      {# unknown status: log-visible, no actions offered #}
-      <div class="menu-wrap">
-        <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-        <div class="menu"><a href="{{ url_for('logs.logs_page') }}">View log lines</a></div>
-      </div>
-    {% endif %}
-  </div>
-</div>
-{# ── Mobile sticky bottom action bar (DESIGN.md 9.5) - supersedes the header action
-   group above at ≤960px; real buttons for the primary action(s), kebab holds
-   everything else. Same data-act/data-copy/onclick attributes as the header above,
-   so the existing delegated (document-level) handlers cover these buttons too with
-   no extra JS - every status gets an explicit branch, matching .dh-actions above. #}
-<div class="mobile-actbar">
-  {% if rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED) %}
-    <button class="btn tip-plain" data-act="extend" data-tip="Push the stop time 30 minutes later.">+30 min</button>
-    {% if rec.status == REC_STATUS.PAUSED %}
-    <button class="btn" data-act="resume">{{ icon('resume') }} Resume</button>
-    {% else %}
-    <button class="btn" data-act="pause">{{ icon('pause') }} Pause</button>
-    {% endif %}
-    <button class="btn btn-danger" data-act="stop">{{ icon('stop') }} Stop</button>
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        {#- The bar's two slots stay Pause/Resume and Stop (DESIGN.md 9.5); Play leads the
-            kebab (dev/changelog/1316). -#}
-        {% if play_offer.play %}<button class="menu-item" data-act="play">Play</button>{% endif %}
-        {% if rec.status == REC_STATUS.IN_PROGRESS and rec.group_id %}
-        <button class="menu-item" data-act="switch">Switch channel...</button>
-        {% endif %}
-        <button class="menu-item" data-act="block">Block accounts...</button>
-        <div class="sep"></div>
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <a href="{{ find_airing_url }}">Find another airing</a>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="abort">Abort (discard segments)</button>
-      </div>
-    </div>
-  {% elif rec.status == REC_STATUS.RETRYING %}
-    <button class="btn btn-danger" data-act="stop">{{ icon('stop') }} Stop</button>
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        {% if play_offer.play %}<button class="menu-item" data-act="play">Play</button>{% endif %}
-        <button class="menu-item" data-act="block">Block accounts...</button>
-        <div class="sep"></div>
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <a href="{{ find_airing_url }}">Find another airing</a>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="abort">Abort (discard segments)</button>
-      </div>
-    </div>
-  {% elif rec.status == REC_STATUS.SCHEDULED %}
-    <button class="btn" onclick="openEditModal()">Edit schedule</button>
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <a href="{{ find_airing_url }}">Find another airing</a>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="cancel">Cancel recording</button>
-      </div>
-    </div>
-  {% elif rec.status == REC_STATUS.FAILED %}
-    {# Mirrors the desktop header's promotion, within the bar's two-button budget (9.5):
-       when there is something to recover, Delete steps back into the kebab rather than
-       the recovery action staying hidden behind it. #}
-    {% if recover_act %}
-    <button class="btn btn-primary" data-act="{{ recover_act }}">{{ 'Retry conversion' if recover_act == 'retry-convert' else 'Retry join' }}</button>
-    {% endif %}
-    <a class="btn" href="{{ find_airing_url }}">{{ icon('record-again') }} Record again</a>
-    {% if not recover_act %}<button class="btn btn-danger" data-act="delete">Delete</button>{% endif %}
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        {% if rec.output_path %}<button class="menu-item" data-copy="{{ rec.output_path }}">Copy output path</button>{% endif %}
-        {% if play_offer.play %}<button class="menu-item" data-act="play">Play</button>{% endif %}
-        {% if play_offer.download %}<button class="menu-item" data-act="download">Download file</button>{% endif %}
-        {% if not recover_act %}
-        {% if not ts_source_available and not segment_files_on_disk %}<button class="menu-item" data-act="retry-concat">Retry join</button>{% endif %}
-        {% else %}
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="delete">Delete recording</button>
-        {% endif %}
-      </div>
-    </div>
-  {% elif rec.status in (REC_STATUS.COMPLETED, REC_STATUS.ABORTED) %}
-    {#- The bar holds two of, in this order: a promoted retry (a kept source to convert again
-        from, as on a FAILED row - dev/changelog/1247), Play, Delete. What does not fit goes
-        to the kebab. Record again lives in the kebab: re-recording a finished program is
-        rare, and with it in the bar a first-time tester read the red Delete beside it as
-        the page's main action (DESIGN.md 9.5, dev/changelog/1312). -#}
-    {% set promoted_retry = 'retry-convert-gaps' if gaps_retry else ('retry-convert' if recover_act == 'retry-convert' else none) %}
-    {% set delete_in_bar = not (promoted_retry and play_offer.play) %}
-    {% if promoted_retry %}<button class="btn btn-primary" data-act="{{ promoted_retry }}">Retry conversion</button>{% endif %}
-    {% if play_offer.play %}<button class="btn{{ '' if promoted_retry else ' btn-primary' }}" data-act="play">Play</button>{% endif %}
-    {% if delete_in_bar %}<button class="btn btn-danger" data-act="delete">Delete</button>{% endif %}
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <a href="{{ find_airing_url }}">Record again</a>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        {% if rec.output_path %}<button class="menu-item" data-copy="{{ rec.output_path }}">Copy output path</button>{% endif %}
-        {% if play_offer.download %}<button class="menu-item" data-act="download">Download file</button>{% endif %}
-        {% if ts_source_available and promoted_retry != 'retry-convert' %}<button class="menu-item" data-act="retry-convert">Retry conversion</button>{% endif %}
-        {% if not delete_in_bar %}
-        <div class="sep"></div>
-        <button class="menu-item danger" data-act="delete">Delete recording</button>
-        {% endif %}
-      </div>
-    </div>
-  {% elif rec.status in (REC_STATUS.CONCATENATING, REC_STATUS.ANALYZING, REC_STATUS.CONVERTING) %}
-    {% if rec.status == REC_STATUS.CONVERTING %}<button class="btn btn-danger" data-act="cancel-convert">{{ icon('stop') }} Cancel conversion</button>{% endif %}
-    {% if rec.status == REC_STATUS.ANALYZING %}<button class="btn btn-danger" data-act="cancel-analysis">{{ icon('stop') }} Cancel processing</button>{% endif %}
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up">
-        <a href="{{ url_for('logs.logs_page') }}">View log lines</a>
-        <button class="menu-item" data-secs-open>Customize sections...</button>
-        <button class="menu-item" data-copy="{{ rec.url }}">Copy stream URL</button>
-        {% if rec.status == REC_STATUS.CONCATENATING %}<button class="menu-item" data-act="retry-concat">Retry join</button>{% endif %}
-        {% if rec.status == REC_STATUS.CONVERTING and ts_source_available %}<button class="menu-item" data-act="retry-convert">Retry conversion</button>{% endif %}
-      </div>
-    </div>
-  {% else %}
-    {# unknown status: log-visible, no actions offered - matches .dh-actions above #}
-    <div class="menu-wrap">
-      <button class="btn btn-icon" data-menu>{{ icon('more') }}</button>
-      <div class="menu pop-up"><a href="{{ url_for('logs.logs_page') }}">View log lines</a></div>
-    </div>
+{%- set pill = row.member_pill or row.pill %}
+{%- set head_mark %}{{ logo_tile(pill.logo_url if pill else none, pill.initials if pill else rec.name[:2] | upper, 'lg') }}{% endset %}
+{%- set head_chips %}
+  <span id="status-badge" data-status="{{ rec.status }}">{{ status_badge(row.badge_class, row.badge_label, pulse=row.badge_pulse) }}</span>
+  {#- Words here, where the list has a column heading to lean on and this page has none:
+      a bare green check beside the status read as nothing at all. -#}
+  {% if row.health.tip %}<span class="h-mini {{ row.health.cls }} tip-plain" data-tip="{{ row.health.tip }}">{% if row.health.icon %}{{ icon(row.health.icon) }} {% endif %}{{ row.health.text or row.health.label }}{% if row.health.score is not none %} · {{ row.health.score }}/100{% endif %}</span>{% endif %}
+  {% if row.pill %}{{ channel_pill(row.pill.label, row.pill.url, logo_url=row.pill.logo_url, initials=row.pill.initials, acct_color=row.pill.acct_color) }}{% endif %}
+  {% if row.member_pill %}{{ channel_pill(row.member_pill.label, row.member_pill.url, logo_url=row.member_pill.logo_url, initials=row.member_pill.initials, acct_color=row.member_pill.acct_color, tip=row.member_pill.tip) }}{% endif %}
+  {% for acct in distinct_accounts %}{{ account_pill(acct.name, url_for('accounts.account_detail', account_id=acct.id), acct.color, tip='Recorded via account "' ~ acct.name ~ '" - click for the account page.') }}{% endfor %}
+  {% if made_by_rule %}
+  {#- dev/changelog/1189. Cancelling a rule's recording sticks: the rule's ledger keeps the
+      decision, so the tooltip says so where the cancel is offered. -#}
+  <a class="ch-pill tip-plain" data-rule-chip href="{{ made_by_rule.url }}"
+     data-tip="Scheduled by the auto-record rule {{ made_by_rule.name }}.&#10;Cancelling it here sticks: the rule does not schedule this program again.">{{ icon('nav-auto-record') }} {{ made_by_rule.name }}</a>
   {% endif %}
+{%- endset %}
+{% call page_head(rec.name, lede=window_line, back=(url_for('recordings.index'), 'Recordings'), id='rec-head', mark=head_mark, chips=head_chips) %}
+  {% if page_acts.main %}<span class="ph-act">{{ act_btn(page_acts.main, true) }}</span>{% endif %}
+  {% for k in page_acts.side %}<span class="ph-act">{{ act_btn(k) }}</span>{% endfor %}
+  {{ act_menu(page_acts.menu) }}
+  {{ customize_btn(act='sections', id='rec-customize', hidden=(tab != 'overview'), tip='Move a card on Overview up or down, or hide it.') }}
+  {% call page_about('this recording') %}<p>One recording: what it is recording or recorded, how it went, and what you can do with it now.</p><ul><li><b>Overview</b> has the run timeline, every stall and restart on it, what happened in a few plain lines, and the picture.</li><li><b>Segments</b> is each stretch ffmpeg captured, how it ended and why.</li><li><b>Event log</b> is everything ChannelBin did, newest first, with a filter by kind.</li></ul><p>A finished file is opened only when you press Play or Download, since it may be on storage that is asleep.</p>{% endcall %}
+{% endcall %}
+{#- An upright phone's bar above the tab bar: the main button and the next two, the rest first in
+    its menu. Held sideways there is no bar and the header's buttons show under the title
+    (style.css, .page-actbar; dev/changelog/2085). -#}
+<div class="page-actbar">
+  {% for k in page_acts.bar %}{{ act_btn(k, loop.first and k == page_acts.main) }}{% endfor %}
+  {{ act_menu(page_acts.bar_menu, 'pop-up') }}
 </div>
 </div>
 
-{# ── Status strip (topmost card, DESIGN.md 3.8) - every status explicit.
-   While live, the strip's stat spans are owned by the SSE handler (one
-   updater per region: the auto-refresh swap skips this slot when live). #}
+{# ── The banner and the big numbers (design/standard.md 4.17, 4.6): the recording's state in
+   its tone, every status explicit, then four numbers that say how it stands. While live, the
+   banner's numbers and the live tiles are owned by the SSE handler (one updater per region:
+   the auto-refresh swap skips this slot while it records or is paused). #}
 <div id="status-strip-slot">
 {% if rec.status == REC_STATUS.IN_PROGRESS %}
 {#- The watchdog's state, not the recording's status: IN_PROGRESS covers every restart that
-    got nothing, and a strip that said "Recording" through all of them contradicted the
+    got nothing, and a banner that said "Recording" through all of them contradicted the
     picture beside it (dev/changelog/1285). The first render is the server's reading
     (routes/recordings.py::_live_capture); the script below takes over from the same facts. -#}
-<div class="live-strip{% if not live_capture.capturing %} not-capturing{% endif %}" id="live-strip"
+<div class="notice-banner notice-banner-live{% if not live_capture.capturing %} not-capturing{% endif %}" id="live-strip"
      data-capturing="{{ 'yes' if live_capture.capturing else 'no' }}"
      data-reconnecting="{{ 'yes' if live_capture.reconnecting else 'no' }}"
      data-had-data="{{ 'yes' if live_capture.had_data else 'no' }}"
      data-seg="{{ live_capture.segment_number if live_capture.segment_number is not none else '' }}"
      data-seg-bytes="{{ live_capture.segment_bytes }}" data-stale-ms="{{ live_stale_seconds * 1000 }}">
-  <span class="pulse"></span>
-  <span><b id="live-state">{{ live_capture.label }}</b><span id="live-state-why"></span></span>
-  <span class="sep-dot">·</span>
-  <span>elapsed <span class="mono" id="live-elapsed">{{ live_capture.elapsed | duration(true) }}</span></span>
-  <span class="sep-dot">·</span>
-  <span>remaining <span class="mono" id="live-remaining">{{ live_capture.remaining | duration(true) }}</span></span>
-  <span class="sep-dot">·</span>
-  <span><span class="mono" id="live-bytes">{{ live_capture.total_bytes | filesize if live_capture.total_bytes else '0 B' }}</span> recorded</span>
-  <span class="sep-dot">·</span>
-  <span>stalls <span class="mono" id="live-stalls">{{ rec.total_stall_count }}</span></span>
-  <span class="sep-dot">·</span>
-  <span>failures in a row <span class="mono" id="live-failures">{{ rec.consecutive_failures }}</span></span>
+  <span class="pulse" aria-hidden="true"></span>
+  <div class="notice-banner-body">
+    <div class="notice-banner-title"><span id="live-state">{{ live_capture.label }}</span><span id="live-state-why"></span></div>
+    <div class="banner-parts">
+      <span><span class="mono" id="live-elapsed">{{ live_capture.elapsed | duration(true) }}</span> in</span>
+      <span><span class="mono" id="live-remaining">{{ live_capture.remaining | duration(true) }}</span> left</span>
+      <span><span class="mono" id="live-bytes">{{ live_capture.total_bytes | filesize if live_capture.total_bytes else '0 B' }}</span> recorded</span>
+      <span>stalls <span class="mono" id="live-stalls">{{ rec.total_stall_count }}</span></span>
+      <span>failures in a row <span class="mono" id="live-failures">{{ rec.consecutive_failures }}</span></span>
+    </div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.PAUSED %}
-<div class="live-strip">
-  <span><b>Paused</b></span>
-  <span class="sep-dot">·</span>
-  <span>capture is stopped and the connection slot is freed - Resume to continue, or Stop to finalize what was captured</span>
+<div class="notice-banner notice-banner-paused" id="rec-banner">
+  {{ icon('pause') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Paused</div>
+    <div class="banner-parts"><span>capture is stopped and the connection slot is freed</span><span>Resume to continue, or Stop to finalize what was captured</span></div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.RETRYING %}
-<div class="live-strip">
-  <span class="fx">{{ icon('retrying') }}</span>
-  <span>The stream kept failing right after each reconnect - waiting to try again
-    {%- if rec.next_retry_at %} at <b>{{ rec.next_retry_at | local_time_sec }}</b>{% endif %}
-    (attempt <b>{{ rec.dead_stream_retry_count }}</b>; it keeps trying until the window ends)</span>
-  <span class="sep-dot">·</span>
-  <span>Stop keeps what was captured; Abort, in the {{ icon('more') }} menu, discards it</span>
+<div class="notice-banner notice-banner-warn" id="rec-banner">
+  {{ icon('retrying') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Waiting to try again{% if rec.next_retry_at %} at {{ rec.next_retry_at | local_time_sec }}{% endif %}</div>
+    <div class="banner-parts"><span>the stream kept failing right after each reconnect</span><span>attempt {{ rec.dead_stream_retry_count }}; it keeps trying until the window ends</span><span>Stop keeps what was captured; Abort, in the {{ icon('more') }} menu, discards it</span></div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.SCHEDULED %}
-<div class="live-strip sched-strip">
-  <span class="fx">{{ icon('time') }}</span>
-  <span>Scheduled to start <b>{{ rec.start_time | local_time }}</b></span>
-  <span class="sep-dot">·</span>
-  <span>{{ row.rel }}</span>
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  {{ icon('time') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Scheduled to start {{ rec.start_time | local_time }}</div>
+    <div class="banner-parts"><span>{{ row.rel }}</span></div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.CONCATENATING %}
 {# Two states share this status and they are not the same thing. A join with an ffmpeg
@@ -364,36 +156,36 @@
    (serialize_concat) has not started and says so, rather than showing a 0% that never
    moves. The count is joinable_count, never rec.segments|length - see
    routes/recordings.py::_join_strip_context. Server-rendered; CONCATENATING is not
-   is_active, so the page's 15s status-strip swap is what advances it - no SSE, one
-   updater per region. #}
-<div class="live-strip concat-strip">
-  <span class="pulse"></span>
-  {% if concat_prog %}
-  <span>Joining <b>{{ joinable_count }}{% if rec.segments | length > joinable_count %} of {{ rec.segments | length }}{% endif %} segment{{ '' if (rec.segments | length) == 1 else 's' }}</b> into the final file</span>
-  {% if concat_prog.pct is not none %}
-  <span class="sep-dot">·</span>
-  <span><b>{{ concat_prog.pct | round(0) | int }}%</b></span>
-  {% endif %}
-  <span class="sep-dot">·</span>
-  <span><b>{{ concat_prog.joined }} of {{ concat_prog.of }}</b> joined</span>
-  <span class="sep-dot">·</span>
-  <span>elapsed <span class="mono">{{ concat_prog.elapsed_seconds | duration(true) }}</span></span>
-  <span class="sep-dot">·</span>
-  <span>{% if concat_prog.eta_seconds is not none %}~{{ concat_prog.eta_seconds | duration(true) }} left{% else %}estimating time left{% endif %}</span>
-  {% else %}
-  <span>Capture finished - <b>{{ joinable_count }}{% if rec.segments | length > joinable_count %} of {{ rec.segments | length }}{% endif %} segment{{ '' if (rec.segments | length) == 1 else 's' }}</b> waiting to be joined into the final file. The join starts as soon as the machine is free.</span>
-  {% endif %}
+   is_active, so the page's 15s swap of this slot is what advances it. #}
+{% set seg_words = (joinable_count ~ (' of ' ~ (rec.segments | length) if rec.segments | length > joinable_count else '') ~ ' segment' ~ ('' if (rec.segments | length) == 1 else 's')) %}
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  {% if concat_prog %}<span class="pulse" aria-hidden="true"></span>{% else %}{{ icon('time') }}{% endif %}
+  <div class="notice-banner-body">
+    {% if concat_prog %}
+    <div class="notice-banner-title">Joining <b>{{ seg_words }}</b> into the final file</div>
+    <div class="banner-parts">
+      {% if concat_prog.pct is not none %}<span><b>{{ concat_prog.pct | round(0) | int }}%</b></span>{% endif %}
+      <span><b>{{ concat_prog.joined }} of {{ concat_prog.of }}</b> joined</span>
+      <span>elapsed <span class="mono">{{ concat_prog.elapsed_seconds | duration(true) }}</span></span>
+      <span>{% if concat_prog.eta_seconds is not none %}~{{ concat_prog.eta_seconds | duration(true) }} left{% else %}estimating time left{% endif %}</span>
+    </div>
+    {% else %}
+    <div class="notice-banner-title">Capture finished, waiting to join</div>
+    <div class="banner-parts"><span><b>{{ seg_words }}</b> waiting to be joined into the final file</span><span>the join starts as soon as the machine is free</span></div>
+    {% endif %}
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.ANALYZING and rec.postprocess_waiting_since %}
 {# Parked before the conversion starts. The analysis itself has already finished by the time
    the collision check runs, so the damage-scan wording below would describe work that is
    over while the row sits idle for however long the other recording takes. No pulse: this
    phase is genuinely doing nothing (dev/changelog/954). #}
-<div class="live-strip concat-strip">
-  <span class="fx">{{ icon('pause') }}</span>
-  <span><b>Waiting</b> - the file has been checked and is ready to convert, but recording <b>"{{ rec.postprocess_waiting_on_name }}"</b> {{ rec.postprocess_waiting_on_state }}. The conversion will start automatically when no recordings are active.</span>
-  <span class="sep-dot">·</span>
-  <span>waiting since <span class="mono">{{ rec.postprocess_waiting_since | local_time_sec }}</span></span>
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  {{ icon('pause') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Waiting to convert</div>
+    <div class="banner-parts"><span>The file has been checked and is ready to convert, but recording <b>"{{ rec.postprocess_waiting_on_name }}"</b> {{ rec.postprocess_waiting_on_state }}. The conversion will start automatically when no recordings are active.</span><span>waiting since <span class="mono">{{ rec.postprocess_waiting_since | local_time_sec }}</span></span></div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.ANALYZING %}
 {# The long one, and the reason this status exists: two whole-file reads that scale with
@@ -402,114 +194,101 @@
    that is actually reading says which one it is and how far it has got, from the bytes its
    own ffprobe has read; an ANALYZING row with no pass reading keeps the sentence below,
    because "no pass running" and "a pass at 0%" are different facts
-   (postprocessor.analysis_progress, dev/changelog/960). Server-rendered: ANALYZING is not
-   is_active, so the page's 15s status-strip swap is what advances it - no SSE, one updater
-   per region. #}
-<div class="live-strip concat-strip">
-  <span class="pulse"></span>
-  {% if analysis_prog %}
-  <span>Checking the joined file{% if rec.final_file_size %} (<b>{{ rec.final_file_size | filesize }}</b>){% endif %} for damage</span>
-  <span class="sep-dot">·</span>
-  <span><b>{{ analysis_prog.pass_label }}</b>{% if analysis_prog.of_passes > 1 %} (pass {{ analysis_prog.pass_number }} of {{ analysis_prog.of_passes }}){% endif %}</span>
-  {% if analysis_prog.pct is not none %}
-  <span class="sep-dot">·</span>
-  <span><b>{{ analysis_prog.pct | round(0) | int }}%</b> read</span>
-  {% endif %}
-  <span class="sep-dot">·</span>
-  <span>elapsed <span class="mono">{{ analysis_prog.elapsed_seconds | duration(true) }}</span></span>
-  {% else %}
-  <span>Segments joined - the recorded file{% if rec.final_file_size %} (<b>{{ rec.final_file_size | filesize }}</b>){% endif %} is being checked for damage before conversion. This reads the whole file, so it takes longer on a large recording.</span>
-  {% endif %}
+   (postprocessor.analysis_progress, dev/changelog/960). #}
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  <span class="pulse" aria-hidden="true"></span>
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">{% if analysis_prog %}Checking the joined file{% if rec.final_file_size %} (<b>{{ rec.final_file_size | filesize }}</b>){% endif %} for damage{% else %}Segments joined{% endif %}</div>
+    <div class="banner-parts">
+      {% if analysis_prog %}
+      <span><b>{{ analysis_prog.pass_label }}</b>{% if analysis_prog.of_passes > 1 %} (pass {{ analysis_prog.pass_number }} of {{ analysis_prog.of_passes }}){% endif %}</span>
+      {% if analysis_prog.pct is not none %}<span><b>{{ analysis_prog.pct | round(0) | int }}%</b> read</span>{% endif %}
+      <span>elapsed <span class="mono">{{ analysis_prog.elapsed_seconds | duration(true) }}</span></span>
+      {% else %}
+      <span>the recorded file{% if rec.final_file_size %} (<b>{{ rec.final_file_size | filesize }}</b>){% endif %} is being checked for damage before conversion</span>
+      <span>this reads the whole file, so it takes longer on a large recording</span>
+      {% endif %}
+    </div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.CONVERTING and rec.postprocess_waiting_since %}
-{# Parked mid-encode. The ffmpeg is SIGSTOPped, so the ETA below is frozen rather than
+{# Parked mid-encode. The ffmpeg is SIGSTOPped, so the ETA is frozen rather than
    wrong-but-moving, and a stopped clock is the thing that misleads - it is dropped here
-   instead of shown (dev/changelog/952, 954). What IS shown is how much survived the pause,
-   because the whole point of item 2 was that none of it is thrown away. #}
-<div class="live-strip concat-strip">
-  <span class="fx">{{ icon('pause') }}</span>
-  <span><b>Paused{% if rec.conversion_progress_pct is not none %} at {{ rec.conversion_progress_pct | round(0) | int }}%{% endif %}</b>{% if rec.conversion_out_size %} - <b>{{ rec.conversion_out_size | filesize }}</b> written so far and kept{% endif %}, waiting on recording <b>"{{ rec.postprocess_waiting_on_name }}"</b> to complete. Conversion will resume automatically when no recordings are active.</span>
-  <span class="sep-dot">·</span>
-  <span>paused since <span class="mono">{{ rec.postprocess_waiting_since | local_time_sec }}</span></span>
+   instead of shown (dev/changelog/952, 954). What IS shown is how much survived the pause. #}
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  {{ icon('pause') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Paused{% if rec.conversion_progress_pct is not none %} at {{ rec.conversion_progress_pct | round(0) | int }}%{% endif %}</div>
+    <div class="banner-parts">{% if rec.conversion_out_size %}<span><b>{{ rec.conversion_out_size | filesize }}</b> written so far and kept</span>{% endif %}<span>Waiting on recording <b>"{{ rec.postprocess_waiting_on_name }}"</b> to complete. Conversion will resume automatically when no recordings are active.</span><span>paused since <span class="mono">{{ rec.postprocess_waiting_since | local_time_sec }}</span></span></div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.CONVERTING %}
-{# Server-rendered from the persisted conversion_* snapshot; the page's 15s status-strip
-   swap refreshes it (this status is not is_active, so it is included in that swap). #}
-<div class="live-strip concat-strip">
-  <span class="pulse"></span>
-  {#- Says why: a conversion runs after every join while the setting is on, and a user who
-      only pressed Stop had no other way to learn that (dev/changelog/1275). -#}
-  <span>Converting to <b>{{ after_join.format }}</b>, as <a href="{{ after_join.settings_url }}">Settings</a> does for every recording</span>
-  {% if rec.conversion_out_size %}
-  <span class="sep-dot">·</span>
-  <span><b>{{ rec.conversion_out_size | filesize }}</b> written</span>
-  {% endif %}
-  {% if rec.conversion_progress_pct is not none %}
-  <span class="sep-dot">·</span>
-  <span><b>{{ rec.conversion_progress_pct | round(0) | int }}%</b> complete</span>
-  {% endif %}
-  <span class="sep-dot">·</span>
-  {#- At 100% there is nothing left to estimate: "100% complete · estimating time left" read as
-      two answers at once (dev/changelog/1285). -#}
-  <span>{% if rec.conversion_eta_seconds is not none %}~{% if rec.conversion_eta_seconds >= 60 %}{{ rec.conversion_eta_seconds // 60 }} min{% else %}{{ rec.conversion_eta_seconds }} sec{% endif %} left{% elif (rec.conversion_progress_pct or 0) >= 99.5 %}finishing up{% else %}estimating time left{% endif %}</span>
-  {% if rec.conversion_attempts %}
-  <span class="sep-dot">·</span>
-  <span>attempt {{ rec.conversion_attempts }} of {{ conversion_max_attempts }}</span>
-  {% endif %}
+{# Server-rendered from the persisted conversion_* snapshot; the page's 15s swap of this slot
+   refreshes it (this status is not is_active, so it is included in that swap). #}
+<div class="notice-banner notice-banner-info" id="rec-banner">
+  <span class="pulse" aria-hidden="true"></span>
+  <div class="notice-banner-body">
+    {#- Says why: a conversion runs after every join while the setting is on, and a user who
+        only pressed Stop had no other way to learn that (dev/changelog/1275). -#}
+    <div class="notice-banner-title">Converting to <b>{{ after_join.format }}</b>, as <a href="{{ after_join.settings_url }}">Settings</a> does for every recording</div>
+    <div class="banner-parts">
+      {% if rec.conversion_out_size %}<span><b>{{ rec.conversion_out_size | filesize }}</b> written</span>{% endif %}
+      {% if rec.conversion_progress_pct is not none %}<span><b>{{ rec.conversion_progress_pct | round(0) | int }}%</b> complete</span>{% endif %}
+      {#- At 100% there is nothing left to estimate: "100% complete · estimating time left" read as
+          two answers at once (dev/changelog/1285). -#}
+      <span>{% if rec.conversion_eta_seconds is not none %}~{% if rec.conversion_eta_seconds >= 60 %}{{ rec.conversion_eta_seconds // 60 }} min{% else %}{{ rec.conversion_eta_seconds }} sec{% endif %} left{% elif (rec.conversion_progress_pct or 0) >= 99.5 %}finishing up{% else %}estimating time left{% endif %}</span>
+      {% if rec.conversion_attempts %}<span>attempt {{ rec.conversion_attempts }} of {{ conversion_max_attempts }}</span>{% endif %}
+    </div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.COMPLETED %}
-<div class="live-strip done-strip">
-  <span class="fx">{{ icon('ok') }}</span>
-  {# joinable_count, not rec.segments|length: a successful concat consumes its segments, so
-     this is counted from the rows that were actually fed to it (the files are gone). The
-     row count includes zero-byte segments and discarded placeholders, which is how a join
-     of 16 used to describe itself as 19 here and on the strip above. #}
-  <span>Joined <b>{{ joinable_count }}{% if rec.segments | length > joinable_count %} of {{ rec.segments | length }}{% endif %} segment{{ '' if (rec.segments | length) == 1 else 's' }}</b>{% if rec.final_file_size %} {{ icon('forward') }} <b>{{ rec.final_file_size | filesize }}</b>{% endif %}</span>
-  {% if join_left_out.empty %}
-  <span class="sep-dot">·</span>
-  <span>{{ join_left_out.empty }} held no data</span>
-  {% endif %}
-  {% if join_left_out.unmeasured %}
-  <span class="sep-dot">·</span>
-  <span>{{ join_left_out.unmeasured }} ended on an error with no size recorded</span>
-  {% endif %}
-  {% if join_left_out.discarded %}
-  <span class="sep-dot">·</span>
-  <span>{{ join_left_out.discarded }} discarded as the provider's placeholder</span>
-  {% endif %}
-  {% if rec.completed_at %}
-  <span class="sep-dot">·</span>
-  <span>finished <span class="mono">{{ rec.completed_at | local_time_sec }}</span></span>
-  {% endif %}
-  {% if rec.picture_sound_apart_seconds %}
-  <span class="sep-dot">·</span>
-  <span class="gaps-note">the picture and sound end <b>{{ rec.picture_sound_apart_seconds | duration(true) }}</b> apart, so expect them out of step</span>
-  {% endif %}
-  {% if (rec.converted_gap_seconds or 0) > 0 %}
-  <span class="sep-dot">·</span>
-  <span class="gaps-note">the converted file is <b>missing {{ rec.converted_gap_seconds | duration(true) }}</b> of video the recording has
-    {%- if gaps_retry %} - the source <b>.ts</b> was kept, use <b>Retry conversion</b> to convert it again{% endif %}</span>
-  {% endif %}
+{#- Completed and when, in green when all went well. A warning about the file (the converted file
+    missing video, the picture and sound apart) turns it amber and leads it (dev/changelog/2086).
+    joinable_count, not rec.segments|length: a successful concat consumes its segments, so the
+    join is counted from the rows that were actually fed to it. -#}
+{% set gap_warn = (rec.converted_gap_seconds or 0) > 0 %}
+{% set apart_warn = rec.picture_sound_apart_seconds %}
+<div class="notice-banner {{ 'notice-banner-warn' if (gap_warn or apart_warn) else 'notice-banner-ok' }}" id="rec-banner">
+  {{ icon('warning' if (gap_warn or apart_warn) else 'ok') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">
+      {%- if gap_warn %}Completed, but the converted file is missing {{ rec.converted_gap_seconds | duration(true) }} of video the recording has
+      {%- elif apart_warn %}Completed, but the picture and sound end {{ rec.picture_sound_apart_seconds | duration(true) }} apart
+      {%- else %}Completed{% endif %}</div>
+    <div class="banner-parts">
+      {% if gap_warn and gaps_retry %}<span>the source .ts was kept, use Retry conversion to convert it again</span>{% endif %}
+      {% if gap_warn and apart_warn %}<span>the picture and sound end {{ rec.picture_sound_apart_seconds | duration(true) }} apart</span>{% endif %}
+      {% if apart_warn %}<span>expect them out of step</span>{% endif %}
+      <span>Joined <b>{{ joinable_count }}{% if rec.segments | length > joinable_count %} of {{ rec.segments | length }}{% endif %} segment{{ '' if (rec.segments | length) == 1 else 's' }}</b>{% if rec.final_file_size %} into <b>{{ rec.final_file_size | filesize }}</b>{% endif %}</span>
+      {% if join_left_out.empty %}<span>{{ join_left_out.empty }} held no data</span>{% endif %}
+      {% if join_left_out.unmeasured %}<span>{{ join_left_out.unmeasured }} ended on an error with no size recorded</span>{% endif %}
+      {% if join_left_out.discarded %}<span>{{ join_left_out.discarded }} discarded as the provider's placeholder</span>{% endif %}
+      {% if rec.completed_at %}<span>finished <span class="mono">{{ rec.completed_at | local_time_sec }}</span></span>{% endif %}
+    </div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.FAILED %}
-<div class="live-strip fail-strip">
-  <span class="fx">{{ icon('failed') }}</span>
-  {# Every branch here names a real state, one per app/database.py FAILURE_* value
-     (tests/test_failure_reason_disclosure.py enforces it). The trailing else claims
-     nothing it cannot know: it used to say "the stream could not be reached" and was
-     the rendering of every FAILED writer that set no reason (dev/docs/BUGS.md
-     2026-08-24, dev/changelog/990). ts_source_available / segment_files_on_disk are
-     stat'ed by the route; the template cannot reach the filesystem. #}
-  <span>Failed{% if rec.completed_at %} at <b>{{ rec.completed_at | local_time_sec }}</b>{% endif %} -
-    {% if rec.failure_reason == 'FAST_DELIVERY_DETECTED' %}the feed kept delivering video faster than real time, which means it was not showing live content, and there was no other channel to record from instead
+<div class="notice-banner notice-banner-bad" id="rec-banner">
+  {{ icon('failed') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Failed{% if rec.completed_at %} at {{ rec.completed_at | local_time_sec }}{% endif %}</div>
+    <div class="banner-parts">
+    {# Every branch here names a real state, one per app/database.py FAILURE_* value
+       (tests/test_failure_reason_disclosure.py enforces it). The trailing else claims
+       nothing it cannot know: it used to say "the stream could not be reached" and was
+       the rendering of every FAILED writer that set no reason (dev/docs/BUGS.md
+       2026-08-24, dev/changelog/990). ts_source_available / segment_files_on_disk are
+       stat'ed by the route; the template cannot reach the filesystem. #}
+    <span data-fail-reason>
+    {%- if rec.failure_reason == 'FAST_DELIVERY_DETECTED' %}the feed kept delivering video faster than real time, which means it was not showing live content, and there was no other channel to record from instead
     {%- elif rec.failure_reason == 'DEAD_STREAM_DETECTED' %}the stream reconnected but immediately died each time, and it was still dead when the window ended
     {%- elif rec.failure_reason == 'MAX_CONSECUTIVE_FAILURES' %}<b>{{ rec.consecutive_failures_peak }} consecutive restart attempts</b> produced no data (max consecutive failures reached)
     {%- elif rec.failure_reason == 'LAUNCH_FAILED' %}the failure budget ran out on an attempt where <b>ffmpeg itself could not be started</b>, which is a problem on this machine rather than with the stream
     {%- elif rec.failure_reason == 'CONVERSION_COLLISION' %}it <b>never started</b>: it waited for a running mp4 conversion to finish (collision policy: wait), and its own window ended first
     {%- elif rec.failure_reason == 'CONNECTION_SLOT_TIMEOUT' %}it <b>never started</b>: the account had no free connection slot, and its own window ended while it waited for one
-    {%- elif rec.failure_reason == 'DVR_DIR_UNUSABLE' %}it <b>never started</b>: the DVR output directory could not be used, and the activity log below names the problem
+    {%- elif rec.failure_reason == 'DVR_DIR_UNUSABLE' %}it <b>never started</b>: the DVR output directory could not be used, and the event log names the problem
     {%- elif rec.failure_reason == 'MISSED_AT_STARTUP' %}it <b>never started</b>: the service was not running during its window, and its stop time had already passed when the service came back
-    {%- elif rec.failure_reason == 'START_ERROR' %}it <b>never started</b>: every try to start it hit an error inside ChannelBin, and its window ended before one worked - the activity log below names the error
+    {%- elif rec.failure_reason == 'START_ERROR' %}it <b>never started</b>: every try to start it hit an error inside ChannelBin, and its window ended before one worked - the event log names the error
     {%- elif rec.failure_reason == 'ACCOUNT_BLOCKED' %}it <b>never started</b>: every account it could record from was <b>blocked</b> for the rest of its window, as you asked
     {%- elif rec.failure_reason == 'SWITCHED_OFF' %}it <b>never started</b>: every host or every login on its account was <b>turned off</b> for the rest of its window, as you set it on the account page
     {%- elif rec.failure_reason == 'NOT_CARRIED' %}it <b>never started</b>: its channel was <b>not on any of your accounts</b> for the whole of its window, and a channel none of your accounts lists is never opened
@@ -518,7 +297,7 @@
     {%- elif rec.failure_reason == 'NO_VALID_SEGMENTS' %}the capture ran but the stream <b>never delivered any data</b>
     {%- elif rec.failure_reason == 'PAUSED_NOTHING_CAPTURED' %}it was <b>paused</b> before the capture recorded any data, and its window ended while it was still paused
     {%- elif rec.failure_reason == 'INSUFFICIENT_DISK_SPACE' %}there was <b>not enough free disk space</b> to join its segments
-    {%- elif rec.failure_reason == 'CONCAT_ERROR' %}the capture finished, but <b>joining its segments failed</b> - the activity log below names the ffmpeg error
+    {%- elif rec.failure_reason == 'CONCAT_ERROR' %}the capture finished, but <b>joining its segments failed</b> - the event log names the ffmpeg error
     {%- elif rec.failure_reason == 'SOURCE_MISSING' %}the joined <b>.ts was gone</b> when the service restarted, so its conversion could not be resumed
     {%- elif rec.failure_reason == 'CONVERSION_FAILED' %}the capture finished and its segments were joined, but <b>the conversion gave up</b>
     {#- No reason: a row from before every FAILED writer named one. Only what is still
@@ -526,53 +305,113 @@
     {%- elif rec.consecutive_failures_peak > 0 %}<b>{{ rec.consecutive_failures_peak }} consecutive restart attempts</b> produced no data (max consecutive failures reached)
     {%- elif ts_source_available %}the capture finished and its segments were joined, but post-processing did not complete
     {%- elif segment_files_on_disk %}the capture recorded data, but it was never joined into a finished file
-    {%- else %}no failure reason was recorded for this recording - the activity log below says what happened{% endif %}</span>
-  <span class="sep-dot">·</span>
-  <span>
+    {%- else %}no failure reason was recorded for this recording - the event log says what happened{% endif %}</span>
+    <span>
     {%- if recover_act == 'retry-convert' %}the joined <b>.ts</b> is still on disk - use <b>Retry conversion</b> to finish it
     {%- elif recover_act == 'retry-concat' %}segments kept on disk - use <b>Retry join</b> to finish it
     {%- elif rec.failure_reason == 'ALL_SEGMENTS_PLACEHOLDER' %}a join would refuse the same placeholder clips again - use <b>Record again</b> to reschedule
     {%- elif rec.failure_reason in ('CONVERSION_COLLISION', 'CONNECTION_SLOT_TIMEOUT', 'DVR_DIR_UNUSABLE', 'MISSED_AT_STARTUP', 'START_ERROR', 'ACCOUNT_BLOCKED', 'SWITCHED_OFF', 'NOT_CARRIED', 'NO_VALID_SEGMENTS', 'PAUSED_NOTHING_CAPTURED') %}nothing was captured - use <b>Record again</b> to reschedule
     {%- else %}nothing recoverable is left on disk - use <b>Record again</b> to reschedule{% endif %}</span>
+    </div>
+  </div>
 </div>
 {% elif rec.status == REC_STATUS.ABORTED %}
-<div class="live-strip abort-strip">
-  <span class="fx">{{ icon('stop') }}</span>
-  {# Two halves, same shape as the FAILED strip above: why the row was cancelled, then what
-     is left on disk. One branch per app/database.py CANCEL_* value
-     (tests/test_cancel_reason_disclosure.py enforces it). This whole strip used to be the
-     single sentence "Cancelled manually - captured files were discarded", which was wrong
-     on three of the five: a cancel during analysis or conversion KEEPS the joined .ts on
-     purpose, and the kebab on this same page offers Retry conversion over the file the
-     sentence said was thrown away, while a group change cancels schedules nobody touched
-     manually and that had captured nothing to discard (dev/changelog/1054). #}
-  <span>Cancelled{% if rec.completed_at %} at <b>{{ rec.completed_at | local_time_sec }}</b>{% endif %} -
-    {% if rec.cancel_reason == 'BEFORE_START' %}you called it off <b>before it started</b>, so nothing was captured
-    {%- elif rec.cancel_reason == 'GROUP_CHANGE' %}a change to its <b>channel group</b> called it off before it started - the activity log below names the change
+<div class="notice-banner notice-banner-warn" id="rec-banner">
+  {{ icon('stop') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Cancelled{% if rec.completed_at %} at {{ rec.completed_at | local_time_sec }}{% endif %}</div>
+    <div class="banner-parts">
+    {# Two halves, same shape as the FAILED banner above: why the row was cancelled, then what
+       is left on disk. One branch per app/database.py CANCEL_* value
+       (tests/test_cancel_reason_disclosure.py enforces it). A cancel during analysis or
+       conversion KEEPS the joined .ts on purpose, and a group change cancels schedules nobody
+       touched and that had captured nothing to discard (dev/changelog/1054). #}
+    <span data-cancel-reason>
+    {%- if rec.cancel_reason == 'BEFORE_START' %}you called it off <b>before it started</b>, so nothing was captured
+    {%- elif rec.cancel_reason == 'GROUP_CHANGE' %}a change to its <b>channel group</b> called it off before it started - the event log names the change
     {%- elif rec.cancel_reason == 'DURING_CAPTURE' %}you stopped the capture and <b>discarded</b> what it had recorded
     {%- elif rec.cancel_reason == 'DURING_ANALYSIS' %}you stopped post-capture analysis - the recorded <b>.ts file was kept</b>
     {%- elif rec.cancel_reason == 'DURING_CONVERSION' %}you stopped the conversion - the source <b>.ts file was kept</b> and the partial output was deleted
     {#- No reason: a row from before the vocabulary. Nothing is guessed about who cancelled
         it or why, and the disk is deliberately NOT read here - the second half of this
-        strip already reports it, and saying it twice is what this branch did first. -#}
-    {%- else %}the reason was not recorded, and the activity log below is what says why{% endif %}</span>
-  <span class="sep-dot">·</span>
-  <span>
+        banner already reports it. -#}
+    {%- else %}the reason was not recorded, and the event log is what says why{% endif %}</span>
+    <span>
     {#- recover_act is decided once in the route and is 'retry-convert' or nothing on a
         cancelled row: retry_concat refuses ABORTED, so Retry join is never named here. -#}
     {%- if recover_act == 'retry-convert' %}the joined <b>.ts</b> is still on disk - use <b>Retry conversion</b> to finish it
     {%- elif segment_files_on_disk %}its segments are still on disk, but a cancelled recording cannot be joined - use <b>Record again</b> to reschedule
     {%- elif rec.segments %}nothing recoverable is left on disk - use <b>Record again</b> to reschedule
     {%- else %}use <b>Record again</b> to reschedule it{% endif %}</span>
+    </div>
+  </div>
 </div>
 {% else %}
-<div class="live-strip abort-strip">
-  <span class="fx">?</span>
-  <span>Status: <b>{{ rec.status }}</b> (unrecognized - check the event log below)</span>
+<div class="notice-banner notice-banner-bad" id="rec-banner">
+  {{ icon('warning') }}
+  <div class="notice-banner-body">
+    <div class="notice-banner-title">Status: {{ rec.status }}</div>
+    <div class="banner-parts"><span>a status this page does not know - the event log says what happened</span></div>
+  </div>
+</div>
+{% endif %}
+
+{#- Four numbers (design/standard.md 4.6), the ones that say how this recording stands in its
+    state. A scheduled recording that is not a game has three: nothing is invented to fill a
+    fourth (dev/changelog/2092). -#}
+{% set live_window = rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
+{% set sched_secs = rec.scheduled_duration_seconds | int %}
+{% set health_tile = tile('health-score', 'green', 'Health',
+     row.health.score if row.health.score is not none else '-',
+     (row.health.text or 'Not scored') if row.health.score is not none else 'Not scored yet',
+     tip=row.health.tip) %}
+{% if live_window %}
+{% set seg_total = (rec.segments | map(attribute='bytes_recorded') | map('default', 0, true) | sum) + (live_seg_bytes or 0) %}
+<div class="stat-row row-4" id="rec-tiles">
+  {% if rec.status == REC_STATUS.PAUSED %}
+  {{ tile('record', 'red', 'Paused at', (paused_at | duration) if paused_at is not none else '-', 'of ' ~ (sched_secs | duration) ~ ' scheduled',
+          tip='How far into its window the recording was when it was paused.') }}
+  {% else %}
+  {{ tile('record', 'red', 'Recording for', ((live_capture.elapsed if live_capture else ((now - (rec.started_at or rec.start_time)).total_seconds() | int)) | duration(true)),
+          'of ' ~ (sched_secs | duration) ~ ' scheduled', vid='tile-elapsed') }}
+  {% endif %}
+  {{ tile('time', 'blue', 'Ends', rec.stop_time | local_time_only, 'in ' ~ (((rec.stop_time - now).total_seconds() | int) | duration) if rec.stop_time > now else 'any moment now') }}
+  {{ tile('disk', 'teal', 'Recorded', ((live_capture.total_bytes if live_capture and live_capture.total_bytes else seg_total) | filesize), (rec.segments | length) ~ ' segment' ~ ('' if (rec.segments | length) == 1 else 's'), vid='tile-bytes') }}
+  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0, ((rec.total_restart_count or 0) ~ ' restart' ~ ('' if rec.total_restart_count == 1 else 's') ~ ' got the stream back'), warn=((rec.total_stall_count or 0) > 0), vid='tile-stalls') }}
+</div>
+{% elif rec.status == REC_STATUS.SCHEDULED %}
+<div class="stat-row{{ ' row-4' if game_channels }}" id="rec-tiles">
+  {{ tile('time', 'blue', 'Starts', rec.start_time | local_time_only, row.rel) }}
+  {{ tile('record', 'red', 'Window', sched_secs | duration,
+          ('the program and the padding' if rec.program_duration_seconds and rec.program_duration_seconds < sched_secs else 'as scheduled')) }}
+  {% if game_channels %}
+  {{ tile('channel', 'violet', 'Channels carrying it', '-', 'checked before it starts', vid='gc-tile-n',
+          attrs=' data-scroll="#gc-card" role="button" tabindex="0"') }}
+  {% endif %}
+  {{ health_tile }}
+</div>
+{% else %}
+{% set cap_tip = ([row.dur_tip, 'This is the length of the finished video. An account\'s Recorded time counts the wall clock of every connection instead, retries included, so it reads a little higher.'] | select | join('\n')) or none %}
+<div class="stat-row row-4" id="rec-tiles">
+  {{ tile('record', 'red', 'Captured', row.dur_long or 'Nothing', 'of ' ~ (sched_secs | duration) ~ ' scheduled', warn=(row.dur_flag == 'partial' or not row.dur_long), tip=cap_tip) }}
+  {{ tile('disk', 'teal', 'Written' if rec.status == REC_STATUS.CONVERTING else 'Size',
+          (row.size_num ~ ' ' ~ row.size_unit) if row.size_num else '-', row.rate or 'no file') }}
+  {{ tile('warning', 'amber', 'Stalls', rec.total_stall_count or 0,
+          ((rec.total_restart_count or 0) ~ ' restart' ~ ('' if rec.total_restart_count == 1 else 's') ~ ' got the stream back'), warn=((rec.total_stall_count or 0) > 0)) }}
+  {{ health_tile }}
 </div>
 {% endif %}
 </div>
 
+{# ── Tabs (design/standard.md 4.5): Overview, Segments and Event log, each with its own address
+   (?tab=). The counts follow the 15s swap of the panels they count (data-count). #}
+<nav class="tabs" id="rec-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'overview' }}" data-tab="overview" role="tab" aria-selected="{{ 'true' if tab == 'overview' else 'false' }}">Overview</button>
+  <button type="button" class="tab{{ ' active' if tab == 'segments' }}" data-tab="segments" role="tab" aria-selected="{{ 'true' if tab == 'segments' else 'false' }}">Segments <span class="count" id="rec-tab-n-segments"{{ ' hidden' if not rec.segments }}>{{ rec.segments | length }}</span></button>
+  <button type="button" class="tab{{ ' active' if tab == 'log' }}" data-tab="log" role="tab" aria-selected="{{ 'true' if tab == 'log' else 'false' }}">Event log <span class="count" id="rec-tab-n-log"{{ ' hidden' if not rec.events }}>{{ rec.events | length }}</span></button>
+</nav>
+
+<div data-tab-panel="overview"{{ ' hidden' if tab != 'overview' }}>
 {# ── What happened (dev/changelog/1270): the plain account of a recording that hit trouble,
    in sentences on the page itself. Its only home used to be the Recordings list's hover
    tooltip, which a tap on a phone cannot open. Worded in app/recording_story.py, which the
@@ -594,7 +433,7 @@
   <div class="card-head"><h2>What happened</h2></div>
   <div class="card-body">
     <ul class="story">{% for line in story %}<li>{{ line }}</li>{% endfor %}</ul>
-    <p class="card-note">The event log below has the technical detail.</p>
+    <p class="card-note">The Event log tab has the technical detail.</p>
   </div>
 </div>
 {% endif %}
@@ -974,7 +813,7 @@
             number disagreeing with itself. -#}
         {{ stat_row('Restarts',
                     (restart_attempts ~ ' tried · ' ~ rec.total_restart_count ~ ' got the stream back') if restart_attempts else rec.total_restart_count,
-                    tip='Tried: every restart started after a stall or a failed launch - each RESTART_ATTEMPTED in the activity log below.\nGot the stream back: restarts whose new segment started writing again. The others produced nothing (Restarts with no data), or the recording moved to another channel or into a wait before trying again.') }}
+                    tip='Tried: every restart started after a stall or a failed launch - each RESTART_ATTEMPTED in the Event log.\nGot the stream back: restarts whose new segment started writing again. The others produced nothing (Restarts with no data), or the recording moved to another channel or into a wait before trying again.') }}
         {{ stat_row('Restarts with no data', error_segments | length, sv_cls=('warn' if error_segments else none),
                     tip='Segments where a restart produced zero bytes before the recording moved on (RESTART_NO_DATA / ERROR in the Exit column) - distinct from Stalls, which counts every stall regardless of what happened next.') }}
         {# Downtime, Capture gaps and Content vs capture time are three stats on purpose,
@@ -1008,7 +847,7 @@
         {{ stat_row('Content vs capture time',
                     ('%+d' | format(rec.content_vs_capture_seconds | round | int)) ~ 's' ~ ('' if vs_pct is none else ' (%+.0f%%)' | format(vs_pct)),
                     sv_cls=('warn' if vs_pct and vs_pct | abs >= 2 else 'ok'),
-                    tip='How much more (+) or less (-) content came back than the ' ~ (rec.covered_capture_seconds | int | duration(with_seconds=true)) ~ ' the capture actually ran for. The content length is ' ~ vs_basis ~ '.\nA plus means content arrived faster than real time, which means the provider already had it. Two causes look identical here: a buffer replayed when a dropped connection is re-established, which lands a fixed 13-29s once per restart, or a feed re-serving the same stretch of video over and over, which runs ahead without limit. Nothing here compares frames, so this stat names neither - the Segments list below flags the individual segments that ran far enough ahead to be worth checking.\nA minus means the feed stayed connected and delivered less than real time.') }}
+                    tip='How much more (+) or less (-) content came back than the ' ~ (rec.covered_capture_seconds | int | duration(with_seconds=true)) ~ ' the capture actually ran for. The content length is ' ~ vs_basis ~ '.\nA plus means content arrived faster than real time, which means the provider already had it. Two causes look identical here: a buffer replayed when a dropped connection is re-established, which lands a fixed 13-29s once per restart, or a feed re-serving the same stretch of video over and over, which runs ahead without limit. Nothing here compares frames, so this stat names neither - the Segments tab flags the individual segments that ran far enough ahead to be worth checking.\nA minus means the feed stayed connected and delivered less than real time.') }}
         {% endif %}
         {% if rec.discarded_segment_count %}
         {{ stat_row('Discarded segments',
@@ -1032,7 +871,7 @@
                     tip='Segment(s) whose bitrate is far below the recording\'s own average - likely a blank/slate screen or error card. The timeline itself is clean (no gaps), which is why this is a separate check from Capture gaps.') }}
         {% endif %}
         {{ stat_row('Failures in a row', rec.consecutive_failures ~ ' now · ' ~ rec.consecutive_failures_peak ~ ' at most', sv_cls=('ok' if not rec.consecutive_failures else 'bad'),
-                    tip='The current run of stalls and failed restarts with no successful restart in between (now), and the longest that run got during this recording (at most). Resets to 0 on a successful restart or a channel failover. Reaching the configured limit is what triggers a failover to another channel, or gives up if there is nowhere left to go. The strip at the top shows the same "now" number while recording.') }}
+                    tip='The current run of stalls and failed restarts with no successful restart in between (now), and the longest that run got during this recording (at most). Resets to 0 on a successful restart or a channel failover. Reaching the configured limit is what triggers a failover to another channel, or gives up if there is nowhere left to go. The banner at the top shows the same "now" number while recording.') }}
         {% if rec.completed_at %}{{ stat_row('Completed', rec.completed_at | local_time) }}{% endif %}
         {% if rec.output_path %}
         {{ stat_row('Output', rec.output_path, wide=true) }}
@@ -1153,6 +992,9 @@
 </div>
 {% endif %}
 
+</div>{# /#detail-sections #}
+</div>{# /overview #}
+
 {# ── Segments (DESIGN.md 3.2/5): 1-based #, every row shown, exit pills with
    tooltips; legacy 0-based file names appear as-is in the File column. #}
 {% set exit_pill = {
@@ -1181,7 +1023,8 @@
 {% set discard_tip = {
   'PROVIDER_PLACEHOLDER': 'Discarded: this segment held the provider\'s "channel offline" placeholder clip, not the channel. It delivered far more content than the seconds it ran for and then the feed closed itself, which a live stream never does. It was not joined into the final file, and its file was deleted with the others.',
 } %}
-<div id="panel-segments-slot" data-sec="segs">
+<div data-tab-panel="segments"{{ ' hidden' if tab != 'segments' }}>
+<div id="panel-segments-slot" data-count="{{ rec.segments | length }}">
 {% if rec.segments %}
 <div class="card">
   <div class="card-head"><h2>Segments <span class="cnt">{{ rec.segments | length }}</span></h2></div>
@@ -1307,8 +1150,11 @@
     </table>
   </div>
 </div>
+{% else %}
+<div class="card"><div class="card-body"><div class="empty-state">No segments yet. The first one starts with the recording.</div></div></div>
 {% endif %}
 </div>
+</div>{# /segments #}
 
 {# ── Event log (DESIGN.md 3.8): vertical timeline, newest first by default. Each row leads
    with the type's plain name and keeps the type itself in small print, since that is what
@@ -1359,7 +1205,8 @@
   'RECORDING_CREATED': 'info',
   'RECORDING_CREATED_AFTER_EVENT_START': 'info',
 } %}
-<div class="card" id="panel-eventlog" data-sec="log">
+<div data-tab-panel="log"{{ ' hidden' if tab != 'log' }}>
+<div class="card" id="panel-eventlog" data-count="{{ rec.events | length }}">
   <div class="card-head">
     <h2>Event log <span class="cnt">{{ rec.events | length }}</span></h2>
     <label class="check-label"><input type="checkbox" id="ev-newest-first" checked> newest first</label>
@@ -1413,8 +1260,7 @@
     {% endif %}
   </div>
 </div>
-
-</div>{# /#detail-sections #}
+</div>{# /log #}
 
 {# The schedule modal shared with the guide. "Find another airing" is a LINK into the
    airing search now (dev/changelog/416), so this page carries no search UI of its own. #}
@@ -1572,6 +1418,10 @@ window.onScheduleSaved = () => window.location.reload();
     }
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
+    if (btn.dataset.act === 'edit' && typeof window.openEditModal === 'function') {
+      window.openEditModal();
+      return;
+    }
     // Switch channel and Block accounts open dialogs of their own
     // (static/js/recording-switch.js) rather than a confirm-and-run.
     if (window.recordingDialogs && window.recordingDialogs[btn.dataset.act]) {
@@ -1710,31 +1560,32 @@ window.onScheduleSaved = () => window.location.reload();
     window.__applyEvOrder();
     window.__applyEvShowAll();
     window.__applyEvDisclosures();
+    if (window.__applyTabCounts) window.__applyTabCounts();
   } });
 })();
 </script>
 <script>
 (() => {
   'use strict';
-  // ── Section picker (DESIGN.md 9.5 mobile / 10.2 desktop): "Customize sections..."
-  //    in the header kebab, hide/show + reorder, persisted server-side. Desktop picks
-  //    over #details-section/#panel-program/#panel-segments-slot/#panel-eventlog directly
-  //    (4 real #detail-sections children); mobile picks over #details-section's 3
-  //    sub-regions (display:contents at ≤960px promotes them to real flex items) plus
-  //    program/segs/log, so 6 total. Decided once at load - this page doesn't re-layout
+  // ── Section picker (DESIGN.md 9.5 mobile / 10.2 desktop), opened by the header's
+  //    Customize button on Overview: hide/show + reorder, persisted server-side. Desktop
+  //    picks over #details-section and #panel-program; mobile picks over #details-section's
+  //    3 sub-regions (display:contents at ≤960px promotes them to real flex items) plus
+  //    program. Decided once at load - this page doesn't re-layout
   //    across a live desktop<->mobile resize, matching how the rest of the app treats
   //    breakpoints.
   //    'program' renders only when the recording has a program behind it, so it is absent
   //    for a manual URL capture. Both apply() and the picker's render() skip a key whose
   //    node is missing, which is the same tolerance a section added after a user's prefs
   //    were saved already relies on.
-  const isMobile = window.matchMedia('(max-width: 960px)').matches;
+  //    Segments and the Event log are tabs of their own now (design/standard.md 4.5), so the
+  //    picker arranges Overview's cards alone; an order saved with them in it keeps its other
+  //    keys, and apply() skips a key with no node.
+  const isMobile = isPhone();
   const SECTIONS = isMobile
     ? [{ key: 'shot', label: 'Screenshot' }, { key: 'tl', label: 'Run timeline' },
-       { key: 'stats', label: 'Stats' }, { key: 'program', label: 'Program' },
-       { key: 'segs', label: 'Segments' }, { key: 'log', label: 'Event log' }]
-    : [{ key: 'details', label: 'Details' }, { key: 'program', label: 'Program' },
-       { key: 'segs', label: 'Segments' }, { key: 'log', label: 'Event log' }];
+       { key: 'stats', label: 'Stats' }, { key: 'program', label: 'Program' }]
+    : [{ key: 'details', label: 'Details' }, { key: 'program', label: 'Program' }];
   const PREF_KEY = isMobile ? 'recording_detail_sections_mobile' : 'recording_detail_sections_desktop';
 
   // Re-queried per call, never cached: the 15s auto-refresh replaces whole
@@ -1816,7 +1667,7 @@ window.onScheduleSaved = () => window.location.reload();
   }
 
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-secs-open]')) openPicker();
+    if (e.target.closest('[data-act="sections"]')) openPicker();
   });
 })();
 </script>
@@ -1923,6 +1774,10 @@ window.onScheduleSaved = () => window.location.reload();
         setText('live-remaining', fmtDur(d.remaining_seconds));
         setText('live-bytes', fmtBytes(d.total_bytes));
         setText('live-stalls', d.stall_count);
+        // The big numbers beside the banner read the same snapshot (one updater for the slot).
+        setText('tile-elapsed', fmtDur(d.elapsed_seconds));
+        setText('tile-bytes', fmtBytes(d.total_bytes));
+        setText('tile-stalls', d.stall_count);
         setText('live-failures', d.consecutive_failures);
         render();
       }
@@ -1930,6 +1785,7 @@ window.onScheduleSaved = () => window.location.reload();
         if (RECONNECTING_AFTER[msg.event]) live.reconnecting = true;
         else dataArrived();
         setText('live-stalls', d.stall_count);
+        setText('tile-stalls', d.stall_count);
         setText('live-failures', d.consecutive_failures);
         render();
         refreshSoon();
@@ -1997,6 +1853,38 @@ window.onScheduleSaved = () => window.location.reload();
 })();
 </script>
 {% endif %}
+<script>
+/* ── The tabs (design/standard.md 4.5): Overview, Segments and Event log, each its own address
+   (?tab=). Customize arranges Overview's cards, so its button shows on that tab only. */
+(() => {
+  const strip = document.getElementById('rec-tabs');
+  const show = (id) => {
+    document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+    const cust = document.getElementById('rec-customize');
+    if (cust) cust.hidden = id !== 'overview';
+  };
+  initTabs(strip, { param: 'tab', onSelect: (id) => show(id) });
+  // Each count follows its panel, which the 15s refresh and the event log's chips swap.
+  window.__applyTabCounts = () => {
+    [['segments', '#panel-segments-slot'], ['log', '#panel-eventlog']].forEach(([tab, sel]) => {
+      const panel = document.querySelector(sel);
+      const el = document.getElementById(`rec-tab-n-${tab}`);
+      if (!panel || !el) return;
+      const n = Number(panel.dataset.count) || 0;
+      el.textContent = n.toLocaleString();
+      el.hidden = !n;
+    });
+  };
+  // A big number about a card on Overview opens that tab and brings the card into view.
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('.mtile[data-scroll]');
+    if (!t) return;
+    if (strip && strip.tabsSelect) strip.tabsSelect('overview', false);
+    const card = document.querySelector(t.dataset.scroll);
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+})();
+</script>
 <script>
 /* ── Edit details (dev/changelog/1058): the preview-and-correct surface for what this
    recording tells a media server about itself.
@@ -2151,6 +2039,7 @@ window.onScheduleSaved = () => window.location.reload();
         if (window.__applyEvOrder) window.__applyEvOrder();
         if (window.__applyEvShowAll) window.__applyEvShowAll();
         if (window.__applyEvDisclosures) window.__applyEvDisclosures();
+        if (window.__applyTabCounts) window.__applyTabCounts();
       } catch (e) {
         err.textContent = e.message || 'Could not save.';
         err.hidden = false;
@@ -2185,6 +2074,7 @@ window.onScheduleSaved = () => window.location.reload();
       if (window.__applyEvOrder) window.__applyEvOrder();
       if (window.__applyEvShowAll) window.__applyEvShowAll();
       if (window.__applyEvDisclosures) window.__applyEvDisclosures();
+      if (window.__applyTabCounts) window.__applyTabCounts();
     } catch (e) {
       showToast(e.message || 'Could not save.', { type: 'error' });
     }
@@ -2265,6 +2155,8 @@ window.onScheduleSaved = () => window.location.reload();
       if (window.__applyEvDisclosures) window.__applyEvDisclosures();
       if (window.__applySegDisclosures) window.__applySegDisclosures();
       if (window.__applySectionLayout) window.__applySectionLayout();
+      if (window.__applyTabCounts) window.__applyTabCounts();
+      if (window.__applyGameTile) window.__applyGameTile();
 
       const badge = document.getElementById('status-badge');
       if (badge && window.__reloadOnStatusChange(badge.dataset.status)) return;

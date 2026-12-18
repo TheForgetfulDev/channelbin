@@ -354,7 +354,7 @@ class ShellSourceTests(unittest.TestCase):
 
     def test_a_phone_bottom_bar_sits_on_the_tab_bar(self):
         """Every fixed bar at the bottom of a phone page offsets by the tab bar's room."""
-        for cls in ('mobile-actbar',):
+        for cls in ('page-actbar',):
             self.assertRegex(self.css, r'\.' + cls + r' \{[^}]*position: fixed;[^}]*bottom: var\(--shell-bottom\)')
         self.assertRegex(_read('static/css/channel-search.css'),
                          r'\.sel-float-bar \{ position: fixed;[^}]*bottom: var\(--shell-bottom\)')

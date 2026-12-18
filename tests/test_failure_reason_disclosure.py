@@ -315,7 +315,7 @@ class StripTests(unittest.TestCase):
         resp = self.t.client.get(f'/recordings/{rec.id}')
         self.assertEqual(200, resp.status_code)
         html = resp.get_data(as_text=True)
-        strip = re.search(r'<div class="live-strip fail-strip">(.*?)</div>', html, re.S)
+        strip = re.search(r'<div class="notice-banner notice-banner-bad" id="rec-banner">(.*?)<div class="stat-row', html, re.S)
         self.assertIsNotNone(strip, 'no FAILED strip rendered')
         return html, re.sub(r'<[^>]+>', '', strip.group(1))
 

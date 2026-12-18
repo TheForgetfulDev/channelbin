@@ -56,7 +56,7 @@ from ..logo_cache import resolve_logo_url
 from ..screenshot import capture_screenshot
 from ..storage_dirs import THUMBNAILS, image_dir
 from ..url_utils import mask_creds as _mask_creds_str
-from .. import fmt_utils, recording_story, seat_moves
+from .. import fmt_utils, recording_page, recording_story, seat_moves
 
 recordings_bp = Blueprint('recordings', __name__)
 log = logging.getLogger(__name__)
@@ -2065,7 +2065,7 @@ def recording_detail(recording_id):
     from ..database import RecordingProfile
     profiles = RecordingProfile.query.order_by(RecordingProfile.name).all()
 
-    from ..tz_utils import get_display_tz
+    from ..tz_utils import get_display_tz, is_24h
     now = datetime.utcnow()
     # Whichever image this recording actually shows - the poster frame or the final-frame
     # thumbnail, per the setting (dev/changelog/1060). Resolved through the one helper the
@@ -2177,9 +2177,24 @@ def recording_detail(recording_id):
             made_by_rule = {'name': rule_name,
                             'url': url_for('auto_rules.rule_page', rule_id=rec.rule_id)}
 
+    # Each state's buttons, one list for the header and the phone's bar (app/recording_page.py).
+    page_acts = recording_page.page_actions(
+        rec, play=bool(play_offer.play), download=bool(play_offer.download),
+        recover_act=recover_act, gaps_retry=gaps_retry, ts_source_available=ts_source_available,
+        segment_files_on_disk=segment_files_on_disk)
+    # The tab the page opens on (design/standard.md 4.5): ?tab=, or the Event log when a link
+    # names one of its chips (?hist=, app/history_filter.py).
+    tab = request.args.get('tab')
+    if tab not in ('overview', 'segments', 'log'):
+        tab = 'log' if request.args.get('hist') else 'overview'
+
     page = render_template(
         'recording_detail.html', rec=rec, is_active=is_active,
         made_by_rule=made_by_rule,
+        page_acts=page_acts, tab=tab,
+        window_line=recording_page.window_line(rec, now, get_display_tz(), is_24h()),
+        paused_at=(recording_page.paused_at_seconds(rec)
+                   if rec.status == REC_STATUS_PAUSED else None),
         live_capture=live_capture, live_stale_seconds=LIVE_STALE_SECONDS,
         ts_source_available=ts_source_available,
         segment_files_on_disk=segment_files_on_disk, seg_files_gone=seg_files_gone,

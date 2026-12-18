@@ -468,6 +468,38 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .notice-banner-ok .notice-banner-sub { color: var(--text); }
 .notice-banner-ok .btn { background: var(--ok-solid); border-color: var(--ok-solid); color: var(--on-solid); }
 .notice-banner-ok .btn:hover { background: var(--ok-solid); filter: brightness(1.12); }
+/* The state of the thing a detail page is (a recording's, mockup 102): its tone's icon or a
+   pulse first, then a title and the facts after it on one wrapping line. Two tones the four
+   above lack: a recording capturing now (the live red, pulsing) and paused (the paused purple);
+   capturing but with nothing arriving is the stall amber and stops pulsing (dev/changelog/1285). */
+.notice-banner > .icon { width: 20px; height: 20px; flex: none; }
+.notice-banner-ok > .icon { color: var(--ok); }
+.notice-banner-bad > .icon { color: var(--bad); }
+.notice-banner-warn > .icon { color: var(--warn); }
+.notice-banner-info > .icon { color: var(--info); }
+.notice-banner-paused > .icon { color: var(--purple); }
+.notice-banner > .pulse { width: 10px; height: 10px; margin: 0 5px; border-radius: 50%; flex: none; background: var(--info); animation: pulse 1.6s infinite; }
+.notice-banner-live {
+  border-color: rgba(var(--bad-rgb), .45);
+  background: var(--bad-soft);
+  box-shadow: inset 3px 0 0 var(--live);
+}
+.notice-banner-live > .pulse { background: var(--live); }
+.notice-banner-live.not-capturing {
+  border-color: rgba(var(--warn-rgb), .45);
+  background: var(--warn-soft);
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.notice-banner-live.not-capturing > .pulse { background: var(--warn); animation: none; }
+.notice-banner-paused {
+  border-color: rgba(var(--purple-rgb), .45);
+  background: var(--purple-soft);
+  box-shadow: inset 3px 0 0 var(--purple);
+}
+.banner-parts { display: flex; flex-wrap: wrap; gap: 2px 0; margin-top: 2px; color: var(--text-muted); font-size: var(--fs-sm); }
+.banner-parts > span + span::before { content: "\00B7"; margin: 0 8px; color: var(--text-faint); }
+.banner-parts .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.banner-parts b { color: var(--text); font-weight: 600; }
 /* ── Mobile breakpoint (≤960px) ────────────────────────────────────── */
 @media (max-width: 960px) {
 /* Modals */
@@ -2052,52 +2084,44 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   font-size: var(--fs-xs); color: var(--text-faint); margin-top: 1px;
 }
 
-/* ── Detail page anatomy (DESIGN.md 3.8) ───────────────────────────── */
-.detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-bottom: 4px; }
-.detail-head h1 { font-size: var(--fs-3xl); font-weight: 700; letter-spacing: -.015em; line-height: 1.25; }
-.dh-meta { display: flex; align-items: center; gap: 10px; margin-top: 7px; flex-wrap: wrap; font-size: var(--fs-md); color: var(--text-muted); }
-.dh-actions { display: flex; gap: 8px; flex-shrink: 0; }
-/* Mobile sticky bottom action bar (DESIGN.md 9.5) - hidden on desktop, where
-   .dh-actions above is the action group. */
-.mobile-actbar { display: none; }
+/* ── A detail page's header (design/standard.md 4.1, mockup 102): the thing's logo on the large
+   tile before the title, its chips under the title, the one line under them. ────────────── */
+.logo-tile.lg { width: 48px; height: 48px; border-radius: var(--radius-sm); }
+.logo-tile.lg.none { font-size: var(--fs-md); }
+.page-head .ph-title { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
+.page-head .ph-title > .logo-tile { margin-top: 2px; }
+.page-head .ph-words { min-width: 0; flex: 1; }
+.page-head.ph-detail h1 { overflow-wrap: anywhere; }
+.page-head .ph-chips { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-top: 8px; }
+.page-head .ph-chips .ch-pill { margin: 0; }
+.page-head.ph-detail .page-lede { margin-top: 8px; }
+.page-head .ph-act { display: inline-flex; }
+@media (max-width: 480px) { .page-head .ph-title > .logo-tile.lg { width: 40px; height: 40px; } }
 
-/* status strip (topmost card; live/done/fail variants) */
-.live-strip {
-  display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: relative; overflow: hidden;
-  background: var(--bg1); border: 1px solid var(--border-soft); border-left: none;
-  border-radius: var(--radius); padding: 10px 16px 10px calc(16px + var(--edge-w)); margin-top: 12px; font-size: var(--fs-md); color: var(--text-muted);
-}
-/* Status colour is this inset bar, clipped by the strip's own overflow:hidden so it
-   follows the rounded corner instead of fading out partway around it like a real
-   border-left of mismatched width does (measured, dev/changelog/878). */
-.live-strip::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--live); }
-.live-strip .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--live); animation: pulse 1.6s infinite; flex-shrink: 0; }
-.live-strip b { color: var(--text); font-weight: 600; }
-.live-strip .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.live-strip .sep-dot { color: var(--text-faint); }
-/* Under way but nothing arriving - the watchdog's state, not the recording's status
-   (dev/changelog/1285): the stall amber, and a dot that stops pulsing. */
-.live-strip.not-capturing::before { background: var(--warn); }
-.live-strip.not-capturing .pulse { background: var(--warn); animation: none; }
-/* A wrapped strip starts its next line with the separator, which read as a stray "-" on a
-   phone (dev/changelog/1275). CSS cannot hide only the dot that lands at a line start, so
-   the phone drops them all and the column gap does the separating. */
+/* A detail page's buttons on a phone (design/standard.md 4.1, dev/changelog/2085): upright, a
+   bar above the tab bar with the main buttons (the header keeps its menu, Customize and About);
+   held sideways, no bar, and the header's buttons under the title, so the page keeps its
+   height. */
+.page-actbar { display: none; }
 @media (max-width: 960px) {
-  .live-strip { row-gap: 4px; }
-  .live-strip .sep-dot { display: none; }
+  .page-actbar {
+    display: flex; align-items: center; gap: 8px; position: fixed; left: 0; right: 0; bottom: var(--shell-bottom);
+    z-index: 130; padding: 8px 12px; background: var(--bg1); border-top: 1px solid var(--border-soft);
+    box-shadow: var(--shadow-bar);
+  }
+  /* A bar button's own padding made three buttons and the menu wider than a 375px phone
+     (mockup 102's browser check, dev/changelog/2085). */
+  .page-actbar .btn { flex: 1 1 0; min-width: 0; padding-left: 8px; padding-right: 8px; justify-content: center; white-space: nowrap; }
+  .page-actbar .menu-wrap, .page-actbar .menu-wrap .btn { flex: none; }
+  .page-head .ph-acts .ph-act { display: none; }
 }
-.done-strip::before { background: var(--ok); }
-.done-strip .fx { color: var(--ok); font-weight: 800; }
-/* A finished recording whose converted file lost video (dev/changelog/1200). */
-.done-strip .gaps-note { color: var(--warn); }
-.fail-strip::before { background: var(--bad); }
-.fail-strip .fx { color: var(--bad); font-weight: 800; }
-.abort-strip::before { background: var(--text-faint); }
-.abort-strip .fx { color: var(--text-muted); font-weight: 800; }
-.sched-strip::before { background: var(--accent); }
-.sched-strip .fx { color: var(--accent-text); font-weight: 800; }
-.concat-strip::before { background: var(--warn); }
-.concat-strip .pulse { background: var(--warn); }
+@media (max-width: 960px) and (min-height: 501px) {
+  .main:has(.page-actbar) { padding-bottom: calc(76px + var(--shell-bottom)); }
+}
+@media (max-width: 960px) and (max-height: 500px) {
+  .page-actbar { display: none; }
+  .page-head .ph-acts .ph-act { display: inline-flex; }
+}
 
 /* Section picker container (DESIGN.md 9.5/10.2) - a real flex column so JS can
    reorder sections with plain `order`, at both the desktop (3-section) and mobile
@@ -2603,18 +2627,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
     box-shadow: var(--shadow-row); padding: 14px 16px;
   }
   .sec-title { display: block; font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 10px; }
-  .detail-head { flex-direction: column; }
-  /* mobile bottom bar supersedes the header action group (DESIGN.md 9.5) */
-  .dh-actions { display: none; }
-  .mobile-actbar {
-    display: flex; align-items: center; gap: 8px; position: fixed; left: 0; right: 0; bottom: var(--shell-bottom);
-    z-index: 130; background: var(--bg1); border-top: 1px solid var(--border-soft);
-    padding: 10px 14px;
-    box-shadow: var(--shadow-bar);
-  }
-  .mobile-actbar .btn { flex: 1; justify-content: center; }
-  .mobile-actbar .menu-wrap, .mobile-actbar .menu-wrap .btn { flex: none; }
-  .main.detail-page { padding-bottom: calc(76px + var(--shell-bottom)); }
   /* Modals are bottom sheets at mobile widths (DESIGN.md 9.6) - confirms and the
      manual-record modal both go through buildModal(), so this is one rule for the
      whole component rather than a per-caller variant. */

@@ -685,8 +685,17 @@ async function openGameChannels(eventId) {
     onState: (running) => {
       btn.disabled = running;
       btn.textContent = running ? 'Checking...' : 'Check now';
+      applyTile();
     },
   });
+  // The page's big number for a scheduled game counts the same list (design/standard.md 4.6).
+  // This script is its one writer; the page's 15s swap puts the server's placeholder back and
+  // calls this to write the count again.
+  function applyTile() {
+    const n = document.getElementById('gc-tile-n');
+    if (n && list && list.st.data) n.textContent = list.st.data.channels.length.toLocaleString();
+  }
+  window.__applyGameTile = applyTile;
   btn.addEventListener('click', () => list.check());
   list.load();
 })();

@@ -108,7 +108,7 @@ class _Live(unittest.TestCase):
         return self._resp().get_data(as_text=True)
 
     def _strip(self, html):
-        return html.split('id="live-strip"', 1)[1].split('</div>', 1)[0]
+        return html.split('id="live-strip"', 1)[1].split('<div class="stat-row', 1)[0]
 
 
 class LiveStripFirstRenderTests(_Live):
@@ -136,7 +136,7 @@ class LiveStripFirstRenderTests(_Live):
         html = self._html()
         self.assertIn('id="live-state">Not capturing<', html)
         self.assertIn('data-reconnecting="yes"', html)
-        self.assertIn('live-strip not-capturing', html)
+        self.assertIn('notice-banner-live not-capturing', html)
         self.assertIn('id="live-thumb-tag-text">NO NEW VIDEO<', html)
 
     def test_the_strip_rides_on_the_failure_count_it_was_rendered_with(self):
@@ -264,7 +264,7 @@ class FinishedPageWordingTests(unittest.TestCase):
                                   with_segment=True)
         db.session.commit()
         html = self.t.client.get(f'/recordings/{rec.id}').get_data(as_text=True)
-        strip = html.split('id="status-strip-slot"', 1)[1].split('</div>', 1)[0]
+        strip = html.split('id="status-strip-slot"', 1)[1].split('<div class="stat-row', 1)[0]
         self.assertIn('finishing up', strip)
         self.assertNotIn('estimating time left', strip)
 
