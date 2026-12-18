@@ -135,7 +135,7 @@ class InLineTests(_Case):
         SportsFetch.query.filter(SportsFetch.league_id == other).update(
             {SportsFetch.next_due_at: datetime.utcnow() - timedelta(hours=1)})
         db.session.commit()
-        _tone, title, text = self.notice(self.league_id)
+        _tone, title, text, _fold = self.notice(self.league_id)
         self.assertEqual(title, "Getting this league's schedule.")
         self.assertIn('At least 1 more call for its schedule', text)
         self.assertIn('5 other calls are ahead of it in line, so the next one runs in about 5 minutes.', text)
@@ -147,7 +147,7 @@ class InLineTests(_Case):
     def test_team_lookups_are_not_called_the_schedule(self):
         for n in range(3):
             self.queue(f'team:{40 + n}', SPORTS_KIND_TEAM, datetime.utcnow() - timedelta(minutes=1))
-        _tone, title, text = self.notice(self.league_id)
+        _tone, title, text, _fold = self.notice(self.league_id)
         self.assertEqual(title, "Getting this league's team names.")
         self.assertIn('Its schedule is in. 3 team lookups still to run', text)
         self.assertIn('The last runs in about 2 minutes.', text)

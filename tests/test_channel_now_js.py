@@ -43,14 +43,24 @@ class GameChannelsScriptTests(unittest.TestCase):
                                         {'url': '/api/sports/events/1/channels', 'method': 'GET'}])
         m = one['modal']
         self.assertEqual(m['title'], 'Gulls at Bears: channel it would use')
-        self.assertTrue(m['text'].startswith('If this game started now, a recording would start on Local 11'))
-        self.assertIn('would play the same channel', m['text'])
+        # The words fold under Details, closed, and the rows follow it (dev/changelog/2091, mockup 104).
+        self.assertTrue(m['text'].startswith('DetailsRecordingStarts on Local 11'), m['text'][:120])
+        self.assertIn('<details class="ev-extra gc-about"><summary>Details</summary>', m['html'])
+        self.assertRegex(m['html'], r'</dl></details><table class="tbl gc-tbl">')
+        self.assertNotIn('class="sp-intro"', m['html'], 'no paragraph above the list')
+        self.assertIn('Plays the same channel.', m['text'])
         self.assertIn('Nothing checks these channels on its own', m['text'])
         # How the list differs from the league page's count (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
         self.assertIn('The league page counts 15 channels carrying this game. 1 channel that lists it is left out',
                       m['text'])
         self.assertEqual([b['text'] for b in m['buttons']],
                          ['Close', 'Make a channel group...', 'Run a health check...'])
+
+    def test_details_opens_closed_and_stays_open_through_a_redraw(self):
+        """The list redraws every few seconds while a check runs; Details stays as the person left it
+        (dev/changelog/2091)."""
+        self.assertTrue(self.obs['aboutClosedAtFirst'])
+        self.assertTrue(self.obs['aboutKeptOpen'])
 
     def test_twelve_rows_then_all(self):
         self.assertEqual(self.obs['one']['modal']['rows'], 12)
@@ -116,27 +126,33 @@ class GameChannelsScriptTests(unittest.TestCase):
         m = self.obs['two']['modal']
         self.assertIn('of the group Locals', m['first'])
         self.assertIn('A recording would start here', m['first'])
-        self.assertIn('would play Local 22', m['text'])
+        self.assertIn('Plays Local 22', m['text'])
         self.assertIn('A recording of a group picks its channel as it starts.', m['text'])
 
     def test_the_quality_line_names_each_side_and_a_passed_over_channel_says_why(self):
         """The league's recording and IPTV output quality (dev/changelog/1807, mockup 69)."""
         m = self.obs['two']['modal']
-        self.assertIn('Recording quality: Highest resolution: 1920x1080 @ 60', m['text'])
-        self.assertIn('IPTV output quality: Healthiest channel', m['text'])
-        self.assertIn("Chosen per league, on NFL's game time settings card.", m['text'])
+        self.assertIn('Recording 1920x1080 @ 60 (Highest resolution). IPTV output Healthiest channel.', m['text'])
+        self.assertIn("Set on NFL's game time settings card; a channel group follows its own format setting.", m['text'])
         self.assertIn('Recording passes over: another format', m['text'])
         self.assertIn('this channel measured 1280x720 @ 60', m['html'])
         self.assertNotIn('Recording passes over', m['first'], 'the group channel is not marked')
 
     def test_one_quality_line_when_both_sides_agree(self):
         text = self.obs['one']['modal']['text']
-        self.assertEqual(text.count('Healthiest channel: no channel is passed over'), 1)
-        self.assertIn('Recording and IPTV output quality: Healthiest channel', text)
-        self.assertNotIn('Recording quality:', text)
+        self.assertEqual(text.count('Healthiest channel for both.'), 1)
+        self.assertNotIn('IPTV output Healthiest', text)
 
     def test_no_quality_in_the_payload_draws_no_line(self):
-        self.assertNotIn('quality:', self.obs['none']['modal']['text'])
+        self.assertNotIn('<dt>Quality</dt>', self.obs['none']['modal']['html'])
+
+    def test_espns_networks_are_a_line_of_details_home_and_away_each_their_own(self):
+        """ESPN's word on where it airs, beside the answer and never part of it (dev/changelog/2091)."""
+        m = self.obs['two']['modal']
+        self.assertIn("<dt>ESPN</dt>", m['html'])
+        self.assertIn('Fox<br>Home: WGN &lt;9&gt;<br>Away: NBCS', m['html'])
+        self.assertIn("ESPN's word on where it airs. Your guide's listings pick the channel.", m['text'])
+        self.assertNotIn('<dt>ESPN</dt>', self.obs['one']['modal']['html'], 'no line for a game ESPN names no network for')
 
     def test_names_are_escaped(self):
         html = self.obs['two']['modal']['html']

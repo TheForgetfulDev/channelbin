@@ -2,7 +2,7 @@
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
 {% from '_macros.html' import page_head, page_about, beta_mark, csrf_field, preview_btn, record_dialog_config, icon_tile, customize_btn, league_mark %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_sports_parts.html' import league_picker, event_days, providers_card %}
+{% from '_sports_parts.html' import league_picker, event_days, providers_card with context %}
 {% block title %}{{ league.name }} - Sports - ChannelBin{% endblock %}
 {% block trail_name %}{{ league.name }}{% endblock %}
 
@@ -78,8 +78,12 @@
 
 {#- The league's own state, under its header and above its tabs (design/standard.md 3.1). -#}
 <div id="sp-notices">
-  {%- for tone, strong, text in notices %}
-  <div class="notice notice-{{ tone }}"><div><strong>{{ strong }}</strong> {{ text }}</div></div>
+  {%- for n in notices %}
+  {%- if n.fold %}
+  <details class="notice notice-{{ n.tone }} notice-fold"><summary><strong>{{ n.strong }}</strong><span class="nf-more">Show why {{ icon('expand') }}</span></summary><div class="nf-body">{{ n.text }}</div></details>
+  {%- else %}
+  <div class="notice notice-{{ n.tone }}"><div><strong>{{ n.strong }}</strong> {{ n.text }}</div></div>
+  {%- endif %}
   {%- endfor %}
 </div>
 

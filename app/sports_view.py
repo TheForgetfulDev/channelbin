@@ -7,6 +7,7 @@ games and means nothing to a viewer, so it appears only beside the dates in Sche
 """
 import json
 from dataclasses import replace
+from typing import NamedTuple
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_
@@ -667,7 +668,18 @@ def _cut_notice(fetches, rounds, one, many, teams, now: datetime) -> tuple | Non
         text += f' {counted(unusable, "lookup")} came back with an answer ChannelBin could not use.'
     if waiting:
         text += f' {counted(waiting, "more lookup")} waiting.'
-    return ('info', f'Some {many} may be missing from TheSportsDB\'s answer.', text)
+    # Folded to its title: it runs to a phone's whole first screen (dev/changelog/2091).
+    return Notice('info', f'Some {many} may be missing from TheSportsDB\'s answer.', text, fold=True)
+
+
+class Notice(NamedTuple):
+    """A note at the top of a league's page: its tone, its title and the rest. `fold` shows the
+    title alone with Show why for the rest, for a note long enough to cost a phone its first screen
+    (dev/changelog/2091); a warning is never folded."""
+    tone: str
+    strong: str
+    text: str
+    fold: bool = False
 
 
 def _found(fetch) -> bool:
@@ -711,7 +723,7 @@ def _notices(league, status, fetches, missing_events, one, many, stored, keep_da
         out.append(('warn', f'{counted(dropped, "row")} from TheSportsDB could not be used.', 'Schedule updates below says why.'))
     if status == STATUS_FILLING:
         out.append(('info', *_filling_text(league.id, fetches, line or [], now)))
-    return out
+    return [Notice(*n) for n in out]
 
 
 def _filling_text(league_id: int, fetches: list, line: list, now: datetime) -> tuple:
@@ -1640,11 +1652,14 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
         row.update(acts.get(event.id) or {})
     sums = game_check.summaries(events, cfg, now)
     checking = _checking(rows, events)
+    # ESPN's networks, words under the venue that never pick a channel (dev/changelog/2091).
+    nets = sports_espn.networks_for(events, leagues, cfg)
     for row, event in zip(rows, events):
         s = sums.get(event.id)
         league = leagues.get(event.league_id)
         row['summary'] = summary_view(s, league.name if league is not None else '', ones[event.id], now) if s else None
         row['checking'] = checking.get(event.id)
+        row['networks'] = nets.get(event.id)
     return rows
 
 
@@ -2284,8 +2299,7 @@ def _record_quality_note(event, member, sources, cfg) -> str:
     verdict = judge_channels(choice, channels, frozenset(), cfg)
     if not verdict.passes(member.id):
         return ''
-    head = (f"It measured {format_label(verdict.measured_of[member.id])}, which the league's recording quality "
-            f'({choice.label}: {verdict.format_words()}) passes over')
+    head = f"It measured {format_label(verdict.measured_of[member.id])}, not the league's {verdict.format_words() or 'recording quality'}"
     if gc.selects(gc.rule_for(event, cfg), recorded=True, on_output=False):
         return f'{head}, so the check before the game moves a recording to a channel in that format that worked.'
     return f'{head}, and its league does not check recorded games before they start, so a recording stays on it.'
@@ -2467,8 +2481,10 @@ def channel_now(event_id, cfg=None) -> tuple:
                     else f'. {play["note"]}'))
         if footnote:
             toast += f' {footnote}'
+    # ESPN's word on where it airs, beside the answer and never part of it (dev/changelog/2091).
+    nets = sports_espn.networks_for([event], {league.id: league} if league is not None else {}, cfg)
     return {'success': True, 'game': game, 'one': one, 'same': same, 'record': record, 'play': play,
-            'footnote': footnote, 'go': go, 'toast': toast}, 200
+            'footnote': footnote, 'go': go, 'toast': toast, 'networks': nets.get(event.id)}, 200
 
 
 def _record_drop_words(why) -> str:

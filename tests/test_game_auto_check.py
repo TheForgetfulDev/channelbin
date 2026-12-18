@@ -580,12 +580,19 @@ class RouteTests(_Rig):
         self.assertIn('Checks 6 channels of each game as your guide lists them', html)
         self.assertIn('Automatic health check: starts within 10 minutes, 1 channel to check.', html)
         self.assertIn('Where it stands', html)
+        # Drawn twice: in the game's column for a desktop, under where it's on for a phone, beside
+        # the check bar (dev/changelog/2091, mockup 104).
+        line = 'Automatic health check: starts within 10 minutes, 1 channel to check.</div>'
+        row = html[html.index('class="band-row ev-row'):]
+        main, check = row[:row.index('class="row-check')], row[row.index('class="row-check'):row.index('class="row-acts"')]
+        self.assertIn(f'<div class="row-note pc-desk">{line}', main)
+        self.assertIn(f'<div class="row-note pc-only">{line}', check)
 
     def test_with_nothing_set_the_card_says_off_and_no_game_has_a_line(self):
         self.channel()
         html = self.t.client.get(f'/sports/{self.league.id}').get_data(as_text=True)
         self.assertIn("Off. Nothing checks a game&#39;s channels until the check before a game.", html)
-        self.assertNotIn('data-ac-line', html)
+        self.assertNotIn('Automatic health check:', html)
         self.assertNotIn('Where it stands', html)
 
 

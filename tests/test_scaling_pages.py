@@ -956,6 +956,31 @@ def _every_leagues_automatic_checks_on(t):
         str(9000 + i): {'auto_check': {'rule': 'checks', 'count': 6, 'skip': 24}} for i in range(100)}}}})
 
 
+def _espn_league(tsdb_id):
+    """A league ESPN is asked about, so its stored networks are shown."""
+    from app import sports_espn
+    from app.database import SOURCE_FETCH_DAY
+    return mock.patch.dict(sports_espn.LEAGUES, {tsdb_id: sports_espn.EspnLeague('pretend/ball', SOURCE_FETCH_DAY)})
+
+
+def _seed_with_espn(seed_fn):
+    """seed_fn, then an ESPN game tied to every stored game, each listing networks by market."""
+    def seed_all(n):
+        import json
+        from app.database import SOURCE_GAME_SCHEDULED, SportsEvent, SportsSourceGame
+        seed_fn(n)
+        nets = json.dumps([{'name': 'ESPN+', 'kind': 'Streaming', 'market': 'National'},
+                           {'name': 'Home Net', 'kind': 'TV', 'market': 'Home'},
+                           {'name': 'Away Net', 'kind': 'TV', 'market': 'Away'}])
+        for e in SportsEvent.query.all():
+            db.session.add(SportsSourceGame(
+                source='espn', source_id=str(e.tsdb_id), league_id=e.league_id, start_at=e.start_at, name=e.name,
+                state=SOURCE_GAME_SCHEDULED, state_seen_at=e.start_at, first_seen=e.start_at, last_seen=e.start_at,
+                tsdb_event_id=e.tsdb_id, networks=nets))
+        db.session.commit()
+    return seed_all
+
+
 def _seed_sports_league_page(n):
     """One followed league with n upcoming games, n teams each with its sports channel on, n queue
     rows, n tied categories, n guide matches per game on n channels and n event channels naming each
@@ -1934,6 +1959,19 @@ class PageScalingTests(unittest.TestCase):
 
     def test_sports_league_page(self):
         self._assert_row_independent(_seed_sports_league_page, lambda: f'/sports/{_scaling_sports_league_id()}')
+
+    def test_sports_league_page_with_espn_networks(self):
+        """Every game's networks from ESPN in one query (sports_espn.networks_for(),
+        dev/changelog/2091)."""
+        with _espn_league(9000):
+            self._assert_row_independent(_seed_with_espn(_seed_sports_league_page),
+                                         lambda: f'/sports/{_scaling_sports_league_id()}')
+
+    def test_rule_page_naming_a_league_with_espn_networks(self):
+        """Expected games with every game's networks (dev/changelog/2091)."""
+        with _espn_league(8100):
+            self._assert_row_independent(_seed_with_espn(_seed_sports_rule),
+                                         lambda: f'/rules/{_scaling_sports_rule_id()}')
 
     def test_sports_league_page_with_automatic_checks(self):
         """The Automatic health checks card and each game's line read every game's progress in a

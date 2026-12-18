@@ -2,13 +2,15 @@
    recording starts on them and moves along them, each with its health and latest check, and Check
    channels to check them now. Two surfaces, one renderer:
      - Channel it would use (channelNow) on a league page's game rows and the IPTV Output page's
-       sports rows opens the list in a dialog, its answer at the top (GET .../channel-now, the
-       answer since dev/changelog/1639, beside GET .../channels).
+       sports rows opens the list in a dialog, its answer in the list's Details (GET .../channel-now,
+       the answer since dev/changelog/1639, beside GET .../channels).
      - The recording page's Channels for this game card (#gc-card), that recording's own order.
+   The words about the list fold under Details, closed when it opens, a short line each, so the
+   rows come first (gcAbout, dev/changelog/2091, mockup 104).
    While a check of the game holds the tester the open list asks again every few seconds; nothing
    else redraws it.
    The league's recording and IPTV output quality (app/game_quality.py, dev/changelog/1807, mockup
-   69): a line naming what each lands on (gcQuality), and a badge on a channel one of them, or its
+   69): a line in Details naming what each lands on, and a badge on a channel one of them, or its
    channel group's own format setting, passes over (gcPassed). */
 
 const GC_POLL_MS = 2500;
@@ -85,54 +87,73 @@ function gcCheckLink(data, label) {
   return data.check_url ? ` <a href="${escHtml(data.check_url)}">${escHtml(label)} ${icon('forward')}</a>` : '';
 }
 
+// A running check's progress: the one line kept above the list, since it is news.
 function gcStatus(data) {
-  if (data.running) {
-    const at = data.channels.find((c) => c.id === data.running.channel_id);
-    const most = data.running.total || data.max_checks;
-    return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
+  if (!data.running) return '';
+  const at = data.channels.find((c) => c.id === data.running.channel_id);
+  const most = data.running.total || data.max_checks;
+  return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
+}
+
+// A quality side in words: its format and the choice behind it, or the choice alone.
+function gcQualityWords(side) {
+  return side.format ? `${side.format} (${side.label})` : side.label;
+}
+
+// The words about the list, folded under Details and closed when it opens (dev/changelog/2091):
+// a label and a short line each. The long ones live where they already are, the check's write-up
+// on its page and why a channel is passed over in its badge's tooltip. `a` is /channel-now's
+// answer, null on the recording page's card. Each [label, html].
+function gcAboutRows(data, a) {
+  const rows = [];
+  const name = (side) => `<a class="name-link" href="${escHtml(side.channel.url)}">${escHtml(side.channel.name)}</a> ${accountPill(side.channel.account)}${side.group ? ` of the group <a class="name-link" href="${escHtml(side.group.url)}">${escHtml(side.group.name)}</a>` : ''}`;
+  const note = (text) => (text ? `<span class="sp-why">${escHtml(text)}</span>` : '');
+  if (a) {
+    const { record, play } = a;
+    if (record.channel) rows.push(['Recording', `Starts on ${name(record)}.${note(record.note)}`]);
+    else if (record.why) rows.push(['Recording', escHtml(record.why)]);
+    if (play.channel) {
+      const same = record.channel && play.channel.id === record.channel.id;
+      rows.push(['IPTV output', `${same ? 'Plays the same channel.' : `Plays ${name(play)}.`}${note(play.note)}`]);
+    } else if (play.why || play.note) rows.push(['IPTV output', escHtml(play.why || play.note)]);
+    if (a.footnote) rows.push(['Group', escHtml(a.footnote)]);
+  }
+  const q = data.quality;
+  if (q && q.record && q.output) {
+    const words = q.record.words === q.output.words
+      ? `${gcQualityWords(q.record)} for both.`
+      : `Recording ${gcQualityWords(q.record)}. IPTV output ${gcQualityWords(q.output)}.`;
+    rows.push(['Quality', `${escHtml(words)}${note(q.settings)}`]);
   }
   if (data.last) {
-    return `<p class="sp-intro">${escHtml(`${data.last.manual ? 'Checked' : (data.last.auto ? 'Checked by its automatic health check' : 'Checked on its own')} ${fmtAgo(new Date(data.last.at))}.`)} ${escHtml(data.last.summary)}${gcCheckLink(data, 'See the results')}</p>`;
+    const by = data.last.manual ? 'by hand' : (data.last.auto ? 'by the automatic health check' : 'on its own');
+    rows.push(['Last check', `${escHtml(`${fmtAgo(new Date(data.last.at))}, ${by}.`)}${gcCheckLink(data, 'See the results')}`]);
+  } else rows.push(['Last check', escHtml(`Not checked for this ${data.one} yet.`)]);
+  if (data.plan) {
+    const counts = q && q.record && q.record.format ? ` It counts only channels in ${q.record.format}.` : '';
+    rows.push(['Checks', `${escHtml(data.plan)}${data.how ? note(`A check you run goes ${data.how}.${counts}`) : ''}`]);
   }
-  return `<p class="sp-intro">These channels have not been checked for this ${escHtml(data.one)}.</p>`;
+  const n = a && a.networks;
+  if (n) {
+    const lines = [n.nat.length ? joinLabels(n.nat) : 'Local networks only', ...n.local];
+    rows.push(['ESPN', `<span class="tip-plain" data-tip="${escHtml(n.tip)}">${lines.map(escHtml).join('<br>')}</span>${note("ESPN's word on where it airs. Your guide's listings pick the channel.")}`]);
+  }
+  if (data.note) rows.push(['Note', escHtml(data.note)]);
+  return rows;
 }
 
-// The quality each side is taken at: one line when both say the same, then where it is chosen.
-function gcQuality(data) {
-  const q = data.quality;
-  if (!q || !q.record || !q.output) return '';
-  const line = (label, side) => `<p class="sp-intro">${escHtml(label)} ${escHtml(side.words)}</p>`;
-  const lines = q.record.words === q.output.words
-    ? line('Recording and IPTV output quality:', q.record)
-    : line('Recording quality:', q.record) + line('IPTV output quality:', q.output);
-  return `${lines}${q.settings ? `<p class="sp-why">${escHtml(q.settings)}</p>` : ''}`;
+function gcAbout(data, a) {
+  const rows = gcAboutRows(data, a);
+  return `<details class="ev-extra gc-about"><summary>Details</summary><dl class="ev-extra-rows">${rows.map(([k, v]) => `<dt>${escHtml(k)}</dt><dd>${v}</dd>`).join('')}</dl></details>`;
 }
 
-function gcBody(data, answer, marks, expanded) {
+// The list's body: a running check's progress, Details (closed), then the rows. With no channel to
+// list, the sentence saying so is the whole answer and stays open.
+function gcBody(data, a, marks, expanded) {
   if (!data.channels.length) {
-    return `<p class="sp-intro">No channel in your guide carries this ${escHtml(data.one)} live right now, so there is nothing to list or check.</p>${answer || ''}`;
+    return `<p class="sp-intro">No channel in your guide carries this ${escHtml(data.one)} live right now, so there is nothing to list or check.</p>${gcAbout(data, a)}`;
   }
-  const note = data.note ? `<p class="sp-why">${escHtml(data.note)}</p>` : '';
-  return `${answer || ''}${gcQuality(data)}${gcStatus(data)}<p class="gc-plan">${escHtml(data.plan)}</p>${note}${gcTable(data, marks, expanded)}`;
-}
-
-// The answer to "which channel would it use", from /channel-now, as the dialog's first lines.
-function gcAnswer(a) {
-  if (!a) return '';
-  const name = (side) => `<a class="name-link" href="${escHtml(side.channel.url)}">${escHtml(side.channel.name)}</a> ${accountPill(side.channel.account)}${side.group ? ` <span class="sp-why">of the group <a class="name-link" href="${escHtml(side.group.url)}">${escHtml(side.group.name)}</a></span>` : ''}`;
-  const { record, play } = a;
-  const parts = [];
-  if (record.channel) parts.push(`If this ${escHtml(a.one)} started now, a recording would start on ${name(record)}.`);
-  else if (record.why) parts.push(escHtml(record.why));
-  if (play.channel) {
-    parts.push(record.channel && play.channel.id === record.channel.id
-      ? 'Its sports channel on your IPTV output would play the same channel.'
-      : `Its sports channel on your IPTV output would play ${name(play)}.`);
-  } else if (play.why || play.note) parts.push(escHtml(play.why || play.note));
-  if (record.channel && record.note) parts.push(escHtml(record.note));
-  if (play.channel && play.note) parts.push(escHtml(play.note));
-  if (a.footnote) parts.push(`<span class="sp-why">${escHtml(a.footnote)}</span>`);
-  return parts.length ? `<p class="sp-intro">${parts.join(' ')}</p>` : '';
+  return `${gcStatus(data)}${gcAbout(data, a)}${gcTable(data, marks, expanded)}`;
 }
 
 function gcMarks(a) {
@@ -146,7 +167,7 @@ function gcMarks(a) {
 // One open list: where it draws, how it asks again, and Check now (the recording's card). `opts.recording` is the
 // recording page's card; otherwise the dialog with the answer above the rows.
 function gcList(eventId, region, opts = {}) {
-  const st = { data: null, answer: null, expanded: false, timer: null, closed: false };
+  const st = { data: null, answer: null, expanded: false, aboutOpen: false, timer: null, closed: false };
   const q = opts.recording ? `?recording=${opts.recording}` : '';
   const draw = () => {
     if (!st.data) return;
@@ -157,7 +178,12 @@ function gcList(eventId, region, opts = {}) {
         else if (i === 0 && !st.data.channels.some((x) => x.own)) marks[c.id] = '<span class="badge b-sched">Starts here</span>';
       });
     }
-    region.innerHTML = gcBody(st.data, opts.recording ? '' : gcAnswer(st.answer), marks, st.expanded);
+    // Details stays as the person left it: the list redraws every few seconds while a check runs.
+    const was = region.querySelector('.gc-about');
+    if (was) st.aboutOpen = was.open;
+    region.innerHTML = gcBody(st.data, opts.recording ? null : st.answer, marks, st.expanded);
+    const about = region.querySelector('.gc-about');
+    if (about && st.aboutOpen) about.open = true;
     if (opts.onState) opts.onState(!!st.data.running);
   };
   const load = async () => {

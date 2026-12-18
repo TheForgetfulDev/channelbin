@@ -53,7 +53,10 @@ const ANSWERS = {
   2: { success: true, game: 'Gulls at Bears', one: 'game', same: false,
     record: { channel: ch(21, 'Local <21>', acct(1, 'Acct One')), group: { id: 5, name: 'Locals', url: '/groups/5' }, why: '', note: '' },
     play: { channel: ch(22, 'Local 22', acct(2, 'Acct Two')), group: null, why: '', note: '', applies: true },
-    footnote: 'A recording of a group picks its channel as it starts.', go: null, toast: '' },
+    footnote: 'A recording of a group picks its channel as it starts.', go: null, toast: '',
+    // ESPN's networks (dev/changelog/2091): words in Details, never a channel.
+    networks: { national: 'ESPN lists it on Fox', local: ['Home: WGN <9>', 'Away: NBCS'], nat: ['Fox'],
+      home: ['WGN <9>'], away: ['NBCS'], tip: 'Where ESPN says this game airs.' } },
   3: { success: true, game: 'Gulls at Bears', one: 'game', same: false,
     record: { channel: null, group: null, why: 'This game is not in your guide yet.', note: '' },
     play: { channel: null, group: null, why: 'There is nothing for a sports channel to play either.', note: '', applies: true },
@@ -83,7 +86,7 @@ const LISTS = {
     row(22, { passed: { record: 'A recording takes 1920x1080 @ 60 for this game (Highest resolution), and this channel measured 1280x720 @ 60.' } })],
   { quality: { record: { choice: 'highest_resolution', label: 'Highest resolution', words: 'Highest resolution: 1920x1080 @ 60, the largest picture of 2 formats.', format: '1920x1080 @ 60' },
     output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
-    settings: "Chosen per league, on NFL's game time settings card." } }),
+    settings: "Set on NFL's game time settings card; a channel group follows its own format setting." } }),
   3: () => list([]),
 };
 
@@ -145,8 +148,12 @@ async function run(id) {
 
 const out = { errors };
 out.one = await run('one');
+// Details opened, then the list redrawn (Show all here; a running check's poll the same way).
+out.aboutClosedAtFirst = !L.d.querySelector('.modal .gc-about').open;
+L.d.querySelector('.modal .gc-about').open = true;
 L.d.querySelector('.modal [data-gc="more"]').dispatchEvent(new L.w.MouseEvent('click', { bubbles: true }));
 out.oneAll = modalOf(L.d);
+out.aboutKeptOpen = L.d.querySelector('.modal .gc-about').open;
 L.calls.length = 0;
 const click = (el) => el.dispatchEvent(new L.w.MouseEvent('click', { bubbles: true }));
 const field = (sel, value) => {

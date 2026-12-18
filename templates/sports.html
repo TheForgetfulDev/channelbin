@@ -2,7 +2,7 @@
 {# _record_modal.html calls csrf_field() unqualified, so it has to be in this template's namespace. #}
 {% from "_macros.html" import page_head, page_about, beta_mark, csrf_field, record_dialog_config, icon_tile, customize_btn, league_mark, account_pill %}
 {% from '_game_times.html' import game_times_rows %}
-{% from '_sports_parts.html' import league_picker, event_days, providers_card %}
+{% from '_sports_parts.html' import league_picker, event_days, providers_card with context %}
 {% block title %}Sports - ChannelBin{% endblock %}
 
 {#  The Sports page (design/standard.md, the Sports rebuild): the league picker on the left, then

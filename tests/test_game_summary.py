@@ -313,6 +313,40 @@ class PagesTests(SummaryCase):
         self.assertIn('1 works, 1 failed, 1 not checked', nxt)
 
 
+class HealthBandTests(SummaryCase):
+    """dev/docs/BUGS.md 2026-12-18 @ 10:57:18 AM: the game summary's health badge was always Poor's
+    color, red at 100, on the league page and the Sports page, since the pages imported the row
+    parts without their context and the badge's band lookup got no bands."""
+
+    def setUp(self):
+        super().setUp()
+        db.session.add(SportsState(id=1, last_match_at=self.now))
+        self.check(self.carrier(health=100), 'COMPLETED', '1920x1080', 60)
+        db.session.commit()
+
+    def badge(self, path):
+        db.session.remove()
+        text = self.t.client.get(path).get_data(as_text=True)
+        gsum = text[text.index('<span class="gsum'):]
+        gsum = gsum[:gsum.index('class="row-acts"')]
+        import re
+        found = re.search(r'<span class="badge (hb-[a-z]+)"><svg class="icon" data-icon="health-score"', gsum)
+        self.assertIsNotNone(found, gsum)
+        return found.group(1)
+
+    def want(self):
+        from app import health_bands
+        from app.config import load_config
+        return f'hb-{health_bands.band_for(100, health_bands.resolve_bands(load_config()))}'
+
+    def test_the_league_page_colors_100_by_its_band(self):
+        self.assertEqual(self.badge(f'/sports/{self.league.id}'), self.want())
+        self.assertNotEqual(self.want(), 'hb-poor')
+
+    def test_the_sports_page_colors_100_by_its_band(self):
+        self.assertEqual(self.badge('/sports'), self.want())
+
+
 class GuideCellWordsTests(SummaryCase):
     """The Where it's on cell past its count is one short line (dev/changelog/1838): the other
     channels and the event channels naming the game, with what "other" holds in a tooltip."""

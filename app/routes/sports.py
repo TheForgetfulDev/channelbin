@@ -821,14 +821,13 @@ def event_channels(event_id):
         # The league's two quality choices over this game's channels (app/game_quality.py,
         # dev/changelog/1807), and where they are set.
         'quality': ({**listed['quality'],
-                     'settings': (f"Chosen per league, on {league.name if league else 'its league'}'s "
-                                  f"{one} time settings card. A channel group's channels follow the group's "
-                                  'own format setting.')}
+                     'settings': (f"Set on {league.name if league else 'its league'}'s {one} time settings "
+                                  "card; a channel group follows its own format setting.")}
                     if listed['quality'] else None),
-        'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event))
-        + (f" A check counts only channels in {listed['quality']['record']['format']}, the format a recording "
-           f"would take. How far it goes: {plan.how_words()}."
-           if listed['quality'] and listed['quality']['record']['format'] else ''),
+        # Whether it is checked on its own, and how far a check run now goes: two lines of the list's
+        # Details (dev/changelog/2091).
+        'plan': gc.plan_words(event, one, cfg, many=sports_view.event_many(league, event)),
+        'how': plan.how_words(),
         'last': ({'at': f"{last['at'].isoformat()}Z", 'summary': last['summary'], 'manual': last['manual'],
                   'auto': last['auto']}
                  if last else None),
