@@ -177,6 +177,10 @@ def _cap(*ids):
 # ─────────────────────────────────────────────────────────────────────────────
 # The context: every fact the checks read, gathered once
 # ─────────────────────────────────────────────────────────────────────────────
+#: How long the guide's entry count is kept when no write to the guide has made it old.
+EPG_TOTAL_KEPT_SECONDS = 600
+
+
 class Context:
     """Everything the checks need, fetched once with a fixed number of queries.
 
@@ -276,10 +280,13 @@ class Context:
         self.sync_queue = sync_queue_status()
         self.default_sync_interval = sync_cfg.get('sync_interval_hours', 12)
 
-        epg_total, epg_horizon = (db.session.query(func.count(EPGEntry.id),
-                                                   func.max(EPGEntry.stop_time)).one())
-        self.epg_total = epg_total or 0
-        self.epg_horizon = epg_horizon
+        # Counting 1.8 million entries is a walk of a whole index, and the guide only changes
+        # at an import (app/kept_facts.py). The horizon is one index lookup, read every time.
+        from . import kept_facts
+        self.epg_total = kept_facts.kept(
+            'epg_total', lambda: db.session.query(func.count(EPGEntry.id)).scalar() or 0,
+            reads=('epg_entries',), max_age=EPG_TOTAL_KEPT_SECONDS)
+        self.epg_horizon = db.session.query(func.max(EPGEntry.stop_time)).scalar()
 
         # One per provider channel that is its own guide row; group rows are counted beside it.
         from .channel_groups import own_guide_row_expr

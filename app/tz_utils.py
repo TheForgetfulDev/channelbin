@@ -18,10 +18,19 @@ def espn_day(dt_utc: datetime):
     return dt_utc.replace(tzinfo=UTC).astimezone(ESPN_DAY_TZ).date()
 
 
+def _display_setting(key: str, default: str) -> str:
+    """config.yaml's `display.<key>`, read once per request (app/request_memo.py): a page
+    formats a time per row, and each read of the config copies and merges the whole of it."""
+    from .request_memo import once
+
+    def read():
+        from .config import load_config
+        return load_config().get('display', {}).get(key, default)
+    return once(('display', key), read)
+
+
 def get_display_tz() -> ZoneInfo:
-    from .config import load_config
-    cfg = load_config()
-    tz_name = cfg.get('display', {}).get('timezone', _FALLBACK_TZ)
+    tz_name = _display_setting('timezone', _FALLBACK_TZ)
     try:
         return ZoneInfo(tz_name)
     except (ZoneInfoNotFoundError, KeyError):
@@ -30,15 +39,11 @@ def get_display_tz() -> ZoneInfo:
 
 
 def get_display_tz_name() -> str:
-    from .config import load_config
-    cfg = load_config()
-    return cfg.get('display', {}).get('timezone', _FALLBACK_TZ)
+    return _display_setting('timezone', _FALLBACK_TZ)
 
 
 def get_time_format() -> str:
-    from .config import load_config
-    cfg = load_config()
-    return cfg.get('display', {}).get('time_format', '12h')
+    return _display_setting('time_format', '12h')
 
 
 def is_24h() -> bool:
@@ -48,8 +53,8 @@ def is_24h() -> bool:
 def to_local(dt: datetime, tz: ZoneInfo = None) -> datetime:
     """Naive-UTC (or aware) datetime → aware datetime in the display timezone.
 
-    Pass `tz` (from one `get_display_tz()` call) inside a per-row loop - without it every
-    call re-reads the config."""
+    Pass `tz` (from one `get_display_tz()` call) inside a per-row loop: outside a web request
+    every call without it re-reads the config."""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(tz or get_display_tz())

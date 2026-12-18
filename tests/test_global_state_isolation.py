@@ -63,6 +63,7 @@ RESET = {
     'app/host_checks.py': {'_triggers', '_current', '_next_at', '_next_at_utc',
                            '_worker', '_finished', '_spacing_seen'},
     'app/account_stats.py': {'_catch_up'},
+    'app/kept_facts.py': {'_answers'},
     'app/provider_stalls.py': {'_recent'},
     'app/recorder.py': {'_copy_memory'},
     'app/accounts.py': {'_sync_progress'},
@@ -102,6 +103,8 @@ RESET = {
 # entry names a live resource: clearing the registry would orphan the thread, child
 # process or queue it tracks, which is worse than the leak it would prevent.
 ALLOWED = {
+    ('app/kept_facts.py', '_tick'): 'a clock that only moves forward: a connection holds the tick of its begin, and an answer stored under a tick from before a rewind would outlast every later write (dev/changelog/2097)',
+    ('app/kept_facts.py', '_written'): 'the tick of each table\'s last write, read against _tick; cleared it would call every answer fresh. The answers themselves are reset, and keyed by database file',
     ('app/provider_channels.py', '_pointers'): 'a registry filled once at import by the modules that store a provider channel id; clearing it would let the fold delete channels still pointed at (dev/changelog/2029)',
     ('app/scheduler.py', '_game_sweep_busy'): 'set only while a game check sweep thread runs; that thread clears it in its own finally (dev/changelog/1806)',
     ('app/accounts.py', '_sync_threads'): 'a running sync thread deregisters itself in its own finally',

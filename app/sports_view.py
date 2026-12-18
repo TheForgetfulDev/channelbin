@@ -900,9 +900,11 @@ def page_context(league_id: int, scope: str = SCOPE_FOLLOWED, games: str = GAMES
     feed = sports_feed.card_context(league, follows, teams, all_events, cfg)
     feed.update(_feed_page(feed, league, feed_q, feed_every, lambda **over: link(tab=TAB_TEAMS, **over)))
     from .game_auto_check import card as auto_card
-    auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many)
+    # Read once for the card's lines and the rows' summaries alike.
+    sums = game_check.summaries([e for _row, e in here], cfg, now)
+    auto = auto_card(league, rule, follows, teams, [e for _row, e in here], cfg, now, one, many, sums=sums)
     rows = _enrich_games([row for row, _e in here], [e for _row, e in here], counts, named, checked_at,
-                         cfg, now, tz, h24, {league.id: league}, {e.id: one for _row, e in here})
+                         cfg, now, tz, h24, {league.id: league}, {e.id: one for _row, e in here}, sums=sums)
     for g, (_row, e) in zip(rows, here):
         g['auto'] = auto['lines'].get(e.id, '')
         g['in_guide'] = e.id in in_guide
@@ -1137,11 +1139,13 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
     checked_at = state.last_match_at if state is not None else None
     here_events = [e for _row, e in here]
     ones = {e.id: nouns[e.league_id][0] for e in here_events}
+    # Read once for the rows' summaries and the automatic check's lines alike.
+    sums = game_check.summaries(here_events, cfg, now)
     rows = _enrich_games([row for row, _e in here], here_events, counts, named, checked_at, cfg, now, tz, h24,
-                         by_id, ones)
+                         by_id, ones, sums=sums)
     here_of = _group(here_events, lambda e: e.league_id)
     auto = lines_for([(rules.of(by_id[lid].tsdb_id), follows[lid], here_of.get(lid, []), *nouns[lid])
-                      for lid in sorted(here_of)], teams, cfg, now)
+                      for lid in sorted(here_of)], teams, cfg, now, sums=sums)
     for g, e in zip(rows, here_events):
         g['auto'] = auto.get(e.id, '')
         g['in_guide'] = e.id in in_guide
@@ -1630,12 +1634,13 @@ def _live_now(events, counts, cfg, now, tz, h24) -> dict:
             for e in found}
 
 
-def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, leagues, ones) -> list:
+def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, leagues, ones, sums=None) -> list:
     """An event row's extra columns, from counts read once for every shown event, on a league's
     page and on the page of every league alike. `leagues` is {league id: league}, `ones` {event id:
     its league's word for one}. Both times show only for a game with live listings and a real time
     from TheSportsDB: a race's 00:00 placeholder is not a time to disagree with (7). Each row's
-    Record button or recording comes from one batch too (_record_rows)."""
+    Record button or recording comes from one batch too (_record_rows). `sums` is
+    game_check.summaries() for `events` when the page already holds it."""
     guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
     live = _live_now(events, counts, cfg, now, tz, h24)
     acts = _record_rows(events, counts, names, guide_end, ones, now, tz, h24)
@@ -1650,7 +1655,8 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
                              if row['guide']['state'] == 'found' and row['time'] and sports_match.time_disagrees(event)
                              else '')
         row.update(acts.get(event.id) or {})
-    sums = game_check.summaries(events, cfg, now)
+    if sums is None:
+        sums = game_check.summaries(events, cfg, now)
     checking = _checking(rows, events)
     # ESPN's networks, words under the venue that never pick a channel (dev/changelog/2091).
     nets = sports_espn.networks_for(events, leagues, cfg)

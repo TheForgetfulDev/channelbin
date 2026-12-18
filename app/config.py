@@ -2062,6 +2062,10 @@ def _finish_replace(tmp_path, dest):
         pass  # no file yet (first write) - keep mkstemp's private 0600
     os.replace(tmp_path, dest)
     _fsync_dir(os.path.dirname(dest) or '.')
+    # The response to a save or a restore is drawn from the settings just written, not
+    # from an answer the request read before them (app/request_memo.py).
+    from .request_memo import forget
+    forget()
 
 
 def _serialize_config(data) -> str:
@@ -2154,6 +2158,8 @@ def _replace_config_file_from(src, dest=None):
         shutil.copystat(src, tmp_path)
         os.replace(tmp_path, dest)
         _fsync_dir(os.path.dirname(dest) or '.')
+        from .request_memo import forget
+        forget()  # as _finish_replace() does: the answer after a restore is the restored one
     except BaseException:
         try:
             os.unlink(tmp_path)
