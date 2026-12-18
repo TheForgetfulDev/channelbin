@@ -17,6 +17,7 @@ No network - every feed is a local byte string (CLAUDE.md §Testing).
 """
 import json
 import os
+import re
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -78,6 +79,13 @@ def _find(channels, directory):
     return find_shared_ids(9, channels, {c.id: c.epg_channel_id for c in channels},
                            directory, False)
 
+
+
+def _shared_rows(html):
+    """The review page's rows, from its boot block (the table is drawn by
+    static/js/epg-source-review.js, dev/changelog/2077)."""
+    m = re.search(r'<script type="application/json" id="nm-data">(.*?)</script>', html, re.S)
+    return json.loads(m.group(1))['rows']
 
 class CheckTests(unittest.TestCase):
 
@@ -353,18 +361,17 @@ class RouteTests(_Fixture):
     def test_the_review_tab_lists_the_id_and_its_channels(self):
         r = self.client.get(f'/epg-sources/{self.src.id}/review?view=shared')
         self.assertEqual(r.status_code, 200)
-        html = r.get_data(as_text=True)
-        self.assertIn('data-act="ignore-shared"', html)
-        self.assertIn('GR: SPORT FM TV 1', html)
-        for name in UNRELATED:
-            self.assertIn(name, html)
-        self.assertIn('Left alone, named for this id: GR: SPORT FM TV 1 HD</div>', html)
+        rows = _shared_rows(r.get_data(as_text=True))
+        self.assertEqual([x['xml_id'] for x in rows], ['ts.test'])
+        self.assertEqual(sorted(w['name'] for w in rows[0]['wrong']), sorted(UNRELATED))
+        self.assertEqual(rows[0]['kept'], ['GR: SPORT FM TV 1 HD'],
+                         'drawn as "Left alone, named for this id" (epg-source-review.js)')
 
     def test_a_channel_whose_name_says_nothing_is_not_called_named_for_the_id(self):
         self._channel('◉ ◉', 'ts.test')
-        html = self.client.get(f'/epg-sources/{self.src.id}/review?view=shared').get_data(
-            as_text=True)
-        self.assertIn('Left alone, named for this id: GR: SPORT FM TV 1 HD</div>', html)
+        rows = _shared_rows(self.client.get(
+            f'/epg-sources/{self.src.id}/review?view=shared').get_data(as_text=True))
+        self.assertEqual(rows[0]['kept'], ['GR: SPORT FM TV 1 HD'])
 
     def test_the_account_page_says_so_under_the_source(self):
         # The line is the stored finding the EPG check writes (dev/changelog/1718).

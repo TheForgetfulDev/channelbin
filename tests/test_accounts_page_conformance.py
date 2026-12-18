@@ -625,14 +625,13 @@ class AccountPageTests(unittest.TestCase):
         util.js fetch a stored value, and there is no endpoint that would answer for an
         account."""
         tab = open(os.path.join(REPO, 'static', 'js', 'account-detail.js')).read()
-        # The Add form's eyeball is rendered by the shared macro, so the check has to be on
-        # what the macro actually emits - the macro's OTHER mode does add a path.
-        form_html = self.client.get('/accounts/new').get_data(as_text=True)
-        for name, src in (('account-detail.js', tab), ('/accounts/new', form_html)):
+        add = open(os.path.join(REPO, 'static', 'js', 'account-modal.js')).read()
+        for name, src in (('account-detail.js', tab), ('account-modal.js', add)):
             with self.subTest(source=name):
                 self.assertNotIn('data-secret-path=', src)
                 self.assertNotIn('/api/settings/reveal', src)
-        self.assertIn('secret-reveal-btn', form_html, 'the Add form still offers the eyeball')
+        self.assertIn('secret-reveal-btn', add, 'the Add account dialog still offers the eyeball')
+        self.assertIn('initLocalReveal(body)', add)
         # Both go through the one shared local wirer rather than a hand-rolled copy each.
         self.assertIn('initLocalReveal', tab)
         util = open(os.path.join(REPO, 'static', 'js', 'util.js')).read()
@@ -649,7 +648,6 @@ class AccountPageTests(unittest.TestCase):
         being named from the list template is either a new feature that needs a decision or
         a form POST that should have gone with the conversion."""
         known = {
-            'new_account': '+ Add Account, the one account action that stays a page (17.1)',
             'account_detail': 'the row itself, and its name, link to the account page',
             'sync_queue_api': 'Sync All, through the JSON API like every other action',
         }
@@ -1140,11 +1138,11 @@ class AccountApiTests(unittest.TestCase):
 class CommitRetryTests(unittest.TestCase):
     """CHARACTERIZATION TEST, not a regression guard - it passes against both shapes.
 
-    `new_account` used to carry `@retry_on_locked()` on the whole view, which is the shape
+    The add route (`create_account_api` since dev/changelog/2077) used to carry `@retry_on_locked()` on the whole view, which is the shape
     CLAUDE.md's commit rule warns about; it now retries only the insert tail. That change is
     rule compliance, NOT a bug fix, and this test is what established the difference: a
     whole-view retry duplicates a row only when the function has already committed something
-    before the failing commit, and `new_account` has exactly one commit as its last DB
+    before the failing commit, and the add route has exactly one commit as its last DB
     action, so the retry's rollback discards the pending insert and no duplicate is possible.
 
     It is kept because it pins the property down the moment a second commit is ever added to
@@ -1169,11 +1167,11 @@ class CommitRetryTests(unittest.TestCase):
             return real_commit()
 
         with mock.patch.object(db.session, 'commit', flaky_commit):
-            res = self.client.post('/accounts/new', data={
+            res = self.client.post('/api/accounts', json={
                 'name': 'Retried', 'account_type': 'm3u',
                 'm3u_url': 'http://retry.test/list.m3u', 'color': '#58a6ff',
             })
-        self.assertEqual(res.status_code, 302)
+        self.assertEqual(res.status_code, 200)
         self.assertEqual(Account.query.filter_by(name='Retried').count(), 1,
                          'a retried commit must not leave a duplicate account row')
 
@@ -1309,7 +1307,8 @@ class AddFirstAccountTests(unittest.TestCase):
     """Adding the first account, as a first-time user met it (dev/changelog/1272,
     `dev/docs/UX-first-time-user-2026-10.md` findings 11-15): a provider sends a server,
     a username and a password, the form must read as asking for exactly that, and what
-    happens next must be said where the user lands."""
+    happens next must be said where the user lands. Add account is a dialog drawn by
+    static/js/account-modal.js::openAddAccount since dev/changelog/2077."""
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -1318,72 +1317,57 @@ class AddFirstAccountTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def _form(self):
-        return self.client.get('/accounts/new').get_data(as_text=True)
+    def _dialog(self):
+        src = open(os.path.join(REPO, 'static', 'js', 'account-modal.js')).read()
+        return src[src.index('function openAddAccount'):]
 
-    def test_the_form_starts_on_xtream_described_as_what_a_provider_sends(self):
-        html = self._form()
-        selected = re.search(r'<option value="(\w+)" selected>\s*([^<]*)', html)
-        self.assertIsNotNone(selected)
-        self.assertEqual(selected.group(1), 'xtream')
-        self.assertEqual(selected.group(2).strip(), 'Xtream Codes')
-        # What each type means is the hint's, under the select: at 375 an option carrying
-        # it was cut mid-word (second first-time-user test, finding 26, dev/changelog/1291).
-        self.assertIn('a server address, a username and a password: that is Xtream Codes',
-                      ' '.join(html.split()))
-        self.assertLess(html.index('value="xtream"'), html.index('value="m3u"'))
-        self.assertIn('<label>Server <span class="required">*</span></label>', html)
-        self.assertNotIn('Base URL', html)
+    def _boot(self):
+        html = self.client.get('/accounts').get_data(as_text=True)
+        m = re.search(r'<script type="application/json" id="acct-add-data">(.*?)</script>', html, re.S)
+        self.assertIsNotNone(m, 'the list page carries the dialog\'s choices')
+        return json.loads(m.group(1))
 
-    def test_the_password_is_marked_required(self):
-        html = self._form()
-        self.assertIn('<label>Password <span class="required">*</span></label>', html)
-        self.assertIn("getElementById('xtream-password').required = (v === 'xtream')", html)
+    def test_the_dialog_starts_on_xtream_described_as_what_a_provider_sends(self):
+        js = self._dialog()
+        self.assertIn("let type = 'xtream';", js)
+        self.assertLess(js.index('data-aa-type="xtream"'), js.index('data-aa-type="m3u"'))
+        self.assertIn('a server address, a username and a password: that is Xtream Codes', js)
+        self.assertIn("label: 'Server'", js)
+        self.assertNotIn('Base URL', js)
+
+    def test_the_password_is_asked_for(self):
+        js = self._dialog()
+        self.assertIn("if (v.account_type === 'xtream' && !v.password) return 'Password is required.';", js)
 
     def test_the_help_text_names_no_config_key(self):
-        """Finding 13, the Add Account half only: Settings keeps its keys beside each label
-        on purpose. Here they read as developer text, so the hint says it in words and links
-        to Settings instead."""
-        html = self._form()
+        """Finding 13, the Add account half only: Settings keeps its keys beside each label
+        on purpose. Here they read as developer text, so a default says "(Settings)"."""
+        js = self._dialog()
         for key in ('sync.url_normalization', 'sync.sync_interval_hours',
                     'accounts.default_max_connections'):
-            self.assertNotIn(f'<code>{key}</code>', html, key)
-            self.assertIn(f'q={key}', html, f'{key}: the hint links to the setting instead')
+            self.assertNotIn(key, js, key)
+        self.assertIn('(Settings)', js)
 
-    def test_the_form_explains_epg_and_what_can_be_left_alone(self):
-        html = self._form()
-        self.assertIn('The EPG is the program guide', html)
-        self.assertIn('URL Normalization <span class="form-hint-inline">(change stream format)', html)
-        self.assertNotIn('nothing is fetched until you sync it', html,
-                         'the first sync is scheduled a minute after the add')
+    def test_the_dialog_explains_the_guide_and_what_can_be_left_alone(self):
+        js = self._dialog()
+        self.assertIn("label: 'TV guide (EPG) URL'", js)
+        self.assertIn("Logins and EPG sources can be added later, on the account\\'s page.", js)
 
-    def test_the_normalization_field_names_the_global_default_and_shows_every_mode(self):
+    def test_the_normalization_choice_names_the_global_default_and_shows_every_mode(self):
         """The "Use global default" choice said nothing about which mode that is, and the
-        only example appeared after picking a mode."""
-        html = self._form()
-        self.assertIn('<option value=""', html)
-        self.assertRegex(html, r'Use global default \((Disabled|MPEG-TS without live|'
-                               r'MPEG-TS with live|HLS)\)')
-        flat = ' '.join(html.split())
-        for label, before, after in (
-                ('MPEG-TS without live', 'http://example.com/live/AAA/BBB/1.m3u8',
-                 'http://example.com/AAA/BBB/1'),
-                ('MPEG-TS with live', 'http://example.com/AAA/BBB/1',
-                 'http://example.com/live/AAA/BBB/1.ts'),
-                ('HLS', 'http://example.com/AAA/BBB/1',
-                 'http://example.com/live/AAA/BBB/1.m3u8')):
-            self.assertIn(f'<td data-label="Mode">{label}</td> '
-                          f'<td data-label="Before"><code>{before}</code></td> '
-                          f'<td data-label="After"><code>{after}</code></td>', flat)
-
-    def test_the_normalization_table_turns_to_cards_in_a_narrow_column(self):
-        """dev/docs/BUGS.md 2026-11-01 05:44:42 PM. Its URL columns cannot wrap, and at 961px
-        the form is 10px too narrow for them. The width itself is the browser suite's
-        961px check; this holds the opt-in that answers it."""
-        html = self._form()
-        table = re.search(r'<div class="table-scroll norm-table">\s*<table class="([^"]*)"', html)
-        self.assertIsNotNone(table)
-        self.assertIn('cards-under-900', table.group(1).split())
+        only example appeared after picking a mode. See each form opens the table."""
+        boot = self._boot()
+        self.assertEqual(boot['norm_options'][0]['value'], '')
+        self.assertRegex(boot['norm_options'][0]['label'],
+                         r'Use global default \((Disabled|MPEG-TS without live|'
+                         r'MPEG-TS with live|HLS)\)')
+        self.assertIn(['MPEG-TS without live', 'http://example.com/live/AAA/BBB/1.m3u8',
+                       'http://example.com/AAA/BBB/1'], boot['norm_table'])
+        self.assertIn(['MPEG-TS with live', 'http://example.com/AAA/BBB/1',
+                       'http://example.com/live/AAA/BBB/1.ts'], boot['norm_table'])
+        self.assertIn(['HLS', 'http://example.com/AAA/BBB/1',
+                       'http://example.com/live/AAA/BBB/1.m3u8'], boot['norm_table'])
+        self.assertIn('data-aa-norm-table', self._dialog())
 
     def test_the_global_default_label_follows_the_setting(self):
         from app.routes.accounts import _norm_options
@@ -1393,40 +1377,121 @@ class AddFirstAccountTests(unittest.TestCase):
                          ('', 'Use global default (HLS)', 'http://example.com/live/AAA/BBB/1.m3u8'))
         self.assertEqual(_norm_options({})[0][1], 'Use global default (Disabled)')
 
-    def test_settings_links_open_in_a_new_tab(self):
-        """Following one from a half-filled form threw away everything typed."""
-        html = self._form()
-        links = re.findall(r'<a href="/settings[^"]*"[^>]*>', html)
-        self.assertEqual(len(links), 3)
-        for link in links:
-            self.assertIn('target="_blank"', link)
-            self.assertIn('rel="noopener"', link)
-
     def test_an_xtream_account_needs_a_password_to_be_added(self):
         """dev/docs/BUGS.md 2026-10-22 10:19:01 PM."""
         base = {'name': 'No Pass', 'account_type': 'xtream', 'base_url': 'http://x.test',
-                'username': 'u', 'color': '#58a6ff', 'sync_enabled': 'on'}
-        res = self.client.post('/accounts/new', data=base)
-        self.assertEqual(res.status_code, 200)
-        self.assertIn('Password is required.', res.get_data(as_text=True))
+                'username': 'u', 'color': '#58a6ff', 'sync_enabled': True}
+        res = self.client.post('/api/accounts', json=base)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Password is required.', res.get_json()['error'])
         self.assertEqual(Account.query.filter_by(name='No Pass').count(), 0)
 
-        res = self.client.post('/accounts/new', data={**base, 'password': 'p'})
-        self.assertEqual(res.status_code, 302)
+        res = self.client.post('/api/accounts', json={**base, 'password': 'p'})
+        self.assertEqual(res.status_code, 200)
         self.assertEqual(Account.query.filter_by(name='No Pass').count(), 1)
 
     def test_the_added_toast_says_when_the_first_sync_starts_and_where_sync_now_is(self):
-        """Finding 11: the toast said "Click Sync Now", and the list has no such button -
-        Sync now is in the row's menu. It also did not say a sync was already coming."""
-        res = self.client.post('/accounts/new', data={
+        """Finding 11: the toast said "Click Sync Now" where there was no such button. It
+        also did not say a sync was already coming. The toast lands on the account's page,
+        whose header holds Sync now (dev/changelog/2077)."""
+        res = self.client.post('/api/accounts', json={
             'name': 'Fresh', 'account_type': 'xtream', 'base_url': 'http://x.test',
-            'username': 'u', 'password': 'p', 'color': '#58a6ff', 'sync_enabled': 'on'},
-            follow_redirects=True)
-        html = res.get_data(as_text=True)
-        self.assertNotIn('Click Sync Now', html)
-        self.assertIn('Its first sync starts', html)
-        # The flash reaches the page through tojson, which writes the glyph as \\u22ef.
-        self.assertIn('choose Sync now from its \\u22ef menu', html)
+            'username': 'u', 'password': 'p', 'color': '#58a6ff', 'sync_enabled': True})
+        body = res.get_json()
+        self.assertNotIn('Click Sync Now', body['message'])
+        self.assertIn('Its first sync starts', body['message'])
+        self.assertIn('press Sync now', body['message'])
+        self.assertEqual(body['url'], f"/accounts/{body['id']}")
+
+    def test_the_provider_choice_puts_the_new_account_on_it(self):
+        """Add account's Provider: None, one of yours, or New provider... with its name
+        (mockup 100, dev/changelog/2077)."""
+        from app.database import Provider
+        base = {'account_type': 'm3u', 'color': '#58a6ff'}
+        res = self.client.post('/api/accounts', json={**base, 'name': 'Alone', 'm3u_url': 'http://a.test/1.m3u',
+                                                      'provider': ''})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertIsNone(Account.query.filter_by(name='Alone').one().provider_id)
+
+        res = self.client.post('/api/accounts', json={**base, 'name': 'First', 'm3u_url': 'http://a.test/2.m3u',
+                                                      'provider': 'new', 'provider_name': 'Harbor'})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        harbor = Provider.query.filter_by(name='Harbor').one()
+        self.assertEqual(Account.query.filter_by(name='First').one().provider_id, harbor.id)
+        self.assertIn('new provider "Harbor"', res.get_json()['message'])
+
+        res = self.client.post('/api/accounts', json={**base, 'name': 'Second', 'm3u_url': 'http://a.test/3.m3u',
+                                                      'provider': str(harbor.id)})
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        self.assertEqual(Account.query.filter_by(name='Second').one().provider_id, harbor.id)
+        self.assertIn('It is on Harbor.', res.get_json()['message'])
+
+    def test_a_bad_provider_choice_adds_nothing(self):
+        from app.account_links import create_provider
+        create_provider('Harbor', [])
+        db.session.commit()
+        base = {'name': 'Nope', 'account_type': 'm3u', 'm3u_url': 'http://a.test/x.m3u'}
+        for choice, words in (({'provider': 'new', 'provider_name': 'harbor'}, 'already exists'),
+                              ({'provider': 'new', 'provider_name': '  '}, 'Give the provider a name'),
+                              ({'provider': '99999'}, 'no longer exists'),
+                              ({'provider': 'banana'}, 'Pick a provider')):
+            with self.subTest(choice=choice):
+                res = self.client.post('/api/accounts', json={**base, **choice})
+                self.assertEqual(res.status_code, 400)
+                self.assertIn(words, res.get_json()['error'])
+        self.assertEqual(Account.query.filter_by(name='Nope').count(), 0)
+
+    def test_joining_a_provider_asks_the_lineup_question_before_anything_is_made(self):
+        """The accounts already on the provider get another account, which can make one of
+        them a list (lineup_conversion.joining()); util.js::jsonFetch asks and sends again."""
+        from app.account_links import create_provider
+        there = seed.make_account(name='There')
+        db.session.commit()
+        harbor, _ = create_provider('Harbor', [there.id])
+        db.session.commit()
+        body = {'name': 'New', 'account_type': 'm3u', 'm3u_url': 'http://a.test/n.m3u',
+                'provider': str(harbor.id)}
+        question = {'error': 'Nothing was changed.', 'becomes_lineup': {'account_id': there.id}}
+        with mock.patch('app.lineup_conversion.ask_first', return_value=question) as ask:
+            res = self.client.post('/api/accounts', json=body)
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.get_json(), question)
+        self.assertEqual(ask.call_args.args[1], there.id)
+        self.assertEqual(Account.query.filter_by(name='New').count(), 0)
+
+    def test_a_provider_step_that_breaks_still_answers_for_the_account_it_made(self):
+        """A 500 after the account exists would invite a second press, and a second account."""
+        from app.account_links import create_provider
+        harbor, _ = create_provider('Harbor', [])
+        db.session.commit()
+        with mock.patch('app.account_links.move_account_provider', side_effect=RuntimeError('boom')):
+            res = self.client.post('/api/accounts', json={
+                'name': 'Made', 'account_type': 'm3u', 'm3u_url': 'http://a.test/m.m3u',
+                'provider': str(harbor.id)})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn('could not go on the provider', res.get_json()['message'])
+        self.assertEqual(Account.query.filter_by(name='Made').count(), 1)
+
+    def test_an_unknown_account_type_adds_nothing(self):
+        res = self.client.post('/api/accounts', json={
+            'name': 'Odd', 'account_type': 'Xtream', 'base_url': 'http://x.test',
+            'username': 'u', 'password': 'p'})
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(Account.query.filter_by(name='Odd').count(), 0)
+
+    def test_the_list_offers_the_providers_with_their_counts(self):
+        from app.account_links import create_provider
+        a = seed.make_account(name='On it')
+        db.session.commit()
+        create_provider('Harbor', [a.id])
+        db.session.commit()
+        self.assertIn({'id': a.provider_id, 'name': 'Harbor', 'accounts': 1}, self._boot()['providers'])
+
+    def test_accounts_new_opens_the_dialog(self):
+        res = self.client.get('/accounts/new')
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res.headers['Location'].endswith('/accounts?add=1'))
+        self.assertEqual(self.client.post('/accounts/new').status_code, 405)
 
     def test_the_toast_reads_the_scheduled_time(self):
         from app.routes.accounts import _added_message

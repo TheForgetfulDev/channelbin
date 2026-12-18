@@ -46,15 +46,15 @@ class DuplicateAccountDetectionTests(unittest.TestCase):
         _make_account('Existing M3U', m3u_url='http://example.test/list.m3u')
         db.session.commit()
 
-        resp = self.t.client.post('/accounts/new', data={
+        resp = self.t.client.post('/api/accounts', json={
             'name': 'New M3U',
             'account_type': 'm3u',
             'm3u_url': 'http://example.test/list.m3u',
-        }, follow_redirects=True)
+        })
 
         self.assertEqual(resp.status_code, 200)
-        self.assertIn(b'Existing M3U', resp.data)
-        self.assertIn(b'already uses this M3U URL', resp.data)
+        self.assertIn('Existing M3U', resp.get_json()['message'])
+        self.assertIn('already uses this M3U URL', resp.get_json()['message'])
         self.assertEqual(Account.query.filter_by(name='New M3U').count(), 1)
 
     def test_duplicate_xtream_server_and_username_warns_but_still_creates(self):
@@ -63,17 +63,17 @@ class DuplicateAccountDetectionTests(unittest.TestCase):
                       username='joe', password='s3cret')
         db.session.commit()
 
-        resp = self.t.client.post('/accounts/new', data={
+        resp = self.t.client.post('/api/accounts', json={
             'name': 'New Xtream',
             'account_type': 'xtream',
             'base_url': 'http://panel.example.test',
             'username': 'joe',
             'password': 'different-password',
-        }, follow_redirects=True)
+        })
 
         self.assertEqual(resp.status_code, 200)
-        self.assertIn(b'Existing Xtream', resp.data)
-        self.assertIn(b'already uses this server and username', resp.data)
+        self.assertIn('Existing Xtream', resp.get_json()['message'])
+        self.assertIn('already uses this server and username', resp.get_json()['message'])
         self.assertEqual(Account.query.filter_by(name='New Xtream').count(), 1)
 
     def test_different_type_same_subscription_is_not_flagged(self):
@@ -83,30 +83,30 @@ class DuplicateAccountDetectionTests(unittest.TestCase):
                       m3u_url='http://panel.example.test/get.php?username=joe&password=s3cret&type=m3u')
         db.session.commit()
 
-        resp = self.t.client.post('/accounts/new', data={
+        resp = self.t.client.post('/api/accounts', json={
             'name': 'New Xtream',
             'account_type': 'xtream',
             'base_url': 'http://panel.example.test',
             'username': 'joe',
             'password': 's3cret',
-        }, follow_redirects=True)
+        })
 
         self.assertEqual(resp.status_code, 200)
-        self.assertNotIn(b'already uses this', resp.data)
+        self.assertNotIn('already uses this', resp.get_json()['message'])
         self.assertEqual(Account.query.filter_by(name='New Xtream').count(), 1)
 
     def test_no_warning_when_urls_differ(self):
         _make_account('Existing M3U', m3u_url='http://example.test/list-a.m3u')
         db.session.commit()
 
-        resp = self.t.client.post('/accounts/new', data={
+        resp = self.t.client.post('/api/accounts', json={
             'name': 'New M3U',
             'account_type': 'm3u',
             'm3u_url': 'http://example.test/list-b.m3u',
-        }, follow_redirects=True)
+        })
 
         self.assertEqual(resp.status_code, 200)
-        self.assertNotIn(b'already uses this', resp.data)
+        self.assertNotIn('already uses this', resp.get_json()['message'])
 
     def test_edit_into_a_duplicate_warns_and_excludes_self(self):
         """Editing is a modal over the JSON API since dev/changelog/456, so the warning is

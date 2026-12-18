@@ -80,13 +80,12 @@ class SyncIntervalValidationTests(_ClientCase):
         res = self._save('')
         self.assertEqual(res.status_code, 200)
 
-    def test_the_add_form_rerenders_with_the_error_instead_of_a_500(self):
-        res = self.client.post('/accounts/new', data={
+    def test_add_account_answers_the_error_instead_of_a_500(self):
+        res = self.client.post('/api/accounts', json={
             'name': 'New', 'account_type': 'm3u', 'm3u_url': 'http://x.test/b.m3u',
             'sync_interval_hours': 'abc'})
-        self.assertEqual(res.status_code, 200)
-        self.assertIn('Sync interval must be a positive whole number',
-                      res.get_data(as_text=True))
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('Sync interval must be a positive whole number', res.get_json()['error'])
         self.assertEqual(Account.query.filter_by(name='New').count(), 0)
 
 

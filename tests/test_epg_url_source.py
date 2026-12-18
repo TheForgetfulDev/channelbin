@@ -95,16 +95,16 @@ class AddAndEditTests(_RouteFixture):
         start.assert_not_called()
         self.assertEqual(EpgSource.query.count(), 1)
 
-    def test_the_add_account_form_makes_the_xmltv_url_a_source_for_either_type(self):
+    def test_add_account_makes_the_xmltv_url_a_source_for_either_type(self):
         for account_type, extra in (('m3u', {'m3u_url': 'http://p.test/get.php'}),
                                     ('xtream', {'base_url': 'http://xt.test',
                                                 'username': 'u', 'password': 'p'})):
             name = f'New {account_type}'
             with _no_refresh() as start:
-                r = self.client.post('/accounts/new', data={
+                r = self.client.post('/api/accounts', json={
                     'name': name, 'account_type': account_type,
                     'epg_url': 'http://guide.test/epg.xml', **extra})
-            self.assertEqual(r.status_code, 302, account_type)
+            self.assertEqual(r.status_code, 200, account_type)
             acct = Account.query.filter_by(name=name).one()
             self.assertIsNone(acct.epg_url, 'nothing writes the column any more')
             kinds = {s.kind: s for s in EpgSource.query.filter_by(owner_account_id=acct.id)}
@@ -112,12 +112,12 @@ class AddAndEditTests(_RouteFixture):
             self.assertEqual('provider' in kinds, account_type == 'xtream')
             start.assert_called_once()
 
-    def test_a_bad_xmltv_url_on_the_form_creates_nothing(self):
+    def test_a_bad_xmltv_url_on_add_account_creates_nothing(self):
         with _no_refresh():
-            r = self.client.post('/accounts/new', data={
+            r = self.client.post('/api/accounts', json={
                 'name': 'Bad', 'account_type': 'm3u', 'm3u_url': 'http://p.test/get.php',
                 'epg_url': 'not a url'})
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.status_code, 400)
         self.assertIsNone(Account.query.filter_by(name='Bad').first())
 
     def test_editing_the_account_never_writes_epg_url(self):

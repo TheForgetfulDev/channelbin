@@ -20,6 +20,7 @@ No network - every feed is a local byte string (CLAUDE.md §Testing).
 """
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -272,7 +273,10 @@ class PageTests(_Fixture):
         page = self._page()
         self.assertIn('Beta Two', page)
         self.assertIn('b2.test', page)
-        self.assertIn('Matched on', page)
+        boot = json.loads(re.search(r'<script type="application/json" id="nm-data">(.*?)</script>',
+                                    page, re.S).group(1))
+        self.assertEqual([r['matched_on'] for r in boot['rows']], ['Beta Two'],
+                         'each row says which name matched (the Matches column)')
         self.assertNotIn('Gamma Three', page)
         dis = self._page('?view=disagreements')
         self.assertIn('Gamma Three', dis)

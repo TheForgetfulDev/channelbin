@@ -27,7 +27,10 @@
 
    7. **Sync all** is the sync queue's shared confirm (sync-queue.js).
 
-   Depends on util.js, account-actions.js, sync-queue.js
+   8. **Add account** is a dialog (account-modal.js::openAddAccount), opened by its buttons and
+      by ?add=1, where /accounts/new sends.
+
+   Depends on util.js, account-actions.js, account-modal.js (openAddAccount), sync-queue.js
    (confirmSyncQueue) and sort-menu.js (createSortMenu).
 */
 (() => {
@@ -276,6 +279,21 @@
       onSettled: () => refreshList({ announceEnd: false }),
     });
   });
+
+  // ── 8. Add account ───────────────────────────────────────────────────────
+  // A dialog (account-modal.js, dev/changelog/2077). /accounts/new sends here with ?add=1, so
+  // a link to it opens the dialog; the address drops the flag so a reload does not reopen it.
+  const addAccount = () => openAddAccount(readBootJson('acct-add-data', {}));
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-add-account]')) return;
+    addAccount();
+  });
+  const here = new URL(window.location.href);
+  if (here.searchParams.get('add') === '1') {
+    here.searchParams.delete('add');
+    window.history.replaceState(null, '', here.pathname + here.search + here.hash);
+    addAccount();
+  }
 
   window.__applyAccountSync = (sig) => {
     const live = document.getElementById('acct-live');

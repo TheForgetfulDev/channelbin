@@ -44,8 +44,6 @@ REFLOWING_PAGES = {
     '/tags': 1,
     # /accounts left in dev/changelog/2073: its comparison table is a phone card
     # (design/standard.md 4.10, `.pcard`), held by test_accounts_stats_conformance.
-    # Add Account's table of what each URL normalization mode does (dev/changelog/1392).
-    '/accounts/new': 1,
 }
 
 # Tables built in JavaScript, so no server render contains them. The source file is what
@@ -225,15 +223,6 @@ class LabelledCellTests(unittest.TestCase):
             for row in re.findall(r'<tbody>.*?</tbody>', table, re.S):
                 self.assertIn('class="pc-main"', row)
 
-    def test_name_match_review_labels_every_cell(self):
-        # Seeded: the review draws rows only for a refreshed source whose file names one of
-        # the account's channels (dev/changelog/1105).
-        html = self.client.get(f'/epg-sources/{self.source_id}/review').get_data(as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(1, len(tables), 'the name-match proposals should render as .tbl-cards')
-        for table in tables:
-            self._assert_labelled('/epg-sources/<id>/review', table)
-
     def test_guide_compare_labels_every_cell(self):
         # Seeded: the comparison draws a table only for a channel two sources list
         # (dev/changelog/1108).
@@ -305,8 +294,6 @@ class OptInTests(unittest.TestCase):
                       # Its three tables; every cell's data-label is checked by
                       # tests/test_provider_channel_page_conformance.py.
                       'templates/channels/provider_detail.html',
-                      'templates/account_form.html',
-                      'templates/epg_source_review.html',
                       'templates/channels/guide_compare.html',
                       # The EPG Manager's four tables, drawn in the script; every cell's
                       # data-label is checked by tests/test_epg_manager_page_js.py.

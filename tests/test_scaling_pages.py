@@ -2370,9 +2370,7 @@ NOT_ROW_SCALING = {
     'recordings.new_recording': _REDIRECT + 'manual scheduling is a modal on the TV Guide.',
     'system.system_page': _REDIRECT + 'the System page opens on its Readiness tab.',
 
-    'accounts.new_account': (
-        'A blank account form. Renders no collection at all - the only variable-length thing '
-        'on it is the fixed PRESET_COLORS/NORM_MODES vocabulary, which is a module constant.'),
+    'accounts.new_account': _REDIRECT + 'Add account is a dialog on the list (changelog/2077).',
     'setup.examples_activity': (
         "The example channels' progress card: the load's five fixed steps from memory, plus "
         'one get() each for the account, the group and the tested channel. Nothing on it is '
