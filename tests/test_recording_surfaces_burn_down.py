@@ -466,17 +466,15 @@ class CancelledRetryPromotionTests(unittest.TestCase):
 
     def test_a_cancelled_row_with_a_ts_promotes_retry_and_demotes_delete(self):
         html = self._page(REC_STATUS_ABORTED, with_ts=True)
-        primary = re.findall(r'<button class="btn btn-primary" data-act="retry-convert">', html)
-        self.assertEqual(2, len(primary), 'header and mobile bar each promote it')
+        primary = re.findall(r'<button type="button" class="btn btn-primary" data-act="retry-convert">', html)
+        self.assertEqual(2, len(primary), 'the header and the phone bar each promote it')
         self.assertNotIn('<button class="menu-item" data-act="retry-convert">', html,
-                         'the promoted control is not also buried in the kebab')
+                         'the promoted control is not also buried in a menu')
         kebab_delete = html.count('<button class="menu-item danger" data-act="delete">Delete recording</button>')
-        self.assertEqual(2, kebab_delete, 'Delete is in the desktop kebab and the phone kebab')
-        # The phone bar holds two of: a promoted retry, Play, Delete (DESIGN.md 9.5 as amended
-        # in dev/changelog/1312). The kept .ts plays through the preview pipeline
-        # (dev/changelog/1314), so Play takes the second slot and Delete moves to the kebab;
-        # Record again is in the kebab either way.
-        bar = html[html.index('<div class="mobile-actbar">'):]
+        self.assertEqual(2, kebab_delete, 'Delete is in the header menu and the phone bar menu')
+        # The kept .ts plays through the preview pipeline (dev/changelog/1314), so Play follows
+        # the promoted retry; Delete and Record again are in the menus (app/recording_page.py).
+        bar = html[html.index('<div class="page-actbar">'):]
         bar = bar[:bar.index('<div class="menu-wrap">')]
         self.assertEqual(re.findall(r'data-act="([\w-]+)"', bar), ['retry-convert', 'play'])
         self.assertNotIn('Record again', bar)
@@ -484,7 +482,9 @@ class CancelledRetryPromotionTests(unittest.TestCase):
     def test_a_cancelled_row_without_a_ts_promotes_nothing(self):
         html = self._page(REC_STATUS_ABORTED, with_ts=False)
         self.assertNotIn('data-act="retry-convert"', html)
-        self.assertIn('<button class="btn btn-danger" data-act="delete">Delete</button>', html)
+        self.assertNotIn('class="btn btn-danger" data-act="delete"', html,
+                         'Delete is never a button, only the last item of a menu')
+        self.assertIn('<button class="menu-item danger" data-act="delete">Delete recording</button>', html)
 
     def test_a_completed_row_with_a_ts_offers_no_retry_the_route_would_refuse(self):
         """BUGS.md 2026-11-02: retry_convert refuses a COMPLETED row with no gaps, so the kebab

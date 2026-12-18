@@ -47,7 +47,7 @@
   const HLS_SRC = (document.currentScript && document.currentScript.dataset.hlsJs) || '';
 
   const recName = () => {
-    const h = document.querySelector('.detail-head h1');
+    const h = document.querySelector('.page-head h1');
     return h ? h.textContent.trim() : 'Recording';
   };
 

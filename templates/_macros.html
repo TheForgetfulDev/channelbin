@@ -96,12 +96,22 @@
    whatever sits beside it (`extra`: a beta mark, a live count), the optional one line under
    it saying what the page is for (`lede`), and on the right the caller's block - the page's
    main action first, then its other actions and its About button (page_about()).
-   `back` is (url, label) for a detail page's back link above the title. #}
-{% macro page_head(title, extra=none, lede=none, back=none, id=none) -%}
-<div class="page-head"{% if id %} id="{{ id }}"{% endif %}>
+   `back` is (url, label) for a detail page's back link above the title. A detail page about
+   one thing gives `mark`, its logo on the large tile before the title, and `chips`, the row of
+   chips under the title saying what it is and where it stands (design/standard.md 4.1). #}
+{% macro page_head(title, extra=none, lede=none, back=none, id=none, mark=none, chips=none) -%}
+<div class="page-head{% if mark %} ph-detail{% endif %}"{% if id %} id="{{ id }}"{% endif %}>
   <div class="ph-main">
     {%- if back %}<a class="ph-back" href="{{ back[0] }}">{{ icon('back') }}{{ back[1] }}</a>{% endif %}
+    {%- if mark %}
+    <div class="ph-title">{{ mark }}<div class="ph-words">
+      <h1>{{ title }}{% if extra %} {{ extra }}{% endif %}</h1>
+      {%- if chips %}<div class="ph-chips">{{ chips }}</div>{% endif %}
+    </div></div>
+    {%- else %}
     <h1>{{ title }}{% if extra %} {{ extra }}{% endif %}</h1>
+    {%- if chips %}<div class="ph-chips">{{ chips }}</div>{% endif %}
+    {%- endif %}
     {%- if lede %}<p class="page-lede">{{ lede }}</p>{% endif %}
   </div>
   {%- if caller is defined %}
@@ -147,7 +157,8 @@
 {%- endmacro %}
 
 {# A channel's logo on a light tile, or its initials on a dark one (design/standard.md 4.22).
-   `size` is '' (34px, leading a row) or 'xs' (inside a line of text). util.js::logoTile()
+   `size` is '' (34px, leading a row), 'sm' (26px), 'xs' (inside a line of text) or 'lg' (48px,
+   a detail page's header). util.js::logoTile()
    draws the same markup. A logo that fails to load falls back to the initials. #}
 {% macro logo_tile(logo_url, initials, size='') -%}
 {%- if logo_url -%}

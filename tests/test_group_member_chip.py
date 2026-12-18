@@ -76,7 +76,7 @@ class GroupMemberChipTests(unittest.TestCase):
 
     def test_the_detail_header_carries_the_member_chip(self):
         html = self.t.client.get(f'/recordings/{self.rec.id}').get_data(as_text=True)
-        head = re.search(r'<div class="dh-meta">(.*?)<div class="dh-actions">', html, re.S).group(1)
+        head = re.search(r'<div class="ph-chips">(.*?)<div class="ph-acts">', html, re.S).group(1)
         chips = [c for c in self._chips(head) if 'acct-pill' not in c]
         self.assertEqual(len(chips), 2, chips)
         self.assertIn(f'/channels/{self.member.id}', chips[1])

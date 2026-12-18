@@ -17,7 +17,7 @@ const UTIL = fs.readFileSync(`${REPO}/static/js/util.js`, 'utf8');
 const PLAYER = fs.readFileSync(`${REPO}/static/js/recording-player.js`, 'utf8');
 
 const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></head><body>
-  <div class="detail-head"><div><h1>Race day</h1></div></div>
+  <div class="page-head"><div class="ph-main"><h1>Race day</h1></div></div>
 </body></html>`;
 
 const errors = [];

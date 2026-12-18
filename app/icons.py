@@ -135,6 +135,12 @@ ICONS = {
     # Home's Timeline card heading (mockup 92).
     'timeline': 'chart-timeline-variant',
 
+    # A recording's page (mockup 102): Download beside Play, the Picture card's heading and the
+    # Segments card's.
+    'download': 'download',
+    'picture': 'image-outline',
+    'segments': 'view-sequential-outline',
+
     # Search (mockup 95, dev/changelog/2003): the Filters button that opens the side panel,
     # and the two badges a channel row draws as small marks that had no icon of their own.
     'filter': 'filter-variant',

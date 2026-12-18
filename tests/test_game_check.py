@@ -1423,6 +1423,9 @@ class ChannelListTests(_Game):
         self.assertIn(f'id="gc-card" data-event="{self.event.id}" data-recording="{rid}"', html)
         self.assertIn('Channels for this race', html)
         self.assertIn('js/game-channels.js', html)
+        # The big number that counts the same list opens the card: its attributes are markup,
+        # never escaped text the browser reads with the quotes inside (dev/changelog/2092).
+        self.assertRegex(html, r'<div class="mtile"[^>]* data-scroll="#gc-card" role="button" tabindex="0">')
         from app.database import REC_STATUS_COMPLETED
         db.session.get(Recording, rid).status = REC_STATUS_COMPLETED
         db.session.commit()

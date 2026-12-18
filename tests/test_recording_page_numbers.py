@@ -233,7 +233,7 @@ class LivePageNumbersTests(_LivePage, unittest.TestCase):
 
     def test_the_health_badge_has_words(self):
         html = self._get(f'/recordings/{self.rid}').get_data(as_text=True)
-        head = html.split('id="detail-head-slot"', 1)[1].split('dh-actions', 1)[0]
+        head = html.split('id="detail-head-slot"', 1)[1].split('class="ph-acts"', 1)[0]
         self.assertIn('data-icon="ok"', head)
         self.assertIn('no stalls', head)
 
@@ -282,7 +282,7 @@ class RecordingScoreShownTests(unittest.TestCase):
 
     def test_the_detail_pill_shows_the_score(self):
         html = self._get(f'/recordings/{self.scored.id}')
-        head = html.split('id="detail-head-slot"', 1)[1].split('dh-actions', 1)[0]
+        head = html.split('id="detail-head-slot"', 1)[1].split('class="ph-acts"', 1)[0]
         self.assertIn('no stalls · 87/100', head)
         self.assertIn('scored 87/100', head)
 
@@ -301,7 +301,7 @@ class RecordingScoreShownTests(unittest.TestCase):
                           segment_number=1)
         db.session.commit()
         html = self._get(f'/recordings/{rec.id}')
-        head = html.split('id="detail-head-slot"', 1)[1].split('dh-actions', 1)[0]
+        head = html.split('id="detail-head-slot"', 1)[1].split('class="ph-acts"', 1)[0]
         self.assertIn('scored 5/100 - the fixed floor a recording that did not succeed is given',
                       head)
         self.assertNotIn('on time with nothing being written', head)
@@ -322,13 +322,13 @@ class RecordingScoreShownTests(unittest.TestCase):
                           segment_number=1)
         db.session.commit()
         html = self._get(f'/recordings/{rec.id}')
-        head = html.split('id="detail-head-slot"', 1)[1].split('dh-actions', 1)[0]
+        head = html.split('id="detail-head-slot"', 1)[1].split('class="ph-acts"', 1)[0]
         self.assertIn('The channel this recording ended on scored 91/100 for its own stretch',
                       head)
 
     def test_an_unscored_recording_shows_no_number(self):
         html = self._get(f'/recordings/{self.unscored.id}')
-        head = html.split('id="detail-head-slot"', 1)[1].split('dh-actions', 1)[0]
+        head = html.split('id="detail-head-slot"', 1)[1].split('class="ph-acts"', 1)[0]
         self.assertIn('no stalls', head)
         self.assertNotIn('/100', head)
 
@@ -381,7 +381,7 @@ class FinishedPageNumbersTests(unittest.TestCase):
         self.assertNotIn('>Consecutive failures<', self.html)
 
     def test_the_join_strip_says_what_it_left_out(self):
-        strip = self.html.split('class="live-strip done-strip"', 1)[1].split('</div>', 1)[0]
+        strip = self.html.split('id="rec-banner"', 1)[1].split('<div class="stat-row', 1)[0]
         self.assertRegex(strip, r'Joined <b>\d+ of 7 segments</b>')
         self.assertIn('5 held no data', strip)
 

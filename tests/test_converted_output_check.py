@@ -362,7 +362,7 @@ class RetryFromKeptSourceTests(unittest.TestCase):
     def test_the_detail_page_offers_the_retry_and_names_the_loss(self):
         body = self.t.client.get(f'/recordings/{self.rid}').get_data(as_text=True)
         self.assertIn('data-act="retry-convert-gaps"', body)
-        self.assertIn('gaps-note', body)
+        self.assertIn('Completed, but the converted file is missing', body)
 
     def test_the_recordings_list_badges_the_row(self):
         body = self.t.client.get('/recordings').get_data(as_text=True)

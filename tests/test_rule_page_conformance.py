@@ -582,16 +582,19 @@ class RecordingPageTests(_Base):
                                   stop_time=start + timedelta(hours=3))
         db.session.commit()
         html = self.get(f'/recordings/{rec.id}')
-        meta = html.split('<div class="dh-meta">')[1].split('<div class="dh-actions">')[0]
-        self.assertIn(f'href="/rules/{rid}"', meta)
-        self.assertIn('Scheduled by rule NASCAR Cup Series <svg class="icon" data-icon="forward"', meta)
+        meta = html.split('<div class="ph-chips">')[1].split('<div class="ph-acts">')[0]
+        chip = re.search(r'<a class="ch-pill tip-plain" data-rule-chip href="([^"]+)"[^>]*>(.*?)</a>', meta, re.S)
+        self.assertIsNotNone(chip, 'the header names the rule in a chip')
+        self.assertEqual(chip.group(1), f'/rules/{rid}')
+        self.assertIn('data-icon="nav-auto-record"', chip.group(2))
+        self.assertIn('NASCAR Cup Series', chip.group(2))
 
     def test_one_a_person_made_does_not(self):
         start = datetime.utcnow() + timedelta(days=1)
         rec = seed.make_recording(status='SCHEDULED', name='Race', start_time=start,
                                   stop_time=start + timedelta(hours=3))
         db.session.commit()
-        self.assertNotIn('Scheduled by rule', self.get(f'/recordings/{rec.id}'))
+        self.assertNotIn('data-rule-chip', self.get(f'/recordings/{rec.id}'))
 
 
 def _observe_page_js():
