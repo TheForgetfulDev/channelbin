@@ -1898,6 +1898,34 @@ def read_capture_progress_line(path, max_bytes: int = STDERR_TAIL_MAX_BYTES) -> 
     return ' '.join(lines[-1].split()) if lines else ''
 
 
+_STREAM_LINE_RE = re.compile(r'^\s*(?:Input #\d|Output #\d|Duration:|Stream #\d)')
+# To the end of the line: a head read can end inside the address, before its closing quote.
+_INPUT_FROM_RE = re.compile(r"from '.*")
+#: How much of a spool's head read_capture_stream_lines reads: ffmpeg's banner and the input's
+#: description come first and fit in a few KB.
+STREAM_LINES_MAX_BYTES = 32768
+
+
+def read_capture_stream_lines(path, max_bytes: int = STREAM_LINES_MAX_BYTES) -> list:
+    """What ffmpeg said about its input and output streams when it opened them (the Input,
+    Output, Duration and Stream lines at the head of its stderr spool: codec, size, the frame
+    rate the stream declares), [] when the spool cannot be read or holds none yet. The input's
+    address is cut from its line, since a stream URL carries the provider login."""
+    if not path:
+        return []
+    try:
+        with open(path, 'rb') as fh:
+            raw = fh.read(max_bytes)
+    except OSError:
+        return []
+    lines = []
+    for line in raw.decode('utf-8', errors='replace').splitlines():
+        line = strip_level_tag(line)
+        if _STREAM_LINE_RE.match(line):
+            lines.append(_INPUT_FROM_RE.sub("from '<stream address>'", line.rstrip()))
+    return lines
+
+
 def video_stopped_detail(stopped_seconds: float) -> str:
     """What a VideoArrivalMonitor 'stopped' measured, in the same words on a recording and a
     play."""

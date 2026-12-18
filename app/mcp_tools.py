@@ -1244,10 +1244,49 @@ def _recent_log_tool() -> Tool:
     )
 
 
+def _iptv_output_plays(arguments: dict) -> dict:
+    from .config import load_config
+    from .routes.iptv_output import plays_answer
+    scrub = scrubber()
+    answer = plays_answer(load_config())
+    for play in answer['plays']:
+        for key in ('label', 'channel_name', 'account_name'):
+            if play.get(key):
+                play[key] = scrub(play[key])
+        readings = play['readings']
+        readings['ffmpeg_streams'] = [scrub(line) for line in readings['ffmpeg_streams']]
+        readings['ffmpeg_progress'] = scrub(readings['ffmpeg_progress'])
+        if play['sample'] is not None:
+            # The byte offsets are for the sample's own download, not for reading.
+            play['sample'].pop('arrivals', None)
+    return answer
+
+
+def _iptv_output_plays_tool() -> Tool:
+    return Tool(
+        name='iptv_output_plays',
+        title='IPTV output plays now',
+        summary='What each IPTV player watching through ChannelBin is getting right now.',
+        description=(
+            'Every play an IPTV player is watching through ChannelBin\'s IPTV output right now: '
+            'the login, the channel and account it is on, how long, and how the stream is '
+            'arriving over the last 30 seconds and the last 10 minutes on its channel (seconds of '
+            'program per second of clock, where 1.0 is live; video frames per second of clock '
+            'and per second of program, the second being the rate the stream is stamped at; '
+            'megabits per second), what ffmpeg said about the streams when it opened them '
+            '(codec, size, declared frame rate) and its latest progress line. Use it when a '
+            'player\'s picture looks choppy, fast or frozen. Also each account\'s connection '
+            'limit, what holds its connections now and whether a block keeps ChannelBin off it.'),
+        input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
+        read_only=True,
+        run=_iptv_output_plays,
+    )
+
+
 def _build_registry() -> dict:
     tools = [_alerts_tool(), *_recording_tools(), _support_summary_tool(), _search_guide_tool(),
              _channel_health_tool(), _account_status_tool(), _epg_findings_tool(),
-             _recent_log_tool()]
+             _recent_log_tool(), _iptv_output_plays_tool()]
     registry = {}
     for tool in tools:
         if tool.name in registry:

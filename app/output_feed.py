@@ -103,6 +103,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -121,7 +122,7 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
-                         read_capture_progress_line,
+                         read_capture_progress_line, read_capture_stream_lines,
                          placeholder_detail, read_capture_content_position,
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
@@ -278,6 +279,29 @@ PREVIEW_CLIENT = 'ChannelBin preview'
 CONNECT_TIMEOUT_SECONDS = 20.0
 #: How often the reaper reads a playing channel's content position for the slow-delivery check.
 SLOW_SAMPLE_SECONDS = 2.0
+#: The looks a play keeps for play_readings(), one per SLOW_SAMPLE_SECONDS: ten minutes' worth.
+READINGS_KEPT = 300
+#: The stretch play_readings() calls "now".
+READINGS_RECENT_SECONDS = 30.0
+#: A sample of what a play sends its player (start_sample()): how long it may run, how many
+#: bytes it may hold, and how long a finished one is kept for its download. Bounded because it
+#: is a file in the temp folder, written by the play's own reader.
+SAMPLE_SECONDS_BOUNDS = (5, 180)
+SAMPLE_MAX_BYTES = 200 * 1024 * 1024
+SAMPLE_KEEP_SECONDS = 30 * 60
+#: Samples held at once, running or kept, across every play; and the free space a new one
+#: needs in the temp folder, which the relay's stderr spools share (a full folder blinds the
+#: live checks).
+SAMPLES_AT_ONCE = 2
+SAMPLE_FREE_BYTES = 2 * SAMPLE_MAX_BYTES
+#: Why a sample stopped taking bytes.
+SAMPLE_RUNNING = 'running'
+SAMPLE_FULL_TIME = 'took its seconds'
+SAMPLE_FULL_BYTES = 'reached its size limit'
+SAMPLE_PLAY_ENDED = 'stopped with the play'
+SAMPLE_WRITE_FAILED = 'could not be written'
+SAMPLE_REPLACED = 'was replaced by a new sample'
+SAMPLE_DELETED = 'was deleted'
 #: How long a provider is given to let go of a connection that just closed before a failover
 #: opens another on the same full account. On prod, the three opens one play made on a
 #: single-connection account in the 1.7 s after its stream ended were refused ("Invalid data"
@@ -3291,6 +3315,11 @@ class RelaySession:
     # VideoArrivalMonitor sees growing while the frame count stands. Never bytes_sent, which is
     # the IPTV player's side.
     bytes_in: int = 0
+    # Each look _live_verdict took at the channel, oldest first, for play_readings():
+    # (monotonic, launched_mono, content seconds or None, video frames or None, bytes_in).
+    readings: deque = field(default_factory=lambda: deque(maxlen=READINGS_KEPT), repr=False)
+    # A sample of what this play sends its player, while one is being taken (start_sample()).
+    sample: Optional['PlaySample'] = field(default=None, repr=False)
     pace_realtime: bool = False
     proc: Optional[subprocess.Popen] = field(default=None, repr=False)
     stderr_path: str = ''
@@ -4655,6 +4684,9 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
                 return
             session.ring.append(chunk)
             now = time.monotonic()
+            sample = session.sample
+            if sample is not None:
+                _sample_take(session, sample, chunk, now)
             with _lock:
                 session.last_data_mono = now
                 if session.proc is proc:
@@ -4669,6 +4701,305 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
             out.close()
         except OSError:
             pass   # the pipe is already gone with the process
+
+
+# ── What a play is receiving ───────────────────────────────────────────────────────────────
+#
+# A play that looks wrong on the TV (choppy, running fast) is judged by the live checks only
+# after a whole window, and its ffmpeg's own words go with its stderr spool when the play
+# ends. play_readings() says what the play is getting right now, and a sample keeps what it
+# sent its player, byte for byte with when each piece arrived, so the picture on the TV can be
+# taken apart afterwards (dev/changelog/2094). Both only read: neither can move, slow or end
+# the play, and a sample that cannot be written stops itself.
+
+@dataclass
+class PlaySample:
+    """What one play sent its player for a stretch, from start_sample()."""
+    session_id: str
+    path: str
+    seconds: float
+    started_mono: float
+    started_at: datetime
+    fd: Optional[int] = None
+    size: int = 0
+    # (byte offset, seconds since the sample started) of each chunk as the reader took it.
+    arrivals: list = field(default_factory=list)
+    # (seconds since the sample started, channel name, account id) at each ffmpeg it sampled.
+    channels: list = field(default_factory=list)
+    launched_mono: float = -1.0
+    state: str = SAMPLE_RUNNING
+    ended_mono: float = 0.0
+    # Guards `fd` and `state`: the reader writes under it and every closer takes it, so the fd
+    # is never closed between the reader reading it and writing to it (a closed fd's number is
+    # reused by the next file anyone opens). Never held with _lock.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def view(self, now: float) -> dict:
+        """The sample's facts, without its bytes."""
+        running = self.state == SAMPLE_RUNNING
+        return {
+            'session_id': self.session_id, 'state': self.state, 'running': running,
+            'started_at': iso_or_none(self.started_at), 'seconds_asked': self.seconds,
+            'seconds_taken': round((now if running else self.ended_mono) - self.started_mono, 1),
+            'bytes': self.size, 'channels': [{'at_seconds': at, 'channel_name': name,
+                                              'account_id': account_id}
+                                             for at, name, account_id in self.channels],
+            'arrivals': [[offset, at] for offset, at in self.arrivals]}
+
+
+_samples: dict = {}           # session id -> PlaySample, taking bytes or kept for its download
+_SAMPLE_PREFIX = 'channelbin-sample-'
+
+
+def _arrival(looks: list, cutoff: Optional[float]) -> Optional[dict]:
+    """How a channel arrived between the first and last of `looks` (from the newest one at or
+    before `cutoff` when there is one, as DeliveryRateMonitor anchors its window): seconds of
+    program per second, video frames per second of wall clock and per second of program (the
+    rate the stream is stamped at), and megabits per second. None with under two usable looks."""
+    usable = [look for look in looks if look[2] is not None]
+    if cutoff is not None:
+        older = [look for look in usable if look[0] < cutoff]
+        usable = older[-1:] + [look for look in usable if look[0] >= cutoff]
+    if len(usable) < 2:
+        return None
+    (t0, _, p0, f0, b0), (t1, _, p1, f1, b1) = usable[0], usable[-1]
+    wall, program = t1 - t0, p1 - p0
+    if wall <= 0:
+        return None
+    out = {'seconds': round(wall, 1), 'program_seconds_per_second': round(program / wall, 2),
+           'megabits_per_second': round((b1 - b0) * 8 / wall / 1e6, 2) if b1 >= b0 else None,
+           'video_frames_per_second': None, 'video_frames_per_program_second': None}
+    framed = [look for look in usable if look[3] is not None]
+    if len(framed) >= 2:
+        (t0, _, p0, f0, _), (t1, _, p1, f1, _) = framed[0], framed[-1]
+        if t1 > t0 and f1 >= f0:
+            out['video_frames_per_second'] = round((f1 - f0) / (t1 - t0), 1)
+            if p1 > p0:
+                out['video_frames_per_program_second'] = round((f1 - f0) / (p1 - p0), 1)
+    return out
+
+
+def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
+    """What `session` is receiving on its current channel: the last READINGS_RECENT_SECONDS
+    and the whole of what is kept, ten minutes or since the channel started (_arrival()), what its ffmpeg said about the streams when it
+    opened them and its latest progress line, and its buffer. A program-per-second near 2 with
+    frames per program second at the stream's declared rate is old video sent too fast; with
+    frames per program second at half of it, video stamped at the wrong speed."""
+    now = time.monotonic() if now is None else now
+    with _lock:
+        looks = [look for look in session.readings if look[1] == session.launched_mono]
+        path = session.stderr_path
+        ring = session.ring
+        buffer = {'bytes_held': ring.size, 'bytes_dropped': ring.dropped,
+                  'bytes_released_early': ring.released_early, 'reserve_seconds': ring.reserve}
+        bytes_in, bytes_sent = session.bytes_in, session.bytes_sent
+    return {
+        'recent': _arrival(looks, now - READINGS_RECENT_SECONDS),
+        'last_10_minutes': _arrival(looks, None),
+        'ffmpeg_streams': [mask_creds_in_text(line) for line in read_capture_stream_lines(path)],
+        'ffmpeg_progress': mask_creds_in_text(read_capture_progress_line(path)),
+        'bytes_in': bytes_in, 'bytes_sent': bytes_sent, 'buffer': buffer}
+
+
+def live_play_facts(now: Optional[float] = None) -> list:
+    """Every live play a player is watching (never a picture-in-picture picture), oldest
+    first, with its play_readings() and its sample: what /api/iptv-output/plays and the MCP
+    server's iptv_output_plays answer."""
+    now = time.monotonic() if now is None else now
+    with _lock:
+        plays = sorted((s for s in _sessions.values() if s.live and not s.internal),
+                       key=lambda s: s.started_mono)
+        samples = {s.id: _samples.get(s.id) for s in plays}
+    out = []
+    for s in plays:
+        sample = samples[s.id]
+        out.append({
+            'session_id': s.id, 'login': s.feed_login or None, 'client': s.client,
+            'label': s.label, 'feed_id': s.feed_id, 'state': s.state,
+            'channel_id': s.channel_id, 'channel_name': s.channel_name,
+            'account_id': s.account_id, 'started_at': iso_or_none(s.started_at),
+            'seconds': int(s.elapsed_seconds(now)),
+            'seconds_on_channel': round(now - s.launched_mono, 1) if s.launched_mono else None,
+            'moves': len(s.failovers), 'pace_realtime': s.pace_realtime,
+            'readings': play_readings(s, now),
+            'sample': sample.view(now) if sample is not None else None})
+    return out
+
+
+def _close_sample_fd(sample: PlaySample) -> None:
+    """Close the sample's file. The caller holds sample.lock."""
+    fd, sample.fd = sample.fd, None
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass   # already closed with the process's descriptors
+
+
+def _stop_sample(session: Optional[RelaySession], sample: PlaySample, state: str) -> None:
+    with sample.lock:
+        if sample.state != SAMPLE_RUNNING:
+            return
+        sample.state = state
+        sample.ended_mono = time.monotonic()
+        _close_sample_fd(sample)
+    if session is not None:
+        with _lock:
+            if session.sample is sample:
+                session.sample = None
+    log.info('Viewer %s: the sample of what it sends its player %s, after %s',
+             sample.session_id, state, fmt_bytes(sample.size))
+
+
+def _sample_take(session: RelaySession, sample: PlaySample, chunk: bytes, now: float) -> None:
+    """The play's reader, keeping `chunk` in its sample. A local file write: a sample that
+    cannot be written stops, and the play goes on as if none had been asked for."""
+    at = now - sample.started_mono
+    stop = None
+    with sample.lock:
+        if sample.state != SAMPLE_RUNNING:
+            return
+        if at >= sample.seconds:
+            stop = SAMPLE_FULL_TIME
+        elif sample.size + len(chunk) > SAMPLE_MAX_BYTES:
+            stop = SAMPLE_FULL_BYTES
+        else:
+            if session.launched_mono != sample.launched_mono:
+                sample.launched_mono = session.launched_mono
+                sample.channels.append((round(at, 3), session.channel_name, session.account_id))
+            try:
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(sample.fd, view):]
+            except (OSError, TypeError) as exc:
+                log.warning('Viewer %s: its sample could not be written (%s)', session.id, exc)
+                stop = SAMPLE_WRITE_FAILED
+            else:
+                sample.arrivals.append((sample.size, round(at, 4)))
+                sample.size += len(chunk)
+    if stop is not None:
+        _stop_sample(session, sample, stop)
+
+
+def _forget_sample(sample: PlaySample) -> None:
+    with sample.lock:
+        _close_sample_fd(sample)
+    try:
+        os.remove(sample.path)
+    except OSError:
+        pass   # already gone
+
+
+#: When _tend_samples() last looked through the temp folder for samples nobody holds.
+_samples_folder_swept = 0.0
+_SAMPLE_FOLDER_SWEEP_SECONDS = 600.0
+
+
+def _tend_samples(now: Optional[float] = None, folder: bool = False) -> None:
+    """Stop a running sample whose seconds are up though no chunk came to stop it (a stalled
+    play), delete the ones kept past SAMPLE_KEEP_SECONDS, and with `folder` also a sample file
+    no play of this process holds that is as old (a process that ended before deleting its own).
+    The reaper calls it while any sample is held; the sample routes and a new play too."""
+    global _samples_folder_swept
+    now = time.monotonic() if now is None else now
+    with _lock:
+        held = list(_samples.values())
+        sessions = {s.session_id: _sessions.get(s.session_id) for s in held}
+    for sample in held:
+        if sample.state == SAMPLE_RUNNING and now - sample.started_mono >= sample.seconds:
+            _stop_sample(sessions[sample.session_id], sample, SAMPLE_FULL_TIME)
+    with _lock:
+        old = [s for s in _samples.values()
+               if s.state != SAMPLE_RUNNING and now - s.ended_mono > SAMPLE_KEEP_SECONDS]
+        for s in old:
+            _samples.pop(s.session_id, None)
+        known = {s.path for s in _samples.values()}
+    for s in old:
+        _forget_sample(s)
+    if not folder or now - _samples_folder_swept < _SAMPLE_FOLDER_SWEEP_SECONDS:
+        return
+    _samples_folder_swept = now
+    tmp = tempfile.gettempdir()
+    try:
+        names = [n for n in os.listdir(tmp) if n.startswith(_SAMPLE_PREFIX)]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(tmp, name)
+        try:
+            if path not in known and time.time() - os.path.getmtime(path) > SAMPLE_KEEP_SECONDS:
+                os.remove(path)
+        except OSError:
+            pass   # taken by another sweep, or not ours to remove
+
+
+class SampleRefused(Exception):
+    """Why a sample was not started, in words for the route to answer with."""
+
+
+def start_sample(session_id: str, seconds: float) -> Optional[PlaySample]:
+    """Keep the next `seconds` of what play `session_id` sends its player, with when each piece
+    arrived, replacing a sample it already has. None when no such play is live; SampleRefused
+    when SAMPLES_AT_ONCE are already held or the temp folder is short of room."""
+    low, high = SAMPLE_SECONDS_BOUNDS
+    seconds = min(max(float(seconds), low), high)
+    _tend_samples(folder=True)
+    with _lock:
+        session = _sessions.get(session_id)
+        if session is None or not session.live or session.internal:
+            return None
+        others = [s for sid, s in _samples.items() if sid != session_id]
+    if len(others) >= SAMPLES_AT_ONCE:
+        raise SampleRefused(f'{len(others)} samples are already kept; delete one first')
+    try:
+        free = shutil.disk_usage(tempfile.gettempdir()).free
+        if free < SAMPLE_FREE_BYTES:
+            raise SampleRefused(f'the temp folder has only {fmt_bytes(free)} free')
+        fd, path = tempfile.mkstemp(prefix=_SAMPLE_PREFIX, suffix='.ts')
+    except OSError as exc:
+        raise SampleRefused(f'the sample file could not be made ({exc})') from exc
+    sample = PlaySample(session_id, path, seconds, time.monotonic(), datetime.utcnow(), fd=fd)
+    with _lock:
+        live = session.live
+        old = _samples.pop(session_id, None) if live else None
+        if live:
+            _samples[session_id] = sample
+            session.sample = sample
+    if old is not None:
+        _stop_sample(None, old, SAMPLE_REPLACED)
+        _forget_sample(old)
+    if not live:
+        _forget_sample(sample)
+        return None
+    log.info('Viewer %s: keeping the next %.0fs of what it sends its player, on "%s"',
+             session_id, seconds, session.channel_name)
+    return sample
+
+
+def sample_of(session_id: str) -> Optional[PlaySample]:
+    _tend_samples()
+    with _lock:
+        return _samples.get(session_id)
+
+
+def drop_sample(session_id: str) -> bool:
+    """Stop and delete play `session_id`'s sample. Whether it had one."""
+    with _lock:
+        sample = _samples.pop(session_id, None)
+        session = _sessions.get(session_id)
+    if sample is None:
+        return False
+    _stop_sample(session, sample, SAMPLE_DELETED)
+    _forget_sample(sample)
+    return True
+
+
+def _drop_all_samples() -> None:
+    with _lock:
+        samples = list(_samples.values())
+        _samples.clear()
+    for sample in samples:
+        _forget_sample(sample)
 
 
 def stream(session: RelaySession, marks: bool = False):
@@ -4755,6 +5086,10 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
             _close_phase_locked(session)
     finally:
         session._teardown_lock.release()
+    sample = session.sample
+    if sample is not None:
+        # Kept for its download: what the player was sent up to the end is the evidence.
+        _stop_sample(session, sample, SAMPLE_PLAY_ENDED)
     if not on_screen and reason != REASON_SHUTDOWN:
         # A slot or a seat may have come free for a game waiting on the screen for one.
         recheck_waiting(held_only=True)
@@ -4951,6 +5286,7 @@ def stop_all(reason: str = REASON_SHUTDOWN) -> int:
         live = [s for s in _sessions.values() if s.live]
     for s in live:
         _finish(s, reason)
+    _drop_all_samples()
     # After the plays: a pair's pictures close with no play left on them to rebuild for.
     _pip_engine().close_all(reason)
     _screen_mod().stop_makes()
@@ -5938,8 +6274,11 @@ def _live_verdict(session: RelaySession, now: float) -> Optional[tuple]:
     slow, fast, video = session.slow_delivery, session.fast_delivery, session.video
     want_slow = slow is not None and slow.enabled
     want_fast = fast is not None and fast.enabled
-    position = (read_capture_content_position(session.stderr_path)
-                if want_slow or want_fast else None)
+    # Read whether or not a check wants them: play_readings() shows them while it plays.
+    position = read_capture_content_position(session.stderr_path)
+    frames = read_capture_frame_count(session.stderr_path)
+    with _lock:
+        session.readings.append((now, session.launched_mono, position, frames, session.bytes_in))
     if want_slow:
         verdict = slow.update(position, now, replayed_since=replay_reader(session.stderr_path))
         if verdict is not None:
@@ -5952,8 +6291,6 @@ def _live_verdict(session: RelaySession, now: float) -> Optional[tuple]:
                 log.error('Viewer %s: a slow-delivery verdict of unknown kind "%s", left as a '
                           'trickle', session.id, verdict.kind)
             return REASON_TOO_SLOW, detail
-    frames = (read_capture_frame_count(session.stderr_path)
-              if want_fast or video is not None else None)
     if want_fast:
         verdict = fast.update(position, now,
                               replayed_since=fast_replay_reader(session.stderr_path), frames=frames)
@@ -7028,10 +7365,18 @@ def _reap_loop():
             engine.tick()
         except Exception:                               # noqa: BLE001 - the loop must outlive the engine's failure
             log.exception('Picture in picture: the engine\'s turn failed')
+        if _samples:
+            try:
+                _tend_samples(folder=True)
+            except OSError as exc:
+                log.warning('A play\'s sample could not be tended: %s', exc)
 
 
 def _ensure_reaper():
     global _reaper
+    # A sample kept after the last play ended waits for the next play's reaper to go.
+    if _samples:
+        _tend_samples()
     with _lock:
         if _reaper is not None:
             return
@@ -8072,8 +8417,8 @@ def bundle_facts(cfg=None) -> dict:
 
 def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
-    global _last_prune_mono, _writer_app
-    stop_all(REASON_SHUTDOWN)
+    global _last_prune_mono, _writer_app, _samples_folder_swept
+    stop_all(REASON_SHUTDOWN)   # which deletes every sample, so _samples is empty after it
     _pip_engine().reset_for_tests()
     wait_for_reaper()
     with _lock:
@@ -8093,6 +8438,7 @@ def reset_for_tests():
         del _shutdown_lines[:]
         _writer_app = None
     _last_prune_mono = None
+    _samples_folder_swept = 0.0
     login_failures.reset()
     forget_answers()
     with _answers_lock:
