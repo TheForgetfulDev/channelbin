@@ -1823,6 +1823,15 @@ def recording_times():
     return jsonify({'success': True, 'rows': rows, 'bands': bands})
 
 
+def _starts_words(when, now):
+    """'7:45 PM today', '7:45 PM tomorrow', '7:45 PM on Sun Oct 18': a start in a sentence."""
+    from ..tz_utils import day_label, format_local, get_display_tz, is_24h
+    tz = get_display_tz()
+    day = day_label(when, now, tz)
+    clock = format_local(when, 'clock', tz=tz, h24=is_24h())
+    return f'{clock} {day.lower()}' if day in ('Today', 'Tomorrow', 'Yesterday') else f'{clock} on {day}'
+
+
 def read_section_pref(key):
     """The stored {order, hidden} a page's Customize sections saved under `key`, or None.
 
@@ -2177,6 +2186,14 @@ def recording_detail(recording_id):
             made_by_rule = {'name': rule_name,
                             'url': url_for('auto_rules.rule_page', rule_id=rec.rule_id)}
 
+    # How it went, always there (dev/changelog/2093): the story above, or a line or two when
+    # there was no trouble, the join last.
+    how_lines, how_trouble = recording_story.how_it_went(
+        rec, story,
+        starts_at=_starts_words(rec.start_time, now),
+        join=recording_story.join_line(joinable_count, len(rec.segments), join_left_out),
+        gaps_retry=gaps_retry)
+
     # Each state's buttons, one list for the header and the phone's bar (app/recording_page.py).
     page_acts = recording_page.page_actions(
         rec, play=bool(play_offer.play), download=bool(play_offer.download),
@@ -2205,7 +2222,8 @@ def recording_detail(recording_id):
         after_join=after_join,
         now=now,
         concat_prog=concat_prog, joinable_count=joinable_count, join_left_out=join_left_out,
-        restart_attempts=restart_attempts, story=story,
+        restart_attempts=restart_attempts, story=story, how_lines=how_lines, how_trouble=how_trouble,
+        layout=recording_page.overview_layout(),
         analysis_prog=analysis_prog,
         row=row, video=video, video_basis=video_basis, audio=audio, tech_source=tech_source,
         fmt=_format_profile(rec),

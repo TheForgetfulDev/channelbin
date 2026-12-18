@@ -88,8 +88,7 @@
 
   async function openBlock(rid) {
     const prefix = 'rec-blk';
-    // A <label> heading, not .sec-title: that class is a phone-only sub-region title and is
-    // display:none on the desktop. The hint is the record modal's own (templates/
+    // A <label> heading: the hint is the record modal's own (templates/
     // _record_modal.html::block_picker, which this page always includes), so it has one copy.
     const hint = document.querySelector('#active-rec-blocks .form-hint')?.textContent.trim() || '';
     if (!hint) console.warn('recording-switch: no #active-rec-blocks hint on this page; the Block dialog shows none');

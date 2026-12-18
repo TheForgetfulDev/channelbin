@@ -393,6 +393,99 @@ def what_happened(rec, restart_attempts=0, stderr_tails=None, open_segment_bytes
     return lines
 
 
+
+# How it went on a recording's page when nothing went wrong, by status: every status named, so a
+# failed or cancelled recording whose stream gave no trouble never reads as a clean one
+# (mockup 102, dev/changelog/2093). COMPLETED is said from the file below.
+_QUIET = {
+    _db.REC_STATUS_IN_PROGRESS: 'No trouble so far: no stalls, nothing unwritten.',
+    _db.REC_STATUS_PAUSED: 'No trouble before it was paused: no stalls, nothing unwritten.',
+    _db.REC_STATUS_RETRYING: 'The stream dropped; the banner says when ChannelBin tries again.',
+    _db.REC_STATUS_CONCATENATING: 'The capture had no stalls and nothing unwritten.',
+    _db.REC_STATUS_ANALYZING: 'The capture had no stalls and nothing unwritten.',
+    _db.REC_STATUS_CONVERTING: 'The capture had no stalls and nothing unwritten.',
+    REC_STATUS_FAILED: 'The stream gave no trouble ChannelBin could see while it ran; the '
+                       'banner says why it failed.',
+    REC_STATUS_ABORTED: 'The stream gave no trouble while it ran; the banner says why it ended '
+                        'early.',
+}
+# The same two, for a recording that never captured anything.
+_NOTHING_RAN = {
+    REC_STATUS_FAILED: 'It never captured anything; the banner says why.',
+    REC_STATUS_ABORTED: 'It was called off before it captured anything.',
+}
+
+
+def join_line(joined, total, left_out):
+    """The finished join in a sentence: how many segments went into the file and why any were
+    left out (`left_out`, the route's {'empty', 'unmeasured', 'discarded'} counts). '' when
+    nothing was joined."""
+    if not joined:
+        return ''
+    which = (f'{joined} of its {total} segments' if total > joined
+             else 'its one segment' if joined == 1 else f'its {joined} segments')
+    out = []
+    if left_out.get('empty'):
+        n = left_out['empty']
+        out.append(f'{n} that held no data')
+    if left_out.get('unmeasured'):
+        n = left_out['unmeasured']
+        out.append(f'{n} that ended on an error with no size recorded')
+    if left_out.get('discarded'):
+        n = left_out['discarded']
+        out.append(f"{n} that {'was' if n == 1 else 'were'} the provider's placeholder")
+    tail = f', leaving out {fmt_utils.join_labels(out)}' if out else ''
+    return f'ChannelBin joined {which} into the file{tail}.'
+
+
+def how_it_went(rec, story, *, starts_at='', join='', gaps_retry=False):
+    """(lines, trouble) for the How it went card, which is always there (dev/changelog/2093).
+
+    `story` is what_happened()'s list. Before the recording runs it says so (`starts_at` is
+    the start time in words); after trouble it is that list; with none it says how it went in a
+    line or two. A finished recording ends on `join`, join_line()'s sentence. `trouble` is
+    whether there is anything the Event log would explain: the story, a short or failed or
+    cancelled run, a converted file missing video, a wait to try again."""
+    status = rec.status
+    if status == _db.REC_STATUS_SCHEDULED:
+        return ([f'Nothing yet: it starts at {starts_at}. Once it runs, this says in a few short '
+                 f'lines how it went, and what went wrong if anything did.'], False)
+    lines = list(story)
+    gap = rec.converted_gap_seconds or 0
+    trouble = bool(lines) or gap > 0 or status in (REC_STATUS_FAILED, REC_STATUS_ABORTED,
+                                                   _db.REC_STATUS_RETRYING)
+    if not lines:
+        if status == REC_STATUS_COMPLETED:
+            short = short_capture(rec)
+            if short:
+                trouble = True
+                lines.append(f'It recorded {fmt_utils.fmt_duration(short[0], with_seconds=True)} '
+                             f'of its {fmt_utils.fmt_duration(short[1])} window, with no stalls.')
+            elif rec.actual_duration_seconds:
+                lines.append(f'It recorded the whole window with no stalls: '
+                             f'{fmt_utils.fmt_duration(rec.actual_duration_seconds, with_seconds=True)} '
+                             f'of video.')
+            else:
+                lines.append('It recorded the whole window with no stalls.')
+        elif status in _NOTHING_RAN and not rec.segments:
+            lines.append(_NOTHING_RAN[status])
+        else:
+            lines.append(_QUIET.get(status, f'A status this page does not know ({status}); the '
+                                            f'Event log says what happened.'))
+        reconnects = rec.reconnect_count or 0
+        if reconnects and rec.segments:
+            times = 'once' if reconnects == 1 else f'{reconnects} times'
+            lines.append(f'The stream dropped {times} and ffmpeg got it back without restarting '
+                         f'the capture. Details has the numbers.')
+    if gap > 0 and status == REC_STATUS_COMPLETED:
+        lines.append(f'The converted file is missing {fmt_utils.fmt_duration(gap, with_seconds=True)} '
+                     f'of video the recording has.'
+                     + (' The .ts was kept, so Retry conversion can convert it again.'
+                        if gaps_retry else ''))
+    if status == REC_STATUS_COMPLETED and join:
+        lines.append(join)
+    return lines, trouble
+
 # One short sentence per FAILED and ABORTED reason, for the line under a recording's name on
 # the Recordings list (design/standard.md 4.9, dev/changelog/1966). The recording page's strip
 # says the long form; this is what fits under a name. Every value of both vocabularies has

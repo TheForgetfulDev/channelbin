@@ -87,12 +87,17 @@ class _Base(unittest.TestCase):
 class WhatHappenedCardTests(_Base):
     """The recording page says, in sentences, what went wrong and what ChannelBin did."""
 
-    def test_a_clean_recording_has_nothing_to_tell_and_no_card(self):
+    def test_a_clean_recording_says_so_in_a_line_and_the_join(self):
+        """How it went is always there (dev/changelog/2093): a clean run says it recorded the
+        whole window, and the join is its last line."""
         rec = self._finished()
         self.assertEqual(what_happened(rec), [])
         page = self._page(rec)
-        self.assertIn('id="story-slot"', page)
-        self.assertNotIn('id="panel-story"', page)
+        self.assertIn('id="rec-story"', page)
+        self.assertEqual(_story_items(page), [
+            'It recorded the whole window with no stalls: 1h 0m 0s of video.',
+            'ChannelBin joined its one segment into the file.'])
+        self.assertNotIn('technical detail', page.split('id="rec-story"', 1)[1].split('</section>', 1)[0])
 
     def test_stalls_and_restarts_are_counted_the_way_the_restarts_row_counts_them(self):
         rec = self._finished(total_stall_count=6, total_restart_count=1)
@@ -153,8 +158,8 @@ class WhatHappenedCardTests(_Base):
     def test_the_card_rides_the_pages_refresh(self):
         """The slot is in the 15s swap list, so a live page's account grows as it happens."""
         page = self._page(self._finished(total_stall_count=1))
-        self.assertIn('id="panel-story"', page)
-        self.assertRegex(page, r"const SWAP_IDS = \[[^\]]*'story-slot'")
+        self.assertIn('id="rec-story"', page)
+        self.assertRegex(page, r"const SWAP_IDS = \[[^\]]*'rec-story'")
 
 
 class FaultIsNamedOnlyWhereKnownTests(unittest.TestCase):

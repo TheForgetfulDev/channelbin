@@ -27,19 +27,24 @@ def settle(pref, sections) -> dict:
 
 
 def page_layout(key: str, sections, cols: dict, names: dict,
-                carried: Callable[[], dict | None] | None = None) -> dict:
+                carried: Callable[[], dict | None] | None = None,
+                carried_by_device: Callable[[str], dict | None] | None = None) -> dict:
     """Everything Customize this page and the first paint need: each device's stored layout,
     the column each card sits in on a desktop, and each device's order and hidden cards
     settled. `carried` gives the layout a person starts on before they arrange the page (the
     cards they had hidden on the page it replaced), asked once and only when a device has no
-    layout of its own; None for none."""
+    layout of its own; None for none. `carried_by_device` is the same asked once per device
+    ('desk', 'phone'), for a page whose old layout was kept per device (a recording's,
+    dev/changelog/2093)."""
     from .routes.recordings import read_section_pref
     sections = list(sections)
     prefs = {}
     carried_pref = None
     for device, pref_key in (('desk', key), ('phone', key + '_phone')):
         pref = read_section_pref(pref_key)
-        if pref is None and carried is not None:
+        if pref is None and carried_by_device is not None:
+            pref = carried_by_device(device) or None
+        elif pref is None and carried is not None:
             if carried_pref is None:
                 carried_pref = carried() or {}
             pref = carried_pref or None

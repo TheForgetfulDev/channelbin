@@ -1420,7 +1420,7 @@ class ChannelListTests(_Game):
         rid = self.recording(lone)
         client = self.t.app.test_client()
         html = client.get(f'/recordings/{rid}').get_data(as_text=True)
-        self.assertIn(f'id="gc-card" data-event="{self.event.id}" data-recording="{rid}"', html)
+        self.assertIn(f'id="gc-card" data-section="game" data-event="{self.event.id}" data-recording="{rid}"', html)
         self.assertIn('Channels for this race', html)
         self.assertIn('js/game-channels.js', html)
         # The big number that counts the same list opens the card: its attributes are markup,

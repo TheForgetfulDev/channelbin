@@ -127,3 +127,45 @@ def window_line(rec, now, tz, h24: bool) -> str:
     if ps and pe and (abs((ps - start).total_seconds()) >= 60 or abs((pe - stop).total_seconds()) >= 60):
         line += f' (the program {t(ps)} to {t(pe)})'
     return line
+
+
+# ── Overview's cards (design/standard.md 4.4, mockup 102) ──────────────────────────────────
+#: The cards a person arranges on Overview, in the order a phone draws them: the picture first
+#: (dev/changelog/2085), then the run timeline before How it went (dev/changelog/2086). A desktop
+#: reads the same order inside each column.
+OVERVIEW_SECTIONS = ('picture', 'run', 'story', 'game', 'program', 'details')
+OVERVIEW_COLS = {'picture': 'side', 'run': 'main', 'story': 'main', 'game': 'main',
+                 'program': 'main', 'details': 'side'}
+OVERVIEW_NAMES = {'picture': 'Picture', 'run': 'Run timeline', 'story': 'How it went',
+                  'game': 'Channels for this game', 'program': 'Program', 'details': 'Details'}
+OVERVIEW_LAYOUT_PREF = 'recording_overview_layout'
+
+#: The one-page layouts Overview replaces, a desktop's and a phone's, and the Overview cards each
+#: old section became: a desktop's Details was the picture, the run timeline and the stats in one
+#: card. Segments and the Event log are tabs now, so they carry nothing (dev/changelog/2093).
+_OLD_LAYOUT_PREFS = {'desk': 'recording_detail_sections_desktop',
+                     'phone': 'recording_detail_sections_mobile'}
+_CARRIED = {
+    'desk': {'details': ('picture', 'run', 'details'), 'program': ('program',)},
+    'phone': {'shot': ('picture',), 'tl': ('run',), 'stats': ('details',), 'program': ('program',)},
+}
+
+
+def _carried_overview(device):
+    """The Overview a person starts on before they arrange it on this device: the default order,
+    with the cards they had hidden on the old page hidden, or None when they never arranged that
+    page there either."""
+    from .routes.recordings import read_section_pref
+    old = read_section_pref(_OLD_LAYOUT_PREFS[device])
+    if old is None:
+        return None
+    hidden = old.get('hidden') if isinstance(old.get('hidden'), list) else []
+    gone = [card for was, cards in _CARRIED[device].items() if was in hidden for card in cards]
+    return {'order': list(OVERVIEW_SECTIONS), 'hidden': [s for s in OVERVIEW_SECTIONS if s in gone]}
+
+
+def overview_layout() -> dict:
+    """Overview's layout for Customize this page and its first paint."""
+    from .section_layout import page_layout
+    return page_layout(OVERVIEW_LAYOUT_PREF, OVERVIEW_SECTIONS, OVERVIEW_COLS, OVERVIEW_NAMES,
+                       carried_by_device=_carried_overview)

@@ -3555,13 +3555,13 @@ class RecordingDetailLayoutInvariants(unittest.TestCase):
     def test_status_strip_is_topmost(self):
         """The status strip (successor of the Job Summary panel, changelog/183) is the
         quickest read of current status and must come right after the header, before the
-        hero card - above the fold on desktop and first in the <=960px single column."""
+        Overview's cards - above the fold on desktop and first in the <=960px single column."""
         text = _read(self._PATH)
         head = text.index('id="detail-head-slot"')
         strip = text.index('id="status-strip-slot"')
-        hero = text.index('<div class="hero" id="details-section"')
+        cards = text.index('id="rec-layout"')
         self.assertLess(head, strip, 'status strip must come after the page header')
-        self.assertLess(strip, hero, 'status strip must precede the hero card')
+        self.assertLess(strip, cards, "status strip must precede Overview's cards")
 
     def test_swap_ids_cover_refreshing_panels(self):
         """The 15s auto-refresh swaps regions by id; losing one silently freezes it.
@@ -3569,7 +3569,7 @@ class RecordingDetailLayoutInvariants(unittest.TestCase):
         for non-live statuses (while live, its spans belong to the SSE handler; one
         updater per DOM region)."""
         text = _read(self._PATH)
-        for rid in ("'detail-head-slot'", "'hero-right'",
+        for rid in ("'detail-head-slot'", "'rec-run'", "'rec-story'", "'rec-details'",
                     "'panel-segments-slot'", "'panel-eventlog'"):
             self.assertIn(rid, text, f'{rid} must stay in the SWAP_IDS auto-refresh list')
         self.assertIn("SWAP_IDS.push('status-strip-slot')", text,

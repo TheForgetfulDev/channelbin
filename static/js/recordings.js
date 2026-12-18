@@ -290,7 +290,7 @@
   // may stopPropagation on the way up - that would swallow the event before it
   // reaches document and the menu would never open. The row guards itself instead.
   // The health pill is the exception among tooltips: its tooltip is a summary of the
-  // recording page's "What happened" card, and a tap on a phone opens no tooltip, so a
+  // recording page's "How it went" card, and a tap on a phone opens no tooltip, so a
   // pill that swallowed the tap left the one plain account out of reach (dev/changelog/1270).
   const NO_NAV = '.row-menu, .row-link, .rec-thumb.has-img:not(.gone), .menu, [data-tip]:not(.h-mini)';
   bindNavClicks(document, (e) => {
