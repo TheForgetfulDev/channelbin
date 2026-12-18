@@ -5228,7 +5228,7 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
   table.pcard.acts-under tbody > tr:not(.band-head):not(:has(> .pc-lead)) {
     grid-template-columns: minmax(0, 1fr); grid-template-areas: "main" "chips" "menu";
   }
-  table.pcard.acts-under td.pc-menu { justify-self: start; }
+  table.pcard.acts-under td.pc-menu { justify-self: start; display: flex; gap: 8px; }
   .ptable .pt-sort { display: flex; }
   .ptable .list-bar.pt-sort-only { display: flex; }
   .bulk-bar .bulk-acts { margin-left: 0; }

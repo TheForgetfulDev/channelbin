@@ -63,7 +63,7 @@
     A match you reject waits here, and is not proposed again until you choose Propose again.
     {%- else -%}
     Every account that reads {{ source.name }}. A channel several of them carry is one row.
-    {%- if ambiguous %} {{ '{:,}'.format(ambiguous) }} channel name{{ 's' if ambiguous != 1 }} fit{{ 's' if ambiguous == 1 }} more than one channel in the file and {{ 'are' if ambiguous != 1 else 'is' }} not proposed.{% endif %}
+    {%- if ambiguous and view == 'proposals' %} {{ '{:,}'.format(ambiguous) }} channel name{{ 's' if ambiguous != 1 }} fit{{ 's' if ambiguous == 1 }} more than one channel in the file and {{ 'are' if ambiguous != 1 else 'is' }} not proposed.{% endif %}
     {%- endif -%}
   </p>
   <div id="nm-table"></div>

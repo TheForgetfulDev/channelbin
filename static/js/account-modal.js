@@ -177,7 +177,7 @@ function openAddAccount(form) {
   function openNormTable() {
     const rows = (F.norm_table || []).map(([label, before, after]) =>
       `<tr><td class="pc-main">${escHtml(label)}</td><td><code>${escHtml(before)}</code></td><td><code>${escHtml(after)}</code></td></tr>`).join('');
-    buildModal({ title: 'URL normalization', panelClass: 'modal-narrow',
+    buildModal({ title: 'URL normalization',
       body: '<p class="card-note">What each form does to a stream address spelled another way.</p>' +
         '<div class="table-scroll"><table class="tbl"><thead><tr><th>Form</th><th>Before</th><th>After</th></tr></thead>' +
         `<tbody><tr><td>Disabled</td><td>Any stream URL</td><td>Left exactly as the provider sent it</td></tr>${rows}</tbody></table></div>`,
@@ -249,6 +249,7 @@ function openAddAccount(form) {
     ],
   });
   sync();
-  $('#aa-name').focus();
+  // On a phone the keyboard would push the tier bar under the sheet's head.
+  if (!isPhone()) $('#aa-name').focus();
   return dlg;
 }

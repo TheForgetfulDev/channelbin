@@ -52,7 +52,7 @@
     `<details class="sid-list"><summary class="small">Show them</summary><ul>${r.wrong.map((c) =>
       `<li><a href="${escHtml(c.url)}">${escHtml(c.name)}</a>${c.guide_from ? '' : ' <span class="text-faint small">no guide today</span>'}</li>`).join('')}</ul></details>` +
     (r.kept.length ? faint(`Left alone, named for this id: ${escHtml(r.kept.join(', '))}`) : '');
-  const decide = () => '<button type="button" class="btn btn-sm btn-primary" data-act="accept">Accept</button>' +
+  const decide = () => '<button type="button" class="btn btn-sm btn-primary" data-act="accept">Accept</button> ' +
     '<button type="button" class="btn btn-sm" data-act="reject">Reject</button>';
 
   // ── Columns and filters, a set a tab ─────────────────────────────────────
@@ -145,7 +145,7 @@
   const EMPTY = {
     proposals: ['No name matches to review', 'Every channel here has a guide, or no name in this file matches it.'],
     disagreements: ['No disagreements', "No channel's name disagrees with its provider id."],
-    rejected: ['No rejected matches', 'A match you reject waits here, with Propose again.'],
+    rejected: ['No rejected matches', 'Nothing on this source has been rejected.'],
     shared: ['No shared ids', 'No id in this file is shared by channels with different names.'],
   }[view];
 

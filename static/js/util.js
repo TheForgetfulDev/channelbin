@@ -1346,18 +1346,24 @@ function overlayOpen() {
 // close. Both are safe to call twice: a DOM listener added twice is added once. A removed
 // (non-persistent) overlay is never reopened, and a persistent one drops its escapeHandler
 // and backdropHandler on close, since a step belongs to the opening that set it.
+// The wired overlays now open, in the order they opened: Escape closes only the last, so a
+// dialog opened from a dialog closes alone (each overlay has its own listener, and every
+// one of them hears the key).
+const _openModals = [];
+const _topModal = () => _openModals.filter((o) => o.isConnected && o.style.display !== 'none').pop();
 function wireModal(overlay, { dismissable = true, onClose = null, persistent = false } = {}) {
   // `overlay.escapeHandler`, when a host sets one, takes Escape instead of closing: a panel
   // showing a STEP (the filename designer inside a profile, its guide picker) steps back
   // one level. Still one listener per overlay, so there is never a second Escape handler
   // to argue with this one (dev/changelog/1161).
   const onKey = (e) => {
-    if (e.key !== 'Escape' || !dismissable) return;
+    if (e.key !== 'Escape' || !dismissable || _topModal() !== overlay) return;
     if (overlay.escapeHandler) { overlay.escapeHandler(); return; }
     close();
   };
   const close = () => {
     document.removeEventListener('keydown', onKey);
+    if (_openModals.includes(overlay)) _openModals.splice(_openModals.indexOf(overlay), 1);
     if (persistent) {
       overlay.style.display = 'none';
       overlay.escapeHandler = null;
@@ -1372,6 +1378,8 @@ function wireModal(overlay, { dismissable = true, onClose = null, persistent = f
     if (!persistent && !overlay.isConnected) return;
     if (window.hideTip) window.hideTip();
     if (persistent) overlay.style.display = 'flex';
+    if (_openModals.includes(overlay)) _openModals.splice(_openModals.indexOf(overlay), 1);
+    _openModals.push(overlay);
     if (dismissable) document.addEventListener('keydown', onKey);
     syncScrollLock();
   };
