@@ -1926,6 +1926,51 @@ def read_capture_stream_lines(path, max_bytes: int = STREAM_LINES_MAX_BYTES) -> 
     return lines
 
 
+# A line ffmpeg writes about something it met while running, as against its banner, the stream
+# description and the progress lines: '[http @ 0x..] Will reconnect at ...', '[mpegts @ 0x..]
+# Packet corrupt ...', '[vist#0:0/h264 @ 0x..] timestamp discontinuity ...'.
+_MESSAGE_LINE_RE = re.compile(r'^\[[^\]]+\] ')
+_ANY_ADDRESS_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"]+", re.IGNORECASE)
+#: How many of a spool's newest messages read_capture_messages keeps.
+MESSAGES_KEPT = 20
+
+
+def read_capture_messages(path, keep: int = MESSAGES_KEPT,
+                          max_bytes: int = STDERR_SCAN_MAX_BYTES) -> dict:
+    """What ffmpeg said while it ran, from its LIVE stderr spool: how many messages it wrote
+    (a line starting '[component @ ...]'), how many of them were a reconnect
+    (RECONNECT_MARKER), and the newest `keep`, every address in them cut, since a stream URL
+    carries the provider login. A reconnect is answered with the provider's buffer again, so a
+    feed that keeps reconnecting is sent old video faster than live (dev/changelog/1237).
+
+    The last `max_bytes` of the spool, read once: `complete` is False when the spool is longer,
+    so the counts are then a floor. A read-only view of the spool the live checks also read;
+    never raises."""
+    out = {'count': 0, 'reconnects': 0, 'lines': [], 'complete': True}
+    raw = _read_spool_end(path, max_bytes)
+    if raw is None:
+        return out
+    try:
+        out['complete'] = os.path.getsize(path) <= max_bytes
+    except OSError:
+        pass
+    lines = raw.decode('utf-8', errors='replace').replace('\r', '\n').split('\n')
+    if not out['complete']:
+        lines = lines[1:]  # the read began mid-line
+    kept = []
+    for line in lines:
+        line = strip_level_tag(line.strip())
+        if not _MESSAGE_LINE_RE.match(line):
+            continue
+        out['count'] += 1
+        if RECONNECT_MARKER in line:
+            out['reconnects'] += 1
+        kept.append(_ANY_ADDRESS_RE.sub('<address>', line))
+        del kept[:-keep]
+    out['lines'] = kept
+    return out
+
+
 def video_stopped_detail(stopped_seconds: float) -> str:
     """What a VideoArrivalMonitor 'stopped' measured, in the same words on a recording and a
     play."""

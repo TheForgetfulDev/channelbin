@@ -122,8 +122,8 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
-                         read_capture_progress_line, read_capture_stream_lines,
-                         placeholder_detail, read_capture_content_position,
+                         read_capture_messages, read_capture_progress_line,
+                         read_capture_stream_lines, placeholder_detail, read_capture_content_position,
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
                          terminate_or_kill, video_stopped_detail)
@@ -4784,7 +4784,9 @@ def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
     and the whole of what is kept, ten minutes or since the channel started (_arrival()), what its ffmpeg said about the streams when it
     opened them and its latest progress line, and its buffer. A program-per-second near 2 with
     frames per program second at the stream's declared rate is old video sent too fast; with
-    frames per program second at half of it, video stamped at the wrong speed."""
+    frames per program second at half of it, video stamped at the wrong speed. Its ffmpeg's
+    messages say whether it reconnected, which sends the provider's buffer again
+    (read_capture_messages())."""
     now = time.monotonic() if now is None else now
     with _lock:
         looks = [look for look in session.readings if look[1] == session.launched_mono]
@@ -4798,6 +4800,7 @@ def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
         'last_10_minutes': _arrival(looks, None),
         'ffmpeg_streams': [mask_creds_in_text(line) for line in read_capture_stream_lines(path)],
         'ffmpeg_progress': mask_creds_in_text(read_capture_progress_line(path)),
+        'ffmpeg_messages': read_capture_messages(path),
         'bytes_in': bytes_in, 'bytes_sent': bytes_sent, 'buffer': buffer}
 
 
