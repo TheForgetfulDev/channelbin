@@ -3542,13 +3542,13 @@ class RecordingDetailLayoutInvariants(unittest.TestCase):
     _PATH = os.path.join(TPL_DIR, 'recording_detail.html')
 
     def test_event_log_timestamp_has_seconds(self):
-        m = re.search(r'<span class="ev-time">\{\{\s*evt\.timestamp\s*\|\s*(\w+)\s*\}\}',
+        m = re.search(r'<div class="act-when"><span class="mono">\{\{\s*evt\.timestamp\s*\|\s*(\w+)\s*\}\}',
                       _read(self._PATH))
         self.assertIsNotNone(
             m, 'recording_detail.html no longer renders the event-log timestamp span; '
                'update this invariant along with the markup')
         self.assertEqual(
-            m.group(1), 'local_time_sec',
+            m.group(1), 'local_clock_sec',
             'The event-log timestamp must use a seconds-bearing filter so two events in the '
             'same minute display distinct times (BUGS.md 2026-07-18)')
 

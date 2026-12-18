@@ -689,7 +689,8 @@
         that cover every event drawn in it (event_dot above), so a failure is never read as a
         failed restart (dev/changelog/2093). -#}
     {% set mark_words = {
-      'start': 'Started', 'stall': 'Stall, or a wait before trying again', 'fail': 'Failed',
+      'start': 'Started', 'stall': 'Stall, or a wait before trying again',
+      'fail': 'Failed, or the feed ran faster than live',
       'restart': 'Back: a restart, a move to another channel or the picture', 'stop': 'Stopped',
       'paused': 'Paused', 'neutral': 'Something else, said on the mark',
       'scheduled': 'Scheduled start or stop', 'program': "The program's own start or end",
@@ -902,7 +903,7 @@
             and nothing on the row said so (dev/changelog/1285). The length carries its
             seconds, as How it went's does: "2m" here beside "2m 35s of video" there read as
             two files (dev/changelog/1287). -#}
-        <div class="srow"><span class="sk">Captured</span><span class="sv{% if row.dur_flag == 'partial' %} warn{% endif %}{% if cap_tip %} tip-plain" data-tip="{{ cap_tip }}{% endif %}">{% if row.dur_flag %}<span class="dur-flag{% if row.dur_flag == 'partial' %} dur-amber{% elif row.dur_flag == 'stopped' %} dur-quiet{% endif %}">{{ icon('partial') }}</span>{% endif %}{{ row.dur_long or '-' }} of {{ (rec.scheduled_duration_seconds | int) | duration }} scheduled{% if into >= 60 %}, from {{ into | int | duration }} into the program{% endif %}</span></div>
+        <div class="srow wide"><span class="sk">Captured</span><span class="sv{% if row.dur_flag == 'partial' %} warn{% endif %}{% if cap_tip %} tip-plain" data-tip="{{ cap_tip }}{% endif %}">{% if row.dur_flag %}<span class="dur-flag{% if row.dur_flag == 'partial' %} dur-amber{% elif row.dur_flag == 'stopped' %} dur-quiet{% endif %}">{{ icon('partial') }}</span>{% endif %}{{ row.dur_long or '-' }} of {{ (rec.scheduled_duration_seconds | int) | duration }} scheduled{% if into >= 60 %}, from {{ into | int | duration }} into the program{% endif %}</span></div>
         {% endif %}
         {% if rec.program_duration_seconds is not none and (rec.program_duration_seconds - rec.scheduled_duration_seconds) | abs >= 60 %}
         {% set short_end = (rec.program_stop_time - sched_stop).total_seconds() %}
@@ -1055,13 +1056,15 @@
 <script type="application/json" id="rec-layout-data">{{ layout | tojson }}</script>
 </div>{# /overview #}
 
-{# ── Segments (DESIGN.md 3.2/5): 1-based #, every row shown, exit pills with
-   tooltips; legacy 0-based file names appear as-is in the File column. #}
+{# ── Segments (design/standard.md 4.11, 4.10; mockup 102): each stretch ffmpeg captured, a row
+   each, 1-based, its headings sorting it and a phone card each under 960px. Legacy 0-based file
+   names appear as-is in the File column. How it ended is a badge in the tone of its exit reason,
+   ffmpeg's own code beside it. #}
 {% set exit_pill = {
   'STOP_TIME_REACHED':        ('ok',   'The scheduled stop time was reached - normal end of capture.'),
   'SEGMENT_DURATION_EXPIRED': ('ok',   'Planned segment rotation (segment_duration_seconds) - the next segment continued the capture.'),
   'STALL_KILLED':             ('warn', 'The file stopped growing. The watchdog killed ffmpeg and started a new segment after the restart delay.'),
-  'PROCESS_EXITED':           ('warn', 'ffmpeg exited on its own - ChannelBin did not kill it. The watchdog noticed within a poll and started a new segment after the restart delay. The exit code beside this pill is ffmpeg\'s own reason.'),
+  'PROCESS_EXITED':           ('warn', 'ffmpeg exited on its own - ChannelBin did not kill it. The watchdog noticed within a poll and started a new segment after the restart delay. The exit code beside this badge is ffmpeg\'s own reason.'),
   'RESTART_NO_DATA':          ('bad',  'This segment was a restart attempt and it never produced a byte. The watchdog closed it the moment the reconnect wait ran out, instead of spending a second stall timeout proving the same thing again.'),
   'FAST_DELIVERY_KILLED':     ('bad',  'The feed kept delivering video faster than real time for a sustained stretch, so it was not showing live content. Usually that means the provider was re-serving the same few seconds over and over, though ChannelBin measures the delivery rate rather than the picture. The watchdog stopped this capture rather than let it keep filling the recording.'),
   'SLOW_DELIVERY_KILLED':     ('warn', 'The feed slowed to a trickle: it kept sending a little, so the file kept growing, but far less than a second of the program arrived each second. The watchdog counted it as a stall, killed ffmpeg and started a new segment after the restart delay, the same as an IPTV output play of this channel would move on.'),
@@ -1077,84 +1080,115 @@
   'ACCOUNT_BLOCKED':          ('na',   'You blocked the account this segment was on, so the recording moved to a member on another account and this segment was closed there. Nothing was wrong with the feed, and it was not scored for the move.'),
   'CHANNEL_SWITCHED':         ('na',   'You switched the recording to another channel in the group, so this segment was closed here. Nothing was wrong with the feed, and it was not scored for the move.'),
 } %}
+{% set exit_badge = {'ok': 'b-done', 'warn': 'b-warn', 'bad': 'b-fail', 'na': 'b-neutral'} %}
 {# Why a row was kept out of the final file. Keyed on RecordingSegment.excluded_reason, which
-   is a different question from the exit pill above (how the segment ended) and reads beside
-   it rather than instead of it. #}
+   is a different question from how the segment ended and reads beside it rather than instead
+   of it. #}
 {% set discard_tip = {
   'PROVIDER_PLACEHOLDER': 'Discarded: this segment held the provider\'s "channel offline" placeholder clip, not the channel. It delivered far more content than the seconds it ran for and then the feed closed itself, which a live stream never does. It was not joined into the final file, and its file was deleted with the others.',
 } %}
+{#- A segment's flags, drawn beside its rate on a desktop and among its chips on a phone. -#}
+{% macro seg_flags(seg, fast_segs, discard_tips) -%}
+  {% if seg.near_empty %}<span class="badge b-warn tip-plain" data-tip="This segment's bitrate is far below the recording's own average - likely a blank/slate screen or error card, even though the timeline itself is clean.">slate?</span>{% endif %}
+  {#- Shown rather than hidden: a discarded segment is a thing the app DID, and a row quietly
+      missing from this table is how the whole defect stayed invisible in the first place
+      (dev/changelog/957). Distinct from the slate? badge beside it - that one flags a segment
+      that was kept. -#}
+  {% if seg.excluded %}{{ status_badge('b-fail', 'discarded', tip=discard_tips.get(seg.excluded_reason, 'This segment was discarded and not joined into the final file.')) }}{% endif %}
+  {#- Kept, unlike a discarded placeholder: there is real content here and no way to tell from
+      length which parts are which, so it is labeled rather than thrown away. A segment like
+      this never stalls, so this badge is the only thing on the row that says the capture was
+      not clean. -#}
+  {% if seg.segment_number in fast_segs %}<span class="badge b-warn tip-plain" data-tip="This segment delivered far more video than the seconds it ran for. Video arriving ahead of the clock is video the provider already had - buffered content served after a reconnect, or the same stretch served over and over. Nothing here compares frames, so this does not say which. Worth checking this part of the recording.">fast</span>{% endif %}
+{%- endmacro %}
 <div data-tab-panel="segments"{{ ' hidden' if tab != 'segments' }}>
 <div id="panel-segments-slot" data-count="{{ rec.segments | length }}">
-{% if rec.segments %}
-<div class="card">
-  <div class="card-head"><h2>Segments <span class="cnt">{{ rec.segments | length }}</span></h2></div>
-  <div class="card-body table-scroll">
-    <table class="tbl tbl-cards cards-under-900">
+<section class="card band-list" id="rec-segs">
+  <div class="card-head">
+    <h2>{{ icon_tile('segments', 'teal') }}Segments <span class="cnt">{{ rec.segments | length or '' }}</span></h2>
+    {% if rec.segments %}<p class="card-note">Each stretch ffmpeg captured, and how it ended.<span class="seg-sorthint"> A click on a heading sorts it.</span></p>{% endif %}
+  </div>
+  {% if rec.segments %}
+  {#- A phone sorts with the button, since its cards have no headings (design/standard.md 4.11). -#}
+  <div class="toolbar list-bar pc-sortbar">
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="seg-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="seg-sort-menu"></div>
+      </div>
+    </div>
+  </div>
+  <div class="table-scroll">
+    <table class="tbl pcard cards-under-900 seg-tbl" id="seg-table">
       <thead><tr>
-        {# Eleven columns, and on a phone each row is a card of eleven labelled lines
-           (.tbl-cards, DESIGN.md 3.2) rather than a table with half its columns hidden
-           (dev/changelog/1344). #}
-        <th class="num">#</th><th>Started</th><th>Ended</th>
-        <th class="num">Duration</th><th class="num">Content</th><th class="num">Size</th><th class="num tip-plain" data-tip="Size over the segment's Duration - the wall clock it ran for, not the Content it holds. A segment that replayed a buffer on connect reads higher here than the feed's real rate.">Avg rate</th>
-        <th class="num">Stalls</th><th>Exit</th><th>Channel</th><th>File</th>
+        <th class="num sortable" data-sort="n" aria-sort="none">#<span class="arr"></span></th>
+        <th>Started</th><th>Ended</th>
+        <th class="num sortable" data-sort="len" aria-sort="none">Length<span class="arr"></span></th>
+        <th class="num">Content</th>
+        <th class="num sortable" data-sort="size" aria-sort="none">Size<span class="arr"></span></th>
+        <th class="num tip-plain" data-tip="Size over the segment's Length - the wall clock it ran for, not the Content it holds. A segment that replayed a buffer on connect reads higher here than the feed's real rate.">Avg rate</th>
+        <th class="num sortable" data-sort="stalls" aria-sort="none">Stalls<span class="arr"></span></th>
+        <th>How it ended</th><th>Channel</th><th>File</th>
       </tr></thead>
       <tbody>
         {% for seg in rec.segments %}
-        <tr>
-          <td class="num" data-label="Segment">{{ seg.segment_number + seg_offset }}</td>
-          <td class="mono" data-label="Started">{{ seg.started_at | local_time_sec if seg.started_at else '-' }}</td>
-          <td class="mono" data-label="Ended">{% if seg.ended_at %}{{ seg.ended_at | local_time_sec }}{% else %}<span class="muted">-</span>{% endif %}</td>
-          {% set seg_secs = ((seg.ended_at or now) - seg.started_at).total_seconds() if seg.started_at else none %}
-          <td class="num" data-label="Duration">{{ (seg_secs | int) | duration(with_seconds=true) if seg_secs is not none else '-' }}</td>
-          {# How much content the finished segment file holds, against the Duration beside it
-             (its wall clock). A plus is content that arrived faster than real time, which
-             means the provider already had it: a buffer replayed after a reconnect lands a
-             fixed 13-29s once per restart, while a feed re-serving the same stretch runs
-             ahead without limit. Length alone cannot tell those apart and nothing here
-             compares frames, so neither the delta nor its tooltip names a cause
-             (dev/changelog/966). NULL on every segment captured before this was measured at
-             concat time, and on any file ffprobe could not read. #}
-          <td class="num" data-label="Content">{% if seg.content_duration_seconds is none %}<span class="muted tip-plain" data-tip="{% if rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING, REC_STATUS.CONCATENATING) %}Not measured yet. A segment's content length is measured when the segments are joined, after capture ends.{% else %}Not measured. Segments captured before ChannelBin recorded a per-segment content length are not backfilled - the .ts files are deleted after conversion, so there is nothing left to probe.{% endif %}">-</span>{% else %}{{ (seg.content_duration_seconds | int) | duration(with_seconds=true) }}{% if seg_secs %}
+        {% set seg_secs = ((seg.ended_at or now) - seg.started_at).total_seconds() if seg.started_at else none %}
+        {% set seg_len = (seg_secs | int) | duration(with_seconds=true) if seg_secs is not none else '-' %}
+        {#- The open segment has no bytes_recorded until it ends; the route stat'ed its file so this
+            row grows with the banner rather than reading 0 B (dev/changelog/1040). -#}
+        {% set seg_bytes = seg.bytes_recorded or (live_seg_bytes if seg.id == live_seg_id else 0) %}
+        {% set seg_size = seg_bytes | filesize if seg_bytes else '0 B' %}
+        {% set seg_open = seg.ended_at is none and rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
+        {% set seg_ch = seg_channels.get(seg.channel_id) %}
+        <tr data-order="{{ loop.index0 }}" data-n="{{ seg.segment_number }}" data-len="{{ seg_secs | int if seg_secs is not none else '' }}"
+            data-size="{{ seg_bytes or 0 }}" data-stalls="{{ seg.stall_count or 0 }}">
+          <td class="num">{{ seg.segment_number + seg_offset }}</td>
+          {#- The phone card: the segment's number, when it started with its length and size, then
+              the facts its card still needs (design/standard.md 4.10). -#}
+          <td class="pc-main">
+            <div class="row-name pc-only">Segment {{ seg.segment_number + seg_offset }}</div>
+            <span class="mono pc-desk">{{ seg.started_at | local_time_sec if seg.started_at else '-' }}</span>
+            <div class="row-sub pc-only">{{ seg.started_at | local_time_sec if seg.started_at else '-' }} · {{ seg_len }} · {{ seg_size }}</div>
+            {% if seg.stall_count %}<div class="pc-only pc-fact"><span class="pc-fact-k">Stalls</span>{{ seg.stall_count }}</div>{% endif %}
+            {% if seg_ch %}<div class="pc-only pc-fact"><span class="pc-fact-k">Channel</span>{{ seg_ch.name }}</div>{% endif %}
+          </td>
+          <td class="mono">{% if seg.ended_at %}{{ seg.ended_at | local_time_sec }}{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td class="num">{{ seg_len }}</td>
+          {#- How much content the finished segment file holds, against the Length beside it (its wall
+              clock). A plus is content that arrived faster than real time, which means the provider
+              already had it: a buffer replayed after a reconnect lands a fixed 13-29s once per
+              restart, while a feed re-serving the same stretch runs ahead without limit. Length
+              alone cannot tell those apart and nothing here compares frames, so neither the delta
+              nor its tooltip names a cause (dev/changelog/966). NULL on every segment captured
+              before this was measured at concat time, and on any file ffprobe could not read. -#}
+          <td class="num">{% if seg.content_duration_seconds is none %}<span class="muted tip-plain" data-tip="{% if rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING, REC_STATUS.CONCATENATING) %}Not measured yet. A segment's content length is measured when the segments are joined, after capture ends.{% else %}Not measured. Segments captured before ChannelBin recorded a per-segment content length are not backfilled - the .ts files are deleted after conversion, so there is nothing left to probe.{% endif %}">-</span>{% else %}{{ (seg.content_duration_seconds | int) | duration(with_seconds=true) }}{% if seg_secs %}
             {% set seg_delta = seg.content_duration_seconds - seg_secs %}
             {% set seg_ratio = seg.content_duration_seconds / seg_secs %}
             <span class="exit-code{{ ' bad' if seg_delta < -1 else '' }} tip-plain" data-tip="This segment holds {{ (seg.content_duration_seconds | int) | duration(with_seconds=true) }} of content but ran for {{ (seg_secs | int) | duration(with_seconds=true) }} of wall clock{% if (seg_ratio - 1) | abs >= 0.05 %} - {{ '%.2f' | format(seg_ratio) }}x real time{% endif %}.">{{ '%+d' | format(seg_delta | round | int) }}s</span>
             {% endif %}{% endif %}</td>
-          {# The open segment has no bytes_recorded until it ends; the route stat'ed its file
-             so this row grows with the banner rather than reading 0 B (dev/changelog/1040). #}
-          {% set seg_bytes = seg.bytes_recorded or (live_seg_bytes if seg.id == live_seg_id else 0) %}
-          <td class="num" data-label="Size">{{ seg_bytes | filesize if seg_bytes else '0 B' }}</td>
-          <td class="num" data-label="Avg rate">{% if seg_bytes and seg_secs and seg_secs > 10 %}{{ '%.1f' | format(seg_bytes * 8 / seg_secs / 1000000) }} Mb/s{% else %}<span class="muted">-</span>{% endif %}
-            {% if seg.near_empty %}<span class="badge b-warn tip-plain" data-tip="This segment's bitrate is far below the recording's own average - likely a blank/slate screen or error card, even though the timeline itself is clean.">slate?</span>{% endif %}
-            {# Shown rather than hidden: a discarded segment is a thing the app DID, and a row
-               quietly missing from this table is how the whole defect stayed invisible in the
-               first place (dev/changelog/957). Distinct from the slate? badge beside it - that
-               one flags a segment that was kept. #}
-            {% if seg.excluded %}{{ status_badge('b-fail', 'discarded', tip=discard_tip.get(seg.excluded_reason, 'This segment was discarded and not joined into the final file.')) }}{% endif %}
-            {# Kept, unlike a discarded placeholder: there is real content here and no way to
-               tell from length which parts are which, so it is labelled rather than thrown
-               away. A segment like this never stalls, so this badge is the only thing on the
-               row that says the capture was not clean. #}
-            {% if seg.segment_number in fast_delivery_segs %}<span class="badge b-warn tip-plain" data-tip="This segment delivered far more video than the seconds it ran for. Video arriving ahead of the clock is video the provider already had - buffered content served after a reconnect, or the same stretch served over and over. Nothing here compares frames, so this does not say which. Worth checking this part of the recording.">fast</span>{% endif %}</td>
-          <td class="num" data-label="Stalls">{{ seg.stall_count or 0 }}</td>
-          <td data-label="Exit">
-            {% if seg.ended_at is none and rec.status in (REC_STATUS.IN_PROGRESS, REC_STATUS.PAUSED, REC_STATUS.RETRYING) %}
-              <span class="exit-pill live tip-plain" data-tip="This segment is capturing right now.">RECORDING</span>
+          <td class="num">{{ seg_size }}</td>
+          <td class="num">{% if seg_bytes and seg_secs and seg_secs > 10 %}{{ '%.1f' | format(seg_bytes * 8 / seg_secs / 1000000) }} Mb/s{% else %}<span class="muted">-</span>{% endif %}
+            {{ seg_flags(seg, fast_delivery_segs, discard_tip) }}</td>
+          <td class="num">{{ seg.stall_count or 0 }}</td>
+          <td class="pc-chips">
+            {% if seg_open %}
+              {{ status_badge('b-live', 'Recording', pulse=true, tip='This segment is capturing right now.') }}
             {% elif seg.exit_reason %}
               {% set ep = exit_pill.get(seg.exit_reason) %}
-              {% if ep %}<span class="exit-pill {{ ep[0] }} tip-plain" data-tip="{{ ep[1] }}">{{ seg.exit_reason }}</span>
-              {% else %}<span class="exit-pill na">{{ seg.exit_reason }}</span>{% endif %}
+              {% if ep %}{{ status_badge(exit_badge[ep[0]], seg.exit_reason, tip=ep[1]) }}
+              {% else %}{{ status_badge('b-neutral', seg.exit_reason) }}{% endif %}
             {% elif seg.ffmpeg_exit_code is none %}<span class="muted">-</span>{% endif %}
-            {# ffmpeg's own verdict, next to ours. A negative code is the signal WE sent, so
-               it agrees with the pill; a positive one means ffmpeg died on its own before we
-               declared anything, which the pill alone cannot tell you. Null on every segment
-               recorded before dev/changelog/430 and on segments closed at service restart,
-               where the code is genuinely unknowable. #}
+            {#- ffmpeg's own verdict, next to ours. A negative code is the signal WE sent, so it
+                agrees with the badge; a positive one means ffmpeg died on its own before we
+                declared anything, which the badge alone cannot tell you. Null on every segment
+                recorded before dev/changelog/430 and on segments closed at service restart,
+                where the code is genuinely unknowable. -#}
             {% if seg.ffmpeg_exit_code is not none %}
               {% if seg.ffmpeg_exit_code < 0 %}
               <span class="exit-code tip-plain" data-tip="ffmpeg was stopped by signal {{ -seg.ffmpeg_exit_code }} - that is ChannelBin ending it, which is what the exit reason describes.">sig {{ -seg.ffmpeg_exit_code }}</span>
               {#- 255 is how ffmpeg 7.1 exits when it catches the SIGTERM ChannelBin stops it
                   with (measured), so after any stop of ChannelBin's own - a Stop, the stop
-                  time, a stall kill - it agrees with the pill like a signal does. Only beside
+                  time, a stall kill - it agrees with the badge like a signal does. Only beside
                   PROCESS_EXITED, or with no reason recorded, is it ffmpeg giving up; a red
                   "rc 255 - it gave up" beside the user's own Stop read as a failure
                   (dev/changelog/1287). -#}
@@ -1166,20 +1200,21 @@
               <span class="exit-code ok tip-plain" data-tip="ffmpeg finished on its own with no error.">rc 0</span>
               {% endif %}
             {% endif %}
+            {% set flags = seg_flags(seg, fast_delivery_segs, discard_tip) %}
+            {% if flags | trim %}<span class="pc-only">{{ flags }}</span>{% endif %}
             {% set tail = seg_stderr.get(seg.segment_number) %}
             {% if tail %}
-            {# data-seg-no keys the open-state re-apply after the 15s panel swap, the same
-               way data-ev-id does in the event log. It must be the segment number, not the
-               loop index: this panel is swapped outright while the recording is live and
-               new segments arrive at the end. #}
+            {#- data-seg-no keys the open-state re-apply after the 15s panel swap, the same way
+                data-ev-id does in the event log. It must be the segment number, not the loop
+                index: this panel is swapped outright while the recording is live and new
+                segments arrive at the end. -#}
             <details class="seg-why" data-seg-no="{{ seg.segment_number }}">
-              <summary>why</summary>
+              <summary>Why</summary>
               <pre class="seg-stderr">{{ tail }}</pre>
             </details>
             {% endif %}
           </td>
-          <td data-label="Channel">
-            {% set seg_ch = seg_channels.get(seg.channel_id) %}
+          <td>
             {% if seg_ch %}<a href="{{ url_for('channels.channel_detail', channel_id=seg_ch.id) }}">{{ seg_ch.name }}</a>
             {%- if seg.counted_on_lineup_id is none and seg_ch.account %} (<a href="{{ url_for('accounts.account_detail', account_id=seg_ch.account.id) }}">{{ seg_ch.account.name }}</a>){% endif %}
             {% else %}<span class="muted">-</span>{% endif %}
@@ -1199,26 +1234,30 @@
             </div>
             {% endif %}
           </td>
-          {# The file's own name; the folder is the recording's and the same on every row, and
-             spelled out in full it was the column the table squeezed to one character a line
-             at 1280px (dev/changelog/1345). The whole path is the tooltip. #}
-          <td class="mono muted" data-label="File" style="font-size:var(--fs-xs); overflow-wrap:anywhere"><span class="tip-plain" data-tip="{{ seg.file_path }}">{{ seg.file_path.rsplit('/', 1)[-1] }}</span>
+          {#- The file's own name; the folder is the recording's and the same on every row, and
+              spelled out in full it was the column the table squeezed to one character a line at
+              1280px (dev/changelog/1345). The whole path is the tooltip. -#}
+          <td class="mono muted seg-file"><span class="tip-plain" data-tip="{{ seg.file_path }}">{{ seg.file_path.rsplit('/', 1)[-1] }}</span>
             {%- if seg.id in seg_files_gone %} <span class="tip-plain" data-tip="This segment's own file is no longer on disk.{% if rec.output_path %} The segments were joined into the finished file and then deleted, which is what happens to every recording{{ ' - this one was discarded, so its video was left out' if seg.excluded else '' }}.{% endif %}">· no longer on disk</span>{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-</div>
-{% else %}
-<div class="card"><div class="card-body"><div class="empty-state">No segments yet. The first one starts with the recording.</div></div></div>
-{% endif %}
+  {% else %}
+  <div class="empty-state">{{ icon_tile('segments', 'teal') }}<strong>No segments yet</strong>
+    <span>{% if rec.status == REC_STATUS.SCHEDULED %}The first one starts with the recording.{% else %}Nothing was captured.{% endif %}</span></div>
+  {% endif %}
+</section>
 </div>
 </div>{# /segments #}
 
-{# ── Event log (DESIGN.md 3.8): vertical timeline, newest first by default. Each row leads
-   with the type's plain name and keeps the type itself in small print, since that is what
-   Logs and support bundles spell (dev/changelog/1293). #}
+{# ── Event log (design/standard.md 4.9's Activity timeline, 4.12; mockup 102): everything
+   ChannelBin did, newest first. Each row leads with its kind (the chip it falls under, in the
+   event's tone), then the type's plain name over its detail, then when. The type itself stays in
+   small print, since that is what Logs and support bundles spell (dev/changelog/1293). The chips
+   filter on the server (?hist=, app/history_filter.py); the search, the order and Show 25 more
+   are the page's, held across the 15s swap (dev/changelog/2095). #}
 {# RECORDING_START_NOT_ARMED is 'bad': a SCHEDULED recording with nothing armed to start
    it, and this event is its one lasting surface (dev/changelog/1186);
    RECORDING_START_REARMED, its repair, is 'ok' (dev/changelog/1739, 1757).
@@ -1265,40 +1304,38 @@
   'RECORDING_CREATED': 'info',
   'RECORDING_CREATED_AFTER_EVENT_START': 'info',
 } %}
+{% set ev_badge = {'ok': 'b-done', 'warn': 'b-warn', 'bad': 'b-fail', 'info': 'b-neutral'} %}
 <div data-tab-panel="log"{{ ' hidden' if tab != 'log' }}>
-<div class="card" id="panel-eventlog" data-count="{{ rec.events | length }}">
-  <div class="card-head">
-    <h2>Event log <span class="cnt">{{ rec.events | length }}</span></h2>
-    <label class="check-label"><input type="checkbox" id="ev-newest-first" checked> newest first</label>
-  </div>
-  <div class="card-body">
-    {% if rec.events %}
-    {# The filter chips (app/history_filter.py, dev/changelog/1474). `ev_events` is the log
-       narrowed to the active chip; the heading's count and everything above this card still
-       read the whole log. #}
+<section class="card band-list" id="panel-eventlog" data-count="{{ rec.events | length }}">
+  <div class="card-head"><h2>{{ icon_tile('nav-logs', 'blue') }}Event log <span class="cnt">{{ rec.events | length or '' }}</span></h2></div>
+  {% if rec.events %}
+  <div class="toolbar list-bar">
+    <span class="search-wrap"><input class="search" id="ev-q" type="search" placeholder="Find an event" aria-label="Find an event" autocomplete="off"></span>
     {{ history_chips(ev_chips) }}
-    {% if not ev_events %}
-    <p class="card-note">Nothing here for that filter.</p>
-    {% else %}
-    {% set ev_clip = ev_events | length > 10 %}
-    <ul class="evlog{% if ev_clip %} ev-clip{% endif %}" id="evlog">
-      {% for evt in ev_events | reverse %}
-      {# data-ev-id keys the disclosure-state re-apply after the 15s panel swap. It must be
-         the DB id, not the loop index: new events arriving shift every index. #}
-      <li class="ev {{ ev_cls.get(evt.event_type, 'info') }}" data-ev-id="{{ evt.id }}">
-        <div class="ev-head">
-          <span class="ev-type">{{ evt.event_type | event_label }}</span>
-          <span class="ev-time">{{ evt.timestamp | local_time_sec }}</span>
-          {% if evt.segment_number is not none %}<span class="ev-seg">seg {{ evt.segment_number + seg_offset }}</span>{% endif %}
+    <div class="list-bar-r"><button type="button" class="btn btn-sm" id="ev-order">{{ icon('sort-desc') }} Newest first</button></div>
+  </div>
+  {% if not ev_events %}
+  <div class="empty-state">{{ icon_tile('nav-logs', 'blue') }}<strong>Nothing here for that filter</strong>
+    <span>Pick All to see everything.</span></div>
+  {% else %}
+  {#- Every row is drawn, newest first, and all but the first 25 start hidden: the page's script
+      shows 25 more at a time, finds within all of them and turns the order round. -#}
+  <ul class="act-list rec-evlist" id="evlog">
+    {% for evt in ev_events | reverse %}
+    {% set tone = ev_cls.get(evt.event_type, 'info') %}
+    {#- data-ev-id keys the disclosure-state re-apply after the 15s panel swap. It must be the
+        DB id, not the loop index: new events arriving shift every index. -#}
+    <li class="act-row" data-tone="{{ tone }}" data-ev-id="{{ evt.id }}"{{ ' hidden' if loop.index > 25 }}>
+      <span class="act-lead">{{ status_badge(ev_badge[tone], ev_kinds.get(evt.event_type, 'Other')) }}</span>
+      <div class="row-main">
+        <div class="row-name">{{ evt.event_type | event_label }}</div>
+        {% if evt.detail %}<div class="row-sub">{{ evt.detail | event_detail_clip }}</div>{% endif %}
+        {% set links = event_channel_links.get(evt.id) %}
+        <div class="row-note">
+          {% if evt.segment_number is not none %}<span>Segment {{ evt.segment_number + seg_offset }}</span>{% endif %}
+          {% for l in links or [] %}<span><a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}</span>{% endfor %}
           <span class="ev-code">{{ evt.event_type }}</span>
         </div>
-        {% if evt.detail %}<div class="ev-detail">{{ evt.detail | event_detail_clip }}</div>{% endif %}
-        {% set links = event_channel_links.get(evt.id) %}
-        {% if links %}
-        <div class="ev-detail muted" style="font-size:var(--fs-sm)">
-          {% for l in links %}<a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}
-        </div>
-        {% endif %}
         {% set diag = evt.extra_data | diag_view %}
         {% if diag %}
         <details class="ev-extra">
@@ -1310,16 +1347,22 @@
           </dl>
         </details>
         {% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-    {% if ev_clip %}<button type="button" class="btn btn-sm ev-more" id="ev-more">Show all {{ ev_events | length }} events</button>{% endif %}
-    {% endif %}
-    {% else %}
-    <div class="empty-state">No events yet.</div>
-    {% endif %}
+      </div>
+      <div class="act-when"><span class="mono">{{ evt.timestamp | local_clock_sec }}</span><div class="act-day">{{ evt.timestamp | local_date }}</div></div>
+    </li>
+    {% endfor %}
+  </ul>
+  <div class="empty-state" id="ev-none" hidden>{{ icon_tile('search', 'blue') }}<strong>Nothing here for that search</strong>
+    <span>Clear the search, or pick All.</span></div>
+  <div class="card-foot ev-foot"{{ ' hidden' if ev_events | length <= 25 }}>
+    <button type="button" class="btn btn-sm" id="ev-more">Show {{ [25, ev_events | length - 25] | min }} more of {{ ev_events | length }}</button>
   </div>
-</div>
+  {% endif %}
+  {% else %}
+  <div class="empty-state">{{ icon_tile('nav-logs', 'blue') }}<strong>No events yet</strong>
+    <span>The first is written when the recording is scheduled or starts.</span></div>
+  {% endif %}
+</section>
 </div>{# /log #}
 
 {# The schedule modal shared with the guide. "Find another airing" is a LINK into the
@@ -1359,6 +1402,7 @@ window.onScheduleSaved = () => window.location.reload();
 {% endif %}
 </script>
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/recording-switch.js') }}"></script>
 {% if game_channels %}<script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/recording-player.js') }}"
@@ -1519,43 +1563,77 @@ window.onScheduleSaved = () => window.location.reload();
     if (img && img.src && img.style.display !== 'none') openLightbox(img.src);
   });
 
-  // ── Event log order toggle - delegated; state survives the panel swap.
-  let evNewestFirst = true;
-  window.__applyEvOrder = () => {
-    const cb = document.getElementById('ev-newest-first');
+  // ── The Event log's search, order and Show 25 more (mockup 102). The list is the server's,
+  //    newest first with all but 25 hidden; this holds what the reader chose and puts it back
+  //    on every copy the 15s refresh or a chip swaps in. A chip starts the list at 25 again.
+  const evState = { q: '', newest: true, shown: 25 };
+  const EV_STEP = 25;
+  window.__applyEvList = () => {
     const list = document.getElementById('evlog');
-    if (!cb) return;
-    cb.checked = evNewestFirst;
-    // server (and any freshly swapped-in copy) renders newest-first
-    if (list && !list.dataset.order) list.dataset.order = 'newest';
-    if (list && (list.dataset.order === 'newest') !== evNewestFirst) {
+    const box = document.getElementById('ev-q');
+    if (box && document.activeElement !== box) box.value = evState.q;
+    const order = document.getElementById('ev-order');
+    if (order) {
+      order.innerHTML = `${icon(evState.newest ? 'sort-desc' : 'sort-asc')} ${evState.newest ? 'Newest first' : 'Oldest first'}`;
+    }
+    if (!list) return;
+    if (!list.dataset.order) list.dataset.order = 'newest';
+    if ((list.dataset.order === 'newest') !== evState.newest) {
       Array.from(list.children).reverse().forEach((li) => list.appendChild(li));
-      list.dataset.order = evNewestFirst ? 'newest' : 'oldest';
+      list.dataset.order = evState.newest ? 'newest' : 'oldest';
+    }
+    const q = evState.q.trim().toLowerCase();
+    const rows = Array.from(list.children);
+    const found = rows.filter((li) => !q || li.textContent.toLowerCase().includes(q));
+    const shown = new Set(found.slice(0, evState.shown));
+    rows.forEach((li) => { li.hidden = !shown.has(li); });
+    const none = document.getElementById('ev-none');
+    if (none) none.hidden = found.length > 0;
+    const more = document.getElementById('ev-more');
+    if (more) {
+      more.parentElement.hidden = found.length <= evState.shown;
+      more.textContent = `Show ${Math.min(EV_STEP, found.length - evState.shown)} more of ${found.length}`;
     }
   };
-  document.addEventListener('change', (e) => {
-    if (e.target.id !== 'ev-newest-first') return;
-    evNewestFirst = e.target.checked;
-    window.__applyEvOrder();
+  document.addEventListener('input', (e) => {
+    if (e.target.id !== 'ev-q') return;
+    evState.q = e.target.value;
+    evState.shown = EV_STEP;
+    window.__applyEvList();
   });
-  const initList = document.getElementById('evlog');
-  if (initList) initList.dataset.order = 'newest';
-
-  // ── Phone "Show all N events" - the swapped-in copy arrives clipped again, so the
-  //    choice is held here and re-applied with the order above.
-  let evShowAll = false;
-  window.__applyEvShowAll = () => {
-    if (!evShowAll) return;
-    const list = document.getElementById('evlog');
-    if (list) list.classList.remove('ev-clip');
-    const more = document.getElementById('ev-more');
-    if (more) more.remove();
-  };
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#ev-more')) return;
-    evShowAll = true;
-    window.__applyEvShowAll();
+    if (e.target.closest('#ev-order')) {
+      evState.newest = !evState.newest;
+      window.__applyEvList();
+    } else if (e.target.closest('#ev-more')) {
+      evState.shown += EV_STEP;
+      window.__applyEvList();
+    }
   });
+  window.__applyEvList();
+
+  // ── The Segments table's order (design/standard.md 4.11): its headings, or the Sort button on
+  //    a phone. Held here and put back on the table each refresh swaps in.
+  const SEG_KEYS = [
+    { k: 'n', label: 'Segment', start: 1, up: 'first to last', down: 'last to first' },
+    { k: 'len', label: 'Length', start: -1, up: 'shortest first', down: 'longest first' },
+    { k: 'size', label: 'Size', start: -1, up: 'smallest first', down: 'largest first' },
+    { k: 'stalls', label: 'Stalls', start: -1, up: 'fewest first', down: 'most first' },
+  ];
+  let segOrder = { k: 'n', dir: 1 };
+  window.__applySegSort = () => {
+    const table = document.getElementById('seg-table');
+    // A refresh that found no fresh copy left this table in place, already sorted and bound.
+    if (!table || table.dataset.sortBound || typeof createTableSort !== 'function') return;
+    table.dataset.sortBound = 'yes';
+    createTableSort({
+      table, keys: SEG_KEYS, state: segOrder,
+      btnEl: document.getElementById('seg-sort-btn'),
+      menuEl: document.getElementById('seg-sort-menu'),
+      onChange: (st) => { segOrder = st; },
+    });
+  };
+  window.__applySegSort();
 
   // ── DIAGNOSTICS disclosures - open/closed state survives the panel swap.
   //    refreshPage() replaces #panel-eventlog's outerHTML every 15s and keeps doing it
@@ -1577,8 +1655,8 @@ window.onScheduleSaved = () => window.location.reload();
   };
   const evOpen = readOpen('ev');
   window.__applyEvDisclosures = () => {
-    document.querySelectorAll('#evlog .ev[data-ev-id] > .ev-extra').forEach((d) => {
-      d.open = evOpen.has(d.parentElement.dataset.evId);
+    document.querySelectorAll('#evlog [data-ev-id] .ev-extra').forEach((d) => {
+      d.open = evOpen.has(d.closest('[data-ev-id]').dataset.evId);
     });
   };
   // Same problem, same fix, for the Segments table's per-segment "why" (the ffmpeg stderr
@@ -1606,7 +1684,8 @@ window.onScheduleSaved = () => window.location.reload();
       return;
     }
     if (!d.classList.contains('ev-extra')) return;
-    const id = d.parentElement && d.parentElement.dataset.evId;
+    const row = d.closest('#evlog [data-ev-id]');
+    const id = row && row.dataset.evId;
     if (!id) return;
     if (d.open) evOpen.add(id); else evOpen.delete(id);
     saveOpen('ev', evOpen);
@@ -1617,8 +1696,8 @@ window.onScheduleSaved = () => window.location.reload();
   //    exactly as after that refresh.
   bindHistoryChips('#panel-eventlog', { after: () => {
     if (window.__applySectionLayout) window.__applySectionLayout();
-    window.__applyEvOrder();
-    window.__applyEvShowAll();
+    evState.shown = EV_STEP;
+    window.__applyEvList();
     window.__applyEvDisclosures();
     if (window.__applyTabCounts) window.__applyTabCounts();
   } });
@@ -2030,8 +2109,7 @@ window.onScheduleSaved = () => window.location.reload();
         }
         await swapFromServer(['#panel-program', '#panel-eventlog']);
         if (window.__applySectionLayout) window.__applySectionLayout();
-        if (window.__applyEvOrder) window.__applyEvOrder();
-        if (window.__applyEvShowAll) window.__applyEvShowAll();
+        if (window.__applyEvList) window.__applyEvList();
         if (window.__applyEvDisclosures) window.__applyEvDisclosures();
         if (window.__applyTabCounts) window.__applyTabCounts();
       } catch (e) {
@@ -2065,8 +2143,7 @@ window.onScheduleSaved = () => window.location.reload();
         ? `${what}, and ${escHtml(m.nfo_name || 'the metadata file')} was rewritten.` : `${what}.`);
       await swapFromServer(['#panel-program', '#panel-eventlog']);
       if (window.__applySectionLayout) window.__applySectionLayout();
-      if (window.__applyEvOrder) window.__applyEvOrder();
-      if (window.__applyEvShowAll) window.__applyEvShowAll();
+      if (window.__applyEvList) window.__applyEvList();
       if (window.__applyEvDisclosures) window.__applyEvDisclosures();
       if (window.__applyTabCounts) window.__applyTabCounts();
     } catch (e) {
@@ -2146,9 +2223,9 @@ window.onScheduleSaved = () => window.location.reload();
     try {
       await swapFromServer(SWAP_IDS.map((id) => `#${id}`));
       // Re-apply every piece of client-held state the swap blew away.
-      if (window.__applyEvOrder) window.__applyEvOrder();
-      if (window.__applyEvShowAll) window.__applyEvShowAll();
+      if (window.__applyEvList) window.__applyEvList();
       if (window.__applyEvDisclosures) window.__applyEvDisclosures();
+      if (window.__applySegSort) window.__applySegSort();
       if (window.__applySegDisclosures) window.__applySegDisclosures();
       if (window.__applySectionLayout) window.__applySectionLayout();
       if (window.__applyTabCounts) window.__applyTabCounts();

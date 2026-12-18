@@ -154,7 +154,7 @@ class FileMoveFailedTests(_PostCase):
         html = self.t.client.get(f'/recordings/{rid}').get_data(as_text=True)
         db.session.expire_all()
         evt = RecordingEvent.query.filter_by(recording_id=rid, event_type=FILE_MOVE_FAILED).one()
-        self.assertIn(f'<li class="ev bad" data-ev-id="{evt.id}">', html)
+        self.assertIn(f'<li class="act-row" data-tone="bad" data-ev-id="{evt.id}">', html)
 
     def test_a_successful_move_is_still_file_moved(self):
         out = os.path.join(self.dvr, 'show.mp4')
@@ -251,7 +251,7 @@ class EventLogClassTests(unittest.TestCase):
             db.session.expire_all()
             evt = RecordingEvent.query.filter_by(recording_id=rec.id,
                                                  event_type=GROUP_FAILOVER).one()
-            self.assertIn(f'<li class="ev warn" data-ev-id="{evt.id}">', html)
+            self.assertIn(f'<li class="act-row" data-tone="warn" data-ev-id="{evt.id}">', html)
         finally:
             t.cleanup()
 

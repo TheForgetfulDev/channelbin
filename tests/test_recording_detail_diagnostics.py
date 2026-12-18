@@ -158,7 +158,7 @@ class DiagnosticsRenderTests(unittest.TestCase):
 
     def test_diagnostics_classed_info(self):
         self._add_event(json.dumps(TIMELINE_EXTRA))
-        self.assertIn('class="ev info" data-ev-id=', self._page())
+        self.assertIn('data-tone="info" data-ev-id=', self._page())
 
     def test_no_disclosure_without_extra_data(self):
         self._add_event(None, detail='Timeline scan: clean')

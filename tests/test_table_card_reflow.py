@@ -192,10 +192,10 @@ class LabelledCellTests(unittest.TestCase):
         for table in tables:
             self._assert_labelled('/channels/<id>', table)
 
-    def test_recording_detail_labels_every_cell(self):
-        # Seeded: the Segments table draws only once the recording has a segment. It was the
-        # last `.tbl` on a real page with no card form, surviving a phone by hiding five of
-        # its eleven columns (dev/changelog/1344).
+    def test_recording_detail_draws_phone_cards(self):
+        # The Segments table left .tbl-cards for the phone card of design/standard.md 4.10
+        # (dev/changelog/2095): its main cell names the segment and says its other columns
+        # again, so no cell needs a label.
         with self.t.app.app_context():
             from app.database import REC_STATUS_COMPLETED
             from tests.support.seed import make_recording
@@ -204,10 +204,9 @@ class LabelledCellTests(unittest.TestCase):
             db.session.commit()
             rid = rec.id
         html = self.client.get(f'/recordings/{rid}').get_data(as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(1, len(tables), 'the Segments table should render as .tbl-cards')
-        for table in tables:
-            self._assert_labelled('/recordings/<id>', table)
+        self.assertEqual([], _card_tables(html))
+        self.assertIn('<table class="tbl pcard cards-under-900 seg-tbl" id="seg-table">', html)
+        self.assertIn('<div class="row-name pc-only">Segment 1</div>', html)
 
     def test_account_detail_draws_phone_cards(self):
         # The Hosts, Logins and EPG sources tables left .tbl-cards for the phone card of
@@ -289,7 +288,6 @@ class OptInTests(unittest.TestCase):
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.
                       'templates/ai_mcp.html',
-                      'templates/recording_detail.html',
                       'templates/channels/detail.html', 'templates/_account_stats.html',
                       # Its three tables; every cell's data-label is checked by
                       # tests/test_provider_channel_page_conformance.py.

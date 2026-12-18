@@ -112,6 +112,17 @@ RECORDING_BUCKETS = {
 }
 
 
+def bucket_labels(buckets: dict, filters: Sequence[tuple]) -> dict:
+    """{entry kind: its chip's label}, for a row that names the chip it falls under (the
+    recording's Event log leads each row with it). A kind under no chip is left out."""
+    names = dict(filters)
+    return {kind: names[b] for kind, b in buckets.items() if b in names and b != ALL}
+
+
+#: The label each event type's row leads with on the recording's Event log.
+RECORDING_LABELS = bucket_labels(RECORDING_BUCKETS, RECORDING_FILTERS)
+
+
 def pick(value, filters: Sequence[tuple]) -> str:
     """The chip `?hist=` names, or All for anything the card does not offer."""
     keys = {k for k, _label in filters}

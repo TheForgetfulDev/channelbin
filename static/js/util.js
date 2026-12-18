@@ -985,16 +985,28 @@ async function _followLongJob(job, onJob) {
 // inline state held on those nodes has to be re-applied once this resolves. Rejects on a
 // network error or a non-2xx answer, leaving the page as it was. Resolves to the parsed
 // fresh document, so a caller can tell a region that is now GONE from the server's render
-// (left alone here) from one that was swapped.
+// (left alone here) from one that was swapped. A box someone is typing in keeps what they
+// typed, their caret and the focus when its region is swapped (a list's search, dev/changelog/2095).
 async function swapFromServer(selectors, url = location.href) {
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`${url} answered ${res.status}`);
   const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+  const active = document.activeElement;
+  const typing = active && active.id
+    && active.matches('textarea, input:not([type]), input[type="text"], input[type="search"]')
+    ? { id: active.id, value: active.value, from: active.selectionStart, to: active.selectionEnd } : null;
   selectors.forEach((sel) => {
     const current = document.querySelector(sel);
     const fresh = doc.querySelector(sel);
     if (current && fresh) current.outerHTML = fresh.outerHTML;
   });
+  const box = typing && document.getElementById(typing.id);
+  if (box && box !== active) {
+    box.value = typing.value;
+    box.focus({ preventScroll: true });
+    // A search box's type refuses a caret it cannot hold in some browsers; the focus is kept.
+    try { box.setSelectionRange(typing.from, typing.to); } catch (_) { /* no caret on this type */ }
+  }
   return doc;
 }
 
