@@ -39,6 +39,7 @@ from app.epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY,  # noq
                              ROW_PLACEHOLDER_OTHER, ROW_SAME, Listing,
                              channel_source_comparisons, compare_listings, comparison_title,
                              placeholder_names)
+from app.tz_utils import get_display_tz, to_local  # noqa: E402
 from tests.test_epg_sources import CFG, REAL, _Fixture, _schedule, _xmltv  # noqa: E402
 
 T0 = datetime(2026, 9, 27, 17, 0)
@@ -415,7 +416,13 @@ class ComparePageTests(_Fixture):
         self.assertIn('<table class="tbl pcard gc-src-tbl">', sources)
         self.assertIn('class="badge b-sched">Mostly the same<', sources)
         self.assertIn('class="toolbar list-bar"', sources)
-        self.assertEqual(html.count('<table class="tbl pcard gc-day-tbl">'), 1)
+        # A day a card. The listings start an hour from now, so late in the evening in the
+        # display timezone they run past midnight onto a second day (dev/docs/BUGS.md
+        # 2026-12-18 10:11 PM).
+        tz = get_display_tz()
+        rows = channel_source_comparisons(self.both)[1][0].comparison.rows
+        self.assertEqual(html.count('<table class="tbl pcard gc-day-tbl">'),
+                         len({to_local(r.start, tz).date() for r in rows}))
         # dev/docs/BUGS.md 2026-12-18 09:45 PM: the descriptions took the width and folded a
         # difference's words into a column three or four lines tall.
         self.assertIn('<th class="gc-diff-col">Difference</th>', html)
