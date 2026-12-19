@@ -166,6 +166,11 @@ class RecordingClickTests(unittest.TestCase):
     def test_scrolling_the_grid_closes_the_menu(self):
         self.assertEqual(self.obs['menu_scroll'], {'after_no_move': True, 'after_move': False})
 
+    def test_the_menu_stays_open_on_a_page_scrolled_down(self):
+        """The scroll lock's own pin read as the page moving and closed the menu as it opened
+        (dev/docs/BUGS.md 2026-12-19 05:39 PM)."""
+        self.assertEqual(self.obs['menu_scrolled_page'], {'open': True, 'locked': True})
+
     def test_the_dialog_names_the_recording_not_the_program(self):
         """Edit recording filled the name with the program's suggested name, so a save renamed
         a recording its owner had named (dev/docs/BUGS.md 2026-12-19 04:23 PM)."""

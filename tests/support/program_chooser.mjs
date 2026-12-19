@@ -208,6 +208,22 @@ await record('upcoming', async () => {
            afterRecord: { panelOpen: c.panelOpen(), recordModal: c.recordModal() } };
 });
 
+// A page's own delegated [data-act] handler (the group page has one, where data-act="record"
+// is a game's Record) never sees a tile of the panel (dev/changelog/2119).
+await record('page_act_handler', async () => {
+  const c = boot();
+  const seen = [];
+  c.document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-act]');
+    if (a) seen.push(a.dataset.act);
+  });
+  c.open(prog(), row([]));
+  await c.settle();
+  c.click('Schedule recording');
+  await c.settle();
+  return { errors: c.errors, seen, recordModal: c.recordModal() };
+});
+
 await record('scheduled', async () => {
   const c = boot();
   c.open(prog({ has_recording: true, recording_id: 77, recording_status: 'SCHEDULED',

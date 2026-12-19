@@ -124,6 +124,19 @@ const out = {};
   area.dispatchEvent(new window.Event('scroll'));
   out.menu_scroll = { after_no_move: stillOpen, after_move: !!t.menu() };
   window.eval('closeMenus()');
+  // Opened on a page scrolled down: the scroll lock pins the body, which puts window.scrollY
+  // at 0 and fires a scroll; that is not the page moving, so the menu stays open
+  // (dev/changelog/2119).
+  area.scrollLeft = 0;
+  doc.getElementById('guide-which').getClientRects = () => [{}];
+  Object.defineProperty(window, 'scrollY', {
+    configurable: true, get: () => (doc.body.classList.contains('scroll-locked') ? 0 : 300),
+  });
+  click(A[0] + 10);
+  doc.dispatchEvent(new window.Event('scroll'));
+  out.menu_scrolled_page = { open: !!t.menu(), locked: doc.body.classList.contains('scroll-locked') };
+  window.eval('closeMenus()');
+  Object.defineProperty(window, 'scrollY', { configurable: true, get: () => 0 });
   const C = t.pieces('Channel One', 'Rec C')[0];
   out.click_completed = click(C[0] + 10);
   window.isPhone = () => true;

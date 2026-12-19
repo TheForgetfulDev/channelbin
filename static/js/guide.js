@@ -1226,8 +1226,10 @@ function openRecOrProgram(e, prog, ch, recs) {
   pin.style.top = `${e.clientY}px`;
   recOrProgramMenu.classList.add('open');
   positionMenu(recOrProgramMenu, pin);
-  recOrProgramMenu._scrollAt = gridScrollAt();
   syncScrollLock();
+  // After the lock, never before: pinning the body puts window.scrollY at 0, and a baseline
+  // taken first reads that as the page having moved and closes the menu as it opens.
+  recOrProgramMenu._scrollAt = gridScrollAt();
 }
 
 // The menu is pinned to a point, which never moves, so util.js's scroll close (which watches
