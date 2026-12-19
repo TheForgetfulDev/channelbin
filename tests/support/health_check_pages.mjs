@@ -34,7 +34,7 @@ const PAGES = {
   },
   channel: {
     path: META.channelPath,
-    js: ['util.js', 'schedule-fields.js', 'check-modal.js', 'missing-modal.js',
+    js: ['util.js', 'sort-menu.js', 'schedule-fields.js', 'check-modal.js', 'missing-modal.js',
       'group-modal.js', 'channel-detail.js'],
   },
 };

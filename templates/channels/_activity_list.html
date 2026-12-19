@@ -1,15 +1,26 @@
 {#  An Activity timeline as rows in its card (design/standard.md 4.9; mockup 88's Activity):
     each row's chip, then what happened over one line of detail, then when. First drawn by a
-    channel group's page (dev/changelog/1970); the channel page keeps _timeline.html, the
-    dot-and-line form, until it is rebuilt. Both read the entries the routes build
-    (_build_group_timeline, _build_channel_timeline) and share the tone table
-    (_timeline_kinds.html) and the score breakdown (_timeline_breakdown.html), so a new kind
-    of entry is taught to each renderer once.
+    channel group's page (dev/changelog/1970), and the one Activity renderer since the channel
+    page's History moved onto it (dev/changelog/2103). It reads the entries the routes build
+    (_build_group_timeline, _build_channel_timeline), with the tone table in
+    _timeline_kinds.html and the score breakdown in _timeline_breakdown.html.
 
-    Context in: entries (as _timeline.html documents them), show_source, and optionally
-    in_progress_test_id. A test or a recording carries its own status as the chip; every
-    other entry is a Change, or a Problem when its kind is a failure, so the label that
-    names it is the row's name and is never cut short inside a chip.
+    Context in:
+      entries            - list of dicts {kind, ts, obj, [quality_breakdown], [blend_breakdown],
+                           [source], [source_url], [run_label], [scope], [excluded],
+                           [correction_excluded], [channel_links]}; kind is test, recording,
+                           recording_event, channel_event, group_event, copy_observation (a
+                           fact about the stream observed on another account's copy:
+                           {label, copy_channel_id}, no obj) or play (a channel's own stretch
+                           of an IPTV output play: {play}, no obj, output_feed_view.channel_plays()).
+                           `scope` on an entry that moved the health score is {short, long},
+                           whose fact it was (app/stream_outcome.py); `run_label` on a test is
+                           the run that produced it, set by the group page alone.
+      show_source        - render each row's `source` (the member or recording it came from).
+      in_progress_test_id - optional: the ChannelTest a health check is running against now.
+    A test or a recording carries its own status as the chip; every other entry is a Change,
+    or a Problem when its kind is a failure, so the label that names it is the row's name and
+    is never cut short inside a chip.
 
     `lead='icon'` is a channel page's form (mockup 102): each row leads with its kind's icon in
     the tone of its timeline dot as the mockup drew it, and a test, a recording or a play keeps
@@ -50,8 +61,9 @@
       {%- endif -%}
   {%- endset %}
   {% set after_name %}{% if icon_lead and entry.kind in ('test', 'recording', 'copy_observation', 'play') %} {{ chip }}{% endif %}{% endset %}
-  {#- duplicated from channels/_timeline.html - the dot's key, read here for the icon's tone;
-      _timeline.html goes when History's Activity moves onto these rows. -#}
+  {#- The entry's key in _timeline_kinds.html's tone table, read for the icon's tone. A test
+      row is written FAILED until it finishes, so the one a check is running against now is
+      keyed as running, never as a failure. -#}
   {% set dot_key = 'test:IN_PROGRESS' if test_in_progress else
        ((entry.kind ~ ':' ~ entry.obj.status) if entry.kind in ('test', 'recording')
         else ('play:' ~ entry.play.state) if entry.kind == 'play'
@@ -84,7 +96,7 @@
         <a href="{{ url_for('channels.channel_detail', channel_id=entry.copy_channel_id) }}">Open that copy</a>
       {% elif entry.kind == 'play' %}
       {#- A channel's own stretch of an IPTV output play (output_feed_view.channel_plays(),
-          dev/changelog/2020), in the words _timeline.html uses. #}
+          dev/changelog/2020). #}
       {% set p = entry.play %}
       <div class="row-name">{{ p.name }}{{ after_name }}</div>
       <div class="row-sub">

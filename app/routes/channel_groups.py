@@ -1793,7 +1793,7 @@ def build_group_detail_context(group):
 
     # The Channels table's own status pills are corrected live by group-detail.js
     # (rowStatus() vs. testerStatus), but the Activity Timeline below is server-rendered
-    # only - so its "test" entries need the same in-progress override _timeline.html
+    # only - so its "test" entries need the same in-progress override _activity_list.html
     # applies for the channel detail page (CLAUDE.md "one flag, one meaning; states are
     # enumerated" - a ChannelTest row is created with status='FAILED' as a placeholder
     # and only gets its real terminal status once the test finishes).

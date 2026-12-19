@@ -15,6 +15,7 @@ key_answers()), never of `Channel.epg_channel_id` alone:
 No network: every feed is a local byte string (CLAUDE.md §Testing).
 """
 import os
+import re
 import sys
 import unittest
 
@@ -99,6 +100,20 @@ class KeyedChannelPageTests(_Keyed):
         html = self._page(self.keyed)
         self.assertIn('Always use this source', html)
         self.assertIn('>Use this source<', html)
+
+    def test_each_source_row_offers_its_actions_in_its_menu(self):
+        """The Guide tab's rows carry what their buttons did in one menu each, a key's Set key
+        included (mockup 102, dev/changelog/2103)."""
+        html = self._page(self.keyed)
+        card = html[html.index('id="cd-guide"'):]
+        card = card[:card.index('</section>')]
+        menus = re.findall(r'<div class="menu pop-left">(.*?)</div>', card, re.S)
+        self.assertTrue(menus)
+        self.assertIn('data-act="epg-override"', menus[0])
+        self.assertIn('>Always use this source</button>', menus[0])
+        self.assertIn('data-act="epg-key-set"', menus[0])
+        self.assertIn('Set key&hellip;</button>', menus[0])
+        self.assertNotIn('class="btn btn-sm" data-act="epg-', card)
 
 
 class KeyedGapTests(_Keyed):

@@ -178,19 +178,18 @@ class LabelledCellTests(unittest.TestCase):
         for table in tables:
             self._assert_labelled('/rules/<id>', table)
 
-    def test_channel_detail_labels_every_cell(self):
-        # Its own case rather than a REFLOWING_PAGES entry: the tables render only when
-        # the channel actually has tests, observations and an EPG source, so the URL is
-        # seeded.
+    def test_channel_detail_draws_phone_cards(self):
+        # The Guide sources, carriers and history tables left .tbl-cards for the phone card
+        # of design/standard.md 4.10 (dev/changelog/2103): each row's main cell says its
+        # other columns again, so no cell needs a label. Seeded: the tables render only when
+        # the channel has tests and an EPG source.
         html = self.client.get(f'/channels/{self.channel_id}').get_data(as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(
-            3, len(tables),
-            'The seeded channel has one test, no recording observations and one EPG source, '
-            'so the Guide source table, the carriers table and one of the two history tables '
-            'should render as .tbl-cards')
+        self.assertEqual([], _card_tables(html))
+        tables = re.findall(r'<table class="tbl pcard[^"]*"[^>]*>(.*?)</table>', html, re.S)
+        self.assertEqual(3, len(tables), 'the Guide source, carriers and Test history tables')
         for table in tables:
-            self._assert_labelled('/channels/<id>', table)
+            for row in re.findall(r'<tbody>.*?</tbody>', table, re.S):
+                self.assertIn('class="pc-main"', row)
 
     def test_recording_detail_draws_phone_cards(self):
         # The Segments table left .tbl-cards for the phone card of design/standard.md 4.10

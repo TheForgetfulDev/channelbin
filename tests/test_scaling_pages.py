@@ -124,8 +124,8 @@ def _seed_group_members(n):
 
 def _seed_channel_history(n):
     """ONE channel carrying n tests, n scored recordings, n channel events and 2n answers keeping
-    it off games - the row-scaling lists on the revamped channel detail page (dev/changelog/348): Test
-    History, Recording Observations and the Activity Timeline. The timeline builder loads
+    it off games - the row-scaling lists on the channel page (dev/changelog/348, 2103): Test
+    history, Recordings that scored it and Activity. The timeline builder loads
     every test/recording/event for the channel regardless of the page size, so a lazy
     relationship touched while rendering a row would be an N+1 here even though each list
     is paginated."""
@@ -150,6 +150,15 @@ def _seed_channel_history(n):
     other = seed.make_account(name='Scaling copy')
     copy = seed.make_channel(other, name='Scaling Channel copy')
     ch.duplicate_cluster_id = copy.duplicate_cluster_id = ch.id
+    # One stream: Test history lists what a check found about it on the copy too, each row
+    # naming the copy (dev/changelog/2103).
+    copy.provider_channel_id = ch.provider_channel_id
+    for i in range(n):
+        # Older than the channel's own, so the newest observation (which the step-back
+        # preview asks about) is the same kind of row at every size.
+        seed.make_channel_test(copy, all_null=False, status='COMPLETED', scope='stream',
+                               bitrate_kbps=3000.0 + i, quality_score=80,
+                               test_started_at=base, test_ended_at=base)
     for i in range(n):
         league = SportsLeague(tsdb_id=80000 + i, name=f'League {i}', sport='Pretend Ball')
         db.session.add(league)
@@ -2187,11 +2196,14 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(_seed_group_members, lambda: f'/channel-groups/{_scaling_group_id()}')
 
     def test_channel_detail_page(self):
-        # Every list unpaginated, so the rows themselves scale - the default page sizes
-        # would cap the rendered rows and hide a per-row lookup in the table loops.
-        self._assert_row_independent(
-            _seed_channel_history,
-            lambda: f'/channels/{_scaling_channel_id()}?per_page=all&timeline_per_page=all')
+        # Every History list shown whole, so the rows themselves scale - the first 25 would cap
+        # the rendered rows and hide a per-row lookup in the table loops; and sorted on the
+        # server by a heading as well as newest first (dev/changelog/2103).
+        whole = 'shown=100000&tests_shown=100000&recs_shown=100000'
+        for qs in (whole, whole + '&tsort=bitrate&tdir=asc&rsort=name', whole + '&tsort=status'):
+            with self.subTest(qs=qs):
+                self._assert_row_independent(
+                    _seed_channel_history, lambda: f'/channels/{_scaling_channel_id()}?{qs}')
 
     def test_channel_detail_page_with_many_carriers(self):
         self._assert_row_independent(

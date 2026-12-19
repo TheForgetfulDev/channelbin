@@ -61,7 +61,7 @@ class _Case(unittest.TestCase):
     def card(self, channel):
         """The card's own markup, so an assertion cannot be satisfied by another card."""
         html = self.page(channel)
-        match = re.search(r'<div class="card" data-section="carriers".*?(?=<div class="card" data-section="url")',
+        match = re.search(r'<section class="card band-list" data-section="carriers".*?(?=<section class="card" data-section="url")',
                           html, re.S)
         self.assertIsNotNone(match, 'the carriers card is not on the page')
         return match.group(0)
@@ -95,10 +95,11 @@ class CarriersCardTests(_Case):
         self.assertIn('Searching any of these names finds this channel', card)
 
     def test_each_accounts_page_marks_its_own_row_and_the_row_search_shows(self):
+        # Each row's badges are drawn in its Listed as cell and again in its phone card.
         lead_card, copy_card = self.card(self.lead), self.card(self.copy)
-        self.assertEqual(lead_card.count('>This page<'), 1)
-        self.assertEqual(copy_card.count('>This page<'), 1)
-        self.assertEqual(copy_card.count('>Shown in search<'), 1)
+        self.assertEqual(lead_card.count('>This page<'), 2)
+        self.assertEqual(copy_card.count('>This page<'), 2)
+        self.assertEqual(copy_card.count('>Shown in search<'), 2)
         # The other account's page names this one as another name for it.
         self.assertIn('Also listed as: <strong>Sports One</strong>', copy_card)
         self.assertIn("northwind-bravo's copy", copy_card)

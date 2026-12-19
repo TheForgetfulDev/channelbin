@@ -1017,20 +1017,45 @@ async function swapFromServer(selectors, url = location.href) {
 // bar, so a reload keeps the filter - and so does any live refresh the page runs from
 // location.href, which is what keeps the card on ONE updater. `after` re-applies whatever
 // client-held state the swap blew away (an order toggle, open disclosures). Delegated on
-// document, so the swapped-in chips need no rebinding.
+// document, so the swapped-in chips need no rebinding. A heading that sorts on the server
+// (`data-hist-sort`) is the same kind of link.
+//
+// A page with several such cards names the parameters each one owns in its `data-owns`
+// ("hist,shown"): a link then changes only those in the address it is at now, so a link drawn
+// before another card moved never puts that card back where it was (dev/changelog/2103).
+function historyHref(card, href) {
+  const owns = card && card.dataset.owns ? card.dataset.owns.split(',') : null;
+  if (!owns) return href;
+  const to = new URL(href, window.location.href);
+  const here = new URL(window.location.href);
+  owns.forEach((k) => {
+    if (to.searchParams.has(k)) here.searchParams.set(k, to.searchParams.get(k));
+    else here.searchParams.delete(k);
+  });
+  if (to.searchParams.has('tab')) here.searchParams.set('tab', to.searchParams.get('tab'));
+  return here.href;
+}
+
+// Swaps the card for the server's render of `href` (its owned parameters merged as above) and
+// puts that address in the bar: what a chip, a Show more or a Sort button does.
+async function swapHistoryCard(selector, href, after = null) {
+  const target = historyHref(document.querySelector(selector), href);
+  try {
+    await swapFromServer([selector], target);
+  } catch (err) {
+    followHref(null, target);
+    return;
+  }
+  window.history.replaceState(null, '', target);
+  if (after) after();
+}
+
 function bindHistoryChips(selector, { after = null } = {}) {
-  document.addEventListener('click', async (e) => {
-    const link = e.target.closest('[data-hist], [data-hist-more]');
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('[data-hist], [data-hist-more], [data-hist-sort]');
     if (!link || !link.closest(selector) || wantsNewTab(e)) return;
     e.preventDefault();
-    try {
-      await swapFromServer([selector], link.href);
-    } catch (err) {
-      followHref(null, link.href);
-      return;
-    }
-    window.history.replaceState(null, '', link.href);
-    if (after) after();
+    swapHistoryCard(selector, link.href, after);
   });
 }
 

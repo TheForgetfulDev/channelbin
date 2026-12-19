@@ -269,7 +269,7 @@ class FmtChromaTests(unittest.TestCase):
 
 
 class ProfileSummaryTests(unittest.TestCase):
-    """The compact one-line profile used by the Test History Profile column."""
+    """The compact one-line profile used by the Test history Profile column."""
 
     def test_clean_progressive_cfr(self):
         from app.fmt_utils import profile_summary
@@ -454,7 +454,7 @@ class ChannelDetailQualityRenderTests(unittest.TestCase):
         self.assertIn('4:2:2', html)
         self.assertIn('Interlaced', html)
         self.assertIn('0.1234', html)
-        # Test History gains a Profile column carrying the compact summary.
+        # Test history gains a Profile column carrying the compact summary.
         self.assertIn('>Profile<', html)
         self.assertIn('hevc - 10-bit - 4:2:2 - 1080i', html)
         # Coded size rides as a tooltip on Resolution, never its own card.
@@ -464,7 +464,7 @@ class ChannelDetailQualityRenderTests(unittest.TestCase):
     def test_pre_feature_test_page_renders_without_profile(self):
         # Nullable columns in a Jinja loop are a known defect class - an old row must not 500.
         html = self._page(all_null=True)
-        self.assertIn('Test History', html)
+        self.assertIn('Test history', html)
         self.assertIn('>Profile<', html)
         self.assertNotIn('Bit Depth', html)
 

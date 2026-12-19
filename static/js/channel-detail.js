@@ -477,10 +477,65 @@
       });
   }
 
-  // ── The Activity Timeline's filter chips (app/history_filter.py). The card is also one
-  //    of LIVE_REGIONS below, swapped from location.href, which the chip click updates - so
-  //    the filter survives the live refresh and the card keeps one updater.
-  bindHistoryChips('#cd-timeline');
+  // ── History's lists (dev/changelog/2103): Activity's chips and Show more, and Test history's
+  //    and Recordings that scored it's headings and Show more, each a link swapping only its
+  //    card. Activity and Test history are also LIVE_REGIONS below, swapped from location.href,
+  //    which every one of these clicks updates - so a chip, an order and how many are shown
+  //    survive the live refresh and each card keeps one updater.
+  const SERVER_SORTED = ['#cd-tests', '#cd-recs'];
+  ['#cd-timeline', ...SERVER_SORTED].forEach((sel) => {
+    bindHistoryChips(sel, { after: () => bindServerSort(sel) });
+  });
+
+  // A server-sorted list's Sort button, for its cards, which have no headings: the order the
+  // card was drawn in, and a pick swaps the card for the server's render of that order. A card
+  // swapped in is a new card, so this runs again on it.
+  function bindServerSort(sel) {
+    const card = document.querySelector(sel);
+    const btnEl = card && card.querySelector('.sort-btn');
+    const st = card && readBootJson(`${card.id}-sort-boot`);
+    if (!st || !btnEl || btnEl.dataset.sortBound) return;
+    btnEl.dataset.sortBound = 'yes';
+    createSortMenu({
+      btnEl,
+      menuEl: btnEl.nextElementSibling,
+      keys: st.keys,
+      state: { k: st.k, dir: st.dir },
+      onChange: ({ k, dir }) => {
+        closeMenus();
+        const [sortArg, dirArg] = st.owns;
+        const to = new URL(window.location.href);
+        to.searchParams.set('tab', 'history');
+        if (k === st.keys[0].k && dir === st.keys[0].start) {
+          to.searchParams.delete(sortArg);
+          to.searchParams.delete(dirArg);
+        } else {
+          to.searchParams.set(sortArg, k);
+          to.searchParams.set(dirArg, dir > 0 ? 'asc' : 'desc');
+        }
+        swapHistoryCard(sel, to.href, () => bindServerSort(sel));
+      },
+    });
+  }
+  SERVER_SORTED.forEach(bindServerSort);
+
+  // Accounts that carry it: every row is on the page, so its headings sort it where it is, by
+  // account name to start with, which nothing on the page changes (design/standard.md 4.11).
+  const carriersTbl = byId('cd-carriers-tbl');
+  if (carriersTbl) {
+    createTableSort({
+      table: carriersTbl,
+      btnEl: byId('cd-carriers-sort-btn'),
+      menuEl: byId('cd-carriers-sort-menu'),
+      keys: [
+        { k: 'acct', label: 'Account', start: 1, up: 'A to Z', down: 'Z to A' },
+        { k: 'listed', label: 'Listed as', start: 1, up: 'A to Z', down: 'Z to A' },
+        { k: 'cat', label: 'Category', start: 1, up: 'A to Z', down: 'Z to A' },
+        { k: 'score', label: 'Health', start: -1, up: 'lowest first', down: 'highest first' },
+      ],
+      state: { k: 'acct', dir: 1 },
+    });
+  }
 
   // ── Live refresh (dev/changelog/1158) ─────────────────────────────────────
   // Driven by base.html's /api/nav-status poll, which hands over
@@ -488,7 +543,7 @@
   // rendered at - a test of this channel started or finished, from Test now, a group's check
   // or the nightly one alike - the header (both Test buttons), the banners, the big numbers
   // and the four cards a result lands in are swapped for a fresh render of this same URL, so
-  // the test history keeps its page.
+  // the History lists keep their chip, their order and how many they show.
   // The What's on card is never swapped: guide.js owns it. The section order and hidden
   // sections are a stylesheet keyed on [data-section], so swapping whole cards cannot
   // disturb them. The rollback confirms read the swapped #cd-health-state, never a
@@ -529,6 +584,7 @@
   function afterSwap() {
     const active = tabStrip && tabStrip.querySelector('.tab.active[data-tab]');
     if (active) showCustomize(active.dataset.tab);
+    SERVER_SORTED.forEach(bindServerSort);
     if (sectionLayout) sectionLayout.redraw();
     allHidden();
   }

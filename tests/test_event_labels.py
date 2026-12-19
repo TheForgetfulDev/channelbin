@@ -104,7 +104,7 @@ class TimelineLabelTests(unittest.TestCase):
         self.assertNotIn('Channel Url Changed', html)
 
     def test_the_template_keeps_no_label_table_of_its_own(self):
-        with open(os.path.join(REPO, 'templates', 'channels', '_timeline.html')) as f:
+        with open(os.path.join(REPO, 'templates', 'channels', '_activity_list.html')) as f:
             src = f.read()
         self.assertNotIn('group_ev_label', src)
         self.assertNotRegex(src, r"event_type \| replace\('_', ' '\) \| title")

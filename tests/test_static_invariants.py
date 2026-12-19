@@ -163,6 +163,75 @@ _FONT_SIZE_DECL_RE = re.compile(r'(?:^|;)\s*font-size\s*:\s*([^;}]+)')
 _ABSOLUTE_LEN_RE = re.compile(r'^-?[\d.]+(px|pt|pc|in|cm|mm|Q)$')
 
 
+def _css_structure_faults(text):
+    """[(line, what)] for the two ways a stylesheet's structure breaks with nothing on screen
+    saying so: a comment holding `/*` (CSS comments do not nest, so its first `*/` ends it and the
+    rest of the words become the selector of the next rule, which the browser drops), and a brace
+    with no partner (a stray `}` invalidates the rule after it; a missing one turns every rule
+    to the end of the file into the inside of the block left open)."""
+    faults, depth, i, n = [], 0, 0, len(text)
+
+    def line(at):
+        return text.count('\n', 0, at) + 1
+
+    while i < n:
+        if text.startswith('/*', i):
+            end = text.find('*/', i + 2)
+            end = n if end < 0 else end
+            if '/*' in text[i + 2:end]:
+                faults.append((line(i), 'a comment holds /*, which ends it at its first */'))
+            i = end + 2
+            continue
+        ch = text[i]
+        if ch in '"\'':
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == '\\' else 1
+            i = j + 1
+            continue
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth < 0:
+                faults.append((line(i), 'a } with no { before it'))
+                depth = 0
+        i += 1
+    if depth:
+        faults.append((line(n), f'{depth} block(s) never closed'))
+    return faults
+
+
+class CssStructureTests(unittest.TestCase):
+    """Every stylesheet and every page's own <style> block parses as written
+    (dev/docs/BUGS.md 2026-12-18 @ 08:27:38 PM): a block of style.css lost its closing brace and
+    a stray one was left elsewhere, which put every rule after it inside a container query and
+    every test passed, since nothing read the file as a browser does; and a comment in the root
+    font-size note held `/* 15px */`, which closed it early, so browsers dropped
+    `html { font-size }` while RootFontSizeTests read the rule as present."""
+
+    def test_the_stylesheets_parse(self):
+        found = []
+        for path in sorted(_walk(CSS_DIR, '.css')):
+            with open(path, encoding='utf-8') as f:
+                found += [(os.path.relpath(path, ROOT), ln, what)
+                          for ln, what in _css_structure_faults(f.read())]
+        for path in sorted(_walk(TPL_DIR, '.html')):
+            with open(path, encoding='utf-8') as f:
+                src = f.read()
+            for m in re.finditer(r'(?m)^<style[^>]*>\n(.*?)</style>', src, re.S):
+                base = src.count('\n', 0, m.start(1))
+                found += [(os.path.relpath(path, ROOT), base + ln, what)
+                          for ln, what in _css_structure_faults(m.group(1))]
+        self.assertEqual(found, [])
+
+    def test_it_finds_each_fault(self):
+        self.assertEqual(_css_structure_faults('a { b: c; }\n}\nd { e: f; }'), [(2, 'a } with no { before it')])
+        self.assertEqual(_css_structure_faults('@c x {\n a { b: c; }\n'), [(3, '1 block(s) never closed')])
+        self.assertEqual(_css_structure_faults('/* was `1rem /* 15px */` once */\nhtml { x: y; }')[0][0], 1)
+        self.assertEqual(_css_structure_faults('a { content: "}"; } /* } */'), [])
+
+
 class RootFontSizeTests(unittest.TestCase):
     """The root font size must be declared in an ABSOLUTE unit.
 
@@ -873,7 +942,6 @@ class CssDeadClassTests(unittest.TestCase):
         'sev-':              'nav-alerts.js `alert-severity sev-${a.severity}`; '
                              'notifications.js `sev-${escHtml(r.severity)}`',
         'toast-':            'util.js::showToast `toast toast-${type}`',
-        'tl-dot-':           "channels/_timeline.html `tl-dot-{{ ch_dot.get(dot_key, 'neutral') }}`",
         'd-':                'recording_detail.html `run-tl-dot d-{{ rep.kind }}` (the segment timeline)',
         'hb-':               'the health-band modifier (app/health_bands.py): guide.js '
                              '`hb-${state}`, util.js::healthBandCss, and Jinja `| health_css`',

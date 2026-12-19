@@ -32,7 +32,7 @@ CHIP = re.compile(r'<a class="chip([^"]*)" data-hist="(\w+)" href="([^"]+)">(.*?
 
 def chips(html, card):
     """[(key, text, active, href)] for the chips inside the card whose id is `card`."""
-    part = re.split(r'<div class="card[" ]', html.split(f'id="{card}"', 1)[1], 1)[0]
+    part = re.split(r'<(?:div|section) class="card[" ]', html.split(f'id="{card}"', 1)[1], 1)[0]
     return [(k, re.sub(r'<[^>]+>', ' ', t).split(), 'active' in cls, h)
             for cls, k, h, t in CHIP.findall(part)]
 
@@ -148,13 +148,15 @@ class ChannelPageTests(unittest.TestCase):
         self.assertEqual(got, [('all', 'All 4', True), ('tests', 'Health tests 2', False),
                                ('recordings', 'Recordings 1', False), ('changes', 'Changes 1', False)])
 
-    def test_a_chip_narrows_the_timeline_and_the_page_size_carries_it(self):
-        html = self.get('?hist=tests&timeline_per_page=10')
-        self.assertEqual(html.count('ch-timeline-row'), 2)
+    def test_a_chip_narrows_the_timeline_and_starts_it_again(self):
+        """A chip keeps the other History lists' state and starts its own list at 25 again
+        (dev/changelog/2103)."""
+        html = self.get('?hist=tests&shown=50&tsort=bitrate')
+        card = html.split('id="cd-timeline"', 1)[1].split('id="cd-tests"', 1)[0]
+        self.assertEqual(card.count('class="act-row"'), 2)
         hrefs = {k: h for k, _t, _a, h in chips(html, 'cd-timeline')}
         self.assertEqual(hrefs['recordings'],
-                         f'/channels/{self.ch.id}?timeline_per_page=10&amp;hist=recordings')
-        self.assertIn("'&amp;hist=tests'", html)   # the per-page select keeps the filter
+                         f'/channels/{self.ch.id}?tab=history&amp;hist=recordings&amp;tsort=bitrate')
 
 
 class GroupPageTests(unittest.TestCase):
