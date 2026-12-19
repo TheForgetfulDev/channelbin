@@ -4792,6 +4792,9 @@ th.gd-c-part { text-align: center; }
 /* The row's menu stands apart from the last column, with the card's own gutter at its right
    (design/standard.md 4.11, dev/changelog/1958). */
 .tbl td.row-menu { width: 1%; padding-left: 20px; text-align: right; white-space: nowrap; }
+/* A date and time in a table cell stays on one line; the cell beside it with words wraps
+   instead (a program's title beside its start and end, dev/changelog/2106). */
+.tbl td.cell-time { white-space: nowrap; }
 .pc-only { display: none; }
 /* A plain table's Sort is a phone's alone: a desktop sorts by its headings (4.12). */
 .pc-sortbar { display: none; }

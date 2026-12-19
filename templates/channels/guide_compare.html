@@ -42,6 +42,9 @@
 .gc-outside > td { opacity: .6; }
 .gc-src-tbl .row-sub { white-space: normal; }
 .gc-diff-text { color: var(--text-muted); font-size: var(--fs-sm); }
+/* The two listings' descriptions would otherwise take the width and fold a difference's words
+   into a tall narrow column. */
+.gc-day-tbl th.gc-diff-col { width: 28%; }
 </style>
 
 {% call m.page_head('Compare guide sources', lede=channel.name ~ "'s listings in each guide, lined up by start time. Nothing here changes which guide it uses.", back=(url_for('channels.channel_detail', channel_id=channel.id), channel.name)) %}
@@ -113,7 +116,7 @@
   <div class="card-head"><h2>{{ m.icon_tile('nav-guide', 'violet') }}{{ day.label }} <span class="cnt">{{ day.rows | length }}</span></h2></div>
   <div class="table-scroll">
     <table class="tbl pcard gc-day-tbl">
-      <thead><tr><th>{{ active_source.name }}</th><th>{{ chosen.name }}</th><th>Difference</th></tr></thead>
+      <thead><tr><th>{{ active_source.name }}</th><th>{{ chosen.name }}</th><th class="gc-diff-col">Difference</th></tr></thead>
       <tbody>
       {% for r in day.rows %}
       <tr{% if not r.counted %} class="gc-outside"{% endif %}>

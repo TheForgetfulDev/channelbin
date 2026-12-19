@@ -78,6 +78,15 @@ class ProviderChannelPageConformanceTests(_Rowless):
                 self.assertIn('pc-only', row)
         self.assertEqual(self.source.count('<table'), self.source.count('<div class="table-scroll">'))
 
+    def test_a_listing_s_times_stay_on_one_line(self):
+        """dev/docs/BUGS.md 2026-12-18 09:45 PM: the program cell takes the row's width
+        (.row-main), so its start and end wrapped to five lines at 1440px."""
+        guide = self.html[self.html.index('id="pcd-guide"'):]
+        guide = guide[:guide.index('</section>')]
+        self.assertEqual(guide.count('<td class="cell-time">'), 2)
+        pointers = self.html[self.html.index('id="pcd-pointers"'):]
+        self.assertIn('<td class="cell-time">', pointers[:pointers.index('</section>')])
+
     def test_nothing_on_it_opens_a_stream(self):
         for word in ('Record', 'Preview', 'Capture screenshot'):
             self.assertIsNone(re.search(rf'<(button|a)\b[^>]*>\s*{word}\b', self.html), word)
