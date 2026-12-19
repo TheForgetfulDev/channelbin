@@ -4559,7 +4559,7 @@ class ScrollLockInvariants(unittest.TestCase):
     def test_every_class_in_overlay_sel_is_defined_in_css(self):
         """An overlay class that no stylesheet defines means the lock is watching for an
         element that can never match - the same silent-failure class as an undefined CSS var.
-        Both stylesheets count: .guide-pop and .tag-filter-panel live in guide.css."""
+        Both stylesheets count: .guide-pop lives in guide.css."""
         css = '\n'.join(_read(p) for p in _walk(CSS_DIR, '.css'))
         classes = _overlay_classes(_overlay_selector())
         self.assertTrue(classes, 'OVERLAY_SEL names no classes at all.')

@@ -1331,8 +1331,7 @@ function positionMenu(menu, trigger) {
    `display: none` WITH a space, so a `[style*="display:none"]` test silently stops working.
 
    The same visibility gate is why the guide popovers need no `:not([hidden])` clause -
-   `hidden` computes to `display: none`, and `.tag-filter-panel` is toggled through inline
-   display rather than the attribute at all, so both shapes are covered by the plain class.
+   `hidden` computes to `display: none`.
 
    The phone's More sheet is a `.modal` (a server-drawn one, like the record dialogs), so the
    first class covers it.
@@ -1342,7 +1341,7 @@ function positionMenu(menu, trigger) {
    someone types in a filter box would be surprising. The sidebar's
    Setup flyout (base.html) opens on hover; hover surfaces are not overlays. */
 const OVERLAY_SEL = '.modal, .menu.open, .lightbox.show, ' +
-                    '.guide-pop, .tag-filter-panel';
+                    '.guide-pop';
 let scrollLockY = 0;
 
 function syncScrollLock() {

@@ -36,12 +36,6 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
   color: var(--text); cursor: pointer; }
 .gs-lookup-item:hover, .gs-lookup-item:focus-visible { border-color: var(--accent); }
 
-/* One control, two presentations (13.3): the glyph ships at every width and the label is
-   dropped at phone widths. Written here rather than reusing guide.css's .guide-icon /
-   .guide-btn-label because guide.css is only loaded when this channel actually has EPG
-   data, and this button renders either way. */
-.cd-epg-btn .cd-epg-icon { display: none; width: 16px; height: 16px; }
-
 /* Overview's Health and latest test: the picture beside what the test measured (mockup 102),
    one above the other on a phone. A card's first note sits right under its head. */
 .cd-test { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -93,8 +87,6 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 .cd-gutter { padding: 10px 18px 14px; margin: 0; }
 
 @media (max-width: 960px) {
-  .cd-epg-btn .cd-epg-icon { display: inline; }
-  .cd-epg-btn .cd-epg-label { display: none; }
 
   .cd-test { grid-template-columns: minmax(0, 1fr); }
 }
@@ -763,15 +755,6 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 <section class="card" data-section="whatson" id="cd-whatson">
   <div class="card-head">
     <h2>{{ m.icon_tile('nav-guide', 'violet') }}What's on</h2>
-    <div class="card-head-actions">
-      {#- Search all programs reaches every program on the channel; the filter box only narrows
-          what the row already shows (DESIGN.md 12.2). The icon ships at every width and the
-          label is dropped on a phone (13.3). -#}
-      <a href="{{ chan_epg_search_url }}"
-         class="btn btn-sm tip-plain cd-epg-btn" aria-label="Search all EPG data for this channel"
-         data-tip="Search all EPG data.&#10;The filter box only narrows what is already on this row. This searches every program on this channel, including ones outside the guide window.">{{ icon('search', 'cd-epg-icon') }}<span
-          class="cd-epg-label">Search all programs {{ icon('forward') }}</span></a>
-    </div>
   </div>
   <div class="card-body">
       {# Whether there is a guide is asked of the listings held and the channel's keys, never
@@ -787,7 +770,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       {# The guide's own toolbar (DESIGN.md 12.2), re-synced against templates/guide.html as
          SHIPPED rather than as designed (round 6 of the revamp, dev/changelog/347). `toolbar`
          is load-bearing, not decorative: the --ctl-h control-height token is scoped to that
-         container in style.css, and without it the Tags and Layout buttons render shorter
+         container in style.css, and without it + Filter and Layout render shorter
          than the timenav beside them. `guide-toolbar` carries the cluster/search-affordance
          rules in guide.css; `guide-card-toolbar` un-sticks it, because this bar belongs to a
          card and not to the page. #}
@@ -827,42 +810,13 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
                     title="Clear filter" aria-label="Clear filter">{{ icon('close') }}</button>
             <div class="saved-search-dropdown" id="guide-search-dropdown" style="display:none"></div>
           </div>
-          {% if tags %}
-          <div class="tag-filter-wrap" id="tag-filter-wrap">
-            <button type="button" class="btn btn-sm tip-plain" id="tag-filter-toggle"
-                    data-tip="Tag filter&#10;Include or exclude programs by tag.&#10;Exclude always beats include - a program carrying an excluded tag is hidden no matter what.">
-              <span id="tag-filter-summary">Tags</span> {{ icon('dropdown') }}
-            </button>
-            <div class="tag-filter-panel" id="tag-filter-panel" style="display:none">
-              <div class="tag-filter-section">
-                <div class="tag-filter-section-header">
-                  <span>Include</span>
-                  <span class="tag-filter-mode">
-                    <label><input type="radio" name="tag-filter-mode" value="any" checked> Any</label>
-                    <label><input type="radio" name="tag-filter-mode" value="all"> All</label>
-                  </span>
-                </div>
-                {% for tag in tags %}
-                <label class="tag-filter-row">
-                  <input type="checkbox" class="tag-filter-include" value="{{ tag.id }}">
-                  <span class="tag-filter-dot" style="background: {{ tag.color }}"></span>
-                  {{ tag.name }}
-                </label>
-                {% endfor %}
-              </div>
-              <div class="tag-filter-section">
-                <div class="tag-filter-section-header"><span>Exclude</span></div>
-                {% for tag in tags %}
-                <label class="tag-filter-row">
-                  <input type="checkbox" class="tag-filter-exclude" value="{{ tag.id }}">
-                  <span class="tag-filter-dot" style="background: {{ tag.color }}"></span>
-                  {{ tag.name }}
-                </label>
-                {% endfor %}
-              </div>
+          <div class="chips guide-fchips" id="guide-fchips">
+            <div class="menu-wrap">
+              <button class="chip chip-add" id="guide-filter-add" type="button" data-menu
+                      data-tip="Filter&#10;Narrow the programs by tag, recording, marks, length or rating. Each filter you add becomes a chip: click it to change it, or its x to remove it.">{{ icon('add') }} Filter</button>
+              <div class="menu pop-left" id="guide-fmenu"></div>
             </div>
           </div>
-          {% endif %}
         </div>
 
         {# Everything that changes what the row shows lives in here (12.3). Deliberately a
@@ -901,6 +855,10 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
             </div>
           </div>
         </div>
+        {# Shown only while a search or a filter is on: the way to every program on this
+           channel, outside the guide window too (dev/changelog/2116). #}
+        <div class="guide-searchall" id="guide-searchall" data-url="{{ chan_epg_search_url }}"
+             data-scope="channel" hidden></div>
       </div>
 
       {# The header track deliberately stays INSIDE .guide-program-area here, unlike
@@ -931,14 +889,12 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
          holds references to, so clearing the filter could never restore the row. #}
       <div class="guide-empty" id="guide-empty" hidden>
         No programs match the current filter.
-        <span class="guide-empty-sub">Clear the text filter or the tag filter to bring the row back.</span>
+        <span class="guide-empty-sub">Clear the search or the filters to bring the row back, or search the channel's whole guide from the line above.</span>
       </div>
 
-      {# 12.6: counts plus a colour key. On the guide the key is the ACCOUNT legend, because
-         channel rows carry account edge-colours; one channel has one account, so the key
-         here is the matched-tag colours instead - the dots on the program cells are
-         otherwise identifiable only by hovering them, which is nothing at all on a phone.
-         Both halves are filled by guide.js::updateStatusBar. #}
+      {# 12.6: counts plus the key to the matched-tag dots, which are otherwise identifiable
+         only by hovering them, which is nothing at all on a phone. Both halves are filled by
+         guide.js::updateStatusBar. #}
       <div class="guide-statusbar">
         <span id="guide-sb-counts"></span>
         <span class="guide-sb-legend" id="guide-sb-tagkey"></span>
@@ -1494,6 +1450,8 @@ const GUIDE_CONFIG = {
   {{ m.record_dialog_config(profiles, 'channel') }}
 };
 </script>
+<script type="application/json" id="guide-tags">{{ guide_tags | tojson }}</script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
 <script src="{{ url_for('static', filename='js/recording-player.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>

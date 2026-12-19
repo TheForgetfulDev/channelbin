@@ -1498,7 +1498,7 @@ def channel_detail(channel_id):
     # tag list and Layout state (under this page's keys - see the constants above). Both
     # breakpoints' dicts are rendered because which one applies is a media query the server
     # cannot see. All four reads are per-request, never per row.
-    from .guide import read_guide_layout
+    from .guide import read_guide_layout, guide_tags
     guide_window_days = max(1, int(cfg.get('sync', {}).get('epg_days_ahead', 3) or 3))
     tags = Tag.query.order_by(Tag.name).all()
     whatson_layout = read_guide_layout(cfg, WHATSON_LAYOUT_PREF_KEY)
@@ -1616,7 +1616,7 @@ def channel_detail(channel_id):
         score_failing=_score_failing(final_health_score, cfg),
         settings_view=_settings_view(),
         profiles=recording_profiles,  # _record_modal.html + GUIDE_CONFIG.profiles expect this name
-        tags=tags,
+        guide_tags=guide_tags(tags),
         guide_window_days=guide_window_days,
         whatson_layout=whatson_layout,
         whatson_layout_pref_key=WHATSON_LAYOUT_PREF_KEY,

@@ -491,14 +491,14 @@ def guide():
             rows.append({
                 'dom_id': obj.id, 'name': provider_lineups.shown_name(lineup_names, obj),
                 'logo_url': resolve_logo_url(obj, lineup_logo),
-                'account_color': obj.account.color, 'notes': obj.notes,
+                'notes': obj.notes,
                 'is_group': False, 'member_count': 0,
             })
         else:
             rows.append({
                 'dom_id': f'g{obj.id}', 'group_id': obj.id, 'name': obj.name,
                 'logo_url': resolve_logo_url(active),
-                'account_color': active.account.color, 'notes': None,
+                'notes': None,
                 'is_group': True, 'member_count': counts[obj.id].channels,
             })
     if not rows:
@@ -518,13 +518,14 @@ def guide():
     layout = read_guide_layout(cfg, GUIDE_LAYOUT_PREF_KEY)
     layout_mobile = read_guide_layout(cfg, GUIDE_LAYOUT_MOBILE_PREF_KEY, mobile=True)
 
-    # Where "Search all..." goes now the Extended Search modal is retired
+    # Where "Search whole guide" goes now the Extended Search modal is retired
     # (dev/changelog/416). Built through SearchState.to_params() rather than spelled in the
     # template, so this search's parameters have one speller across every entry point.
     from .channels import airing_search_url
 
-    return render_template('guide.html', rows=rows, accounts=accounts, profiles=profiles,
-                           tags=tags, guide_window_days=window_days, guide_layout=layout,
+    return render_template('guide.html', rows=rows, profiles=profiles,
+                           guide_tags=guide_tags(tags), guide_window_days=window_days,
+                           guide_layout=layout,
                            guide_layout_pref_key=GUIDE_LAYOUT_PREF_KEY,
                            guide_layout_mobile=layout_mobile,
                            guide_layout_mobile_pref_key=GUIDE_LAYOUT_MOBILE_PREF_KEY,
@@ -533,6 +534,22 @@ def guide():
                            # program on", so program titles only.
                            program_airings_url=airing_search_url(fields=('epg-title',)),
                            guide_check_url=_guide_check_url())
+
+
+def _filter_accounts():
+    """{account id: {name, provider}}: Filter's Account and Provider on a guide grid
+    (guide.js::buildProgramFilter), keyed on the id since two accounts may share a name.
+    `provider` is its provider's name, or None for an account on none. One query."""
+    from ..database import Provider
+    rows = (db.session.query(Account.id, Account.name, Provider.name)
+            .outerjoin(Provider, Account.provider_id == Provider.id).all())
+    return {aid: {'name': name, 'provider': prov} for aid, name, prov in rows}
+
+
+def guide_tags(tags):
+    """Filter's Tag values on a guide grid (guide.js::buildProgramFilter): every tag, so a
+    tag no program in the window carries can still be asked for."""
+    return [{'id': t.id, 'name': t.name, 'color': t.color} for t in tags]
 
 
 def _guide_check_url():
@@ -856,6 +873,12 @@ def epg_api():
     # A channel's own row is drawn under the name and logo a lineup gives it.
     lineup_names = provider_lineups.named(
         obj.provider_channel_id for kind, obj, _active in row_entries if kind == 'channel')
+    # Filter's Account and Provider match a channel row on every account that carries its
+    # stream, not only the lead carrier it is drawn as. One query.
+    from ..output_feed import carrier_accounts
+    row_carriers = carrier_accounts(list({
+        obj.provider_channel_id for kind, obj, _active in row_entries
+        if kind == 'channel' and obj.provider_channel_id is not None}), cfg)
     for kind, obj, active in row_entries:
         group = obj if kind == 'group' else None
         ch = active if group is not None else obj
@@ -952,11 +975,11 @@ def epg_api():
             'id': f'g{group.id}' if group is not None else ch.id,
             'name': display_name or ch.name,
             'logo_url': resolve_logo_url(ch, lineup_logo),
-            'account_color': ch.account.color,
-            # The mobile channel sheet names the owning account (13.10) - the account edge
-            # colour alone is only readable against the status-bar legend, which a sheet
-            # covers. Free: ch.account is already loaded for the colour on the line above.
+            # The mobile channel sheet names the owning account (13.10).
             'account_name': ch.account.name,
+            'account_id': ch.account_id,
+            'filter_account_ids': (sorted(row_carriers.get(ch.provider_channel_id)
+                                          or {ch.account_id}) if group is None else [ch.account_id]),
             # A group row pre-selects the group's default profile over the serving member's
             # own (dev/changelog/1117).
             'default_profile_id': default_profile.id if default_profile is not None else None,
@@ -1018,6 +1041,7 @@ def epg_api():
         'window_start': window_start.strftime('%Y-%m-%dT%H:%M:%S'),
         'window_end': window_end.strftime('%Y-%m-%dT%H:%M:%S'),
         'channels': result_channels,
+        'accounts': _filter_accounts(),
     }
     if want_schedules:
         payload['schedules'] = schedules_payload or {'records': group_records, 'rows': [],

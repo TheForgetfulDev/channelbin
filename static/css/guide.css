@@ -24,10 +24,12 @@
   position: sticky;
   top: var(--guide-topbarh, 0px);
   z-index: 70;
-  background: var(--bg1);
-  /* Full-bleed backdrop so grid rows scrolling under the sticky bar are covered even
-     though .main has horizontal padding. */
-  box-shadow: 0 0 0 12px var(--bg1);
+  background: var(--bg0);
+  padding-bottom: 10px;
+  /* A backdrop up and to the sides, so grid rows scrolling under the sticky bar are covered
+     even though .main has horizontal padding. Not below: a spread there painted over the
+     top of the sticky time header and cut the day line in half (dev/changelog/2116). */
+  box-shadow: 0 -12px 0 var(--bg0), -12px 0 0 var(--bg0), 12px 0 0 var(--bg0);
 }
 
 /* The same bar inside a card (channel detail's and the group page's What's On): it scrolls
@@ -54,10 +56,58 @@
 
 .guide-cluster-find { margin-left: auto; }
 
+/* The TV Guide's list bar (mockup 105, dev/changelog/2116): search first and wide, then
+   Layout, and the time buttons on a line of their own over the grid. A card's toolbar (a
+   channel's or a group's What's on) keeps its own order. */
+@media (min-width: 961px) {
+  .guide-toolbar:not(.guide-card-toolbar) { flex-wrap: wrap; row-gap: 10px; }
+  .guide-toolbar:not(.guide-card-toolbar) .guide-cluster-find { order: 0; flex: 1 1 520px; margin-left: 0; }
+  .guide-toolbar:not(.guide-card-toolbar) .guide-cluster-layout { order: 1; }
+  .guide-toolbar:not(.guide-card-toolbar) .guide-cluster-when { order: 2; flex-basis: 100%; }
+  .guide-toolbar:not(.guide-card-toolbar) .guide-search-wrap { flex: 1 1 auto; max-width: none; min-width: 320px; }
+  .guide-toolbar:not(.guide-card-toolbar) .timenav > button { font-size: var(--fs-lg); }
+  .guide-toolbar:not(.guide-card-toolbar) .timenav-readout { padding: 0 0.9rem !important; }
+}
+/* + Filter and its chips sit in the Find cluster, after the search box, and wrap onto a line
+   of their own. */
+.guide-fchips { display: contents; }
+.guide-fchips > .menu-wrap { order: 1; }
+.guide-cluster-find { flex-wrap: wrap; row-gap: 8px; }
+.guide-cluster-find .chip.active-filter { order: 2; }
+
+/* Shown only while a search or a filter is on: the way into the Programs search over every
+   channel (guide.js::syncSearchAll). */
+.guide-searchall {
+  order: 3; flex-basis: 100%; display: flex; align-items: center; gap: 8px;
+  font-size: var(--fs-sm); color: var(--text-muted);
+}
+.guide-searchall > .icon { width: 16px; height: 16px; }
+.guide-searchall a { margin-left: auto; white-space: nowrap; }
+
+/* The grid in one card, its status bar the card's foot (design/standard.md 4.7). clip, not
+   hidden: hidden makes a scroll container and the grid's header would stop sticking. */
+.guide-card {
+  background: var(--bg1);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: clip;
+}
+.guide-card .guide-head { border: 0; border-bottom: 1px solid var(--border-soft); border-radius: 0; }
+.guide-card .guide-head-vp, .guide-card .guide-channel-corner { border-radius: 0; }
+.guide-card .guide-body { border: 0; border-radius: 0; }
+.guide-card .guide-channel-col { background: var(--bg1); border-right-color: var(--border-soft); }
+.guide-card .guide-channel-row, .guide-card .guide-row { border-bottom-color: var(--border-soft); }
+.guide-card .guide-statusbar {
+  font-family: var(--font); font-size: var(--fs-xs); color: var(--text-muted);
+  padding: 10px 14px; border-top: 1px solid var(--border-soft);
+}
+.guide-card .guide-empty { border: 0; border-radius: 0; }
+.guide-empty-state .guide-empty-hint { margin: 12px 0 0; }
+
 /* A toolbar button's label, dropped at phone widths so the button becomes icon-only (13.3).
    The icon ships in the markup at every width and is hidden on desktop, so there is one
    button and one handler rather than a mobile duplicate. */
-.guide-icon { display: none; width: 16px; height: 16px; }
 .guide-btn-label { display: inline; }
 
 .guide-cluster-label {
@@ -356,137 +406,9 @@
   color: var(--text-muted);
 }
 
-/* ── Tag filter dropdown ─────────────────────────────────────────────────────── */
-
-.tag-filter-wrap {
-  position: relative;
-}
-
-#tag-filter-summary.has-value {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.tag-filter-panel {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 20;
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.6rem;
-  width: 220px;
-  max-width: calc(100vw - 2rem);
-  max-height: 60vh;
-  overflow-y: auto;
-  box-shadow: var(--shadow-pop);
-}
-
-.tag-filter-section + .tag-filter-section {
-  margin-top: 0.6rem;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--border);
-}
-
-.tag-filter-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--text-muted);
-  margin-bottom: 0.4rem;
-}
-
-.tag-filter-mode {
-  display: flex;
-  gap: 0.5rem;
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: normal;
-}
-
-.tag-filter-mode label {
-  display: flex;
-  align-items: center;
-  gap: 0.2rem;
-  cursor: pointer;
-}
-
-.tag-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.2rem 0;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.tag-filter-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-/* ── Duration filter dropdown ─────────────────────────────────────────────────
-   .dur-filter-panel also carries .tag-filter-panel for its position/background/border/
-   shadow - only the row layout below is new. Shared with the mobile sheet body
-   (openLengthSheet()), which reuses .dur-filter-row rather than a second set of rules. */
-
-#dur-filter-summary.has-value {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.dur-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.25rem 0;
-  font-size: 12.5px;
-}
-
-.dur-filter-row span {
-  flex: 0 0 84px;
-  color: var(--text-faint);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.dur-filter-row input,
-.dur-filter-row select {
-  flex: 1;
-  min-width: 0;
-  height: var(--ctl-h);
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  padding: 0 0.5rem;
-  font: inherit;
-  font-size: 13px;
-}
-
-/* Bottom of the panel/sheet, matching a modal footer's placement (DESIGN.md primary-action
-   placement rule) even though this control isn't a modal. Shared by the mobile sheet body,
-   which reuses this class rather than a second rule. */
-.dur-filter-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 0.5rem;
-  padding-top: 0.5rem;
-  border-top: 1px solid var(--border);
-}
-
-/* ── Status bar: counts + account legend (DESIGN.md 12.6 as amended) ─────────── */
-/* The legend is not optional decoration: account edge-colours on the channel rows are
-   meaningless without it, which is why it moved into the status bar rather than being
-   dropped when the guide was redesigned. Shared with mobile (13.8). */
+/* ── Status bar: the counts, the tag key and the health key (DESIGN.md 12.6) ─── */
+/* On the TV Guide it is the grid card's foot (.guide-card below). A row's left edge is its
+   health band, which its own score says, so there is no account key (dev/changelog/2116). */
 
 .guide-statusbar {
   display: flex;
@@ -678,42 +600,44 @@
   min-width: 0;
 }
 
-/* Sizing stays on the logo itself; the tile only gives a group row something to hang its
-   offset square off. An <img> is a replaced element and cannot carry a ::before, which is
-   why this wrapper exists at all. */
+/* The logo on its light tile (design/standard.md 4.22, mockup 105). A wide tile, not a
+   square: channel logos are wide (FOX SPORTS is about six to one), and a square left them a
+   few pixels tall. The logo keeps its own shape inside it. */
 .guide-logo-tile {
   display: flex;
+  align-items: center;
+  justify-content: center;
   position: relative;
   flex-shrink: 0;
   line-height: 0;
+  width: 56px;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  background: var(--logo-tile);
 }
 
 .guide-logo {
-  width: 30px;
-  height: 30px;
+  width: auto;
+  height: auto;
+  max-width: 48px;
+  max-height: 26px;
   object-fit: contain;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
+  flex: none;
 }
 
 .guide-logo-fallback {
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius-sm);
-  background: var(--bg3);
-  border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-muted);
-  flex-shrink: 0;
+  color: var(--on-logo-tile);
+  flex: none;
 }
 
 .guide-channel-name {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -750,9 +674,8 @@
    DESIGN-group-search-rows.md 5.2): a tint, a stacked logo tile, and a pill. Two
    deliberate divergences from the search's version:
 
-     * the search's inset 2px accent EDGE is dropped. The guide row's left edge is the
-       account colour and the status-bar legend reads it (13.5), so a second edge inside
-       it is noise, not a cue;
+     * the search's inset 2px accent EDGE is dropped. The guide row's left edge is its
+       health band (dev/changelog/2116), so a second edge inside it is noise, not a cue;
      * the tint stops at the channel column. .guide-row alongside it is a wall of program
        cells, and tinting those turns one row's identity into a band across the grid.
 
@@ -764,33 +687,6 @@
 /* Same specificity as .guide-channel-row:hover and later in the file, so without this a
    group row would be the one row in the guide that never acknowledges the pointer. */
 .guide-channel-row.is-group:hover { background: rgba(var(--accent-rgb), .13); }
-
-/* A shape difference rather than a colour one, which is what survives the mobile
-   mini-column and the 60px logo-only mode where the name is not rendered at all. The
-   square is isolated into the tile's own stacking context: a bare negative z-index falls
-   behind the ROW's background, and only shows through at all when that background happens
-   to be translucent. */
-.guide-logo-tile.is-grouplogo { isolation: isolate; }
-.guide-logo-tile.is-grouplogo::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  top: -4px;
-  width: 100%;
-  height: 100%;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg3);
-  z-index: -1;
-}
-/* The front tile has to be opaque or the square behind it reads through a logo with
-   transparency, and it needs its own outline or the pair reads as one smudged square.
-   --bg2 rather than the fallback's usual --bg3 for the same reason: two surfaces. */
-.is-grouplogo .guide-logo,
-.is-grouplogo .guide-logo-fallback {
-  background: var(--bg2);
-  border: 1px solid var(--border);
-}
 
 /* 11.1 keeps the guide on its compact .qbadge, so this is the existing badge given
    weight rather than a .badge promoted in from elsewhere. flex-shrink is pinned because
@@ -983,23 +879,33 @@
   height: calc(var(--guide-rowh) - 7px);
   top: 3px;
   border-radius: var(--radius-sm);
-  background: var(--bg3);
-  border: 1px solid var(--border);
+  background: var(--bg2);
+  border: 1px solid var(--border-soft);
   padding: 4px 0.5rem;
   cursor: pointer;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  /* Words start at the top of every cell, so titles line up across a row (mockup 105); a
+     placeholder cell keeps them centered (.is-dummy). */
+  justify-content: flex-start;
   gap: 1px;
   box-sizing: border-box;
   transition: background 0.1s, border-color 0.1s;
 }
 
 .guide-program:hover {
-  background: var(--border);
-  border-color: var(--text-muted);
+  background: var(--bg3);
+  border-color: var(--accent);
   z-index: 2;
+}
+/* While the recording chip is a cell field and comes first, a cell with no chip keeps its
+   line open (CELL_FIELD_HEIGHT.rec_status, 13px), so titles line up across a row. guide.js
+   sets .rec-room on the program rows. */
+.rec-room .guide-program:not(.is-dummy):not(:has(> .rec-badge))::before {
+  content: '';
+  display: block;
+  flex: 0 0 13px;
 }
 
 .guide-program.has-recording {
@@ -1183,6 +1089,7 @@
 .guide-program.is-dummy {
   opacity: 0.55;
   border-style: dashed;
+  justify-content: center;
 }
 
 .guide-program.is-dummy:hover {
@@ -1194,7 +1101,7 @@
    must change the other or rows clip. */
 .guide-program-title {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 18px;
   height: 18px;
   white-space: nowrap;
@@ -1396,9 +1303,6 @@
     text-overflow: ellipsis;
     max-width: 100%;
   }
-  /* The readout is the day picker's only trigger at this width, so it carries the app's
-     standard "this opens something" caret (mockup 20). */
-  .timenav-readout-caret { display: inline-block; font-size: 9px; color: var(--text-faint); }
   .timenav-readout-time { font-size: 11px; }
 
   /* Row 2 holds the filter, Tags, Length and the Layout button together. `flex-basis` must be 0, not
@@ -1406,8 +1310,8 @@
      several buttons - which fills the line and pushes the Layout cluster onto a row of its
      own. That is what `width: 100%` did before it, and what 13.3 says must not happen.
      Basis 0 makes it absorb whatever is left after the Layout button instead of demanding it first.
-     `flex-wrap: wrap` lets the buttons spill onto their own line under the search box if
-     Tags and Length are both present and don't fit beside it, rather than overflowing. */
+     `flex-wrap: wrap` lets + Filter and its chips spill onto their own line under the
+     search box when they don't fit beside it, rather than overflowing. */
   .guide-cluster-find {
     margin-left: 0;
     flex: 1 1 0;
@@ -1418,12 +1322,19 @@
   .guide-toolbar .guide-search-wrap { max-width: none; flex: 1 1 auto; min-width: 0; }
   /* The Layout button joins the Find row rather than claiming a third one (13.3). */
   .guide-cluster-layout { margin-left: 0; flex: 0 0 auto; }
+  /* A floor under the search box, so a filter chip wraps to the next line rather than
+     squeezing it; Layout stays on the search's line (mockup 105). */
+  .guide-toolbar .guide-cluster-find .guide-search-wrap { flex: 1 1 140px; min-width: 140px; }
+  .guide-cluster-find .chip.active-filter { flex: none; }
+  .guide-cluster-layout { align-self: flex-start; }
+  .toolbar #guide-filter-add { height: var(--ctl-h); }
+  .guide-searchall { flex-wrap: wrap; font-size: var(--fs-xs); }
+  .guide-searchall a { margin-left: 24px; }
   .guide-cluster-layout .guide-pop-wrap { display: flex; }
 
-  /* Icon-only Search all and Layout (13.3): the label is dropped, the MDI glyph shown. */
+  /* Icon-only Layout (13.3): the label is dropped. */
   .guide-btn-label { display: none; }
-  .guide-icon { display: block; }
-  #btn-airing-search, #btn-layout {
+  #btn-layout {
     padding-left: 0.6rem;
     padding-right: 0.6rem;
     display: inline-flex;
@@ -1434,10 +1345,7 @@
   /* 13.4: saved searches stay a dropdown anchored under the input, never chips. */
   .saved-search-dropdown { max-width: calc(100vw - 28px); }
   .guide-pop { right: auto; left: 0; max-width: calc(100vw - 32px); }
-  /* The Tags panel and the Layout popover are replaced by sheets here; the panel stays in
-     the DOM because the sheet writes through to its inputs, which remain the filter's one
-     source of state. */
-  .tag-filter-panel { display: none !important; }
+  /* The Layout popover is replaced by a sheet here. */
   #guide-layout-pop, #guide-daypicker { display: none !important; }
 
   /* ── Channel mini-column (13.5) ───────────────────────────────────────────
@@ -1456,11 +1364,8 @@
     position: relative;
     width: 100%;
   }
-  .guide-logo, .guide-logo-fallback {
-    width: 28px;
-    height: 28px;
-    flex: 0 0 28px;
-  }
+  .guide-logo-tile { width: 46px; height: 30px; }
+  .guide-logo { max-width: 40px; max-height: 22px; }
   .guide-channel-info { align-items: center; }
   .guide-channel-row .guide-channel-name {
     display: -webkit-box;
@@ -1503,10 +1408,6 @@
     margin-left: 0;
     flex: 1 1 100%;
     min-width: 0;
-  }
-  .tag-filter-panel {
-    right: auto;
-    left: 0;
   }
 }
 

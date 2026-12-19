@@ -30,7 +30,6 @@
    this bar lines up only because the bar carries the class. #}
 <div class="toolbar guide-toolbar" id="guide-toolbar">
   <div class="guide-cluster guide-cluster-when">
-    <span class="guide-cluster-label">When</span>
     {# One segmented control replaces the five near-duplicate nav buttons. Each button states
        its jump size and the chevrons point outward from the readout, so direction reads
        without a label. Hours abbreviate as `h`, never `hr` (12.2). #}
@@ -41,7 +40,7 @@
               data-tip="Back one hour&#10;Scrolls the grid 60 minutes earlier.">&lsaquo; 1h</button>
       <button type="button" class="timenav-readout tip-plain" id="guide-readout"
               data-tip="Visible window&#10;The day and time range currently on screen - it reads live from the grid's scroll position.&#10;Click to jump to a day.">
-        <span class="timenav-readout-day" id="guide-readout-day">Loading…</span>{{ icon('dropdown', 'timenav-readout-caret') }}
+        <span class="timenav-readout-day" id="guide-readout-day">Loading…</span>
         <span class="timenav-readout-time" id="guide-readout-time"></span>
       </button>
       <button type="button" data-nav="60" class="tip-plain"
@@ -55,8 +54,8 @@
     <div class="guide-pop guide-pop-left" id="guide-daypicker" hidden></div>
   </div>
 
+  {# Search first and wide, then + Filter and its chips (mockup 105, dev/changelog/2116). #}
   <div class="guide-cluster guide-cluster-find">
-    <span class="guide-cluster-label">Find</span>
     <div class="guide-search-wrap" id="guide-search-wrap">
       <input type="text" id="guide-search" class="search guide-search-input"
              placeholder="Filter visible…" autocomplete="off">
@@ -66,85 +65,13 @@
               title="Clear filter" aria-label="Clear filter">{{ icon('close') }}</button>
       <div class="saved-search-dropdown" id="guide-search-dropdown" style="display:none"></div>
     </div>
-    {% if tags %}
-    <div class="tag-filter-wrap" id="tag-filter-wrap">
-      <button type="button" class="btn btn-sm tip-plain" id="tag-filter-toggle"
-              data-tip="Tag filter&#10;Include or exclude programs by tag.&#10;Exclude always beats include - a program carrying an excluded tag is hidden no matter what.">
-        <span id="tag-filter-summary">Tags</span> {{ icon('dropdown') }}
-      </button>
-      <div class="tag-filter-panel" id="tag-filter-panel" style="display:none">
-        <div class="tag-filter-section">
-          <div class="tag-filter-section-header">
-            <span>Include</span>
-            <span class="tag-filter-mode">
-              <label><input type="radio" name="tag-filter-mode" value="any" checked> Any</label>
-              <label><input type="radio" name="tag-filter-mode" value="all"> All</label>
-            </span>
-          </div>
-          {% for tag in tags %}
-          <label class="tag-filter-row">
-            <input type="checkbox" class="tag-filter-include" value="{{ tag.id }}">
-            <span class="tag-filter-dot" style="background: {{ tag.color }}"></span>
-            {{ tag.name }}
-          </label>
-          {% endfor %}
-        </div>
-        <div class="tag-filter-section">
-          <div class="tag-filter-section-header"><span>Exclude</span></div>
-          {% for tag in tags %}
-          <label class="tag-filter-row">
-            <input type="checkbox" class="tag-filter-exclude" value="{{ tag.id }}">
-            <span class="tag-filter-dot" style="background: {{ tag.color }}"></span>
-            {{ tag.name }}
-          </label>
-          {% endfor %}
-        </div>
+    <div class="chips guide-fchips" id="guide-fchips">
+      <div class="menu-wrap">
+        <button class="chip chip-add" id="guide-filter-add" type="button" data-menu
+                data-tip="Filter&#10;Narrow the programs by tag, recording, marks, length, channel, account, provider or rating. Each filter you add becomes a chip: click it to change it, or its x to remove it.">{{ icon('add') }} Filter</button>
+        <div class="menu pop-left" id="guide-fmenu"></div>
       </div>
     </div>
-    {% endif %}
-    {# Program-length filter - unlike Tags above, always rendered: it has no configuration
-       dependency the way tags do. Same button+panel shape as Tags on purpose: a popover on
-       desktop, a sheet on mobile via guide.js's openLengthSheet(). #}
-    <div class="dur-filter-wrap" id="dur-filter-wrap">
-      <button type="button" class="btn btn-sm tip-plain" id="dur-filter-toggle"
-              data-tip="Program length&#10;Show only programs longer and/or shorter than a length you set. Leave a box empty to not bound that side.">
-        <span id="dur-filter-summary">Length</span> {{ icon('dropdown') }}
-      </button>
-      <div class="dur-filter-panel tag-filter-panel" id="dur-filter-panel" style="display:none">
-        <label class="dur-filter-row">
-          <span>Longer than</span>
-          <input type="number" min="0" inputmode="numeric" id="dur-filter-min" placeholder="e.g. 3">
-        </label>
-        <label class="dur-filter-row">
-          <span>Shorter than</span>
-          <input type="number" min="0" inputmode="numeric" id="dur-filter-max" placeholder="e.g. 30">
-        </label>
-        <label class="dur-filter-row">
-          <span>Unit</span>
-          <select id="dur-filter-unit">
-            <option value="hours" selected>hours</option>
-            <option value="minutes">minutes</option>
-          </select>
-        </label>
-        <div class="dur-filter-actions">
-          <button type="button" class="btn btn-sm" id="dur-filter-clear">Clear</button>
-        </div>
-      </div>
-    </div>
-    {# 12.2 as amended: a plain .btn, not .btn-primary - one primary per page, and that is
-       Manage channels in the header. At phone widths the label is swapped for the icon
-       (13.3) by CSS rather than by a second button, so there is still one control and one
-       handler. The glyph is the registry's `search` icon (app/icons.py) - never an emoji,
-       which renders in emoji color and ignores the theme. #}
-    {# A BUTTON and not an anchor, because it carries the filter box's live text with it -
-       an href rendered here would be frozen at page load. guide.js reads #guide-search and
-       appends `q=`; the base URL comes from the server, built through
-       SearchState.to_params(), so `q` is the one parameter spelled in JS (dev/changelog/416). #}
-    <button class="btn btn-sm tip-plain" id="btn-airing-search"
-            aria-label="Search all EPG data"
-            data-airing-search-url="{{ airing_search_url }}"
-            data-tip="Search all EPG data&#10;The filter box only narrows what is already on screen. This opens the Airings search, which searches every program on every channel, including channels not in your guide.">{{ icon('search', 'guide-icon') }}<span
-        class="guide-btn-label">Search all…</span></button>
   </div>
 
   {# Everything that changes what the guide shows lives in here (12.3) - no boolean toggle
@@ -190,6 +117,12 @@
       </div>
     </div>
   </div>
+  {# Shown only while a search or a filter is on: the search box narrows what the guide
+     holds, and this is the way into the Programs search over every channel. guide.js adds
+     the box's words as `q`; the base is built through SearchState.to_params()
+     (dev/changelog/416). #}
+  <div class="guide-searchall" id="guide-searchall" data-url="{{ airing_search_url }}"
+       data-scope="guide" hidden></div>
 </div>
 
 {# Grid (DESIGN.md 12.6). The PAGE scrolls vertically and only .guide-program-area scrolls
@@ -197,6 +130,8 @@
    to it by guide.js. Wrapping the whole grid in an internal scroll region would compute
    overflow-y to auto, create a scrollport and break viewport-sticky - scroll-trapping was
    rejected explicitly. #}
+{# The grid in one card, its status bar the card's foot (design/standard.md 4.7). #}
+<section class="guide-card" id="guide-card">
 <div class="guide-outer">
   <div class="guide-head" id="guide-head">
     <div class="guide-channel-corner">
@@ -206,7 +141,7 @@
       <button type="button" class="guide-sort-btn tip-plain" id="guide-sort-btn"
               data-tip="Sort channels&#10;Choose what the channel list is ordered by. Pick the active field again to reverse the direction.">
         {# The trailing caret is the app's standard "this opens a menu" chrome (the dropdown icon,
-           9px muted, as on the Tags button); the direction arrow next to it is the ACTIVE
+           9px muted, as on the Layout button); the direction arrow next to it is the ACTIVE
            SORT indicator (10.3's convention). They are adjacent, so the size and color
            difference is what keeps them from reading as one doubled arrow. #}
         Channel <span class="guide-sort-field" id="guide-sort-field"></span><span class="guide-sort-arrow" id="guide-sort-arrow"></span> {{ icon('dropdown') }}
@@ -232,14 +167,11 @@
       <div class="guide-channel-row{% if row.is_group %} is-group{% endif %}"
            data-channel-id="{{ row.dom_id }}"
            data-guide-order="{{ loop.index0 }}"
-           {% if row.is_group %}data-group-id="{{ row.group_id }}"{% endif %}
-           style="border-left-color: {{ row.account_color }}">
+           {% if row.is_group %}data-group-id="{{ row.group_id }}"{% endif %}>
         <div class="guide-channel-top">
-          {# The tile wraps the logo so a group row can hang an offset square off it. A
-             group row draws its logo from whichever member is currently serving it, so a
-             group and one of its own members - both legal guide rows at once - show the
-             SAME image; the shape is what separates them (dev/changelog/856). #}
-          <span class="guide-logo-tile{% if row.is_group %} is-grouplogo{% endif %}">
+          {# The logo on its light tile (design/standard.md 4.22). A group's logo carries no
+             mark: the group badge under its name says it (dev/changelog/2116). #}
+          <span class="guide-logo-tile">
             {% if row.logo_url %}
             <img src="{{ row.logo_url }}" class="guide-logo" alt="" width="30" height="30"
                  onerror="this.style.opacity=0">
@@ -291,27 +223,26 @@
    references to, so clearing the filter could never restore the guide. #}
 <div class="guide-empty" id="guide-empty" hidden>
   No programs match the current filter.
-  <span class="guide-empty-sub">Clear the text filter or the tag filter to bring the guide back.</span>
+  <span class="guide-empty-sub">Clear the search or the filters to bring the guide back, or search the whole guide from the line above.</span>
 </div>
 
-{# 12.6 as amended: counts AND the account legend. Account edge-colours on channel rows are
-   meaningless without the legend, which is why it is not optional here. #}
+{# The card's foot: the counts, the key to the matched-tag dots, and on a phone the key to the
+   health dots. A row's left edge is its health band, which its own score badge says, so
+   there is no account key (dev/changelog/2116). #}
 <div class="guide-statusbar">
   <span id="guide-sb-counts"></span>
+  {# Written by guide.js::renderTagKey from the tags on programs in view, while the tag dots
+     are on: the dots are otherwise identifiable only by hovering them. #}
+  <span class="guide-sb-legend" id="guide-sb-tagkey"></span>
   {# Phone width only (guide.css): the key for the channel column's health dots, written by
      guide.js::renderHealthKey from the bands actually on screen. Empty is the nothing-active
      state. #}
   <span class="guide-sb-legend guide-sb-healthkey" id="guide-sb-healthkey"></span>
-  <span class="guide-sb-legend">
-    {% for acc in accounts %}
-    <span class="guide-legend-item">
-      <span class="guide-legend-dot" style="background: {{ acc.color }}"></span>
-      {{ acc.name }}
-    </span>
-    {% endfor %}
-  </span>
 </div>
+</section>
 
+{# Filter's Tag values (static/js/guide.js::buildProgramFilter). #}
+<script type="application/json" id="guide-tags">{{ guide_tags | tojson }}</script>
 {% include "_record_modal.html" %}
 {% endblock %}
 
@@ -346,6 +277,7 @@ const MANUAL_RECORD_CONFIG = {
   recDetailUrlBase: '/recordings/',
 };
 </script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
