@@ -416,6 +416,10 @@ class ComparePageTests(_Fixture):
         self.assertIn('class="badge b-sched">Mostly the same<', sources)
         self.assertIn('class="toolbar list-bar"', sources)
         self.assertEqual(html.count('<table class="tbl pcard gc-day-tbl">'), 1)
+        # dev/docs/BUGS.md 2026-12-18 09:45 PM: the descriptions took the width and folded a
+        # difference's words into a column three or four lines tall.
+        self.assertIn('<th class="gc-diff-col">Difference</th>', html)
+        self.assertIn('.gc-day-tbl th.gc-diff-col { width: 28%; }', html)
         day = html[html.index('gc-day-tbl'):]
         self.assertIn(f'<span class="pc-fact-k">{self.ext.name}</span>', day)
         self.assertIn('class="badge b-warn">Differs</span> <span class="gc-diff-text">Different program</span>', day)

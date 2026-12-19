@@ -99,8 +99,8 @@
       <tbody>
         {% for e in upcoming %}
         <tr>
-          <td>{{ e.start_time | local_time }}</td>
-          <td>{{ e.stop_time | local_time }}</td>
+          <td class="cell-time">{{ e.start_time | local_time }}</td>
+          <td class="cell-time">{{ e.stop_time | local_time }}</td>
           <td class="pc-main row-main">
             <div class="row-name">{{ e.title }}</div>
             {% if e.sub_title %}<div class="row-note">{{ e.sub_title }}</div>{% endif %}
@@ -150,7 +150,7 @@
             <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></div>
             <div class="pc-only row-sub">Starts {{ r.start_time | local_time }}</div>
           </td>
-          <td>{{ r.start_time | local_time }}</td>
+          <td class="cell-time">{{ r.start_time | local_time }}</td>
         </tr>
         {% endfor %}
       </tbody>
