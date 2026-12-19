@@ -837,21 +837,66 @@ def _health_checks_for_channel(channel):
     return enrolled
 
 
-# Reorderable/hideable sections of the channel detail page, in default order
-# (dev/changelog/341 - mockup 16's order). The header, status bar and the Recovery
-# card are deliberately NOT in this set: they are alert-style chrome that must always
-# render, the same rule the group page applies to its warning banners.
-CHANNEL_DETAIL_SECTIONS = ('health', 'settings', 'games', 'whatson', 'guide', 'timeline',
-                           'carriers', 'url', 'recordings', 'tests')
-
-#: The cards Customize this page arranges: Overview's. A card on another tab always shows
+#: The cards Customize this page arranges: Overview's, in the order a phone draws them (mockup
+#: 102). A desktop reads the same order inside each column. A card on another tab always shows
 #: there, whatever a layout saved when the page was one column hid (dev/changelog/2100).
-CHANNEL_OVERVIEW_SECTIONS = ('health', 'games', 'whatson')
+CHANNEL_OVERVIEW_SECTIONS = ('health', 'whatson', 'games', 'inguide', 'setsum', 'recent')
+CHANNEL_OVERVIEW_COLS = {'health': 'main', 'whatson': 'main', 'games': 'main',
+                         'inguide': 'side', 'setsum': 'side', 'recent': 'side'}
+CHANNEL_OVERVIEW_NAMES = {'health': 'Health and latest test', 'whatson': "What's on",
+                          'games': 'Kept off games', 'inguide': 'In the guide and your groups',
+                          'setsum': 'Settings', 'recent': 'Recent activity'}
+CHANNEL_OVERVIEW_LAYOUT_PREF = 'channel_overview_layout'
+#: The one-page layout Overview replaces, one for every device, and the Overview card each old
+#: section became. Its order is not carried: the cards sit in two columns now.
+_OLD_CHANNEL_LAYOUT_PREF = 'channel_detail_sections'
+_OLD_CHANNEL_CARDS = {'health': 'health', 'games': 'games', 'whatson': 'whatson',
+                      'settings': 'setsum', 'timeline': 'recent'}
+#: How many entries Overview's Recent activity shows; History has them all.
+RECENT_ACTIVITY_SHOWN = 5
+#: Which view of the Settings tab a person last chose, Basic or Advanced.
+CHANNEL_SETTINGS_VIEW_PREF = 'channel_detail_settings_view'
 #: The channel page's tabs, each its own address (?tab=), in the strip's order (mockup 102).
 CHANNEL_PAGE_TABS = ('overview', 'guide', 'history', 'accounts', 'settings')
 #: A link into the channel's history (a chip, a page of the timeline or of the tests) opens the
 #: History tab, where those live.
 _HISTORY_ARGS = ('hist', 'timeline_page', 'timeline_per_page', 'page', 'per_page')
+
+def _carried_channel_overview():
+    """The Overview a person starts on before they arrange it: the default order, with the cards
+    they had hidden on the one-page layout hidden, or None when they never arranged that page."""
+    from .recordings import read_section_pref
+    old = read_section_pref(_OLD_CHANNEL_LAYOUT_PREF)
+    if old is None:
+        return None
+    hidden = old.get('hidden') if isinstance(old.get('hidden'), list) else []
+    gone = {_OLD_CHANNEL_CARDS[k] for k in hidden if k in _OLD_CHANNEL_CARDS}
+    return {'order': list(CHANNEL_OVERVIEW_SECTIONS),
+            'hidden': [s for s in CHANNEL_OVERVIEW_SECTIONS if s in gone]}
+
+
+def channel_overview_layout() -> dict:
+    """Overview's layout for Customize this page and its first paint (design/standard.md 4.4).
+    Every card is named whether or not this channel draws it (Kept off games only while an answer
+    stands), so a layout saved on one channel keeps its place for the card on another."""
+    from ..section_layout import page_layout
+    return page_layout(CHANNEL_OVERVIEW_LAYOUT_PREF, CHANNEL_OVERVIEW_SECTIONS, CHANNEL_OVERVIEW_COLS,
+                       CHANNEL_OVERVIEW_NAMES, carried=_carried_channel_overview)
+
+
+def _score_failing(score, cfg):
+    """Whether a channel's score is in a band Settings counts as failing, the line the app draws
+    everywhere else: a passed last test over such a score is not called Healthy."""
+    from ..health_bands import band_for, band_is_failing, resolve_bands
+    return score is not None and band_is_failing(band_for(score, resolve_bands(cfg)), cfg)
+
+
+def _settings_view():
+    """Basic or Advanced: the view of the Settings tab a person last chose."""
+    from ..database import UserPref
+    pref = db.session.get(UserPref, CHANNEL_SETTINGS_VIEW_PREF)
+    return 'advanced' if pref is not None and pref.value == '"advanced"' else 'basic'
+
 
 #: How many of a provider channel's carriers the channel page lists. One stream is one row
 #: per account in the usual case, but a playlist can name one stream hundreds of times (a
@@ -1175,8 +1220,6 @@ def update_provider_channel_notes(pc_id):
 
 @channels_bp.route('/channels/<int:channel_id>')
 def channel_detail(channel_id):
-    from ..database import UserPref
-
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         abort(404)
@@ -1285,8 +1328,9 @@ def channel_detail(channel_id):
     # a chip's count is the whole timeline's and the pages are of what the chip keeps.
     timeline_hist = history_filter.pick(request.args.get('hist'), history_filter.TIMELINE_FILTERS)
     timeline_hist_qs = f'&hist={timeline_hist}' if timeline_hist != history_filter.ALL else ''
+    every_timeline_entry = _build_channel_timeline(channel_id)
     timeline_chips, all_timeline_entries = history_filter.apply(
-        _build_channel_timeline(channel_id),
+        every_timeline_entry,
         lambda e: e.get('bucket') or history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
         history_filter.TIMELINE_FILTERS, timeline_hist,
         lambda key: url_for('channels.channel_detail', channel_id=channel_id,
@@ -1320,15 +1364,11 @@ def channel_detail(channel_id):
     # Groups and health checks are two distinct things, so the header shows two chip
     # kinds rather than one "memberships" pile (dev/changelog/323).
     health_checks = _health_checks_for_channel(channel)
-    # The guide-check enrollment switch in the Settings modal flips Channel.test_enabled
+    # The guide-check switch on the Settings tab flips Channel.test_enabled
     # through the system job's own toggle route, so the page needs that job's id whenever
     # the channel is in the guide (enrolled or not - turning it back on needs it too).
     system_job = OnDemandTestJob.query.filter_by(is_system=True).first()
     guide_check_job_id = system_job.id if (system_job is not None and channel.in_guide) else None
-
-    # Per-user section layout (order + hidden), server-side so it follows the user across
-    # browsers - the generic user-prefs row the group page already uses (DESIGN.md 3.11).
-    sec_pref = db.session.get(UserPref, 'channel_detail_sections')
 
     # The answers keeping it off games, and a -100 or a hide set from the stop-using dialog
     # (dev/changelog/1889). None when nothing stands, and then the card is not drawn.
@@ -1485,8 +1525,10 @@ def channel_detail(channel_id):
             cfg.get('channel_testing', {}), health_check_profiles),
         tester_status=tester_status,
         guide_check_job_id=guide_check_job_id,
-        sections=list(CHANNEL_OVERVIEW_SECTIONS),
-        section_pref=json.loads(sec_pref.value) if sec_pref and sec_pref.value else None,
+        layout=channel_overview_layout(),
+        recent_entries=every_timeline_entry[:RECENT_ACTIVITY_SHOWN],
+        score_failing=_score_failing(final_health_score, cfg),
+        settings_view=_settings_view(),
         profiles=recording_profiles,  # _record_modal.html + GUIDE_CONFIG.profiles expect this name
         tags=tags,
         guide_window_days=guide_window_days,
@@ -2292,9 +2334,8 @@ def update_channel_pace_realtime(channel_id):
 @channels_bp.route('/channels/<int:channel_id>/health-adjustment', methods=['POST'])
 @retry_on_locked()
 def update_health_adjustment(channel_id):
-    """JSON since the channel-detail revamp - the offset is edited in that page's
-    Settings modal, which posts alongside the notes and default-profile endpoints
-    rather than through a form-post-and-redirect of its own."""
+    """JSON: the offset and its reason are rows of the channel page's Settings tab, each saved
+    as it changes (dev/changelog/2101), beside the notes and default-profile endpoints."""
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return jsonify({'error': 'Channel not found'}), 404

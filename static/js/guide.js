@@ -550,6 +550,19 @@ function applyChannelColumnStyle() {
 // back in any order, so only the newest request's answer is drawn. Drawing whichever came
 // last put a just-cancelled recording back in its cell (dev/docs/BUGS.md 2026-11-16).
 let _gridRequest = 0;
+// A grid first drawn while it had no width (a channel page opened on another of its tabs):
+// nothing on it was measured and it never scrolled to now, so the page's `guide:shown` event
+// draws it again the first time it shows.
+let _drawnHidden = false;
+document.addEventListener('guide:shown', () => {
+  if (!_drawnHidden) return;
+  _drawnHidden = false;
+  measureTopBarHeight();
+  measureToolbarHeight();
+  renderGuide();
+  scrollToNow();
+  updateReadout();
+});
 
 function fetchAndRender() {
   // No-op on pages that embed only the search/record modals, not the guide grid
@@ -581,6 +594,7 @@ function fetchAndRender() {
       // re-reads its program from the new data rather than going on showing the old state.
       document.dispatchEvent(new CustomEvent('guide:data'));
       if (isInitial) {
+        if (area && !area.clientWidth) _drawnHidden = true;
         scrollToNow();
       } else {
         if (area) area.scrollLeft = savedScroll;
@@ -3464,6 +3478,8 @@ document.addEventListener('DOMContentLoaded', function () {
       applyBreakpoint();
       renderGuide();
       scrollToNow();
+      const area = document.getElementById('guide-program-area');
+      if (area && !area.clientWidth) _drawnHidden = true;
     });
     window.addEventListener('resize', () => {
       measureTopBarHeight();

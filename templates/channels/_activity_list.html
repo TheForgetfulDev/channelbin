@@ -9,18 +9,29 @@
     Context in: entries (as _timeline.html documents them), show_source, and optionally
     in_progress_test_id. A test or a recording carries its own status as the chip; every
     other entry is a Change, or a Problem when its kind is a failure, so the label that
-    names it is the row's name and is never cut short inside a chip. #}
+    names it is the row's name and is never cut short inside a chip.
+
+    `lead='icon'` is a channel page's form (mockup 102): each row leads with its kind's icon in
+    the tone of its timeline dot as the mockup drew it, and a test, a recording or a play keeps
+    its status chip after its name. `compact` leaves the score breakdown out (Overview's Recent
+    activity). #}
 {% from 'channels/_timeline_kinds.html' import ch_dot %}
 {% import '_macros.html' as am %}
 {% import '_iptv_output_parts.html' as aop %}
+{% set icon_lead = lead is defined and lead == 'icon' %}
+{#- A dot's tone as an icon tile's (_timeline_kinds.html names the dots), and each kind's icon. -#}
+{% set tile_tone = {'done': 'green', 'start': 'blue', 'failed': 'red', 'aborted': 'amber',
+                    'stopped': 'amber', 'paused': 'violet', 'scheduled': 'teal', 'neutral': 'teal'} %}
+{% set kind_icon = {'test': 'test', 'copy_observation': 'test', 'recording': 'recordings',
+                    'recording_event': 'recordings', 'play': 'preview',
+                    'channel_event': 'edit-recording', 'group_event': 'edit-recording'} %}
 <ul class="act-list">
   {% for entry in entries %}
   {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
                              and in_progress_test_id and entry.obj.id == in_progress_test_id %}
   {% set tone = ch_dot.get(entry.obj.event_type if entry.kind in ('recording_event', 'channel_event', 'group_event') else '', 'neutral') %}
   {% set src %}{% if show_source and entry.source %}{% if entry.source_url %}<a href="{{ entry.source_url }}">{{ entry.source }}</a>{% else %}{{ entry.source }}{% endif %}{% endif %}{% endset %}
-  <li class="act-row">
-    <span class="act-lead">
+  {% set chip -%}
       {%- if entry.kind == 'test' %}
         {%- if test_in_progress %}{{ am.status_badge('b-running', 'Running') }}
         {%- else %}{{ am.status_badge(entry.obj | test_status_badge, entry.obj | test_status_label) }}{% endif %}
@@ -37,10 +48,22 @@
       {%- else %}
         {{- am.status_badge('b-neutral', 'Change') }}
       {%- endif -%}
+  {%- endset %}
+  {% set after_name %}{% if icon_lead and entry.kind in ('test', 'recording', 'copy_observation', 'play') %} {{ chip }}{% endif %}{% endset %}
+  {#- duplicated from channels/_timeline.html - the dot's key, read here for the icon's tone;
+      _timeline.html goes when History's Activity moves onto these rows. -#}
+  {% set dot_key = 'test:IN_PROGRESS' if test_in_progress else
+       ((entry.kind ~ ':' ~ entry.obj.status) if entry.kind in ('test', 'recording')
+        else ('play:' ~ entry.play.state) if entry.kind == 'play'
+        else 'copy_observation' if entry.kind == 'copy_observation' else entry.obj.event_type) %}
+  <li class="act-row">
+    <span class="act-lead">
+      {%- if icon_lead %}{{ am.icon_tile(kind_icon.get(entry.kind, 'edit-recording'), tile_tone.get(ch_dot.get(dot_key, 'neutral'), 'teal')) }}
+      {%- else %}{{ chip }}{% endif -%}
     </span>
     <div class="row-main">
       {% if entry.kind == 'test' %}
-      <div class="row-name">{% if src | trim %}{{ src }}{% else %}Health test{% endif %}</div>
+      <div class="row-name">{% if src | trim %}{{ src }}{% else %}Health test{% endif %}{{ after_name }}</div>
       <div class="row-sub">
         {% if src | trim %}<span>Health test</span>{% endif %}
         <span>score {{ entry.obj.quality_score if entry.obj.quality_score is not none else '-' }}
@@ -49,13 +72,13 @@
             checks its own recordings ran (dev/changelog/790). #}
         {% if entry.run_label %}<span>{{ entry.run_label }}</span>{% endif %}
       {% elif entry.kind == 'recording' %}
-      <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=entry.obj.id) }}">{{ entry.obj.name }}</a></div>
+      <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=entry.obj.id) }}">{{ entry.obj.name }}</a>{{ after_name }}</div>
       <div class="row-sub">
         <span>Recording</span>
         {% if src | trim %}<span>on {{ src }}</span>{% endif %}
         {% if entry.obj.health_quality_score is not none %}<span>score {{ entry.obj.health_quality_score }}</span>{% endif %}
       {% elif entry.kind == 'copy_observation' %}
-      <div class="row-name">Counted from another copy of this stream</div>
+      <div class="row-name">Counted from another copy of this stream{{ after_name }}</div>
       <div class="row-sub">
         <span>{{ entry.label }}</span>
         <a href="{{ url_for('channels.channel_detail', channel_id=entry.copy_channel_id) }}">Open that copy</a>
@@ -63,7 +86,7 @@
       {#- A channel's own stretch of an IPTV output play (output_feed_view.channel_plays(),
           dev/changelog/2020), in the words _timeline.html uses. #}
       {% set p = entry.play %}
-      <div class="row-name">{{ p.name }}</div>
+      <div class="row-name">{{ p.name }}{{ after_name }}</div>
       <div class="row-sub">
         <span>IPTV output play</span>
         {{ aop.play_account(p.leg.account) }}{{ aop.login_host(p.leg.login, p.leg.host) }}
@@ -92,7 +115,7 @@
         {% for l in entry.channel_links %}<span><a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}</span>{% endfor %}
       </div>
       {% endif %}
-      {% include 'channels/_timeline_breakdown.html' %}
+      {% if not (compact is defined and compact) %}{% include 'channels/_timeline_breakdown.html' %}{% endif %}
     </div>
     <span class="act-when">{{ entry.ts | local_time }}</span>
   </li>

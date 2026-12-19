@@ -14,27 +14,41 @@
     el.style.display = msg ? '' : 'none';
   }
 
-  // ── Section layout (order + hidden), persisted server-side ────────────────
-  // Same mechanism as the group page: a generated stylesheet keyed on [data-section]
-  // over a flex column, so nothing in the page's DOM is moved or rebuilt.
+  // ── Customize this page (design/standard.md 4.4): Overview's cards, a desktop and a phone
+  //    each their own layout, a desktop's in two columns. The server drew the first paint with
+  //    the same rules (#cd-layout-first), which this takes over from. The live refresh swaps
+  //    whole cards and they keep their place (the layout is a stylesheet), so a swap only puts
+  //    a card's tool strip back while someone is arranging.
+  const LAY = readBootJson('cd-layout-data');
+  const layoutHost = byId('cd-layout');
+  let sectionLayout = null;
+  if (LAY && layoutHost) {
+    sectionLayout = initSectionLayout({
+      config: { sections: LAY.sections, sectionCols: LAY.cols, sectionPref: LAY.pref,
+        sectionPrefPhone: LAY.pref_phone },
+      saveUrl: `/api/user-prefs/${LAY.key}`,
+      names: LAY.names,
+      perDevice: true,
+      barBefore: layoutHost,
+    });
+    const first = byId('cd-layout-first');
+    if (first) first.remove();
+  }
+  // Every card hidden is a state Customize can reach, so it gets a real answer.
+  function allHidden() {
+    const note = byId('cd-allhidden');
+    if (!note || !layoutHost) return;
+    const cards = [...layoutHost.querySelectorAll('[data-section]')];
+    note.hidden = !cards.length || cards.some((c) => getComputedStyle(c).display !== 'none');
+  }
+  document.addEventListener('click', () => setTimeout(allHidden, 0));
+  allHidden();
 
-  // Overview's cards only (CHANNEL_OVERVIEW_SECTIONS): a card on another tab has no rule, so
-  // a card hidden when the page was one column still shows on its tab.
-  const SEC_NAMES = { health: 'Channel Health', games: 'Kept off games', whatson: "What's On" };
-  const sectionLayout = initSectionLayout({
-    config: C,
-    saveUrl: C.urls.sectionPref,
-    names: SEC_NAMES,
-    note: 'Arranges the cards on Overview. The header, the banners, Replacement available and the other tabs always show.',
-  });
-
-  // ── Settings bar + modal ──────────────────────────────────────────────────
-  // The chips and the modal read the same state object, so a chip can never show a
-  // value the modal would disagree with.
-
+  // ── The Settings tab (design/standard.md 4.14, mockup 102): a Settings list, each setting
+  //    saved as it changes, with a toast; a refused save puts the control back. The rows read
+  //    one state object, which a save updates only once the server took it.
   const state = {
     profileId: C.defaultProfileId,
-    profileName: C.defaultProfileName,
     adjustment: C.healthAdjustment,
     healthNote: C.healthNote,
     notes: C.notes,
@@ -42,209 +56,227 @@
     paceRealtime: C.paceRealtime,
     checks: (C.healthChecks || []).slice(),
   };
+  const settingsCard = byId('cd-settings');
+  let setView = settingsCard && settingsCard.dataset.view === 'advanced' ? 'advanced' : 'basic';
 
-  function enrollmentValue() {
-    if (!state.checks.length) return 'Not enrolled';
-    return state.checks.length === 1 ? state.checks[0] : `${state.checks.length} checks`;
-  }
+  const setBlock = (key, title, tier, rows, note = '') => `<div class="set-block" data-set-block="${key}" data-tier="${tier}">` +
+    `<div class="band"><span class="band-name">${escHtml(title)}</span>${note ? `<span class="band-note">${escHtml(note)}</span>` : ''}` +
+    `<span class="band-n"></span></div>${rows}</div>`;
+  const paceOf = (v) => (v === null ? 'default' : (v ? 'on' : 'off'));
 
-  // null follows ffmpeg.pace_realtime in Settings, so the chip names the default it follows.
-  function paceValue() {
-    if (state.paceRealtime === null) return `Default (${C.paceRealtimeDefault ? 'on' : 'off'})`;
-    return state.paceRealtime ? 'On' : 'Off';
-  }
+  const checksRow = () => settingRow({
+    id: 'checks', tier: 'basic', label: 'Health checks',
+    desc: state.checks.length
+      ? `Tested by ${state.checks.map((n) => `<strong>${escHtml(n)}</strong>`).join(', ')}. A check's own page says which channels it tests.`
+      : 'No health check tests this channel on a schedule, so a change at the provider would not be caught by itself.',
+    control: '<button type="button" class="btn btn-sm" data-act="create-check">Create a check&hellip;</button>',
+  });
 
-  // `note` is the one-line "what is this setting" the mobile list row shows under the label
-  // (mockup 20). Desktop's chip hides it in CSS rather than a second item list, so the two
-  // arrangements cannot drift into describing different settings.
-  function settingItems() {
-    return [
-      { focus: 'profile', label: 'Profile', value: state.profileName || 'None',
-        note: 'Pre-selected when scheduling from the guide',
-        tip: 'The recording profile pre-selected when you schedule this channel from the guide. It can still be changed per recording.' },
-      { focus: 'pace', label: 'Read at play speed', value: paceValue(),
-        note: 'Record no faster than the stream plays',
-        tip: 'Whether recordings read this stream at real-time speed, the way a video player does. Can help a provider that sends the same buffered video again after a read timeout, but when a feed keeps dropping it loses video at each reconnect.' },
-      { focus: 'health', label: 'Score adjustment',
-        value: state.adjustment ? (state.adjustment > 0 ? `+${state.adjustment}` : String(state.adjustment)) : 'None',
-        note: 'Nudges the computed score',
-        tip: 'Nudges the computed health score up or down (-100 to +100). The adjusted score is what ranks this channel against the others in its group.' },
-      { focus: 'enroll', label: 'Testing', value: enrollmentValue(),
-        note: 'Health checks that test this channel on a schedule',
-        tip: 'Which health checks test this channel on a schedule.' },
-      { focus: 'notes', label: 'Notes', value: state.notes ? 'Note added' : 'None',
-        note: 'Freeform notes about this channel',
-        tip: 'Your own notes about this channel.' },
-    ];
-  }
-
-  function renderSettingsBar() {
-    byId('cd-setbar').innerHTML = settingItems().map(it => {
-      const inner = '<span class="gd-chip-main">' +
-                    `<span class="gd-chip-lbl">${escHtml(it.label)}</span>` +
-                    `<span class="gd-chip-note">${escHtml(it.note)}</span></span>` +
-                    `<span class="gd-chip-val">${escHtml(it.value)}</span>`;
-      const tip = `${escHtml(it.label)}.&#10;${escHtml(it.tip)} Click to change it.`;
-      return `<button type="button" class="gd-chip tip-plain" data-act="settings" data-focus="${it.focus}"` +
-             ` data-tip="${tip}">${inner}</button>`;
-    }).join('');
-  }
-
-  function openSettingsModal(focus) {
-    const body = document.createElement('div');
-    const profileOpts = ['<option value="">None (use global defaults)</option>'].concat(
-      C.profiles.map(p => `<option value="${p.id}"${p.id === state.profileId ? ' selected' : ''}>${escHtml(p.name)}</option>`)
-    ).join('');
-
-    let h = '';
-    h += `<fieldset class="gd-fset${focus === 'profile' || focus === 'pace' ? ' hi' : ''}"><div class="gd-fset-head">Recording</div>`;
-    h += fieldRow({
-      label: 'Default recording profile',
-      meta: 'Pre-selected when scheduling a recording for this channel from the TV Guide. It can still ' +
-        'be changed per recording in the record modal.',
-      control: `<select id="cd-profile">${profileOpts}</select>`,
-    });
-    const paceOpts = [
-      ['default', `Default (${C.paceRealtimeDefault ? 'on' : 'off'})`],
-      ['on', 'On'],
-      ['off', 'Off'],
-    ];
-    const paceSel = state.paceRealtime === null ? 'default' : (state.paceRealtime ? 'on' : 'off');
-    h += fieldRow({
-      label: 'Read at play speed',
-      meta: 'Record no faster than the stream plays, the way a video player does. Most channels record ' +
-        'the same either way; it helps a provider that answers every reconnect by sending its buffered ' +
-        'video again. Default follows the setting in Settings. With Default and that setting off, a ' +
-        'recording still switches this on by itself when the replay pattern shows up; Off stops that too.',
-      control: `<select id="cd-pace">${paceOpts.map(([v, l]) =>
-        `<option value="${v}"${v === paceSel ? ' selected' : ''}>${l}</option>`).join('')}</select>`,
-    });
-    h += '</fieldset>';
-
-    h += `<fieldset class="gd-fset${focus === 'health' ? ' hi' : ''}"><div class="gd-fset-head">Health</div>`;
-    h += fieldRow({
-      label: 'Manual score adjustment',
-      meta: 'Nudges the computed score up or down (-100 to +100). The adjusted score is what ranks this ' +
-        'channel against the other channels in its group. It applies to this account\'s copy only; ' +
-        'the other settings here are the channel\'s on every account.',
-      control: `<input type="number" id="cd-adjust" min="-100" max="100" step="1" name="adjustment" value="${state.adjustment}">`,
-    });
-    h += fieldRow({
-      label: 'Reason',
-      meta: 'Optional - why the score was nudged. Shown under the score on this page.',
-      wide: true,
-      control: `<input type="text" id="cd-adjust-note" value="${escHtml(state.healthNote || '')}">`,
-    });
-    h += '</fieldset>';
-
-    h += `<fieldset class="gd-fset${focus === 'enroll' ? ' hi' : ''}"><div class="gd-fset-head">Testing</div>`;
+  function renderSettingsTab() {
+    const host = byId('cd-settings-body');
+    if (!host) return;
+    const profileOpts = ['<option value="">None</option>'].concat(C.profiles.map((p) =>
+      `<option value="${p.id}"${p.id === state.profileId ? ' selected' : ''}>${escHtml(p.name)}</option>`)).join('');
+    const paceOpts = [['default', `Default (${C.paceRealtimeDefault ? 'on' : 'off'})`], ['on', 'On'], ['off', 'Off']]
+      .map(([v, l]) => `<option value="${v}"${v === paceOf(state.paceRealtime) ? ' selected' : ''}>${l}</option>`).join('');
+    let h = settingsTierBar(setView, 0);
+    h += setBlock('recording', 'Recording', 'basic',
+      settingRow({
+        id: 'profile', tier: 'basic', label: 'Default recording profile',
+        desc: 'Picked first when you schedule this channel from the TV Guide; you can still change it for each recording.',
+        def: 'None', changed: state.profileId != null,
+        control: `<select id="cd-profile" aria-label="Default recording profile">${profileOpts}</select>`,
+      }) +
+      settingRow({
+        id: 'pace', tier: 'advanced', label: 'Read at play speed',
+        desc: 'Record no faster than the stream plays, the way a video player does. Most channels record the same ' +
+          'either way; it helps a provider that answers every reconnect by sending its buffered video again. ' +
+          'Default follows the setting in Settings. With Default and that setting off, a recording still switches ' +
+          'this on by itself when the replay pattern shows up; Off stops that too.',
+        def: 'Default', changed: state.paceRealtime !== null,
+        control: `<select id="cd-pace" aria-label="Read at play speed">${paceOpts}</select>`,
+      }));
+    h += setBlock('health', 'Health', 'advanced',
+      settingRow({
+        id: 'adjust', tier: 'advanced', label: 'Manual score adjustment',
+        desc: 'Moves the computed score up or down, from -100 to 100. The adjusted score is what ranks this channel ' +
+          'against the others in its group; at -100 it is tried last everywhere.',
+        def: '0', changed: !!state.adjustment,
+        control: `<input type="number" id="cd-adjust" min="-100" max="100" step="1" aria-label="Manual score adjustment" value="${state.adjustment}">`,
+      }) +
+      settingRow({
+        id: 'adjust-note', tier: 'advanced', sub: true, label: 'Reason',
+        desc: 'Why you adjusted it, shown under the score on Overview.',
+        control: `<input type="text" id="cd-adjust-note" class="form-control" aria-label="Reason" value="${escHtml(state.healthNote || '')}">`,
+      }), "This account's copy only");
+    let testing = '';
     if (C.guideCheckJobId) {
-      h += fieldRow({
-        label: 'Test with the guide check',
-        meta: 'The automatic "TV Guide health check" tests one channel per guide row - a standalone ' +
-          'channel like this one, or the member currently serving a group\'s row. Turn this off to leave this ' +
-          'channel out of that run - it does not affect any health check you built yourself.',
-        control: `<label class="switch"><input type="checkbox" id="cd-test-enabled"${state.testEnabled ? ' checked' : ''}><span class="knob"></span></label>`,
+      testing += settingRow({
+        id: 'guide-check', tier: 'basic', label: 'Test with the guide check',
+        desc: 'The automatic "TV Guide health check" tests one channel per guide row. Turn this off to leave this ' +
+          'channel out of that run; it does not affect any health check you built yourself.',
+        def: 'On', changed: !state.testEnabled,
+        control: `<label class="switch"><input type="checkbox" id="cd-test-enabled" aria-label="Test with the guide check"${state.testEnabled ? ' checked' : ''}><span class="knob"></span></label>`,
       });
     }
-    h += fieldRow({
-      label: 'Health checks',
-      meta: state.checks.length
-        ? `Tested by ${state.checks.map(n => `<strong>${escHtml(n)}</strong>`).join(', ')}. ` +
-          'Enrollment is edited from the check itself - the chips in the title bar link to each one.'
-        : 'No health check tests this channel on a schedule, so a provider-side change would not be ' +
-          'caught automatically. Create one from the ' + icon('more') + ' menu.',
-      full: true,
-    });
-    h += '</fieldset>';
+    testing += checksRow();
+    h += setBlock('testing', 'Testing', 'basic', testing);
+    h += setBlock('notes', 'Notes', 'basic', settingRow({
+      id: 'notes', tier: 'basic', full: true, label: 'Notes',
+      desc: 'Your own words about this channel. They belong to the channel on every account that carries it, ' +
+        'and put a note mark beside its name. Saved when you leave the box.' +
+        `<textarea id="cd-notes" class="form-control cd-notes" rows="4" aria-label="Notes">${escHtml(state.notes || '')}</textarea>`,
+    }));
+    host.innerHTML = h;
+    syncTierBar();
+  }
 
-    h += `<fieldset class="gd-fset${focus === 'notes' ? ' hi' : ''}"><div class="gd-fset-head">Notes</div>`;
-    h += fieldRow({
-      label: 'Notes',
-      meta: 'Anything you want to remember about this channel. A note puts a ' + icon('note') + ' marker in the title bar.',
-      // `stack`, not `full`: full is the no-control shape, and it left this textarea in
-      // the 220px right-hand column with the label above it rather than at the panel's
-      // width. The width and the resize handle both come from the .stack rules in
-      // style.css, so neither needs an inline style here.
-      stack: true,
-      control: `<textarea id="cd-notes" class="form-control" rows="4">${escHtml(state.notes || '')}</textarea>`,
-    });
-    h += '</fieldset>';
-
-    body.innerHTML = h;
-
-    buildModal({
-      title: 'Settings',
-      body,
-      footer: [
-        { label: 'Cancel', class: 'btn' },
-        { label: 'Save', class: 'btn btn-primary', onClick: (close) => { saveSettings(body, close); return false; } },
-      ],
+  // Basic or Advanced: which rows show, each band's count, and the line under the switch.
+  function syncTierBar() {
+    if (!settingsCard) return;
+    settingsCard.dataset.view = setView;
+    // Every row but a sub-row is a setting here, the Notes box (a full-width row) included.
+    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow:not(.sub)'));
+    const nAdv = rowsOf(settingsCard).filter((r) => r.dataset.tier === 'advanced').length;
+    const note = settingsCard.querySelector('.set-note');
+    if (note) note.outerHTML = settingsTierBar(setView, nAdv);
+    settingsCard.querySelectorAll('.set-block').forEach((b) => {
+      const all = rowsOf(b).length;
+      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
+      const n = b.querySelector('.band-n');
+      if (n) n.textContent = setView === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
     });
   }
 
-  // Each block is its own request - the profile, the pacing, the offset, the notes and the
-  // guide-check enrollment are five different endpoints, and one failing must not silently swallow the
-  // others. Only what actually changed is sent.
-  let settingsSaving = false;
-  function saveSettings(body, close) {
-    // One save at a time: the guide-check route is a flip, so a second click would undo it.
-    if (settingsSaving) return;
-    const profileRaw = body.querySelector('#cd-profile').value;
-    const profileId = profileRaw === '' ? null : Number(profileRaw);
-    const adjustment = Math.max(-100, Math.min(100, Number(body.querySelector('#cd-adjust').value) || 0));
-    const healthNote = body.querySelector('#cd-adjust-note').value.trim();
-    const notes = body.querySelector('#cd-notes').value;
-    const testToggle = body.querySelector('#cd-test-enabled');
-    const paceRaw = body.querySelector('#cd-pace').value;
-    const paceRealtime = paceRaw === 'default' ? null : paceRaw === 'on';
-
-    const reqs = [];
-    if (profileId !== state.profileId) {
-      reqs.push(jsonFetch(C.urls.defaultProfile, {
-        method: 'POST', body: JSON.stringify({ profile_id: profileId }),
-      }).then(() => {
-        state.profileId = profileId;
-        const p = C.profiles.find(x => x.id === profileId);
-        state.profileName = p ? p.name : null;
-      }));
-    }
-    if (paceRealtime !== state.paceRealtime) {
-      reqs.push(jsonFetch(C.urls.paceRealtime, {
-        method: 'POST', body: JSON.stringify({ pace_realtime: paceRealtime }),
-      }).then(() => { state.paceRealtime = paceRealtime; }));
-    }
-    if (adjustment !== state.adjustment || healthNote !== (state.healthNote || '')) {
-      reqs.push(jsonFetch(C.urls.healthAdjustment, {
-        method: 'POST', body: JSON.stringify({ adjustment, note: healthNote }),
-      }).then(() => { state.adjustment = adjustment; state.healthNote = healthNote; }));
-    }
-    if (notes !== (state.notes || '')) {
-      reqs.push(jsonFetch(C.urls.notes, {
-        method: 'POST', body: JSON.stringify({ notes }),
-      }).then(() => { state.notes = notes; }));
-    }
-    // The guide-check route is a flip, not a set, so it is only called on a real change.
-    if (testToggle && testToggle.checked !== state.testEnabled) {
-      reqs.push(jsonFetch(`/api/channel-tests/on-demand/${C.guideCheckJobId}/channels/${C.channelId}/toggle`, {
-        method: 'POST',
-      }).then(() => { state.testEnabled = testToggle.checked; }));
-    }
-
-    if (!reqs.length) { close(); return; }
-    settingsSaving = true;
-    Promise.all(reqs)
-      .finally(() => { settingsSaving = false; })
-      .then(() => {
-        close();
-        renderSettingsBar();
-        showToast('Settings saved.');
-        // The score, its offset line and the note marker are all server-rendered from
-        // these values, so the page is reloaded rather than patched in three places.
-        setTimeout(() => location.reload(), 500);
-      })
-      .catch(e => showToast(e.message || 'Could not save every setting - nothing was rolled back.', { type: 'error' }));
+  function setTierView(view, keep) {
+    setView = view === 'advanced' ? 'advanced' : 'basic';
+    syncTierBar();
+    if (!keep) return;
+    jsonFetch(C.urls.settingsView, { method: 'POST', body: JSON.stringify({ value: setView }) })
+      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
   }
+
+  // The tab, scrolled to one row and lit up a moment (Kept off games' link to the score
+  // adjustment). A row only Advanced shows opens Advanced for this visit, without keeping it.
+  function focusSetting(id) {
+    const row = document.querySelector(`#cd-settings [data-frow="${id}"]`);
+    if (!row) return;
+    const block = row.closest('.set-block');
+    if (row.dataset.tier === 'advanced' && setView !== 'advanced') setTierView('advanced', false);
+    if (block) {
+      block.classList.add('hi');
+      setTimeout(() => block.classList.remove('hi'), 2400);
+    }
+    if (row.scrollIntoView) row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  const markChanged = (id, on) => {
+    const row = document.querySelector(`#cd-settings [data-frow="${id}"]`);
+    if (row) row.toggleAttribute('data-changed', !!on);
+  };
+
+  // What a save moves elsewhere on the page (the score and its adjustment line, the note mark,
+  // the banner, the health checks it is in, the -100 line on Kept off games, the Settings card)
+  // comes from a fresh render of this page, never patched by hand. It is the live refresh with
+  // three more cards, so the signature it brings in never leaves the history behind, and it waits
+  // like that refresh does: while a menu or a dialog is open, or while the refresh itself runs.
+  // Several saves in a row swap once.
+  const SAVE_CARDS = ['#cd-setsum', '#cd-inguide', '#cd-games'];
+  let saveSwapTimer = null;
+  function afterSave() {
+    clearTimeout(saveSwapTimer);
+    saveSwapTimer = setTimeout(function trySwap() {
+      if (hcInFlight || refreshBusy()) { saveSwapTimer = setTimeout(trySwap, 500); return; }
+      hcInFlight = true;
+      refreshLive(SAVE_CARDS)
+        .then(readChecks)
+        .catch((err) => console.warn('Channel page refresh after a save failed; reload to see it.', err))
+        .finally(() => { hcInFlight = false; });
+    }, 50);
+  }
+
+  // Which health checks test it moves with the guide check switch; the Settings card carries
+  // the server's answer, and the Testing band is redrawn from it.
+  function readChecks() {
+    const card = byId('cd-setsum');
+    if (!card || !card.dataset.checks) return;
+    let checks;
+    try { checks = JSON.parse(card.dataset.checks); } catch (_) { return; }
+    if (!Array.isArray(checks) || checks.join('\n') === state.checks.join('\n')) return;
+    state.checks = checks;
+    const row = document.querySelector('#cd-settings [data-frow="checks"]');
+    if (row) row.outerHTML = checksRow();
+  }
+
+  // One save: its own request, a toast naming what was saved, the reason when it was not.
+  function saveSetting(url, body, what) {
+    return jsonFetch(url, { method: 'POST', body: JSON.stringify(body || {}) })
+      .then((res) => { showToast(`${what} saved.`); afterSave(); return res; })
+      .catch((e) => { showToast(e.message || `Could not save ${what.toLowerCase()}.`, { type: 'error' }); throw e; });
+  }
+
+  // The guide check's route flips rather than sets, so one save of it runs at a time: a second
+  // change while the first is out would undo it.
+  let guideCheckSaving = false;
+  function onSettingsChange(e) {
+    const t = e.target;
+    if (t.id === 'cd-profile') {
+      const picked = t.value === '' ? null : Number(t.value);
+      saveSetting(C.urls.defaultProfile, { profile_id: picked }, 'Default recording profile')
+        .then(() => { state.profileId = picked; markChanged('profile', picked != null); })
+        .catch(() => { t.value = state.profileId == null ? '' : String(state.profileId); });
+    } else if (t.id === 'cd-pace') {
+      const picked = t.value === 'default' ? null : t.value === 'on';
+      saveSetting(C.urls.paceRealtime, { pace_realtime: picked }, 'Read at play speed')
+        .then(() => { state.paceRealtime = picked; markChanged('pace', picked !== null); })
+        .catch(() => { t.value = paceOf(state.paceRealtime); });
+    } else if (t.id === 'cd-adjust' || t.id === 'cd-adjust-note') {
+      const adjInput = byId('cd-adjust');
+      const noteInput = byId('cd-adjust-note');
+      const typed = { adjust: adjInput.value, note: noteInput.value };
+      const adjustment = Math.max(-100, Math.min(100, Math.round(Number(adjInput.value) || 0)));
+      const note = noteInput.value.trim();
+      if (adjustment === state.adjustment && note === (state.healthNote || '')) { adjInput.value = adjustment; return; }
+      saveSetting(C.urls.healthAdjustment, { adjustment, note }, t.id === 'cd-adjust' ? 'Score adjustment' : 'Reason')
+        .then((res) => {
+          state.adjustment = res && typeof res.adjustment === 'number' ? res.adjustment : adjustment;
+          state.healthNote = res && typeof res.note === 'string' ? res.note : note;
+          // A box typed in while the save was out keeps what was typed; its own change saves it.
+          if (adjInput.value === typed.adjust) adjInput.value = state.adjustment;
+          if (noteInput.value === typed.note) noteInput.value = state.healthNote;
+          markChanged('adjust', !!state.adjustment);
+        })
+        .catch(() => { adjInput.value = state.adjustment; noteInput.value = state.healthNote || ''; });
+    } else if (t.id === 'cd-notes') {
+      const notes = t.value;
+      if (notes.trim() === (state.notes || '').trim()) return;
+      saveSetting(C.urls.notes, { notes }, 'Notes')
+        .then((res) => { state.notes = res && typeof res.notes === 'string' ? res.notes : notes; })
+        .catch(() => { t.value = state.notes || ''; });
+    } else if (t.id === 'cd-test-enabled') {
+      if (guideCheckSaving || t.checked === state.testEnabled) { t.checked = state.testEnabled; return; }
+      guideCheckSaving = true;
+      t.disabled = true;
+      saveSetting(`/api/channel-tests/on-demand/${C.guideCheckJobId}/channels/${C.channelId}/toggle`, {}, 'Test with the guide check')
+        .then((res) => { state.testEnabled = res && 'disabled' in res ? !res.disabled : t.checked; markChanged('guide-check', !state.testEnabled); })
+        .catch(() => {})
+        .finally(() => { guideCheckSaving = false; t.disabled = false; t.checked = state.testEnabled; });
+    }
+  }
+
+  if (settingsCard) {
+    settingsCard.addEventListener('change', onSettingsChange);
+    settingsCard.addEventListener('click', (e) => {
+      const tier = e.target.closest('[data-tier-set]');
+      if (tier) setTierView(tier.dataset.tierSet, true);
+    });
+  }
+  // A link that opens the Settings tab at one row (Kept off games' "Change it in Settings"):
+  // initTabs opens the tab, this lights the row once it shows.
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest && e.target.closest('[data-set-focus]');
+    if (el) setTimeout(() => focusSetting(el.dataset.setFocus), 0);
+  });
 
   // ── Actions ───────────────────────────────────────────────────────────────
 
@@ -455,7 +487,7 @@
   // channel_tester.health_check_signature(). When it differs from the one #cd-banners was
   // rendered at - a test of this channel started or finished, from Test now, a group's check
   // or the nightly one alike - the header (both Test buttons), the banners, the big numbers
-  // and the three cards a result lands in are swapped for a fresh render of this same URL, so
+  // and the four cards a result lands in are swapped for a fresh render of this same URL, so
   // the test history keeps its page.
   // The What's on card is never swapped: guide.js owns it. The section order and hidden
   // sections are a stylesheet keyed on [data-section], so swapping whole cards cannot
@@ -463,23 +495,42 @@
   // load-time copy, and open score breakdowns are re-opened by the entry they belong to.
   // The swap waits while a menu or a dialog is open (the preview is a dialog too), and the
   // next poll asks again.
-  const LIVE_REGIONS = ['#cd-head-slot', '#cd-banners', '#cd-tiles', '#cd-health', '#cd-timeline', '#cd-tests'];
+  const LIVE_REGIONS = ['#cd-head-slot', '#cd-banners', '#cd-tiles', '#cd-health', '#cd-recent', '#cd-timeline', '#cd-tests'];
   let hcInFlight = false;
   const refreshBusy = overlayOpen;
 
   const healthState = () => readBootJson('cd-health-state', {});
 
-  function refreshLive() {
+  // `cards`: Overview cards to swap as well, which a fresh render may draw or leave out (Kept off
+  // games only while an answer stands): one that went is removed, one that came is put in its
+  // column, where the layout's stylesheet orders it.
+  function refreshLive(cards = []) {
     const openBd = Array.from(document.querySelectorAll('#cd-timeline details[data-bd][open]'))
       .map(d => d.dataset.bd);
-    return swapFromServer(LIVE_REGIONS).then(() => {
+    return swapFromServer(LIVE_REGIONS.concat(cards)).then((doc) => {
+      cards.forEach((sel) => {
+        const here = document.querySelector(sel);
+        const fresh = doc.querySelector(sel);
+        if (here && !fresh) here.remove();
+        const col = fresh && !here && fresh.closest('[data-layout-col]');
+        const into = col && document.querySelector(`#cd-layout [data-layout-col="${col.dataset.layoutCol}"]`);
+        if (into) into.append(document.importNode(fresh, true));
+      });
       document.querySelectorAll('#cd-timeline details[data-bd]').forEach(d => {
         if (openBd.includes(d.dataset.bd)) d.open = true;
       });
       applyHistoryCount();
-      const active = tabStrip && tabStrip.querySelector('.tab.active[data-tab]');
-      if (active) showCustomize(active.dataset.tab);
+      afterSwap();
     });
+  }
+
+  // A swap redraws the header from the address and replaces whole cards: Customize is asked
+  // again whether it shows, and a card being arranged gets its tool strip back.
+  function afterSwap() {
+    const active = tabStrip && tabStrip.querySelector('.tab.active[data-tab]');
+    if (active) showCustomize(active.dataset.tab);
+    if (sectionLayout) sectionLayout.redraw();
+    allHidden();
   }
 
   window.__applyHealthCheck = (hc) => {
@@ -894,8 +945,7 @@
 
   function pageAction(act, el) {
     switch (act) {
-      case 'settings': openSettingsModal(el && el.dataset.focus); return;
-      case 'sections': sectionLayout.open(); return;
+      case 'sections': if (sectionLayout) { closeMenus(); sectionLayout.open(); } return;
       case 'copy-url': copyStreamUrl(el); return;
       case 'replace': replaceChannel(); return;
       case 'test-now': testNow(el); return;
@@ -912,14 +962,6 @@
       case 'health-step-back': rollbackHealth('step_back'); return;
       case 'delete-test': deleteTest(el); return;
       case 'undo-avoid': undoAvoid(el); return;
-      case 'jump': {
-        // A card on another tab opens that tab first.
-        const target = document.querySelector(`[data-section="${el.dataset.jumpSection}"]`);
-        const panel = target && target.closest('[data-tab-panel]');
-        if (panel && panel.hidden && tabStrip && tabStrip.tabsSelect) tabStrip.tabsSelect(panel.dataset.tabPanel, false);
-        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
       default: return;   // not one of this page's actions
     }
   }
@@ -938,8 +980,9 @@
   const tabStrip = byId('cd-tabs');
   function showTab(id) {
     document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== id; });
-    // What's on's grid measures its room when it draws; one drawn while hidden measures 0.
-    if (id === 'overview') window.dispatchEvent(new Event('resize'));
+    // What's on's grid measures its room when it draws; one drawn while hidden measured 0, so
+    // guide.js draws it again the first time Overview shows.
+    if (id === 'overview') document.dispatchEvent(new CustomEvent('guide:shown'));
     showCustomize(id);
   }
   // Customize arranges Overview's cards, so it shows on that tab alone. The live refresh
@@ -967,5 +1010,5 @@
     el.textContent = n.toLocaleString();
   }
 
-  renderSettingsBar();
+  renderSettingsTab();
 })();

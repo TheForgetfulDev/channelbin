@@ -19,6 +19,8 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
 
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 class AddToGuideVisibilityTests(unittest.TestCase):
     def setUp(self):
@@ -107,26 +109,27 @@ class ManualAdjustmentDiscoverabilityTests(unittest.TestCase):
         self.t.cleanup()
 
     def test_adjustment_reachable_without_a_disclosure(self):
-        """Since the revamp (dev/changelog/348) the offset lives in the Settings modal, so
-        the invariant is expressed against that surface: the Settings section renders as a
-        visible card with its chip bar, and the page carries the offset's endpoint and
-        current value - no <details> in the way."""
+        """The offset is a row of the Settings tab's list (dev/changelog/2101), drawn whatever
+        the score, and Overview's Settings card shows it: the page carries the Settings card,
+        the offset's endpoint and its current value - no <details> in the way."""
         resp = self.t.client.get(f'/channels/{self.ch.id}')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
         self.assertIn(f'/channels/{self.ch.id}/health-adjustment', body)
-        self.assertIn('data-section="settings"', body)
-        self.assertIn('id="cd-setbar"', body)
+        self.assertIn('id="cd-settings"', body)
+        self.assertIn('Score adjustment', body)
         self.assertIn('healthAdjustment:', body)
         self.assertNotIn('<summary', body)
+        with open(os.path.join(REPO, 'static', 'js', 'channel-detail.js'), encoding='utf-8') as f:
+            js = f.read()
+        self.assertIn("id: 'adjust', tier: 'advanced', label: 'Manual score adjustment'", js)
 
     def test_adjustment_reachable_on_a_never_tested_channel(self):
         """It sits outside the health-score guard - a channel with no score can still be tuned."""
         self.assertIsNone(self.ch.health_score)
         body = self.t.client.get(f'/channels/{self.ch.id}').get_data(as_text=True)
-        self.assertIn('data-section="settings"', body)
+        self.assertIn('id="cd-settings"', body)
         self.assertIn('healthAdjustment:', body)
-
 
 if __name__ == '__main__':
     unittest.main()
