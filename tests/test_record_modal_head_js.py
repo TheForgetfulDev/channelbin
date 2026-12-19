@@ -259,11 +259,16 @@ class ProgramSheetIsGoneTests(unittest.TestCase):
         divergence nothing else in the suite can see. Since dev/changelog/1321 both open the
         program chooser, whose record tile opens this modal on every width
         (tests/test_program_chooser_js.py)."""
-        handlers = re.findall(r"el\.addEventListener\('click', \(\) => (\w+)\(prog, ch\)\);",
+        handlers = re.findall(r"el\.addEventListener\('click', (?:\(\)|e) => (\w+)\((?:e, )?prog, ch\)\);",
                               self.src)
         # The group page's schedules card goes through its own hook first, which opens the
-        # same chooser unless nothing records from the group (dev/changelog/1324).
-        self.assertEqual(handlers, ['schedCellClick', 'openProgramChooser', 'openProgramChooser'])
+        # same chooser unless nothing records from the group (dev/changelog/1324). The other two
+        # go through programClicked(), which opens the chooser unless a recording runs under the
+        # click, and then asks first (dev/changelog/2117).
+        self.assertEqual(handlers, ['schedCellClick', 'programClicked', 'programClicked'])
+        body = re.search(r'function programClicked\(e, prog, ch\) \{(.*?)\n\}', self.src, re.S)
+        self.assertIsNotNone(body)
+        self.assertIn('openProgramChooser(prog, ch)', body.group(1))
         with open(os.path.join(os.path.dirname(GUIDE_JS), 'guide-schedules.js'),
                   encoding='utf-8') as fh:
             hook = re.search(r'function schedCellClick\(prog, ch\) \{(.*?)\n\}', fh.read(), re.S)

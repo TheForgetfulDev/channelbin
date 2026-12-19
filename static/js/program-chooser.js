@@ -13,7 +13,9 @@
    (`active_channel_id`), the one the row shows as serving, and say so.
 
    Loaded after guide.js by both pages that draw a guide grid - the TV Guide and the channel
-   page's What's on card - whose two cell click sites call openProgramChooser(). */
+   page's What's on card - whose two cell click sites call openProgramChooser(), first asking
+   which to open where a recording runs under the click (guide.js::programClicked,
+   dev/changelog/2117). */
 
 (() => {
   const REC = statusVocab('REC_STATUS');

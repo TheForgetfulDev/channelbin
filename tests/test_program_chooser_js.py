@@ -362,7 +362,12 @@ class WiringTests(unittest.TestCase):
 
     def test_both_cell_click_sites_open_the_chooser(self):
         js = _read('static/js/guide.js')
-        self.assertEqual(js.count("addEventListener('click', () => openProgramChooser(prog, ch))"), 2)
+        # Both reach the chooser through programClicked(), which asks first where a recording
+        # runs under the click (dev/changelog/2117).
+        self.assertEqual(js.count("addEventListener('click', e => programClicked(e, prog, ch))"), 2)
+        body = re.search(r'function programClicked\(e, prog, ch\) \{(.*?)\n\}', js, re.S)
+        self.assertIsNotNone(body)
+        self.assertIn('openProgramChooser(prog, ch)', body.group(1))
         self.assertNotIn("addEventListener('click', () => openModal(prog, ch))", js)
 
     def test_each_grid_page_loads_the_chooser_after_guide_js(self):

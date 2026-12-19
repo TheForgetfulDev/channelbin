@@ -894,7 +894,10 @@
   transition: background 0.1s, border-color 0.1s;
 }
 
-.guide-program:hover {
+/* A cell under a recording (.on-rec, set by guide.js while the pointer is there) keeps its
+   resting look: the recording lights instead, so the cell does not read as the one thing a
+   click acts on (dev/changelog/2117). */
+.guide-program:hover:not(.on-rec) {
   background: var(--bg3);
   border-color: var(--accent);
   z-index: 2;
@@ -986,10 +989,10 @@
   );
 }
 
-.guide-program.has-recording:hover {
+.guide-program.has-recording:hover:not(.on-rec) {
   background: rgba(var(--ok-rgb), 0.22);
 }
-.guide-program.has-recording.rec-active:hover::after {
+.guide-program.has-recording.rec-active:hover:not(.on-rec)::after {
   animation: none;
   opacity: 0;
 }
@@ -1085,6 +1088,36 @@
   opacity: 0.7;
 }
 .guide-recording-outline.rec-partial { border-color: rgba(var(--warn-rgb), 0.6); }
+
+/* The recordings under the pointer (guide.js::lightRecordings): the outline drawn solid and
+   raised, and the band lifted over the cells to the outline's box, so where two recordings
+   meet their bands overlap and that stretch reads darker. */
+.guide-recording-outline.is-lit {
+  border-width: 2px;
+  border-style: solid;
+  border-color: var(--ok);
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(var(--ok-rgb), .28);
+  z-index: 4;
+}
+.guide-recording-outline.rec-partial.is-lit { border-color: var(--warn); box-shadow: 0 0 0 3px rgba(var(--warn-rgb), .28); }
+.guide-recording-band.is-lit {
+  top: 3px;
+  bottom: 3px;
+  height: auto;
+  border-radius: var(--radius-sm);
+  background: rgba(var(--ok-rgb), .18);
+  z-index: 3;
+}
+.guide-recording-band.rec-partial.is-lit { background: rgba(var(--warn-rgb), .18); }
+
+/* What a click where a recording runs asks (guide.js::openRecOrProgram), opened at the
+   pointer: the pin is the point positionMenu() places the menu under. */
+#guide-which-at { position: fixed; width: 1px; height: 1px; pointer-events: none; }
+.guide-which { min-width: 260px; }
+.guide-which .menu-item { display: flex; gap: 10px; align-items: flex-start; }
+.guide-which .menu-item > span { display: flex; flex-direction: column; gap: 1px; }
+.guide-which .menu-item small { color: var(--text-muted); font-size: var(--fs-xs); }
 
 .guide-program.is-dummy {
   opacity: 0.55;
