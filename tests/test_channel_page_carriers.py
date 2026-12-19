@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db, duplicate_streams  # noqa: E402
 from app.database import ProviderChannel  # noqa: E402
-from app.routes.channels import CARRIERS_SHOWN, CHANNEL_DETAIL_SECTIONS  # noqa: E402
+from app.routes.channels import CARRIERS_SHOWN  # noqa: E402
 from tests.support import make_test_app, seed  # noqa: E402
 from tests.support.tester import running_status  # noqa: E402
 
@@ -79,7 +79,6 @@ class CarriersCardTests(_Case):
         self.fold()
 
     def test_the_card_is_a_section_of_the_page(self):
-        self.assertIn('carriers', CHANNEL_DETAIL_SECTIONS)
         self.assertIn('Accounts that carry it', self.card(self.lead))
 
     def test_it_lists_every_accounts_row_with_that_accounts_name_and_category(self):

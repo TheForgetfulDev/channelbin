@@ -3288,11 +3288,7 @@ th.gd-c-part { text-align: center; }
 .carry-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.35rem 1rem; margin: 0.5rem 0; }
 .carry-grid label { display: flex; gap: 0.4rem; align-items: baseline; }
 
-/* ── Health card ───────────────────────────────────────────────────────
-   The score is a full-width header; under it two columns split by a vertical
-   rule - screenshot left, latest test right - so "Latest screenshot" and
-   "Latest test" start on the same line (round 4). */
-.health-top { padding-bottom: 1rem; margin-bottom: 1rem; border-bottom: 1px solid var(--border-soft); }
+/* ── Health and latest test (mockup 102): the score over the latest test. */
 .health-score-block { display: flex; align-items: center; gap: 1rem; }
 .health-score-num { font-size: var(--fs-display-lg); font-weight: 800; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--hb, var(--text)); }
 .health-score-meta { font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.6; min-width: 0; }
@@ -3302,33 +3298,7 @@ th.gd-c-part { text-align: center; }
 .health-score-num.hs-early, .h-mini.hs-early { opacity: .55; }
 .health-score-meta .hs-lbl { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint); }
 .health-score-meta .hs-line { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-.health-lower { display: flex; align-items: flex-start; gap: 1.4rem; }
-.hl-shot { flex: 0 0 auto; align-self: stretch; }
-.hl-tests { flex: 1; min-width: 0; }
-/* duplicated from .gd-sum-rule above - the group page's summary card already splits
-   its two halves this way, including the mobile collapse to a horizontal hairline.
-   Same values so the two pages read as one system. */
-.hs-rule { width: 1px; align-self: stretch; background: var(--border-soft); flex: 0 0 auto; }
-
-/* Screenshot tile. The one shipped precedent for "a screenshot on a page" is
-   #gd-hero-shot above: a 10px uppercase label over a max-320px image with a 1px
-   border and a 4px radius. Matched here so the app does not grow a second
-   screenshot treatment. The capture-time caption is the one addition - the hero
-   shows a live run and needs no timestamp, this tile shows the latest KNOWN
-   frame and does. */
-.shot-lbl { font-size: var(--fs-2xs); color: var(--text-muted); text-transform: uppercase; letter-spacing: .3px; margin: 0 0 4px; }
-.shot-frame { display: block; width: 320px; max-width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg2); }
-a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
-.shot-cap { font-size: var(--fs-xs); color: var(--text-faint); margin-top: 5px; }
 .latest-line { font-size: var(--fs-sm); color: var(--text-muted); margin-bottom: 0.85rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-
-/* Promoted out of channels/detail.html's scoped <style> block when the revamp
-   made style.css the page's home (CLAUDE.md: never leave a component styled only
-   in one page's block). */
-.health-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 0.6rem; }
-.health-stat { background: var(--bg2); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 0.55rem 0.75rem; }
-.health-stat-label { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .5px; color: var(--text-faint); margin-bottom: 0.2rem; }
-.health-stat-value { font-size: var(--fs-base); font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* ── Stream URL card ───────────────────────────────────────────────── */
 .url-display { display: flex; align-items: center; gap: 0.5rem; background: var(--bg2); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 0.5rem 0.75rem; }
@@ -3345,23 +3315,10 @@ a.shot-link { display: block; width: fit-content; cursor: zoom-in; }
 
 /* ── Responsive ────────────────────────────────────────────────────── */
 @media (max-width: 960px) {
-  /* Same collapse .gd-sum makes: an align-self:stretch rule on a wrapped flex
-     item shrinks to near-zero height, so the divider becomes a hairline. */
-  .health-lower { flex-direction: column; align-items: stretch; }
-  .hs-rule { width: 100%; height: 1px; align-self: auto; }
-  .hl-shot { align-self: auto; }
-  .shot-frame { width: 100%; }
   .cd-meta { font-size: var(--fs-sm); }
 }
 @media (max-width: 480px) {
   .cd-name { font-size: var(--fs-xl); }
-  /* 3 up, not 2: the stream-quality profile (dev/changelog/351) took this grid from 6
-     cards to as many as 13, and two columns turned the Health card into a phone-length
-     stack. The cards shrink with it - see .health-stat below. */
-  .health-summary { grid-template-columns: repeat(3, 1fr); gap: 0.45rem; }
-  .health-stat { padding: 0.45rem 0.4rem; }
-  .health-stat-label { font-size: var(--fs-3xs); letter-spacing: .3px; }
-  .health-stat-value { font-size: var(--fs-md); }
   .health-score-num { font-size: var(--fs-display); }
 }
 

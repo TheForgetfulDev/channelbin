@@ -20,7 +20,7 @@ from app import db  # noqa: E402
 
 def _health_card(body):
     start = body.index('id="cd-health"')
-    return body[start:body.index('data-section="settings"', start)]
+    return body[start:body.index('</section>', start)]
 
 
 def _test_now_buttons(body):
