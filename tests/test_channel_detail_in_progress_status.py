@@ -78,7 +78,7 @@ class ChannelDetailInProgressStatusTests(unittest.TestCase):
 
 class GroupDetailTimelineInProgressStatusTests(unittest.TestCase):
     """Same defect, second surface: the health-check-detail page (channels/group_detail.html)
-    shares _timeline.html with the channel page. Its Channels table is corrected live by
+    shares _activity_list.html with the channel page. Its Channels table is corrected live by
     group-detail.js, but the Activity Timeline below it is server-rendered only."""
 
     def setUp(self):

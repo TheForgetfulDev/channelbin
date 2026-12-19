@@ -23,6 +23,13 @@ What the frame holds, and what a careless edit would quietly undo:
     changes; the Settings dialog and its chips are gone.
   * **A passed last test is Healthy only when the score agrees**: over a score in a band Settings
     counts as failing the banner is amber, "Passed its last test", and names the score.
+  * **History's three lists show more in place** (dev/changelog/2103): Activity in
+    _activity_list.html's icon rows with its chips, Test history and Recordings that scored it
+    sorted on the server by their headings, each 25 at first and Show 25 more; a link changes
+    only its own list's parameters. Test history is the stream's tests, another account's copy's
+    named and not deletable here.
+  * **Accounts and Guide are flush tables with a phone card**: the carriers sorted in place, by
+    account name to start; a guide source's actions in its row menu.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_channel_detail_page_conformance
@@ -214,7 +221,7 @@ class NumbersAndTabsTests(_Page):
             where[k] = re.findall(r'class="card[^"]*" data-section="(\w+)"', html[start:nxt if nxt > 0 else None])
         self.assertEqual(where['overview'], ['health', 'whatson', 'inguide', 'setsum', 'recent'])
         self.assertEqual(where['guide'], ['guide'])
-        self.assertEqual(where['history'], ['timeline', 'recordings', 'tests'])
+        self.assertEqual(where['history'], ['timeline', 'tests', 'recordings'])
         self.assertEqual(where['accounts'], ['carriers', 'url'])
         self.assertEqual(where['settings'], [])
         self.assertIn('class="card setlist" id="cd-settings"', html)
@@ -237,7 +244,8 @@ class NumbersAndTabsTests(_Page):
         self.assertRegex(self.page('?tab=accounts'), r'class="tab active" data-tab="accounts"')
         self.assertRegex(self.page('?tab=nonsense'), r'class="tab active" data-tab="overview"')
         # A link into the history (a chip, a page of the timeline or the tests) opens History.
-        for qs in ('?hist=tests', '?timeline_page=2', '?per_page=25'):
+        for qs in ('?hist=tests', '?shown=50', '?tsort=bitrate', '?recs_shown=50',
+                   '?timeline_page=2', '?per_page=25'):
             self.assertRegex(self.page(qs), r'class="tab active" data-tab="history"', qs)
 
 
@@ -398,6 +406,148 @@ class SettingsTabTests(_Page):
             self.assertNotIn(gone, html)
         self.assertNotIn('data-act="settings"', html)
         self.assertNotIn('#cd-setbar', _read('templates/channels/detail.html'))
+
+
+def _card(html, card_id):
+    return _between(html, f'id="{card_id}"', '</section>')
+
+
+def _rows(card):
+    return re.findall(r'<tr(?: class="[^"]*")?>\s*<td class="pc-main">\s*<div class="row-name">([^<]+)</div>', card)
+
+
+class HistoryTabTests(_Page):
+    """History's lists show more in place and sort on the server (dev/changelog/2103)."""
+
+    def _tests(self, n, **each):
+        base = datetime.utcnow() - timedelta(days=1)
+        for i in range(n):
+            kw = {k: (v(i) if callable(v) else v) for k, v in each.items()}
+            seed.make_channel_test(self.ch, status=kw.pop('status', TEST_STATUS_COMPLETED),
+                                   test_started_at=base + timedelta(minutes=i),
+                                   test_ended_at=base + timedelta(minutes=i, seconds=30), **kw)
+        db.session.commit()
+
+    def test_activity_is_icon_rows_with_show_more(self):
+        from app.database import ChannelEvent, CHANNEL_ADDED_TO_GUIDE
+        for i in range(30):
+            db.session.add(ChannelEvent(channel_id=self.ch.id, event_type=CHANNEL_ADDED_TO_GUIDE,
+                                        detail=f'event {i}'))
+        db.session.commit()
+        card = _card(self.page('?tab=history'), 'cd-timeline')
+        self.assertIn('class="card band-list" data-section="timeline" id="cd-timeline"', self.page())
+        self.assertIn('data-owns="hist,shown"', self.page())
+        self.assertIn('<ul class="act-list act-icons">', card)
+        self.assertEqual(card.count('class="act-row"'), 25)
+        self.assertRegex(card, r'<a class="btn btn-sm" data-hist-more href="/channels/\d+\?tab=history&amp;shown=50">Show 5 more</a>')
+        self.assertNotIn('timeline_per_page', card)
+        more = _card(self.page('?tab=history&shown=50'), 'cd-timeline')
+        self.assertEqual(more.count('class="act-row"'), 30)
+        self.assertNotIn('data-hist-more', more)
+
+    def test_the_old_timeline_and_its_pages_are_gone(self):
+        tpl = _read('templates/channels/detail.html')
+        for gone in ('_timeline.html', 'timeline_pagination', 'test_pagination', 'per_page',
+                     'test-history-controls', 'Activity Timeline', 'Recording Observations'):
+            self.assertNotIn(gone, tpl, gone)
+        self.assertIn("bindHistoryChips(sel, { after: () => bindServerSort(sel) })",
+                      _read('static/js/channel-detail.js'))
+
+    def test_tests_show_25_then_more_from_the_server(self):
+        self._tests(30)
+        card = _card(self.page('?tab=history'), 'cd-tests')
+        self.assertEqual(len(_rows(card)), 25)
+        self.assertIn('<span class="cnt">30</span>', card)
+        self.assertRegex(card, r'data-hist-more href="/channels/\d+\?tab=history&amp;tests_shown=50">Show 5 more</a>')
+        self.assertEqual(len(_rows(_card(self.page('?tests_shown=50'), 'cd-tests'))), 30)
+
+    def test_a_heading_sorts_every_test_and_not_only_those_shown(self):
+        # The oldest test has the highest bitrate: newest first, it is not among the 25 shown.
+        self._tests(30, bitrate_kbps=lambda i: 9000 - i * 100)
+        card = _card(self.page('?tsort=bitrate&tdir=desc'), 'cd-tests')
+        self.assertIn('9000 kbps', card)
+        self.assertLess(card.index('9000 kbps'), card.index('8900 kbps'))
+        self.assertNotIn('6100 kbps', card)
+        # The heading in use says which way, and links to the other way; the rest start their own.
+        self.assertRegex(card, r'<th class="num sortable sorted" aria-sort="descending"><a href="[^"]*tsort=bitrate&amp;tdir=asc" data-hist-sort>Bitrate')
+        self.assertRegex(card, r'<a href="/channels/\d+\?tab=history" data-hist-sort>Tested')
+        self.assertIn('"k": "bitrate"', card)
+
+    def test_a_missing_value_sorts_last_either_way(self):
+        self._tests(3, bitrate_kbps=lambda i: None if i == 2 else 1000 + i)
+        for way, want in (('asc', ['1000 kbps', '1001 kbps', '--']), ('desc', ['1001 kbps', '1000 kbps', '--'])):
+            card = _card(self.page(f'?tsort=bitrate&tdir={way}'), 'cd-tests')
+            self.assertEqual(re.findall(r'(?:of frames|frames --) · (\d+ kbps|--) ·', card), want, way)
+
+    def test_status_sorts_failures_first(self):
+        self._tests(3, status=lambda i: [TEST_STATUS_COMPLETED, 'FAILED', TEST_STATUS_COMPLETED][i],
+                    error_detail=lambda i: 'slow' if i == 2 else None)
+        card = _card(self.page('?tsort=status'), 'cd-tests')
+        labels = re.findall(r'class="badge (b-done|b-warn|b-fail)', card)
+        self.assertEqual(labels, ['b-fail', 'b-warn', 'b-done'])
+
+    def test_a_list_link_keeps_the_other_lists(self):
+        self._tests(30)
+        card = _card(self.page('?hist=tests&shown=50&tsort=bitrate&recs_shown=50'), 'cd-tests')
+        self.assertIn('?tab=history&amp;hist=tests&amp;shown=50&amp;tsort=bitrate&amp;recs_shown=50'
+                      '&amp;tests_shown=50" >', card.replace('">Show', '" >Show'))
+        util = _read('static/js/util.js')
+        self.assertIn('function historyHref(card, href)', util)
+        self.assertIn("closest('[data-hist], [data-hist-more], [data-hist-sort]')", util)
+
+    def test_another_copys_stream_test_is_listed_named_and_not_deleted_here(self):
+        from app import duplicate_streams
+        from app.database import SCOPE_ACCOUNT, SCOPE_STREAM
+        other = seed.make_account(name='Backup Pack')
+        copy = seed.make_channel(other, name='FS1 HD')
+        for c in (self.ch, copy):
+            c.stream_url = c.raw_stream_url = 'http://streams.example/live/u/p/501.ts'
+        db.session.commit()
+        duplicate_streams.recompute_and_commit()
+        seed.make_channel_test(copy, status=TEST_STATUS_COMPLETED, scope=SCOPE_STREAM, bitrate_kbps=4321,
+                               carrier_account_id=other.id, lifetime_score_after=77)
+        seed.make_channel_test(copy, status='FAILED', scope=SCOPE_ACCOUNT, bitrate_kbps=1234)
+        own = seed.make_channel_test(self.ch, status=TEST_STATUS_COMPLETED, bitrate_kbps=5555)
+        db.session.commit()
+        card = _card(self.page('?tab=history'), 'cd-tests')
+        self.assertIn('4321 kbps', card)
+        self.assertNotIn('1234 kbps', card, "a copy's own account's failure is never this row's")
+        self.assertRegex(card, rf'<a class="tip-plain" href="/channels/{copy.id}" data-tip="Another account\'s copy\.')
+        self.assertIn('>On Backup Pack</a>', card)
+        # Named once: the line above names its account, so no "Through" names it again.
+        self.assertNotIn('Through Backup Pack', card)
+        self.assertIn("That copy's lifetime score.", card)
+        self.assertEqual(re.findall(r'data-act="delete-test" data-test-id="(\d+)"', card), [str(own.id)])
+
+
+class AccountsAndGuideTabTests(_Page):
+    def test_the_carriers_are_a_flush_table_sorted_in_place(self):
+        self.ch.health_score = 64
+        db.session.commit()
+        card = _card(self.page('?tab=accounts'), 'cd-carriers')
+        self.assertIn('class="tbl pcard cards-under-900" id="cd-carriers-tbl"', card)
+        for k in ('acct', 'listed', 'cat', 'score'):
+            self.assertIn(f'data-sort="{k}"', card)
+        self.assertRegex(card, r'<tr data-order="0" data-acct="sports pack" data-listed="fs1" data-cat="us\| sport" data-score="64"')
+        self.assertRegex(card, r'<span class="h-mini hb-[\w-]+">64</span>')
+        self.assertIn('id="cd-carriers-sort-btn"', card)
+        js = _read('static/js/channel-detail.js')
+        self.assertIn("state: { k: 'acct', dir: 1 }", js)
+
+    def test_the_stream_url_card_keeps_its_copy(self):
+        html = self.page('?tab=accounts')
+        card = _card(html, 'cd-url')
+        self.assertIn('id="stream-url-text"', card)
+        self.assertIn('data-act="copy-url" id="copy-btn"', card)
+
+    def test_a_guide_source_row_offers_its_actions_in_a_menu(self):
+        tpl = _read('templates/channels/detail.html')
+        guide = _between(tpl, '<div data-tab-panel="guide"', '<div data-tab-panel="history"')
+        self.assertNotIn('gs-key-actions', tpl)
+        self.assertIn('<table class="tbl pcard">', guide)
+        for item in ('data-act="epg-override"', 'data-act="epg-key-set"', 'data-act="epg-key-clear"'):
+            self.assertRegex(guide, rf'class="menu-item" {item}')
+        self.assertNotRegex(guide, r'class="btn btn-sm" data-act="epg-')
 
 
 if __name__ == '__main__':

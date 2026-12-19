@@ -18,7 +18,7 @@ import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
-const JS = ['util.js', 'channel-detail.js']
+const JS = ['util.js', 'sort-menu.js', 'channel-detail.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 function boot(page) {

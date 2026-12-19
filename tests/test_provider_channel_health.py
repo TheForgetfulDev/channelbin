@@ -550,7 +550,8 @@ class StreamScoreTests(_Case):
         self.assertIn('Accounts that carry it', html)
         stream = int(round(self.pc(self.a).health_score))
         self.assertIn(f'The stream itself scores <strong>{stream}</strong>', html)
-        self.assertIn('data-label="Health score"', html)
+        self.assertIn('data-sort="score"', html)
+        self.assertIn('>Health<span class="arr"></span></th>', html)
 
 
 class DeleteKeepsHistoryTests(_Case):

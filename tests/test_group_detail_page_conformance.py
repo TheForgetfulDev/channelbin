@@ -1663,7 +1663,6 @@ class WhatsOnAndActivityTabTests(unittest.TestCase):
         self.tpl = _read('templates/channels/group_detail.html')
         self.wo = _read('templates/channels/_group_whats_on.html')
         self.rows = _read('templates/channels/_activity_list.html')
-        self.old = _read('templates/channels/_timeline.html')
         self.js = _read('static/js/guide-schedules.js')
 
     def _activity(self):
@@ -1698,11 +1697,13 @@ class WhatsOnAndActivityTabTests(unittest.TestCase):
         self.assertIn('Older {{ icon', part)
         self.assertIn('class="empty-state"', part)
 
-    def test_both_timelines_read_one_tone_table_and_one_breakdown(self):
-        for name, src in (('rows', self.rows), ('old', self.old)):
-            self.assertIn("{% from 'channels/_timeline_kinds.html' import ch_dot %}", src, name)
-            self.assertIn("{% include 'channels/_timeline_breakdown.html' %}", src, name)
-            self.assertNotIn('{% set ch_dot = {', src, name)
+    def test_the_timeline_reads_one_tone_table_and_one_breakdown(self):
+        self.assertIn("{% from 'channels/_timeline_kinds.html' import ch_dot %}", self.rows)
+        self.assertIn("{% include 'channels/_timeline_breakdown.html' %}", self.rows)
+        self.assertNotIn('{% set ch_dot = {', self.rows)
+        # The dot-and-line form went when the channel page's History moved onto these rows
+        # (dev/changelog/2103): one renderer, so a new kind of entry is taught once.
+        self.assertFalse(os.path.exists(os.path.join(REPO, 'templates', 'channels', '_timeline.html')))
 
     def test_a_row_is_its_chip_what_happened_and_when(self):
         self.assertIn('<li class="act-row">', self.rows)

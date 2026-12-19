@@ -1,5 +1,5 @@
-{#  An entry's score breakdown, shared by both timeline renderers (_timeline.html and
-    _activity_list.html); included inside their loop, so it reads `entry`. #}
+{#  An entry's score breakdown, included inside _activity_list.html's loop, so it reads
+    `entry`. #}
 {% if entry.quality_breakdown or entry.correction_breakdown or entry.blend_breakdown %}
 {# data-bd names the entry, so a page that swaps this log for a fresh render can
    re-open the breakdowns that were open (channel-detail.js, dev/changelog/1158). #}

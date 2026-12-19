@@ -166,7 +166,7 @@
    resolves against the browser's initial size rather than against the value being
    declared - there is no ancestor to inherit from - so `--fs-base: 1rem` here is a
    no-op that silently hands the root to whatever the browser defaults to. It read
-   `1rem /* 15px */` from 2026-08-11 to 2026-08-26 while every page rendered at 16px,
+   `1rem` (noted as 15px) from 2026-08-11 to 2026-08-26 while every page rendered at 16px,
    which made this file, DESIGN.md and CLAUDE.md all document a size the app had never
    shipped. 16px is now the declared standard because it is the size that shipped and
    the size that was wanted; the scale's rem multipliers are unchanged, so nothing
@@ -194,6 +194,8 @@ h3 { font-size: var(--fs-base); font-weight: 600; margin-bottom: 0.5rem; }
 /* Promoted out of channels/detail.html's scoped block during the channel-detail
    revamp - it sits beside .text-warning at every call site. */
 .text-danger { color: var(--bad); }
+/* Their good-news partner, a channel's Frames received over 95% (dev/changelog/2103). */
+.text-success { color: var(--ok); }
 .small { font-size: var(--fs-sm); }
 code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; border-radius: var(--radius-sm); font-size: var(--fs-sm); }
 
@@ -730,27 +732,9 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 }
 .toast a { color: var(--accent-text); text-decoration: underline; }
 
-/* ── Activity timeline log (shared by channels/detail.html + group_detail.html
-      via channels/_timeline.html). recording_detail.html defines its own .tl-dot
-      base for the horizontal bar and overrides these page-locally. ───────── */
-.ch-timeline-log { max-height: 480px; overflow-y: auto; font-size: var(--fs-sm); }
-.ch-timeline-row { position: relative; display: flex; gap: 0.75rem; padding: 0.45rem 0 0.45rem 1.25rem; border-bottom: 1px solid var(--border); }
-.ch-timeline-row:last-child { border-bottom: none; }
-.ch-timeline-dot { position: absolute; left: 0; top: 0.7rem; }
-.ch-timeline-body { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: baseline; flex: 1; min-width: 0; }
-.tl-dot { width: 9px; height: 9px; border-radius: 50%; border: 1px solid transparent; flex-shrink: 0; }
-.tl-dot-start   { background: var(--ok); }
-.tl-dot-done    { background: var(--accent); }
-.tl-dot-failed  { background: var(--bad); }
-.tl-dot-aborted, .tl-dot-stopped { background: var(--warn); }
-.tl-dot-paused  { background: var(--purple); }
-.tl-dot-neutral { background: var(--text-muted); }
-.tl-dot-scheduled { background: var(--bg2); border-color: var(--text-muted); box-shadow: 0 0 0 1px var(--text-muted); }
+/* ── An Activity entry's score breakdown (channels/_timeline_breakdown.html). ── */
 .ch-breakdown { margin-top: 0.25rem; width: 100%; }
 .ch-breakdown-row { display: flex; gap: 0.5rem; flex-wrap: wrap; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-muted); padding: 0.1rem 0; }
-@media (max-width: 480px) {
-  .ch-timeline-body { font-size: var(--fs-xs); }
-}
 
 /* ═══════════════════════════════════════════════════════════════════
    The app design system (DESIGN.md sections 2-3; mockups 01/02 are the
@@ -1808,6 +1792,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .tbl th.sortable:hover, .gd-table th.sortable:hover { color: var(--text-muted); }
 .tbl th.sorted, .gd-table th.sorted { color: var(--accent-text); }
 .tbl th .arr, .gd-table th .arr { font-size: var(--fs-xs); }
+/* A heading sorted on the server is a link to the sorted page, read as the heading it is. */
+.tbl th.sortable > a { color: inherit; text-decoration: none; }
 /* format-plan.js::formatPlanTable - the winning bucket for the active auto-select strategy. */
 .fp-winner td { background: var(--accent-soft); }
 /* A bucket no strategy can pick, because the group records from none of its channels.
@@ -1928,11 +1914,11 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    a phone's card layout had, and a contained sideways drag is not an acceptable answer at
    any width (dev/changelog/1345). Opt-in per table with a threshold class, because most
    tables fit that band as tables and would only lose density as cards: `cards-under-900`
-   for a table that needs about 900px of column (the Segments table, the account
-   comparison), `cards-under-1100` for one that needs about 1,100 (Test History). Both
-   thresholds were measured in the browser suite (dev/sim/ui.py, the 961 and 1280
-   projects). The two blocks below are duplicated from the ≤960px block above - a
-   container query and a media query cannot share one prelude - and the three change
+   for a table that needs about 900px of column (the account comparison), measured in the
+   browser suite (dev/sim/ui.py, the 961 and 1280 projects). A `.pcard` table has the same
+   two thresholds in its own blocks; the 1,100px one, a channel's Test history, moved there
+   (dev/changelog/2103). The block below is duplicated from the ≤960px block above - a
+   container query and a media query cannot share one prelude - and the two change
    together. container-type:inline-size breaks position:sticky for descendants; no table
    in a `.table-scroll` has one. */
 .table-scroll { container-type: inline-size; container-name: table-scroll; }
@@ -1957,28 +1943,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
     text-transform: uppercase; color: var(--text-faint);
   }
   .tbl-cards.cards-under-900 td:not([data-label])::before { content: none; }
-}
-@container table-scroll (max-width: 1100px) {
-  .tbl-cards.cards-under-1100, .tbl-cards.cards-under-1100 tbody, .tbl-cards.cards-under-1100 tr, .tbl-cards.cards-under-1100 td { display: block; }
-  .tbl-cards.cards-under-1100 thead { display: none; }
-  .tbl-cards.cards-under-1100 tbody tr {
-    background: var(--bg2); border: 1px solid var(--border-soft);
-    border-radius: var(--radius); padding: 3px 12px; margin-bottom: 10px;
-  }
-  .tbl-cards.cards-under-1100 tbody tr:last-child { margin-bottom: 0; }
-  .tbl-cards.cards-under-1100 tbody tr:hover td { background: none; }
-  .tbl-cards.cards-under-1100 td {
-    padding: 7px 0; border-bottom: 1px solid var(--border-soft);
-    text-align: right; overflow: hidden; overflow-wrap: anywhere;
-  }
-  .tbl-cards.cards-under-1100 td:last-child { border-bottom: none; }
-  .tbl-cards.cards-under-1100 td::before {
-    content: attr(data-label);
-    float: left; max-width: 45%; margin: 1px 14px 0 0; text-align: left;
-    font-size: var(--fs-xs); font-weight: 600; letter-spacing: .07em;
-    text-transform: uppercase; color: var(--text-faint);
-  }
-  .tbl-cards.cards-under-1100 td:not([data-label])::before { content: none; }
 }
 
 /* ── Info block (a thing's own details: subtitle, labelled lines, body text, tags) ──
@@ -3231,8 +3195,6 @@ th.gd-c-part { text-align: center; }
    Promoted out of channels/detail.html's scoped block when the unified group
    detail page became a second consumer (CLAUDE.md: never reuse a class styled
    only in one page's <style>). ── */
-.test-history-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
-.test-history-pagination { display: flex; gap: 0.5rem; align-items: center; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    CHANNEL DETAIL PAGE (/channels/<id>)
@@ -3307,7 +3269,7 @@ th.gd-c-part { text-align: center; }
 .url-raw { margin-top: 0.4rem; font-size: var(--fs-sm); color: var(--text-muted); }
 .url-raw code { font-size: var(--fs-xs); }
 
-/* ── Test History / Recording Observations tables ──────────────────── */
+/* ── Test history ─────────────────────────────────────────────────── */
 .test-row-screenshot { width: 96px; height: 54px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: pointer; }
 /* Round 4: a failed test's error detail hangs off its status pill as a tooltip
    instead of riding on a second <tr>, so the table stays one row per test. */
@@ -5336,6 +5298,33 @@ th.gd-c-part { text-align: center; }
   table.pcard.cards-under-900 .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard.cards-under-900 .row-sub { white-space: normal; }
   table.pcard.cards-under-900 .band { padding: 10px 14px 8px; }
+}
+/* The same at 1,100px, for a table that needs that much column (a channel's Test history,
+   dev/changelog/2103). Duplicated from the block above, and the three change together. */
+@container table-scroll (max-width: 1100px) {
+  table.pcard.cards-under-1100, table.pcard.cards-under-1100 tbody { display: block; }
+  table.pcard.cards-under-1100 thead { display: none; }
+  table.pcard.cards-under-1100 tr.band-head, table.pcard.cards-under-1100 tr.band-head > th { display: block; }
+  table.pcard.cards-under-1100 tbody > tr:not(.band-head) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "lead main menu" "lead chips menu"; gap: 6px 12px; align-items: center;
+    padding: 12px 14px; border-top: 1px solid var(--border-soft);
+  }
+  table.pcard.cards-under-1100 tbody > tr:not(.band-head):not(:has(> .pc-lead)) {
+    grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
+  }
+  table.pcard.cards-under-1100 tr.band-head + tr { border-top: none; }
+  table.pcard.cards-under-1100 td { display: none; padding: 0; border: none; }
+  table.pcard.cards-under-1100 td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
+  table.pcard.cards-under-1100 td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
+  table.pcard.cards-under-1100 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
+  table.pcard.cards-under-1100 td.pc-menu { display: block; grid-area: menu; align-self: start; width: auto; padding: 0; }
+  table.pcard.cards-under-1100 .pc-only { display: block; }
+  table.pcard.cards-under-1100 .pc-chips .pc-only { display: inline-flex; }
+  table.pcard.cards-under-1100 .pc-desk { display: none; }
+  table.pcard.cards-under-1100 .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  table.pcard.cards-under-1100 .row-sub { white-space: normal; }
+  table.pcard.cards-under-1100 .band { padding: 10px 14px 8px; }
 }
 
 /* ── A group's page on a phone and in a narrow window (dev/changelog/1968). After the shared

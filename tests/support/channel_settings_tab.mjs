@@ -15,7 +15,7 @@ import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
-const JS = ['util.js', 'schedule-fields.js', 'check-modal.js', 'missing-modal.js', 'group-modal.js',
+const JS = ['util.js', 'sort-menu.js', 'schedule-fields.js', 'check-modal.js', 'missing-modal.js', 'group-modal.js',
   'channel-detail.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const PAGES = { before: fs.readFileSync(`${DIR}/before.html`, 'utf8'), after: fs.readFileSync(`${DIR}/after.html`, 'utf8') };
 

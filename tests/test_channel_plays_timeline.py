@@ -123,7 +123,7 @@ class ChannelTimelineTests(_Case):
         with feed._lock:
             feed._sessions[s.id] = s
         html = self.timeline(self.page(self.a))
-        self.assertIn('PLAYING NOW', html)
+        self.assertRegex(html, r'b-running[^>]*>\s*Playing\s*<')
         self.assertIn('login live-login on cdn.live.test', html)
         self.assertIn('Watching now', html)
         self.assertNotIn('IPTV output play', self.timeline(self.page(self.b)))
@@ -145,7 +145,7 @@ class ChannelTimelineTests(_Case):
             feed._sessions[s.id] = s
         html = self.timeline(self.page(self.a))
         self.assertIn('login left-login on cdn.left.test', html)
-        self.assertNotIn('PLAYING NOW', html, 'it left this channel')
+        self.assertNotRegex(html, r'b-running[^>]*>\s*Playing\s*<', 'it left this channel')
         self.assertIn('href="/iptv-output">Watching now', html, 'the play is only in Watching now')
         self.assertIn('Left it: ' + feed.REASON_TEXT[feed.REASON_NO_DATA], html)
 
@@ -169,7 +169,7 @@ class ChannelTimelineTests(_Case):
         self.play(kind=FEED_PLAY_REDIRECTED, channel=self.a)
         db.session.commit()
         html = self.timeline(self.page(self.a))
-        self.assertIn('SENT TO PROVIDER', html)
+        self.assertIn('Sent to provider', html)
         self.assertIn('ChannelBin cannot see when it stopped', html)
 
     def test_a_play_from_before_stretches_shows_whole_only_when_it_never_moved(self):

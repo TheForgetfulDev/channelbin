@@ -91,6 +91,20 @@ def _latest(channel_ids, filters, own_only) -> dict:
     return {cid: tests[tid] for cid, tid in best.items() if tid in tests}
 
 
+def tests_of(channel_id):
+    """(condition, other row ids): a SQL condition on ChannelTest naming every test of one
+    channel as the lookups here read them, its own and the stream-scoped ones of its stream's
+    other rows, and those other rows, for a list that names the copy a test ran on. The channel
+    page's Test history (dev/changelog/2103). Two queries, the second only for a stream in a
+    cluster."""
+    others = [c for c in stream_rows([channel_id]).get(channel_id, ()) if c != channel_id]
+    own = ChannelTest.channel_id == channel_id
+    if not others:
+        return own, []
+    return db.or_(own, db.and_(ChannelTest.channel_id.in_(others),
+                               ChannelTest.scope == SCOPE_STREAM)), others
+
+
 def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = False):
     """Return dict of channel_id → ChannelTest (latest per channel, stream-aware: the module
     docstring says what that reads and what `own_only` turns off).

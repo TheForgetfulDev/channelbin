@@ -243,7 +243,7 @@ class ChannelPageTests(_Base):
         new_html = self.page(new_id)
         self.assertIn('Continues the history of', new_html)
         self.assertIn('data-act="history"', new_html)
-        self.assertIn('class="cd-inherited"', new_html)
+        self.assertIn('class="cd-elsewhere"', new_html)
         self.assertIn('On ESPN', new_html)
 
     def test_with_the_history_switched_off_the_old_test_is_not_listed(self):
@@ -254,7 +254,7 @@ class ChannelPageTests(_Base):
         db.session.remove()
         html = self.page(new_id)
         self.assertIn('History not counted', html)
-        self.assertNotIn('class="cd-inherited"', html)
+        self.assertNotIn('class="cd-elsewhere"', html)
 
 
 class DeleteDialogTests(_Base):

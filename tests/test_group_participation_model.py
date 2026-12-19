@@ -352,7 +352,7 @@ class ParticipationDisplayGateTests(unittest.TestCase):
 class GroupEventTimelineTests(unittest.TestCase):
     """dev/docs/BUGS.md 2026-08-19 10:07 - `ChannelGroupEvent` was written by the
     participation route and read by nothing: `_build_group_timeline` never queried the
-    table and `_timeline.html` had no branch for it, so the table the commit added
+    table and the timeline template had no branch for it, so the table the commit added
     specifically so a group fact could be *seen* (§4.5) recorded facts silently. That is
     principle 1 inverted, and it is what this class exists to keep fixed."""
 

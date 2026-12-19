@@ -21,15 +21,14 @@
    computeRowHeight() and to .guide-program's height, and the approved design says the row
    sizes to its tallest cell like every other guide row does. */
 /* A test or recording of the channel this one replaced, counted while its history is
-   (DESIGN-channel-successors.md section 9), and the Count its history switch's label. */
-tr.cd-inherited td { background: var(--bg2); }
+   (DESIGN-channel-successors.md section 9), or a test of the stream on another account's copy,
+   and the Count its history switch's label. */
+tr.cd-elsewhere td { background: var(--bg2); }
 .cd-switchlbl { display: inline-flex; align-items: center; gap: 0.5rem; }
 .cd-scores { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0.5rem 0; }
 .cd-choose { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.5rem; }
 
-/* Guide source card: Set key / Clear key under a source's key, and the Set key dialog's
-   lookup results (static/js/channel-detail.js::openEpgKeyModal). */
-.gs-key-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+/* The Set key dialog's lookup results (static/js/channel-detail.js::openEpgKeyModal). */
 .gs-lookup-results { display: flex; flex-direction: column; gap: 4px; margin-top: 0.6rem;
   max-height: 18rem; overflow-y: auto; }
 .gs-lookup-item { display: block; width: 100%; text-align: left; padding: 6px 8px;
@@ -71,12 +70,12 @@ tr.cd-inherited td { background: var(--bg2); }
 }
 .cd-grouprow:last-child { border-bottom: none; }
 
-/* Test History is 13 columns, the widest table in the app, and `.tbl th`'s nowrap is
-   sized for tables a third of that - held to one line, "Frames Received" alone costs
+/* Test history is 14 columns, the widest table in the app, and `.tbl th`'s nowrap is
+   sized for tables a third of that - held to one line, "Frames received" alone costs
    ~43px that the column does not need. Letting this page's headers wrap is what keeps
-   the table inside its card at desktop width; the thead is hidden below 960 anyway, so
-   this is a desktop-only concession and page-scoped rather than a fork of 3.2. */
-.cd-wide th { white-space: normal; }
+   the table inside its card at desktop width; the thead is hidden in the card form anyway,
+   so this is a desktop-only concession and page-scoped rather than a fork of 3.2. */
+.cd-tests-tbl th { white-space: normal; }
 /* What a test was opened through, under its date. A host name is one unbreakable word wider
    than anything else in the column, and this table has no width to give at 1440px, so the
    line may break anywhere and adds nothing to the column's minimum width. */
@@ -84,7 +83,15 @@ tr.cd-inherited td { background: var(--bg2); }
 /* 14 cells of `.tbl td`'s 12px side padding is 336px of air on a table that was 17px
    too wide for a 1440px window; three less a side is what brings it inside the column
    there, and the card form takes over below that (.cards-under-1100, DESIGN.md 3.2). */
-.cd-wide td { padding-left: 9px; padding-right: 9px; }
+.cd-tests-tbl td { padding-left: 9px; padding-right: 9px; }
+/* A History or Accounts list's Sort button (design/standard.md 4.15) shows wherever its table
+   is cards and so has no headings: on a phone (style.css's .pc-sortbar), and in a column too
+   narrow for the table, which the table's own .table-scroll container measures. */
+@container table-scroll (max-width: 900px) { .cd-sortbar-900 { display: flex; } }
+@container table-scroll (max-width: 1100px) { .cd-sortbar-1100 { display: flex; } }
+/* Notes in a card's head, each its own paragraph, and one under a flush table. */
+.card-head > .card-note + .card-note { margin-top: 6px; }
+.cd-gutter { padding: 10px 18px 14px; margin: 0; }
 
 @media (max-width: 960px) {
   .cd-epg-btn .cd-epg-icon { display: inline; }
@@ -950,7 +957,28 @@ tr.cd-inherited td { background: var(--bg2); }
 </div>
 <script type="application/json" id="cd-layout-data">{{ layout | tojson }}</script>
 </div>
-<div data-tab-panel="guide" class="gd-sections"{{ ' hidden' if tab != 'guide' }}>
+{#- A History list's heading sorted on the server (design/standard.md 4.11): a link, so a reload,
+    a new tab and the live refresh keep the order, swapped in place on a plain click
+    (util.js::bindHistoryChips). Its Sort button for a phone's cards is drawn by
+    channel-detail.js from the card's own `data-sort` (dev/changelog/2103). -#}
+{% macro sort_th(view, k, label, cls='', tip=none) -%}
+{%- set h = view.heads[k] -%}
+<th class="{{ (cls ~ ' ') if cls }}sortable{{ ' sorted' if h.on }}{{ ' tip-plain' if tip }}"{% if tip %} data-tip="{{ tip }}"{% endif %} aria-sort="{{ ('descending' if h.dir < 0 else 'ascending') if h.on else 'none' }}"><a href="{{ h.href }}" data-hist-sort>{{ label }}<span class="arr">{% if h.on %} {{ icon('sort-desc' if h.dir < 0 else 'sort-asc') }}{% endif %}</span></a></th>
+{%- endmacro %}
+{% macro more_link(view) -%}
+{%- if view.more %}<div class="rl-more"><a class="btn btn-sm" data-hist-more href="{{ view.more_href }}">{% if view.more > view.step %}Show {{ view.step }} more of {{ '{:,}'.format(view.more) }}{% else %}Show {{ view.more }} more{% endif %}</a></div>{% endif -%}
+{%- endmacro %}
+{#- Inside the table's .table-scroll, whose width says when the table is cards (`width` is the
+    table's cards-under-N). -#}
+{% macro sort_bar(id, width) -%}
+<div class="toolbar list-bar pc-sortbar cd-sortbar-{{ width }}">
+  <div class="list-bar-r"><div class="menu-wrap">
+    <button type="button" class="btn btn-sm sort-btn" id="{{ id }}-sort-btn" data-menu>Sort</button>
+    <div class="menu" id="{{ id }}-sort-menu"></div>
+  </div></div>
+</div>
+{%- endmacro %}
+<div data-tab-panel="guide"{{ ' hidden' if tab != 'guide' }}>
   {# Guide source (DESIGN-epg-sources.md §9.3): which source this channel's listings come
      from and why, then what every source read by an account that carries it says about it. A channel
      listing one title is shown WITH that title, never called filler: the same shape is how
@@ -969,14 +997,13 @@ tr.cd-inherited td { background: var(--bg2); }
     'no-key': "No key left - this channel matches nothing here after the next refresh.",
     'unrefreshed': 'This source has no successful refresh yet - the key applies at its first one.',
   } %}
-  <div class="card" data-section="guide">
-    <div class="card-head"><h2>Guide source</h2>
+  <section class="card band-list" data-section="guide" id="cd-guide">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('nav-epg-manager', 'violet') }}Guide source{% if gs.rows %} <span class="cnt">{{ gs.rows | length }}</span>{% endif %}</h2>
       {% if gs.comparable and not gs.hidden %}<div class="card-head-actions">
         <a href="{{ url_for('channels.channel_guide_compare', channel_id=channel.id) }}" class="btn btn-sm"
            data-tip="This channel's listings beside each other guide's, lined up by start time.">Compare sources {{ icon('forward') }}</a>
       </div>{% endif %}
-    </div>
-    <div class="card-body">
       <p class="card-note">
         {% if gs.hidden %}No account's copy of this channel is visible, so no guide data is imported for it. Hiding one account's copy keeps the guide while another copy is visible.
         {% elif gs.active %}Listings come from <strong>{{ gs.active.name }}</strong>{% if gs.reason in gs_reasons %}: {{ gs_reasons[gs.reason] }}{% endif %}.
@@ -995,294 +1022,290 @@ tr.cd-inherited td { background: var(--bg2); }
         {% endif %}
       </p>
       {% endif %}
-      {% if gs.rows %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead><tr><th>Source</th><th>Key for this channel</th><th>Listings</th><th>Until</th></tr></thead>
-          <tbody>
-          {% for r in gs.rows %}
-          <tr>
-            <td data-label="Source">{{ r.name }}{% if r.active %} {{ m.status_badge('b-done', 'Active') }}{% elif r.stretch_from %} {{ m.status_badge('b-done', 'Continues') }}{% endif %}{% if r.override %} {{ m.status_badge('b-sched', 'Your override') }}{% endif %}
-              <div class="text-faint small">{{ r.kind }}{% if not r.subscribed %} - no longer read by this account{% endif %}</div>
-              {% if not gs.hidden and (r.override or (r.subscribed and r.covers)) %}<div class="gs-key-actions">
-                {% if r.override %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="">Clear override</button>
-                {% elif r.subscribed and r.covers and r.active %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
+    </div>
+    {% if gs.rows %}
+    <div class="table-scroll">
+      <table class="tbl pcard">
+        <thead><tr><th>Source</th><th>Key for this channel</th><th>Listings</th><th>Until</th><th></th></tr></thead>
+        <tbody>
+        {% for r in gs.rows %}
+        {#- Each fact once, drawn in its column on a desktop and again in the phone card. -#}
+        {% set g_key %}{% if r.key %}<code>{{ r.key }}</code>
+          <div class="row-sub">{{ 'provider id' if r.key_origin == 'provider' else ('your key' if r.key_origin == 'manual' else 'accepted name match') }}</div>
+          {% elif r.ignored_id %}<span class="text-faint">none - you stopped using the provider id <code>{{ r.ignored_id }}</code> here</span>
+          {% else %}<span class="text-faint">none - cannot be matched</span>{% endif %}
+          {% if r.key_pending %}<div class="small text-warning">{{ gs_pending[r.key_pending] }}
+            {% if r.key_pending != 'not-in-file' and r.key_pending != 'no-key' %}<a href="{% if r.owner_id %}{{ url_for('accounts.account_detail', account_id=r.owner_id, tab='guide') }}{% else %}{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ r.owner_provider_id }}{% endif %}">{{ r.owner_name }} {{ icon('forward') }}</a>{% endif %}</div>{% endif %}{% endset %}
+        {% set g_list %}{% if not r.covers %}<span class="text-faint">{% if r.ran_out %}ran out {{ r.horizon_until | local_time }}, and this source has not refreshed since{% else %}{{ 'none' if r.refreshed else 'no successful refresh yet' }}{% endif %}</span>
+          {% else %}{{ r.summary }}{% if r.sole_title is not none %}: <em>{{ r.sole_title or '(untitled)' }}</em>{% endif %}
+          {% endif %}{% if r.covers and not r.refreshed %}<div class="text-faint small">already held; this source has no successful refresh yet</div>{% endif %}
+          {% if r.stretch_from %}<div class="small">Continues the guide from {{ r.stretch_from | local_time }}.</div>
+          {% elif r.stretch_note %}<div class="text-faint small">{{ r.stretch_note }}</div>{% endif %}{% endset %}
+        {% set g_until %}{% if r.covers and r.horizon_until %}{{ r.horizon_until | local_time }}{% else %}<span class="text-faint">-</span>{% endif %}{% endset %}
+        {% set use_item = not gs.hidden and (r.override or (r.subscribed and r.covers)) %}
+        <tr>
+          <td class="pc-main">
+            <div class="row-name">{{ r.name }}{% if r.active %} {{ m.status_badge('b-done', 'Active') }}{% elif r.stretch_from %} {{ m.status_badge('b-done', 'Continues') }}{% endif %}{% if r.override %} {{ m.status_badge('b-sched', 'Your override') }}{% endif %}</div>
+            <div class="row-sub">{{ r.kind }}{% if not r.subscribed %} - no longer read by this account{% endif %}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Key</span>{{ g_key }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Listings</span>{{ g_list }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Until</span>{{ g_until }}</div>
+          </td>
+          <td>{{ g_key }}</td>
+          <td>{{ g_list }}</td>
+          <td>{{ g_until }}</td>
+          <td class="pc-menu num">
+            {#- What the row offers is what its buttons offered: a source in use, one the account
+                reads, a key it can set (mockup 102). -#}
+            {% if use_item or r.subscribed %}
+            <span class="menu-wrap">
+              <button type="button" class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
+              <div class="menu pop-left">
+                {% if use_item %}
+                {% if r.override %}<button type="button" class="menu-item" data-act="epg-override" data-source-id="">Clear override</button>
+                {% elif r.active %}<button type="button" class="menu-item" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
                   data-tip="This source is already in use; nothing needs doing. This keeps the channel on it even if the priority order changes. Kept until you clear it.">Always use this source</button>
-                {% elif r.subscribed and r.covers %}<button type="button" class="btn btn-sm" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
+                {% else %}<button type="button" class="menu-item" data-act="epg-override" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}"
                   data-tip="Take this channel's guide from this source whatever the priority order says. Kept until you clear it.">Use this source</button>{% endif %}
-              </div>{% endif %}</td>
-            <td data-label="Key">{% if r.key %}<code>{{ r.key }}</code>
-              <div class="text-faint small">{{ 'provider id' if r.key_origin == 'provider' else ('your key' if r.key_origin == 'manual' else 'accepted name match') }}</div>
-              {% elif r.ignored_id %}<span class="text-faint">none - you stopped using the provider id <code>{{ r.ignored_id }}</code> here</span>
-              {% else %}<span class="text-faint">none - cannot be matched</span>{% endif %}
-              {% if r.key_pending %}<div class="small text-warning">{{ gs_pending[r.key_pending] }}
-                {% if r.key_pending != 'not-in-file' and r.key_pending != 'no-key' %}<a href="{% if r.owner_id %}{{ url_for('accounts.account_detail', account_id=r.owner_id, tab='guide') }}{% else %}{{ url_for('accounts.accounts_list', tab='providers') }}#provider-{{ r.owner_provider_id }}{% endif %}">{{ r.owner_name }} {{ icon('forward') }}</a>{% endif %}</div>{% endif %}
-              {% if r.subscribed %}<div class="gs-key-actions">
-                <button type="button" class="btn btn-sm" data-act="epg-key-set" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-key="{{ r.user_key or '' }}">Set key</button>
-                {% if r.user_key %}<button type="button" class="btn btn-sm" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}">Clear key</button>
-                {% elif r.ignored_id %}<button type="button" class="btn btn-sm" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-ignored-id="{{ r.ignored_id }}">Use provider id</button>{% endif %}
-              </div>{% endif %}</td>
-            <td data-label="Listings">
-              {% if not r.covers %}<span class="text-faint">{% if r.ran_out %}ran out {{ r.horizon_until | local_time }}, and this source has not refreshed since{% else %}{{ 'none' if r.refreshed else 'no successful refresh yet' }}{% endif %}</span>
-              {% else %}{{ r.summary }}{% if r.sole_title is not none %}: <em>{{ r.sole_title or '(untitled)' }}</em>{% endif %}
-              {% endif %}{% if r.covers and not r.refreshed %}<div class="text-faint small">already held; this source has no successful refresh yet</div>{% endif %}
-              {% if r.stretch_from %}<div class="small">Continues the guide from {{ r.stretch_from | local_time }}.</div>
-              {% elif r.stretch_note %}<div class="text-faint small">{{ r.stretch_note }}</div>{% endif %}</td>
-            <td data-label="Until">{% if r.covers and r.horizon_until %}{{ r.horizon_until | local_time }}{% else %}<span class="text-faint">-</span>{% endif %}</td>
+                {% endif %}
+                {% if r.subscribed %}
+                <button type="button" class="menu-item" data-act="epg-key-set" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-key="{{ r.user_key or '' }}">Set key&hellip;</button>
+                {% if r.user_key %}<button type="button" class="menu-item" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}">Clear key</button>
+                {% elif r.ignored_id %}<button type="button" class="menu-item" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-ignored-id="{{ r.ignored_id }}">Use provider id</button>{% endif %}
+                {% endif %}
+              </div>
+            </span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+<div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
+  {#- Activity: everything that happened to the channel, newest first, in the rows Recent
+      activity uses (_activity_list.html's icon form). The chips and Show more are links to
+      this page (?hist=, ?shown=), swapped in place by util.js::bindHistoryChips; the live
+      refresh swaps the card from the address they leave, so it keeps both. -#}
+  <section class="card band-list" data-section="timeline" id="cd-timeline" data-count="{{ timeline_total }}" data-owns="{{ timeline_view.owns | join(',') }}">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('timeline', 'teal') }}Activity{% if timeline_total %} <span class="cnt">{{ '{:,}'.format(timeline_total) }}</span>{% endif %}</h2>
+    </div>
+    {% if not timeline_total %}
+    <div class="empty-state">{{ m.icon_tile('timeline', 'teal') }}<p><strong>Nothing has happened yet</strong></p>
+      <p class="page-intro">Its tests, recordings, changes and plays on the IPTV output are listed here as they happen.</p></div>
+    {% else %}
+    <div class="toolbar list-bar">{{ m.history_chips(timeline_chips) }}</div>
+    {% if not timeline_entries %}
+    <div class="empty-state">{{ m.icon_tile('timeline', 'teal') }}<p><strong>Nothing here for that filter</strong></p>
+      <p class="page-intro">Pick All to see everything.</p></div>
+    {% else %}
+    {% with entries=timeline_entries, show_source=false, lead='icon' %}{% include 'channels/_activity_list.html' %}{% endwith %}
+    {{ more_link(timeline_view) }}
+    {% endif %}
+    {% endif %}
+  </section>
+
+  {#- Test history: one row per test of this stream, sorted on the server so a sort covers
+      every test. A failure's detail hangs off its status as a tooltip. A test of another
+      account's copy, or of a channel this one replaced, says which, and is deleted from that
+      channel's page (dev/changelog/2103). -#}
+  <section class="card band-list" data-section="tests" id="cd-tests" data-owns="{{ tests_view.owns | join(',') }}">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('test', 'green') }}Test history{% if tests_view.total %} <span class="cnt">{{ '{:,}'.format(tests_view.total) }}</span>{% endif %}</h2>
+      {% if tests_view.total %}<p class="card-note">Every test of this stream, here or on another account's copy. A sort covers every test, not only the ones shown.</p>{% endif %}
+    </div>
+    {% if not test_history %}
+    <div class="empty-state">{{ m.icon_tile('test', 'green') }}<p><strong>No tests yet</strong></p>
+      <p class="page-intro">Test now runs one; a health check tests it on a schedule.</p></div>
+    {% else %}
+    <script type="application/json" id="cd-tests-sort-boot" data-sort>{{ {'keys': tests_view['keys'], 'k': tests_view.k, 'dir': tests_view.dir, 'owns': tests_view.owns} | tojson }}</script>
+    <div class="table-scroll">
+      {{ sort_bar('cd-tests', '1100') }}
+      <table class="tbl pcard cards-under-1100 cd-tests-tbl">
+        <thead>
+          <tr>
+            {{ sort_th(tests_view, 'tested', 'Tested') }}
+            {{ sort_th(tests_view, 'status', 'Status') }}
+            <th>Resolution</th>
+            <th class="tip-plain" data-tip="Profile.&#10;Codec, bit depth and chroma, plus interlaced and VFR flags. Tests that predate stream-profile capture show --.">Profile</th>
+            <th>Audio</th>
+            {{ sort_th(tests_view, 'fps', 'FPS', 'num') }}
+            {{ sort_th(tests_view, 'frames', 'Frames received', 'num') }}
+            {{ sort_th(tests_view, 'bitrate', 'Bitrate', 'num') }}
+            {{ sort_th(tests_view, 'drops', 'Drops', 'num') }}
+            {{ sort_th(tests_view, 'duration', 'Duration', 'num') }}
+            <th>Screenshot</th>
+            {{ sort_th(tests_view, 'score', 'Score', 'num', tip="Score.\nThis test's own 0-100 quality score.") }}
+            {{ sort_th(tests_view, 'lifetime', 'Lifetime', 'num', tip="Lifetime.\nThe channel's lifetime score right after this test.") }}
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in test_history %}
+          {% set from_name = inherited_names.get(t.channel_id) if t.channel_id != channel.id else none %}
+          {% set copy = test_copies.get(t.channel_id) if t.channel_id != channel.id else none %}
+          {% set running = t.id == in_progress_test_id %}
+          {#- Each measurement once, drawn in its column on a desktop and in the phone card. -#}
+          {% set t_res = t.resolution or '--' %}
+          {% set t_profile = test_profiles.get(t.id) or '--' %}
+          {% set t_audio %}{% if t.audio_codec %}{{ t.audio_codec|upper }}{% if t.audio_channels %} {{ t.audio_channels }}ch{% endif %}{% if t.audio_sample_rate %} {{ (t.audio_sample_rate // 1000) }}kHz{% endif %}{% if t.audio_bitrate_kbps %} {{ t.audio_bitrate_kbps|int }}kbps{% endif %}{% if t.audio_language %} <span class="text-muted">({{ t.audio_language }})</span>{% endif %}{% else %}<span class="text-muted">--</span>{% endif %}{% endset %}
+          {% set t_fps = ('%.1f' | format(t.fps)) if t.fps else '--' %}
+          {% set t_frames %}{% if t.frame_pct is not none %}
+            {#- Expected comes back out of the stored pair rather than fps x duration - the server
+                measures it over the clip's decode span, so recomputing it here would contradict
+                the percentage it labels (dev/changelog/896). -#}
+            {%- set tip = (t.frame_count | int) ~ ' received / ' ~ (((t.frame_count or 0) / t.frame_pct * 100) | round | int if t.frame_pct else 0) ~ ' expected over ' ~ ((t.duration_seconds or 0) | int) ~ 's captured' -%}
+            <span class="tip-plain {{ 'text-success' if t.frame_pct >= 95 else ('text-warning' if t.frame_pct >= 80 else 'text-danger') }}" data-tip="{{ tip }}">{{ '%.1f' | format(t.frame_pct) }}%</span>
+            {%- else %}--{% endif %}{% endset %}
+          {% set t_rate = ('%.0f kbps' | format(t.bitrate_kbps)) if t.bitrate_kbps else '--' %}
+          {% set t_drops %}{% if t.drop_count == 0 %}<span class="text-muted">0</span>{% elif t.drop_count <= 2 %}<span class="text-warning">{{ t.drop_count }}</span>{% else %}<span class="text-danger">{{ t.drop_count }}</span>{% endif %}{% endset %}
+          {% set t_took = (((t.test_ended_at - t.test_started_at).total_seconds() | int) ~ 's') if t.test_ended_at else '--' %}
+          {% set t_score = t.quality_score if t.quality_score is not none else '--' %}
+          {% set t_life = t.lifetime_score_after if t.lifetime_score_after is not none else '--' %}
+          <tr{% if from_name or copy %} class="cd-elsewhere"{% endif %}>
+            <td class="pc-main">
+              <div class="row-name">{{ t.test_started_at | local_time }}</div>
+              {% if from_name %}<div class="row-sub tip-plain" data-tip="Inherited.&#10;A test of {{ from_name }} before this channel replaced it. It counts toward this channel's score while Count its history is on; delete it from that channel's page.">On {{ from_name }}</div>
+              {% elif copy %}<div class="row-sub"><a class="tip-plain" href="{{ url_for('channels.channel_detail', channel_id=t.channel_id) }}" data-tip="Another account's copy.&#10;A health check tested this stream on {{ copy.account or 'another account' }}'s copy, &quot;{{ copy.name }}&quot;. What it found about the stream counts on every account's copy; delete it from that copy's page.">On {{ copy.account or copy.name }}</a></div>{% endif %}
+              {#- What the test was opened through (dev/changelog/2028), so a failure can be read
+                  against everything else that login or host did that hour. -#}
+              {#- A copy's own account is named once, by the line above. -#}
+              {% set via = test_carriers.get(t.carrier_account_id) if not (copy and t.carrier_account_id == copy.account_id) else none %}
+              {% if via or t.login_name or t.host %}
+              <div class="row-sub cd-carrier" data-test-carrier>
+                {%- if via %}Through {{ via }}{% endif %}
+                {%- if t.login_name %}{{ ', login' if via else 'Login' }} "{{ t.login_name }}"{% endif %}
+                {%- if t.host %}{{ ', on' if via or t.login_name else 'On' }} {{ t.host }}{% endif -%}
+              </div>
+              {% endif %}
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Picture</span>{{ t_res }} · {{ t_profile }} · {% if t.fps %}{{ t_fps }} fps{% else %}fps --{% endif %}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Audio</span>{{ t_audio }}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Received</span>{% if t.frame_pct is not none %}{{ t_frames }} of frames{% else %}frames --{% endif %} · {{ t_rate }} · {{ t_drops }} drops · {{ t_took }}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Score</span>{{ t_score }}, lifetime {{ t_life }}</div>
+            </td>
+            <td class="pc-chips">
+              {% if running %}{{ m.status_badge('b-running', 'IN PROGRESS') }}
+              {% else %}{{ m.status_badge(t | test_status_badge, t | test_status_label, tip=t.error_detail) }}{% endif %}
+              {% if t.id in excluded_test_ids %}{{ m.not_counted_badge(what='This health check') }}{% endif %}
+            </td>
+            <td>{{ t_res }}</td>
+            <td>{% if test_profiles.get(t.id) %}{{ t_profile }}{% else %}<span class="text-muted">--</span>{% endif %}</td>
+            <td>{{ t_audio }}</td>
+            <td class="num">{{ t_fps }}</td>
+            <td class="num">{{ t_frames }}</td>
+            <td class="num">{{ t_rate }}</td>
+            <td class="num">{{ t_drops }}</td>
+            <td class="num text-muted small">{{ t_took }}</td>
+            <td class="pc-lead">
+              {% if t.screenshot_path %}
+                {% if t.screenshot_pruned %}
+                <div class="test-row-screenshot screenshot-placeholder pruned"
+                     title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Channel Health Checks.">
+                  Pruned
+                </div>
+                {% else %}
+                {% set row_shot = url_for('channel_tests.serve_screenshot', filename=t.screenshot_path.rsplit('/', 1)[-1]) %}
+                <a href="{{ row_shot }}" target="_blank">
+                  <img src="{{ row_shot }}" class="test-row-screenshot" alt="Screenshot" loading="lazy"
+                       onerror="this.parentElement.style.display='none';this.parentElement.nextElementSibling.style.display='flex'">
+                </a>
+                <div class="test-row-screenshot screenshot-placeholder missing" style="display:none"
+                     title="Expected a screenshot but the file is missing - not pruned by the retention policy, cause unknown.">
+                  Unavailable
+                </div>
+                {% endif %}
+              {% else %}
+                <span class="text-muted pc-desk">--</span>
+              {% endif %}
+            </td>
+            <td class="num text-muted small">{{ t_score }}</td>
+            {#- Another copy's test moved that copy's lifetime score, which is what it recorded. -#}
+            <td class="num text-muted small">{% if copy and t.lifetime_score_after is not none %}<span class="tip-plain" data-tip="That copy's lifetime score.&#10;What {{ copy.account or copy.name }}'s copy scored right after this test. The test is about the stream, so it counted on this copy too.">{{ t_life }}</span>{% else %}{{ t_life }}{% endif %}</td>
+            <td class="pc-menu num">
+              {#- No delete while the check is still running against this row - the route refuses
+                  it too (routes/channels.py::_deletable_test_or_error), nor of another channel's
+                  test, which that channel's page deletes. -#}
+              {% if not running and not from_name and not copy %}
+              <span class="menu-wrap">
+                <button type="button" class="btn btn-sm btn-icon" data-menu aria-label="Actions for this test">{{ icon('more') }}</button>
+                <div class="menu pop-left">
+                  <button type="button" class="menu-item danger" data-act="delete-test" data-test-id="{{ t.id }}">Delete test&hellip;</button>
+                </div>
+              </span>
+              {% endif %}
+            </td>
           </tr>
           {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% endif %}
+        </tbody>
+      </table>
     </div>
-  </div>
-</div>
-<div data-tab-panel="history" class="gd-sections"{{ ' hidden' if tab != 'history' }}>
-  {# Activity timeline: the same event-log component the recording detail page uses
-     (channels/_timeline.html, styled in style.css). #}
-  <div class="card" data-section="timeline" id="cd-timeline" data-count="{{ timeline_total }}">
-    <div class="card-head"><h2>Activity Timeline</h2></div>
-    <div class="card-body">
-      {% if not timeline_total %}
-      <p class="card-note">No activity recorded for this channel yet.</p>
-      {% else %}
-      {{ m.history_chips(timeline_chips) }}
-      {% if not timeline_entries %}
-      <p class="card-note">Nothing here for that filter.</p>
-      {% else %}
-      <div class="test-history-controls">
-        {# nav-ok: per-page select #}
-        <select class="form-control" style="width:auto" onchange="window.location.href = '{{ url_for('channels.channel_detail', channel_id=channel.id) }}?timeline_per_page=' + this.value + '{{ timeline_hist_qs }}'">
-          {% for size in ['10', '25', '50', '100', 'all'] %}
-          <option value="{{ size }}" {% if size == timeline_per_page %}selected{% endif %}>{{ 'All' if size == 'all' else size + ' per page' }}</option>
+    {{ more_link(tests_view) }}
+    {% endif %}
+  </section>
+
+  {#- Recordings that scored it: recordings feed the lifetime score too, weighted higher than a
+      single test (a longer, real-world sample). Sorted on the server, as Test history is. -#}
+  <section class="card band-list" data-section="recordings" id="cd-recs" data-owns="{{ recordings_view.owns | join(',') }}">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('recordings', 'red') }}Recordings that scored it{% if recordings_view.total %} <span class="cnt">{{ '{:,}'.format(recordings_view.total) }}</span>{% endif %}</h2>
+      {% if recordings_view.total %}<p class="card-note">Each finished recording's own score, which counts toward the channel's.</p>{% endif %}
+    </div>
+    {% if not recording_observations %}
+    <div class="empty-state">{{ m.icon_tile('recordings', 'red') }}<p><strong>No recordings yet</strong></p>
+      <p class="page-intro">No completed recording on this channel has produced a quality observation yet.</p></div>
+    {% else %}
+    <script type="application/json" id="cd-recs-sort-boot" data-sort>{{ {'keys': recordings_view['keys'], 'k': recordings_view.k, 'dir': recordings_view.dir, 'owns': recordings_view.owns} | tojson }}</script>
+    <div class="table-scroll">
+      {{ sort_bar('cd-recs', '900') }}
+      <table class="tbl pcard cards-under-900">
+        <thead>
+          <tr>
+            {{ sort_th(recordings_view, 'completed', 'Completed') }}
+            {{ sort_th(recordings_view, 'name', 'Recording') }}
+            <th>Status</th>
+            {{ sort_th(recordings_view, 'stalls', 'Stalls', 'num') }}
+            {{ sort_th(recordings_view, 'restarts', 'Restarts', 'num') }}
+            {{ sort_th(recordings_view, 'score', 'Score', 'num', tip="Score.\nThis recording's own 0-100 quality score.") }}
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in recording_observations %}
+          {% set from_name = inherited_names.get(r.channel_id) if r.channel_id != channel.id else none %}
+          {% set r_done = (r.completed_at | local_time) if r.completed_at else '--' %}
+          <tr{% if from_name %} class="cd-elsewhere"{% endif %}>
+            <td class="text-muted small">{{ r_done }}</td>
+            <td class="pc-main">
+              <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></div>
+              {% if from_name %}<div class="row-sub tip-plain" data-tip="Inherited.&#10;A recording of {{ from_name }} before this channel replaced it. It counts toward this channel's score while Count its history is on.">On {{ from_name }}</div>{% endif %}
+              <div class="row-sub pc-only">{{ r_done }} · {{ r.total_stall_count or 0 }} stall{{ '' if (r.total_stall_count or 0) == 1 else 's' }} · {{ r.total_restart_count or 0 }} restart{{ '' if (r.total_restart_count or 0) == 1 else 's' }} · score {{ r.health_quality_score }}</div>
+            </td>
+            {#- Label, not the stored enum: this table said ABORTED where the Recordings list said
+                CANCELLED for the same row (dev/changelog/961). -#}
+            <td class="pc-chips">{{ m.status_badge(r.status | rec_status_badge, r.status | rec_status_label(r.postprocess_waiting_since)) }}</td>
+            <td class="num">{{ r.total_stall_count or 0 }}</td>
+            <td class="num">{{ r.total_restart_count or 0 }}</td>
+            <td class="num text-muted small">{{ r.health_quality_score }}</td>
+          </tr>
           {% endfor %}
-        </select>
-        {% if timeline_pagination and timeline_pagination.pages > 1 %}
-        <div class="test-history-pagination">
-          {% if timeline_pagination.has_prev %}
-          <a href="{{ url_for('channels.channel_detail', channel_id=channel.id, timeline_per_page=timeline_per_page, timeline_page=timeline_pagination.prev_num, hist=(timeline_hist if timeline_hist != 'all' else none)) }}" class="btn btn-sm">{{ icon('back') }} Prev</a>
-          {% endif %}
-          <span class="text-muted small">Page {{ timeline_pagination.page }} of {{ timeline_pagination.pages }}</span>
-          {% if timeline_pagination.has_next %}
-          <a href="{{ url_for('channels.channel_detail', channel_id=channel.id, timeline_per_page=timeline_per_page, timeline_page=timeline_pagination.next_num, hist=(timeline_hist if timeline_hist != 'all' else none)) }}" class="btn btn-sm">Next {{ icon('forward') }}</a>
-          {% endif %}
-        </div>
-        {% endif %}
-      </div>
-
-      {% set entries = timeline_entries %}
-      {% include 'channels/_timeline.html' with context %}
-      {% endif %}
-      {% endif %}
+        </tbody>
+      </table>
     </div>
-  </div>
-
-  {# Recording observations: recordings feed the lifetime score too, weighted higher than a
-     single test (a longer, real-world sample). #}
-  <div class="card" data-section="recordings">
-    <div class="card-head"><h2>Recording Observations</h2></div>
-    <div class="card-body">
-      {% if not recording_observations %}
-      <p class="card-note">No completed recording on this channel has produced a quality observation yet.</p>
-      {% else %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead>
-            <tr>
-              <th>Completed</th>
-              <th>Recording</th>
-              <th>Status</th>
-              <th>Stalls</th>
-              <th>Restarts</th>
-              <th title="This recording's own 0-100 quality-score contribution">Score</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for r in recording_observations %}
-            {% set from_name = inherited_names.get(r.channel_id) if r.channel_id != channel.id else none %}
-            <tr{% if from_name %} class="cd-inherited"{% endif %}>
-              <td data-label="Completed" class="text-muted small">{{ r.completed_at | local_time if r.completed_at else '--' }}
-                {% if from_name %}<div class="tip-plain" data-tip="Inherited.&#10;A recording of {{ from_name }} before this channel replaced it. It counts toward this channel's score while Count its history is on.">On {{ from_name }}</div>{% endif %}</td>
-              <td data-label="Recording"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></td>
-              {#- Label, not the stored enum: this table said ABORTED where the Recordings
-                  list said CANCELLED for the same row (dev/changelog/961). -#}
-              <td data-label="Status">{{ m.status_badge(r.status | rec_status_badge, r.status | rec_status_label(r.postprocess_waiting_since)) }}</td>
-              <td data-label="Stalls">{{ r.total_stall_count or 0 }}</td>
-              <td data-label="Restarts">{{ r.total_restart_count or 0 }}</td>
-              <td data-label="Score" class="text-muted small">{{ r.health_quality_score }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-
-  {# Test history: one row per test. A failure's detail hangs off the status pill as a
-     tooltip rather than riding on a second <tr> (round 4), so the table stays scannable. #}
-  <div class="card" data-section="tests" id="cd-tests">
-    <div class="card-head"><h2>Test History</h2></div>
-    <div class="card-body">
-      {% if not test_history %}
-      <p class="card-note">No channel tests have been run for this channel yet.</p>
-      {% else %}
-      <div class="test-history-controls">
-        {# nav-ok: per-page select #}
-        <select class="form-control" style="width:auto" onchange="window.location.href = '{{ url_for('channels.channel_detail', channel_id=channel.id) }}?per_page=' + this.value">
-          {% for size in ['10', '25', '50', '100', 'all'] %}
-          <option value="{{ size }}" {% if size == per_page %}selected{% endif %}>{{ 'All' if size == 'all' else size + ' per page' }}</option>
-          {% endfor %}
-        </select>
-        {% if test_pagination and test_pagination.pages > 1 %}
-        <div class="test-history-pagination">
-          {% if test_pagination.has_prev %}
-          <a href="{{ url_for('channels.channel_detail', channel_id=channel.id, per_page=per_page, page=test_pagination.prev_num) }}" class="btn btn-sm">{{ icon('back') }} Prev</a>
-          {% endif %}
-          <span class="text-muted small">Page {{ test_pagination.page }} of {{ test_pagination.pages }}</span>
-          {% if test_pagination.has_next %}
-          <a href="{{ url_for('channels.channel_detail', channel_id=channel.id, per_page=per_page, page=test_pagination.next_num) }}" class="btn btn-sm">Next {{ icon('forward') }}</a>
-          {% endif %}
-        </div>
-        {% endif %}
-      </div>
-      <div class="table-scroll">
-        <table class="tbl tbl-cards cd-wide cards-under-1100">
-          <thead>
-            <tr>
-              <th>Tested</th>
-              <th>Status</th>
-              <th>Resolution</th>
-              <th title="Codec, bit depth and chroma, plus interlaced/VFR flags. Tests that predate stream-profile capture show --.">Profile</th>
-              <th>Audio</th>
-              <th>FPS</th>
-              <th>Frames Received</th>
-              <th>Bitrate</th>
-              <th>Drops</th>
-              <th>Duration</th>
-              <th>Screenshot</th>
-              <th title="This test's own 0-100 quality score">Score</th>
-              <th title="Channel's lifetime score immediately after this test">Lifetime</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for t in test_history %}
-            {% set from_name = inherited_names.get(t.channel_id) if t.channel_id != channel.id else none %}
-            <tr{% if from_name %} class="cd-inherited"{% endif %}>
-              <td data-label="Tested" class="text-muted small">{{ t.test_started_at | local_time }}
-                {% if from_name %}<div class="tip-plain" data-tip="Inherited.&#10;A test of {{ from_name }} before this channel replaced it. It counts toward this channel's score while Count its history is on; delete it from that channel's page.">On {{ from_name }}</div>{% endif %}
-                {#- What the test was opened through (dev/changelog/2028), so a failure can be
-                    read against everything else that login or host did that hour. -#}
-                {% set via = test_carriers.get(t.carrier_account_id) %}
-                {% if via or t.login_name or t.host %}
-                <div class="cd-carrier" data-test-carrier>
-                  {%- if via %}Through {{ via }}{% endif %}
-                  {%- if t.login_name %}{{ ', login' if via else 'Login' }} "{{ t.login_name }}"{% endif %}
-                  {%- if t.host %}{{ ', on' if via or t.login_name else 'On' }} {{ t.host }}{% endif -%}
-                </div>
-                {% endif %}</td>
-              <td data-label="Status">
-                {% if t.id == in_progress_test_id %}
-                {{ m.status_badge('b-running', 'IN PROGRESS') }}
-                {% else %}
-                {{ m.status_badge(t | test_status_badge, t | test_status_label, tip=t.error_detail) }}
-                {% endif %}
-                {% if t.id in excluded_test_ids %}{{ m.not_counted_badge(what='This health check') }}{% endif %}
-              </td>
-              <td data-label="Resolution">{{ t.resolution or '--' }}</td>
-              <td data-label="Profile">
-                {% if test_profiles.get(t.id) %}{{ test_profiles[t.id] }}
-                {% else %}<span class="text-muted">--</span>{% endif %}
-              </td>
-              <td data-label="Audio">
-                {% if t.audio_codec %}
-                  {{ t.audio_codec|upper }}{% if t.audio_channels %} {{ t.audio_channels }}ch{% endif %}{% if t.audio_sample_rate %} {{ (t.audio_sample_rate // 1000) }}kHz{% endif %}{% if t.audio_bitrate_kbps %} {{ t.audio_bitrate_kbps|int }}kbps{% endif %}{% if t.audio_language %} <span class="text-muted">({{ t.audio_language }})</span>{% endif %}
-                {% else %}
-                  <span class="text-muted">--</span>
-                {% endif %}
-              </td>
-              <td data-label="FPS">
-                {% if t.fps %}{{ '%.1f' | format(t.fps) }}{% else %}--{% endif %}
-              </td>
-              <td data-label="Frames Received">
-                {% if t.frame_pct is not none %}
-                  {# Expected comes back out of the stored pair rather than fps x duration -
-                     the server measures it over the clip's decode span, so recomputing it
-                     here would contradict the percentage it labels (dev/changelog/896). #}
-                  {% set tip = (t.frame_count | int) ~ ' received / ' ~ (((t.frame_count or 0) / t.frame_pct * 100) | round | int if t.frame_pct else 0) ~ ' expected over ' ~ ((t.duration_seconds or 0) | int) ~ 's captured' %}
-                  {% if t.frame_pct >= 95 %}<span style="color:var(--ok)" title="{{ tip }}">{{ '%.1f' | format(t.frame_pct) }}%</span>
-                  {% elif t.frame_pct >= 80 %}<span style="color:var(--warn)" title="{{ tip }}">{{ '%.1f' | format(t.frame_pct) }}%</span>
-                  {% else %}<span style="color:var(--bad)" title="{{ tip }}">{{ '%.1f' | format(t.frame_pct) }}%</span>
-                  {% endif %}
-                {% else %}--{% endif %}
-              </td>
-              <td data-label="Bitrate">
-                {% if t.bitrate_kbps %}{{ '%.0f kbps' | format(t.bitrate_kbps) }}{% else %}--{% endif %}
-              </td>
-              <td data-label="Drops">
-                {% if t.drop_count == 0 %}<span class="text-muted">0</span>
-                {% elif t.drop_count <= 2 %}<span class="text-warning">{{ t.drop_count }}</span>
-                {% else %}<span class="text-danger">{{ t.drop_count }}</span>
-                {% endif %}
-              </td>
-              <td data-label="Duration" class="text-muted small">
-                {% if t.test_ended_at %}{{ ((t.test_ended_at - t.test_started_at).total_seconds() | int) }}s{% else %}--{% endif %}
-              </td>
-              <td data-label="Screenshot">
-                {% if t.screenshot_path %}
-                  {% if t.screenshot_pruned %}
-                  <div class="test-row-screenshot screenshot-placeholder pruned"
-                       title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Channel Health Checks.">
-                    Pruned
-                  </div>
-                  {% else %}
-                  {% set row_shot = url_for('channel_tests.serve_screenshot', filename=t.screenshot_path.rsplit('/', 1)[-1]) %}
-                  <a href="{{ row_shot }}" target="_blank">
-                    <img src="{{ row_shot }}" class="test-row-screenshot" alt="Screenshot" loading="lazy"
-                         onerror="this.parentElement.style.display='none';this.parentElement.nextElementSibling.style.display='flex'">
-                  </a>
-                  <div class="test-row-screenshot screenshot-placeholder missing" style="display:none"
-                       title="Expected a screenshot but the file is missing - not pruned by the retention policy, cause unknown.">
-                    Unavailable
-                  </div>
-                  {% endif %}
-                {% else %}
-                  <span class="text-muted">--</span>
-                {% endif %}
-              </td>
-              <td data-label="Score" class="text-muted small">{{ t.quality_score if t.quality_score is not none else '--' }}</td>
-              <td data-label="Lifetime" class="text-muted small">{{ t.lifetime_score_after if t.lifetime_score_after is not none else '--' }}</td>
-              <td class="num">
-                {# No delete while the check is still running against this row - the route
-                   refuses it too (routes/channels.py::_deletable_test_or_error). #}
-                {% if t.id != in_progress_test_id and not from_name %}
-                <span class="menu-wrap">
-                  <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for this health check">{{ icon('more') }}</button>
-                  <div class="menu pop-left">
-                    <button class="menu-item danger" data-act="delete-test" data-test-id="{{ t.id }}">Delete test&hellip;</button>
-                  </div>
-                </span>
-                {% endif %}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% endif %}
-    </div>
-  </div>
+    {{ more_link(recordings_view) }}
+    {% endif %}
+  </section>
 </div>
-<div data-tab-panel="accounts" class="gd-sections"{{ ' hidden' if tab != 'accounts' }}>
+<div data-tab-panel="accounts"{{ ' hidden' if tab != 'accounts' }}>
   {# The provider channel: one stream, and each account's row of it as a way to reach it
      (DESIGN-provider-lineups.md 7.1). Notes, the default profile, pacing and the health
      check switch are the channel's (app/channel_answers.py); the rest of the page is this
      account's row. #}
-  <div class="card" data-section="carriers" id="cd-carriers">
-    <div class="card-head"><h2>Accounts that carry it</h2></div>
-    <div class="card-body">
+  <section class="card band-list" data-section="carriers" id="cd-carriers">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('nav-accounts', 'blue') }}Accounts that carry it{% if carriers.rows %} <span class="cnt">{{ carriers.rows | length }}</span>{% endif %}</h2>
       <p class="card-note">
         {% if not carriers.carried %}
         None of your accounts lists this stream right now, so nothing opens it: a recording of it waits, and a health check, a preview or an IPTV output play is skipped and says so. Everything you set up on it is kept, and it works again by itself when a sync lists it.
@@ -1308,109 +1331,119 @@ tr.cd-inherited td { background: var(--bg2); }
       {% if carriers.categories | length > 1 %}
       <p class="card-note">Listed in: {% for cat in carriers.categories[:12] %}<span class="badge b-neutral">{{ cat }}</span> {% endfor %}{% if carriers.categories | length > 12 %}and {{ carriers.categories | length - 12 }} more{% endif %}</p>
       {% endif %}
-      <div class="table-scroll">
-        <table class="tbl tbl-cards">
-          <thead>
-            <tr>
-              <th>Account</th>
-              <th>Listed as</th>
-              <th>Category</th>
-              <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
-              <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
-              <th class="tip-plain" data-tip="Health score.&#10;This account's score for the stream: what is known about the stream itself, plus what happened on this account alone, plus this copy's adjustment.">Health score</th>
-              <th class="tip-plain" data-tip="Latest test.&#10;The latest health check kept on this account's copy. A check tests a stream once, on one account, and what a deleted account's check found out about the stream is kept on a copy that stayed. Test History names the account each one ran through.">Latest test</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for c in carriers.rows %}
-            <tr{% if c.missing or c.hidden %} class="row-dim"{% endif %}>
-              <td data-label="Account">{% if c.account %}{{ m.account_pill(c.account.name, url_for('accounts.account_detail', account_id=c.account.id), c.account.color) }}{% else %}--{% endif %}</td>
-              <td data-label="Listed as">
-                {% if c.this %}<strong>{{ c.name }}</strong> <span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>
-                {% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
-                {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then the best health score.">Shown in search</span>{% endif %}
-                {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}
-              </td>
-              <td data-label="Category">{{ c.category or '--' }}</td>
-              <td data-label="In its feed">
-                {% if c.missing %}<span class="badge b-warn">Missing{% if c.since %} since {{ c.since | local_date }}{% endif %}</span>
-                {% else %}<span class="badge b-done">Listed</span>{% endif %}
-              </td>
-              <td data-label="Next stream">
-                {% set nxt = c.next %}
-                {% if not nxt %}The playlist's own login and host
-                {% elif nxt.state == NEXT_STREAM.FREE %}{% if nxt.login %}{{ nxt.login.name }}{% else %}The playlist's login{% endif %}{% if nxt.host %} on <code>{{ nxt.host }}</code>{% endif %}
-                {% elif nxt.state == NEXT_STREAM.FULL %}<span class="text-muted">No seat free right now</span>
-                {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
-                {% else %}{{ nxt.state }}{% endif %}
-              </td>
-              <td data-label="Health score">{% if c.score is not none %}{{ c.score }}{% else %}<span class="text-muted">Not scored</span>{% endif %}</td>
-              <td data-label="Latest test">
-                {# A test row is stored as FAILED until it finishes; the tester says which is running. #}
-                {% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>
-                {% elif c.test %}{{ m.status_badge(c.test | test_status_badge, c.test | test_status_label, tip=c.test.error_detail) }} <span class="text-muted small">{{ c.test.test_started_at | local_time }}</span>
-                {% else %}<span class="text-muted">Never tested on this account</span>{% endif %}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% if carriers.more %}
-      <p class="card-note">And {{ carriers.more }} more row{{ '' if carriers.more == 1 else 's' }} of this stream that this list does not show.</p>
-      {% endif %}
     </div>
-  </div>
+    {% if carriers.rows %}
+    {#- Every row is on the page, so its headings sort it where it is (sort-menu.js::
+        createTableSort), by account name to start with, which nothing on the page changes. -#}
+    <div class="table-scroll">
+      {{ sort_bar('cd-carriers', '900') }}
+      <table class="tbl pcard cards-under-900" id="cd-carriers-tbl">
+        <thead>
+          <tr>
+            <th class="sortable" data-sort="acct" aria-sort="none">Account<span class="arr"></span></th>
+            <th class="sortable" data-sort="listed" aria-sort="none">Listed as<span class="arr"></span></th>
+            <th class="sortable" data-sort="cat" aria-sort="none">Category<span class="arr"></span></th>
+            <th class="tip-plain" data-tip="In its feed.&#10;Whether the account's last sync still listed this stream.">In its feed</th>
+            <th class="tip-plain" data-tip="Next stream.&#10;The login and host a stream opened on this account would use right now.">Next stream</th>
+            <th class="num sortable tip-plain" data-sort="score" aria-sort="none" data-tip="Health score.&#10;This account's score for the stream: what is known about the stream itself, plus what happened on this account alone, plus this copy's adjustment.">Health<span class="arr"></span></th>
+            <th class="tip-plain" data-tip="Latest test.&#10;The latest health check kept on this account's copy. A check tests a stream once, on one account, and what a deleted account's check found out about the stream is kept on a copy that stayed. Test history names the account each one ran through.">Latest test</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in carriers.rows %}
+          {% set nxt = c.next %}
+          {% set c_next %}{% if not nxt %}The playlist's own login and host
+            {% elif nxt.state == NEXT_STREAM.FREE %}{% if nxt.login %}{{ nxt.login.name }}{% else %}The playlist's login{% endif %}{% if nxt.host %} on <code>{{ nxt.host }}</code>{% endif %}
+            {% elif nxt.state == NEXT_STREAM.FULL %}<span class="text-muted">No seat free right now</span>
+            {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}<span class="text-warning tip-plain" data-tip="Can't stream right now.&#10;{{ nxt.reason }}.">Can't stream right now</span>
+            {% else %}{{ nxt.state }}{% endif %}{% endset %}
+          {% set c_score %}{% if c.score is not none %}<span class="h-mini {{ c.score | health_css(health_bands) }}">{{ c.score }}</span>{% else %}<span class="text-muted">Not scored</span>{% endif %}{% endset %}
+          {#- A test row is stored as FAILED until it finishes; the tester says which is running. -#}
+          {% set c_test %}{% if c.test and c.test.id == in_progress_test_id %}<span class="badge b-running">Testing now</span> <span class="text-muted small">started {{ c.test.test_started_at | local_time }}</span>
+            {% elif c.test %}{{ m.status_badge(c.test | test_status_badge, c.test | test_status_label, tip=c.test.error_detail) }} <span class="text-muted small">{{ c.test.test_started_at | local_time }}</span>
+            {% else %}<span class="text-muted">Never tested on this account</span>{% endif %}{% endset %}
+          {% set c_badges %}{% if c.this %}<span class="badge b-neutral tip-plain" data-tip="This page.&#10;The copy the rest of this page is about.">This page</span>{% endif %}
+            {% if c.lead and carriers.total > 1 %}<span class="badge b-neutral tip-plain" data-tip="Shown in search.&#10;Channel search lists this stream under this name and category: a copy still in its feed first, then the best health score.">Shown in search</span>{% endif %}
+            {% if c.hidden %}<span class="badge b-abort tip-plain" data-tip="Hidden.&#10;A hide rule matches this account's copy, or you hid the channel, which hides every copy. The channel stays in search while a copy is not hidden.">Hidden</span>{% endif %}{% endset %}
+          <tr data-order="{{ loop.index0 }}" data-acct="{{ (c.account.name if c.account else '') | lower }}" data-listed="{{ c.name | lower }}" data-cat="{{ (c.category or '') | lower }}" data-score="{{ c.score if c.score is not none else '' }}"{% if c.missing or c.hidden %} class="row-dim"{% endif %}>
+            <td class="pc-main">
+              <div class="row-name">{% if c.account %}{{ m.account_pill(c.account.name, url_for('accounts.account_detail', account_id=c.account.id), c.account.color) }}{% else %}--{% endif %}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Listed as</span>{% if c.this %}<strong>{{ c.name }}</strong>{% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}{% if c.category %} · {{ c.category }}{% endif %}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Next stream</span>{{ c_next }}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Health</span>{{ c_score }}</div>
+              <div class="pc-only pc-fact"><span class="pc-fact-k">Latest test</span>{{ c_test }}</div>
+            </td>
+            <td>
+              {% if c.this %}<strong>{{ c.name }}</strong>{% else %}<a href="{{ url_for('channels.channel_detail', channel_id=c.id) }}">{{ c.name }}</a>{% endif %}
+              {{ c_badges }}
+            </td>
+            <td>{{ c.category or '--' }}</td>
+            <td class="pc-chips">
+              {% if c.missing %}<span class="badge b-warn">Missing{% if c.since %} since {{ c.since | local_date }}{% endif %}</span>
+              {% else %}<span class="badge b-done">Listed</span>{% endif %}
+              <span class="pc-only">{{ c_badges }}</span>
+            </td>
+            <td>{{ c_next }}</td>
+            <td class="num">{{ c_score }}</td>
+            <td>{{ c_test }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if carriers.more %}
+    <p class="card-note cd-gutter">And {{ carriers.more }} more row{{ '' if carriers.more == 1 else 's' }} of this stream that this list does not show.</p>
+    {% endif %}
+  </section>
 
-  {# Stream URL: the address this account's copy is opened at. #}
-  <div class="card" data-section="url">
-    <div class="card-head"><h2>Stream URL</h2></div>
+  {#- Stream URL: the address this account's copy is opened at. -#}
+  <section class="card" data-section="url" id="cd-url">
+    <div class="card-head"><h2>{{ m.icon_tile('copy', 'teal') }}Stream URL</h2></div>
     <div class="card-body">
-      <div>
-        {# The URL the next stream would be launched with: on the active host, with the
-           credentials of the login it would take a seat on (routes/channels.py::
-           _stream_url_view, dev/changelog/1671). Every next-stream state is named. #}
-        {% set nxt = stream_view.next %}
-        <div class="url-display">
-          <code id="stream-url-text" data-full-url="{{ stream_view.copy_url }}">{{ stream_view.shown }}</code>
-          <button class="btn btn-sm" data-act="copy-url" id="copy-btn" style="flex-shrink:0">Copy</button>
-        </div>
-        {% if nxt %}
-        {% if nxt.state == NEXT_STREAM.FREE %}
-        <div class="url-raw">The next stream will use {% if nxt.login %}login <strong>{{ nxt.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if nxt.host %} on host <code>{{ nxt.host }}</code>{% endif %}.</div>
-        {% elif nxt.state == NEXT_STREAM.FULL %}
-        <div class="url-raw">No seat on {{ channel.account.name }} is free right now, so the next stream waits for one.</div>
-        {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
-        <div class="url-raw text-warning">Can't stream right now: {{ nxt.reason }}.</div>
+      {# The URL the next stream would be launched with: on the active host, with the
+         credentials of the login it would take a seat on (routes/channels.py::
+         _stream_url_view, dev/changelog/1671). Every next-stream state is named. #}
+      {% set nxt = stream_view.next %}
+      <div class="url-display">
+        <code id="stream-url-text" data-full-url="{{ stream_view.copy_url }}">{{ stream_view.shown }}</code>
+        <button type="button" class="btn btn-sm" data-act="copy-url" id="copy-btn">Copy</button>
+      </div>
+      {% if nxt %}
+      {% if nxt.state == NEXT_STREAM.FREE %}
+      <div class="url-raw">The next stream will use {% if nxt.login %}login <strong>{{ nxt.login.name }}</strong>{% else %}the playlist's login{% endif %}{% if nxt.host %} on host <code>{{ nxt.host }}</code>{% endif %}.</div>
+      {% elif nxt.state == NEXT_STREAM.FULL %}
+      <div class="url-raw">No seat on {{ channel.account.name }} is free right now, so the next stream waits for one.</div>
+      {% elif nxt.state in (NEXT_STREAM.BLOCKED, NEXT_STREAM.UNUSABLE) %}
+      <div class="url-raw text-warning">Can't stream right now: {{ nxt.reason }}.</div>
+      {% else %}
+      <div class="url-raw">{{ nxt.state }}</div>
+      {% endif %}
+      {% endif %}
+      {% if channel.raw_stream_url and (stream_view.playlist_skipped or channel.raw_stream_url != channel.stream_url) %}
+      <div class="url-raw">
+        {{ 'In the playlist (not used)' if stream_view.playlist_skipped else 'Original' }}: <code>{{ channel.raw_stream_url | mask_creds }}</code>
+      </div>
+      {% endif %}
+      <div class="url-meta">
+        {% if guide_source.key %}
+        Guide key: <code>{{ guide_source.key }}</code> in {{ guide_source.active.name }}
+        <span class="text-faint">&middot;</span>
+        {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+        {% elif total_epg_count %}
+        {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
+        {% elif guide_source.keyed %}
+        Matched, no programs in database yet
         {% else %}
-        <div class="url-raw">{{ nxt.state }}</div>
+        No guide key
         {% endif %}
+        {% if channel.stream_id %}
+        <span class="text-faint">&middot;</span>
+        Stream ID: {{ channel.stream_id }}
         {% endif %}
-        {% if channel.raw_stream_url and (stream_view.playlist_skipped or channel.raw_stream_url != channel.stream_url) %}
-        <div class="url-raw">
-          {{ 'In the playlist (not used)' if stream_view.playlist_skipped else 'Original' }}: <code>{{ channel.raw_stream_url | mask_creds }}</code>
-        </div>
-        {% endif %}
-        <div class="url-meta">
-          {% if guide_source.key %}
-          Guide key: <code>{{ guide_source.key }}</code> in {{ guide_source.active.name }}
-          <span class="text-faint">&middot;</span>
-          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
-          {% elif total_epg_count %}
-          {{ total_epg_count }} program{{ 's' if total_epg_count != 1 else '' }} in database
-          {% elif guide_source.keyed %}
-          Matched, no programs in database yet
-          {% else %}
-          No guide key
-          {% endif %}
-          {% if channel.stream_id %}
-          <span class="text-faint">&middot;</span>
-          Stream ID: {{ channel.stream_id }}
-          {% endif %}
-        </div>
       </div>
     </div>
-  </div>
+  </section>
 </div>
 <div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
   {#- One list, Basic and Advanced at its top, a band per subject (design/standard.md 4.14), each
@@ -1524,5 +1557,6 @@ window.CHANNEL_DETAIL = {
 {# For groupWarningsHtml(): Add to channel group draws the server's soft warnings with the
    same builder every other add path uses. #}
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/channel-detail.js') }}"></script>
 {% endblock %}

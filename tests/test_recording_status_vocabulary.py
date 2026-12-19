@@ -118,8 +118,9 @@ class ChannelPageStatusTests(unittest.TestCase):
             db.session.commit()
             ch_id = ch.id
         html = self.client.get(f'/channels/{ch_id}').get_data(as_text=True)
-        m = re.search(r'<td data-label="Status"><span class="badge[^"]*">([^<]*)</span></td>',
-                      html)
+        recs = html[html.index('id="cd-recs"'):]
+        m = re.search(r'<td class="pc-chips"><span class="badge[^"]*"[^>]*>([^<]*)</span></td>',
+                      recs)
         self.assertIsNotNone(m, 'no observation status cell rendered')
         self.assertEqual('Cancelled', m.group(1).strip())
 

@@ -3,6 +3,7 @@ import logging
 import os
 import threading
 from datetime import datetime
+from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode
 
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, jsonify,
@@ -14,8 +15,8 @@ from ..database import (
     Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Recording,
     ChannelTest, ChannelEvent, ChannelHealthExclusion, OnDemandTestJob, Tag,
     RecordingProfile, HealthCheckProfile, detach_channel_references,
-    
-    CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED,
+
+    CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED, TEST_STATUS_CANCELLED, TEST_STATUS_COMPLETED,
 )
 from ..accounts import (
     account_listing_count, duplicate_groups_within, lifecycle_states_for_channels,
@@ -690,7 +691,7 @@ CHANNEL_HEALTH_PAGE_SIZES = ('10', '25', '50', '100', 'all')
 class _ListPagination:
     """Minimal page/pages/has_prev/has_next/prev_num/next_num shim for a plain Python
     list - mirrors the subset of flask_sqlalchemy.Pagination's public attributes
-    detail.html already consumes, since Pagination itself isn't constructable
+    the group page's Activity consumes, since Pagination itself isn't constructable
     outside .paginate()."""
     def __init__(self, page, per_page, total):
         self.page, self.per_page, self.total = page, per_page, total
@@ -858,9 +859,101 @@ RECENT_ACTIVITY_SHOWN = 5
 CHANNEL_SETTINGS_VIEW_PREF = 'channel_detail_settings_view'
 #: The channel page's tabs, each its own address (?tab=), in the strip's order (mockup 102).
 CHANNEL_PAGE_TABS = ('overview', 'guide', 'history', 'accounts', 'settings')
-#: A link into the channel's history (a chip, a page of the timeline or of the tests) opens the
-#: History tab, where those live.
-_HISTORY_ARGS = ('hist', 'timeline_page', 'timeline_per_page', 'page', 'per_page')
+#: The History tab's own parameters: each list's chip, how many rows it shows and its order.
+_HISTORY_STATE = ('hist', 'shown', 'tsort', 'tdir', 'tests_shown', 'rsort', 'rdir', 'recs_shown')
+#: A link into the channel's history opens the History tab, where those live; the old pages'
+#: parameters too, so a link kept from before the lists showed more in place opens it.
+_HISTORY_ARGS = _HISTORY_STATE + ('timeline_page', 'timeline_per_page', 'page', 'per_page')
+#: How many rows a History list shows at first, and how many more each Show more adds.
+HISTORY_STEP = 25
+
+
+class _SortKey(NamedTuple):
+    """One heading a History list sorts on (design/standard.md 4.11, 4.15): what it orders by,
+    which way it starts, and the words for each way."""
+    label: str
+    expr: object
+    start: int
+    up: str
+    down: str
+
+
+def _history_url(channel_id, **changes) -> str:
+    """This page's History tab with the lists as the address has them, `changes` made (None
+    drops a parameter): what a chip, a Show more or a heading links to, so the other lists
+    keep their place. A plain click asks util.js::bindHistoryChips, which takes the other lists'
+    state from the address it is at by then."""
+    args = {k: request.args.get(k) for k in _HISTORY_STATE if request.args.get(k)}
+    args.update(changes)
+    return url_for('channels.channel_detail', channel_id=channel_id, tab='history',
+                   **{k: v for k, v in args.items() if v is not None})
+
+
+def _history_list(channel_id, query, keys, sort_arg, dir_arg, shown_arg, tiebreak):
+    """(rows, view) for one History list sorted on the server, so a sort covers every row and
+    not only the ones on screen: newest first unless the address says otherwise, a missing
+    value last whichever way, HISTORY_STEP rows and Show more for the next. `keys` is an
+    ordered {key: _SortKey}, its first the default. Two queries, whatever the list holds."""
+    default = next(iter(keys))
+    k = request.args.get(sort_arg)
+    if k not in keys:
+        k = default
+    way = {'asc': 1, 'desc': -1}.get(request.args.get(dir_arg), keys[k].start)
+    shown = max(HISTORY_STEP, request.args.get(shown_arg, HISTORY_STEP, type=int) or 0)
+    total = query.order_by(None).count()
+    expr = keys[k].expr
+    rows = (query.order_by(None)
+            .order_by(expr.is_(None), expr.asc() if way > 0 else expr.desc(), *tiebreak)
+            .limit(shown).all())
+
+    def order_args(key, d):
+        if key == default and d == keys[default].start:
+            return {sort_arg: None, dir_arg: None}
+        return {sort_arg: key, dir_arg: 'asc' if d > 0 else 'desc'}
+
+    heads = {key: {'on': key == k, 'dir': way if key == k else s.start,
+                   'href': _history_url(channel_id, **order_args(key, -way if key == k else s.start))}
+             for key, s in keys.items()}
+    more = total - len(rows)
+    return rows, {
+        'total': total, 'more': more, 'step': HISTORY_STEP, 'k': k, 'dir': way, 'heads': heads,
+        'more_href': _history_url(channel_id, **{shown_arg: len(rows) + HISTORY_STEP}) if more else None,
+        'owns': [sort_arg, dir_arg, shown_arg],
+        'keys': [{'k': key, 'label': s.label, 'start': s.start, 'up': s.up, 'down': s.down}
+                 for key, s in keys.items()],
+    }
+
+
+def _test_sort_keys():
+    """Test history's headings. Status sorts by how it went, a pass first one way and a failure
+    first the other, the order its label is derived in (channel_tests._test_status_label)."""
+    passed = db.and_(ChannelTest.status == TEST_STATUS_COMPLETED,
+                     db.or_(ChannelTest.error_detail.is_(None), ChannelTest.error_detail == ''))
+    rank = db.case((passed, 0), (ChannelTest.status == TEST_STATUS_COMPLETED, 1),
+                   (ChannelTest.status == TEST_STATUS_CANCELLED, 2), else_=3)
+    took = db.func.julianday(ChannelTest.test_ended_at) - db.func.julianday(ChannelTest.test_started_at)
+    return {
+        'tested': _SortKey('Tested', ChannelTest.test_started_at, -1, 'oldest first', 'newest first'),
+        'status': _SortKey('Status', rank, -1, 'passes first', 'failures first'),
+        'fps': _SortKey('FPS', ChannelTest.fps, -1, 'lowest first', 'highest first'),
+        'frames': _SortKey('Frames received', ChannelTest.frame_pct, -1, 'fewest first', 'most first'),
+        'bitrate': _SortKey('Bitrate', ChannelTest.bitrate_kbps, -1, 'lowest first', 'highest first'),
+        'drops': _SortKey('Drops', ChannelTest.drop_count, -1, 'fewest first', 'most first'),
+        'duration': _SortKey('Duration', took, -1, 'shortest first', 'longest first'),
+        'score': _SortKey('Score', ChannelTest.quality_score, -1, 'lowest first', 'highest first'),
+        'lifetime': _SortKey('Lifetime', ChannelTest.lifetime_score_after, -1, 'lowest first', 'highest first'),
+    }
+
+
+def _recording_sort_keys():
+    """Recordings that scored it: its headings."""
+    return {
+        'completed': _SortKey('Completed', Recording.completed_at, -1, 'oldest first', 'newest first'),
+        'name': _SortKey('Recording', Recording.name, 1, 'A to Z', 'Z to A'),
+        'stalls': _SortKey('Stalls', Recording.total_stall_count, -1, 'fewest first', 'most first'),
+        'restarts': _SortKey('Restarts', Recording.total_restart_count, -1, 'fewest first', 'most first'),
+        'score': _SortKey('Score', Recording.health_quality_score, -1, 'lowest first', 'highest first'),
+    }
 
 def _carried_channel_overview():
     """The Overview a person starts on before they arrange it: the default order, with the cards
@@ -1238,11 +1331,6 @@ def channel_detail(channel_id):
         EPGEntry.provider_channel_id == channel.provider_channel_id).count()
         if channel.provider_channel_id is not None else 0)
 
-    per_page = request.args.get('per_page', '10')
-    if per_page not in CHANNEL_HEALTH_PAGE_SIZES:
-        per_page = '10'
-    page = request.args.get('page', 1, type=int)
-
     # Replacements (DESIGN-channel-successors.md section 9): a channel that took another's
     # place lists that channel's tests and recordings beside its own while its health
     # history counts, each up to the accept, so the score can be explained from the rows on
@@ -1255,15 +1343,22 @@ def channel_detail(channel_id):
         for old_id, cutoff, _ in succession['chain']])
     inherited_names = {old_id: name for old_id, _, name in succession['chain']}
 
-    test_query = ChannelTest.query.filter(own_or_inherited_test)\
-        .order_by(ChannelTest.test_started_at.desc())
-
-    if per_page == 'all':
-        test_history = test_query.all()
-        test_pagination = None
-    else:
-        test_pagination = test_query.paginate(page=page, per_page=int(per_page), error_out=False)
-        test_history = test_pagination.items
+    # Test history is the channel's tests as every other page reads them (app/test_lookup.py):
+    # its own, the inherited ones, and what a check found about the stream on another
+    # account's copy, each of those named by the copy it ran on (dev/changelog/2103).
+    from ..test_lookup import tests_of
+    stream_tests, copy_ids = tests_of(channel_id)
+    test_history, tests_view = _history_list(
+        channel_id, ChannelTest.query.filter(db.or_(stream_tests, own_or_inherited_test)),
+        _test_sort_keys(), 'tsort', 'tdir', 'tests_shown',
+        (ChannelTest.test_started_at.desc(), ChannelTest.id.desc()))
+    test_copies = {}
+    if copy_ids:
+        test_copies = {cid: {'name': name, 'account': account or '', 'account_id': account_id}
+                       for cid, name, account, account_id in (
+            db.session.query(Channel.id, Channel.name, Account.name, Channel.account_id)
+            .outerjoin(Account, Account.id == Channel.account_id)
+            .filter(Channel.id.in_(copy_ids)).all())}
 
     # The latest test as every other page reads it (app/test_lookup.py): the row's own, or
     # the stream-scoped test of another account's copy when a health check tested the stream
@@ -1295,8 +1390,8 @@ def channel_detail(channel_id):
         else None
     )
 
-    # Both are pure formatting over rows already fetched above - no extra queries, so the
-    # Test History page-size selector still costs one query at any size (test_scaling_pages).
+    # Both are pure formatting over rows already fetched above - no extra queries, so Show more
+    # and a sort still cost the same queries at any size (test_scaling_pages).
     quality_stats = _quality_profile_stats(latest_test)
     test_profiles = {t.id: fmt_utils.profile_summary(
         t.video_codec, t.bit_depth, t.chroma_subsampling, t.interlaced, t.is_vfr,
@@ -1308,41 +1403,34 @@ def channel_detail(channel_id):
             max(0, min(100, channel.health_score + channel.manual_health_adjustment))
         ))
 
-    recording_observations = (
-        Recording.query
-        .filter(db.or_(Recording.channel_id == channel_id, *[
-                    db.and_(Recording.channel_id == old_id, Recording.completed_at <= cutoff)
-                    for old_id, cutoff, _ in succession['chain']]),
-                Recording.health_quality_score.isnot(None))
-        .order_by(Recording.completed_at.desc())
-        .limit(10)
-        .all()
-    )
+    recording_observations, recordings_view = _history_list(
+        channel_id,
+        Recording.query.filter(
+            db.or_(Recording.channel_id == channel_id, *[
+                db.and_(Recording.channel_id == old_id, Recording.completed_at <= cutoff)
+                for old_id, cutoff, _ in succession['chain']]),
+            Recording.health_quality_score.isnot(None)),
+        _recording_sort_keys(), 'rsort', 'rdir', 'recs_shown',
+        (Recording.completed_at.desc(), Recording.id.desc()))
 
-    timeline_per_page = request.args.get('timeline_per_page', '25')
-    if timeline_per_page not in CHANNEL_HEALTH_PAGE_SIZES:
-        timeline_per_page = '25'
-    timeline_page = request.args.get('timeline_page', 1, type=int)
-
-    # The timeline's filter chips (app/history_filter.py): filtered before it is paged, so
-    # a chip's count is the whole timeline's and the pages are of what the chip keeps.
+    # The timeline's filter chips (app/history_filter.py): filtered before it is cut short, so
+    # a chip's count is the whole timeline's and Show more reaches into what the chip keeps. A
+    # chip starts its list at HISTORY_STEP again.
     timeline_hist = history_filter.pick(request.args.get('hist'), history_filter.TIMELINE_FILTERS)
-    timeline_hist_qs = f'&hist={timeline_hist}' if timeline_hist != history_filter.ALL else ''
     every_timeline_entry = _build_channel_timeline(channel_id)
     timeline_chips, all_timeline_entries = history_filter.apply(
         every_timeline_entry,
         lambda e: e.get('bucket') or history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
         history_filter.TIMELINE_FILTERS, timeline_hist,
-        lambda key: url_for('channels.channel_detail', channel_id=channel_id,
-                            timeline_per_page=(timeline_per_page if timeline_per_page != '25' else None),
-                            hist=(key if key != history_filter.ALL else None)))
-    if timeline_per_page == 'all':
-        timeline_entries, timeline_pagination = all_timeline_entries, None
-    else:
-        per = int(timeline_per_page)
-        timeline_pagination = _ListPagination(timeline_page, per, len(all_timeline_entries))
-        start = (timeline_page - 1) * per
-        timeline_entries = all_timeline_entries[start:start + per]
+        lambda key: _history_url(channel_id, hist=(key if key != history_filter.ALL else None),
+                                 shown=None))
+    timeline_shown = max(HISTORY_STEP, request.args.get('shown', HISTORY_STEP, type=int) or 0)
+    timeline_entries = all_timeline_entries[:timeline_shown]
+    timeline_more = len(all_timeline_entries) - len(timeline_entries)
+    timeline_view = {
+        'more': timeline_more, 'step': HISTORY_STEP, 'owns': ['hist', 'shown'],
+        'more_href': (_history_url(channel_id, shown=len(timeline_entries) + HISTORY_STEP)
+                      if timeline_more else None)}
 
     recording_profiles = RecordingProfile.query.order_by(RecordingProfile.name).all()
     # "Create health check for this channel" opens the shared check-modal.js modal, which
@@ -1497,9 +1585,9 @@ def channel_detail(channel_id):
         chan_epg_search_url=chan_epg_search_url,
         program_airings_url=program_airings_url,
         test_history=test_history,
+        tests_view=tests_view,
+        test_copies=test_copies,
         test_carriers=_test_carrier_names(test_history, channel),
-        test_pagination=test_pagination,
-        per_page=per_page,
         latest_test=latest_test,
         latest_test_copy=latest_test_copy,
         manual_shot=manual_shot,
@@ -1513,13 +1601,11 @@ def channel_detail(channel_id):
         excluded_test_ids=excluded_test_ids,
         pace_realtime_default=bool(cfg.get('ffmpeg', {}).get('pace_realtime', False)),
         recording_observations=recording_observations,
+        recordings_view=recordings_view,
         timeline_entries=timeline_entries,
         timeline_total=timeline_chips[0]['count'],
         timeline_chips=timeline_chips,
-        timeline_hist=timeline_hist,
-        timeline_hist_qs=timeline_hist_qs,
-        timeline_pagination=timeline_pagination,
-        timeline_per_page=timeline_per_page,
+        timeline_view=timeline_view,
         recording_profiles=recording_profiles,
         check_profiles=health_check_profile_payload(
             cfg.get('channel_testing', {}), health_check_profiles),
