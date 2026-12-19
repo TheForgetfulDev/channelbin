@@ -8,7 +8,7 @@
     /api/guide/epg?group_id=...&schedules=1. The ids below are guide.js's own: the grid,
     the time navigation, the day picker and the Layout popover are the guide's, not copies.
 
-    The chips and the Layout button carry no `tip-plain`: a tooltip needs only `data-tip`,
+    The Filter chip and the Layout button carry no `tip-plain`: a tooltip needs only `data-tip`,
     and the class cancels `.tip`'s underline, which none of them has.
 
     In the redesign's look (design/standard.md 4.7, 4.12; mockup 88's What's on,
@@ -48,37 +48,39 @@
         <div class="guide-pop guide-pop-left" id="guide-daypicker" hidden></div>
       </div>
 
-      <div class="guide-cluster sched-cluster">
-        <div class="chips sched-chips" id="sched-chan">
-          <button type="button" class="chip active" data-chan="all"
-                  data-tip="All channels&#10;Every channel in the group, whether or not its Recording switch is on.">All channels</button>
-          <button type="button" class="chip" data-chan="rec"
-                  data-tip="Recording on&#10;Only channels whose Recording switch is on - the ones a recording from this group can use. The EPG banner counts these.">Recording on</button>
+      {#- The guide's search box and + Filter (mockup 105, dev/changelog/2118): the old All channels /
+          Recording on and Every schedule / Same / Different chips are Filter's Channels and
+          Schedule (guide.js::filterDimensions). #}
+      <div class="guide-cluster guide-cluster-find">
+        <div class="guide-search-wrap" id="guide-search-wrap">
+          <input type="text" id="guide-search" class="search guide-search-input"
+                 placeholder="Filter visible&hellip;" autocomplete="off">
+          <button type="button" class="guide-search-save" id="guide-search-save"
+                  title="Save this search" aria-label="Save this search">{{ icon('save-search') }}</button>
+          <button type="button" class="guide-search-clear" id="guide-search-clear"
+                  title="Clear filter" aria-label="Clear filter">{{ icon('close') }}</button>
+          <div class="saved-search-dropdown" id="guide-search-dropdown" style="display:none"></div>
         </div>
-      </div>
-
-      <div class="guide-cluster sched-cluster">
-        <div class="chips sched-chips" id="sched-show">
-          <button type="button" class="chip active" data-show="all"
-                  data-tip="Every schedule&#10;Every distinct schedule, under the guide's.">Every schedule</button>
-          <button type="button" class="chip" data-show="same"
-                  data-tip="Same as the guide&#10;Only schedules carrying the guide's programs: identical, or identical apart from descriptions.">Same</button>
-          <button type="button" class="chip" data-show="different"
-                  data-tip="Different from the guide&#10;Only schedules that are not the guide's programs: mostly the same, shifted, unrelated, or no listings at all.">Different</button>
+        <div class="chips guide-fchips" id="guide-fchips">
+          <div class="menu-wrap">
+            <button class="chip chip-add" id="guide-filter-add" type="button" data-menu
+                    data-tip="Filter&#10;Narrow the schedules by their channels' Recording switch or by how each compares with the guide. Each filter you add becomes a chip: click it to change it, or its x to remove it.">{{ icon('add') }} Filter</button>
+            <div class="menu pop-left" id="guide-fmenu"></div>
+          </div>
         </div>
       </div>
 
       {# The card's own Layout, shaped like the channel page's What's On popover (12.3) and
          saved under its own keys, so it never reshapes the TV Guide. Every checkbox's
          `checked` comes from the dict guide.js starts from. #}
-      <div class="guide-cluster guide-cluster-layout sched-cluster-layout">
+      <div class="guide-cluster guide-cluster-layout">
         <div class="guide-pop-wrap" id="guide-layout-wrap">
           <button type="button" class="btn btn-sm sched-layout-btn" id="btn-layout" aria-label="Layout"
                   data-tip="Layout&#10;Choose what this card shows: whether schedules the same as the guide get a row, and which fields appear in each program cell. Rows resize to fit.">{{ icon('layout') }}<span class="guide-btn-label"> Layout</span> {{ icon('dropdown') }}</button>
           <div class="guide-pop" id="guide-layout-pop" hidden>
             <h4>Rows</h4>
             <label class="tip-plain"
-                   data-tip="Fold the same schedules&#10;Schedules carrying the guide's programs - identical, or identical apart from descriptions - get no row of their own. The guide row says how many it folded, and its tooltip names them.&#10;Choosing Show: Same shows them anyway.">
+                   data-tip="Fold the same schedules&#10;Schedules carrying the guide's programs - identical, or identical apart from descriptions - get no row of their own. The guide row says how many it folded, and its tooltip names them.&#10;Filter's Schedule: Same as the guide shows them anyway.">
               <input type="checkbox" data-layout="fold_same" {{ 'checked' if whatson.layout.fold_same }}> Fold schedules the same as the guide into its row</label>
             <div class="guide-pop-hr"></div>
             <h4>Program cell fields</h4>
@@ -98,6 +100,9 @@
           </div>
         </div>
       </div>
+      {#- Shown only while a search or a filter is on (guide.js::syncSearchAll). #}
+      <div class="guide-searchall" id="guide-searchall" data-url="{{ whatson.airing_search_url }}"
+           data-scope="group" hidden></div>
     </div>
     <div class="sched-summary" id="sched-summary"></div>
 

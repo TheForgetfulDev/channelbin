@@ -55,8 +55,9 @@ const SCHED_GAP_WORDS = {
 // drift: badge, id and the count/source line on desktop; a phone hides the third line.
 const SCHED_CHAN_H = CELL_LINE.title + 2 + CELL_LINE.subtitle + 2 + CELL_LINE.meta + CELL_LINE.padV;
 
-// The last payload, and the card's two controls. Neither control is saved: the card opens
-// on All / All every time. The fold is Layout state and lives in guide.js's LAYOUT.
+// The last payload, and the card's two controls, which Filter's Channels and Schedule set
+// (schedFromBar). Neither is saved: the card opens on All / All every time. The fold is
+// Layout state and lives in guide.js's LAYOUT.
 // `showAll` opens a list longer than SCHED_FIRST past its first rows (mockup 88), and `total`
 // is how many the controls left before that cut.
 const SCHED = { data: null, guideRow: null, chan: 'all', show: 'all', folded: [], all: [],
@@ -313,15 +314,41 @@ function schedDecorateCell(el, prog, ch) {
 
 // A cell records from the group's own row, never from a channel the card happened to
 // show - which is why `ch` here is a row shaped like the group's. A group nobody records
-// from has no row in the guide to record from, so the cell says so instead.
-function schedCellClick(prog, ch) {
-  if (!schedPayload().records) {
-    showToast('Nothing records from this group yet: no channel has Recording on. Turn ' +
-      'Recording on for a channel in the Channels list, and its programs can be recorded here.',
-    { type: 'info' });
-    return;
-  }
-  openProgramChooser(prog, ch);
+// from has no row in the guide to record from, so a click on a cell says so instead of
+// opening anything (guide.js::programClicked asks first).
+function schedCanRecord() {
+  if (schedPayload().records) return true;
+  showToast('Nothing records from this group yet: no channel has Recording on. Turn ' +
+    'Recording on for a channel in the Channels list, and its programs can be recorded here.',
+  { type: 'info' });
+  return false;
+}
+
+// ── Filter (guide.js builds the bar; its rows here are the schedules) ─────────
+
+// The card's two old chip rows as filters (mockup 105): Channels picks the schedules carried
+// by a channel with Recording on, Schedule those the same as the guide or different from it.
+function schedFilterDimensions() {
+  return [
+    { k: 'gchan', label: 'Channels', values: [{ v: 'rec', label: 'Recording on' }],
+      match: (s) => s.members.some(m => m.recording_enabled) },
+    { k: 'gsched', label: 'Schedule',
+      values: [{ v: 'same', label: 'Same as the guide' }, { v: 'different', label: 'Different from the guide' }],
+      match: (s, v) => SCHED_SAME.has(s.verdict) === (v === 'same') },
+  ];
+}
+
+// What the bar says, put into the card's two controls, which decide the rows: Channels is
+// Recording on only for "is"; "is not Recording on" would leave the guide's own channels out
+// and is read as every channel. Same and different are two sides of one question, so "is
+// not" one of them is the other, and asking for both is every schedule.
+function schedFromBar(bar) {
+  SCHED.chan = bar.opOf('gchan', 'rec') === 'is' ? 'rec' : 'all';
+  const same = bar.opOf('gsched', 'same');
+  const diff = bar.opOf('gsched', 'different');
+  const wantSame = same === 'is' || diff === 'not';
+  const wantDiff = diff === 'is' || same === 'not';
+  SCHED.show = wantSame === wantDiff ? 'all' : (wantSame ? 'same' : 'different');
 }
 
 function schedPx(iso) {
@@ -374,20 +401,20 @@ function schedRowExtras(row, ch, totalMin) {
 
 // ── The status bar, summary and notes (guide.js asks, once per render) ───────
 
-// How the schedules compare, one chip per verdict with its count (mockup 88); each chip's
-// tooltip says what the verdict means.
+// How the schedules compare, in plain words with each count's meaning in its tooltip
+// (mockup 105): colored chips here read as a key to the cells' colors.
 function schedSummaryHtml(all) {
   const channels = all.reduce((sum, x) => sum + x.shown.length, 0);
   const by = (v) => all.filter(x => x.s.verdict === v);
-  const chip = (n, cls, words, tip) => (n
-    ? `<span class="badge ${cls}" data-tip="${escHtml(tip)}">${n} ${escHtml(words)}</span>` : '');
+  const chip = (n, _cls, words, tip) => (n
+    ? `<span class="sched-sum-part" data-tip="${escHtml(tip)}">${n} ${escHtml(words)}</span>` : '');
   const shifted = by(SCHED_VERDICTS.SHIFTED);
   const most = shifted.length
     ? Math.max(...shifted.map(x => Math.abs(x.s.counts.largest_move_min || 0))) : 0;
   const V = SCHED_VERDICT;
   const chips = [
     chip(all.filter(x => SCHED_SAME.has(x.s.verdict)).length, V[SCHED_VERDICTS.IDENTICAL].cls,
-      'the same', "The same as the guide\nCarry the guide's programs: identical, or identical apart from descriptions."),
+      'the same as the guide', "The same as the guide\nCarry the guide's programs: identical, or identical apart from descriptions."),
     chip(by(SCHED_VERDICTS.MOSTLY).length, V[SCHED_VERDICTS.MOSTLY].cls, 'mostly the same',
       `Mostly the same\n${V[SCHED_VERDICTS.MOSTLY].says}`),
     chip(shifted.length, V[SCHED_VERDICTS.SHIFTED].cls, 'shifted',
@@ -398,7 +425,7 @@ function schedSummaryHtml(all) {
       `No listings\n${V[SCHED_VERDICTS.NO_OVERLAP].says}`),
   ].filter(Boolean);
   return `<span><strong>${escHtml(counted(all.length, 'schedule'))}</strong> across ` +
-    `${escHtml(counted(channels, 'channel'))}${chips.length ? ':' : ''}</span>${chips.join('')}`;
+    `${escHtml(counted(channels, 'channel'))}${chips.length ? `: ${chips.join(', ')}.` : '.'}</span>`;
 }
 
 function schedLegendHtml() {
@@ -423,9 +450,9 @@ function schedEmptyHtml(rows) {
   switch (SCHED.show) {
     case 'different':
       return 'Every schedule here carries the guide\'s programs.<span class="guide-empty-sub">' +
-        'The ids differ, the programming does not. Choose Show: All to see them.</span>';
+        'The ids differ, the programming does not. Remove the Schedule filter to see them.</span>';
     case 'same':
-      return 'No schedule here matches the guide\'s.<span class="guide-empty-sub">Choose Show: All to see them.</span>';
+      return 'No schedule here matches the guide\'s.<span class="guide-empty-sub">Remove the Schedule filter to see them.</span>';
     case 'all':
       return 'Every schedule is folded into the guide row.<span class="guide-empty-sub">' +
         'They all carry the guide\'s programs.</span>';
@@ -437,8 +464,6 @@ function schedEmptyHtml(rows) {
 function schedStatusBar() {
   const card = document.getElementById('sched-card');
   if (!card) return;
-  card.querySelectorAll('[data-chan]').forEach(b => b.classList.toggle('active', b.dataset.chan === SCHED.chan));
-  card.querySelectorAll('[data-show]').forEach(b => b.classList.toggle('active', b.dataset.show === SCHED.show));
   const p = schedPayload();
   const all = SCHED.all;
   const rows = channelData.length - 1;
@@ -532,10 +557,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const card = document.getElementById('sched-card');
   if (!card) return;
   card.addEventListener('click', e => {
-    const chan = e.target.closest('[data-chan]');
-    if (chan) { SCHED.chan = chan.dataset.chan; renderGuide(); return; }
-    const show = e.target.closest('[data-show]');
-    if (show) { SCHED.show = show.dataset.show; renderGuide(); return; }
     if (e.target.closest('#sched-more')) { SCHED.showAll = !SCHED.showAll; renderGuide(); }
   });
 });

@@ -1,0 +1,85 @@
+{#- The TV Guide's Health check tab (mockup 105, dev/changelog/2118), from
+    app/guide_check_view.py::check_view(). static/js/guide-check.js swaps this whole pane from
+    the server after every action, its one updater. `gc` is the view. -#}
+{% import '_macros.html' as m %}
+<div class="guide-check-pane" id="guide-check-pane"{{ ' hidden' if guide_tab != 'check' }}
+     data-job-id="{{ gc.job_id }}" data-state="{{ gc.state }}">
+  <script type="application/json" id="guide-check-boot">{{ {'job_id': gc.job_id, 'name': gc.name, 'state': gc.state, 'schedule': gc.schedule, 'profile_id': gc.profile_id, 'profiles': gc.profiles} | tojson }}</script>
+  <template id="gc-schedule-fields">{{ m.recur_schedule_fields('gcsched', 'Start Time', gc.window_label) }}</template>
+  {%- set when = (gc.last_day ~ ', ' ~ gc.last_clock) if gc.last_day else none %}
+  {%- if gc.paused %}
+  <div class="notice-banner notice-banner-warn" id="guide-check-banner">
+    <div class="notice-banner-body">
+      <div class="notice-banner-title">Its schedule is paused</div>
+      <div class="notice-banner-sub">It does not run by itself until you resume it.{% if gc.last %} Last ran {{ when }}: {{ gc.last.played }} of {{ gc.last.total }} played.{% endif %}</div>
+    </div>
+    <button type="button" class="btn" data-gc-act="resume-schedule">Resume schedule</button>
+  </div>
+  {%- endif %}
+
+  <div class="stat-row row-4">
+    {%- set mode = gc.schedule.mode %}
+    {%- if gc.paused %}{% set sv, tone = 'Paused', 'amber' %}
+    {%- elif mode == 'recur' %}{% set sv, tone = 'On', 'green' %}
+    {%- elif mode == 'once' %}{% set sv, tone = 'Once', 'blue' %}
+    {%- elif mode == 'manual' %}{% set sv, tone = 'None', 'amber' %}
+    {%- else %}{% set sv, tone = 'Unknown', 'amber' %}{% endif %}
+    <div class="mtile{{ ' warn' if gc.paused or mode == 'manual' }}">{{ m.icon_tile('health-check', tone) }}<div class="m-k">Its schedule</div><div class="m-v">{{ sv }}</div><div class="m-s">{{ 'Runs only when you start it' if mode == 'manual' else gc.schedule.label }}</div></div>
+    <div class="mtile">{{ m.icon_tile('time', 'blue') }}<div class="m-k">Last ran</div><div class="m-v">{{ gc.last_day or 'Never' }}</div><div class="m-s">{% if gc.last_clock %}{{ gc.last_clock }}{% if gc.last %}, took {{ gc.last.took }}{% endif %}{% endif %}</div></div>
+    <div class="mtile">{{ m.icon_tile('ok', 'green') }}<div class="m-k">Played</div><div class="m-v">{{ (gc.last.played ~ ' of ' ~ gc.last.total) if gc.last else '-' }}</div><div class="m-s">of the channels its last run tested</div></div>
+    <div class="mtile">{{ m.icon_tile('nav-guide', 'blue') }}<div class="m-k">Guide rows now</div><div class="m-v">{{ gc.row_count }}</div><div class="m-s">the next run tests one channel of each</div></div>
+  </div>
+
+  {#- What it can be asked now, by its state (routes/channel_groups.py BAR_STATES, every one named). #}
+  <div class="guide-check-acts">
+    {%- if gc.state == 'running' %}
+    <span class="badge b-running"><span class="pulse"></span>Running</span>
+    <span class="muted">Testing {{ gc.progress.done + 1 if gc.progress.done < gc.progress.total else gc.progress.done }} of {{ gc.progress.total }}.</span>
+    <button type="button" class="btn" data-gc-act="stop">Stop</button>
+    {%- elif gc.state == 'stuck' %}
+    <span class="muted">The test process stopped unexpectedly.</span>
+    <button type="button" class="btn" data-gc-act="force-cancel">Force cancel</button>
+    {%- elif gc.state == 'cancelled' %}
+    <button type="button" class="btn btn-primary" data-gc-act="resume">Resume where it stopped</button>
+    <button type="button" class="btn" data-gc-act="start">Test now</button>
+    {%- elif gc.state in ('scheduled_once', 'scheduled_recurring', 'queued', 'completed', 'unknown') %}
+    <button type="button" class="btn btn-primary tip-plain" data-gc-act="start"
+            data-tip="Test now&#10;Tests one channel of every guide row now.">Test now</button>
+    {%- endif %}
+    <button type="button" class="btn" data-gc-act="schedule">Change the schedule</button>
+    <a class="btn" href="{{ gc.full_url }}" id="guide-check-full">Its full page {{ icon('forward') }}</a>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2>{{ m.icon_tile('health-check', 'blue') }}Last runs</h2></div>
+    {%- if gc.runs %}
+    <div class="guide-check-rows">
+      {%- for r in gc.runs %}
+      <div class="band-row side-row">
+        <span class="row-lead">{{ m.icon_tile('health-check', 'green' if r.all_played else 'amber') }}</span>
+        <div class="row-main"><div class="row-name">{{ r.day }}, {{ r.clock }}</div><div class="row-sub">Took {{ r.took }}{% if r.stopped %}, stopped before the end{% endif %}</div></div>
+        <div class="row-acts"><span class="stackbar guide-check-bar" aria-hidden="true">{% if r.played %}<span class="stackbar-seg pass" style="flex: {{ r.played }}"></span>{% endif %}{% if r.total - r.played %}<span class="stackbar-seg fail" style="flex: {{ r.total - r.played }}"></span>{% endif %}</span><span class="badge {{ 'b-done' if r.all_played else 'b-warn' }}">{{ r.played }} of {{ r.total }} played</span></div>
+      </div>
+      {%- endfor %}
+    </div>
+    {%- else %}
+    <div class="empty-state">{{ m.icon_tile('health-check', 'blue') }}<strong>It has not run yet</strong>
+      <span>A run lists here once it finishes: when, how long it took and how many channels played.</span></div>
+    {%- endif %}
+  </section>
+
+  {%- if gc.channels %}
+  <section class="card">
+    <div class="card-head"><h2>{{ m.icon_tile('nav-guide', 'blue') }}What its last run tested</h2><span class="muted">{{ gc.last.day }}, {{ gc.last.clock }}</span></div>
+    <div class="guide-check-rows">
+      {%- for c in gc.channels %}
+      <div class="band-row side-row">
+        <span class="row-lead">{{ m.logo_tile(c.logo_url, c.initials) }}</span>
+        <div class="row-main"><div class="row-name">{% if c.url %}<a class="row-open" href="{{ c.url }}">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</div><div class="row-sub">{{ 'Played' if c.played else c.why }}</div></div>
+        <div class="row-acts">{% if c.score is not none %}<span class="badge b-neutral tip-plain" data-tip="Its score from this test, out of 100.">{{ c.score }}</span>{% endif %}<span class="badge {{ 'b-done' if c.played else 'b-fail' }}">{{ 'Played' if c.played else 'Failed' }}</span></div>
+      </div>
+      {%- endfor %}
+    </div>
+  </section>
+  {%- endif %}
+</div>

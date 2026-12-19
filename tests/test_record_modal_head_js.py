@@ -261,20 +261,20 @@ class ProgramSheetIsGoneTests(unittest.TestCase):
         (tests/test_program_chooser_js.py)."""
         handlers = re.findall(r"el\.addEventListener\('click', (?:\(\)|e) => (\w+)\((?:e, )?prog, ch\)\);",
                               self.src)
-        # The group page's schedules card goes through its own hook first, which opens the
-        # same chooser unless nothing records from the group (dev/changelog/1324). The other two
-        # go through programClicked(), which opens the chooser unless a recording runs under the
-        # click, and then asks first (dev/changelog/2117).
-        self.assertEqual(handlers, ['schedCellClick', 'programClicked', 'programClicked'])
+        # Both go through programClicked(), which opens the chooser unless a recording runs
+        # under the click, and then asks first (dev/changelog/2117). A group's What's on card
+        # goes through it too, after asking whether anything records from the group
+        # (dev/changelog/1324, 2118).
+        self.assertEqual(handlers, ['programClicked', 'programClicked'])
         body = re.search(r'function programClicked\(e, prog, ch\) \{(.*?)\n\}', self.src, re.S)
         self.assertIsNotNone(body)
         self.assertIn('openProgramChooser(prog, ch)', body.group(1))
+        self.assertIn("if (EMBED === 'schedules' && !schedCanRecord()) return;", body.group(1))
         with open(os.path.join(os.path.dirname(GUIDE_JS), 'guide-schedules.js'),
                   encoding='utf-8') as fh:
-            hook = re.search(r'function schedCellClick\(prog, ch\) \{(.*?)\n\}', fh.read(), re.S)
-        self.assertIsNotNone(hook, 'schedCellClick() not found in guide-schedules.js')
-        self.assertIn('openProgramChooser(prog, ch);', hook.group(1))
-
+            hook = re.search(r'function schedCanRecord\(\) \{(.*?)\n\}', fh.read(), re.S)
+        self.assertIsNotNone(hook, 'schedCanRecord() not found in guide-schedules.js')
+        self.assertIn('if (schedPayload().records) return true;', hook.group(1))
 
 if __name__ == '__main__':
     unittest.main()

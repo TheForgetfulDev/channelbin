@@ -8,12 +8,6 @@
    destination) and sits rightmost; Add manual recording is secondary and carries no + glyph. #}
 {% set head_extra %}<span class="sub">{{ guide_window_days }}-day program grid</span>{% endset %}
 {% call page_head('TV Guide', extra=head_extra) %}
-  {# The guide's own health check lives here, not on the Channel groups list
-     (dev/changelog/1967): it tests one channel per guide row. #}
-  {% if guide_check_url %}
-  <a href="{{ guide_check_url }}" class="btn tip-plain" id="btn-guide-check"
-     data-tip="The TV Guide's health check.&#10;It tests one channel of every guide row, so you know each one plays. Open it for its last run and its schedule.">{{ icon('health-check') }} Health check</a>
-  {% endif %}
   <a href="#" id="btn-manual-record" class="btn"
      title="Schedule a one-off recording for something not yet in your TV Guide - e.g. a program with no EPG data, or a stream from an account you haven't added to ChannelBin yet.">
     Add manual recording
@@ -25,10 +19,21 @@
   <a href="{{ url_for('channels.channel_browser') }}" class="btn btn-primary">Manage channels</a>
 {% endcall %}
 
+{# The guide and its own health check, side by side as two tabs (mockup 105,
+   dev/changelog/2118): the check tests one channel of every guide row. Each tab has an
+   address (?tab=check); the strip is the shared .tabs (design/standard.md 4.5). #}
+{% set gc = guide_check %}
+<nav class="tabs guide-tabs" id="guide-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if guide_tab == 'guide' }}" data-tab="guide" role="tab" aria-selected="{{ 'true' if guide_tab == 'guide' else 'false' }}">Guide <span class="count">{{ rows | length }}</span></button>
+  {% if gc %}
+  <button type="button" class="tab{{ ' active' if guide_tab == 'check' }}" data-tab="check" role="tab" aria-selected="{{ 'true' if guide_tab == 'check' else 'false' }}">Health check{% if gc.paused %} <span class="count count-warn" id="guide-check-paused">Paused</span>{% endif %}</button>
+  {% endif %}
+</nav>
+
 {# Toolbar (DESIGN.md 12.2). `toolbar` is load-bearing, not decorative: the --ctl-h control
    height token is scoped to that container (style.css, DESIGN.md 3.5), so every control on
    this bar lines up only because the bar carries the class. #}
-<div class="toolbar guide-toolbar" id="guide-toolbar">
+<div class="toolbar guide-toolbar" id="guide-toolbar"{{ ' hidden' if guide_tab == 'check' }}>
   <div class="guide-cluster guide-cluster-when">
     {# One segmented control replaces the five near-duplicate nav buttons. Each button states
        its jump size and the chevrons point outward from the readout, so direction reads
@@ -131,7 +136,7 @@
    overflow-y to auto, create a scrollport and break viewport-sticky - scroll-trapping was
    rejected explicitly. #}
 {# The grid in one card, its status bar the card's foot (design/standard.md 4.7). #}
-<section class="guide-card" id="guide-card">
+<section class="guide-card" id="guide-card"{{ ' hidden' if guide_tab == 'check' }}>
 <div class="guide-outer">
   <div class="guide-head" id="guide-head">
     <div class="guide-channel-corner">
@@ -241,6 +246,8 @@
 </div>
 </section>
 
+{% if gc %}{% include '_guide_check.html' %}{% endif %}
+
 {# Filter's Tag values (static/js/guide.js::buildProgramFilter). #}
 <script type="application/json" id="guide-tags">{{ guide_tags | tojson }}</script>
 {% include "_record_modal.html" %}
@@ -278,6 +285,8 @@ const MANUAL_RECORD_CONFIG = {
 };
 </script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+{% if guide_check %}<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+<script src="{{ url_for('static', filename='js/guide-check.js') }}"></script>{% endif %}
 <script src="{{ url_for('static', filename='js/guide.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>

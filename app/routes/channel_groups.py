@@ -1930,6 +1930,8 @@ def build_group_detail_context(group):
             'layout_mobile_pref_key': GROUP_WHATSON_LAYOUT_MOBILE_PREF_KEY,
             'window_days': max(1, int(cfg.get('sync', {}).get('epg_days_ahead', 3) or 3)),
             'program_airings_url': airing_search_url(fields=('epg-title',)),
+            # "Search whole guide" while the card's search or Filter is on (mockup 105).
+            'airing_search_url': airing_search_url(),
         }
     # The automatic group manages no format, so it has no Format card.
     sections = [s for s in GROUP_DETAIL_SECTIONS if is_stored or s != 'format']

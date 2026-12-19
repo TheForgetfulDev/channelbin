@@ -919,8 +919,8 @@ function filterRecordingKind(prog) {
 }
 
 // The accounts a row is matched on, as ids, from the server (`filter_account_ids`): a
-// channel row's are every account that carries its stream, a group row's the account it
-// plays from now. A payload without them falls back to the row's own account.
+// channel row's are every account that carries its stream, a group row's every account of a
+// channel the group can record from (routes/guide.py::_group_filter_accounts). A payload without them falls back to the row's own account.
 function filterAccountIds(ch) {
   return (ch.filter_account_ids && ch.filter_account_ids.length)
     ? ch.filter_account_ids.map(String) : [String(ch.account_id)];
@@ -974,31 +974,41 @@ function filterDimensions() {
       values: () => filterDistinct(filterRows().map(r => r.p.rating)).map(x => ({ v: x, label: x })),
       match: (r, v) => r.p.rating === v },
   };
+  if (EMBED === 'schedules') return schedFilterDimensions();
   const keys = EMBED === 'channel'
     ? ['tag', 'rec', 'mark', 'len', 'rating']
     : ['tag', 'rec', 'mark', 'len', 'chan', 'acct', 'prov', 'rating'];
   return keys.map(k => dims[k]);
 }
 
-// Built once the page's markup is in, before the first render. A page with no Filter (the
-// schedules card filters its schedules, not programs) keeps programFilter null.
+// Built once the page's markup is in, before the first render. A page with no Filter keeps
+// programFilter null. A group's What's on filters its schedules, not programs: its bar's rows
+// are the schedules, and guide-schedules.js reads the bar into the card's own two controls.
 function buildProgramFilter() {
   const chips = document.getElementById('guide-fchips');
   const menu = document.getElementById('guide-fmenu');
   if (!chips || !menu || typeof createFilterBar !== 'function') return;
+  const schedules = EMBED === 'schedules';
   programFilter = createFilterBar({
-    chipsEl: chips, menuEl: menu, dims: filterDimensions(), rows: filterRows,
-    multiWord: 'Programs',
-    note: 'Different filters are an "and". Tags and marks can ask for any or all of the ones picked.',
-    onChange: () => renderGuide(),
+    chipsEl: chips, menuEl: menu, dims: filterDimensions(),
+    rows: schedules ? () => schedPayload().rows : filterRows,
+    multiWord: schedules ? 'Schedules' : 'Programs',
+    note: schedules ? 'Different filters are an "and".'
+      : 'Different filters are an "and". Tags and marks can ask for any or all of the ones picked.',
+    onChange: () => { if (schedules) schedFromBar(programFilter); renderGuide(); },
   });
 }
 
 // The bar itself, for a page script or a test driver: `programFilter` is a script-level `let`.
 function guideFilterBar() { return programFilter; }
 
-function programFilterActive() {
+// Whether the bar holds any filter at all; programFilterActive() is whether it filters
+// programs, which a group's What's on (its bar picks schedules) never does.
+function filterBarOn() {
   return !!programFilter && programFilter.count() > 0;
+}
+function programFilterActive() {
+  return EMBED !== 'schedules' && filterBarOn();
 }
 
 function programPassesFilter(prog, ch) {
@@ -1013,17 +1023,20 @@ function syncSearchAll(terms) {
   if (!line) return;
   const box = document.getElementById('guide-search');
   const words = box ? box.value.trim() : '';
-  const on = !!words || programFilterActive();
+  const on = !!words || filterBarOn();
   const was = line.hidden;
   line.hidden = !on;
   if (on) {
     const base = line.dataset.url || '';
     const href = words ? `${base}${base.includes('?') ? '&' : '?'}q=${encodeURIComponent(words)}` : base;
     const channel = line.dataset.scope === 'channel';
+    const group = line.dataset.scope === 'group';
     const what = channel
       ? (words ? `Searching this row's ${WINDOW_DAYS} days for "${words}".` : `Filtering this row's ${WINDOW_DAYS} days.`)
-      : (words ? `Searching the ${channelData.length} rows of your guide for "${words}".`
-        : `Filtering the ${channelData.length} rows of your guide.`);
+      : group
+        ? (words ? `Searching this group's ${WINDOW_DAYS} days for "${words}".` : 'Filtering this group\'s schedules.')
+        : (words ? `Searching the ${channelData.length} rows of your guide for "${words}".`
+          : `Filtering the ${channelData.length} rows of your guide.`);
     line.innerHTML = `${icon('search')}<span>${escHtml(what)}</span>` +
       `<a href="${escHtml(href)}">${channel ? 'Search this channel\'s whole guide' : 'Search whole guide'} ${icon('forward')}</a>`;
   }
@@ -1105,9 +1118,6 @@ function lightRecordings(row, ids, cell) {
 }
 
 function onGridPointer(e) {
-  // A group's What's on keeps its own click (schedCellClick), so it does not light what its
-  // click would not ask about.
-  if (EMBED === 'schedules') return;
   const row = e.target.closest ? e.target.closest('.guide-row') : null;
   const ch = channelOfRow(row);
   const cell = row ? e.target.closest('.guide-program') : null;
@@ -1234,10 +1244,10 @@ document.addEventListener('scroll', e => {
   if (gridScrollAt() !== m._scrollAt) closeMenus();
 }, { capture: true, passive: true });
 
-// The one click of a program cell on both render paths. A group's What's on draws through
-// here only with Collapse gaps on, and keeps opening the program there.
+// The one click of a program cell on both render paths, a group's What's on included
+// (mockup 105, dev/changelog/2118), which first says so when nothing records from its group.
 function programClicked(e, prog, ch) {
-  if (EMBED === 'schedules') { openProgramChooser(prog, ch); return; }
+  if (EMBED === 'schedules' && !schedCanRecord()) return;
   const row = e.currentTarget.closest('.guide-row');
   const recs = row ? recordingsAt(row, ch, rowPx(row, e)) : [];
   if (!recs.length) { openProgramChooser(prog, ch); return; }
@@ -1351,14 +1361,10 @@ function renderProgramRows() {
 
       el.innerHTML = programCellHtml(prog, ch, widthPx);
 
-      if (EMBED === 'schedules') {
-        // A schedule's cell records from the group's own row, never from the channel the
-        // card happened to show; schedCellClick() says so when nothing can record.
-        schedDecorateCell(el, prog, ch);
-        el.addEventListener('click', () => schedCellClick(prog, ch));
-      } else {
-        el.addEventListener('click', e => programClicked(e, prog, ch));
-      }
+      // A schedule's cell records from the group's own row, never from the channel the card
+      // happened to show (guide-schedules.js::schedCanRecord()).
+      if (EMBED === 'schedules') schedDecorateCell(el, prog, ch);
+      el.addEventListener('click', e => programClicked(e, prog, ch));
       row.appendChild(el);
     });
     if (EMBED === 'schedules') schedRowExtras(row, ch, totalMin);

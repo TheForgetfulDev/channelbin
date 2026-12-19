@@ -287,6 +287,28 @@ def _seed_alerts(n):
     db.session.commit()
 
 
+def _seed_guide_check(n):
+    """_seed_guide_channels, with the guide's own check having run over them: up to six runs
+    (the Health check tab's "Last runs", app/guide_check_view.py), each testing every one of
+    the n channels, so the last run's list has n rows (dev/changelog/2118)."""
+    from app.database import JobRun
+    _seed_guide_channels(n)
+    job = (OnDemandTestJob.query.join(ChannelGroup, OnDemandTestJob.group_id == ChannelGroup.id)
+           .filter(ChannelGroup.is_system.is_(True)).one())
+    channels = Channel.query.order_by(Channel.id).all()
+    start = datetime.utcnow() - timedelta(days=7)
+    for r in range(min(n, 8)):
+        t0 = start + timedelta(days=r)
+        db.session.add(JobRun(job_id=f'od_job_{job.id}', started_at=t0,
+                              finished_at=t0 + timedelta(minutes=30), outcome='SUCCESS'))
+        for i, ch in enumerate(channels):
+            seed.make_channel_test(ch, all_null=False, status='COMPLETED' if i % 2 else 'FAILED',
+                                   job_id=job.id, quality_score=80,
+                                   test_started_at=t0 + timedelta(seconds=i),
+                                   test_ended_at=t0 + timedelta(seconds=i + 1))
+    db.session.commit()
+
+
 def _seed_guide_channels(n):
     acc = seed.make_account()
     rows = []
@@ -1869,6 +1891,10 @@ class PageScalingTests(unittest.TestCase):
 
     def test_guide_page(self):
         self._assert_row_independent(_seed_guide_channels, '/guide')
+
+    def test_guide_health_check_tab(self):
+        """The Health check tab's runs and the last run's channels (dev/changelog/2118)."""
+        self._assert_row_independent(_seed_guide_check, '/guide?tab=check')
 
     def test_channels_hub_page(self):
         # The hub renders no result rows of its own any more - the search is

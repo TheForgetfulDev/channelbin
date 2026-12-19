@@ -525,6 +525,8 @@ def guide():
     # (dev/changelog/416). Built through SearchState.to_params() rather than spelled in the
     # template, so this search's parameters have one speller across every entry point.
     from .channels import airing_search_url
+    from ..guide_check_view import check_view
+    from ..tz_utils import is_24h
 
     return render_template('guide.html', rows=rows, profiles=profiles,
                            guide_tags=guide_tags(tags), guide_window_days=window_days,
@@ -536,7 +538,33 @@ def guide():
                            # The program chooser's Other airings: "where else is THIS
                            # program on", so program titles only.
                            program_airings_url=airing_search_url(fields=('epg-title',)),
-                           guide_check_url=_guide_check_url())
+                           guide_check=check_view(cfg, len(rows), get_display_tz(), is_24h()),
+                           guide_tab='check' if request.args.get('tab') == 'check' else 'guide')
+
+
+def _group_filter_accounts(groups, cfg) -> dict:
+    """{group id: set of account ids}: Filter's Account and Provider on a group's row. Every
+    account that carries a channel the group can record from: a member with Recording on,
+    less the accounts a person turned off for it (recording_copies.group_allows() asks the
+    same of one row). One query for the answers turned off, one for the carriers."""
+    from ..database import ChannelGroupMemberAccountOff
+    from ..output_feed import carrier_accounts
+    recording = [(g.id, m) for g in groups for m in g.memberships
+                 if m.recording_enabled and m.provider_channel_id is not None]
+    if not recording:
+        return {}
+    offs = {}
+    for chunk in chunked(sorted({m.id for _gid, m in recording}), 900):
+        for member_id, account_id in db.session.query(
+                ChannelGroupMemberAccountOff.member_id, ChannelGroupMemberAccountOff.account_id
+        ).filter(ChannelGroupMemberAccountOff.member_id.in_(chunk)):
+            offs.setdefault(member_id, set()).add(account_id)
+    carriers = carrier_accounts(sorted({m.provider_channel_id for _gid, m in recording}), cfg)
+    out = {}
+    for gid, m in recording:
+        out.setdefault(gid, set()).update(
+            carriers.get(m.provider_channel_id, frozenset()) - offs.get(m.id, set()))
+    return out
 
 
 def _filter_accounts():
@@ -553,13 +581,6 @@ def guide_tags(tags):
     """Filter's Tag values on a guide grid (guide.js::buildProgramFilter): every tag, so a
     tag no program in the window carries can still be asked for."""
     return [{'id': t.id, 'name': t.name, 'color': t.color} for t in tags]
-
-
-def _guide_check_url():
-    """The TV Guide's own health check's page: the automatic group's, which the Channel
-    groups list no longer draws (dev/changelog/1967). None before the group exists."""
-    group = ChannelGroup.query.filter_by(is_system=True).first()
-    return url_for('channel_groups.group_detail', group_id=group.id) if group else None
 
 
 @guide_bp.route('/guide/channels')
@@ -882,6 +903,10 @@ def epg_api():
     row_carriers = carrier_accounts(list({
         obj.provider_channel_id for kind, obj, _active in row_entries
         if kind == 'channel' and obj.provider_channel_id is not None}), cfg)
+    # A group row on every account of a channel it can record from (mockup 105,
+    # dev/changelog/2118). Two queries for every group row together.
+    group_accounts = _group_filter_accounts(
+        [obj for kind, obj, _active in row_entries if kind == 'group'], cfg)
     for kind, obj, active in row_entries:
         group = obj if kind == 'group' else None
         ch = active if group is not None else obj
@@ -985,8 +1010,9 @@ def epg_api():
             # The mobile channel sheet names the owning account (13.10).
             'account_name': ch.account.name,
             'account_id': ch.account_id,
-            'filter_account_ids': (sorted(row_carriers.get(ch.provider_channel_id)
-                                          or {ch.account_id}) if group is None else [ch.account_id]),
+            'filter_account_ids': sorted(
+                (row_carriers.get(ch.provider_channel_id) if group is None
+                 else group_accounts.get(group.id)) or {ch.account_id}),
             # A group row pre-selects the group's default profile over the serving member's
             # own (dev/changelog/1117).
             'default_profile_id': default_profile.id if default_profile is not None else None,

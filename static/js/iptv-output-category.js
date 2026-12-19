@@ -692,47 +692,11 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 
   function editSchedule(t) {
     if (blocked(t)) return;
-    const s = B.check.schedule || { mode: 'manual' };
-    const body = document.createElement('div');
-    const profiles = B.check.profiles.map((p) => `<option value="${p.id}"${p.id === B.check.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('');
-    const mode = (v, label) => `<option value="${v}"${s.mode === v ? ' selected' : ''}>${label}</option>`;
-    body.innerHTML = `<div class="gd-fset">${fieldRow({
-      label: 'Schedule',
-      meta: '<p><strong>None</strong> means no automatic schedule: it runs only from Check now. <strong>Recurring</strong> in the maintenance window runs after every channel group\'s check and carries on the next night from where it stopped.</p>',
-      control: `<select class="form-control" id="ct-sched-mode" aria-label="Schedule">${mode('manual', 'None')}${mode('once', 'One time')}${mode('recur', 'Recurring')}</select>`,
-    })}<div id="ct-sched-fields"></div>${fieldRow({
-      label: 'Test profile',
-      meta: 'How long each channel is tested and what counts as a pass. The default is Settings, Channel Testing.',
-      control: `<select class="form-control" id="ct-sched-profile" aria-label="Test profile"><option value="">Default</option>${profiles}</select>`,
-      wide: true,
-    })}</div>`;
-    const fields = mountScheduleFields({ host: body.querySelector('#ct-sched-fields'), templateId: 'ct-schedule-fields', prefix: 'ctsched' });
-    fields.prefill({ oneoff_value: s.oneoff_value, oneoff_utc: s.oneoff_utc, recur_day: s.recur_day,
-      recur_time: s.recur_time, use_window: s.use_window });
-    fields.setMode(s.mode);
-    body.querySelector('#ct-sched-mode').addEventListener('change', (e) => fields.setMode(e.target.value));
-    buildModal({ title: `Schedule ${B.check.name}`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
-        // The profile and the schedule are two requests, as on a channel group's page: one
-        // failing must not swallow the other.
-        const reqs = [];
-        const profile = body.querySelector('#ct-sched-profile').value || null;
-        if (String(profile || '') !== String(B.check.profile_id == null ? '' : B.check.profile_id)) {
-          reqs.push(post(jobApi('profile'), { profile_id: profile }));
-        }
-        const picked = body.querySelector('#ct-sched-mode').value;
-        if (picked === 'manual') {
-          if (s.mode !== 'manual') reqs.push(post(jobApi('unschedule'), {}));
-        } else {
-          const p = fields.payload();
-          if (p && p.error) { showToast(p.error, { type: 'error' }); return false; }
-          reqs.push(post(jobApi('reschedule'), p));
-        }
-        Promise.all(reqs).then(() => { close(); showToast('The schedule is saved.'); return refresh(); }).catch(fail);
-        return false;
-      } },
-    ] });
+    openCheckSchedule({
+      check: B.check, templateId: 'ct-schedule-fields', prefix: 'ctsched',
+      note: '<p><strong>None</strong> means no automatic schedule: it runs only from Check now. <strong>Recurring</strong> in the maintenance window runs after every channel group\'s check and carries on the next night from where it stopped.</p>',
+      onSaved: refresh, onError: fail,
+    });
   }
 
   // While the check runs, its card, the bar's counts and the table follow it every 15 seconds.
