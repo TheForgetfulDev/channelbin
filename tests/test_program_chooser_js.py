@@ -115,6 +115,18 @@ class CellClickTests(_Base, unittest.TestCase):
         self.assertEqual(after['tiles'][0]['label'], 'Edit recording')
 
 
+class PageActHandlerTests(_Base, unittest.TestCase):
+    """A tile's click stays in the panel: the group page's delegated [data-act] handler read
+    data-act="record" as a game's Record and threw (dev/docs/BUGS.md 2026-12-19 05:40 PM)."""
+    SCENARIO = 'page_act_handler'
+
+    def test_the_page_handler_never_sees_a_tile(self):
+        self.assertEqual(self.obs['seen'], [])
+
+    def test_the_tile_still_opens_the_record_dialog(self):
+        self.assertTrue(self.obs['recordModal']['open'])
+
+
 class UpcomingTests(_Base, unittest.TestCase):
     SCENARIO = 'upcoming'
 

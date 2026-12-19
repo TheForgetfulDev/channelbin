@@ -215,6 +215,9 @@
     body.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn || btn.disabled) return;
+      // Kept from the page's own delegated [data-act] handler, as openMenuSheet's tap is:
+      // the group page reads data-act="record" as a game's Record.
+      e.stopPropagation();
       runAction(btn.dataset.act, prog, ch, btn);
     });
     openSidePanel({ title: prog.title, body, onClose: () => { current = null; } });
