@@ -387,6 +387,66 @@ class IsNotTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['not_changes'] - self.obs['changes'], 8)
 
 
+
+class ChipTargetsAndAnyAllTests(_Base, unittest.TestCase):
+    """A chip is two targets and a multi dimension can ask for any or all of its values
+    (dev/changelog/2115): a click anywhere on a chip but its x opens that filter in the
+    popover to change it."""
+
+    def test_a_chips_words_remove_nothing(self):
+        self.assertEqual(self.obs['chip_words']['chips'], ['Status is Fail', 'Account is Account 2'])
+        self.assertEqual(self.obs['chip_words']['entries'], [['status', 'FAIL'], ['account', '2']])
+
+    def test_a_chips_words_open_its_own_filters_values(self):
+        self.assertTrue(self.obs['chip_words']['open'])
+        self.assertEqual(self.obs['chip_words_menu_dim'], ['account'])
+
+    def test_opening_a_filter_from_its_chip_is_not_a_change(self):
+        self.assertEqual(self.obs['chip_words_changes'], self.obs['not_changes'])
+
+    def test_a_dimension_row_says_it_opens_more(self):
+        self.assertTrue(self.obs['dim_more'])
+        self.assertTrue(all(self.obs['dim_more']))
+
+    def test_the_popover_takes_the_bars_width_class(self):
+        self.assertTrue(self.obs['menu_class'])
+
+    def test_two_values_of_a_multi_dimension_are_one_chip_saying_or(self):
+        self.assertEqual(self.obs['multi_any']['chips'], ['Tag is X or Y'])
+        self.assertEqual(self.obs['multi_any']['rows'], ['a', 'b', 'c'])
+
+    def test_its_values_offer_any_or_all(self):
+        self.assertIsNotNone(self.obs['multi_mode_html'])
+        for words in ('Rows with', 'any', 'all', 'of the ones picked'):
+            self.assertIn(words, self.obs['multi_mode_html'])
+
+    def test_all_needs_every_value_and_says_and(self):
+        self.assertEqual(self.obs['multi_all_mode'], 'all')
+        self.assertEqual(self.obs['multi_all']['chips'], ['Tag is X and Y'])
+        self.assertEqual(self.obs['multi_all']['rows'], ['b'])
+
+    def test_an_is_not_beside_them_keeps_its_own_chip(self):
+        self.assertEqual(self.obs['multi_with_not']['chips'],
+                         ['Status is not <b>Warn</b>', 'Tag is X and Y'])
+        self.assertEqual(self.obs['multi_with_not']['neg'], [True, False])
+
+    def test_the_merged_chips_x_removes_every_value_it_names_and_nothing_else(self):
+        self.assertEqual(self.obs['multi_removed']['chips'], ['Status is not <b>Warn</b>'])
+        self.assertEqual(self.obs['multi_removed']['entries'], [['status', 'WARN', 'not']])
+
+    def test_a_filter_that_goes_takes_its_any_or_all_with_it(self):
+        self.assertEqual(self.obs['multi_again']['chips'],
+                         ['Status is not <b>Warn</b>', 'Tag is X or Y'])
+
+    def test_a_chips_words_place_the_popover_under_the_chip(self):
+        """Placed through util.js positionMenu, so its scroll-close has the trigger's
+        baseline and does not shut the popover on the first scroll."""
+        self.assertEqual(self.obs['chip_words_trigger'], {'trigger': True, 'top': 'number'})
+
+    def test_a_dimension_that_is_not_multi_offers_no_any_or_all(self):
+        self.assertFalse(self.obs['single_mode'])
+
+
 class SavedIsNotTests(_Saved, unittest.TestCase):
 
     def test_is_not_is_saved_in_the_three_element_shape(self):
