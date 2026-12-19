@@ -50,6 +50,15 @@ tr.cd-inherited td { background: var(--bg2); }
 .cd-test .latest-line { margin-bottom: 8px; }
 .cd-first { margin-top: 0; }
 .cd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+/* Overview's two columns go one under the other in a desktop window under 1280px, as the sports
+   pages' do: a 1024px window with the sidebar open left the main column 348px, too little for
+   What's on and the test's picture. A media query, not a container: a container is the
+   containing block of every fixed child, and a card's menu is placed fixed (util.js
+   positionMenu). */
+@media (max-width: 1279px) and (min-width: 961px) {
+  #cd-layout { grid-template-columns: minmax(0, 1fr); }
+  #cd-layout > .lg-col { grid-row: auto; }
+}
 /* The Settings list's Notes box, under its words at the row's full width. */
 .cd-notes { display: block; width: 100%; margin-top: 8px; resize: vertical; }
 
