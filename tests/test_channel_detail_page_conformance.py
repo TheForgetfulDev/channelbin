@@ -334,6 +334,31 @@ class OverviewTests(_Page):
         self.assertNotIn('data-act="settings"', games)
         self.assertIn('id="cd-games"', _between(html, 'data-layout-col="main"', 'data-layout-col="side"'))
 
+    def test_recent_activity_rows_give_their_text_a_track(self):
+        """dev/docs/BUGS.md 2026-12-18 07:34 PM: the icon rows kept the chip rows' 120px and
+        200px tracks, so in the 360px side column the text's track was 0px wide."""
+        db.session.add(ChannelTest(channel_id=self.ch.id, status=TEST_STATUS_COMPLETED,
+                                   test_started_at=datetime.utcnow() - timedelta(hours=1),
+                                   test_ended_at=datetime.utcnow() - timedelta(hours=1)))
+        db.session.commit()
+        card = _between(self.page(), 'id="cd-recent"', '</section>')
+        self.assertIn('<ul class="act-list act-icons">', card)
+        css = _read('static/css/style.css')
+        self.assertIn('.act-icons > .act-row { grid-template-columns: 36px minmax(0, 1fr) auto;', css)
+        side = re.search(r'\.lg-col\[data-layout-col="side"\] \.act-icons > \.act-row \{([^}]*)\}', css)
+        self.assertIsNotNone(side)
+        self.assertIn('grid-template-columns: 36px minmax(0, 1fr);', side.group(1))
+        self.assertIn('"lead main" "lead when"', side.group(1))
+
+    def test_a_narrow_desktop_window_puts_the_columns_one_under_the_other(self):
+        """dev/docs/BUGS.md 2026-12-18 07:34 PM: at 1024px with the sidebar open the main column
+        was 348px and the test's measurements ran under the side column."""
+        html = self.page()
+        rule = re.search(r'@media \(max-width: 1279px\) and \(min-width: 961px\) \{(.*?)\n\}', html, re.S)
+        self.assertIsNotNone(rule)
+        self.assertIn('#cd-layout { grid-template-columns: minmax(0, 1fr); }', rule.group(1))
+        self.assertIn('#cd-layout > .lg-col { grid-row: auto; }', rule.group(1))
+
     def test_recent_activity_is_swapped_by_the_live_refresh(self):
         self.assertIn("'#cd-recent'", _read('static/js/channel-detail.js'))
 

@@ -25,7 +25,7 @@
 {% set kind_icon = {'test': 'test', 'copy_observation': 'test', 'recording': 'recordings',
                     'recording_event': 'recordings', 'play': 'preview',
                     'channel_event': 'edit-recording', 'group_event': 'edit-recording'} %}
-<ul class="act-list">
+<ul class="act-list{{ ' act-icons' if icon_lead }}">
   {% for entry in entries %}
   {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
                              and in_progress_test_id and entry.obj.id == in_progress_test_id %}
