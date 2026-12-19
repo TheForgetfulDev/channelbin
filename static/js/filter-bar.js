@@ -17,7 +17,8 @@
        label:  'Account',                     // chip prefix and menu row
        values: [{v, label}] | () => [...],    // a function when they come from the rows
        match:  (row, v) => bool,              // the ONE predicate for this dimension
-       available: () => bool }                // optional; false hides it from the menu
+       available: () => bool,                 // optional; false hides it from the menu
+       multi:  true }                         // optional; a row can carry several values
 
    The number beside a value counts rows. A page whose list entry stands for several rows
    (a channel on several accounts) passes `opts.tally(pred)`: how many of its entries have
@@ -41,7 +42,19 @@
    of which may be the default applied as the page opens. Stored through the generic
    /api/user-prefs row so they follow the user across browsers (DESIGN.md 3.11).
 
-   Rollout: dev/changelog/767; saved filters dev/changelog/1156; is / is not dev/changelog/1207. */
+   A `multi` dimension (a program's tags) can ask for a row carrying ANY of its "is" values,
+   the bar's own rule, or ALL of them, chosen at the top of its values and said on one chip
+   that names them all ("Tag is Live and New"). The choice lives with the bar, not in
+   entries(), so a bar that saves its filters (opts.saved) refuses a multi dimension rather
+   than restore a different filter than the one saved; a page that writes entries() to its
+   URL must not offer one either.
+
+   A CHIP IS TWO TARGETS: its words open that filter's values in the popover, where it is
+   changed, and only its x, a target of its own, removes it. A click anywhere but the x never
+   removes a filter (dev/changelog/2115).
+
+   Rollout: dev/changelog/767; saved filters dev/changelog/1156; is / is not dev/changelog/1207;
+   any / all and the two-target chip dev/changelog/2115. */
 
 function createFilterBar(opts) {
   const chipsEl = opts.chipsEl;
@@ -50,6 +63,12 @@ function createFilterBar(opts) {
   const rowsOf = opts.rows || (() => []);
   const tally = opts.tally || ((pred) => (rowsOf() || []).filter(pred).length);
   const onChange = opts.onChange || (() => {});
+  if (opts.saved && dims.some(d => d.multi)) {
+    console.error('filter-bar: a saved filter cannot carry any / all; multi dimension refused');
+    dims.forEach(d => { d.multi = false; });
+  }
+  // The popover is as wide as its rows need, between two bounds (style.css .menu.fb-menu).
+  if (menuEl) menuEl.classList.add('fb-menu');
 
   // { dimKey: Map(value -> 'is' | 'not') }. Empty is the nothing-active state, and it is also what the
   // server renders, so JS only ever upgrades this page - it is never required to calm
@@ -59,6 +78,14 @@ function createFilterBar(opts) {
   // The drilled-into dimension; null is the dimension list. Held here rather than read
   // back off the popover's own markup, which is rewritten on every click.
   let openKey = null;
+  // { dimKey: 'all' } for a `multi` dimension asking for every "is" value; absent is 'any'.
+  const modes = {};
+  const modeOf = (k) => modes[k] || 'any';
+  function setMode(k, m) {
+    const d = dimByKey(k);
+    if (!d || !d.multi) return;
+    if (m === 'all') modes[k] = 'all'; else delete modes[k];
+  }
 
   const dimByKey = (k) => dims.find(d => d.k === k) || null;
   const valuesOf = (d) => (typeof d.values === 'function' ? (d.values() || []) : (d.values || []));
@@ -85,11 +112,13 @@ function createFilterBar(opts) {
     const cur = active[k].get(v) || null;
     const next = cur === op ? null : op;
     if (next) active[k].set(v, next); else active[k].delete(v);
-    if (!active[k].size) delete active[k];
+    // A filter that goes takes its any / all with it: picked again, it starts at "any".
+    if (!active[k].size) { delete active[k]; delete modes[k]; }
   }
 
   function clear() {
     Object.keys(active).forEach(k => delete active[k]);
+    Object.keys(modes).forEach(k => delete modes[k]);
   }
 
   // Flat pairs, the same shape setFrom() takes, so a caller that persists the bar to the
@@ -117,10 +146,16 @@ function createFilterBar(opts) {
     return Object.keys(active).every(k => {
       const d = dimByKey(k);
       if (!d) return true;
+      const all = d.multi && modeOf(k) === 'all';
       let anyIs = false, hitIs = false;
       for (const [v, op] of active[k]) {
         if (op === 'not') { if (d.match(row, v)) return false; }
-        else { anyIs = true; if (!hitIs && d.match(row, v)) hitIs = true; }
+        else {
+          anyIs = true;
+          const hit = d.match(row, v);
+          if (all && !hit) return false;
+          if (hit) hitIs = true;
+        }
       }
       return !anyIs || hitIs;
     });
@@ -133,11 +168,32 @@ function createFilterBar(opts) {
   function prune() {
     Object.keys(active).forEach(k => {
       const d = dimByKey(k);
-      if (!d || !isOffered(d)) { delete active[k]; return; }
+      if (!d || !isOffered(d)) { delete active[k]; delete modes[k]; return; }
       const live = new Set(valuesOf(d).map(o => o.v));
       Array.from(active[k].keys()).forEach(v => { if (!live.has(v)) active[k].delete(v); });
-      if (!active[k].size) delete active[k];
+      if (!active[k].size) { delete active[k]; delete modes[k]; }
     });
+  }
+
+  function chipEl(d, words, remove, label, neg) {
+    const chip = document.createElement('span');
+    chip.className = `chip active active-filter fb-chip${neg ? ' neg' : ''}`;
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'fb-chip-edit';
+    edit.innerHTML = words;
+    edit.setAttribute('aria-label', `Change filter ${label}`);
+    // Stopped here: util.js's outside-click close would otherwise shut the popover this opens.
+    edit.addEventListener('click', (e) => { e.stopPropagation(); openAt(d.k, chip); });
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'fb-chip-x';
+    x.innerHTML = icon('close');
+    x.setAttribute('aria-label', `Remove filter ${label}`);
+    // Left to bubble, as a chip's click always has: util.js closes an open popover on it.
+    x.addEventListener('click', () => { remove(); apply(); });
+    chip.append(edit, x);
+    return chip;
   }
 
   function renderChips() {
@@ -147,20 +203,38 @@ function createFilterBar(opts) {
     // reshuffles itself as you add a filter is one the eye has to re-read every time.
     dims.forEach(d => {
       if (!active[d.k]) return;
+      const isVals = [...active[d.k]].filter(([, op]) => op === 'is').map(([v]) => v);
+      const together = d.multi && isVals.length > 1;
+      if (together) {
+        const join = modeOf(d.k) === 'all' ? 'and' : 'or';
+        const names = isVals.map(v => labelOf(d, v));
+        chipsEl.insertBefore(chipEl(d,
+          `${escHtml(d.label)} <span class="fb-op">is</span> ` +
+            names.map(escHtml).join(` <span class="fb-op">${join}</span> `),
+          () => isVals.forEach(v => toggle(d.k, v, 'is')),
+          `${d.label} is ${names.join(` ${join} `)}`), anchor);
+      }
       active[d.k].forEach((op, v) => {
+        if (op === 'is' && together) return;
         const word = op === 'not' ? 'is not' : 'is';
-        const text = `${d.label} ${word} ${labelOf(d, v)}`;
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = `chip active active-filter${op === 'not' ? ' neg' : ''}`;
-        chip.innerHTML = `${escHtml(d.label)} <span class="fb-op">${word}</span> ` +
-          `${escHtml(labelOf(d, v))} <span class="chip-x" aria-hidden="true">${icon('close')}</span>`;
-        chip.setAttribute('aria-label', `Remove filter ${text}`);
         // Its own operator, so removing an "is not" chip is never pressing "is".
-        chip.addEventListener('click', () => { toggle(d.k, v, op); apply(); });
-        chipsEl.insertBefore(chip, anchor);
+        chipsEl.insertBefore(chipEl(d,
+          `${escHtml(d.label)} <span class="fb-op">${word}</span> ${escHtml(labelOf(d, v))}`,
+          () => toggle(d.k, v, op), `${d.label} ${word} ${labelOf(d, v)}`, op === 'not'), anchor);
       });
     });
+  }
+
+  // Opens the popover on one filter's values, under the chip that asked. util.js's
+  // closeMenus / positionMenu / syncScrollLock are what its own [data-menu] click runs;
+  // positionMenu also records the trigger and its baseline, which its scroll-close reads.
+  function openAt(k, under) {
+    if (typeof closeMenus === 'function') closeMenus();
+    menuEl.classList.add('open');
+    openKey = k;
+    renderMenu();
+    if (typeof positionMenu === 'function') positionMenu(menuEl, under);
+    if (typeof syncScrollLock === 'function') syncScrollLock();
   }
 
   function homeHtml() {
@@ -172,8 +246,9 @@ function createFilterBar(opts) {
     return '<div class="pop-title">Add a filter</div>' +
       offered.map(d => {
         const n = selected(d.k).size;
-        return `<button class="menu-item" type="button" data-fdim="${escHtml(d.k)}">` +
-          `${escHtml(d.label)}${n ? ` <span class="fb-n">${n}</span>` : ''}</button>`;
+        return `<button class="menu-item fb-dim" type="button" data-fdim="${escHtml(d.k)}">` +
+          `<span class="fb-lbl">${escHtml(d.label)}</span>${n ? `<span class="fb-n">${n}</span>` : ''}` +
+          `<span class="fb-more" aria-hidden="true">${icon('expand')}</span></button>`;
       }).join('') +
       (opts.note ? `<div class="pop-note">${escHtml(opts.note)}</div>` : '');
   }
@@ -183,10 +258,14 @@ function createFilterBar(opts) {
     const back = `<button class="pop-back" type="button" data-fback>${icon('back')} All filters</button>` +
       `<div class="pop-title">${escHtml(d.label)}</div>`;
     if (!vals.length) return back + '<div class="pop-note">No values to filter by.</div>';
+    const mode = d.multi ? `<div class="fb-mode"><span>${escHtml(opts.multiWord || 'Rows')} with</span><span class="tri">` +
+      ['any', 'all'].map(m => `<button type="button" data-fmode="${m}" class="${modeOf(d.k) === m ? 'on-inc' : ''}" ` +
+        `aria-pressed="${modeOf(d.k) === m}">${m}</button>`).join('') +
+      '</span><span>of the ones picked</span></div>' : '';
     // Counted against every row the caller owns, not against what the other filters have
     // already hidden: the number says how many rows carry this value, which is the
     // question being asked while choosing one.
-    return back + vals.map(o => {
+    return back + mode + vals.map(o => {
       const op = opOf(d.k, o.v);
       const n = tally(r => d.match(r, o.v));
       return `<div class="fb-val-row"><button class="menu-item fb-val${op ? ` on${op === 'not' ? ' neg' : ''}` : ''}" ` +
@@ -466,6 +545,8 @@ function createFilterBar(opts) {
     // way the checkbox list this replaced behaved.
     const back = e.target.closest('[data-fback]');
     if (back) { e.stopPropagation(); openKey = null; renderMenu(); return; }
+    const md = e.target.closest('[data-fmode]');
+    if (md) { e.stopPropagation(); setMode(openKey, md.dataset.fmode); apply(); return; }
     // Checked before [data-fdim] because a value row carries both. The is / is-not
     // buttons carry data-fop; the row itself does not.
     const val = e.target.closest('[data-fval]');
@@ -485,5 +566,6 @@ function createFilterBar(opts) {
 
   render();
 
-  return { matches, count, entries, setFrom, clear, toggle, has, opOf, opHtml, selected, render, apply };
+  return { matches, count, entries, setFrom, clear, toggle, has, opOf, opHtml, selected, render, apply,
+    modeOf, setMode, openAt };
 }

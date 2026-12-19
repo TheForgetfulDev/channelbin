@@ -72,7 +72,7 @@ try {
   p.click(p.d.querySelector('#filter-menu [data-fdim="guide"]:not([data-fval])'));
   p.click(p.d.querySelector('#filter-menu [data-fdim="guide"][data-fval="in"][data-fop="not"]'));
   out.picked = p.snap();
-  p.click(p.d.querySelector('#filter-chips .chip.active-filter'));
+  p.click(p.d.querySelector('#filter-chips .chip.active-filter .fb-chip-x'));
   out.removed = p.snap();
   // 4. A quick chip, from the URL and by a click on a big number; it rides the URL too.
   out.quick_url = boot('?quick=check').snap();

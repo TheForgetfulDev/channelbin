@@ -813,7 +813,7 @@ class CssClassDefinedTests(unittest.TestCase):
                           # was drawn identically to an unchosen one, so the popover could
                           # not say what was already on (dev/docs/BUGS.md 2026-08-20 @
                           # 05:56:31 PM, dev/changelog/767).
-                          'chip-x', 'pop-back', 'fb-val', 'fb-tick', 'fb-lbl', 'fb-n',
+                          'fb-chip-x', 'pop-back', 'fb-val', 'fb-tick', 'fb-lbl', 'fb-n',
                           # channel-search.js's Groups column badge (dev/changelog/821) -
                           # a prior 'b-mute' call site had no matching rule anywhere and
                           # rendered unstyled; renamed to the existing muted-badge class.

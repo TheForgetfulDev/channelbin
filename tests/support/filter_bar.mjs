@@ -75,7 +75,7 @@ function boot() {
       { k: 'never', label: 'Never offered', values: [{v:'x',label:'X'}],
         match: () => true, available: () => false },
       { k: 'tag', label: 'Tag', values: [{v:'x',label:'X'},{v:'y',label:'Y'}],
-        match: (r, v) => r.tags.includes(v), available: () => tagOffered },
+        match: (r, v) => r.tags.includes(v), available: () => tagOffered, multi: true },
     ];
     var bar = createFilterBar({
       chipsEl: document.getElementById('chips'),
@@ -99,7 +99,15 @@ function boot() {
     function clickVal(k, v) {
       document.querySelector('[data-fdim="' + k + '"][data-fval="' + v + '"]').click();
     }
-    function clickChip(i) { document.querySelectorAll('#chips .chip.active-filter')[i].click(); }
+    // A chip's x removes it; its words open the filter (dev/changelog/2115).
+    // A chip of one target (the bar before 2115) is clicked whole, so each test fails on what
+    // the bar did rather than every one on a thrown querySelector.
+    function chipPart(i, cls) {
+      const c = document.querySelectorAll('#chips .chip.active-filter')[i];
+      return c.querySelector(cls) || c;
+    }
+    function clickChip(i) { chipPart(i, '.fb-chip-x').click(); }
+    function clickChipWords(i) { chipPart(i, '.fb-chip-edit').click(); }
     // Falls back to the API when the button is missing, so a bar without the control fails
     // the test that looks for the control (ops(), below) and every other is-not test on what
     // it does to the rows, rather than all of them on one thrown querySelector.
@@ -205,6 +213,43 @@ run('tagOffered = false; bar.clear(); '
   + 'bar.setFrom([["status", "FAIL"], ["status", "PASS", "not"], ["account", "1", "bogus"]]); bar.render()');
 out.not_restored = run('snap()');
 out.not_changes = run('changes');
+
+/* The two-target chip and any / all (dev/changelog/2115). */
+// 27. A chip's words open its filter's values in the popover and remove nothing.
+run('tagOffered = false; bar.clear(); bar.render(); closeMenus(); bar.setFrom([["status", "FAIL"], ["account", "2"]]); bar.render()');
+run('clickChipWords(1)');
+out.chip_words = run('snap()');
+out.chip_words_menu_dim = run('[...new Set([...document.querySelectorAll("#menu [data-fval]")].map(b => b.dataset.fdim))]');
+out.chip_words_changes = run('changes');
+// 28. A dimension row in the list says it opens more; the popover is the bar's own width class.
+run('closeMenus(); open()');
+out.dim_more = run('[...document.querySelectorAll("#menu .menu-item.fb-dim")].map(b => !!b.querySelector(".fb-more [data-icon]"))');
+out.menu_class = run('document.getElementById("menu").classList.contains("fb-menu")');
+// 29. Two "is" values of a multi dimension are one chip, "or" by default.
+run('closeMenus(); bar.clear(); tagOffered = true; bar.render(); bar.toggle("tag", "x"); bar.toggle("tag", "y"); bar.apply()');
+out.multi_any = run('snap()');
+// 30. Its words open its values with the any / all choice over them; "all" makes it "and".
+run('clickChipWords(0)');
+out.multi_mode_html = run('document.querySelector("#menu .fb-mode") ? document.querySelector("#menu .fb-mode").textContent.replace(/\\s+/g, " ").trim() : null');
+run('(document.querySelector(\'#menu [data-fmode="all"]\') || { click() {} }).click()');
+out.multi_all = run('snap()');
+out.multi_all_mode = run('bar.modeOf ? bar.modeOf("tag") : null');
+// 31. An "is not" beside them keeps its own chip.
+run('bar.toggle("status", "WARN", "not"); bar.apply()');
+out.multi_with_not = run('snap()');
+// 32. The merged chip's x removes every value it names, and nothing else.
+run('clickChip(1)');
+out.multi_removed = run('snap()');
+// 32b. Picked again after its chip went, the tags start at "any" again.
+run('bar.toggle("tag", "x"); bar.toggle("tag", "y"); bar.apply()');
+out.multi_again = run('snap()');
+// 32c. A chip's words place the popover under the chip, with the baseline util.js's
+// scroll-close compares against.
+run('closeMenus(); clickChipWords(1)');
+out.chip_words_trigger = run('(() => { const m = document.getElementById("menu"); return { trigger: !!m._menuTrigger && m._menuTrigger.classList.contains("fb-chip"), top: typeof m._menuTriggerTop }; })()');
+// 33. A dimension that is not multi offers no any / all.
+run('closeMenus(); open(); clickDim("status")');
+out.single_mode = run('!!document.querySelector("#menu .fb-mode")');
 out.errors = errors;
 
 /* ── Saved filters (opts.saved, dev/changelog/1156) ──────────────────────

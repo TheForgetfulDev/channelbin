@@ -1121,14 +1121,11 @@ html.wide { --page-max: none; }
 .pop-note { font-size: var(--fs-xs); color: var(--text-faint); padding: 7px 11px 3px; border-top: 1px solid var(--border-soft); margin-top: 5px; line-height: 1.4; }
 
 /* ── List-page filter bar (DESIGN.md 3.11), drawn by static/js/filter-bar.js ──
-   The chip's remove glyph and the drilled-into value rows. Both were emitted before
-   this block existed and styled nowhere: `.chip-x` rendered as bare body text on the
-   Groups tab, and the selected value in a drilled-into dimension was drawn identically
-   to an unselected one, so the popover could not say what was already on. `.pop-back`
-   is promoted out of channel-search.css unchanged - a class styled in one page's sheet
-   and re-used from another is the shadowing defect, and three pages draw one now. */
-.chip-x { margin-left: 5px; opacity: .6; font-size: .85em; }
-.chip:hover .chip-x { opacity: 1; }
+   The chips and the drilled-into value rows. The selected value in a drilled-into
+   dimension was once drawn identically to an unselected one, so the popover could not say
+   what was already on (dev/changelog/767). `.pop-back` is promoted out of channel-search.css
+   unchanged - a class styled in one page's sheet and re-used from another is the shadowing
+   defect, and three pages draw one now. */
 .pop-back { font-size: var(--fs-xs); color: var(--accent-text); cursor: pointer; background: none; border: none; font-weight: 600; padding: 0 0 7px; }
 .menu button.menu-item.fb-val { display: flex; align-items: center; gap: 7px; }
 .fb-val.on { color: var(--accent-text); }
@@ -1142,7 +1139,29 @@ html.wide { --page-max: none; }
    its text and its spans, so "Account is Home" read "AccountisHome". The gap puts them
    back; the remove glyph keeps its own margin (dev/changelog/2069). */
 .chip.active-filter { gap: .3em; }
-.chip.active-filter .chip-x { margin-left: 2px; }
+/* A chip is two targets (dev/changelog/2115): its words open the filter to change it, its x
+   removes it. The x is a 30px target the chip's full height, split off by a hairline in the
+   chip's own text color, so it reads on the accent and the bad fill alike. */
+.chip.fb-chip { display: inline-flex; align-items: stretch; padding: 0; gap: 0; overflow: hidden; cursor: default; }
+.fb-chip > button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; display: inline-flex; align-items: center; }
+.fb-chip > .fb-chip-edit { gap: .3em; padding: 4px 6px 4px 12px; }
+.toolbar .fb-chip > .fb-chip-edit { padding-top: 0; padding-bottom: 0; }
+.fb-chip > .fb-chip-x { justify-content: center; width: 30px; padding: 0; border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent); }
+.fb-chip-x .icon { width: 14px; height: 14px; opacity: .8; }
+.fb-chip > button:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+.fb-chip-x:hover .icon { opacity: 1; }
+/* The popover is as wide as its rows need: a value's words never run under its is / is not
+   pair. The note takes no width of its own, so it wraps inside what the rows set. */
+.menu.fb-menu { width: max-content; min-width: 240px; max-width: min(400px, calc(100vw - 16px)); }
+.fb-menu .pop-note { contain: inline-size; }
+.fb-menu .fb-val .fb-lbl { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* A dimension row says it opens more. */
+.menu button.menu-item.fb-dim { display: flex; align-items: center; gap: 8px; }
+.fb-more { display: inline-flex; color: var(--text-faint); }
+.fb-more .icon { width: 16px; height: 16px; }
+.menu-item.fb-dim:hover .fb-more { color: var(--text); }
+/* A multi dimension's any / all, over its values. */
+.fb-mode { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 11px 8px; font-size: var(--fs-xs); color: var(--text-muted); border-bottom: 1px solid var(--border-soft); margin-bottom: 4px; }
 .chip.active-filter.neg { background: var(--bad-solid); border-color: var(--bad-solid); color: var(--on-solid); }
 .fb-val-row { display: flex; align-items: center; gap: 6px; padding-right: 4px; }
 .menu .fb-val-row button.menu-item.fb-val { flex: 1 1 auto; min-width: 0; }
