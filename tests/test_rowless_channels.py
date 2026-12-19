@@ -350,7 +350,7 @@ class PageTests(_Rowless):
         resp = self.page(vault.id)
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
-        self.assertIn('<h1 class="cd-name">Movie Vault</h1>', html)
+        self.assertRegex(html, r'<h1>Movie Vault</h1>')
         self.assertIn('None of your accounts lists this channel right now', html)
         self.assertIn('Film Vault', html)
         self.assertIn('Classics', html)

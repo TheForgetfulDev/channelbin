@@ -621,7 +621,8 @@ class ChannelPageTests(Case):
         self.assertIn('This channel, and its copies on Account Two', page)
         self.assertIn('Not this channel: only its copy on Account Two', page)
         self.assertIn('"drops every minute"', page)
-        self.assertEqual(page.count('class="kept-other"'), 1)
+        games = page[page.index('id="cd-games"'):page.index('</section>', page.index('id="cd-games"'))]
+        self.assertEqual(games.count('<tr class="row-dim">'), 1)
 
 
 class KeptOffListTests(Case):

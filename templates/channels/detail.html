@@ -23,7 +23,7 @@
 /* A test or recording of the channel this one replaced, counted while its history is
    (DESIGN-channel-successors.md section 9), or a test of the stream on another account's copy,
    and the Count its history switch's label. */
-tr.cd-elsewhere td { background: var(--bg2); }
+tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 .cd-switchlbl { display: inline-flex; align-items: center; gap: 0.5rem; }
 .cd-scores { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0.5rem 0; }
 .cd-choose { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.5rem; }
@@ -90,7 +90,6 @@ tr.cd-elsewhere td { background: var(--bg2); }
 @container table-scroll (max-width: 900px) { .cd-sortbar-900 { display: flex; } }
 @container table-scroll (max-width: 1100px) { .cd-sortbar-1100 { display: flex; } }
 /* Notes in a card's head, each its own paragraph, and one under a flush table. */
-.card-head > .card-note + .card-note { margin-top: 6px; }
 .cd-gutter { padding: 10px 18px 14px; margin: 0; }
 
 @media (max-width: 960px) {
@@ -655,28 +654,10 @@ tr.cd-elsewhere td { background: var(--bg2); }
     account's copy is dimmed, as an inactive row is. -#}
 {% if kept_off %}
 {%- set card %}
-<section class="card kept-off" data-section="games" id="cd-games">
+<section class="card band-list" data-section="games" id="cd-games">
   <div class="card-head">
     <h2>{{ m.icon_tile('kept-off', 'amber') }}Kept off games{% if kept_off.rows %} <span class="cnt">{{ kept_off.rows | length }}</span>{% endif %}</h2>
     <p class="card-note">Answers you gave with Remove on a game or Move on Watching now. While one stands, ChannelBin takes none of those games from this channel, and its listings of them count nowhere.</p>
-  </div>
-  <div class="card-body">
-    {% if kept_off.rows %}
-    <div class="table-scroll"><table class="tbl tbl-cards">
-      <thead><tr><th>Why</th><th>Kept off</th><th class="tip-plain" data-tip="Copies.&#10;The same provider stream on your other accounts. An answer set on every copy shows on each copy's page.">Copies</th><th>Set</th><th></th></tr></thead>
-      <tbody>
-      {% for a in kept_off.rows %}
-        <tr{% if not a.here %} class="kept-other"{% endif %}>
-          <td data-label="Why"><strong>{{ a.reason_label }}</strong>{% if a.note %}<div class="text-muted small">"{{ a.note }}"</div>{% endif %}</td>
-          <td data-label="Kept off">{{ a.kept_off }}</td>
-          <td data-label="Copies">{{ a.which }}</td>
-          <td data-label="Set" class="text-muted small">{{ a.set }}</td>
-          <td class="c-actions"><button class="btn btn-sm" data-act="undo-avoid" data-id="{{ a.id }}" data-wide="{{ '1' if a.wide else '0' }}" data-reason="{{ a.reason_label }}" data-kept="{{ a.kept_off }}">Undo</button></td>
-        </tr>
-      {% endfor %}
-      </tbody>
-    </table></div>
-    {% endif %}
     {% if kept_off.last %}
     <p class="card-note">Its score adjustment is -100, set with Try it last everywhere ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Channel groups, games and recordings try it last. <a href="?tab=settings" data-tab-go="settings" data-set-focus="adjust">Change it in Settings</a> to set it back.</p>
     {% endif %}
@@ -684,6 +665,29 @@ tr.cd-elsewhere td { background: var(--bg2); }
     <p class="card-note">Hidden with Hide it everywhere ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
     {% endif %}
   </div>
+  {% if kept_off.rows %}
+  <div class="table-scroll"><table class="tbl pcard">
+    <thead><tr><th>Why</th><th>Kept off</th><th class="tip-plain" data-tip="Copies.&#10;The same provider stream on your other accounts. An answer set on every copy shows on each copy's page.">Copies</th><th>Set</th><th></th></tr></thead>
+    <tbody>
+    {% for a in kept_off.rows %}
+      {#- An answer set on another account's copy alone is dimmed: it does not keep this row off. -#}
+      <tr{% if not a.here %} class="row-dim"{% endif %}>
+        <td class="pc-main">
+          <div class="row-name">{{ a.reason_label }}</div>
+          {% if a.note %}<div class="row-note">"{{ a.note }}"</div>{% endif %}
+          <div class="pc-only pc-fact"><span class="pc-fact-k">Kept off</span>{{ a.kept_off }}</div>
+          <div class="pc-only pc-fact"><span class="pc-fact-k">Copies</span>{{ a.which }}</div>
+          <div class="pc-only pc-fact"><span class="pc-fact-k">Set</span>{{ a.set }}</div>
+        </td>
+        <td>{{ a.kept_off }}</td>
+        <td>{{ a.which }}</td>
+        <td class="text-muted small">{{ a.set }}</td>
+        <td class="pc-menu num"><button class="btn btn-sm" data-act="undo-avoid" data-id="{{ a.id }}" data-wide="{{ '1' if a.wide else '0' }}" data-reason="{{ a.reason_label }}" data-kept="{{ a.kept_off }}">Undo</button></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
   {#- Every channel kept off, on the Sports page (dev/changelog/2021). -#}
   <div class="card-foot"><span>Every channel you kept off is listed in one place</span><a class="card-foot-link" href="{{ url_for('sports.sports_page', tab='kept') }}">Kept off {{ icon('forward') }}</a></div>
 </section>

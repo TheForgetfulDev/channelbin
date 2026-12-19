@@ -1751,6 +1751,7 @@ details.notice-fold > .nf-body { margin-top: 6px; }
 .card-head .cnt:empty { display: none; }
 /* A card's short note under its title (design/standard.md 4.7). */
 .card-head > .card-note { flex-basis: 100%; margin: -4px 0 0; }
+.card-head > .card-note + .card-note { margin-top: 6px; }
 .card-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .card-body { padding: 4px 18px 18px; }
 
@@ -2833,12 +2834,9 @@ body.customizing [data-section] { position: relative; outline: 2px dashed var(--
 .gd-chip:hover, a.gd-chip:hover { text-decoration: none; }
 
 .card-note { font-size: var(--fs-md); color: var(--text-muted); margin: 0 0 2px; }
-/* The channel page's Kept off games card (dev/changelog/1889): an answer that reaches this channel
-   only through another account's copy is dimmed the way an inactive row is, darker and dashed. */
-.kept-off .card-note + .card-note, .kept-off .table-scroll + .card-note { margin-top: 10px; }
 /* A row that is there but not in use (another account's answer, a copy not in its feed):
    darker and dashed, never only grey text. */
-.kept-off tr.kept-other td, .tbl tr.row-dim td { background: var(--bg0); border-top: 1px dashed var(--border); color: var(--text-muted); }
+.tbl tr.row-dim td { background: var(--bg0); border-top: 1px dashed var(--border); color: var(--text-muted); }
 /* The stop-using dialog's account pills inside a row's meta line (static/js/avoid-channel.js). */
 .av-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; margin-left: 2px; }
 .av-pills .ch-pill { pointer-events: none; }
@@ -3198,26 +3196,9 @@ th.gd-c-part { text-align: center; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    CHANNEL DETAIL PAGE (/channels/<id>)
-   Design: dev/mockups/16-channel-detail-revamp.html (desktop) +
-   20-channel-detail-mobile.html (mobile), approved 2026-07-26; rounds 1-6 are
-   logged in dev/changelog/339-342 and 347. The page deliberately reuses the
-   group page's shell (.gd-head / .gd-actionbar / .gd-sections / .gd-setbar /
-   .gd-sum-rule / .card) - only what has no shared equivalent is written here,
-   under the mockup's own names so the two stay diffable.
+   Rebuilt from mockup 102 (dev/changelog/2100, 2101, 2103, 2104) on the shared parts of
+   design/standard.md; only what has no shared equivalent is written here.
    ══════════════════════════════════════════════════════════════════════════ */
-
-/* ── Header: channel identity block ────────────────────────────────── */
-.ch-logo-lg, .ch-logo-lg-fallback {
-  width: 46px; height: 46px; border-radius: var(--radius-sm); flex-shrink: 0; object-fit: contain;
-}
-.ch-logo-lg-fallback {
-  display: flex; align-items: center; justify-content: center;
-  font-size: var(--fs-2xl); font-weight: 700; color: var(--text);
-  background: var(--bg3); border: 1px solid var(--border);
-}
-.cd-name { font-size: var(--fs-3xl); font-weight: 600; }
-.cd-meta { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; margin-top: 3px; font-size: var(--fs-md); color: var(--text-muted); }
-.cd-meta .badge { font-size: var(--fs-xs); padding: 1px 8px; }
 
 /* A channel group and a health check are two distinct things (dev/changelog/323),
    so they get two visually distinct chips rather than one "groups" pile - the same
@@ -3276,11 +3257,7 @@ th.gd-c-part { text-align: center; }
 .tbl .badge[title] { cursor: help; }
 
 /* ── Responsive ────────────────────────────────────────────────────── */
-@media (max-width: 960px) {
-  .cd-meta { font-size: var(--fs-sm); }
-}
 @media (max-width: 480px) {
-  .cd-name { font-size: var(--fs-xl); }
   .health-score-num { font-size: var(--fs-display); }
 }
 

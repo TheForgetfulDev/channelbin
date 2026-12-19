@@ -3,7 +3,8 @@
 {% import '_macros.html' as m %}
 {% block title %}Compare guide sources - {{ channel.name }} - ChannelBin{% endblock %}
 
-{#  Guide source comparison (DESIGN-epg-sources.md §4, §12; dev/changelog/1108).
+{#  Guide source comparison (DESIGN-epg-sources.md §4, §12; dev/changelog/1108), in the new
+    look of mockup 102 (dev/changelog/2104).
 
     One channel's guide beside what each other source read by an account that carries it says,
     from now on. Read-only: which source wins is decided on the channel page (Use this
@@ -36,17 +37,14 @@
   'no-overlap': ('b-abort', 'Nothing to compare'),
 } %}
 <style>
-.gc-sources { display: flex; flex-direction: column; gap: 12px; }
-.gc-source { display: flex; flex-direction: column; gap: 4px; }
-.gc-source-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .gc-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .gc-when { font-variant-numeric: tabular-nums; }
-.gc-day { margin: 20px 0 8px; font-size: var(--fs-md); }
-.gc-outside td { opacity: .6; }
+.gc-outside > td { opacity: .6; }
+.gc-src-tbl .row-sub { white-space: normal; }
+.gc-diff-text { color: var(--text-muted); font-size: var(--fs-sm); }
 </style>
 
-{% set head_extra %}<span class="sub">{{ channel.name }}</span>{% endset %}
-{% call m.page_head('Compare guide sources', extra=head_extra, back=(url_for('channels.channel_detail', channel_id=channel.id), channel.name)) %}
+{% call m.page_head('Compare guide sources', lede=channel.name ~ "'s listings in each guide, lined up by start time. Nothing here changes which guide it uses.", back=(url_for('channels.channel_detail', channel_id=channel.id), channel.name)) %}
   {% call page_about('Compare guide sources') %}
     What each guide read by an account that carries this channel lists for it, from now on,
     lined up by start time. Two listings are the same program when they start within five minutes of each other
@@ -58,61 +56,80 @@
 {% endcall %}
 
 {% if not active_source %}
-<div class="empty-state">
-  <p>This channel has no guide right now, so there is nothing to compare against.</p>
-  <p class="text-muted">Other guides' listings are kept only for a channel that takes its guide from somewhere.</p>
-</div>
+<section class="card">
+  <div class="empty-state">{{ m.icon_tile('nav-guide', 'violet') }}<p><strong>This channel has no guide right now, so there is nothing to compare against.</strong></p>
+    <p class="text-muted small">Other guides' listings are kept only for a channel that takes its guide from somewhere.</p></div>
+</section>
 {% elif not sources %}
-<div class="empty-state">
-  <p>Only {{ active_source.name }} has listings for this channel.</p>
-  <p class="text-muted">A comparison needs a second guide that lists it too, read by an account that carries this channel. Guides are added on the account page.</p>
-</div>
+<section class="card">
+  <div class="empty-state">{{ m.icon_tile('nav-guide', 'violet') }}<p><strong>Only {{ active_source.name }} has listings for this channel.</strong></p>
+    <p class="text-muted small">A comparison needs a second guide that lists it too, read by an account that carries this channel. Guides are added on the account page.</p></div>
+</section>
 {% else %}
-<div class="card">
-  <div class="card-head"><h2>Against {{ active_source.name }}</h2></div>
-  <div class="card-body">
+<section class="card band-list" id="gc-sources">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('nav-guide', 'violet') }}Against {{ active_source.name }} <span class="cnt">{{ sources | length }}</span></h2>
     <p class="card-note">The source this channel's guide starts with{% if active_until %}, listed until {{ active_until }}{% endif %}. A source below may continue the guide past that; the channel's page says which.</p>
-    <div class="gc-sources">
+  </div>
+  <div class="table-scroll">
+    <table class="tbl pcard gc-src-tbl">
+      <thead><tr><th>Source</th><th>Verdict</th><th></th></tr></thead>
+      <tbody>
       {% for s in sources %}
-      <div class="gc-source">
-        <div class="gc-source-head">
-          <strong>{{ s.name }}</strong> {{ m.status_badge(verdicts[s.verdict][0], verdicts[s.verdict][1]) }}
-          {% if chosen and s.id == chosen.id %}<span class="text-faint small">shown below</span>
-          {% else %}<a href="{{ qs(s.id, diff_only) }}" class="small">Show these listings</a>{% endif %}
-        </div>
-        <div class="text-muted small">{{ s.summary | join(' ') }} {{ s.name }} lists until {{ s.until }}.</div>
-      </div>
+      <tr>
+        <td class="pc-main">
+          <div class="row-name">{{ s.name }}</div>
+          <div class="row-sub">{{ s.summary | join(' ') }} {{ s.name }} lists until {{ s.until }}.</div>
+        </td>
+        <td class="pc-chips">{{ m.status_badge(verdicts[s.verdict][0], verdicts[s.verdict][1]) }}</td>
+        <td class="pc-menu num">
+          {% if chosen and s.id == chosen.id %}<span class="text-faint small">Shown below</span>
+          {% else %}<a href="{{ qs(s.id, diff_only) }}" class="btn btn-sm">Show these listings</a>{% endif %}
+        </td>
+      </tr>
       {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="toolbar list-bar">
+    <div class="chips">
+      <a class="chip{% if not diff_only %} active{% endif %}" href="{{ qs(chosen.id, false) }}">All programs</a>
+      <a class="chip{% if diff_only %} active{% endif %}" href="{{ qs(chosen.id, true) }}">Differences only</a>
     </div>
   </div>
-</div>
-
-<div class="toolbar">
-  <div class="chips">
-    <a class="chip{% if not diff_only %} active{% endif %}" href="{{ qs(chosen.id, false) }}">All programs</a>
-    <a class="chip{% if diff_only %} active{% endif %}" href="{{ qs(chosen.id, true) }}">Differences only</a>
-  </div>
-</div>
+</section>
 
 {% if not days %}
-<div class="empty-state"><p>{% if diff_only %}No differences: every program matches.{% else %}Neither guide lists anything from now on.{% endif %}</p></div>
+<section class="card">
+  <div class="empty-state">{% if diff_only %}{{ m.icon_tile('ok', 'green') }}{% else %}{{ m.icon_tile('nav-guide', 'violet') }}{% endif %}<p><strong>{% if diff_only %}No differences{% else %}Nothing listed{% endif %}</strong></p>
+    <p class="text-muted small">{% if diff_only %}Every program matches.{% else %}Neither guide lists anything from now on.{% endif %}</p></div>
+</section>
 {% endif %}
+{#- A day a card, its rows the two listings side by side; on a phone the other guide's listing
+    is said again under this one's. A difference is a short chip (Same, Differs, Not counted)
+    and its words beside it, which wrap: a chip never does. -#}
 {% for day in days %}
-<h3 class="gc-day">{{ day.label }}</h3>
-<div class="table-scroll">
-  <table class="tbl tbl-cards">
-    <thead><tr><th>{{ active_source.name }}</th><th>{{ chosen.name }}</th><th>Difference</th></tr></thead>
-    <tbody>
-    {% for r in day.rows %}
-    <tr{% if not r.counted %} class="gc-outside"{% endif %}>
-      <td data-label="{{ active_source.name }}">{{ listing(r.active) }}</td>
-      <td data-label="{{ chosen.name }}">{{ listing(r.other) }}</td>
-      <td data-label="Difference">{{ r.difference }}{% if r.outside %}<div class="text-faint small">After the shorter guide ends - not counted</div>{% endif %}</td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-</div>
+<section class="card band-list">
+  <div class="card-head"><h2>{{ m.icon_tile('nav-guide', 'violet') }}{{ day.label }} <span class="cnt">{{ day.rows | length }}</span></h2></div>
+  <div class="table-scroll">
+    <table class="tbl pcard gc-day-tbl">
+      <thead><tr><th>{{ active_source.name }}</th><th>{{ chosen.name }}</th><th>Difference</th></tr></thead>
+      <tbody>
+      {% for r in day.rows %}
+      <tr{% if not r.counted %} class="gc-outside"{% endif %}>
+        <td class="pc-main">{{ listing(r.active) }}
+          <div class="pc-only pc-fact"><span class="pc-fact-k">{{ chosen.name }}</span>{{ listing(r.other) }}</div></td>
+        <td>{{ listing(r.other) }}</td>
+        <td class="pc-chips">
+          {%- if r.difference.startswith('Same') %}{{ m.status_badge('b-done', 'Same') }}{% set rest = r.difference[4:].lstrip(' ,-') %}{% if rest %} <span class="gc-diff-text">{{ rest }}</span>{% endif %}
+          {%- else %}{{ m.status_badge('b-warn', 'Differs') if r.counted else m.status_badge('b-neutral', 'Not counted') }} <span class="gc-diff-text">{{ r.difference }}</span>{% endif %}
+          {%- if r.outside %}<div class="text-faint small">After the shorter guide ends - not counted</div>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endfor %}
 {% endif %}
 {% endblock %}

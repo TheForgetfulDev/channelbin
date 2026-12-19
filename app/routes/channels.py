@@ -1277,7 +1277,7 @@ def provider_channel_detail(pc_id):
              .distinct().order_by(AutoRule.name, AutoRule.id).all())
     return render_template(
         'channels/provider_detail.html',
-        pc=pc, name=name, named=named,
+        pc=pc, name=name, named=named, initials=fmt_utils.initials(name),
         logo_url=provider_channel_logo_url(pc.id, pc.logo_url if named else None),
         provider=db.session.get(Provider, pc.provider_id) if pc.provider_id else None,
         listings=(listed or {}).get('listings', []),

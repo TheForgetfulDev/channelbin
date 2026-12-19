@@ -402,7 +402,26 @@ class ComparePageTests(_Fixture):
         html = self._page(self.both, diff='1')
         self.assertIn('Different program', html)
         self.assertNotIn('>Same<', html)
-        self.assertIn('>Same<', self._page(self.both).replace('<td data-label="Difference">', '>'))
+        self.assertIn('>Same<', self._page(self.both))
+
+    def test_it_is_the_channel_page_s_new_look(self):
+        """dev/changelog/2104, mockup 102: the shared header with its one-line lede, the sources
+        as a phone-card table with the chips in their card, a day a card, each difference a short
+        chip with its words beside it (a chip does not wrap), and on a phone the other guide's
+        listing said again under this one's."""
+        html = self._page(self.both)
+        self.assertIn("Both&#39;s listings in each guide, lined up by start time.", html)
+        sources = html[html.index('id="gc-sources"'):html.index('</section>', html.index('id="gc-sources"'))]
+        self.assertIn('<table class="tbl pcard gc-src-tbl">', sources)
+        self.assertIn('class="badge b-sched">Mostly the same<', sources)
+        self.assertIn('class="toolbar list-bar"', sources)
+        self.assertEqual(html.count('<table class="tbl pcard gc-day-tbl">'), 1)
+        day = html[html.index('gc-day-tbl'):]
+        self.assertIn(f'<span class="pc-fact-k">{self.ext.name}</span>', day)
+        self.assertIn('class="badge b-warn">Differs</span> <span class="gc-diff-text">Different program</span>', day)
+        self.assertIn('class="badge b-done">Same<', day)
+        for old in ('tbl-cards', 'data-label=', 'class="gc-day"', 'class="gc-source'):
+            self.assertNotIn(old, html, old)
 
     def test_differences_only_leaves_out_a_channel_listed_twice(self):
         now = datetime.utcnow().replace(second=0, microsecond=0)
@@ -429,7 +448,7 @@ class ComparePageTests(_Fixture):
                                                                  'News'])),
                       epg_days=3, cfg=CFG)
         html = self._page(talk, diff='1')
-        self.assertIn('Same, named differently', html)
+        self.assertIn('class="badge b-done">Same</span> <span class="gc-diff-text">named differently</span>', html)
         self.assertIn(f"Only the channel&#39;s name in {self.ext.name}", html)
         self.assertIn('1 program of those matches under a different name', html)
         self.assertIn(f"{self.ext.name} lists only the channel&#39;s name at 1 time", html)
