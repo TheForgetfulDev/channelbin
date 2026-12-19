@@ -5,6 +5,39 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.62.0 - 2026-12-18
+
+ESPN joins TheSportsDB on the Sports pages: a game that runs long is recorded to the end, the games TheSportsDB's free key leaves out are found, and each game shows its TV networks. The new look reaches the Accounts pages, a recording's page and a channel's page, and the slowest list pages answer much faster. Pages that have not been rebuilt yet keep their old layout in the new colors, and more of them change in later releases.
+
+**Added**
+
+- ESPN's schedule is kept beside TheSportsDB's for the leagues ESPN has (NFL, NBA, NHL, college football, the Premier League, Formula 1 and NASCAR's top two series), each ESPN game tied to TheSportsDB's with the reason, at about 25 calls a day. A league's page lists every ESPN call, and Sports Schedules says when ESPN refuses or changes its answers while everything from TheSportsDB keeps working. ESPN can be turned off for every league in Settings, or for one league on its page.
+- A game ESPN says is still on keeps recording, and keeps playing on its sports channel on the IPTV output: overtime, extra innings or a rain delay are recorded to the end rather than to the end of the listing, up to 6 hours past it. A game ESPN says is postponed or canceled is still recorded, with a note, and its sports channel stops offering it.
+- The games TheSportsDB's free key leaves out (the NBA's season and college bowl weeks are cut at 50 games) are found from ESPN's list and looked up on TheSportsDB by their two teams and their day.
+- Each game's TV and streaming networks from ESPN, the national ones first and then each team's own, under its venue on a league's page, Every league, a rule's Expected games and Channel it would use. They are for reading only: the channel a recording uses still comes from your guide.
+- A guide listing that never names the league still counts as the league's game when it names both teams by their full names, such as "Washington Wizards vs. Toronto Raptors", and no other league you follow has either team.
+- An AI app connected to ChannelBin can ask how each IPTV output play's stream is arriving right now (seconds of program per second, frame rate, bitrate), how many times it reconnected and its newest ffmpeg warnings.
+- Every page sends a Server-Timing header, so a browser's network tools show how long the server took to build it.
+
+**Changed**
+
+- The Accounts list is rebuilt in three tabs, Accounts, Providers and Usage: four big numbers over one list of accounts in a band for each provider, with a search, chips and a Sort. Home draws the same account row.
+- An account's page has five tabs: Overview, Logins and hosts, Guide, History and Settings. The Settings tab replaces the edit dialog and saves the whole tab at once, asking before you leave with a change unsaved.
+- Add account opens as a dialog over the Accounts list, with a Provider choice, in place of a page of its own.
+- Name matches are tables you can search, sort and filter, one row per channel with the accounts that carry it in a column, and Select all with Accept selected or Reject selected.
+- A recording's page opens with the channel's logo, the recording's name, its chips (the rule that made it among them), a banner for its state and four big numbers, over Overview, Segments and Event log tabs. Customize this page arranges Overview's cards for a desktop and a phone, Segments is a table its headings sort, and the Event log can be searched and turned to oldest first.
+- A channel's page opens the same way, over Overview, Guide, History, Accounts and Settings tabs. Its settings are a list saved as each one changes, in place of the Settings dialog, and History shows every activity entry, test and recording that scored it, 25 at a time, sorted by any heading. Compare guide sources and the page of a channel no account carries have the same look.
+- Home, Accounts, Channel groups, Sports and IPTV output answer much faster on a large setup.
+
+**Fixed**
+
+- A channel whose last test passed but whose health score is still failing shows an amber "Passed its last test" naming the score, not a green Healthy.
+- Escape in a dialog opened from another dialog closes only the top one.
+- The support bundle leaves out provider usernames, provider hosts written without a scheme and, with names hidden, provider, lineup and converted account names.
+- An NBA team channel's "Next Game:" slate no longer matches as the game and moves its start, and a re-air of an earlier season's game no longer matches as this season's.
+- The health badge on the Sports pages is no longer red at a score of 100.
+- A filter chip made by + Filter keeps the spaces between its words, and an empty state's icon sits in the middle of its tile.
+
 ## 0.61.0 - 2026-12-16
 
 One channel, however many of your IPTV subscriptions carry it. A stream that two or three of
