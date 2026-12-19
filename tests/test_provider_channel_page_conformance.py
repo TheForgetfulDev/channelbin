@@ -1,8 +1,9 @@
 """The page of a channel no account has a row for, against the channel page's own shell
-(dev/changelog/2048, dev/docs/DESIGN.md 3.2, 3.10, 4, DESIGN-provider-lineups.md 4.2).
+(dev/changelog/2048, 2104, dev/docs/design/standard.md 4.1, 4.10, 4.17,
+DESIGN-provider-lineups.md 4.2).
 
-It is a cut-down channel page: one heading, the way back above it, cards and reflowing
-tables, and no control that would open a stream.
+It is a cut-down channel page in its new look (mockup 102): one heading, the way back above
+it, icon-tile cards and phone-card tables, and no control that would open a stream.
 
 Runs against a throwaway app - never the live dvr.db. No network.
   python3 -m unittest tests.test_provider_channel_page_conformance
@@ -46,26 +47,35 @@ class ProviderChannelPageConformanceTests(_Rowless):
 
     def test_the_name_is_the_one_heading_and_the_way_back_sits_above_it(self):
         self.assertEqual(len(re.findall(r'<h1\b', self.html)), 1)
-        back = self.html.index('class="back"')
+        back = self.html.index('class="ph-back"')
         self.assertLess(back, self.html.index('<h1'))
-        self.assertRegex(self.html, r'class="back"[^>]*>\s*<svg[^>]*>.*?</svg>\s*Search')
+        self.assertRegex(self.html, r'class="ph-back"[^>]*>\s*<svg[^>]*>.*?</svg>\s*Search')
         self.assertNotIn('Back to', self.html)
 
-    def test_it_is_built_from_the_shared_parts(self):
-        for cls in ('gd-head', 'cd-name', 'cd-meta', 'notice-banner notice-banner-warn',
-                    'card-head', 'card-body', 'card-note', 'table-scroll', 'badge b-warn'):
-            self.assertIn(cls, self.html, cls)
+    def test_it_is_the_channel_page_s_new_look(self):
+        """dev/changelog/2104, mockup 102: the shared header with the logo tile and the chips,
+        the banner with its icon, icon-tile cards and phone-card tables."""
+        self.assertIn('class="page-head ph-detail" id="pcd-head"', self.html)
+        self.assertIn('class="logo-tile', self.html)
+        self.assertIn('data-about-open', self.html)
+        banner = self.html[self.html.index('class="notice-banner notice-banner-warn"'):]
+        self.assertLess(banner.index('<svg'), banner.index('notice-banner-body'))
+        self.assertIn('class="banner-parts"', banner)
+        for card in ('pcd-listed', 'pcd-guide', 'pcd-pointers', 'pcd-notes'):
+            head = self.html[self.html.index(f'id="{card}"'):]
+            self.assertLess(head.index('class="icon-tile'), head.index('</h2>'), card)
+        for old in ('gd-head', 'cd-name', 'cd-meta', 'ch-logo-lg', 'tbl-cards', 'class="back"'):
+            self.assertNotIn(old, self.html, old)
         self.assertNotIn('<style', self.source)
-        self.assertNotIn('style="width', self.source)
+        self.assertNotIn('style="', self.source)
 
-    def test_every_table_reflows_and_every_cell_names_its_column(self):
-        tables = re.findall(r'<table class="tbl tbl-cards">.*?</table>', self.html, re.S)
-        self.assertEqual(len(tables), 3)
+    def test_every_table_is_phone_cards_whose_main_cell_says_the_rest(self):
+        tables = re.findall(r'<table class="tbl pcard">(.*?)</table>', self.html, re.S)
+        self.assertEqual(len(tables), 3, 'Where it is listed, What\'s on, the scheduled recording')
         for table in tables:
-            cells = re.findall(r'<td\b[^>]*>', table)
-            self.assertTrue(cells)
-            for cell in cells:
-                self.assertIn('data-label="', cell)
+            for row in re.findall(r'<tr>(.*?)</tr>', table.split('<tbody>')[1], re.S):
+                self.assertIn('class="pc-main', row)
+                self.assertIn('pc-only', row)
         self.assertEqual(self.source.count('<table'), self.source.count('<div class="table-scroll">'))
 
     def test_nothing_on_it_opens_a_stream(self):
@@ -77,7 +87,7 @@ class ProviderChannelPageConformanceTests(_Rowless):
     def test_its_one_form_posts_with_the_token_and_its_button_is_a_bare_save(self):
         self.assertEqual(self.source.count('<form'), 1)
         self.assertIn('{{ csrf_field() }}', self.source)
-        self.assertRegex(self.html, r'<button type="submit" class="btn">Save</button>')
+        self.assertRegex(self.html, r'<button type="submit" class="btn btn-primary btn-sm">Save</button>')
 
     def test_the_not_carried_fact_is_said_in_the_app_s_own_words(self):
         self.assertIn('None of your accounts lists this channel right now', self.html)

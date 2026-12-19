@@ -1,90 +1,82 @@
 {% extends "base.html" %}
 {% from '_macros.html' import csrf_field %}
+{% import '_macros.html' as m %}
 {% block title %}{{ name }} - ChannelBin{% endblock %}
 
 {#  The page of a channel no IPTV subscription has a row for (dev/changelog/2048,
-    DESIGN-provider-lineups.md 4.2). A provider's lineup names it and no account's sync
-    lists its stream, so it has a name, a guide and a note, and nothing to open.
-
-    A cut-down channel page on the channel page's own shell (.gd-head, .card, .tbl-cards):
-    it offers no Test, Preview or Record, because nothing opens a stream no IPTV
-    subscription lists. The day a sync lists the stream this address goes to the channel page. #}
+    DESIGN-provider-lineups.md 4.2), in the channel page's new look (mockup 102,
+    dev/changelog/2104). A provider's lineup names it and no account's sync lists its stream,
+    so it has a name, a guide and a note, and nothing to open: no Test, Preview or Record,
+    because nothing opens a stream no IPTV subscription lists. The day a sync lists the stream
+    this address goes to the channel page. #}
 
 {% block content %}
-<a class="back" href="{{ search_url }}">{{ icon('back') }} Search</a>
-
-<div class="gd-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      {% if logo_url %}
-      <img src="{{ logo_url }}" class="ch-logo-lg" alt=""
-           onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-      {% endif %}
-      <div class="ch-logo-lg-fallback" {% if logo_url %}style="display:none"{% endif %}>{{ name[0] | upper }}</div>
-      <div>
-        <h1 class="cd-name">{{ name }}</h1>
-        <div class="cd-meta">
-          <span class="badge b-warn tip-plain"
-                data-tip="Not on your accounts.&#10;None of your accounts lists this channel right now, so nothing opens it. It starts working by itself when one of them lists it.">Not on your accounts</span>
-          {% if named %}
-          <span class="badge b-neutral tip-plain"
-                data-tip="Named by a lineup.&#10;The lineup &quot;{{ named.lineup }}&quot; lists this channel as &quot;{{ named.name }}&quot;.">Lineup: {{ named.lineup }}</span>
-          {% endif %}
-          {% if provider %}
-          <span class="text-faint">&middot;</span>
-          <span>{{ provider.name }}</span>
-          {% endif %}
-          {% if pc.notes %}
-          <span class="note-indicator tip-plain" data-tip="This channel has a note.&#10;{{ pc.notes }}">{{ icon('note') }}</span>
-          {% endif %}
-        </div>
-      </div>
-    </div>
-  </div>
-  {% if pc.last_carried_at %}
-  <div class="gd-dates">Last on one of your accounts {{ pc.last_carried_at | local_date }}</div>
+{%- set head_mark %}{{ m.logo_tile(logo_url, initials, 'lg') }}{% endset %}
+{%- set head_chips %}
+  <span class="badge b-warn tip-plain"
+        data-tip="Not on your accounts.&#10;None of your accounts lists this channel right now, so nothing opens it. It starts working by itself when one of them lists it.">Not on your accounts</span>
+  {% if named %}
+  <span class="badge b-neutral tip-plain"
+        data-tip="Named by a lineup.&#10;The lineup &quot;{{ named.lineup }}&quot; lists this channel as &quot;{{ named.name }}&quot;.">Lineup: {{ named.lineup }}</span>
   {% endif %}
-</div>
+  {% if provider %}
+  <span class="badge b-neutral tip-plain" data-tip="Provider.&#10;The IPTV provider this channel belongs to.">{{ provider.name }}</span>
+  {% endif %}
+  {% if pc.notes %}
+  <span class="note-indicator tip-plain" data-tip="This channel has a note.&#10;{{ pc.notes }}">{{ icon('note') }}</span>
+  {% endif %}
+{%- endset %}
+{%- set head_lede %}{% if pc.last_carried_at %}Last on one of your accounts {{ pc.last_carried_at | local_date }}{% endif %}{% endset %}
+{% call m.page_head(name, lede=(head_lede if pc.last_carried_at else none), back=(search_url, 'Search'), id='pcd-head', mark=head_mark, chips=head_chips) %}
+  {% call m.page_about('this channel') %}<p>A channel a lineup names that none of your accounts lists right now. Nothing can open it, so there is no Test, Preview or Record. Everything set up for it is kept, and it starts working by itself when an account lists it.</p>{% endcall %}
+{% endcall %}
 
 <div class="notice-banner notice-banner-warn">
+  {{ icon('warning') }}
   <div class="notice-banner-body">
-    <div class="notice-banner-title">{{ icon('warning') }} None of your accounts lists this channel right now</div>
-    <div class="notice-banner-sub">
-      {% if named %}The lineup "{{ named.lineup }}" names it, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream.{% else %}No enabled lineup names it any more. It is kept because something below still points at it.{% endif %}
-      Nothing opens a stream none of them lists, so there is no Test, Preview or Record here: a recording of it waits, and a health check or an IPTV output play is skipped and says so.
-      Everything set up on it is kept, and it works again by itself when a sync lists it.
+    <div class="notice-banner-title">None of your accounts lists this channel right now</div>
+    <div class="banner-parts">
+      <span>{% if named %}The lineup "{{ named.lineup }}" names it, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream{% else %}No enabled lineup names it any more; it is kept because something below still points at it{% endif %}</span>
+      <span>nothing opens a stream none of them lists, so there is no Test, Preview or Record here: a recording of it waits, and a health check or an IPTV output play is skipped and says so</span>
+      <span>everything set up on it is kept, and it works again by itself when a sync lists it</span>
     </div>
   </div>
 </div>
 
-<div class="card" id="pcd-listed">
-  <div class="card-head"><h2>Where it is listed</h2></div>
-  <div class="card-body">
+<section class="card band-list" id="pcd-listed">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('lineup', 'blue') }}Where it is listed{% if listings %} <span class="cnt">{{ listings | length }}</span>{% endif %}</h2>
     {% if listings %}
-    <div class="table-scroll">
-      <table class="tbl tbl-cards">
-        <thead><tr><th>Lineup</th><th>Listed as</th><th>Category</th></tr></thead>
-        <tbody>
-          {% for item in listings %}
-          <tr>
-            <td data-label="Lineup">{{ item.lineup }}</td>
-            <td data-label="Listed as">{{ item.name }}</td>
-            <td data-label="Category">{{ item.category or '--' }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
     <p class="card-note">Searching any of these names or categories finds this channel while a search shows channels not on your accounts.</p>
     {% else %}
     <p class="card-note">No enabled lineup lists this channel on a line that is shown.</p>
     {% endif %}
   </div>
-</div>
+  {% if listings %}
+  <div class="table-scroll">
+    <table class="tbl pcard">
+      <thead><tr><th>Lineup</th><th>Listed as</th><th>Category</th></tr></thead>
+      <tbody>
+        {% for item in listings %}
+        <tr>
+          <td class="pc-main">
+            <div class="row-name">{{ item.lineup }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Listed as</span>{{ item.name }}</div>
+            <div class="pc-only pc-fact"><span class="pc-fact-k">Category</span>{{ item.category or '--' }}</div>
+          </td>
+          <td>{{ item.name }}</td>
+          <td>{{ item.category or '--' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 
-<div class="card" id="pcd-guide">
-  <div class="card-head"><h2>What's On</h2></div>
-  <div class="card-body">
+<section class="card band-list" id="pcd-guide">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('nav-guide', 'violet') }}What's on{% if upcoming %} <span class="cnt">{{ upcoming | length }}</span>{% endif %}</h2>
     <p class="card-note">
       {% if guide_ids %}
       Its guide is read from {% for g in guide_ids %}{{ g.source }} under the id <code>{{ g.guide_id }}</code>{{ ', ' if not loop.last else '' }}{% endfor %}, which its lineup gives it.
@@ -94,33 +86,37 @@
       {% if upcoming and guide_source %}These listings came from {{ guide_source }}.{% endif %}
       This is what the channel would be showing. None of it can be recorded until one of your accounts lists the channel.
     </p>
-    {% if upcoming %}
-    <div class="table-scroll">
-      <table class="tbl tbl-cards">
-        <thead><tr><th>Starts</th><th>Ends</th><th>Program</th></tr></thead>
-        <tbody>
-          {% for e in upcoming %}
-          <tr>
-            <td data-label="Starts">{{ e.start_time | local_time }}</td>
-            <td data-label="Ends">{{ e.stop_time | local_time }}</td>
-            <td data-label="Program">{{ e.title }}{% if e.sub_title %} <span class="text-faint">{{ e.sub_title }}</span>{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% if upcoming | length == upcoming_cap %}
+    {% if upcoming and upcoming | length == upcoming_cap %}
     <p class="card-note">The next {{ upcoming_cap }} listings are shown.</p>
-    {% endif %}
-    {% elif guide_ids %}
+    {% elif not upcoming and guide_ids %}
     <p class="card-note">No listing is held for it yet. They arrive at the guide's next refresh, if the guide lists that id.</p>
     {% endif %}
   </div>
-</div>
+  {% if upcoming %}
+  <div class="table-scroll">
+    <table class="tbl pcard">
+      <thead><tr><th>Starts</th><th>Ends</th><th>Program</th></tr></thead>
+      <tbody>
+        {% for e in upcoming %}
+        <tr>
+          <td>{{ e.start_time | local_time }}</td>
+          <td>{{ e.stop_time | local_time }}</td>
+          <td class="pc-main row-main">
+            <div class="row-name">{{ e.title }}</div>
+            {% if e.sub_title %}<div class="row-note">{{ e.sub_title }}</div>{% endif %}
+            <div class="pc-only row-sub">{{ e.start_time | local_time }} - {{ e.stop_time | local_time }}</div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 
-<div class="card" id="pcd-pointers">
-  <div class="card-head"><h2>What points at it</h2></div>
-  <div class="card-body">
+<section class="card band-list" id="pcd-pointers">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('group', 'blue') }}What points at it</h2>
     {% if not groups and not scheduled and not rules and not past_recordings %}
     <p class="card-note">No channel group, scheduled recording or auto-record rule uses this channel.</p>
     {% else %}
@@ -136,19 +132,6 @@
     </p>
     {% endif %}
     {% if scheduled %}
-    <div class="table-scroll">
-      <table class="tbl tbl-cards">
-        <thead><tr><th>Scheduled recording</th><th>Starts</th></tr></thead>
-        <tbody>
-          {% for r in scheduled %}
-          <tr>
-            <td data-label="Scheduled recording"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></td>
-            <td data-label="Starts">{{ r.start_time | local_time }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
     <p class="card-note">A scheduled recording waits at its start time and records what is left once a sync lists the channel. If none does before its window ends, it fails and says so.</p>
     {% endif %}
     {% if past_recordings %}
@@ -156,18 +139,38 @@
     {% endif %}
     {% endif %}
   </div>
-</div>
+  {% if scheduled %}
+  <div class="table-scroll">
+    <table class="tbl pcard">
+      <thead><tr><th>Scheduled recording</th><th>Starts</th></tr></thead>
+      <tbody>
+        {% for r in scheduled %}
+        <tr>
+          <td class="pc-main">
+            <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=r.id) }}">{{ r.name }}</a></div>
+            <div class="pc-only row-sub">Starts {{ r.start_time | local_time }}</div>
+          </td>
+          <td>{{ r.start_time | local_time }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
 
-<div class="card" id="pcd-notes">
-  <div class="card-head"><h2>Note</h2></div>
+<section class="card" id="pcd-notes">
+  <div class="card-head">
+    <h2>{{ m.icon_tile('note', 'blue') }}Note</h2>
+    <p class="card-note">The note belongs to the channel. It is on the channel's page for every account once one of your accounts lists it.</p>
+  </div>
   <div class="card-body">
     <form method="post" action="{{ url_for('channels.update_provider_channel_notes', pc_id=pc.id) }}">
       {{ csrf_field() }}
-      <textarea name="notes" class="form-control" rows="3"
-                aria-label="Note about this channel">{{ pc.notes or '' }}</textarea>
-      <p class="card-note">The note belongs to the channel. It is on the channel's page for every account once one of your accounts lists it.</p>
-      <button type="submit" class="btn">Save</button>
+      <div class="form-group"><textarea name="notes" class="form-control" rows="3"
+                aria-label="Note about this channel">{{ pc.notes or '' }}</textarea></div>
+      <button type="submit" class="btn btn-primary btn-sm">Save</button>
     </form>
   </div>
-</div>
+</section>
 {% endblock %}

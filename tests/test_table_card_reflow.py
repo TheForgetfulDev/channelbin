@@ -221,15 +221,18 @@ class LabelledCellTests(unittest.TestCase):
             for row in re.findall(r'<tbody>.*?</tbody>', table, re.S):
                 self.assertIn('class="pc-main"', row)
 
-    def test_guide_compare_labels_every_cell(self):
-        # Seeded: the comparison draws a table only for a channel two sources list
-        # (dev/changelog/1108).
+    def test_guide_compare_draws_phone_cards(self):
+        # Seeded: the comparison draws a day's table only for a channel two sources list
+        # (dev/changelog/1108). Its tables left .tbl-cards for the phone card of
+        # design/standard.md 4.10 (dev/changelog/2104).
         html = self.client.get(f'/channels/{self.channel_id}/guide-compare').get_data(
             as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(1, len(tables), 'one day of listings should render one .tbl-cards table')
+        self.assertEqual([], _card_tables(html))
+        tables = re.findall(r'<table class="tbl pcard[^"]*">(.*?)</table>', html, re.S)
+        self.assertEqual(2, len(tables), 'the sources and one day of listings')
         for table in tables:
-            self._assert_labelled('/channels/<id>/guide-compare', table)
+            for row in re.findall(r'<tbody>.*?</tbody>', table, re.S):
+                self.assertIn('class="pc-main"', row)
 
     def test_js_built_rows_label_every_cell(self):
         for path, builder, expected in REFLOWING_JS:
@@ -282,16 +285,13 @@ class OptInTests(unittest.TestCase):
                     if 'tbl-cards' in _read(os.path.relpath(path, REPO)):
                         found.add(os.path.relpath(path, REPO))
         # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
-        # A league's page left for it too (dev/changelog/1977), and the IPTV Output page.
+        # A league's page left for it too (dev/changelog/1977), and the IPTV Output page; a
+        # channel's page and its two other pages (dev/changelog/2103, 2104).
         registered = {'templates/tags.html', 'templates/rule_detail.html',
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.
                       'templates/ai_mcp.html',
-                      'templates/channels/detail.html', 'templates/_account_stats.html',
-                      # Its three tables; every cell's data-label is checked by
-                      # tests/test_provider_channel_page_conformance.py.
-                      'templates/channels/provider_detail.html',
-                      'templates/channels/guide_compare.html',
+                      'templates/_account_stats.html',
                       # The EPG Manager's four tables, drawn in the script; every cell's
                       # data-label is checked by tests/test_epg_manager_page_js.py.
                       'static/js/epg-manager-page.js',
