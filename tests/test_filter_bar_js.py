@@ -475,5 +475,20 @@ class SavedIsNotTests(_Saved, unittest.TestCase):
         self.assertEqual(self.s['not_dropped']['chips'], ['Account is Account 2'])
 
 
+class FilterMenuFitsTheScreenTests(unittest.TestCase):
+    """The + Filter popover ran past the bottom of a phone held sideways (844 by 390): Provider
+    half shown, Rating and the note unreachable, and the menu could not scroll
+    (dev/docs/BUGS.md 2026-12-19 04:18 PM). jsdom lays nothing out, so this reads the rule."""
+
+    def test_the_menu_is_held_to_the_screen_and_scrolls(self):
+        import re
+        with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as f:
+            css = f.read()
+        rule = re.search(r'\.menu\.fb-menu\s*\{([^}]*)\}', css)
+        self.assertIsNotNone(rule)
+        self.assertRegex(rule.group(1), r'max-height:\s*calc\(100dvh - var\(--sticky-top\)')
+        self.assertRegex(rule.group(1), r'overflow-y:\s*auto')
+
+
 if __name__ == '__main__':
     unittest.main()

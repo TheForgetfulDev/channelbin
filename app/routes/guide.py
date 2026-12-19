@@ -288,6 +288,9 @@ def _program_dict(ch, entry, start, stop, *, stream_url, template, tag_cleanup, 
         'recording_start_time': rec.start_time.strftime('%Y-%m-%dT%H:%M:%S') if has_rec else None,
         'recording_stop_time': rec.stop_time.strftime('%Y-%m-%dT%H:%M:%S') if has_rec else None,
         'recording_profile_id': rec.profile_id if has_rec else None,
+        # Its own name, which Edit recording shows: the program's suggested name is what a
+        # new recording would be called (dev/docs/BUGS.md 2026-12-19 04:23 PM).
+        'recording_name': rec.name if has_rec else None,
         'recording_move_when_full': rec.move_when_account_full if has_rec else None,
         'failed_recording_id': failed_rec.id if failed_rec is not None and not has_rec else None,
         'is_dummy': entry is None,
@@ -967,6 +970,10 @@ def epg_api():
                 'stop_time': r.stop_time.strftime('%Y-%m-%dT%H:%M:%S'),
                 'status': r.status,
                 'partial': partial_note(r),
+                # What a click where it runs names and opens (guide.js::openRecOrProgram).
+                'name': r.name,
+                'profile_id': r.profile_id,
+                'move_when_account_full': r.move_when_account_full,
             })
         row = {
             # Group rows use a synthetic 'g<id>' - matches the data-channel-id the

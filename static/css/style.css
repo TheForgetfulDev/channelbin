@@ -1152,7 +1152,13 @@ html.wide { --page-max: none; }
 .fb-chip-x:hover .icon { opacity: 1; }
 /* The popover is as wide as its rows need: a value's words never run under its is / is not
    pair. The note takes no width of its own, so it wraps inside what the rows set. */
-.menu.fb-menu { width: max-content; min-width: 240px; max-width: min(400px, calc(100vw - 16px)); }
+/* Never taller than the screen under the shell's bar: a phone held sideways is about 390px
+   tall and the full list is more, so it scrolls inside itself, which util.js's scroll close
+   allows (dev/docs/BUGS.md 2026-12-19 04:18 PM). */
+.menu.fb-menu {
+  width: max-content; min-width: 240px; max-width: min(400px, calc(100vw - 16px));
+  max-height: calc(100dvh - var(--sticky-top) - 16px); overflow-y: auto; overscroll-behavior: contain;
+}
 .fb-menu .pop-note { contain: inline-size; }
 .fb-menu .fb-val .fb-lbl { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* A dimension row says it opens more. */

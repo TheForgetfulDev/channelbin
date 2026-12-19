@@ -1043,6 +1043,209 @@ function programRowFor(id) {
   return document.querySelector(`.guide-row[data-channel-id="${id}"]`);
 }
 
+// ── The recordings under the pointer (mockup 105, dev/changelog/2117) ──────────
+//
+// A recording is drawn as a band behind the cells and an outline over them, one piece per
+// stretch of the axis it covers (one, or one per segment with Collapse gaps on), each piece
+// carrying its recording's id. What the pointer is over is read from those pieces, so it holds
+// on both axes with no time arithmetic: the recordings whose piece spans the pointer's x.
+
+function appendRecordingPiece(row, rec, leftPx, widthPx) {
+  const status = ' ' + recCssClass(rec.status, rec.partial);
+  ['guide-recording-band', 'guide-recording-outline'].forEach(cls => {
+    const el = document.createElement('div');
+    el.className = cls + status;
+    el.dataset.recId = rec.id;
+    el.style.left  = leftPx + 'px';
+    el.style.width = widthPx + 'px';
+    row.appendChild(el);
+  });
+}
+
+function channelOfRow(row) {
+  return row ? channelData.find(c => String(c.id) === row.dataset.channelId) || null : null;
+}
+
+// The recordings running at `px` (from the row's left edge), earliest first. Pieces are
+// [left, right), so where one recording ends and the next starts the point is the next one's;
+// where two overlap, both.
+function recordingsAt(row, ch, px) {
+  const ids = new Set();
+  row.querySelectorAll('.guide-recording-band').forEach(el => {
+    const left = parseFloat(el.style.left);
+    const right = left + parseFloat(el.style.width);
+    if (px >= left && px < right) ids.add(el.dataset.recId);
+  });
+  return (ch.recordings || []).filter(r => ids.has(String(r.id)))
+    .sort((a, b) => utcIsoToDate(a.start_time) - utcIsoToDate(b.start_time));
+}
+
+const rowPx = (row, e) => e.clientX - row.getBoundingClientRect().left;
+
+// Hovering lights what is under the pointer: each recording running there, its band and
+// outline together on every piece of it, and the cell under the pointer keeps its resting look
+// so it does not read as the one thing a click acts on. Off a recording, a cell's own hover is
+// the only light. `litKey` keeps a move inside the same recordings from redrawing them; a
+// render clears it, since the pieces it lit are gone.
+let litKey = '';
+function lightRecordings(row, ids, cell) {
+  const key = row && ids.size ? `${row.dataset.channelId}:${[...ids].sort().join(',')}` : '';
+  document.querySelectorAll('.guide-program.on-rec').forEach(el => {
+    if (el !== cell || !key) el.classList.remove('on-rec');
+  });
+  if (key && cell) cell.classList.add('on-rec');
+  if (key === litKey) return;
+  litKey = key;
+  document.querySelectorAll('.guide-recording-band.is-lit, .guide-recording-outline.is-lit')
+    .forEach(el => el.classList.remove('is-lit'));
+  if (!key) return;
+  row.querySelectorAll('.guide-recording-band, .guide-recording-outline').forEach(el => {
+    if (ids.has(el.dataset.recId)) el.classList.add('is-lit');
+  });
+}
+
+function onGridPointer(e) {
+  // A group's What's on keeps its own click (schedCellClick), so it does not light what its
+  // click would not ask about.
+  if (EMBED === 'schedules') return;
+  const row = e.target.closest ? e.target.closest('.guide-row') : null;
+  const ch = channelOfRow(row);
+  const cell = row ? e.target.closest('.guide-program') : null;
+  const ids = ch ? new Set(recordingsAt(row, ch, rowPx(row, e)).map(r => String(r.id))) : new Set();
+  lightRecordings(ch ? row : null, ids, cell);
+}
+
+// What each recording offers at the click, by its status. Every status is named: FAILED and
+// ABORTED never reach a row's recordings (app/routes/guide.py), and would open their page.
+function recordingChoice(rec) {
+  const RS = statusVocab('REC_STATUS');
+  switch (rec.status) {
+    case RS.SCHEDULED:
+      return { kind: 'edit', label: 'Edit recording', ic: 'edit-recording' };
+    case RS.IN_PROGRESS:
+    case RS.PAUSED:
+    case RS.RETRYING:
+      return { kind: 'edit', label: 'Recording controls', ic: 'rec-controls' };
+    case RS.CONCATENATING:
+    case RS.ANALYZING:
+    case RS.CONVERTING:
+    case RS.COMPLETED:
+    case RS.FAILED:
+    case RS.ABORTED:
+      return { kind: 'page', label: 'Recording page', ic: 'recordings' };
+    default:
+      console.error('guide: recording status the click does not name:', rec.status);
+      return { kind: 'page', label: 'Recording page', ic: 'recordings' };
+  }
+}
+
+// A recording opens on the program it starts on, so the dialog's times and name are that
+// recording's, not the program the click landed on.
+function programOfRecording(rec, ch, fallback) {
+  const t = utcIsoToDate(rec.start_time);
+  const p = (ch.programs || []).find(q => !q.is_dummy
+    && utcIsoToDate(q.start_time) <= t && t < utcIsoToDate(q.stop_time)) || fallback;
+  if (p.has_recording && p.recording_id === rec.id) return p;
+  return {
+    ...p, has_recording: true, recording_id: rec.id, recording_status: rec.status,
+    recording_start_time: rec.start_time, recording_stop_time: rec.stop_time,
+    recording_partial: rec.partial || null, recording_profile_id: rec.profile_id,
+    recording_move_when_full: rec.move_when_account_full, recording_name: rec.name,
+  };
+}
+
+function recordingName(rec, ch) {
+  if (rec.name) return rec.name;
+  const t = utcIsoToDate(rec.start_time);
+  const p = (ch.programs || []).find(q => !q.is_dummy && utcIsoToDate(q.stop_time) > t);
+  return (p && p.title) || ch.name;
+}
+
+let recOrProgramMenu = null;
+// A click on a program where a recording runs asks, every time, what to open: each recording
+// there, then the program itself. On a phone the same list is a bottom sheet.
+function openRecOrProgram(e, prog, ch, recs) {
+  const clock = iso => fmtTimeTz(utcIsoToDate(iso));
+  const items = recs.map((r, i) => {
+    const c = recordingChoice(r);
+    return {
+      act: `rec${i}`, ic: c.ic, sub: `${clock(r.start_time)} to ${clock(r.stop_time)}`,
+      label: `${c.label}: ${recordingName(r, ch)}`,
+      href: c.kind === 'page' ? GUIDE_CONFIG.recDetailUrlBase + r.id : null,
+    };
+  });
+  items.push({ sep: true }, {
+    act: 'prog', ic: 'airings', label: `This program: ${prog.title || ch.name}`,
+    sub: `${clock(prog.start_time)} to ${clock(prog.stop_time)}`,
+  });
+  const run = act => {
+    if (act === 'prog') { openProgramChooser(prog, ch); return; }
+    const rec = recs[Number(act.slice(3))];
+    if (rec) openModal(programOfRecording(rec, ch, prog), ch);
+  };
+  const title = recs.length > 1 ? 'Two recordings meet here' : 'Open the recording or the program?';
+  if (isPhone()) {
+    openMenuSheet(items.map(it => (it.sep ? it
+      : { act: it.act, href: it.href || undefined, label: `${it.label} (${it.sub})` })),
+    { title, onAct: run });
+    return;
+  }
+  closeMenus();
+  if (!recOrProgramMenu) {
+    recOrProgramMenu = document.createElement('div');
+    recOrProgramMenu.className = 'menu pop-left guide-which';
+    recOrProgramMenu.id = 'guide-which';
+    const pin = document.createElement('div');
+    pin.id = 'guide-which-at';
+    document.body.append(pin, recOrProgramMenu);
+    recOrProgramMenu.addEventListener('click', ev => {
+      const b = ev.target.closest('button[data-which]');
+      if (b) recOrProgramMenu._run(b.dataset.which);
+    });
+  }
+  recOrProgramMenu._run = run;
+  recOrProgramMenu.innerHTML = `<div class="pop-title">${escHtml(title)}</div>` + items.map(it => {
+    if (it.sep) return '<div class="sep"></div>';
+    const inner = `${icon(it.ic)}<span><b>${escHtml(it.label)}</b><small>${escHtml(it.sub)}</small></span>`;
+    return it.href
+      ? `<a class="menu-item" href="${escHtml(it.href)}">${inner}</a>`
+      : `<button type="button" class="menu-item" data-which="${it.act}">${inner}</button>`;
+  }).join('');
+  const pin = document.getElementById('guide-which-at');
+  pin.style.left = `${e.clientX}px`;
+  pin.style.top = `${e.clientY}px`;
+  recOrProgramMenu.classList.add('open');
+  positionMenu(recOrProgramMenu, pin);
+  recOrProgramMenu._scrollAt = gridScrollAt();
+  syncScrollLock();
+}
+
+// The menu is pinned to a point, which never moves, so util.js's scroll close (which watches
+// the trigger) cannot see the grid scroll under it: this closes it when the grid or the page
+// has actually moved since it opened, never on a scroll event alone.
+function gridScrollAt() {
+  const area = document.getElementById('guide-program-area');
+  return `${window.scrollX},${window.scrollY},${area ? area.scrollLeft : 0},${area ? area.scrollTop : 0}`;
+}
+document.addEventListener('scroll', e => {
+  const m = recOrProgramMenu;
+  if (!m || !m.classList.contains('open')) return;
+  if (e.target && e.target.closest && e.target.closest('#guide-which')) return;
+  if (gridScrollAt() !== m._scrollAt) closeMenus();
+}, { capture: true, passive: true });
+
+// The one click of a program cell on both render paths. A group's What's on draws through
+// here only with Collapse gaps on, and keeps opening the program there.
+function programClicked(e, prog, ch) {
+  if (EMBED === 'schedules') { openProgramChooser(prog, ch); return; }
+  const row = e.currentTarget.closest('.guide-row');
+  const recs = row ? recordingsAt(row, ch, rowPx(row, e)) : [];
+  if (!recs.length) { openProgramChooser(prog, ch); return; }
+  // util.js closes an open menu on any click that bubbles to the document.
+  e.stopPropagation();
+  openRecOrProgram(e, prog, ch, recs);
+}
+
 // One builder for a program cell's inner markup, shared by the normal and collapsed render
 // paths so the enabled field set can never differ between them. Field order is fixed by
 // DESIGN.md 12.5: recording chip, title, subtitle, description, time line, tag dots.
@@ -1105,18 +1308,7 @@ function renderProgramRows() {
         const leftPx  = bandLeftMin * PIXELS_PER_MINUTE;
         const widthPx = (bandRightMin - bandLeftMin) * PIXELS_PER_MINUTE;
 
-        const bandStatusClass = ' ' + recCssClass(rec.status, rec.partial);
-        const band = document.createElement('div');
-        band.className = 'guide-recording-band' + bandStatusClass;
-        band.style.left  = leftPx + 'px';
-        band.style.width = widthPx + 'px';
-        row.appendChild(band);
-
-        const outline = document.createElement('div');
-        outline.className = 'guide-recording-outline' + bandStatusClass;
-        outline.style.left  = leftPx + 'px';
-        outline.style.width = widthPx + 'px';
-        row.appendChild(outline);
+        appendRecordingPiece(row, rec, leftPx, widthPx);
       }
     });
 
@@ -1165,7 +1357,7 @@ function renderProgramRows() {
         schedDecorateCell(el, prog, ch);
         el.addEventListener('click', () => schedCellClick(prog, ch));
       } else {
-        el.addEventListener('click', () => openProgramChooser(prog, ch));
+        el.addEventListener('click', e => programClicked(e, prog, ch));
       }
       row.appendChild(el);
     });
@@ -2182,7 +2374,10 @@ function openModal(prog, ch, opts = {}) {
   const startSrc = isEdit ? prog.recording_start_time : (times ? times.start_time : prog.start_time);
   const stopSrc  = isEdit ? prog.recording_stop_time  : (times ? times.stop_time : prog.stop_time);
 
-  document.getElementById('modal-name').value       = prog.suggested_name || prog.title;
+  // An edit names the recording as it is: the suggested name is what a new one would be called
+  // (dev/docs/BUGS.md 2026-12-19 04:23 PM).
+  document.getElementById('modal-name').value       = (isEdit && prog.recording_name)
+    || prog.suggested_name || prog.title;
   document.getElementById('modal-name-template').value = isEdit ? '' : (prog.suggested_name_template || '');
   document.getElementById('modal-url').value        = prog.stream_url;
   const urlDisplay = document.getElementById('modal-url-display');
@@ -2732,18 +2927,7 @@ function renderProgramRowsCollapsed(terms) {
         const widthPx = ((ov.clEnd - ov.clStart) / 60000) * PIXELS_PER_MINUTE;
         if (widthPx <= 0) return;
 
-        const bandStatusClass = ' ' + recCssClass(rec.status, rec.partial);
-        const band = document.createElement('div');
-        band.className = 'guide-recording-band' + bandStatusClass;
-        band.style.left  = leftPx + 'px';
-        band.style.width = widthPx + 'px';
-        row.appendChild(band);
-
-        const outline = document.createElement('div');
-        outline.className = 'guide-recording-outline' + bandStatusClass;
-        outline.style.left  = leftPx + 'px';
-        outline.style.width = widthPx + 'px';
-        row.appendChild(outline);
+        appendRecordingPiece(row, rec, leftPx, widthPx);
       });
     });
 
@@ -2785,7 +2969,7 @@ function renderProgramRowsCollapsed(terms) {
 
         el.innerHTML = programCellHtml(prog, ch, widthPx);
 
-        el.addEventListener('click', () => openProgramChooser(prog, ch));
+        el.addEventListener('click', e => programClicked(e, prog, ch));
         row.appendChild(el);
       });
     });
@@ -2936,6 +3120,7 @@ function updateStatusBar(shownChannels, matching, terms) {
 
 // Single dispatcher for the whole render pipeline.
 function renderGuide() {
+  litKey = '';
   // The schedules card's rows are built from data, not served as markup, so they are laid
   // down before anything reads or fills them.
   if (EMBED === 'schedules') schedBuildRows();
@@ -3451,6 +3636,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
   // Filter: built before the first render, so it starts in the nothing-active state.
   buildProgramFilter();
+  document.addEventListener('mousemove', onGridPointer);
+  document.addEventListener('mouseout', e => { if (!e.relatedTarget) lightRecordings(null, new Set(), null); });
 
   // The head's close button, the backdrop and Escape are wireModal's (recordModalEl).
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
