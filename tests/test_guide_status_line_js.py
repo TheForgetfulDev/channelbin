@@ -78,7 +78,7 @@ def _observe():
             'guide_mixed': {'page': 'guide', 'epg': guide_epg},
             'guide_only_listed': {'page': 'guide', 'epg': listed_epg},
             'guide_only_placeholders': {'page': 'guide', 'epg': bare_epg},
-            'guide_filter_hides_slots': {'page': 'guide', 'epg': bare_epg, 'dur_max': 30},
+            'guide_filter_hides_slots': {'page': 'guide', 'epg': bare_epg, 'len': 'u30'},
         }
         with open(os.path.join(tmp, 'cases.json'), 'w', encoding='utf-8') as f:
             json.dump(cases, f)

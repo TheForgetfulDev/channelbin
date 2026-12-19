@@ -8,15 +8,15 @@ other is a plain channel recording with no failover at all. Until dev/changelog/
 entire difference between them was a `--fs-3xs` muted-grey chip, and the wrong row got
 recorded for real.
 
-These pin the three cues that replaced it, and the specificity trap that would have
-silently disabled one of them:
+These pin the cues that replaced it, and the specificity trap that would have silently
+disabled one of them:
 
   * the row carries `is-group`, which is what the tint hangs off;
-  * the logo tile carries `is-grouplogo`, which is what the offset square hangs off -
-    a SHAPE cue, because it is the only one of the three that survives the 60px
-    logo-only mobile column where the name is not rendered at all;
   * `.guide-group-badge` overrides `.qbadge`'s muted treatment rather than being a new
     `.badge` caller, which DESIGN.md 11.1 forbids in the guide.
+
+The offset square behind a group's logo is gone: on the light logo tile it painted over the
+tile, and the group badge says it (mockup 105, dev/changelog/2116).
 
 The hover assertion is not decoration. `.guide-channel-row:hover` and
 `.guide-channel-row.is-group` have equal specificity and the hover rule is earlier in
@@ -86,14 +86,11 @@ class GuideGroupRowMarkupTests(unittest.TestCase):
     def test_a_plain_channel_row_is_not(self):
         self.assertNotIn('is-group', self.rows['Fox Sports 1'][0])
 
-    def test_the_group_logo_tile_is_marked(self):
-        self.assertIn('is-grouplogo', self.rows['FS1'][1])
+    def test_no_logo_carries_the_old_group_square(self):
+        for name, (_, body) in self.rows.items():
+            self.assertNotIn('is-grouplogo', body, name)
 
-    def test_a_plain_channel_logo_tile_is_not(self):
-        self.assertNotIn('is-grouplogo', self.rows['Fox Sports 1'][1])
-
-    def test_every_row_has_a_logo_tile_to_hang_the_square_off(self):
-        """The wrapper is unconditional - an <img> cannot carry a ::before."""
+    def test_every_row_has_its_logo_tile(self):
         for name, (_, body) in self.rows.items():
             self.assertIn('guide-logo-tile', body, name)
 
@@ -103,7 +100,7 @@ class GuideGroupRowMarkupTests(unittest.TestCase):
 
 
 class GuideGroupRowStyleTests(unittest.TestCase):
-    """The three cues are actually declared, including the one specificity trap."""
+    """The cues are actually declared, including the one specificity trap."""
 
     @classmethod
     def setUpClass(cls):
@@ -120,14 +117,6 @@ class GuideGroupRowStyleTests(unittest.TestCase):
     def test_the_tint_stops_at_the_channel_column(self):
         """`.guide-row` is the program-cell half; tinting it bands the whole grid."""
         self.assertNotRegex(self.css, r'\.guide-row\.is-group\s*\{')
-
-    def test_the_stacked_tile_is_drawn(self):
-        self.assertRegex(self.css, r'\.guide-logo-tile\.is-grouplogo::before\s*\{')
-
-    def test_the_square_is_isolated_into_the_tile(self):
-        """A bare negative z-index falls behind the ROW's background instead."""
-        self.assertRegex(
-            self.css, r'\.guide-logo-tile\.is-grouplogo\s*\{[^}]*isolation:\s*isolate')
 
     def test_the_badge_overrides_the_muted_qbadge_treatment(self):
         badge = re.search(r'\.guide-group-badge\s*\{([^}]*)\}', self.css)

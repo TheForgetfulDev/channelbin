@@ -577,14 +577,14 @@ class FindAnotherAiringLinkTests(_PageTestCase):
                 self.assertEqual(f'replace_rec={rec.id}' in body, expect)
 
     def test_the_guide_button_carries_the_airing_search_url(self):
-        """The TV Guide's "Search all..." is a button rather than an anchor because it takes
-        the filter box's live text with it - so the base URL rides a data attribute, and
-        this pins that it is a real airing-search URL and not the retired endpoint."""
+        """The TV Guide's "Search whole guide" line takes the search box's live text with it,
+        so its base URL rides a data attribute (dev/changelog/2116), and this pins that it is
+        a real airing-search URL and not the retired endpoint."""
         # An empty guide renders guide_empty.html, which has no toolbar at all.
         self.a_sports.in_guide = True
         db.session.commit()
         body = self.t.client.get('/guide').get_data(as_text=True)
-        m = re.search(r'data-airing-search-url="([^"]*)"', body)
+        m = re.search(r'id="guide-searchall" data-url="([^"]*)"', body)
         self.assertIsNotNone(m, 'the guide toolbar lost its link into the airing search')
         self.assertIn('grain=airings', m.group(1))
         self.assertNotIn('/api/guide/search', body)

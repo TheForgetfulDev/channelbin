@@ -4,14 +4,16 @@
    (dev/changelog/1436).
 
    argv: <fixture dir> <repo root>. The fixture dir holds guide.html, channel.html and
-   cases.json: {name: {page, epg, text, dur_max}}, the last two being the filter to apply
-   after the first render. */
+   cases.json: {name: {page, epg, text, len, filters, all}}: the search, a Filter Length value,
+   Filter entries ([key, value] or [key, value, 'not']) and the keys asked for "all", applied
+   after the first render (tests/test_guide_filter_js.py drives the last two,
+   dev/changelog/2116). */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
 const CASES = JSON.parse(fs.readFileSync(`${DIR}/cases.json`, 'utf8'));
-const JS = ['util.js', 'guide.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'filter-bar.js', 'guide.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 async function runCase(spec) {
   const errors = [];
@@ -63,17 +65,33 @@ async function runCase(spec) {
 
   const slots = doc.querySelectorAll('#guide-program-rows .guide-program.is-dummy').length;
   if (spec.text) doc.getElementById('guide-search').value = spec.text;
-  if (spec.dur_max) {
-    doc.getElementById('dur-filter-unit').value = 'minutes';
-    doc.getElementById('dur-filter-max').value = String(spec.dur_max);
-  }
-  if (spec.text || spec.dur_max) window.renderGuide();
+  const bar = window.guideFilterBar();
+  if (spec.len) bar.toggle('len', spec.len);
+  (spec.filters || []).forEach(([k, v, op]) => bar.toggle(k, v, op || 'is'));
+  (spec.all || []).forEach((k) => bar.setMode(k, 'all'));
+  if (spec.text || spec.len || spec.filters) window.renderGuide();
+  // What each offered Filter dimension lists, and which listings stay lit (the dimmer's
+  // opacity is the one every consumer agrees with).
+  const values = {};
+  window.eval('filterDimensions()').forEach((d) => {
+    values[d.k] = (typeof d.values === 'function' ? d.values() : d.values).map((o) => o.label);
+  });
+  const lit = [...doc.querySelectorAll('#guide-program-rows .guide-program:not(.is-dummy)')]
+    .filter((el) => el.style.opacity !== '0.06')
+    .map((el) => (el.querySelector('.guide-program-title') || el).textContent.trim());
 
   const result = {
     errors,
     slots_drawn: slots,
     line: doc.getElementById('guide-sb-counts').textContent.replace(/\s+/g, ' ').trim(),
     empty_state: !doc.getElementById('guide-empty').hidden,
+    values,
+    lit,
+    searchall: (() => {
+      const line = doc.getElementById('guide-searchall');
+      return line ? { hidden: line.hidden, text: line.textContent.replace(/\s+/g, ' ').trim(),
+        href: (line.querySelector('a') || {}).getAttribute ? line.querySelector('a').getAttribute('href') : null } : null;
+    })(),
   };
   window.close();
   return result;

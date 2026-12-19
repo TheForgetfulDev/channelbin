@@ -2493,7 +2493,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    The canonical dot for "this row's colour IS its identity" - a tag, an
    account. Promoted here by the Tags conversion (dev/changelog/448) because
    five near-identical copies already existed (.acct-dot twice, .rec-legend-dot,
-   guide.css's .tag-filter-dot and .tag-badge-dot), and a sixth in a page block
+   guide.css's old tag filter dot and .tag-badge-dot), and a sixth in a page block
    would have been the copy the DRY rule names outright. The colour is the
    entity's own stored hex, so it arrives as an inline background - never a
    variant class, since the palette is user-editable.

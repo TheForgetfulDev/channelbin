@@ -1,32 +1,41 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head %}
+{% from "_macros.html" import page_head, icon_tile %}
 {% block title %}TV Guide - ChannelBin{% endblock %}
 
 {% block content %}
+{# The empty guide (mockup 105, dev/changelog/2116): the shared empty state in a card, saying
+   what is missing and the one step that fills it. Add manual recording stays in the header,
+   the only place it is offered, since a recording needs no guide. #}
 {% call page_head('TV Guide') %}
-  <a href="#" id="btn-manual-record" class="btn btn-primary"
+  <a href="#" id="btn-manual-record" class="btn"
      title="Schedule a one-off recording for something not yet in your TV Guide - e.g. a program with no EPG data, or a stream from an account you haven't added to ChannelBin yet.">
-    + Add Manual Recording
+    Add manual recording
   </a>
 {% endcall %}
 
-<div class="empty-state">
+<section class="card">
+  <div class="empty-state guide-empty-state">
   {% if reason == 'no_accounts' %}
-    <p>No accounts added yet.</p>
-    <a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">Add an account</a>
+    {{ icon_tile('nav-accounts', 'blue') }}
+    <b>Add an account to fill your guide</b>
+    <p>Add your IPTV subscription and ChannelBin syncs its channels and their listings. Then pick the channels you want in your guide.</p>
+    <div class="empty-act"><a href="{{ url_for('accounts.new_account') }}" class="btn btn-primary">Add an account</a></div>
     {# The same condition Get started offers the examples on: no account at all
        (dev/changelog/1288). #}
-    <p class="text-muted small" style="margin-top: 0.75rem;">
+    <p class="text-muted small guide-empty-hint">
       No IPTV provider yet? <a href="{{ url_for('setup.get_started') }}#gs-try">Get started</a> can load free example channels to try it with.
     </p>
   {% elif reason == 'no_channels' %}
-    <p>No channels added to your guide yet.</p>
-    <a href="{{ url_for('channels.channel_browser') }}" class="btn btn-primary">Browse channels</a>
-    <p class="text-muted small" style="margin-top: 0.75rem;">
-      You need to <a href="{{ url_for('accounts.accounts_list') }}">sync your account</a> first if channels aren't showing up.
+    {{ icon_tile('nav-guide', 'blue') }}
+    <b>Your guide has no channels yet</b>
+    <p>Your accounts have synced. Pick the channels you want here from Channels, and each one gets its own row with its listings.</p>
+    <div class="empty-act"><a href="{{ url_for('channels.channel_browser') }}" class="btn btn-primary">Browse channels</a></div>
+    <p class="text-muted small guide-empty-hint">
+      Not seeing a channel? <a href="{{ url_for('accounts.accounts_list') }}">Sync its account</a> from Accounts.
     </p>
   {% endif %}
-</div>
+  </div>
+</section>
 
 {% endblock %}
 

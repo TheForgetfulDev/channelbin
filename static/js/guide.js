@@ -50,6 +50,7 @@ const TZ = displayTz();
 let windowStart = null;  // Date (UTC) - start of rendered span
 let windowEnd   = null;  // Date (UTC) - end of rendered span
 let channelData = [];    // last API response
+let EPG_META = {};       // the rest of it: `accounts` for Filter's Account and Provider
 let fetchTimer  = null;
 
 // ── Layout state (DESIGN.md 12.3) ────────────────────────────────────────────
@@ -466,7 +467,7 @@ function computeRowHeight(terms) {
   channelData.forEach(ch => {
     if (isChannelHealthHidden(ch)) return;
     (ch.programs || []).forEach(prog => {
-      if (collapsing && !programMatches(prog, terms)) return;
+      if (collapsing && !programMatches(prog, terms, ch)) return;
       const h = cellContentHeight(prog);
       if (h > max) max = h;
     });
@@ -589,6 +590,7 @@ function fetchAndRender() {
       // The schedules card keeps the whole payload and shows the rows its own controls pick;
       // channelData is always exactly what is on screen, so every consumer below agrees.
       channelData = EMBED === 'schedules' ? schedLoad(data) : (data.channels || []);
+      EPG_META = { accounts: data.accounts || {} };
       renderGuide();
       // The program chooser's side panel holds no refresh (util.js::openSidePanel), so it
       // re-reads its program from the new data rather than going on showing the old state.
@@ -874,125 +876,159 @@ function tagBadgesHtml(matchedTags) {
   return '<div class="tag-badges">' + dots + '</div>';
 }
 
-function tagFilterState() {
-  const includeIds = Array.from(document.querySelectorAll('.tag-filter-include:checked')).map(cb => cb.value);
-  const excludeIds = Array.from(document.querySelectorAll('.tag-filter-exclude:checked')).map(cb => cb.value);
-  const modeEl = document.querySelector('input[name="tag-filter-mode"]:checked');
-  return { includeIds, excludeIds, mode: modeEl ? modeEl.value : 'any' };
-}
-
-function tagFilterActive() {
-  const { includeIds, excludeIds } = tagFilterState();
-  return includeIds.length > 0 || excludeIds.length > 0;
-}
-
-// Core tag predicate over an array of string tag ids and a {includeIds, excludeIds, mode}
-// state. Reached through programPassesTagFilter() from the guide toolbar filter; kept
-// separate from it because the predicate is about tag ids and nothing else.
-function tagIdsPass(tagIds, state) {
-  const { includeIds, excludeIds, mode } = state;
-  if (excludeIds.length && excludeIds.some(id => tagIds.includes(id))) return false;
-  if (!includeIds.length) return true;
-  return mode === 'all'
-    ? includeIds.every(id => tagIds.includes(id))
-    : includeIds.some(id => tagIds.includes(id));
-}
-
-function programPassesTagFilter(prog, state) {
-  const tagIds = (prog.matched_tags || []).map(t => String(t.id));
-  return tagIdsPass(tagIds, state || tagFilterState());
-}
-
-function updateTagFilterSummary() {
-  const summary = document.getElementById('tag-filter-summary');
-  if (!summary) return;
-  const { includeIds, excludeIds } = tagFilterState();
-  const n = includeIds.length + excludeIds.length;
-  summary.textContent = n ? `Tags (${n})` : 'Tags';
-  summary.classList.toggle('has-value', n > 0);
-}
-
-// ── Duration filter ──────────────────────────────────────────────────────────
-// The grid's own program-length filter. EPG Deep Search (`/channels`) has an equivalent
-// bound against app/channel_search.py's `duration` dimension, but that one re-runs a DB
-// query per filter change - the grid never re-queries, it filters in memory over the window
-// it already fetched (same as the tag filter beside it), so the length is derived from
-// start_time/stop_time exactly the way the record modal's program header computes one
-// program's duration (progHeadHtml). The "Longer than X hours"/"Shorter than X minutes"
-// phrasing and the minutes/hours unit toggle are duplicated from channel-search.js's
-// duration facet on purpose, not shared code - that page's version is wired into a
-// URL-persisted facet system this filter has no need of; state here lives only in the
-// panel's own inputs, the same as the tag filter.
-
-function durationFilterState() {
-  const minEl = document.getElementById('dur-filter-min');
-  const maxEl = document.getElementById('dur-filter-max');
-  const unitEl = document.getElementById('dur-filter-unit');
-  const unit = unitEl && unitEl.value === 'minutes' ? 'minutes' : 'hours';
-  const toMinutes = raw => {
-    const n = raw === '' || raw == null ? NaN : Number(raw);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    return unit === 'hours' ? Math.round(n * 60) : Math.round(n);
-  };
-  return {
-    min: minEl ? toMinutes(minEl.value) : null,
-    max: maxEl ? toMinutes(maxEl.value) : null,
-    unit,
-  };
-}
-
-function durationFilterActive(state) {
-  const s = state || durationFilterState();
-  return s.min !== null || s.max !== null;
-}
+// ── Filter (design/standard.md 4.12, mockup 105, dev/changelog/2116) ─────────
+// The programs a grid shows, narrowed by the app's one filter bar (static/js/filter-bar.js):
+// Tag, Recording, Marks, Length, Channel, Account, Provider and Rating on the TV Guide, the
+// ones about a program alone on a channel's What's on. It replaced the guide's own Tags and
+// Length panels. The bar holds the state and programPassesFilter() is the one predicate every
+// consumer asks (the dimmer, Collapse gaps, the row height, the empty state, the tag key), so
+// a filter added here is added everywhere at once. The grid never re-queries: it filters the
+// window it already fetched. A row is {p: program, c: channel}.
+let programFilter = null;
 
 function programDurationMinutes(prog) {
   return (new Date(prog.stop_time + 'Z') - new Date(prog.start_time + 'Z')) / 60000;
 }
 
-function programPassesDurationFilter(prog, state) {
-  const s = state || durationFilterState();
-  if (s.min === null && s.max === null) return true;
-  const mins = programDurationMinutes(prog);
-  if (s.min !== null && mins < s.min) return false;
-  if (s.max !== null && mins > s.max) return false;
-  return true;
+// Five lengths to pick from (mockup 105, dev/changelog/2116): a pick, not a typed bound.
+const FILTER_LENGTHS = [
+  ['u30', 'Under 30 minutes', m => m < 30],
+  ['h1', '30 minutes to an hour', m => m >= 30 && m < 60],
+  ['h2', '1 to 2 hours', m => m >= 60 && m < 120],
+  ['h3', '2 to 3 hours', m => m >= 120 && m < 180],
+  ['o3', 'Over 3 hours', m => m >= 180],
+];
+
+// Which Recording value a cell's recording answers to. Every status is named: FAILED and
+// ABORTED never reach a cell as ITS recording (REC_CHIP above), and a failed one is
+// `failed_recording_id` instead. "Not recording" is not a value: "is not Recording now"
+// already asks it (dev/changelog/2116).
+const FILTER_REC_KIND = {
+  SCHEDULED: 'scheduled',
+  IN_PROGRESS: 'now', PAUSED: 'now', RETRYING: 'now',
+  CONCATENATING: 'done', ANALYZING: 'done', CONVERTING: 'done', COMPLETED: 'done',
+  FAILED: null, ABORTED: null,
+};
+function filterRecordingKind(prog) {
+  if (!prog.has_recording) return prog.failed_recording_id ? 'failed' : null;
+  if (!(prog.recording_status in FILTER_REC_KIND)) {
+    console.error(`guide: Filter has no Recording value for status ${prog.recording_status}`);
+    return null;
+  }
+  return FILTER_REC_KIND[prog.recording_status];
 }
 
-// "Longer than 3 hours" / "Shorter than 30 minutes" / "3-4 hours" - the same phrasing
-// channel-search.js's duration facet already established for the same underlying idea.
-function durationFilterLabel(state) {
-  const s = state || durationFilterState();
-  const disp = mins => (s.unit === 'hours' ? Math.round((mins / 60) * 10) / 10 : mins);
-  const word = n => (n === 1 ? s.unit.slice(0, -1) : s.unit);
-  if (s.min !== null && s.max !== null) return `${disp(s.min)}-${disp(s.max)} ${s.unit}`;
-  if (s.min !== null) return `Longer than ${disp(s.min)} ${word(disp(s.min))}`;
-  if (s.max !== null) return `Shorter than ${disp(s.max)} ${word(disp(s.max))}`;
-  return 'Length';
+// The accounts a row is matched on, as ids, from the server (`filter_account_ids`): a
+// channel row's are every account that carries its stream, a group row's the account it
+// plays from now. A payload without them falls back to the row's own account.
+function filterAccountIds(ch) {
+  return (ch.filter_account_ids && ch.filter_account_ids.length)
+    ? ch.filter_account_ids.map(String) : [String(ch.account_id)];
+}
+function filterAccounts() { return (EPG_META && EPG_META.accounts) || {}; }
+// An account on no provider is its own: named so, never lumped with the others on none.
+function filterProviderOf(accountId) {
+  const a = filterAccounts()[accountId];
+  if (!a) return null;
+  return a.provider || `${a.name} (no provider)`;
 }
 
-function updateDurFilterSummary() {
-  const summary = document.getElementById('dur-filter-summary');
-  if (!summary) return;
-  const state = durationFilterState();
-  const active = durationFilterActive(state);
-  summary.textContent = active ? durationFilterLabel(state) : 'Length';
-  summary.classList.toggle('has-value', active);
+function filterDistinct(xs) {
+  return [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+function filterRows() {
+  return channelData.flatMap(c => (c.programs || []).filter(p => !p.is_dummy).map(p => ({ p, c })));
 }
 
-// Resets the real filter inputs (the single source of state - see durationFilterState()) and
-// re-renders. Shared by the desktop panel's own Clear button and the mobile sheet's, so the
-// two can't drift: the sheet syncs its own visible fields separately after calling this,
-// since those are copies, not the source (openLengthSheet's own comment explains why).
-function clearDurationFilter() {
-  const minEl = document.getElementById('dur-filter-min');
-  const maxEl = document.getElementById('dur-filter-max');
-  const unitEl = document.getElementById('dur-filter-unit');
-  if (minEl) minEl.value = '';
-  if (maxEl) maxEl.value = '';
-  if (unitEl) unitEl.value = 'hours';
-  updateDurFilterSummary();
-  renderGuide();
+function filterDimensions() {
+  const tags = readBootJson('guide-tags', []);
+  const dims = {
+    tag: { k: 'tag', label: 'Tag', multi: true,
+      values: tags.map(t => ({ v: String(t.id), label: t.name })),
+      available: () => tags.length > 0,
+      match: (r, v) => (r.p.matched_tags || []).some(t => String(t.id) === v) },
+    rec: { k: 'rec', label: 'Recording',
+      values: [{ v: 'now', label: 'Recording now' }, { v: 'scheduled', label: 'Scheduled' },
+        { v: 'done', label: 'Recorded' }, { v: 'failed', label: 'Failed' }],
+      match: (r, v) => filterRecordingKind(r.p) === v },
+    mark: { k: 'mark', label: 'Marks', multi: true,
+      values: () => filterDistinct(filterRows().flatMap(r => r.p.guide_marks || [])).map(m => ({ v: m, label: m })),
+      match: (r, v) => (r.p.guide_marks || []).includes(v) },
+    len: { k: 'len', label: 'Length', values: FILTER_LENGTHS.map(([v, label]) => ({ v, label })),
+      match: (r, v) => FILTER_LENGTHS.find(l => l[0] === v)[2](programDurationMinutes(r.p)) },
+    chan: { k: 'chan', label: 'Channel',
+      values: () => channelData.map(c => ({ v: String(c.id), label: c.name })),
+      match: (r, v) => String(r.c.id) === v },
+    acct: { k: 'acct', label: 'Account',
+      values: () => {
+        const ids = [...new Set(channelData.flatMap(filterAccountIds))];
+        return ids.map(id => ({ v: id, label: (filterAccounts()[id] || {}).name || id }))
+          .sort((a, b) => a.label.localeCompare(b.label));
+      },
+      match: (r, v) => filterAccountIds(r.c).includes(v) },
+    prov: { k: 'prov', label: 'Provider',
+      values: () => filterDistinct(channelData.flatMap(c => filterAccountIds(c).map(filterProviderOf)))
+        .map(x => ({ v: x, label: x })),
+      match: (r, v) => filterAccountIds(r.c).some(id => filterProviderOf(id) === v) },
+    rating: { k: 'rating', label: 'Rating',
+      values: () => filterDistinct(filterRows().map(r => r.p.rating)).map(x => ({ v: x, label: x })),
+      match: (r, v) => r.p.rating === v },
+  };
+  const keys = EMBED === 'channel'
+    ? ['tag', 'rec', 'mark', 'len', 'rating']
+    : ['tag', 'rec', 'mark', 'len', 'chan', 'acct', 'prov', 'rating'];
+  return keys.map(k => dims[k]);
+}
+
+// Built once the page's markup is in, before the first render. A page with no Filter (the
+// schedules card filters its schedules, not programs) keeps programFilter null.
+function buildProgramFilter() {
+  const chips = document.getElementById('guide-fchips');
+  const menu = document.getElementById('guide-fmenu');
+  if (!chips || !menu || typeof createFilterBar !== 'function') return;
+  programFilter = createFilterBar({
+    chipsEl: chips, menuEl: menu, dims: filterDimensions(), rows: filterRows,
+    multiWord: 'Programs',
+    note: 'Different filters are an "and". Tags and marks can ask for any or all of the ones picked.',
+    onChange: () => renderGuide(),
+  });
+}
+
+// The bar itself, for a page script or a test driver: `programFilter` is a script-level `let`.
+function guideFilterBar() { return programFilter; }
+
+function programFilterActive() {
+  return !!programFilter && programFilter.count() > 0;
+}
+
+function programPassesFilter(prog, ch) {
+  return !programFilterActive() || programFilter.matches({ p: prog, c: ch });
+}
+
+// The line under the toolbar while a search or a filter is on: the search box narrows what
+// the grid holds, and this goes to the Programs search over every channel, the box's words
+// carried as `q`.
+function syncSearchAll(terms) {
+  const line = document.getElementById('guide-searchall');
+  if (!line) return;
+  const box = document.getElementById('guide-search');
+  const words = box ? box.value.trim() : '';
+  const on = !!words || programFilterActive();
+  const was = line.hidden;
+  line.hidden = !on;
+  if (on) {
+    const base = line.dataset.url || '';
+    const href = words ? `${base}${base.includes('?') ? '&' : '?'}q=${encodeURIComponent(words)}` : base;
+    const channel = line.dataset.scope === 'channel';
+    const what = channel
+      ? (words ? `Searching this row's ${WINDOW_DAYS} days for "${words}".` : `Filtering this row's ${WINDOW_DAYS} days.`)
+      : (words ? `Searching the ${channelData.length} rows of your guide for "${words}".`
+        : `Filtering the ${channelData.length} rows of your guide.`);
+    line.innerHTML = `${icon('search')}<span>${escHtml(what)}</span>` +
+      `<a href="${escHtml(href)}">${channel ? 'Search this channel\'s whole guide' : 'Search whole guide'} ${icon('forward')}</a>`;
+  }
+  if (was !== line.hidden && typeof measureToolbarHeight === 'function') measureToolbarHeight();
+  return terms;
 }
 
 // ── Program rows ─────────────────────────────────────────────────────────────
@@ -1318,7 +1354,7 @@ function wireDayPicker() {
 // ── Mobile bottom sheets (DESIGN.md 13.10) ───────────────────────────────────
 //
 // Touch has no hover, so every 12.7 tooltip surface on the grid becomes a tap target
-// opening a sheet (13.1). The four sheets - channel, day picker, Layout, Tags - go through
+// opening a sheet (13.1). The sheets - channel, day picker, Layout - go through
 // util.js's buildModal(), which style.css already renders as a bottom sheet at ≤960px
 // (9.6). That is deliberately NOT a second overlay component: a guide-local sheet would
 // duplicate the backdrop, Esc handling and scroll behaviour the modal already has.
@@ -1585,110 +1621,6 @@ function moveCellField(field, delta) {
   order[i] = order[j];
   order[j] = field;
   LAYOUT.field_order = order;
-}
-
-// The Tags sheet drives the desktop panel's own inputs rather than keeping a second copy of
-// the filter state: tagFilterState() reads those checkboxes, and it is the single predicate
-// every consumer goes through (CLAUDE.md - adding a filter dimension means editing one
-// place). A parallel mobile state would be exactly the drift that rule exists to stop.
-function openTagsSheet() {
-  const panel = document.getElementById('tag-filter-panel');
-  if (!panel) return;
-
-  const rowsFor = (cls) => Array.from(panel.querySelectorAll(`.${cls}`)).map(input => {
-    const label = input.closest('.tag-filter-row');
-    const dot = label ? label.querySelector('.tag-filter-dot') : null;
-    return `<label class="guide-sheet-cb"><input type="checkbox" data-tag="${cls}" ` +
-      `value="${escHtml(input.value)}"${input.checked ? ' checked' : ''}>` +
-      (dot ? `<span class="tag-filter-dot" style="${escHtml(dot.getAttribute('style') || '')}"></span>` : '') +
-      `${escHtml((label ? label.textContent : '').trim())}</label>`;
-  }).join('');
-
-  const mode = panel.querySelector('input[name="tag-filter-mode"]:checked');
-  const body =
-    '<h4>Include</h4>' +
-    '<div class="guide-sheet-sort">' +
-    ['any', 'all'].map(m =>
-      `<label class="guide-sheet-cb"><input type="radio" name="sheet-tag-mode" value="${m}"` +
-      `${mode && mode.value === m ? ' checked' : ''}> ${m === 'any' ? 'Any' : 'All'}</label>`).join('') +
-    '</div>' +
-    rowsFor('tag-filter-include') +
-    '<h4>Exclude</h4>' + rowsFor('tag-filter-exclude') +
-    '<p class="guide-sheet-hint">Exclude always beats include - a program carrying an ' +
-    'excluded tag is hidden no matter what.</p>';
-
-  const sheet = openSheet({ title: 'Tags', body });
-  sheet.addEventListener('change', e => {
-    const cb = e.target.closest('input[data-tag]');
-    if (cb) {
-      const target = panel.querySelector(`.${cb.dataset.tag}[value="${cb.value}"]`);
-      if (target) target.checked = cb.checked;
-    }
-    const radio = e.target.closest('input[name="sheet-tag-mode"]');
-    if (radio) {
-      const target = panel.querySelector(`input[name="tag-filter-mode"][value="${radio.value}"]`);
-      if (target) target.checked = true;
-    }
-    if (!cb && !radio) return;
-    updateTagFilterSummary();
-    renderGuide();
-  });
-}
-
-// Same shape as openTagsSheet(): the sheet writes through to the desktop panel's own inputs
-// (durationFilterState() reads those, and it is the single predicate every consumer goes
-// through) rather than keeping a second copy of the filter state. Sheet inputs carry no id
-// of their own - they are addressed by data-dur/data-dur-unit and mirrored onto the real
-// #dur-filter-min/-max/-unit elements, since an id can't be duplicated in the DOM.
-function openLengthSheet() {
-  const minEl = document.getElementById('dur-filter-min');
-  const maxEl = document.getElementById('dur-filter-max');
-  const unitEl = document.getElementById('dur-filter-unit');
-  if (!minEl || !maxEl || !unitEl) return;
-
-  const body =
-    '<div class="dur-filter-row"><span>Longer than</span>' +
-    `<input type="number" min="0" inputmode="numeric" data-dur="min" value="${escHtml(minEl.value)}" placeholder="e.g. 3"></div>` +
-    '<div class="dur-filter-row"><span>Shorter than</span>' +
-    `<input type="number" min="0" inputmode="numeric" data-dur="max" value="${escHtml(maxEl.value)}" placeholder="e.g. 30"></div>` +
-    '<div class="dur-filter-row"><span>Unit</span><select data-dur-unit>' +
-    ['hours', 'minutes'].map(u => `<option value="${u}"${unitEl.value === u ? ' selected' : ''}>${u}</option>`).join('') +
-    '</select></div>' +
-    '<p class="guide-sheet-hint">Leave a box empty to not bound that side.</p>';
-
-  // Clear stays in the footer (the bottom of the sheet, matching the desktop panel's own
-  // Clear at the bottom of its dropdown) and deliberately does not close the sheet - same
-  // reasoning as the desktop panel, which stays open after Clear so the reset is visible.
-  const sheet = openSheet({
-    title: 'Program length',
-    body,
-    footer: [{ label: 'Clear', class: 'btn btn-sm', onClick: () => {
-      clearTimeout(timer);
-      clearDurationFilter();
-      sheet.querySelectorAll('[data-dur]').forEach(el => { el.value = ''; });
-      const sel = sheet.querySelector('[data-dur-unit]');
-      if (sel) sel.value = 'hours';
-      return false;
-    } }],
-  });
-  let timer = null;
-  const debouncedApply = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => { updateDurFilterSummary(); renderGuide(); }, 200);
-  };
-  sheet.addEventListener('input', e => {
-    const el = e.target.closest('input[data-dur]');
-    if (!el) return;
-    (el.dataset.dur === 'min' ? minEl : maxEl).value = el.value;
-    debouncedApply();
-  });
-  sheet.addEventListener('change', e => {
-    const sel = e.target.closest('select[data-dur-unit]');
-    if (!sel) return;
-    unitEl.value = sel.value;
-    updateDurFilterSummary();
-    renderGuide();
-  });
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────────
@@ -2561,30 +2493,22 @@ function wordsMatch(terms, ...fields) {
          terms.negatives.every(w => !combined.includes(w));
 }
 
-// THE match predicate for a single program: text terms AND the tag filter AND the duration
-// filter must all pass. Every consumer goes through this one function - the cell dimmer, the
-// collapse-gaps segment union and the row-height calculation - because a filter dimension
-// added to only some consumers is a defect this page has shipped twice (the health filter,
-// then the tag filter, were each missed by computeVisibleSegments in turn). Adding a
-// dimension means adding it here, once.
-//
-// tagState/durState are hoisted by callers: they read the DOM, so computing them per program
-// in a loop over ~1000 programs is pure waste.
-function programMatches(prog, terms, tagState, durState) {
-  const state = tagState || tagFilterState();
-  const dur = durState || durationFilterState();
+// THE match predicate for a single program: text terms AND Filter must both pass. Every
+// consumer goes through this one function - the cell dimmer, the collapse-gaps segment union
+// and the row-height calculation - because a filter dimension added to only some consumers is
+// a defect this page has shipped twice (the health filter, then the tag filter, were each
+// missed by computeVisibleSegments in turn). A new filter is a Filter dimension, added once.
+function programMatches(prog, terms, ch) {
   const hasTerms = !!terms && (terms.positives.length > 0 || terms.negatives.length > 0);
   if (hasTerms && !wordsMatch(terms, prog.title, prog.sub_title || '', prog.description || '')) {
     return false;
   }
-  const tagActive = state.includeIds.length > 0 || state.excludeIds.length > 0;
-  if (tagActive && !programPassesTagFilter(prog, state)) return false;
-  return programPassesDurationFilter(prog, dur);
+  return programPassesFilter(prog, ch);
 }
 
 // Whether a channel's ROW is shown at all: its name matches, or any of its programs matches
-// the text terms. Deliberately text-only, matching the behaviour this page has always had - a
-// tag filter dims non-matching cells and collapses gaps, it does not hide channel rows.
+// the text terms. Deliberately text-only, matching the behavior this page has always had -
+// Filter dims non-matching cells and collapses gaps, it does not hide channel rows.
 function channelMatches(ch, terms) {
   const hasTerms = !!terms && (terms.positives.length > 0 || terms.negatives.length > 0);
   if (!hasTerms) return true;
@@ -2595,10 +2519,7 @@ function channelMatches(ch, terms) {
 function applySearch(q) {
   const terms = parseSearchTerms(q);
   const hasTerms = terms.positives.length > 0 || terms.negatives.length > 0;
-  const tagState = tagFilterState();
-  const tagActive = tagState.includeIds.length > 0 || tagState.excludeIds.length > 0;
-  const durState = durationFilterState();
-  const durActive = durationFilterActive(durState);
+  const filtering = programFilterActive();
 
   channelData.forEach(ch => {
     const row = channelRowFor(ch.id);
@@ -2608,13 +2529,13 @@ function applySearch(q) {
     if (!pr) return;
 
     pr.classList.toggle('hidden-row', !visible);
-    if ((hasTerms || tagActive || durActive) && visible) {
+    if ((hasTerms || filtering) && visible) {
       // Cells carry their program's index, so the dimmer resolves the program object
       // directly instead of matching on rendered title text (which broke for two programs
       // sharing a title, and for any cell whose title field was truncated).
       pr.querySelectorAll('.guide-program').forEach(el => {
         const prog = (ch.programs || [])[Number(el.dataset.progIdx)];
-        if (prog) el.style.opacity = programMatches(prog, terms, tagState, durState) ? '1' : '0.06';
+        if (prog) el.style.opacity = programMatches(prog, terms, ch) ? '1' : '0.06';
       });
     } else {
       pr.querySelectorAll('.guide-program').forEach(el => { el.style.opacity = ''; });
@@ -2632,7 +2553,7 @@ function hasActiveQuery() {
 }
 
 function isCollapseActive() {
-  return LAYOUT.collapse_gaps && (hasActiveQuery() || tagFilterActive() || durationFilterActive());
+  return LAYOUT.collapse_gaps && (hasActiveQuery() || programFilterActive());
 }
 
 // Mirrors applyHealthFilter()'s own hide/warn/normal logic exactly, so the two can never diverge:
@@ -2652,20 +2573,18 @@ function isChannelHealthHidden(ch) {
 
 // Union of every matching program's time span across all channels, merged into contiguous
 // segments. A program counts as "matching" here under the same combined rule the uncollapsed
-// render uses (applySearch): text words (if any) AND the active tag filter (if any) must both
-// pass - so a tags-only filter (no search text) collapses gaps just like a text-only search does.
+// render uses (applySearch): text words (if any) AND Filter (if any) must both pass - so a
+// filter with no search text collapses gaps just like a text-only search does.
 // Returns null (meaning "fall back to the normal uncollapsed render") when nothing matches by
 // program - e.g. only channel-name matches exist, which have no associated time span.
 // Channels currently hidden by the "Show Failed" health filter are excluded from the union so a
 // hidden channel's match can't force the shared timeline open around empty space.
 function computeVisibleSegments(terms) {
   const intervals = [];
-  const tagState = tagFilterState();
-  const durState = durationFilterState();
   channelData.forEach(ch => {
     if (isChannelHealthHidden(ch)) return;
     (ch.programs || []).forEach(p => {
-      if (!programMatches(p, terms, tagState, durState)) return;
+      if (!programMatches(p, terms, ch)) return;
       const s = new Date(p.start_time + 'Z');
       const e = new Date(p.stop_time  + 'Z');
       const cs = s < windowStart ? windowStart : s;
@@ -2790,8 +2709,6 @@ function renderTimeHeaderCollapsed() {
 
 function renderProgramRowsCollapsed(terms) {
   const totalPx = collapsedTotalWidth();
-  const tagState = tagFilterState();
-  const durState = durationFilterState();
 
   channelData.forEach(ch => {
     const row = programRowFor(ch.id);
@@ -2833,7 +2750,7 @@ function renderProgramRowsCollapsed(terms) {
     (ch.programs || []).forEach((prog, progIdx) => {
       const pStart = new Date(prog.start_time + 'Z');
       const pStop  = new Date(prog.stop_time  + 'Z');
-      const matches = programMatches(prog, terms, tagState, durState);
+      const matches = programMatches(prog, terms, ch);
 
       collapsedSegments.forEach(seg => {
         const ov = segmentOverlap(pStart, pStop, seg);
@@ -2935,31 +2852,23 @@ function filterModeText(terms, whenNone = 'no filter') {
   const bits = [];
   if (terms.positives.length) bits.push(`text "${terms.positives.join(' ')}"`);
   if (terms.negatives.length) bits.push(`excluding "${terms.negatives.join(' ')}"`);
-  const { includeIds, excludeIds, mode } = tagFilterState();
-  if (includeIds.length) bits.push(`${mode} of ${includeIds.length} tag${includeIds.length === 1 ? '' : 's'}`);
-  if (excludeIds.length) bits.push(`${excludeIds.length} tag${excludeIds.length === 1 ? '' : 's'} excluded`);
-  const durState = durationFilterState();
-  if (durationFilterActive(durState)) bits.push(durationFilterLabel(durState));
+  if (programFilterActive()) bits.push(counted(programFilter.count(), 'filter'));
   if (isCollapseActive()) bits.push('gaps collapsed');
   return bits.length ? bits.join(' · ') : whenNone;
 }
 
 // The colour key for the matched-tag dots on program cells. Only the tags actually on a
-// visible program are listed, and only while the dots are switched on - a key for a colour
-// that is not on screen is noise. On the guide the account legend does this job (channel
-// rows carry account edge-colours); a single-channel card has one account and tag dots
-// instead, so it gets a tag key rather than a legend of one.
+// visible program are listed, and only while the dots are switched on - a key for a color
+// that is not on screen is noise. The guide and a channel's What's on both draw it.
 function renderTagKey(terms) {
   const host = document.getElementById('guide-sb-tagkey');
   if (!host) return;
   if (!LAYOUT.tag_dots) { host.innerHTML = ''; return; }
-  const tagState = tagFilterState();
-  const durState = durationFilterState();
   const seen = new Map();
   channelData.forEach(ch => {
     if (isChannelHealthHidden(ch)) return;
     (ch.programs || []).forEach(p => {
-      if (!programMatches(p, terms, tagState, durState)) return;
+      if (!programMatches(p, terms, ch)) return;
       (p.matched_tags || []).forEach(t => { if (!seen.has(t.name)) seen.set(t.name, t.color); });
     });
   });
@@ -2987,8 +2896,7 @@ function renderHealthKey(channels) {
     : '';
 }
 
-// Status bar counts (12.6 as amended - the account legend beside them is server-rendered,
-// since accounts do not change while the page is open). `matching` is the cells the filters
+// Status bar counts (12.6 as amended). `matching` is the cells the filters
 // let through, placeholders included; only listings a provider sent are counted as programs,
 // because a slot the route made up for a channel with no listings is not one
 // (dev/changelog/1436).
@@ -3031,11 +2939,19 @@ function renderGuide() {
   // The schedules card's rows are built from data, not served as markup, so they are laid
   // down before anything reads or fills them.
   if (EMBED === 'schedules') schedBuildRows();
+  // While the recording chip comes first in a cell, a cell with none keeps its line open so
+  // titles line up across a row (guide.css .rec-room). Only while some cell has a chip: the
+  // row height is the tallest cell's, so without one the held line would clip the rest.
+  const progRows = document.getElementById('guide-program-rows');
+  if (progRows) {
+    progRows.classList.toggle('rec-room', channelData.some(ch =>
+      (ch.programs || []).some(p => cellActiveFields(p)[0] === 'rec_status')));
+  }
   const searchInput = document.getElementById('guide-search');
   const q = searchInput ? searchInput.value.trim() : '';
   const terms = parseSearchTerms(q);
   const hasTerms = terms.positives.length > 0 || terms.negatives.length > 0;
-  const segments = (LAYOUT.collapse_gaps && (hasTerms || tagFilterActive() || durationFilterActive())) ? computeVisibleSegments(terms) : null;
+  const segments = (LAYOUT.collapse_gaps && (hasTerms || programFilterActive())) ? computeVisibleSegments(terms) : null;
 
   // Rows size to the tallest cell either side produces, so this has to be settled before
   // anything is positioned inside a row (12.5).
@@ -3065,15 +2981,14 @@ function renderGuide() {
   applySort();
   updateNavAvailability();
 
-  const tagState = tagFilterState();
-  const durState = durationFilterState();
   const shown = channelData.filter(ch => channelMatches(ch, terms) && !isChannelHealthHidden(ch));
   const matching = shown.flatMap(ch =>
-    (ch.programs || []).filter(p => programMatches(p, terms, tagState, durState)));
+    (ch.programs || []).filter(p => programMatches(p, terms, ch)));
   // A channel whose NAME matched still has a row worth showing even if none of its programs
   // matched, so that case is not the empty state.
   const nameOnlyMatch = hasTerms && shown.some(ch => wordsMatch(terms, ch.name));
-  showEmptyState((hasTerms || tagFilterActive() || durationFilterActive(durState)) && matching.length === 0 && !nameOnlyMatch);
+  showEmptyState((hasTerms || programFilterActive()) && matching.length === 0 && !nameOnlyMatch);
+  syncSearchAll();
   updateStatusBar(shown, matching, terms);
   updateReadout();
   syncHeadTrack();
@@ -3210,6 +3125,12 @@ function renderHealthBadge(ch) {
     dot.setAttribute('role', 'img');
     dot.setAttribute('aria-label', `Health: ${healthBandName(effectiveHealthScore(ch))}`);
   }
+
+  // The row's left edge is its health band, the one color a row carries; it was the
+  // account's, which says little now that a row is a provider channel any account of it can
+  // play (dev/changelog/2116).
+  const crow = channelRowFor(ch.id);
+  if (crow) crow.style.borderLeftColor = state === 'untested' ? '' : `var(--band-${state})`;
 
   const badge = document.querySelector(`.guide-health-badge[data-channel-id="${ch.id}"]`);
   if (!badge) return;
@@ -3528,93 +3449,8 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  // Tag filter dropdown - absent when no tags are configured
-  const tagFilterWrap = document.getElementById('tag-filter-wrap');
-  if (tagFilterWrap) {
-    const tagFilterToggle = document.getElementById('tag-filter-toggle');
-    const tagFilterPanel = document.getElementById('tag-filter-panel');
-    tagFilterToggle.addEventListener('click', function (e) {
-      e.stopPropagation();
-      // 13.10's Tags sheet drives these same inputs, so the panel stays in the DOM at phone
-      // widths (hidden by CSS) and remains the single source of filter state.
-      if (isMobileGuide()) { tagFilterPanel.style.display = 'none'; openTagsSheet(); return; }
-      tagFilterPanel.style.display = tagFilterPanel.style.display === 'none' ? '' : 'none';
-      syncScrollLock();
-    });
-    document.addEventListener('click', function (e) {
-      if (!tagFilterWrap.contains(e.target)) {
-        tagFilterPanel.style.display = 'none';
-        syncScrollLock();
-      }
-    });
-    tagFilterPanel.querySelectorAll('input').forEach(input => {
-      input.addEventListener('change', function () {
-        updateTagFilterSummary();
-        renderGuide();
-      });
-    });
-  }
-
-  // Duration filter dropdown - unlike Tags, always present: program length has no
-  // configuration dependency the way tags do.
-  const durFilterWrap = document.getElementById('dur-filter-wrap');
-  if (durFilterWrap) {
-    const durFilterToggle = document.getElementById('dur-filter-toggle');
-    const durFilterPanel = document.getElementById('dur-filter-panel');
-    durFilterToggle.addEventListener('click', function (e) {
-      e.stopPropagation();
-      // Same reasoning as the Tags sheet: the panel's own inputs stay the single source of
-      // filter state, mobile just drives them through a sheet instead of the dropdown.
-      if (isMobileGuide()) { durFilterPanel.style.display = 'none'; openLengthSheet(); return; }
-      durFilterPanel.style.display = durFilterPanel.style.display === 'none' ? '' : 'none';
-      syncScrollLock();
-    });
-    document.addEventListener('click', function (e) {
-      if (!durFilterWrap.contains(e.target)) {
-        durFilterPanel.style.display = 'none';
-        syncScrollLock();
-      }
-    });
-    // Debounced like the search box: these are typed number inputs, not discrete clicks.
-    let durFilterTimer = null;
-    const applyDurFilterChange = () => {
-      clearTimeout(durFilterTimer);
-      durFilterTimer = setTimeout(() => { updateDurFilterSummary(); renderGuide(); }, 200);
-    };
-    durFilterPanel.querySelectorAll('input[type="number"]').forEach(input => {
-      input.addEventListener('input', applyDurFilterChange);
-    });
-    const durFilterUnit = document.getElementById('dur-filter-unit');
-    if (durFilterUnit) {
-      durFilterUnit.addEventListener('change', () => { updateDurFilterSummary(); renderGuide(); });
-    }
-    const durFilterClear = document.getElementById('dur-filter-clear');
-    if (durFilterClear) {
-      durFilterClear.addEventListener('click', function (e) {
-        e.stopPropagation();
-        clearTimeout(durFilterTimer);
-        clearDurationFilter();
-      });
-    }
-  }
-
-  /* "Search all..." - the TV Guide's way into the AIRINGS search on /channels. It
-     replaced the Extended Search modal (dev/changelog/416), which was this app's second
-     airing search. A button rather than a link because it carries the filter box's LIVE
-     text: the base URL is rendered by the server through SearchState.to_params(), and `q`
-     is the only parameter spelled here. */
-  const btnAiringSearch = document.getElementById('btn-airing-search');
-  if (btnAiringSearch) {
-    bindNavClicks(btnAiringSearch, () => {
-      const base = btnAiringSearch.dataset.airingSearchUrl;
-      if (!base) return null;
-      const box = document.getElementById('guide-search');
-      const q = box ? box.value.trim() : '';
-      return q
-        ? `${base}${base.includes('?') ? '&' : '?'}q=${encodeURIComponent(q)}`
-        : base;
-    });
-  }
+  // Filter: built before the first render, so it starts in the nothing-active state.
+  buildProgramFilter();
 
   // The head's close button, the backdrop and Escape are wireModal's (recordModalEl).
   document.getElementById('modal-cancel').addEventListener('click', closeModal);
