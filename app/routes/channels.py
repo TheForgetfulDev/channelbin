@@ -95,6 +95,22 @@ from ..channel_tester import get_status, health_check_profile_payload, health_ch
 channels_bp = Blueprint('channels', __name__)
 
 
+def _guide_row_via(channel):
+    """{'name', 'account', 'url'} of the row the TV Guide draws for `channel`'s guide row when
+    that is another account's row of its stream, else None. One query at most."""
+    from ..database import ProviderChannel
+    if not channel.in_guide or not channel.provider_channel_id:
+        return None
+    pc = db.session.get(ProviderChannel, channel.provider_channel_id)
+    if pc is None or not pc.lead_channel_id or pc.lead_channel_id == channel.id:
+        return None
+    lead = db.session.get(Channel, pc.lead_channel_id)
+    if lead is None:
+        return None
+    return {'name': lead.name, 'account': lead.account.name,
+            'url': url_for('channels.channel_detail', channel_id=lead.id)}
+
+
 def _guide_conflicts(channel):
     """Other channels already in the guide that play the same address as this one while
     being a different provider channel: the one way two guide rows can still be one stream,
@@ -1325,6 +1341,10 @@ def channel_detail(channel_id):
     # stream already in the guide. One query, and none for a channel that is a row already.
     guide_conflicts = [] if channel.in_guide else [
         {'name': c.name, 'account': c.account.name} for c in _guide_conflicts(channel)]
+    # A guide row is the provider channel's, drawn as its lead carrier (dev/changelog/2043):
+    # on another account's copy "In Guide" is true, and the words name the row the guide
+    # draws for it. One query, none when this row is the one drawn.
+    guide_row_via = _guide_row_via(channel)
 
     # The guide is the provider channel's: every account's row of a stream counts the same.
     total_epg_count = (EPGEntry.query.filter(
@@ -1578,6 +1598,7 @@ def channel_detail(channel_id):
         replace_payload=_replace_payload(channel, succession),
         carriers=carriers,
         guide_conflicts=guide_conflicts,
+        guide_row_via=guide_row_via,
         stream_view=_stream_url_view(channel, cfg),
         kept_off=kept_off,
         total_epg_count=total_epg_count,

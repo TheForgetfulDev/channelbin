@@ -112,7 +112,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
     group already carries its listings: what changes is that the tooltip stops implying the guide
     has never heard of it. -#}
 {% set guide_tip -%}
-{% if channel.in_guide %}Remove from Guide.&#10;Stops this channel showing as a guide row{{ ', but its listings stay in the guide through %s.' % guide_via_groups[0].name if guide_via_groups else '.' }} Scheduled recordings are unaffected.{% elif guide_via_groups %}Add to Guide.&#10;Its listings are already in the guide through {{ guide_via_groups[0].name }}. This gives it a TV Guide row of its own as well.{% else %}Add to Guide.&#10;Makes this channel a TV Guide row so programs can be scheduled from it.{% endif %}{% if add_guide_note %} {{ add_guide_note }}{% endif %}
+{% if channel.in_guide and guide_row_via %}Remove from Guide.&#10;This channel is in the guide on every account that carries it, drawn as {{ guide_row_via.name }} on {{ guide_row_via.account }}. Removing it takes that row away{{ ', but its listings stay in the guide through %s.' % guide_via_groups[0].name if guide_via_groups else '.' }} Scheduled recordings are unaffected.{% elif channel.in_guide %}Remove from Guide.&#10;Stops this channel showing as a guide row{{ ', but its listings stay in the guide through %s.' % guide_via_groups[0].name if guide_via_groups else '.' }} Scheduled recordings are unaffected.{% elif guide_via_groups %}Add to Guide.&#10;Its listings are already in the guide through {{ guide_via_groups[0].name }}. This gives it a TV Guide row of its own as well.{% else %}Add to Guide.&#10;Makes this channel a TV Guide row so programs can be scheduled from it.{% endif %}{% if add_guide_note %} {{ add_guide_note }}{% endif %}
 {%- endset %}
 
 {# The channel's menu (design/standard.md 4.26): one list for the header's menu and the upright
@@ -206,7 +206,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
   {% endif %}
   {% if channel.in_guide %}
   <span class="badge b-done tip-plain"
-        data-tip="In Guide.&#10;This channel renders as a TV Guide row of its own and can be scheduled for recording.">In Guide</span>
+        data-tip="In Guide.&#10;{% if guide_row_via %}This channel is in the guide on every account that carries it. Its row is drawn as {{ guide_row_via.name }} on {{ guide_row_via.account }}, and can be scheduled for recording.{% else %}This channel renders as a TV Guide row of its own and can be scheduled for recording.{% endif %}">In Guide</span>
   {% endif %}
   {#- Two separate facts, never one merged badge: a channel can have its own guide row, reach the
       guide through a group's row, or both at once (dev/changelog/751). -#}
@@ -334,6 +334,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       alone told a channel whose listings were in the guide through its group that it was not
       in the TV Guide (dev/docs/BUGS.md 2026-08-20, dev/changelog/759). -#}
   <span>{% if channel.in_guide and guide_via_groups %}In the guide as its own row and through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}; recordable
+  {%- elif channel.in_guide and guide_row_via %}In the guide as <a href="{{ guide_row_via.url }}">{{ guide_row_via.name }}</a> ({{ guide_row_via.account }}) and recordable
   {%- elif channel.in_guide %}In the guide and recordable
   {%- elif guide_via_groups %}No guide row of its own; its listings are in the guide through {{ guide_via_groups[0].name }}{{ ' and %d more' % (guide_via_groups | length - 1) if guide_via_groups | length > 1 }}
   {%- else %}Not in the TV Guide{% endif %}</span>
@@ -694,6 +695,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
   <div class="card-head"><h2>{{ m.icon_tile('group', 'blue') }}In the guide and your groups</h2></div>
   <div class="card-body">
     <p class="card-note cd-first">{% if channel.in_guide and guide_via_groups %}A TV Guide row of its own, and its listings are in the guide through {{ guide_via_groups | map(attribute='name') | join(', ') }} as well.
+      {%- elif channel.in_guide and guide_row_via %}A TV Guide row of its own on every account that carries it, drawn as <a href="{{ guide_row_via.url }}">{{ guide_row_via.name }}</a> on {{ guide_row_via.account }}, so programs can be scheduled from it.
       {%- elif channel.in_guide %}A TV Guide row of its own, so programs can be scheduled from it.
       {%- elif guide_via_groups %}No TV Guide row of its own; its listings are in the guide through {{ guide_via_groups | map(attribute='name') | join(', ') }}.
       {%- else %}Not in the TV Guide: no row of its own and no group that shows it.{% endif %}</p>

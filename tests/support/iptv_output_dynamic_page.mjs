@@ -111,8 +111,8 @@ await click(d.querySelector('[data-act="check-start"]'));
 out.check_started = posts(n);
 n = requests.length;
 await click(d.querySelector('[data-act="check-schedule"]'));
-out.schedule_modes = Array.from(d.querySelectorAll('#ct-sched-mode option')).map((o) => `${o.textContent}${o.selected ? '*' : ''}`);
-d.getElementById('ct-sched-mode').value = 'manual';
+out.schedule_modes = Array.from(d.querySelectorAll('#ctsched-mode option')).map((o) => `${o.textContent}${o.selected ? '*' : ''}`);
+d.getElementById('ctsched-mode').value = 'manual';
 await click(foot('Save'));
 out.unscheduled = posts(n);
 

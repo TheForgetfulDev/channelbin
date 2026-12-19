@@ -626,7 +626,23 @@ class CardDesktopJsTests(unittest.TestCase):
     def test_recording_on_drops_a_schedule_carried_only_by_channels_with_it_off(self):
         self.assertEqual(len(self.obs['rec']['row_ids']), len(self.obs['boot']['row_ids']) - 1)
         self.assertNotIn('Shifted', self.obs['rec']['col_badges'])
-        self.assertEqual(self.obs['rec']['chips'][0], 'Recording on')
+        self.assertIn('Recording on', self.obs['rec']['fchips'][0])
+
+    def test_filter_offers_channels_and_schedule_and_no_program_filters(self):
+        """Mockup 105, dev/changelog/2118: the card's two chip rows are Filter's."""
+        self.assertEqual(self.obs['filter_dims'], ['Channels', 'Schedule'])
+        self.assertEqual(self.obs['cleared']['row_ids'], self.obs['boot']['row_ids'])
+        self.assertEqual(self.obs['cleared']['fchips'], [])
+
+    def test_is_not_same_is_different_and_both_is_every_schedule(self):
+        self.assertEqual(self.obs['not_same']['row_ids'], self.obs['different']['row_ids'])
+        self.assertEqual(self.obs['both']['row_ids'], self.obs['boot']['row_ids'])
+
+    def test_a_filter_or_a_search_offers_the_whole_guide(self):
+        self.assertEqual(self.obs['boot']['searchall'], '')
+        self.assertIn('Filtering this group', self.obs['rec']['searchall'])
+        self.assertIn('Search whole guide', self.obs['rec']['searchall'])
+        self.assertIn('Searching this group', self.obs['searched']['searchall'])
 
     def test_same_and_different_split_the_schedules(self):
         same, diff = self.obs['same']['col_badges'][2:], self.obs['different']['col_badges'][1:]
@@ -643,6 +659,9 @@ class CardDesktopJsTests(unittest.TestCase):
     def test_summary_counts_legend_and_no_id_note(self):
         b = self.obs['boot']
         self.assertTrue(b['summary'].startswith('7 schedules across 8 channels'), b['summary'])
+        # Plain words, not chips that read as a key to the cells' colors (mockup 105).
+        self.assertRegex(b['summary'], r'\d the same as the guide')
+        self.assertTrue(b['summary'].endswith('.'), b['summary'])
         self.assertEqual(b['counts'], '7 schedules · 8 channels')
         self.assertIn('Description only in the guide', b['legend'])
         self.assertIn('No id has no EPG id', b['noid'])

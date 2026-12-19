@@ -22,7 +22,7 @@ if (MANY === 'many') {
 }
 const PHONE = Number(WIDTH) <= 960;
 
-const JS = ['util.js', 'guide.js', 'guide-schedules.js']
+const JS = ['util.js', 'filter-bar.js', 'guide.js', 'guide-schedules.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 const errors = [];
@@ -93,7 +93,8 @@ function snapshot() {
     ghosts: doc.querySelectorAll('.sched-ghost').length,
     bands: Array.from(doc.querySelectorAll('.sched-band')).map((b) => b.textContent.trim()),
     descriptions: doc.querySelectorAll('#guide-program-rows .guide-program-desc').length,
-    chips: Array.from(doc.querySelectorAll('#sched-card .chip.active')).map((c) => c.textContent.trim()),
+    fchips: Array.from(doc.querySelectorAll('#guide-fchips .fb-chip')).map((c) => c.textContent.replace(/\s+/g, ' ').trim()),
+    searchall: doc.getElementById('guide-searchall').hidden ? '' : doc.getElementById('guide-searchall').textContent.trim(),
     counts: (doc.getElementById('sched-counts') || {}).textContent || '',
     summary: (doc.getElementById('sched-summary') || {}).textContent || '',
     empty: doc.getElementById('sched-empty').hidden ? '' : doc.getElementById('sched-empty').textContent,
@@ -126,15 +127,32 @@ const more = () => {
     process.exit(0);
   }
 
-  click('[data-chan="rec"]');
+  // The card's Channels and Schedule are Filter's (mockup 105, dev/changelog/2118).
+  const bar = window.guideFilterBar();
+  out.filter_dims = window.eval('filterDimensions()').map((d) => d.label);
+  const filter = (pairs) => { bar.clear(); bar.setFrom(pairs); bar.apply(); };
+  filter([['gchan', 'rec']]);
   out.rec = snapshot();
-  click('[data-chan="all"]');
-
-  click('[data-show="same"]');
+  filter([['gsched', 'same']]);
   out.same = snapshot();
-  click('[data-show="different"]');
+  filter([['gsched', 'different']]);
   out.different = snapshot();
-  click('[data-show="all"]');
+  filter([['gsched', 'same', 'not']]);
+  out.not_same = snapshot();
+  filter([['gsched', 'same'], ['gsched', 'different']]);
+  out.both = snapshot();
+  filter([]);
+  out.cleared = snapshot();
+
+  // The guide's search box: words narrow the cells, and the line offers the whole guide.
+  const box = doc.getElementById('guide-search');
+  box.value = 'zzzz-no-such-program';
+  box.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 260));
+  out.searched = snapshot();
+  box.value = '';
+  box.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 260));
 
   // The fold is a Layout checkbox: guide.js's own popover wiring saves and re-renders it.
   const fold = doc.querySelector('#guide-layout-pop [data-layout="fold_same"]');

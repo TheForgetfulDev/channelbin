@@ -678,6 +678,10 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    Readiness tab, blocked in red and degraded in amber, as on the sidebar's link. */
 .tab .count.nav-count-ready-bad { background: var(--bad-solid); color: var(--on-solid); }
 .tab .count.nav-count-ready-warn { background: var(--warn-solid); color: var(--on-solid); }
+/* A tab's word that needs attention, set by the page itself: the TV Guide's "Paused" on its
+   Health check tab. Its own class, since the shell's alert script rewrites every
+   .nav-count-ready-* it finds. */
+.tab .count.count-warn { background: var(--warn-solid); color: var(--on-solid); }
 @media (max-width: 480px) {
   .tab { padding: 9px 10px 11px; font-size: var(--fs-md); }
 }

@@ -102,6 +102,111 @@ class GuidePageTests(unittest.TestCase):
         self.assertLess(self.detail.index('js/filter-bar.js'), self.detail.index('js/guide.js'))
 
 
+class GuideHealthCheckTabTests(unittest.TestCase):
+    """The guide's own health check is a tab beside the grid, not a header button (mockup
+    105, dev/changelog/2118): tabs with addresses, the pane with its schedule, last runs and
+    what the last run tested, and Paused on the tab while its schedule is paused."""
+
+    @classmethod
+    def setUpClass(cls):
+        from datetime import datetime, timedelta
+        from app.database import ChannelGroup, JobRun
+        cls.t = make_test_app()
+        cls.ctx = cls.t.app.app_context()
+        cls.ctx.push()
+        acct = seed.make_account()
+        a = seed.make_channel(acct, stream_id=1, name='Fox Sports 1', in_guide=True)
+        b = seed.make_channel(acct, stream_id=2, name='NBC', in_guide=True)
+        group = ChannelGroup.query.filter_by(is_system=True).one()
+        cls.job = seed.set_check(group, status='SCHEDULED', recurring=True, recur_day=0,
+                                 recur_hour=3, recur_minute=0, recur_paused=True)
+        t0 = datetime.utcnow() - timedelta(hours=5)
+        db.session.add(JobRun(job_id=f'od_job_{cls.job.id}', started_at=t0,
+                              finished_at=t0 + timedelta(minutes=4, seconds=10), outcome='SUCCESS'))
+        seed.make_channel_test(a, all_null=False, status='COMPLETED', job_id=cls.job.id,
+                               quality_score=91, test_started_at=t0 + timedelta(seconds=5))
+        seed.make_channel_test(b, all_null=False, status='FAILED', job_id=cls.job.id,
+                               error_detail='Connection refused\nmore', test_started_at=t0 + timedelta(minutes=2))
+        # Outside every run window: not counted.
+        seed.make_channel_test(b, all_null=False, status='FAILED', job_id=cls.job.id,
+                               test_started_at=t0 - timedelta(days=30))
+        db.session.commit()
+        cls.html = cls.t.client.get('/guide').get_data(as_text=True)
+        cls.on_check = cls.t.client.get('/guide?tab=check').get_data(as_text=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ctx.pop()
+        cls.t.cleanup()
+
+    def test_no_header_button_and_two_tabs(self):
+        self.assertNotIn('btn-guide-check', self.html)
+        self.assertIn('id="guide-tabs"', self.html)
+        self.assertRegex(self.html, r'data-tab="guide"[^>]*>Guide <span class="count">2</span>')
+        self.assertIn('data-tab="check"', self.html)
+
+    def test_paused_shows_on_the_tab_and_in_a_banner(self):
+        self.assertIn('class="count count-warn" id="guide-check-paused">Paused<', self.html)
+        self.assertIn('id="guide-check-banner"', self.html)
+        self.assertIn('data-gc-act="resume-schedule"', self.html)
+
+    def test_the_guide_tab_hides_the_pane_and_the_check_tab_hides_the_grid(self):
+        self.assertRegex(self.html, r'id="guide-check-pane" hidden')
+        self.assertRegex(self.on_check, r'id="guide-toolbar" hidden')
+        self.assertRegex(self.on_check, r'id="guide-card" hidden')
+        self.assertNotRegex(self.on_check, r'id="guide-check-pane" hidden')
+
+    def test_last_runs_count_the_tests_inside_the_run(self):
+        self.assertIn('1 of 2 played', self.on_check)
+        self.assertIn('Took 4m', self.on_check)
+
+    def test_what_the_last_run_tested_names_each_channel_and_its_first_error_line(self):
+        self.assertIn('Fox Sports 1', self.on_check)
+        self.assertIn('Connection refused', self.on_check)
+        self.assertNotIn('more</div>', self.on_check)
+        self.assertIn('>91</span>', self.on_check)
+
+    def test_its_full_page_and_actions(self):
+        self.assertIn(f'href="/channel-groups/{self.job.group_id}" id="guide-check-full"', self.on_check)
+        for act in ('start', 'schedule'):
+            self.assertIn(f'data-gc-act="{act}"', self.on_check)
+        self.assertIn('id="gc-schedule-fields"', self.on_check)
+        self.assertIn('js/guide-check.js', self.on_check)
+
+
+class OtherAccountsGuideRowWordsTests(unittest.TestCase):
+    """A guide row is the provider channel's (dev/changelog/2043), drawn as its lead carrier:
+    another account's copy is "In Guide" too, and its page names the row the guide draws
+    (dev/changelog/2118)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from app.database import ProviderChannel
+        cls.t = make_test_app()
+        cls.ctx = cls.t.app.app_context()
+        cls.ctx.push()
+        lead = seed.make_channel(seed.make_account(name='alpha'), stream_id=1, name='ESPN East', in_guide=True)
+        copy = seed.make_channel(seed.make_account(name='beta'), stream_id=1, name='ESPN (beta)', in_guide=True)
+        pc_id = seed.one_stream(lead, copy)
+        db.session.get(ProviderChannel, pc_id).lead_channel_id = lead.id
+        db.session.commit()
+        cls.copy_page = cls.t.client.get(f'/channels/{copy.id}').get_data(as_text=True)
+        cls.lead_page = cls.t.client.get(f'/channels/{lead.id}').get_data(as_text=True)
+        cls.lead_id = lead.id
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ctx.pop()
+        cls.t.cleanup()
+
+    def test_the_copys_page_names_the_drawn_row_and_its_account(self):
+        self.assertIn('drawn as ESPN East on alpha', self.copy_page)
+        self.assertIn(f'href="/channels/{self.lead_id}">ESPN East</a>', self.copy_page)
+
+    def test_the_drawn_rows_own_page_says_nothing_more(self):
+        self.assertNotIn('drawn as ESPN', self.lead_page)
+
+
 class GuideEpgPayloadTests(unittest.TestCase):
     """Filter's Account and Provider read the accounts by id: two accounts may share a name."""
 
@@ -120,6 +225,41 @@ class GuideEpgPayloadTests(unittest.TestCase):
                 self.assertIsNone(accts[str(a1.id)]['provider'])
                 row = next(c for c in data['channels'] if c['id'] == ch.id)
                 self.assertEqual(row['account_id'], a1.id)
+        finally:
+            t.cleanup()
+
+
+    def test_a_group_row_matches_every_account_of_a_channel_it_can_record_from(self):
+        """Mockup 105, dev/changelog/2118: Account is the second account lights a group whose
+        second channel is on it; not one whose channel there has Recording off, nor one that
+        turned that account off for the channel."""
+        from app.database import ChannelGroupMemberAccountOff
+        t = make_test_app()
+        try:
+            with t.app.app_context():
+                a1 = seed.make_account(name='first')
+                a2 = seed.make_account(name='second')
+                a3 = seed.make_account(name='third')
+                x = seed.make_channel(a1, stream_id=1, name='X')
+                y = seed.make_channel(a2, stream_id=2, name='Y')
+                z = seed.make_channel(a3, stream_id=3, name='Z')
+                both = seed.make_group(name='Both', members=[x, y])
+                off = seed.make_group(name='Recording off', members=[x, z])
+                db.session.flush()
+                for m in off.memberships:
+                    if m.provider_channel_id == z.provider_channel_id:
+                        m.recording_enabled = False
+                cut = seed.make_group(name='Account off', members=[x, y])
+                db.session.flush()
+                m = next(m for m in cut.memberships if m.provider_channel_id == y.provider_channel_id)
+                db.session.add(ChannelGroupMemberAccountOff(member_id=m.id, account_id=a2.id))
+                db.session.commit()
+                data = t.client.get('/api/guide/epg?start=2026-01-01T00:00:00'
+                                    '&end=2026-01-02T00:00:00').get_json()
+                ids = {c['id']: c['filter_account_ids'] for c in data['channels']}
+                self.assertEqual(ids[f'g{both.id}'], sorted([a1.id, a2.id]))
+                self.assertEqual(ids[f'g{off.id}'], [a1.id])
+                self.assertEqual(ids[f'g{cut.id}'], [a1.id])
         finally:
             t.cleanup()
 

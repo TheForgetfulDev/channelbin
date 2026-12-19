@@ -102,9 +102,8 @@ class GroupsListTests(unittest.TestCase):
     def test_the_tv_guide_links_to_the_automatic_checks_page(self):
         seed.make_channel(seed.make_account(), name='Fox One', in_guide=True)
         db.session.commit()
-        body = self._body('/guide')
-        self.assertRegex(body, r'href="/channel-groups/%d" class="btn[^"]*" id="btn-guide-check"'
-                         % _system_group().id)
+        body = self._body('/guide?tab=check')
+        self.assertIn('href="/channel-groups/%d" id="guide-check-full"' % _system_group().id, body)
 
     def test_the_automatic_checks_page_leads_back_to_the_tv_guide(self):
         body = self._body(f'/channel-groups/{_system_group().id}')

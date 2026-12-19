@@ -141,3 +141,56 @@ function mountScheduleFields(opts) {
     onChange(fn) { listeners.push(fn); },
   };
 }
+
+/* A health check's schedule dialog: Schedule (None, One time, Recurring) and its fields, and
+   the Test profile. Shared by a dynamic category's page and the TV Guide's Health check tab.
+   check: { job_id, name, schedule (routes/channel_groups.py::_schedule_ctx), profile_id,
+   profiles: [{id, name}] }; templateId/prefix as for mountScheduleFields; note: the Schedule
+   row's explanation (HTML); onSaved() after a save, onError(err) when a request is refused. */
+function openCheckSchedule({ check, templateId, prefix, note = '', onSaved = () => {}, onError = () => {} }) {
+  const jobApi = (tail) => `/api/channel-tests/on-demand/${check.job_id}/${tail}`;
+  const post = (url, body) => jsonFetch(url, { method: 'POST', body: JSON.stringify(body) });
+  const s = check.schedule || { mode: 'manual' };
+  const body = document.createElement('div');
+  const profiles = (check.profiles || []).map((p) => `<option value="${p.id}"${p.id === check.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('');
+  const mode = (v, label) => `<option value="${v}"${s.mode === v ? ' selected' : ''}>${label}</option>`;
+  const modeId = `${prefix}-mode`;
+  const profileId = `${prefix}-profile`;
+  body.innerHTML = `<div class="gd-fset">${fieldRow({
+    label: 'Schedule',
+    meta: note || '<p><strong>None</strong> means no automatic schedule: it runs only when you start it.</p>',
+    control: `<select class="form-control" id="${modeId}" aria-label="Schedule">${mode('manual', 'None')}${mode('once', 'One time')}${mode('recur', 'Recurring')}</select>`,
+  })}<div data-sched-fields></div>${fieldRow({
+    label: 'Test profile',
+    meta: 'How long each channel is tested and what counts as a pass. The default is Settings, Channel Testing.',
+    control: `<select class="form-control" id="${profileId}" aria-label="Test profile"><option value="">Default</option>${profiles}</select>`,
+    wide: true,
+  })}</div>`;
+  const fields = mountScheduleFields({ host: body.querySelector('[data-sched-fields]'), templateId, prefix });
+  fields.prefill({ oneoff_value: s.oneoff_value, oneoff_utc: s.oneoff_utc, recur_day: s.recur_day,
+    recur_time: s.recur_time, use_window: s.use_window });
+  fields.setMode(s.mode);
+  body.querySelector(`#${modeId}`).addEventListener('change', (e) => fields.setMode(e.target.value));
+  return buildModal({ title: `Schedule ${check.name}`, body, footer: [
+    { label: 'Cancel', class: 'btn' },
+    { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+      // The profile and the schedule are two requests, as on a channel group's page: one
+      // failing must not swallow the other.
+      const reqs = [];
+      const profile = body.querySelector(`#${profileId}`).value || null;
+      if (String(profile || '') !== String(check.profile_id == null ? '' : check.profile_id)) {
+        reqs.push(post(jobApi('profile'), { profile_id: profile }));
+      }
+      const picked = body.querySelector(`#${modeId}`).value;
+      if (picked === 'manual') {
+        if (s.mode !== 'manual') reqs.push(post(jobApi('unschedule'), {}));
+      } else {
+        const p = fields.payload();
+        if (p && p.error) { showToast(p.error, { type: 'error' }); return false; }
+        reqs.push(post(jobApi('reschedule'), p));
+      }
+      Promise.all(reqs).then(() => { close(); showToast('The schedule is saved.'); return onSaved(); }).catch(onError);
+      return false;
+    } },
+  ] });
+}

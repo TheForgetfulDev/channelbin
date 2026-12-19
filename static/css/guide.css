@@ -1658,9 +1658,8 @@
 .sched-noid { padding: 10px 18px 0; }
 .sched-foot .guide-sb-legend { font-size: var(--fs-sm); gap: 6px 14px; margin-left: 0; }
 
-.sched-chips .chip { white-space: nowrap; }
-/* The card has no Find cluster, which is what pushes the guide's Layout to the right. */
-.sched-cluster-layout { margin-left: auto; }
+/* The summary's counts are words, each with its meaning in a tooltip (mockup 105). */
+.sched-sum-part { cursor: help; }
 .sched-layout-btn { display: inline-flex; align-items: center; gap: 4px; }
 
 /* The corner ends exactly where the two header tracks do, so the column's cells line up
@@ -1783,8 +1782,6 @@
 @media (max-width: 960px) {
   #sched-card .sched-toolbar { padding: 12px 14px; }
   .sched-summary { padding: 0 14px 12px; }
-  .sched-toolbar .sched-cluster { flex-wrap: wrap; }
-  .sched-cluster-layout { margin-left: 0; }
   .sched-count { display: inline; }
   /* 120px, not the guide's 84px mini column: a schedule cell carries a verdict and an id,
      not a logo (mockup 46, round 1). */
@@ -1795,3 +1792,12 @@
   .sched-meta { display: none; }
   .sched-corner { padding: 0 6px 6px; font-size: 9px; }
 }
+
+/* ---------- The guide's Health check tab (mockup 105, dev/changelog/2118) ---------- */
+.guide-tabs { margin-bottom: 14px; }
+.guide-check-pane > * + * { margin-top: 14px; }
+.guide-check-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.guide-check-rows > .band-row { border-top: 1px solid var(--border-soft); }
+.guide-check-rows .row-acts { display: flex; align-items: center; gap: 10px; }
+.guide-check-bar { width: 90px; height: 6px; }
+@media (max-width: 960px) { .guide-check-bar { display: none; } }
