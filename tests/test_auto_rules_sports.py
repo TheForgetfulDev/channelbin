@@ -513,20 +513,24 @@ class PageTests(_Case):
         r = self.t.client.get(f'/rules/{rid}')
         self.assertEqual(r.status_code, 200)
         page = r.get_data(as_text=True)
-        self.assertIn('data-section="games"', page)
-        self.assertLess(page.index('data-section="games"'), page.index('data-section="coming"'))
+        self.assertIn('id="rule-games"', page)
+        self.assertLess(page.index('data-tab="games"'), page.index('data-tab="coming"'))
+        self.assertIn('class="tab active" data-tab="games"', page)
         self.assertIn('rl-game', page)
         self.assertIn('Harborview Gulls at Ironvale Bears', page)
         self.assertIn('Saltmarsh Otters at Harborview Gulls', page)
         self.assertIn('first airing', page)
         self.assertIn('Not in your guide yet', page)
-        self.assertIn('Skip game replays', page)
         self.assertIn('"sports_league_id": %d' % self.league.id, page.replace('&#34;', '"'))
+        coming_first = self.t.client.get(f'/rules/{rid}?tab=coming').get_data(as_text=True)
+        self.assertIn('class="tab active" data-tab="coming"', coming_first)
+        self.assertIn('<div data-tab-panel="games" hidden>', coming_first)
 
     def test_a_rule_that_names_nothing_has_no_games_card(self):
         rid = self.rule()
         page = self.t.client.get(f'/rules/{rid}').get_data(as_text=True)
-        self.assertNotIn('data-section="games"', page)
+        self.assertNotIn('id="rule-games"', page)
+        self.assertNotIn('data-tab="games"', page)
         self.assertNotIn('rl-game', page)
 
     def test_every_expected_game_carries_espns_networks(self):
@@ -547,7 +551,7 @@ class PageTests(_Case):
         rid = self.rule(sports_league_id=self.league.id)
         with patch.dict(sports_espn.LEAGUES, {self.league.tsdb_id: sports_espn.EspnLeague('pretend/ball', SOURCE_FETCH_DAY)}):
             page = self.t.client.get(f'/rules/{rid}').get_data(as_text=True)
-        games = page[page.index('data-section="games"'):page.index('data-section="coming"')]
+        games = page[page.index('id="rule-games"'):page.index('data-tab-panel="coming"')]
         self.assertIn('Not in your guide yet', games)
         self.assertEqual(games.count('>ESPN lists it on Fox</span>'), 2)
         self.assertEqual(games.count('<span class="s">Home: WGN</span>'), 2)
@@ -861,7 +865,6 @@ class EventChannelTests(_EventCase):
         page = self.t.client.get(f'/rules/{rid}').get_data(as_text=True)
         self.assertIn('From an event channel', page)
         self.assertIn('From the event channel &#34;PFL | 01&#34;, at the time its name gives.', page)
-        self.assertIn('Event channels', page)
         self.assertIn('its account, day and time filters apply to those channels', page)
 
 
@@ -1238,10 +1241,11 @@ class SessionRuleTests(_EventCase):
         self.assertEqual((offered[self.series.id], offered[self.league.id]), (True, False))
         self.assertTrue(league_has_sessions(self.series.id))
         self.assertFalse(league_has_sessions(self.league.id))
-        series_page = self.t.client.get(f'/rules/{self.series_rule()}').get_data(as_text=True)
-        football_page = self.t.client.get(f'/rules/{self.rule(sports_league_id=self.league.id)}').get_data(as_text=True)
-        self.assertIn('Practice and qualifying', series_page)
-        self.assertNotIn('Practice and qualifying', football_page)
+        # The Settings tab draws its rows in the browser from the page's league list, so the
+        # page carries each league's `sessions` flag for the form to read.
+        page = self.t.client.get(f'/rules/{self.series_rule()}').get_data(as_text=True).replace('&#34;', '"')
+        self.assertIn('"sessions": true', page)
+        self.assertIn('"sessions": false', page)
 
 
 # ---------------------------------------------------------------------------

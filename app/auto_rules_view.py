@@ -43,35 +43,25 @@ STATE_NEW = 'new'
 STATE_CAP = 'cap'
 STATE_ON = 'on'
 
-#: (badge class, badge label, row edge class) for each state. The edge colors the list row's
-#: left border the way the recordings list colors a recording's.
+#: (badge class, badge label, icon tile tone) for each state. The tone colors the icon tile
+#: that leads the rule's row and its page header.
 STATE_UI = {
-    STATE_ON: ('b-done', 'On', 'rs-on'),
-    STATE_CAP: ('b-warn', 'At its cap', 'rs-cap'),
-    STATE_BROKEN: ('b-fail', 'Not running', 'rs-broken'),
-    STATE_PAUSED: ('b-paused', 'Paused', 'rs-paused'),
-    STATE_NEW: ('b-sched', 'Not checked', 'rs-new'),
+    STATE_ON: ('b-done', 'On', 'green'),
+    STATE_CAP: ('b-warn', 'At its cap', 'amber'),
+    STATE_BROKEN: ('b-fail', 'Not running', 'amber'),
+    STATE_PAUSED: ('b-paused', 'Paused', 'violet'),
+    STATE_NEW: ('b-sched', 'Not checked', 'blue'),
 }
 
-#: The cards of a rule's page, in their default order, and what Customize sections calls
-#: them. The status bar above them is not one: it is the rule's state and never moves.
-SECTIONS = ('games', 'coming', 'search', 'checks', 'settings', 'history')
-SECTION_NAMES = {'games': 'Expected games', 'coming': 'Coming up', 'search': 'What it searches for',
-                 'checks': 'Checks', 'settings': 'Settings', 'history': 'History'}
+#: A rule's page in tabs, each its own address (?tab=; mockup 100). Expected games is first, and
+#: only, on a rule that names a league (dev/changelog/1490): the games are what such a rule is for.
+RULE_TABS = ('games', 'coming', 'history', 'settings')
 
 
-def section_names(sports) -> dict:
-    """SECTION_NAMES with the Expected card named for the rule's league's own word (`sports` is
-    page_context()'s, None for a rule that names nothing)."""
-    return {**SECTION_NAMES, 'games': f'Expected {sports["many"]}'} if sports else SECTION_NAMES
+def tabs_for(rule) -> list:
+    """The tabs a rule's page shows."""
+    return [t for t in RULE_TABS if t != 'games' or rule.sports_league_id]
 
-
-def sections_for(rule) -> list:
-    """The page's cards: Expected games only on a rule that names a league (dev/changelog/1490),
-    first by default, since the games are what such a rule is for."""
-    return [s for s in SECTIONS if s != 'games' or rule.sports_league_id]
-#: The user-prefs row holding that order - one layout for every rule.
-SECTIONS_PREF_KEY = 'rule_detail_sections'
 
 #: History's filter chips: (key, label). The bucket each row falls in is ledger_entry()'s.
 HISTORY_FILTERS = (
@@ -468,7 +458,7 @@ def list_context(now=None) -> dict:
     """Everything templates/rules.html renders. A fixed number of queries however many
     rules and ledger rows there are."""
     from .config import load_config
-    from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
+    from .tz_utils import day_label, format_local, get_display_tz, is_24h
     now = now or datetime.utcnow()
     tz, h24 = get_display_tz(), is_24h()
     default_cap = auto_rules.default_cap(load_config())
@@ -477,8 +467,6 @@ def list_context(now=None) -> dict:
     scheduled = auto_rules.scheduled_counts(ids)
     waiting = _cap_waiting(ids, now)
     searches = _searches(rules, tz, h24)
-    from .auto_rules_sports import team_names
-    teams = team_names([r.sports_team_tsdb_id for r in rules])
     wait = first_check_wait() if any(r.enabled and r.last_evaluated_at is None for r in rules) \
         else None
 
@@ -509,7 +497,7 @@ def list_context(now=None) -> dict:
     for r in rules:
         n = scheduled.get(r.id, 0)
         state = rule_state(r, waiting.get(r.id, 0))
-        cls, label, edge = STATE_UI[state]
+        cls, label, tone = STATE_UI[state]
         described = searches.get(r.id)
         urls = search_urls(r.id, r.search_params)
         p = nxt.get(r.id)
@@ -534,20 +522,16 @@ def list_context(now=None) -> dict:
                                  if r.last_guide_reach else 'The guide holds nothing for it')}
         out.append({
             'id': r.id, 'name': r.name, 'enabled': bool(r.enabled), 'state': state,
-            'badge': (cls, label), 'edge': edge,
+            'badge': (cls, label), 'tone': tone,
             'badge_tip': _state_tip(state, r, n, _cap_of(r, default_cap), waiting.get(r.id, 0),
                                     wait, now),
             'summary': described['summary'] if described else 'Its search can no longer be read',
             'search_tip': _search_tip(described),
             'search_url': urls[0],
             'edit_search_url': urls[1],
-            'dialog': dialog_data(r, described, urls[1], teams),
             'next': next_cell,
             'problems': bool(r.last_problems) and state != STATE_BROKEN,
             'scheduled': n,
-            'checked': ago(r.last_evaluated_at, now, none_value='Never'),
-            'checked_at': format_local(r.last_evaluated_at, 'day_datetime', none_value='',
-                                       tz=tz, h24=h24),
         })
     return {'rules': out, 'scheduled_total': sum(scheduled.values()),
             'guide': guide_strip(now, tz, h24)}
@@ -587,55 +571,6 @@ def _lead(rule, profile, about=None):
         out += f'It is about {about}, from the Sports page, and {joined}. '
     return out + ('Recordings it makes are ordinary recordings: they fail over, wait for a '
                   'connection and show up in Recordings like any other.')
-
-
-def settings_items(rule, profile, default_cap, about=None, sessions=False) -> list:
-    """The Settings card's chips (util.js settingChipsHtml), each opening the edit dialog on
-    its own field. `sessions`: the league has practice or qualifying to offer
-    (auto_rules_sports.league_has_sessions), when its chip is shown."""
-    cap = _cap_of(rule, default_cap)
-    cap_text = (f'{cap:,} scheduled at once' if cap else 'No cap') \
-        + (' (the default)' if rule.max_upcoming is None else '')
-    limit = (f'At most {rule.limit_count:,} within {counted(rule.limit_window_hours, "hour")}'
-             if rule.limit_count and rule.limit_window_hours else 'None')
-    profile_chip = {'focus': 'profile', 'label': 'Recording profile',
-                    'value': profile or "Each showing's default profile",
-                    'tip': "Its padding is what keeps a program that runs long. Each showing's default is "
-                           'the profile its own Record button would pick.'}
-    from . import sports_words
-    from .auto_rules_sports import rule_words
-    one, many = rule_words(rule)
-    about_chip = {'focus': 'sports', 'label': 'About', 'value': about or 'Nothing',
-                  'tip': f'A league or team from Sports. Lets this rule show the {many} it '
-                         f'expects, record each {one} once, and skip replays.'}
-    repeats_chip = {'focus': 'repeats', 'label': 'Skip repeats', 'value': 'On' if rule.skip_repeats else 'Off',
-                    'tip': 'A showing whose title AND episode title both match an earlier airing that was '
-                           'already recorded is skipped. Showings without an episode title are never '
-                           'skipped as repeats.'}
-    replays_chip = {'focus': 'sports-replays', 'label': 'Skip game replays',
-                    'value': 'On' if about and rule.sports_skip_replays else 'Off',
-                    'tip': f'Leaves out a listing TheSportsDB matched as a replay while the {one}\'s first '
-                           'airing is scheduled or recorded, by this rule or any other way.'}
-    channels_chip = {'focus': 'sports-channels', 'label': 'Event channels',
-                     'value': 'When the guide has no listing' if about and rule.sports_event_channels else 'Off',
-                     'tip': f'Records {sports_words.a(one)} from a channel whose name names it, when the guide has no '
-                            f'listing of the {one} at all.'}
-    sessions_chip = {'focus': 'sports-sessions', 'label': 'Practice and qualifying',
-                     'value': 'Recorded' if about and rule.sports_sessions else 'Off',
-                     'tip': 'Counts practice, qualifying and shootouts among the league\'s events this rule '
-                            'records. A sprint is a race and is always counted.'}
-    # The order mockup 52 drew: what the rule is about beside its profile, and the two game options
-    # beside repeats (dev/changelog/1490, 1491); sessions after them (dev/changelog/1633).
-    return [
-        profile_chip, about_chip, repeats_chip, replays_chip, channels_chip,
-        *([sessions_chip] if about and (sessions or rule.sports_sessions) else []),
-        {'focus': 'limit', 'label': 'Limit', 'value': limit,
-         'tip': 'At most X within Y hours, measured on start times. Optional; most series '
-                'need none.'},
-        {'focus': 'cap', 'label': 'Cap', 'value': cap_text,
-         'tip': 'The most recordings this rule may have scheduled at once, a guard against a '
-                'rule broader than meant.'},
-    ]
 
 
 def _action_message(state, scheduled, cap, cap_waiting, nxt):
@@ -955,7 +890,7 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
         rec = recs.get(m.recording_id)
         e['rec_live'] = rec is not None and rec.status in live and not rec.gave_up_reason
     entries = [e for _m, e in pairs]
-    from .auto_rules_sports import about_text, league_has_sessions, scope_of
+    from .auto_rules_sports import about_text, scope_of
     scope = scope_of(rule)
     about = about_text(rule) if scope else None
     sports = _sports_context(rule, scope, pairs, urls[0], cfg, now, tz, h24) if scope else None
@@ -964,7 +899,7 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
                    key=lambda e: (e['start'], e['id']), reverse=True)
     cap_waiting = sum(1 for e in coming if e['action'] == RULE_MATCH_SKIPPED_CAP)
     state = rule_state(rule, cap_waiting)
-    cls, label, _edge = STATE_UI[state]
+    cls, label, tone = STATE_UI[state]
     wait = first_check_wait() if state == STATE_NEW else None
     cap = _cap_of(rule, default_cap)
     nxt = next((e for e in coming if e['scheduled']), None)
@@ -972,7 +907,7 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
     hist = history_filter.pick(hist, HISTORY_FILTERS)
     chips, filtered = history_filter.apply(
         aired, lambda e: e['bucket'], HISTORY_FILTERS, hist,
-        lambda key: url_for('auto_rules.rule_page', rule_id=rule_id, hist=key))
+        lambda key: url_for('auto_rules.rule_page', rule_id=rule_id, hist=key, tab='history'))
     shown = max(HISTORY_PAGE, min(int(shown or HISTORY_PAGE), len(filtered) or HISTORY_PAGE))
 
     next_check_at = None if not rule.enabled else auto_rule_next_check()
@@ -1005,6 +940,7 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
         },
         'state': state,
         'badge': (cls, label),
+        'tone': tone,
         'badge_tip': _state_tip(state, rule, scheduled, cap, cap_waiting, wait, now),
         'lead': _lead(rule, profile, about),
         'added': format_local(rule.created_at, 'date', tz=tz, h24=h24),
@@ -1018,11 +954,9 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
             f'{nxt["day"]}, {nxt["time"]}' if nxt else None),
         'search': described,
         'dialog': dialog_data(rule, described, urls[1]),
-        'settings': settings_items(rule, profile, default_cap, about,
-                                   sessions=bool(about) and league_has_sessions(rule.sports_league_id)),
         'about': about,
         'sports': sports,
-        'sections': sections_for(rule),
+        'rule_tabs': tabs_for(rule),
         'checks': {
             'last': ago(rule.last_evaluated_at, now, none_value='Never'),
             'last_at': format_local(rule.last_evaluated_at, 'day_datetime', none_value='',

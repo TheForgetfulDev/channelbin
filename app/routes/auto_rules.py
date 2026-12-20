@@ -126,18 +126,16 @@ def rules_page():
 def rule_page(rule_id):
     """A rule's own page. `hist` and `shown` are History's filter chip and how many of its
     rows show, so the filter survives a reload and the card can be swapped for a fresh render
-    (rule-detail.js)."""
-    from .recordings import read_section_pref
+    (rule-detail.js). `tab` is one of the page's tabs, the first when absent or not one."""
     ctx = auto_rules_view.page_context(
         rule_id, hist=request.args.get('hist', 'all'),
         shown=request.args.get('shown', auto_rules_view.HISTORY_PAGE, type=int))
     if ctx is None:
         abort(404)
+    tab = request.args.get('tab')
     return render_template(
         'rule_detail.html', page_config=_page_config(),
-        sections=ctx.pop('sections'), section_names=auto_rules_view.section_names(ctx.get('sports')),
-        section_pref=read_section_pref(auto_rules_view.SECTIONS_PREF_KEY),
-        sections_pref_key=auto_rules_view.SECTIONS_PREF_KEY, **ctx)
+        tab=tab if tab in ctx['rule_tabs'] else ctx['rule_tabs'][0], **ctx)
 
 
 @auto_rules_bp.route('/api/auto-rules', methods=['GET'])

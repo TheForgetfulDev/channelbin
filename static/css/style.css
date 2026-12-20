@@ -1381,24 +1381,12 @@ html.wide { --page-max: none; }
    viewport-relative - it does NOT establish a containing block for them, unlike
    plain `contain:layout`/`contain:paint`/`transform`, which do and were avoided for
    exactly that reason. It DOES break position:sticky for any descendant relative to
-   the document (same as overflow:auto would) - fine here since neither .list-head
-   nor .acct-head is sticky; Channels/Browse's .arow-head IS sticky (dev/changelog/557)
+   the document (same as overflow:auto would) - fine here since .acct-head is not sticky; Channels/Browse's .arow-head IS sticky (dev/changelog/557)
    and is deliberately NOT converted this way - that page needs a different, JS-level
    fix and is tracked separately in the backlog. A page-specific name, because each
    list has its own threshold (the rows have different minimum content widths) and
    .list-scroll is shared markup. The Recordings list was the first of these; it is a
    table now (dev/changelog/1966). */
-.list-head {
-  display: grid; grid-template-columns: minmax(240px,2.2fr) 150px 90px 90px 62px 44px;
-  gap: var(--cell-gap); padding: 4px 18px 8px; font-size: var(--fs-xs); font-weight: 600;
-  letter-spacing: .07em; text-transform: uppercase; color: var(--text-faint);
-}
-.list-head .sortable { cursor: pointer; }
-.list-head .sortable:hover { color: var(--text-muted); }
-.list-head .sorted { color: var(--accent-text); }
-/* numeric columns right-align in rows - headers must match; justify-self:end also
-   shrinks the span so a .tip dotted underline hugs the word */
-.list-head .num { justify-self: end; text-align: right; }
 .rows { display: flex; flex-direction: column; gap: var(--row-gap); }
 .rows .row {
   display: grid; grid-template-columns: minmax(240px,2.2fr) 150px 90px 90px 62px 44px;
@@ -1422,7 +1410,6 @@ html.wide { --page-max: none; }
 }
 .sec-head .cnt { color: var(--text-faint); font-weight: 600; letter-spacing: 0; }
 .sec-head .line { flex: 1; height: 1px; background: var(--border-soft); }
-.list-head + .sec-head { margin-top: 4px; }
 /* status left edge (3px inset bar; every status has an explicit class - no fallthrough) */
 .row.st-live::before { background: var(--live); }
 .row.st-done::before { background: var(--ok); }
@@ -2450,6 +2437,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    Advanced it sits among the basic ones with its tag and no other difference. A block whose
    rows are all advanced goes with them. */
 .setlist { padding: 0; }
+/* The Save under a Settings list that is one form (a rule's Settings tab). */
+.set-savebar { display: flex; justify-content: flex-end; padding: 14px 18px; border-top: 1px solid var(--border-soft); }
 .set-note { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 12px 18px;
   border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-muted); }
 .setlist[data-view="basic"] .frow[data-tier="advanced"],
@@ -2606,7 +2595,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .pop-panel { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 80vh;
     border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
 
-  .list-head { display: none; }
   /* Field row (DESIGN.md 15.5 item 2): the row stacks and the control goes LAST -
      a control above its own description reads as belonging to the row above it.
      16px controls so iOS does not zoom the page on focus. */
@@ -2701,15 +2689,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 
 /* ── Header ────────────────────────────────────────────────────────── */
 .gd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
-.gd-head-main { min-width: 0; flex: 1; }
-.gd-title { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
-.gd-title h2 { font-size: var(--fs-3xl); font-weight: 600; margin: 0; border-bottom: none; padding-bottom: 0; }
-/* Deliberately NOT `.gd-sub` - that name is taken by the small second line inside a
-   Channels-table cell further down this file, and the later rule wins at equal
-   specificity, so the page subtitle rendered at 10.5px faint. */
-.gd-sub-lead { font-size: var(--fs-md); color: var(--text-muted); margin: 6px 0 0; }
-.gd-dates { font-size: var(--fs-sm); color: var(--text-faint); text-align: right; font-family: var(--font-mono); line-height: 1.7; white-space: nowrap; }
-/* A group's dates, at the foot of its Settings tab (dev/changelog/1968). */
 
 /* ── Status / action bar ───────────────────────────────────────────── */
 .gd-actionbar {
@@ -3170,7 +3149,6 @@ th.gd-c-part { text-align: center; }
 /* ── Responsive ────────────────────────────────────────────────────── */
 @media (max-width: 960px) {
   .gd-head { flex-direction: column; }
-  .gd-dates { text-align: left; }
   .gd-actionbar { align-items: flex-start; }
   .gd-ab-actions { margin-left: 0; width: 100%; }
   .gd-ab-actions .btn { flex: 1 1 auto; justify-content: center; }
@@ -3214,9 +3192,6 @@ th.gd-c-part { text-align: center; }
   .pfx { grid-template-columns: minmax(0, 1fr); gap: 0 0; }
   .pfx-v { margin-bottom: 5px; }
 }
-@media (max-width: 480px) {
-  .gd-title h2 { font-size: var(--fs-xl); }
-  }
 
 /* ── Paginated history/timeline controls ───────────────────────────────
    Promoted out of channels/detail.html's scoped block when the unified group
@@ -4220,60 +4195,15 @@ th.gd-c-part { text-align: center; }
 /* A second button sits beside the first, not split off from it by a second auto margin. */
 .acct-block-line .btn + .btn { margin-left: 0; }
 
-/* ══ Auto-record rules: the list and a rule's page (mockup 42, dev/changelog/1189) ════════
-   templates/rules.html, templates/rule_detail.html. A rule's page is the group page's shell
-   (.gd-head, .gd-statezone, .gd-actionbar, .gd-sections, .gd-setbar, .card, .statlist) and
-   the list is the card-table hybrid (.list-head + .rows .row); only what
-   those have no equivalent for is written here. */
+/* ══ Auto-record: the list and a rule's page (mockup 100) ════════════════════════════════
+   templates/rules.html, templates/rule_detail.html. The list is band rows and a rule's page is
+   tabs over cards (.band-row, .tabs, .card, .statlist, the Settings list); only what those
+   have no equivalent for is written here. */
 
-/* The list's tracks: fixed lengths and fr only. The header and each row are separate grid
-   containers, so a content-sized track would size per row and slide the labels off their
-   columns (CLAUDE.md CSS). A named container, the .acct-list pattern: the row
-   starves at its own minimum whether a phone or the sidebar took the room. */
-.rl-list { container-type: inline-size; container-name: rl-list; }
-.rl-list .list-head,
-.rl-list .rows .row { grid-template-columns: minmax(220px, 2.6fr) 124px minmax(170px, 1.5fr) 84px 112px 44px; }
-.rl-list .rows .row { min-height: 64px; }
-.rl-title { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.rl-name { font-weight: 600; font-size: var(--fs-base); letter-spacing: -.01em; color: var(--text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rl-sum { font-size: var(--fs-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A rule's name is the row's link; it reads as the row's title, not as link text. */
+.rl-name { color: inherit; }
+.rl-name:hover { color: var(--accent-hover); }
 .rl-cell { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.45; min-width: 0; }
-.rl-cell .day { color: var(--text); font-weight: 500; }
-.rl-cell .sub { display: block; color: var(--text-faint); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rl-cell .warnline { display: block; color: var(--warn); font-size: var(--fs-sm); }
-.rl-num { font-size: var(--fs-md); font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
-.rl-num .zero { color: var(--text-faint); }
-.rl-k { display: none; }
-/* A state badge stays on one line in its 124px column. */
-.rl-status .badge { white-space: nowrap; }
-/* The left edge says the rule's state and nothing else, like a recording row's. */
-.rl-list .row.rs-on::before { background: var(--ok); }
-.rl-list .row.rs-cap::before { background: var(--warn); }
-.rl-list .row.rs-broken::before { background: var(--bad); }
-.rl-list .row.rs-paused::before { background: var(--purple); }
-.rl-list .row.rs-new::before { background: var(--accent); }
-/* Desktop: the meta wrapper dissolves so each count lands in its own header column. */
-.rl-list .rl-meta { display: contents; }
-/* Below the row's real minimum (six tracks, five gaps and the padding come to ~890px): one
-   card per rule. Name and kebab on top, state and the next recording under it, the counts
-   on the last line. */
-@container rl-list (max-width: 900px) {
-  .rl-list .list-head { display: none; }
-  .rl-list .rows .row {
-    grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; padding: 11px 12px 11px calc(13px + var(--edge-w));
-    grid-template-areas: "title kebab" "status status" "next next" "meta meta";
-  }
-  .rl-list .rl-title { grid-area: title; }
-  .rl-list .rl-name { white-space: normal; overflow-wrap: anywhere; }
-  .rl-list .rl-sum { white-space: normal; }
-  .rl-list .c-actions { grid-area: kebab; align-self: start; }
-  .rl-list .rl-status { grid-area: status; }
-  .rl-list .rl-next { grid-area: next; }
-  .rl-list .rl-meta { grid-area: meta; display: flex; gap: 14px; flex-wrap: wrap; }
-  .rl-list .rl-meta > * { text-align: left; }
-  .rl-list .rl-k { display: inline; color: var(--text-faint); margin-right: 5px; }
-}
 
 /* == Sports (templates/sports.html, sports_league.html) ===============
    What the Sports pages add to the shared parts. */
@@ -4552,6 +4482,7 @@ th.gd-c-part { text-align: center; }
 /* A row that is off stays in the list, quieter, with its switch and its Preview at full strength. */
 .of-off td:not(.of-sw):not(.row-menu) { opacity: .55; }
 /* The same row in a small card: darker, its edge dashed, its lead and words dimmed (4.9). */
+/* A row for something switched off (an IPTV Output row, a paused rule): darker, dashed above, its words dimmed. */
 .band-row.of-off { background: var(--bg0); border-top-style: dashed; }
 .band-row.of-off > .row-lead, .band-row.of-off > .row-main { opacity: .55; }
 /* The IPTV Output page (design/standard.md, dev/changelog/1978). The header's On chip is a link

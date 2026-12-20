@@ -3,17 +3,17 @@
 {% block title %}{{ rule.name }} - Auto-record rules - ChannelBin{% endblock %}
 {% block trail_name %}{{ rule.name }}{% endblock %}
 
-{#  One auto-record rule (DESIGN-autoschedule.md §8, mockup 42, dev/changelog/1189). The group
-    page's shell: the header, the banners and the status bar say what the rule is doing and
-    what is wrong with it right now and never move; everything in #rule-sections is a card
-    Customize sections can reorder or hide, one layout for every rule.
+{#  One auto-record rule (DESIGN-autoschedule.md §8; rebuilt from mockup 100). The header, the
+    notices and the tabs say what the rule is doing and what is wrong with it right now and
+    never move; each tab is its own address (?tab=): Expected games (a league rule only),
+    Coming up, History and Settings.
 
     Everything here comes from auto_rules_view.page_context(), a fixed number of queries
-    however long the rule's history is. static/js/rule-detail.js swaps .gd-head,
-    .gd-statezone and #rule-sections for a fresh render after an action, and #rule-history
-    alone when a History filter or "Show more" is clicked - the template is the one
-    renderer. The Settings chips are drawn by util.js renderSettingChips() from the
-    data-items on #rule-setbar, which travels with the swap. #}
+    however long the rule's history is. static/js/rule-detail.js swaps .page-head, #rule-notices
+    and #rule-panels for a fresh render after an action, and #rule-history alone when a History
+    filter or "Show more" is clicked - the template is the one renderer. The Settings tab's form
+    is drawn by auto-rule-modal.js from the data-dialog on #rule-settings, which travels with
+    the swap. #}
 
 {% macro ledger(rows, past) -%}
 <div class="table-scroll">
@@ -42,24 +42,35 @@
 {%- endmacro %}
 
 {% block content %}
-{{ m.page_head('Auto-record rules', back=(url_for('auto_rules.rules_page'), 'All Rules')) }}
-
-<div class="gd-head">
-  <div class="gd-head-main">
-    <div class="gd-title">
-      <h2>{{ rule.name }}</h2>
-      <span class="badge {{ badge[0] }} tip-plain" data-tip="{{ badge_tip }}">{{ badge[1] }}</span>
+{% call m.page_head(rule.name, back=(url_for('auto_rules.rules_page'), 'Auto-record'), lede=lead, mark=m.icon_tile('nav-auto-record', tone), chips=m.status_badge(badge[0], badge[1], tip=badge_tip)) %}
+  {# A link, like the group page's + Add Channels: it opens the Programs search on an errand
+     (the `rule` action context) rather than doing the work here. #}
+  <a class="btn btn-primary" href="{{ rule.edit_search_url }}"
+     data-tip="Edit search.&#10;Opens the Programs search with this rule's search loaded. What it finds is what the rule records once you save it.">{{ icon('search') }}Edit search</a>
+  {% if rule.enabled %}
+  <button class="btn" data-act="pause">{{ icon('pause') }}Pause</button>
+  {% else %}
+  <button class="btn" data-act="resume">{{ icon('resume') }}Resume</button>
+  {% endif %}
+  <span class="menu-wrap">
+    <button class="btn btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      <button class="menu-item" data-act="check"{{ '' if rule.enabled else ' disabled' }}>Check now</button>
+      <a class="menu-item" href="{{ rule.search_url }}">Open search</a>
+      <div class="sep"></div>
+      <button class="menu-item danger" data-act="delete">Delete rule</button>
     </div>
-    <p class="gd-sub-lead">{{ lead }}</p>
-  </div>
-  <div class="gd-dates">
-    Added {{ added }}{% if changed %}<br>Changed {{ changed }}{% endif %}
-  </div>
-</div>
+  </span>
+  {% call m.page_about('Auto-record') %}
+    A rule is a saved Programs search. Each upcoming showing it finds is scheduled once, as an
+    ordinary recording: it fails over, waits for a connection and shows up in Recordings like any
+    other. Coming up says what it decided about each showing ahead, and why.
+  {% endcall %}
+{% endcall %}
 
-{# The banners and the status bar. On a phone the bar comes first (.gd-statezone, the group
-   page's R5): the rule's own controls must not sit below its advisories. #}
-<div class="gd-statezone">
+{# What the dialogs act on rides here, inside the region a swap replaces, so it is never older
+   than the page around it. #}
+<div id="rule-notices" data-dialog="{{ dialog | tojson | forceescape }}" data-scheduled="{{ rule.scheduled }}">
   {% for tone, strong, text, action in notices %}
   <div class="notice notice-{{ tone }}{{ ' notice-act' if action else '' }}">
     <div><strong>{{ strong }}</strong> {{ text }}</div>
@@ -70,43 +81,22 @@
     {% endif %}
   </div>
   {% endfor %}
-
-  {# What the dialogs act on rides here, inside the region a swap replaces, so it is never
-     older than the page around it. #}
-  <div class="gd-actionbar" id="rule-actionbar" data-dialog="{{ dialog | tojson | forceescape }}"
-       data-scheduled="{{ rule.scheduled }}">
-    <span class="badge {{ badge[0] }} tip-plain" data-tip="{{ badge_tip }}">{{ badge[1] }}</span>
-    <span class="gd-ab-msg">{{ action_message }}</span>
-    <div class="gd-ab-actions">
-      {# A link, like the group page's + Add Channels: it opens the Programs search on an
-         errand (the `rule` action context) rather than doing the work here. #}
-      <a class="btn btn-primary btn-sm" href="{{ rule.edit_search_url }}"
-         data-tip="Edit search.&#10;Opens the Programs search with this rule's search loaded. What it finds is what the rule records once you save it.">Edit search</a>
-      {% if rule.enabled %}
-      <button class="btn btn-sm" data-act="pause">Pause</button>
-      {% else %}
-      <button class="btn btn-sm" data-act="resume">Resume</button>
-      {% endif %}
-      <span class="menu-wrap">
-        <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-        <div class="menu pop-left">
-          <button class="menu-item" data-act="edit">Edit settings&hellip;</button>
-          <a class="menu-item" href="{{ rule.search_url }}">Open search</a>
-          <button class="menu-item" data-act="sections">Customize sections&hellip;</button>
-          <div class="sep"></div>
-          <button class="menu-item danger" data-act="delete">Delete rule</button>
-        </div>
-      </span>
-    </div>
-  </div>
 </div>
 
-<div class="gd-sections" id="rule-sections">
+<div id="rule-panels">
+<nav class="tabs" id="rule-tabs" role="tablist">
+  {% if 'games' in rule_tabs %}<button type="button" class="tab{{ ' active' if tab == 'games' }}" data-tab="games" role="tab" aria-selected="{{ 'true' if tab == 'games' else 'false' }}">Expected {{ sports.many }}{% if sports.rows %} <span class="count">{{ sports.rows | length }}</span>{% endif %}</button>{% endif %}
+  <button type="button" class="tab{{ ' active' if tab == 'coming' }}" data-tab="coming" role="tab" aria-selected="{{ 'true' if tab == 'coming' else 'false' }}">Coming up{% if coming %} <span class="count">{{ coming | length }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab" aria-selected="{{ 'true' if tab == 'history' else 'false' }}">History{% if history_total %} <span class="count">{{ history_total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab" aria-selected="{{ 'true' if tab == 'settings' else 'false' }}">Settings</button>
+</nav>
 
+{% if sports %}
+<div data-tab-panel="games"{{ ' hidden' if tab != 'games' }}>
   {% if sports %}
   {# A rule that names a league (dev/changelog/1490, mockup 52): TheSportsDB's games for it, and
      what the rule is doing about each. Read from auto_rules_view._sports_context(). #}
-  <div class="card" data-section="games">
+  <div class="card" id="rule-games">
     <div class="card-head">
       <h2>Expected {{ sports.many }}{% if sports.rows %} <span class="cnt">{{ sports.rows | length }}</span>{% endif %}</h2>
       {% if sports.league_url %}
@@ -150,7 +140,14 @@
   </div>
   {% endif %}
 
-  <div class="card" data-section="coming">
+</div>
+{% endif %}
+
+<div data-tab-panel="coming"{{ ' hidden' if tab != 'coming' }}>
+  <p class="card-note" id="rule-action-message">{{ action_message }}</p>
+  <div class="lg-cols">
+    <div class="lg-col">
+  <div class="card" id="rule-coming">
     <div class="card-head"><h2>Coming up{% if coming %} <span class="cnt">{{ coming | length }}</span>{% endif %}</h2></div>
     <div class="card-body">
       {% if coming %}
@@ -170,7 +167,26 @@
     </div>
   </div>
 
-  <div class="card" data-section="search">
+    </div>
+    <div class="lg-col">
+  <div class="card" id="rule-checks">
+    <div class="card-head">
+      <h2>Checks</h2>
+      <div class="card-head-actions">
+        <button class="btn btn-sm" data-act="check"{{ '' if rule.enabled else ' disabled' }}>Check now</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="statlist">
+        <div class="srow"><span class="sk">Last checked</span><span class="sv tip-plain" data-tip="Last checked.&#10;{{ ('%s.' % checks.last_at) if checks.last_at else 'This rule has not been checked yet.' }}">{{ checks.last }}</span></div>
+        <div class="srow"><span class="sk">Next check</span><span class="sv tip-plain" data-tip="Next check.&#10;Every rule is checked every hour, after every guide refresh, and whenever it is saved or resumed.">{{ checks.next }}</span></div>
+        <div class="srow"><span class="sk">Guide reaches</span><span class="sv tip-plain" data-tip="Guide reaches.&#10;How far ahead the guide this rule searches is listed, at its last check. A rule cannot schedule past it.">{{ checks.reach }}</span></div>
+        <div class="srow"><span class="sk">History kept</span><span class="sv tip-plain" data-tip="History kept.&#10;How long a decision stays in History after its program airs (auto_scheduling.history_keep_days in Settings).">{{ checks.kept }}</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="rule-search">
     <div class="card-head">
       <h2>What it searches for</h2>
       <div class="card-head-actions">
@@ -198,36 +214,12 @@
     </div>
   </div>
 
-  <div class="card" data-section="checks">
-    <div class="card-head">
-      <h2>Checks</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="check"{{ '' if rule.enabled else ' disabled' }}>Check now</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="statlist">
-        <div class="srow"><span class="sk">Last checked</span><span class="sv tip-plain" data-tip="Last checked.&#10;{{ ('%s.' % checks.last_at) if checks.last_at else 'This rule has not been checked yet.' }}">{{ checks.last }}</span></div>
-        <div class="srow"><span class="sk">Next check</span><span class="sv tip-plain" data-tip="Next check.&#10;Every rule is checked every hour, after every guide refresh, and whenever it is saved or resumed.">{{ checks.next }}</span></div>
-        <div class="srow"><span class="sk">Guide reaches</span><span class="sv tip-plain" data-tip="Guide reaches.&#10;How far ahead the guide this rule searches is listed, at its last check. A rule cannot schedule past it.">{{ checks.reach }}</span></div>
-        <div class="srow"><span class="sk">History kept</span><span class="sv tip-plain" data-tip="History kept.&#10;How long a decision stays in History after its program airs (auto_scheduling.history_keep_days in Settings).">{{ checks.kept }}</span></div>
-      </div>
     </div>
   </div>
+</div>
 
-  <div class="card" data-section="settings">
-    <div class="card-head">
-      <h2>Settings</h2>
-      <div class="card-head-actions">
-        <button class="btn btn-sm" data-act="edit">Edit settings</button>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="gd-setbar" id="rule-setbar" data-items="{{ settings | tojson | forceescape }}"></div>
-    </div>
-  </div>
-
-  <div class="card" data-section="history" id="rule-history">
+<div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
+  <div class="card" id="rule-history">
     <div class="card-head"><h2>History{% if history_total %} <span class="cnt">{{ history_total }}</span>{% endif %}</h2></div>
     <div class="card-body">
       {% if history_total %}
@@ -241,7 +233,7 @@
       {% if history_more %}
       <div class="rl-more">
         <a class="btn btn-sm" data-hist-more="1"
-           href="{{ url_for('auto_rules.rule_page', rule_id=rule.id, hist=history_filter, shown=history_shown + history_page) }}">
+           href="{{ url_for('auto_rules.rule_page', rule_id=rule.id, hist=history_filter, shown=history_shown + history_page, tab='history') }}">
           {%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}
         </a>
       </div>
@@ -253,16 +245,20 @@
   </div>
 
 </div>
+
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+  <div class="card">
+    <div class="card-head"><h2>{{ m.icon_tile('nav-setup', 'blue') }}Settings</h2></div>
+    <div id="rule-settings"></div>
+    <p class="card-note">Added {{ added }}{% if changed %} &middot; Changed {{ changed }}{% endif %}</p>
+  </div>
+</div>
+</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-window.RULE_CONFIG = Object.assign({{ page_config | tojson }}, {
-  sections: {{ sections | tojson }},
-  sectionNames: {{ section_names | tojson }},
-  sectionPref: {{ section_pref | tojson }},
-  sectionsPrefKey: {{ sections_pref_key | tojson }},
-});
+window.RULE_CONFIG = {{ page_config | tojson }};
 </script>
 <script src="{{ url_for('static', filename='js/auto-rule-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/rule-detail.js') }}"></script>

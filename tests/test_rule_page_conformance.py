@@ -1,15 +1,12 @@
 """An auto-record rule's own page (/rules/<id>, templates/rule_detail.html +
 static/js/rule-detail.js, app/auto_rules_view.py) against the design that produced it:
-mockup 42 and DESIGN-autoschedule.md §8 for what it says, DESIGN.md 3.3, 3.6, 3.12, 4 and 14
-for how (dev/changelog/1189). What is asserted:
+mockup 100 (dev/changelog/2126) and DESIGN-autoschedule.md §8 for what it says. What is asserted:
 
-  * The group page's shell: .page-head with "← All Rules", .gd-head with the name and the
-    state badge, then .gd-statezone holding the banners and the .gd-actionbar - Edit search
-    (primary), Pause or Resume, and the kebab, all .btn-sm. The bar is the rule's status and
-    is NOT a section.
-  * The cards are [data-section]s in .gd-sections, in the approved default order: Coming up,
-    What it searches for, Checks, Settings, History; Customize sections reorders them, one
-    layout for every rule.
+  * The header (.page-head.ph-detail) with "← Auto-record", the name, the state badge, the
+    lede, Edit search (primary), Pause or Resume and a menu; the notices above the tabs.
+  * Tabs, each its own address (?tab=): Expected games (a league rule only, first), Coming up,
+    History, Settings. Coming up holds the ledger beside Checks and What it searches for;
+    Settings is drawn by the edit form as a Settings list (mockup 100).
   * One state per rule, with its banner: Not running for `last_error`, a running rule's
     problem for `last_problems` (never "Not running"), At its cap, Paused, Not checked.
   * The ledger: Coming up is every judged showing ahead, soonest first; History is what aired,
@@ -66,9 +63,11 @@ def _text(fragment):
 
 
 def _section(html, key):
-    start = html.index(f'data-section="{key}"')
-    nxt = html.find('data-section="', start + 20)
-    return html[start:nxt if nxt != -1 else len(html)]
+    """The card `rule-<key>`, up to the next card or tab."""
+    start = html.index(f'id="rule-{key}"')
+    ends = [i for i in (html.find('id="rule-', start + 20), html.find('data-tab-panel=', start))
+            if i != -1]
+    return html[start:min(ends) if ends else len(html)]
 
 
 def _tbody_rows(fragment):
@@ -191,63 +190,67 @@ class ShellTests(_Ledger):
     def test_the_page_head_and_the_way_back(self):
         """DESIGN.md 4: a back link is `← DestinationName`."""
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
-        self.assertEqual([_text(h) for h in h1s], ['Auto-record rules'])
-        head = self.html.split('<div class="page-head">')[1].split('</div>')[0]
+        self.assertEqual([_text(h) for h in h1s], ['Cup'])
+        head = self.html.split('<div class="page-head ph-detail">')[1].split('data-about-open')[0]
         self.assertIn('<a class="ph-back" href="/rules"><svg class="icon" data-icon="back"', head)
-        self.assertIn('#i-back"></use></svg>All Rules</a>', head)
+        self.assertIn('#i-back"></use></svg>Auto-record</a>', head)
 
     def test_the_header_names_the_rule_and_its_state(self):
-        head = self.html.split('<div class="gd-head">')[1].split('<div class="gd-statezone">')[0]
-        self.assertIn('<h2>Cup</h2>', head)
+        head = self.html.split('<div class="page-head ph-detail">')[1].split('data-about-open')[0]
         self.assertRegex(head, r'<span class="badge b-warn tip-plain" data-tip="[^"]*">At its cap</span>')
-        self.assertIn('class="gd-sub-lead"', head)
-        self.assertIn('Added ', _text(head.split('class="gd-dates"')[1]))
+        self.assertIn('class="page-lede"', head)
 
-    def test_the_status_bar_is_in_the_state_zone_and_is_not_a_section(self):
-        zone = self.html.split('<div class="gd-statezone">')[1].split('<div class="gd-sections"')[0]
-        self.assertIn('<div class="gd-actionbar" id="rule-actionbar"', zone)
-        sections = self.html.split('id="rule-sections"')[1]
-        self.assertNotIn('gd-actionbar', sections)
-
-    def test_the_bar_controls_are_all_btn_sm_with_edit_search_primary(self):
-        """Round 1 of mockup 42: the kebab was shorter than the buttons beside it."""
-        bar = self.html.split('id="rule-actionbar"')[1].split('<div class="gd-sections"')[0]
-        actions = bar.split('class="gd-ab-actions"')[1]
-        controls = re.findall(r'<(?:a|button) class="(btn[^"]*)"', actions)
-        self.assertEqual(controls, ['btn btn-primary btn-sm', 'btn btn-sm', 'btn btn-sm btn-icon'])
-        edit = re.search(r'<a class="btn btn-primary btn-sm" href="([^"]+)"', actions).group(1)
+    def test_the_header_controls_are_edit_search_pause_and_a_menu(self):
+        head = self.html.split('<div class="ph-acts">')[1].split('data-about-open')[0]
+        controls = re.findall(r'<(?:a|button) class="(btn[^"]*)"', head)
+        self.assertEqual(controls, ['btn btn-primary', 'btn', 'btn btn-icon'])
+        edit = re.search(r'<a class="btn btn-primary" href="([^"]+)"', head).group(1)
         self.assertIn(f'rule={self.rid}', _unescaped(edit))
-        self.assertIn('>Edit search</a>', actions)
-        self.assertIn('data-act="pause">Pause</button>', actions)
+        self.assertIn('Edit search</a>', head)
+        self.assertIn('data-act="pause">', head)
 
-    def test_the_kebab(self):
-        menu = self.html.split('id="rule-actionbar"')[1].split('<div class="menu pop-left">')[1]
-        menu = menu.split('</div>\n      </span>')[0]
+    def test_the_menu(self):
+        menu = self.html.split('<div class="ph-acts">')[1].split('<div class="menu pop-left">')[1]
+        menu = menu.split('</div>\n  </span>')[0]
         items = [_text(x) for x in re.findall(r'class="menu-item[^"]*"[^>]*>(.*?)</', menu)]
-        self.assertEqual(items, ['Edit settings…', 'Open search', 'Customize sections…',
-                                 'Delete rule'])
+        self.assertEqual(items, ['Check now', 'Open search', 'Delete rule'])
         self.assertIn('<button class="menu-item danger" data-act="delete">Delete rule</button>', menu)
+        self.assertNotIn('Customize', self.html)
 
-    def test_the_sections_are_in_the_approved_default_order(self):
-        order = re.findall(r'<div class="card" data-section="(\w+)"', self.html)
-        self.assertEqual(order, ['coming', 'search', 'checks', 'settings', 'history'])
-        # Expected games leads, on a rule that names a league only (dev/changelog/1490).
-        self.assertEqual(list(auto_rules_view.SECTIONS), ['games'] + order)
-        start = self.html.index('window.RULE_CONFIG = Object.assign(') + len(
-            'window.RULE_CONFIG = Object.assign(')
-        cfg, _end = json.JSONDecoder().raw_decode(self.html[start:])
-        self.assertEqual(cfg['apiBase'], '/api/auto-rules/')
+    def test_the_tabs_in_order_each_its_own_address(self):
+        """Tabs replace the Customize sections (mockup 100); a rule that names no league has no
+        Expected games tab."""
+        strip = self.html.split('id="rule-tabs"')[1].split('</nav>')[0]
+        self.assertEqual(re.findall(r'data-tab="(\w+)"', strip), ['coming', 'history', 'settings'])
+        self.assertEqual(list(auto_rules_view.RULE_TABS), ['games', 'coming', 'history', 'settings'])
+        self.assertIn('class="tab active" data-tab="coming"', strip)
+        self.assertEqual(len(re.findall(r'data-tab-panel="(\w+)"', self.html)), 3)
+        for tab in ('history', 'settings'):
+            html = self.get(f'/rules/{self.rid}?tab={tab}')
+            self.assertIn(f'class="tab active" data-tab="{tab}"', html)
+            self.assertRegex(html, rf'<div data-tab-panel="{tab}">')
+            self.assertRegex(html, r'<div data-tab-panel="coming" hidden>')
+        self.assertIn('class="tab active" data-tab="coming"',
+                      self.get(f'/rules/{self.rid}?tab=nonsense'))
+
+    def test_the_coming_tab_holds_the_ledger_beside_checks_and_the_search(self):
+        coming = self.html.split('data-tab-panel="coming"')[1].split('data-tab-panel="history"')[0]
+        self.assertEqual(re.findall(r'<div class="card" id="(rule-\w+)"', coming),
+                         ['rule-coming', 'rule-checks', 'rule-search'])
+
+    def test_the_settings_tab_is_drawn_by_the_form_and_ends_with_the_dates(self):
+        tab = self.html.split('data-tab-panel="settings"')[1]
+        self.assertIn('<div id="rule-settings"></div>', tab)
+        self.assertIn('Added ', _text(tab.split('id="rule-settings"')[1]))
         tail = self.html.split('window.RULE_CONFIG')[1]
-        self.assertIn('sections: ["coming", "search", "checks", "settings", "history"]', tail)
-        self.assertIn('sectionsPrefKey: "rule_detail_sections"', tail)
-        self.assertIn('sectionPref: null', tail)
+        self.assertIn('js/auto-rule-modal.js', tail)
+        self.assertNotIn('sectionsPrefKey', tail)
 
-    def test_card_heads_carry_their_own_actions(self):
+    def test_the_card_heads_carry_their_own_actions(self):
         search = _section(self.html, 'search')
         self.assertIn('Open search <span class="arw"><svg class="icon" data-icon="forward"', search)
         self.assertIn('>Edit search</a>', search)
         self.assertIn('data-act="check">Check now</button>', _section(self.html, 'checks'))
-        self.assertIn('data-act="edit">Edit settings</button>', _section(self.html, 'settings'))
 
     def test_open_search_is_the_stored_spelling(self):
         stored = db.session.get(AutoRule, self.rid).search_params
@@ -362,7 +365,7 @@ class HistoryFilterTests(_Ledger):
         self.assertEqual(titles, [f'Race {n}' for n in (self.called_off, self.cancelled,
                                                         self.deleted, self.deleted_never_started)])
         self.assertIn(('gone', 'Cancelled or deleted 4', True), self.chips(html))
-        self.assertIn(f'href="/rules/{self.rid}?hist=skip"', hist)
+        self.assertIn(f'href="/rules/{self.rid}?hist=skip&amp;tab=history"', hist)
 
     def test_an_unknown_filter_is_all(self):
         html = self.get(f'/rules/{self.rid}?hist=nonsense')
@@ -371,7 +374,7 @@ class HistoryFilterTests(_Ledger):
     def test_show_more_pages_the_rows(self):
         hist = _section(self.html, 'history')
         # Everything left fits on the next page, so it says how many rather than "1 of 1".
-        self.assertIn(f'href="/rules/{self.rid}?hist=all&amp;shown=24">Show 1 more</a>', hist)
+        self.assertIn(f'href="/rules/{self.rid}?hist=all&amp;shown=24&amp;tab=history">Show 1 more</a>', hist)
         more = _section(self.get(f'/rules/{self.rid}?shown=24'), 'history')
         self.assertEqual(len(re.findall(r'<span class="t">', more)), 13)
         self.assertNotIn('data-hist-more', more)
@@ -390,21 +393,22 @@ class LongHistoryTests(_Base):
                                      action_taken=RULE_MATCH_SKIPPED_REPEAT))
         db.session.commit()
         hist = _section(self.get(f'/rules/{rid}'), 'history')
-        self.assertIn(f'href="/rules/{rid}?hist=all&amp;shown=24">Show 12 more of 18</a>', hist)
+        self.assertIn(f'href="/rules/{rid}?hist=all&amp;shown=24&amp;tab=history">Show 12 more of 18</a>', hist)
         hist = _section(self.get(f'/rules/{rid}?shown=24'), 'history')
-        self.assertIn(f'href="/rules/{rid}?hist=all&amp;shown=36">Show 6 more</a>', hist)
+        self.assertIn(f'href="/rules/{rid}?hist=all&amp;shown=36&amp;tab=history">Show 6 more</a>', hist)
 
 
 class StateTests(_Base):
 
     def page(self, rid):
         html = self.get(f'/rules/{rid}')
-        zone = html.split('<div class="gd-statezone">')[1].split('<div class="gd-sections"')[0]
-        badge = re.search(r'<span class="badge ([^" ]+) tip-plain"[^>]*>([^<]+)</span>',
-                          zone.split('id="rule-actionbar"')[1]).groups()
+        head = html.split('<div class="page-head ph-detail">')[1].split('id="rule-notices"')[0]
+        badge = re.search(r'<div class="ph-chips"><span class="badge ([^" ]+) tip-plain"[^>]*>([^<]+)</span>',
+                          head).groups()
+        zone = html.split('id="rule-notices"')[1].split('id="rule-panels"')[0]
         notices = [_text(n) for n in re.findall(r'<div class="notice [^"]+">(.*?)</div>\s*(?:<a|<button|</div>|$)',
                                                zone, re.S)]
-        msg = _text(zone.split('class="gd-ab-msg">')[1].split('</span>')[0])
+        msg = _text(html.split('id="rule-action-message">')[1].split('</p>')[0])
         return badge, notices, msg, html
 
     def test_on(self):
@@ -423,7 +427,7 @@ class StateTests(_Base):
         self.assertIn('This rule is not running. Its search names the tag "live", which no '
                       'longer exists.', notices[0])
         self.assertIn('Not running.', msg)
-        zone = html.split('<div class="gd-statezone">')[1]
+        zone = html.split('id="rule-notices"')[1]
         self.assertRegex(zone, r'notice-warn notice-act">\s*<div>.*?</div>\s*<a class="btn btn-sm" '
                                r'href="[^"]*rule=' + str(rid))
 
@@ -436,7 +440,7 @@ class StateTests(_Base):
         self.assertIn('Its last check could not schedule everything it found. "Cup Race" on Sun '
                       'Oct 18, 3:00 PM EDT could not be placed. The next check tries again.',
                       notices[0])
-        self.assertNotIn('Not running', html.split('<div class="gd-statezone">')[1].split('gd-sections')[0])
+        self.assertNotIn('Not running', html.split('id="rule-notices"')[0].split('page-head ph-detail')[1])
 
     def test_paused_offers_resume_and_checks_say_none(self):
         rid = make_rule()
@@ -446,7 +450,7 @@ class StateTests(_Base):
         self.assertEqual(badge, ('b-paused', 'Paused'))
         self.assertEqual(msg, 'Paused. It schedules nothing new.')
         self.assertIn('Resuming checks the guide at once.', notices[0])
-        self.assertIn('data-act="resume">Resume</button>', html.split('id="rule-actionbar"')[1])
+        self.assertIn('data-act="resume">', html.split('<div class="ph-acts">')[1])
         checks = _section(html, 'checks')
         self.assertIn('None while paused', _text(checks))
         self.assertIn('data-act="check" disabled>Check now</button>', checks)
@@ -497,20 +501,16 @@ class CardTests(_Base):
                                  ('Tag', 'race-live'), ('Tag', 'not gone (no longer exists)')])
         self.assertIn('<span class="gone">(no longer exists)</span>', _section(html, 'search'))
 
-    def test_settings_chips_are_the_rules_settings(self):
+    def test_the_form_starts_from_the_rules_settings(self):
         rid = make_rule(limit_count=1, limit_window_hours=72, max_upcoming=0, skip_repeats=False)
         html = self.get(f'/rules/{rid}')
-        items = json.loads(_unescaped(re.search(r'id="rule-setbar" data-items="([^"]+)"', html).group(1)))
-        self.assertEqual([(i['focus'], i['label'], i['value']) for i in items], [
-            ('profile', 'Recording profile', "Each showing's default profile"),
-            ('sports', 'About', 'Nothing'),
-            ('repeats', 'Skip repeats', 'Off'),
-            ('sports-replays', 'Skip game replays', 'Off'),
-            ('sports-channels', 'Event channels', 'Off'),
-            ('limit', 'Limit', 'At most 1 within 72 hours'),
-            ('cap', 'Cap', 'No cap')])
-        for i in items:
-            self.assertTrue(i['tip'])
+        dialog = json.loads(_unescaped(re.search(r'id="rule-notices" data-dialog="([^"]+)"', html).group(1)))
+        self.assertEqual(
+            (dialog['id'], dialog['name'], dialog['skip_repeats'], dialog['limit_count'],
+             dialog['limit_window_hours'], dialog['max_upcoming']),
+            (rid, 'Cup', False, 1, 72, 0))
+        self.assertEqual(dialog['search_lines'][0], ['Text', 'nascar'])
+        self.assertIn('rule=', dialog['edit_search_url'])
 
     def test_the_checks_card(self):
         rid = make_rule()
@@ -519,16 +519,15 @@ class CardTests(_Base):
         self.assertIn('Last checked 2 hours ago', text)
         self.assertIn('History kept 90 days', text)
 
-    def test_a_saved_layout_reaches_the_page_and_a_broken_one_does_not(self):
+    def test_a_saved_section_layout_no_longer_reaches_the_page(self):
+        """Tabs replaced Customize sections, so a layout saved under it is ignored."""
         rid = make_rule()
         db.session.add(UserPref(key='rule_detail_sections',
                                 value=json.dumps({'order': ['history', 'coming'], 'hidden': ['checks']})))
         db.session.commit()
-        tail = self.get(f'/rules/{rid}').split('window.RULE_CONFIG')[1]
-        self.assertIn('sectionPref: {"hidden": ["checks"], "order": ["history", "coming"]}', tail)
-        db.session.get(UserPref, 'rule_detail_sections').value = '{not json'
-        db.session.commit()
-        self.assertIn('sectionPref: null', self.get(f'/rules/{rid}').split('window.RULE_CONFIG')[1])
+        html = self.get(f'/rules/{rid}')
+        self.assertNotIn('sectionPref', html)
+        self.assertIn('id="rule-checks"', html)
 
 
 class CheckNowTests(_Base):
@@ -643,39 +642,50 @@ class RulePageJsTests(unittest.TestCase):
             if isinstance(run, dict) and 'errors' in run:
                 self.assertEqual(run['errors'], [], name)
 
-    def test_the_settings_are_chips_on_a_desktop_and_a_list_on_a_phone(self):
-        """The group page's Settings card, through the one renderer they share
-        (util.js renderSettingChips)."""
-        desk = self.obs['desktop']
-        self.assertEqual(desk['setbar_class'], 'gd-setbar')
-        self.assertEqual(desk['chips'], [
-            ['Recording profile', "Each showing's default profile", 'profile'],
-            ['About', 'Nothing', 'sports'], ['Skip repeats', 'On', 'repeats'],
-            ['Skip game replays', 'Off', 'sports-replays'], ['Event channels', 'Off', 'sports-channels'],
-            ['Limit', 'At most 1 within 72 hours', 'limit'],
-            ['Cap', '10 scheduled at once (the default)', 'cap']])
-        phone = self.obs['phone']
-        self.assertEqual(phone['setbar_class'], '')
-        self.assertEqual(phone['rows'], 7)
+    def test_the_settings_tab_is_a_settings_list_with_basic_and_advanced(self):
+        """The one Settings list (util.js settingRow under settingsTierBar), drawn by the same
+        form the Programs search's dialog uses."""
+        form = self.obs['form']
+        self.assertEqual(form['host_class'], 'setlist')
+        self.assertEqual(form['view'], 'basic')
+        self.assertEqual(form['tier_buttons'], [['basic', True], ['advanced', False]])
+        self.assertEqual(form['rows'], [
+            ['Name', 'basic'], ['Search', 'basic'], ['Recording profile', 'basic'],
+            ['Skip repeats', 'basic'], ['Limit', 'advanced'], ['Cap on scheduled recordings', 'advanced'],
+            ['About', 'advanced'], ['Skip game replays', 'advanced'],
+            ['Record from event channels', 'advanced'], ['Practice and qualifying', 'advanced']])
+        self.assertEqual(form['save'], 'Save')
+        self.assertIn('6 more are in Advanced', form['note'])
 
-    def test_a_chip_opens_the_edit_dialog_on_its_own_field(self):
-        for focus, field in (('profile', 'ar-profile'), ('repeats', 'ar-repeats'),
-                             ('limit', 'ar-limit-count'), ('cap', 'ar-cap')):
-            run = self.obs[f'chip_{focus}']
-            self.assertEqual(run['title'], 'Edit rule')
-            self.assertEqual(run['focused'], field, focus)
+    def test_advanced_shows_every_row_and_says_so(self):
+        adv = self.obs['advanced']
+        self.assertEqual(adv['view'], 'advanced')
+        self.assertEqual(adv['buttons'], [['basic', False], ['advanced', True]])
+        self.assertEqual(adv['note'], 'All related settings.')
 
-    def test_the_edit_dialog_starts_from_the_rule_and_saves_settings_only(self):
+    def test_the_tabs_switch_panels_and_give_each_an_address(self):
+        tabs = self.obs['tabs']
+        self.assertEqual(tabs['before'], [True, False, False])
+        self.assertEqual(tabs['after'], [False, True, False])
+        self.assertEqual(tabs['address_bar'], f'/rules/{self.rid}?tab=history')
+        self.assertEqual(tabs['active'], ['history'])
+
+    def test_the_form_starts_from_the_rule_and_saves_settings_only(self):
         run = self.obs['edit_save']
         self.assertEqual(run['prefill'], {'name': 'Cup', 'limit_count': '1', 'limit_hours': '72',
                                           'cap': '', 'repeats': True})
-        self.assertEqual(run['footer'], [['Cancel', 'btn'], ['Save', 'btn btn-primary']])
         self.assertEqual(run['sent'][0]['url'], f'/api/auto-rules/{self.rid}')
         self.assertEqual(run['sent'][0]['method'], 'PUT')
         self.assertNotIn('search', run['sent'][0]['body'])
         self.assertEqual(run['sent'][0]['body']['max_upcoming'], 4)
         self.assertEqual(run['toasts'][-1], {'msg': 'Rule saved. 1 scheduled.', 'type': 'success'})
-        self.assertEqual(run['swapped'], ['.gd-head', '.gd-statezone', '#rule-sections'])
+        self.assertEqual(run['swapped'], ['.page-head', '#rule-notices', '#rule-panels'])
+
+    def test_a_blank_name_is_refused_in_the_form_before_asking(self):
+        run = self.obs['edit_blank']
+        self.assertEqual(run['sent'], [])
+        self.assertTrue(run['shown'])
+        self.assertEqual(run['error'], 'Give the rule a name.')
 
     def test_saving_a_paused_rule_says_nothing_was_checked(self):
         self.assertEqual(self.obs['edit_paused']['toasts'][-1]['msg'],
@@ -683,7 +693,7 @@ class RulePageJsTests(unittest.TestCase):
 
     def test_the_bar_and_card_actions(self):
         self.assertEqual(self.obs['pause']['sent'][0]['url'], f'/api/auto-rules/{self.rid}/pause')
-        self.assertEqual(self.obs['pause']['swapped'], ['.gd-head', '.gd-statezone', '#rule-sections'])
+        self.assertEqual(self.obs['pause']['swapped'], ['.page-head', '#rule-notices', '#rule-panels'])
         self.assertEqual(self.obs['check']['sent'][0]['url'], f'/api/auto-rules/{self.rid}/check')
         self.assertIn('Checked "Cup".', self.obs['check']['toasts'][-1]['msg'])
 
@@ -695,20 +705,14 @@ class RulePageJsTests(unittest.TestCase):
 
     def test_a_history_filter_swaps_only_its_card_and_keeps_the_url(self):
         run = self.obs['hist_filter']
-        self.assertEqual(run['fetched'], [f'http://localhost:5000/rules/{self.rid}?hist=skip'])
+        self.assertEqual(run['fetched'], [f'http://localhost:5000/rules/{self.rid}?hist=skip&tab=history'])
         self.assertEqual(run['swapped'], ['#rule-history'])
-        self.assertEqual(run['address_bar'], f'/rules/{self.rid}?hist=skip')
+        self.assertEqual(run['address_bar'], f'/rules/{self.rid}?hist=skip&tab=history')
         self.assertIn('active', run['active_chip'])
 
     def test_a_new_tab_click_on_a_filter_is_left_to_the_browser(self):
         self.assertEqual(self.obs['hist_newtab']['fetched'], [])
         self.assertFalse(self.obs['hist_newtab']['prevented'])
-
-    def test_customize_sections_lists_the_cards_in_order(self):
-        self.assertEqual(self.obs['sections']['title'], 'Customize sections')
-        self.assertEqual(self.obs['sections']['rows'], ['Coming up', 'What it searches for',
-                                                        'Checks', 'Settings', 'History'])
-        self.assertIn('The same layout applies to every rule.', self.obs['sections']['text'])
 
 
 if __name__ == '__main__':

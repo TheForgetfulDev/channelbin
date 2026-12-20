@@ -1,56 +1,60 @@
-/* One auto-record rule's page (templates/rule_detail.html, mockup 42, dev/changelog/1189).
+/* One auto-record rule's page (templates/rule_detail.html, mockup 100).
 
    Thin wiring over the actions every Rules surface shares (auto-rule-modal.js). After an
-   action the header, the banners and status bar, and the cards are swapped for a fresh
-   server render (swapFromServer), so the template is the one renderer and the badge, the
-   counts and every card follow it. Two things are drawn here, and both are redrawn after
-   every swap:
+   action the header, the notices and the tabs are swapped for a fresh server render
+   (swapFromServer), so the template is the one renderer and the badge, the counts and every
+   tab follow it. Three things are drawn or wired here, and all are redone after every swap:
 
-   * The Settings chips: util.js renderSettingChips() over #rule-setbar's data-items, which
-     arrives with the swap. Their arrangement follows the 960px breakpoint, so crossing it
-     redraws them too.
-   * Nothing else - History's filter chips and "Show more" are the shared history filter
-     (util.js::bindHistoryChips over app/history_filter.py): links to this page with
-     ?hist= and ?shown=, swapped in place on a plain click.
-
-   The section layout is util.js initSectionLayout(): a generated stylesheet orders and
-   hides the [data-section] cards, so a swap never undoes it. */
+   * The tab strip (util.js initTabs): each tab is its own address, ?tab=.
+   * The Settings tab's form: auto-rule-modal.js draws the rule's settings as a Settings list
+     into #rule-settings from the data-dialog on #rule-notices, which arrives with the swap.
+   * History's filter chips and "Show more" are the shared history filter
+     (util.js::bindHistoryChips over app/history_filter.py): links to this page with ?hist=
+     and ?shown=, swapped in place on a plain click. */
 (() => {
   const CFG = window.RULE_CONFIG || {};
-  const PHONE = MOBILE_MQ;  // util.js's one breakpoint
-  // Read from the status bar each time: a swap replaces it with the rule as it is now.
-  const bar = () => document.getElementById('rule-actionbar');
+  // Read from the notices region each time: a swap replaces it with the rule as it is now.
+  const bar = () => document.getElementById('rule-notices');
   const dialog = () => JSON.parse(bar().dataset.dialog);
   const rule = () => {
     const d = dialog();
     return { id: d.id, name: d.name, scheduled: Number(bar().dataset.scheduled) || 0 };
   };
 
-  function drawSettings() {
-    const host = document.getElementById('rule-setbar');
-    if (!host) return;
-    renderSettingChips(host, JSON.parse(host.dataset.items || '[]'),
-                       { phone: PHONE.matches, act: 'edit' });
+  function showTab(id) {
+    document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
   }
 
-  /* After an action. A failed re-render still leaves the action done, so it falls back to
-     a full load rather than leaving the page showing the rule as it was. */
+  function wireTabs() {
+    const strip = document.getElementById('rule-tabs');
+    if (!strip) return;
+    const current = (strip.querySelector('.tab.active') || {}).dataset;
+    initTabs(strip, { param: 'tab', onSelect: (id) => showTab(id) });
+    if (current) showTab(current.tab);
+  }
+
+  function drawSettings() {
+    const host = document.getElementById('rule-settings');
+    if (!host) return;
+    openAutoRuleModal({
+      host, rule: dialog(), apiBase: CFG.apiBase,
+      profiles: CFG.profiles, defaultCap: CFG.defaultCap, phrases: CFG.phrases,
+      sportsLeagues: CFG.sportsLeagues, sportsUrl: CFG.sportsUrl, onSaved: refresh,
+    });
+  }
+
+  /* After an action. A failed re-render still leaves the action done, so it falls back to a
+     full load rather than leaving the page showing the rule as it was. */
   async function refresh() {
     try {
-      await swapFromServer(['.gd-head', '.gd-statezone', '#rule-sections']);
+      await swapFromServer(['.page-head', '#rule-notices', '#rule-panels']);
     } catch (e) {
       window.location.reload();
       return;
     }
+    wireTabs();
     drawSettings();
   }
-
-  const sectionLayout = initSectionLayout({
-    config: { sections: CFG.sections, sectionPref: CFG.sectionPref },
-    saveUrl: `/api/user-prefs/${CFG.sectionsPrefKey}`,
-    names: CFG.sectionNames || {},
-    note: 'The title, status bar and warning banners always show. The same layout applies to every rule.',
-  });
 
   bindHistoryChips('#rule-history');
 
@@ -62,20 +66,13 @@
     if (name === 'pause') autoRulePause(rule(), CFG, refresh);
     else if (name === 'resume') autoRuleResume(rule(), CFG, refresh);
     else if (name === 'check') autoRuleCheck(rule(), CFG, refresh);
-    else if (name === 'sections') sectionLayout.open();
     else if (name === 'delete') {
       openAutoRuleDelete(rule(), CFG, () => {
         window.location.href = CFG.rulesUrl;  // nav-ok: the rule this page showed is gone
       });
-    } else if (name === 'edit') {
-      openAutoRuleModal({
-        rule: dialog(), focus: act.dataset.focus, apiBase: CFG.apiBase,
-        profiles: CFG.profiles, defaultCap: CFG.defaultCap, phrases: CFG.phrases,
-        sportsLeagues: CFG.sportsLeagues, sportsUrl: CFG.sportsUrl, onSaved: refresh,
-      });
     }
   });
 
-  if (PHONE.addEventListener) PHONE.addEventListener('change', drawSettings);
+  wireTabs();
   drawSettings();
 })();

@@ -144,7 +144,6 @@ class MotorsportPageTests(_PageCase):
         self.assertIn('Expected races', page)
         self.assertIn('<th>Race</th>', page)
         self.assertNotIn('Expected games', page)
-        self.assertIn('"games": "Expected races"', page)
         alert = Alert.query.filter_by(alert_type=AUTO_RULE_GAME_UNLISTED, dismissed_at=None).one()
         self.assertIn('has a race with nothing to record it from', alert.title)
         self.assertNotRegex(alert.body, _GAME)

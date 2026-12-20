@@ -296,7 +296,6 @@ class AboutRowTests(unittest.TestCase):
         self.assertEqual((run['first']['league'], run['first']['team']), ('3', '101'))
         self.assertEqual(run['first']['teams'],
                          [['', 'All its games'], ['101', 'Harborview Gulls'], ['102', 'Ironvale Bears']])
-        self.assertEqual(run['first']['focused'], 'ar-league', 'the About chip lands on the league')
         self.assertTrue(run['first']['channels_checked'])
         body = run['sent'][0]['body']
         self.assertEqual((body['sports_league_id'], body['sports_team_tsdb_id'], body['sports_skip_replays'],
