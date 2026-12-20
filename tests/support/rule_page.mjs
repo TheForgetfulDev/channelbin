@@ -81,73 +81,85 @@ const settle = async (w) => {
 const $ = (w, sel) => w.document.querySelector(sel);
 const $$ = (w, sel) => Array.from(w.document.querySelectorAll(sel));
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
-const dialog = (w) => $$(w, '.modal').find((m) => m.querySelector('#ar-name')) || null;
 const done = (c, extra = {}) => Object.assign({
   sent: c.w.SENT, toasts: c.w.TOASTS, swapped: c.w.SWAPPED, errors: c.errors,
 }, extra);
 
 const out = {};
+const host = (c) => $(c.w, '#rule-settings');
 {
   const c = boot();
-  const host = $(c.w, '#rule-setbar');
-  out.desktop = {
-    setbar_class: host.className,
-    chips: $$(c.w, '#rule-setbar .gd-chip').map((b) => [
-      text(b.querySelector('.gd-chip-lbl')), text(b.querySelector('.gd-chip-val')), b.dataset.focus]),
+  const h = host(c);
+  out.form = {
+    host_class: h.className,
+    view: h.dataset.view,
+    tier_buttons: $$(c.w, '#rule-settings [data-tier-set]').map((b) => [b.dataset.tierSet, b.className.includes('on')]),
+    rows: $$(c.w, '#rule-settings .frow').map((r) => [text(r.querySelector('.fl-name')), r.dataset.tier]),
+    save: text($(c.w, '#rule-settings [data-ar-save]')),
+    note: text($(c.w, '#rule-settings .set-note span')),
+    errors: c.errors,
+  };
+  $(c.w, '#rule-settings [data-tier-set="advanced"]').click();
+  out.advanced = { view: h.dataset.view, note: text($(c.w, '#rule-settings .set-note span')),
+                   buttons: $$(c.w, '#rule-settings [data-tier-set]').map((b) => [b.dataset.tierSet, b.className.includes('on')]),
+                   errors: c.errors };
+}
+{
+  const c = boot();
+  const panel = (id) => !$(c.w, `[data-tab-panel="${id}"]`).hidden;
+  const before = ['coming', 'history', 'settings'].map(panel);
+  $(c.w, '#rule-tabs [data-tab="history"]').click();
+  await settle(c.w);
+  out.tabs = {
+    before, after: ['coming', 'history', 'settings'].map(panel),
+    address_bar: c.w.location.pathname + c.w.location.search,
+    active: $$(c.w, '#rule-tabs .tab.active').map((t) => t.dataset.tab),
     errors: c.errors,
   };
 }
 {
-  const c = boot({ width: 375 });
-  out.phone = { setbar_class: $(c.w, '#rule-setbar').className,
-                rows: $$(c.w, '#rule-setbar .srow-act').length, errors: c.errors };
-}
-for (const focus of ['profile', 'repeats', 'limit', 'cap']) {
-  const c = boot();
-  $(c.w, `#rule-setbar [data-focus="${focus}"]`).click();
-  const m = dialog(c.w);
-  out[`chip_${focus}`] = { title: text(m.querySelector('.modal-head h2')),
-                           focused: c.w.document.activeElement.id, errors: c.errors };
-}
-{
   const c = boot({ answers: { [`PUT /api/auto-rules/${RID}`]: { success: true, evaluation: EV } } });
-  $(c.w, '[data-section="settings"] [data-act="edit"]').click();
-  const m = dialog(c.w);
+  const h = host(c);
   const prefill = {
-    name: m.querySelector('#ar-name').value,
-    limit_count: m.querySelector('#ar-limit-count').value,
-    limit_hours: m.querySelector('#ar-limit-hours').value,
-    cap: m.querySelector('#ar-cap').value,
-    repeats: m.querySelector('#ar-repeats').checked,
+    name: h.querySelector('#ar-name').value,
+    limit_count: h.querySelector('#ar-limit-count').value,
+    limit_hours: h.querySelector('#ar-limit-hours').value,
+    cap: h.querySelector('#ar-cap').value,
+    repeats: h.querySelector('#ar-repeats').checked,
   };
-  const footer = Array.from(m.querySelectorAll('.modal-foot .btn')).map((b) => [b.textContent, b.className]);
-  m.querySelector('#ar-cap').value = '4';
-  m.querySelector('.modal-foot .btn-primary').click();
+  h.querySelector('#ar-cap').value = '4';
+  h.querySelector('[data-ar-save]').click();
   await settle(c.w);
-  out.edit_save = done(c, { prefill, footer });
+  out.edit_save = done(c, { prefill });
 }
 {
   const c = boot({ answers: { [`PUT /api/auto-rules/${RID}`]: { success: true, evaluation: null } } });
-  $(c.w, '[data-section="settings"] [data-act="edit"]').click();
-  dialog(c.w).querySelector('.modal-foot .btn-primary').click();
+  host(c).querySelector('[data-ar-save]').click();
   await settle(c.w);
   out.edit_paused = done(c);
 }
 {
+  const c = boot();
+  host(c).querySelector('#ar-name').value = '';
+  host(c).querySelector('[data-ar-save]').click();
+  await settle(c.w);
+  out.edit_blank = done(c, { error: text(host(c).querySelector('#ar-err')), shown: !host(c).querySelector('#ar-err').hidden });
+}
+{
   const c = boot({ answers: { [`POST /api/auto-rules/${RID}/pause`]: { success: true } } });
-  $(c.w, '#rule-actionbar [data-act="pause"]').click();
+  $(c.w, '.ph-acts [data-act="pause"]').click();
   await settle(c.w);
   out.pause = done(c);
 }
 {
   const c = boot({ answers: { [`POST /api/auto-rules/${RID}/check`]: { success: true, evaluation: EV } } });
-  $(c.w, '[data-section="checks"] [data-act="check"]').click();
+  $(c.w, '#rule-checks [data-act="check"]').click();
   await settle(c.w);
   out.check = done(c);
 }
 {
   const c = boot({ answers: { [`DELETE /api/auto-rules/${RID}`]: { success: true, cancelled: 0, kept: 0 } } });
-  $(c.w, '#rule-actionbar [data-act="delete"]').click();
+  $(c.w, '.ph-acts [data-act="delete"]').click();
   $$(c.w, '.modal .modal-foot .btn-danger').pop().click();
   await settle(c.w);
   const navigated = c.errors.some((e) => /navigation/i.test(e));
@@ -172,16 +184,5 @@ for (const focus of ['profile', 'repeats', 'limit', 'cap']) {
   // Left to the browser, which jsdom cannot be: the link's own navigation is what it tries.
   out.hist_newtab = { fetched: c.fetched, prevented: ev.defaultPrevented,
                       errors: c.errors.filter((e) => !/navigation/i.test(e)) };
-}
-{
-  const c = boot();
-  $(c.w, '#rule-actionbar [data-act="sections"]').click();
-  const m = $$(c.w, '.modal').pop();
-  out.sections = {
-    title: text(m.querySelector('.modal-head h2')),
-    rows: Array.from(m.querySelectorAll('.seclayout-row label')).map(text),
-    text: text(m.querySelector('.modal-body')),
-    errors: c.errors,
-  };
 }
 process.stdout.write(JSON.stringify(out));

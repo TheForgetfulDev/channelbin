@@ -1,24 +1,22 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_about %}
 {% import "_macros.html" as m %}
-{% block title %}Auto-record rules - ChannelBin{% endblock %}
-
-{#  Auto-record rules (DESIGN-autoschedule.md §8, mockup 42, dev/changelog/1189). The list is
-    the recordings list's card-table hybrid; a row opens the rule's own page, and its kebab
-    holds the same actions as that page. Every value comes from
-    auto_rules_view.list_context(), a fixed number of queries however many rules there are.
-
-    `.page-head` and #rules-body are the two regions static/js/rules.js swaps for a fresh
-    render after an action, so the count, the row and the empty state follow it. #}
+{% block title %}Auto-record - ChannelBin{% endblock %}
 
 {% block content %}
-{% set head_extra %}<span class="sub">{{ rules | length }} rule{{ '' if rules | length == 1 else 's' }}{% if rules %} &middot; {{ scheduled_total }} recording{{ '' if scheduled_total == 1 else 's' }} scheduled{% endif %}</span>{% endset %}
-{% call m.page_head('Auto-record rules', extra=head_extra) %}
-  <a class="btn btn-primary" href="{{ page_config.newRuleUrl }}">+ New rule</a>
-  {% call page_about('Auto-record rules') %}
+{#  Auto-record (DESIGN-autoschedule.md §8; rebuilt from mockup 100, design/standard.md 4.8, 4.9):
+    big numbers, the guide line, then one band row a rule. A row opens its rule's page and its
+    menu holds the same actions as that page. Every value comes from
+    auto_rules_view.list_context(), a fixed number of queries however many rules there are.
+    `.page-head` and #rules-body are the two regions static/js/rules.js swaps for a fresh render
+    after an action, so the numbers, the row and the empty state follow it. #}
+{% call m.page_head('Auto-record', lede='Saved searches that record whatever they find, as the guide fills in.') %}
+  <a class="btn btn-primary" href="{{ page_config.newRuleUrl }}">{{ icon('add') }}New rule</a>
+  {% call page_about('Auto-record') %}
     A rule is a saved Programs search that records whatever it finds. Each upcoming program it
     matches is scheduled once as an ordinary recording, now and again whenever the guide
-    refreshes, so a weekly event gets recorded without coming back to schedule it.
+    refreshes, so a weekly event gets recorded without coming back to schedule it. Repeats and
+    anything past its cap are left out, and its page says why.
   {% endcall %}
 {% endcall %}
 
@@ -35,49 +33,59 @@
   {% endif %}
 </div>
 
-{% if not rules %}
-<div class="empty-state">
-  <p><strong>No rules yet</strong></p>
-  <p class="text-muted small">
-    A rule starts as a Programs search for what you want recorded - a series, a sport, a
-    team. The search becomes the rule, so what the search shows is exactly what the rule
-    will record.
-  </p>
-  <a class="btn btn-primary" href="{{ page_config.newRuleUrl }}">+ New rule</a>
+{% set n_on = rules | selectattr('enabled') | list | length %}
+{% set attention = rules | selectattr('state', 'in', ['broken', 'cap']) | list %}
+<div class="stat-row" id="rules-stats">
+  <div class="mtile">{{ m.icon_tile('nav-auto-record', 'blue') }}<div class="m-k">Rules</div><div class="m-v">{{ rules | length }}</div><div class="m-s">{{ n_on }} on &middot; {{ rules | length - n_on }} paused</div></div>
+  <div class="mtile">{{ m.icon_tile('recordings', 'green') }}<div class="m-k">Scheduled by rules</div><div class="m-v">{{ scheduled_total }}</div><div class="m-s">{{ 'not started yet' if scheduled_total else 'nothing waiting' }}</div></div>
+  <div class="mtile{{ ' warn' if attention }}">{{ m.icon_tile('warning', 'rose') }}<div class="m-k">Needs attention</div><div class="m-v">{{ attention | length if attention else 'All clear' }}</div><div class="m-s">{{ (attention | map(attribute='badge') | map('last') | map('lower') | unique | join(' &middot; ') | safe) if attention else 'every rule can run' }}</div></div>
 </div>
-{% else %}
-<div class="rl-list">
-  <div class="list-head">
-    <span>Rule</span><span>Status</span><span>Next recording</span>
-    <span class="num tip-plain" data-tip="Scheduled.&#10;Recordings this rule has scheduled that have not started yet.">Scheduled</span>
-    <span>Last checked</span><span></span>
+
+<section class="card band-list" id="rl-list">
+  <div class="card-head"><h2>{{ m.icon_tile('nav-auto-record', 'blue') }}Rules{% if rules %} <span class="cnt">{{ rules | length }}</span>{% endif %}</h2></div>
+  {% if not rules %}
+  <div class="card-body">
+    <div class="empty-state">
+      {{ m.icon_tile('nav-auto-record', 'blue') }}
+      <b>No rules yet</b>
+      <span>A rule starts as a Programs search for what you want recorded: a series, a sport, a team. The search becomes the rule, so what the search shows is exactly what the rule will record.</span>
+      <div class="es-act"><a class="btn btn-primary" href="{{ page_config.newRuleUrl }}">{{ icon('add') }}New rule</a></div>
+    </div>
   </div>
-  <div class="rows">
+  {% else %}
+  <div class="toolbar list-bar">
+    <span class="search-wrap"><input class="search" id="rl-q" type="search" placeholder="Find a rule" aria-label="Find a rule"></span>
+    <div class="chips" id="rl-chips">
+      <button type="button" class="chip active" data-rl-chip="all">All <span class="chip-n">{{ rules | length }}</span></button>
+      <button type="button" class="chip" data-rl-chip="on">On <span class="chip-n">{{ n_on }}</span></button>
+      <button type="button" class="chip" data-rl-chip="paused">Paused <span class="chip-n">{{ rules | length - n_on }}</span></button>
+    </div>
+  </div>
+  <div data-section>
     {% for r in rules %}
-    <div class="row {{ r.edge }}" data-rule="{{ r.id }}" data-name="{{ r.name }}"
+    <div class="band-row rl-row{{ '' if r.enabled else ' of-off' }}" data-rule="{{ r.id }}" data-name="{{ r.name }}"
          data-enabled="{{ 1 if r.enabled else 0 }}" data-scheduled="{{ r.scheduled }}"
-         data-href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}"
-         data-dialog="{{ r.dialog | tojson | forceescape }}">
-      <span class="rl-title">
-        <a class="rl-name" href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}">{{ r.name }}</a>
-        <span class="rl-sum tip-plain" data-tip="{{ r.search_tip }}">{{ r.summary }}</span>
-      </span>
-      <span class="rl-status"><span class="badge {{ r.badge[0] }} tip-plain" data-tip="{{ r.badge_tip }}">{{ r.badge[1] }}</span></span>
-      <span class="rl-cell rl-next">
+         data-href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}">
+      <div class="row-lead">{{ m.icon_tile('nav-auto-record', r.tone) }}</div>
+      <div class="row-main">
+        <div class="row-name"><a class="rl-name" href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}">{{ r.name }}</a></div>
+        <div class="row-sub"><span class="tip-plain" data-tip="{{ r.search_tip }}">{{ r.summary }}</span></div>
+        {% if r.problems %}<div class="row-note warn"><span>Its last check could not schedule everything</span></div>{% endif %}
+      </div>
+      <div class="row-check pc-desk">
         {% if r.next.day %}
-        <span class="day">{{ r.next.day }}</span> {{ r.next.time }}
-        <span class="sub">{{ r.next.sub }}</span>
-        {% if r.next.warned %}<span class="warnline">Scheduled with a warning</span>{% endif %}
+        <div class="row-check-line"><span class="row-check-n">{{ r.next.day }} {{ r.next.time }}</span></div>
+        <div class="row-check-when"><span>{{ r.next.sub }}</span></div>
+        {% if r.next.warned %}<div class="row-note warn"><span>Scheduled with a warning</span></div>{% endif %}
         {% else %}
-        {{ r.next.head }}<span class="sub">{{ r.next.sub }}</span>
+        <div class="row-check-line"><span class="row-check-n">{{ r.next.head }}</span></div>
+        <div class="row-check-when"><span>{{ r.next.sub }}</span></div>
         {% endif %}
-        {% if r.problems %}<span class="warnline">Its last check could not schedule everything</span>{% endif %}
-      </span>
-      <span class="rl-meta">
-        <span class="rl-num"><span class="rl-k">Scheduled</span>{% if r.scheduled %}{{ r.scheduled }}{% else %}<span class="zero">0</span>{% endif %}</span>
-        <span class="rl-cell"{% if r.checked_at %} data-tip="Last checked {{ r.checked_at }}."{% endif %}><span class="rl-k">Checked</span>{{ r.checked }}</span>
-      </span>
-      <span class="c-actions">
+      </div>
+      <div class="row-chips pc-only">{{ m.status_badge(r.badge[0], r.badge[1]) }}<span class="row-chip-n">{{ (r.next.day ~ ' ' ~ r.next.time) if r.next.day else r.next.head }}</span></div>
+      <div class="row-acts">
+        <span class="row-chip-n pc-desk tip-plain" data-tip="Scheduled.&#10;Recordings this rule has scheduled that have not started yet.">{{ r.scheduled }} scheduled</span>
+        <span class="pc-desk">{{ m.status_badge(r.badge[0], r.badge[1], tip=r.badge_tip) }}</span>
         <span class="menu-wrap">
           <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ r.name }}">{{ icon('more') }}</button>
           <div class="menu pop-left">
@@ -87,19 +95,19 @@
             <button class="menu-item" data-act="resume">Resume</button>
             {% endif %}
             <a class="menu-item" href="{{ r.edit_search_url }}">Edit search</a>
-            <button class="menu-item" data-act="edit">Edit settings&hellip;</button>
+            <a class="menu-item" href="{{ url_for('auto_rules.rule_page', rule_id=r.id, tab='settings') }}">Edit settings&hellip;</a>
             <a class="menu-item" href="{{ r.search_url }}">Open search</a>
             <button class="menu-item" data-act="check"{{ '' if r.enabled else ' disabled' }}>Check now</button>
             <div class="sep"></div>
             <button class="menu-item danger" data-act="delete">Delete rule</button>
           </div>
         </span>
-      </span>
+      </div>
     </div>
     {% endfor %}
   </div>
-</div>
-{% endif %}
+  {% endif %}
+</section>
 </div>
 {% endblock %}
 

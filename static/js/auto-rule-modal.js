@@ -97,18 +97,16 @@ function autoRuleNumber(raw) {
 
 const _arCount = (n, one, many) => `${nf(n)} ${n === 1 ? one : many}`;
 
-/* The edit dialog's field to land on when a Settings chip opened it. */
-const AUTO_RULE_FOCUS = {
-  name: '#ar-name', profile: '#ar-profile', repeats: '#ar-repeats',
-  limit: '#ar-limit-count', cap: '#ar-cap',
-  sports: '#ar-league', 'sports-replays': '#ar-sports-replays', 'sports-channels': '#ar-sports-channels',
-  'sports-sessions': '#ar-sports-sessions',
-};
+/* A form row on a rule's Settings tab: the same call fieldRow takes in the dialog, drawn as
+   a Settings list row (design/standard.md 4.14). */
+function autoRuleSettingRow(o) {
+  return settingRow({ tier: o.tier || 'basic', label: o.label, desc: o.meta, control: o.control });
+}
 
 /* The About row and Skip game replays (DESIGN-sports-data.md 10, dev/changelog/1490), or '' when
    the page offers no league list. `leagues` is auto_rules_sports.dialog_leagues(): only leagues
    already on Sports, with the teams their stored games name. */
-function autoRuleSportsRows(leagues, rule, sportsUrl) {
+function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
   if (!Array.isArray(leagues)) return '';
   const leagueId = rule ? rule.sports_league_id : null;
   const teamId = rule ? rule.sports_team_tsdb_id : null;
@@ -119,8 +117,8 @@ function autoRuleSportsRows(leagues, rule, sportsUrl) {
   const sessions = on && (!!(league && league.sessions) || !!rule.sports_sessions);
   const link = sportsUrl ? `<a href="${escHtml(sportsUrl)}">Sports</a>` : 'Sports';
   const none = leagues.length ? '' : ` No league is on ${link} yet; add one there first.`;
-  return fieldRow({
-    label: 'About', stack: true,
+  return row({
+    label: 'About', stack: true, tier: 'advanced',
     meta: `Optional: a league, or one team in it, from ${link}. The rule then shows the games it `
       + 'expects, says when one is not in the guide yet, records each game once, and can skip game '
       + 'replays. Naming one follows it on Sports for as long as the rule names it. It does '
@@ -131,23 +129,23 @@ function autoRuleSportsRows(leagues, rule, sportsUrl) {
       + '</select>'
       + `<select id="ar-team" aria-label="Team"${on ? '' : ' disabled'}>${autoRuleTeamOptions(league, teamId, rule && rule.sports_team_name)}</select>`
       + '</div>',
-  }) + fieldRow({
-    label: 'Skip game replays',
+  }) + row({
+    label: 'Skip game replays', tier: 'advanced',
     meta: 'Leaves out a listing TheSportsDB matched as a replay while the game\'s first airing is '
       + 'scheduled or recorded, by this rule or any other way. A listing whose airing is in doubt is '
       + 'never left out, and if the first airing fails, its replay is recorded.',
     control: `<label class="switch"><input type="checkbox" id="ar-sports-replays"${on && rule.sports_skip_replays ? ' checked' : ''}${on ? '' : ' disabled'}>`
       + '<span class="knob"></span></label>',
-  }) + fieldRow({
-    label: 'Record from event channels',
+  }) + row({
+    label: 'Record from event channels', tier: 'advanced',
     meta: 'When the guide has no listing of one of its games at all, records it from a channel whose '
       + 'name names it, such as "NFL | 06 - 1pm Browns at Saints". Only a strong match, and only when '
       + 'the name or TheSportsDB gives a start ChannelBin can stand behind. The search\'s account, day '
       + 'and time filters apply to these channels; its text, tag, group, category and length filters do not.',
     control: `<label class="switch"><input type="checkbox" id="ar-sports-channels"${on && rule.sports_event_channels ? ' checked' : ''}${on ? '' : ' disabled'}>`
       + '<span class="knob"></span></label>',
-  }) + fieldRow({
-    label: 'Practice and qualifying',
+  }) + row({
+    label: 'Practice and qualifying', tier: 'advanced',
     meta: 'Counts practice, qualifying and shootouts among this rule\'s events, for a series TheSportsDB '
       + 'lists them for, such as Formula 1. A sprint is a race and always counts. When this is off, a '
       + 'session the search finds is still recorded, but the rule does not list it as expected or alert '
@@ -166,6 +164,31 @@ function autoRuleTeamOptions(league, teamId, teamName) {
     + teams.map((t) => `<option value="${t.id}"${t.id === teamId ? ' selected' : ''}>${escHtml(t.name)}</option>`).join('');
 }
 
+/* The rule form as a Settings list on a rule's page: Basic and Advanced under the tier bar, the
+   form's own rows, then Save. `onSave` is the form's submit. The page swaps the whole tab after
+   an action, which draws the list afresh on Basic with the rule as saved. */
+function drawAutoRuleSettings(host, body, onSave) {
+  const view = host.dataset.view === 'advanced' ? 'advanced' : 'basic';
+  host.dataset.view = view;
+  host.classList.add('setlist');
+  const nAdv = body.querySelectorAll('.frow[data-tier="advanced"]').length;
+  host.innerHTML = settingsTierBar(view, nAdv);
+  host.append(body);
+  const bar = document.createElement('div');
+  bar.className = 'set-savebar';
+  bar.innerHTML = '<button type="button" class="btn btn-primary" data-ar-save>Save</button>';
+  host.append(bar);
+  bar.querySelector('[data-ar-save]').addEventListener('click', onSave);
+  if (host.tierWired) return;
+  host.tierWired = true;
+  host.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tier-set]');
+    if (!t) return;
+    host.dataset.view = t.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+    host.querySelector('.set-note').outerHTML = settingsTierBar(host.dataset.view, nAdv);
+  });
+}
+
 /**
  * The rule dialog. Create, from a Programs search:
  *   search      - the search's canonical query string (channel-search.js snapshot())
@@ -178,7 +201,8 @@ function autoRuleTeamOptions(league, teamId, teamName) {
  *   rule        - auto_rules_view.dialog_data(): {id, name, profile_id, skip_repeats,
  *                 limit_count, limit_window_hours, max_upcoming, search_lines,
  *                 edit_search_url}
- *   focus       - which field to land on (AUTO_RULE_FOCUS), from the chip that opened it
+ *   host        - an element to draw the form into as a Settings list, with its own Save, in
+ *                 place of the dialog (a rule's Settings tab); the same fields and the same save
  *   apiBase     - /api/auto-rules/ (PUT apiBase + id)
  * Both:
  *   profiles    - [{id, name}] every recording profile
@@ -189,6 +213,8 @@ function autoRuleTeamOptions(league, teamId, teamName) {
 function openAutoRuleModal(opts) {
   const rule = opts.rule || null;
   const edit = !!rule;
+  const inline = !!opts.host;
+  const row = inline ? autoRuleSettingRow : fieldRow;
   const cap = Number(opts.defaultCap) || 0;
   const capDefault = cap ? `the default of ${nf(cap)}` : 'the default, which is no cap';
   const numberValue = (v) => (v === null || v === undefined ? '' : escHtml(String(v)));
@@ -202,13 +228,13 @@ function openAutoRuleModal(opts) {
       'past the cap are left out and listed on the rule\'s page with the reason. Open the ' +
       'rule\'s search from there at any time to see exactly what it matches.' +
       (opts.summary ? ` Search: ${escHtml(opts.summary)}.` : '') + '</p>') +
-    fieldRow({
-      label: 'Name', stack: true,
+    row({
+      label: 'Name', stack: true, tier: 'basic',
       meta: 'How the rule is listed on the Rules page.',
       control: `<input type="text" id="ar-name" maxlength="255" value="${escHtml(edit ? rule.name : (opts.name || ''))}">`,
     }) +
-    (edit ? fieldRow({
-      label: 'Search', stack: true,
+    (edit ? row({
+      label: 'Search', stack: true, tier: 'basic',
       meta: 'What the rule records. The search is the rule.',
       control: '<div class="ar-searchbox"><div class="statlist rl-search-lines">' +
         (rule.search_lines || []).map(([k, v]) => `<div class="srow"><span class="sk">${escHtml(k)}</span>` +
@@ -217,10 +243,9 @@ function openAutoRuleModal(opts) {
         'search loaded.</span>' +
         `<a class="btn btn-sm" href="${escHtml(rule.edit_search_url || '')}">Edit search ${icon('forward')}</a></div></div>`,
     }) : '') +
-    autoRuleSportsRows(opts.sportsLeagues, rule, opts.sportsUrl) +
-    fieldRow({
+    row({
       // Stacked: the 220px control column cut "Each showing's default profile" short.
-      label: 'Recording profile', stack: true,
+      label: 'Recording profile', stack: true, tier: 'basic',
       meta: 'Its padding is what keeps a program that runs long. Each showing\'s default is ' +
         'the profile its own Record button would pick.',
       control: '<select id="ar-profile"><option value="">Each showing\'s default profile</option>' +
@@ -228,16 +253,16 @@ function openAutoRuleModal(opts) {
           `${edit && p.id === rule.profile_id ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
         '</select>',
     }) +
-    fieldRow({
-      label: 'Skip repeats',
+    row({
+      label: 'Skip repeats', tier: 'basic',
       meta: 'A showing whose title AND episode title both match an earlier airing that was ' +
         'already recorded is skipped. Showings without an episode title are never skipped ' +
         'as repeats.',
       control: `<label class="switch"><input type="checkbox" id="ar-repeats"${!edit || rule.skip_repeats ? ' checked' : ''}>` +
         '<span class="knob"></span></label>',
     }) +
-    fieldRow({
-      label: 'Limit', stack: true,
+    row({
+      label: 'Limit', stack: true, tier: 'advanced',
       meta: 'Optional - set both numbers or neither. The window is measured on start times, ' +
         'so it must be shorter than the shortest real gap between two events: a weekly ' +
         'event does not start at the same hour every week. For most series, leave it empty ' +
@@ -248,13 +273,14 @@ function openAutoRuleModal(opts) {
         `<input type="number" id="ar-limit-hours" min="1" step="1" inputmode="numeric" aria-label="Within how many hours" value="${edit ? numberValue(rule.limit_window_hours) : ''}">` +
         ' hours</div>',
     }) +
-    fieldRow({
-      label: 'Cap on scheduled recordings',
+    row({
+      label: 'Cap on scheduled recordings', tier: 'advanced',
       meta: 'The most recordings this rule may have scheduled at once; showings past it wait ' +
         `until earlier ones finish. Empty uses ${capDefault}; 0 means no cap.`,
       control: '<input type="number" id="ar-cap" min="0" step="1" inputmode="numeric" ' +
         `placeholder="${cap ? `Default (${nf(cap)})` : 'Default (no cap)'}" value="${edit ? numberValue(rule.max_upcoming) : ''}">`,
     }) +
+    autoRuleSportsRows(opts.sportsLeagues, rule, opts.sportsUrl, row) +
     (edit ? '<p class="card-note">Saving keeps every recording this rule already scheduled, even ' +
       'one the new settings would not pick, and judges the showings it skipped again.</p>' : '');
 
@@ -266,15 +292,23 @@ function openAutoRuleModal(opts) {
   };
   const verb = edit ? 'Save' : 'Create rule';
 
-  const modal = buildModal({
-    title: edit ? 'Edit rule' : 'Create rule from this search',
-    body,
-    footer: [
-      { label: 'Cancel', class: 'btn', onClick: (c) => c() },
-      { label: verb, class: 'btn btn-primary', onClick: () => { submit(); return false; } },
-    ],
-  });
-  const submitBtn = modal.querySelector('.modal-foot .btn-primary');
+  let modal = null;
+  let submitBtn;
+  if (inline) {
+    drawAutoRuleSettings(opts.host, body, () => submit());
+    submitBtn = opts.host.querySelector('[data-ar-save]');
+  } else {
+    modal = buildModal({
+      title: edit ? 'Edit rule' : 'Create rule from this search',
+      body,
+      footer: [
+        { label: 'Cancel', class: 'btn', onClick: (c) => c() },
+        { label: verb, class: 'btn btn-primary', onClick: () => { submit(); return false; } },
+      ],
+    });
+    submitBtn = modal.querySelector('.modal-foot .btn-primary');
+  }
+  const closeUi = () => { if (modal) modal.closeModal(); };
 
   const read = () => Object.assign(edit ? {} : { search: opts.search || '' }, {
     name: $('#ar-name').value.trim(),
@@ -333,14 +367,14 @@ function openAutoRuleModal(opts) {
       // event channels, naming another league - are saved only once the person says what
       // becomes of them, as a changed search's are (dev/changelog/1491).
       if (edit && e.status === 409 && e.data && e.data.unmatched) {
-        modal.closeModal();
+        closeUi();
         openAutoRuleUnmatched({ ruleName: payload.name, data: e.data, save: put, onSaved: saved });
         return;
       }
       fail(e.message || 'The rule could not be saved.');
       return;
     }
-    modal.closeModal();
+    closeUi();
     saved(res);
   }
 
@@ -366,7 +400,8 @@ function openAutoRuleModal(opts) {
     if (opts.onSaved) opts.onSaved(res);
   }
 
-  const first = $(edit ? (AUTO_RULE_FOCUS[opts.focus] || '#ar-name') : '#ar-name');
+  if (inline) return null;
+  const first = $('#ar-name');
   first.focus();
   if (first.select && first.type !== 'checkbox' && first.tagName !== 'SELECT') first.select();
   return modal;

@@ -7,7 +7,7 @@ produced it: mockup 42 and DESIGN-autoschedule.md §8 for what it must say, DESI
   * The list is the recordings list's card-table hybrid (.list-head + .rows .row) inside the
     named .rl-list container, one row per rule, each opening its rule's page.
   * Each row says what the rule is doing: one state badge (On, At its cap, Not running,
-    Paused, Not checked) with the matching row edge, the next recording or why there is none,
+    Paused, Not checked) with the icon tone, the next recording or why there is none,
     how many recordings it holds scheduled and when it was last checked. A check that ran but
     could not place a showing is a warning line on a running rule, never "Not running".
   * The kebab offers the same actions as the rule's page: Pause or Resume, Edit search (the
@@ -71,10 +71,10 @@ def _text(fragment):
 
 def _rows(html):
     """{rule id: the row's markup}, each row cut at the next row or the list's end."""
-    body = html.split('<div class="rows">')[1]
-    parts = re.split(r'(?=<div class="row )', body)
+    body = html.split('id="rl-list"')[1]
+    parts = re.split(r'(?=<div class="band-row rl-row)', body)
     return {int(re.search(r'data-rule="(\d+)"', p).group(1)): p
-            for p in parts if p.startswith('<div class="row ')}
+            for p in parts if p.startswith('<div class="band-row rl-row')}
 
 
 def make_rule(name, search=SEARCH, **settings):
@@ -140,28 +140,27 @@ class EmptyPageTests(_Base):
         super().setUp()
         self.html = self.get()
 
-    def test_one_h1_with_the_count(self):
+    def test_one_h1_named_auto_record(self):
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
-        self.assertEqual(len(h1s), 1)
-        self.assertIn('Auto-record rules', h1s[0])
-        self.assertIn('0 rules', h1s[0])
+        self.assertEqual([_text(h) for h in h1s], ['Auto-record'])
 
     def test_new_rule_is_the_primary_action_and_opens_the_new_rule_errand(self):
-        """DESIGN.md 4: a list page's primary action sits top-right of the header. The URL
-        comes from airing_search_url(), never a hand-typed query string."""
+        """A list page's primary action sits top-right of the header. The URL comes from
+        airing_search_url(), never a hand-typed query string."""
         url = self.new_rule_url()
         self.assertIn('grain=airings', url)
         self.assertIn('rule=new', url)
         head = self.html.split('<div class="page-head">')[1].split('data-about-open')[0]
-        self.assertIn(f'<a class="btn btn-primary" href="{url}">+ New rule</a>', _unescaped(head))
+        self.assertRegex(_unescaped(head), re.escape(f'<a class="btn btn-primary" href="{url}">') + r'.*?New rule</a>')
 
     def test_the_empty_state_carries_the_same_action(self):
         """DESIGN.md 3.14: an empty state with an action carries it."""
-        state = self.html.split('<div class="empty-state">')[1].split('</div>')[0]
+        state = self.html.split('<div class="empty-state">')[1].split('</section>')[0]
         self.assertIn('No rules yet', state)
         self.assertIn('Programs search', state)
-        self.assertIn(f'href="{self.new_rule_url()}">+ New rule</a>', _unescaped(state))
-        self.assertNotIn('class="rl-list"', self.html)
+        self.assertIn(f'href="{self.new_rule_url()}"', _unescaped(state))
+        self.assertNotIn('rl-row', self.html)
+        self.assertNotIn('list-bar', self.html)
 
     def test_the_guide_strip_shows_with_no_rules(self):
         self.assertIn('id="rules-guide"', self.html)
@@ -201,26 +200,30 @@ class ListPageTests(_Base):
         self.html = self.get()
         self.rows = _rows(self.html)
 
-    def test_one_h1_with_the_counts(self):
-        h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
-        self.assertEqual(len(h1s), 1)
-        self.assertIn('6 rules', h1s[0])
-        self.assertIn('2 recordings scheduled', _text(h1s[0]))
+    def test_the_big_numbers_count_rules_scheduled_and_what_needs_attention(self):
+        stats = _text(self.html.split('id="rules-stats"')[1].split('</section>')[0].split('id="rl-list"')[0])
+        self.assertIn('Rules 6 5 on', stats)
+        self.assertIn('1 paused', stats)
+        self.assertIn('Scheduled by rules 2', stats)
+        self.assertIn('Needs attention 2', stats)
+        self.assertIn('at its cap', stats)
+        self.assertIn('not running', stats)
 
-    def test_the_list_is_the_card_table_hybrid_in_its_named_container(self):
-        """DESIGN.md 3.1: .list-head + .rows .row, and CLAUDE.md's named-container pattern
-        so the row restacks on the list's own width."""
-        self.assertRegex(self.html, r'<div class="rl-list">\s*<div class="list-head">')
-        head = self.html.split('<div class="list-head">')[1].split('</div>')[0]
-        labels = [_text(x) for x in re.findall(r'<span[^>]*>(.*?)</span>', head, re.S)]
-        self.assertEqual(labels, ['Rule', 'Status', 'Next recording', 'Scheduled',
-                                  'Last checked', ''])
+    def test_the_list_is_one_band_list_card_with_a_row_a_rule(self):
+        """design/standard.md 4.8, 4.9: a card is a section, a list is band rows."""
+        self.assertRegex(self.html, r'<section class="card band-list" id="rl-list">')
+        self.assertIn('<div class="toolbar list-bar">', self.html)
         self.assertEqual(sorted(self.rows), sorted(self.rules))
-        css = _read('static/css/style.css')
-        self.assertIn('.rl-list { container-type: inline-size; container-name: rl-list; }', css)
-        tracks = re.search(r'\.rl-list \.rows \.row \{ grid-template-columns: ([^;]+);', css)
-        self.assertNotRegex(tracks.group(1), r'auto|content|min-content|max-content',
-                            'CLAUDE.md CSS: fixed lengths and fr only')
+        self.assertNotIn('list-head', self.html)
+        self.assertNotIn('class="rl-list"', self.html)
+        self.assertIn('>Rules <span class="cnt">6</span>', self.html)
+
+    def test_the_list_bar_has_a_search_and_the_three_chips_with_counts(self):
+        bar = _text(self.html.split('<div class="toolbar list-bar">')[1].split('</div>\n  </div>')[0])
+        self.assertIn('All 6', bar)
+        self.assertIn('On 5', bar)
+        self.assertIn('Paused 1', bar)
+        self.assertIn('id="rl-q"', self.html)
 
     def test_each_row_opens_its_rule_page(self):
         for rid, row in self.rows.items():
@@ -228,26 +231,24 @@ class ListPageTests(_Base):
             self.assertIn(f'<a class="rl-name" href="/rules/{rid}">', row)
 
     def badge(self, rid):
-        return re.search(r'<span class="rl-status"><span class="badge ([^" ]+)[^>]*>([^<]+)</span>',
+        return re.search(r'<span class="pc-desk"><span class="badge ([^" ]+)[^>]*>([^<]+)</span>',
                          self.rows[rid]).groups()
 
-    def test_one_state_per_rule_with_its_edge(self):
-        want = {self.on: ('b-done', 'On', 'rs-on'), self.capped: ('b-warn', 'At its cap', 'rs-cap'),
-                self.broken: ('b-fail', 'Not running', 'rs-broken'),
-                self.problem: ('b-done', 'On', 'rs-on'),
-                self.paused: ('b-paused', 'Paused', 'rs-paused'),
-                self.fresh: ('b-sched', 'Not checked', 'rs-new')}
-        for rid, (cls, label, edge) in want.items():
-            self.assertEqual(self.badge(rid), (cls, label), self.rules[rid].name)
-            self.assertTrue(self.rows[rid].startswith(f'<div class="row {edge}"'),
-                            self.rules[rid].name)
+    def test_one_state_per_rule_and_a_paused_rule_is_dimmed(self):
+        want = {self.on: ('b-done', 'On'), self.capped: ('b-warn', 'At its cap'),
+                self.broken: ('b-fail', 'Not running'), self.problem: ('b-done', 'On'),
+                self.paused: ('b-paused', 'Paused'), self.fresh: ('b-sched', 'Not checked')}
+        for rid, chip in want.items():
+            self.assertEqual(self.badge(rid), chip, self.rules[rid].name)
+            self.assertEqual(' of-off' in self.rows[rid].split('>')[0], rid == self.paused,
+                             self.rules[rid].name)
 
     def test_a_check_that_ran_with_a_problem_is_a_warning_not_not_running(self):
         self.assertIn('Its last check could not schedule everything', self.rows[self.problem])
         self.assertNotIn('Its last check could not schedule everything', self.rows[self.broken])
 
     def test_the_next_recording_cell(self):
-        on = _text(self.rows[self.on].split('rl-next')[1].split('rl-meta')[0])
+        on = _text(self.rows[self.on].split('row-check pc-desk')[1].split('row-chips')[0])
         self.assertIn('Tomorrow', on)
         self.assertIn('Cup Race', on)
         self.assertIn('Scheduled with a warning', on)
@@ -258,23 +259,18 @@ class ListPageTests(_Base):
         self.assertIn('Nothing in the guide yet', _text(self.rows[self.problem]))
 
     def test_scheduled_counts_only_scheduled_recordings(self):
-        num = lambda rid: _text(re.search(r'<span class="rl-num">(.*?)</span>\s*<span class="rl-cell"',
-                                          self.rows[rid], re.S).group(1))
-        self.assertEqual(num(self.on), 'Scheduled 2')
-        self.assertEqual(num(self.paused), 'Scheduled 0')
+        self.assertIn('2 scheduled', _text(self.rows[self.on]))
+        self.assertIn('0 scheduled', _text(self.rows[self.paused]))
         self.assertIn('data-scheduled="2"', self.rows[self.on])
 
-    def test_last_checked(self):
-        self.assertIn('5 minutes ago', _text(self.rows[self.on]))
-        self.assertIn('Checked Never', _text(self.rows[self.fresh]))
-
     def test_the_kebab_offers_the_rule_pages_actions(self):
-        """DESIGN.md 3.6 and 4: Pause or Resume, whichever applies; Check now is not offered
-        on a paused rule, which is never checked; Delete names the rule."""
+        """Pause or Resume, whichever applies; Check now is not offered on a paused rule,
+        which is never checked; Edit settings is the rule's Settings tab; Delete names the rule."""
         for rid, row in self.rows.items():
             self.assertIn('data-menu', row)
-            self.assertIn('<button class="menu-item" data-act="edit">Edit settings&hellip;</button>', row)
+            self.assertIn(f'<a class="menu-item" href="/rules/{rid}?tab=settings">Edit settings&hellip;</a>', row)
             self.assertIn('<button class="menu-item danger" data-act="delete">Delete rule</button>', row)
+            self.assertNotIn('data-act="edit"', row)
         self.assertIn('data-act="pause">Pause<', self.rows[self.on])
         self.assertNotIn('data-act="resume"', self.rows[self.on])
         self.assertIn('data-act="resume">Resume<', self.rows[self.paused])
@@ -293,21 +289,14 @@ class ListPageTests(_Base):
             for part in stored.split('&'):
                 self.assertIn(part, edit)
 
-    def test_each_row_carries_what_the_edit_dialog_starts_from(self):
-        dialog = json.loads(_unescaped(re.search(r'data-dialog="([^"]+)"',
-                                                 self.rows[self.on]).group(1)))
-        self.assertEqual(dialog['id'], self.on)
-        self.assertEqual(dialog['name'], 'Busy')
-        self.assertEqual(dialog['search_lines'][0], ['Text', 'nascar'])
-        self.assertIn('rule=', dialog['edit_search_url'])
-
     def test_the_summary_and_its_tooltip_say_what_the_rule_searches_for(self):
-        self.assertIn('<span class="rl-sum tip-plain"', self.rows[self.on])
-        self.assertIn('nascar', _text(self.rows[self.on].split('rl-sum')[1].split('</span>')[0]))
-        self.assertIn('What it searches for:', _unescaped(self.rows[self.on]))
+        sub = self.rows[self.on].split('class="row-sub"')[1].split('</div>')[0]
+        self.assertIn('tip-plain', sub)
+        self.assertIn('nascar', _text(sub))
+        self.assertIn('What it searches for:', _unescaped(sub))
 
     def test_the_guide_strip(self):
-        strip = self.html.split('id="rules-guide"')[1].split('<div class="rl-list">')[0]
+        strip = self.html.split('id="rules-guide"')[1].split('id="rules-stats"')[0]
         self.assertIn('notice-banner-body', strip)
 
     def test_the_page_config_carries_what_the_actions_need(self):
@@ -505,7 +494,7 @@ class RulesPageJsTests(unittest.TestCase):
         run = self.obs['delete_keep']
         self.assertEqual(len(run['page_fetches']), 1)
         self.assertEqual(run['rows_after'], [self.idle])
-        self.assertIn('1 rule', run['head_after'])
+        self.assertIn('Rules 1', run['head_after'])
 
     def test_a_failed_delete_stays_in_the_dialog(self):
         run = self.obs['delete_fail']
@@ -551,12 +540,14 @@ class RulesPageJsTests(unittest.TestCase):
                           'type': 'success'})
         self.assertEqual(len(run['page_fetches']), 1)
 
-    def test_edit_settings_opens_the_dialog_on_the_rule(self):
-        shown = self.obs['edit']
-        self.assertEqual(shown['title'], 'Edit rule')
-        self.assertEqual(shown['name'], 'Busy')
-        self.assertEqual(shown['search'][0], 'Text: nascar')
-        self.assertIn(f'rule={self.busy}', shown['edit_search_href'])
+    def test_the_list_bar_only_hides_rows(self):
+        f = self.obs['filter']
+        self.assertEqual(f['all'], [self.busy, self.idle])
+        self.assertEqual(f['paused'], [self.idle])
+        self.assertTrue(f['paused_active'])
+        self.assertEqual(f['on'], [self.busy])
+        self.assertEqual(f['no_match'], [])
+        self.assertEqual(f['cleared'], [self.busy, self.idle])
 
 
 if __name__ == '__main__':

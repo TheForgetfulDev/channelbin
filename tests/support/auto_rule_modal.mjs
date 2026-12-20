@@ -239,7 +239,7 @@ async function sportsScenario(rule, act, leagues = LEAGUES) {
     rule: Object.assign({ id: 9, name: 'Gulls games', profile_id: null, skip_repeats: true,
                           limit_count: null, limit_window_hours: null, max_upcoming: null,
                           search_lines: [['Search', 'gulls']], edit_search_url: '/channels' }, rule),
-    focus: 'sports', apiBase: '/api/auto-rules/', profiles: [], defaultCap: 10, phrases: FIX.phrases,
+    apiBase: '/api/auto-rules/', profiles: [], defaultCap: 10, phrases: FIX.phrases,
     sportsLeagues: leagues, sportsUrl: '/sports',
   });
   const first = {

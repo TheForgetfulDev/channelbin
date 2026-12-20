@@ -73,9 +73,9 @@ const settle = async (w) => {
 };
 const $ = (w, sel) => w.document.querySelector(sel);
 const $$ = (w, sel) => Array.from(w.document.querySelectorAll(sel));
-const act = (w, id, name) => $(w, `.row[data-rule="${id}"] [data-act="${name}"]`);
+const act = (w, id, name) => $(w, `.rl-row[data-rule="${id}"] [data-act="${name}"]`);
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
-const rows = (w) => $$(w, '.rl-list .row[data-rule]').map((r) => Number(r.dataset.rule));
+const rows = (w) => $$(w, '#rl-list .rl-row[data-rule]').map((r) => Number(r.dataset.rule));
 
 function dialog(w) {
   const m = $(w, '.modal');
@@ -100,7 +100,7 @@ function finish(ctx) {
     sent: w.SENT,
     toasts: w.TOASTS,
     rows_after: rows(w),
-    head_after: text($(w, '.page-head h1')),
+    head_after: text($(w, '#rl-list .card-head h2')),
     page_fetches: pageFetches,
     navigations,
     errors,
@@ -143,8 +143,8 @@ const EV = (o) => Object.assign({ queued: false, rule_id: busy, scheduled: 0, sk
                                   guide_reach: '2026-10-16T23:00:00' }, o);
 const out = {
   first_rows: rows(boot({}).w),
-  row_click: clickAt((w) => $(w, `.row[data-rule="${busy}"] .rl-cell.rl-next`)),
-  kebab_click: clickAt((w) => $(w, `.row[data-rule="${busy}"] [data-menu]`)),
+  row_click: clickAt((w) => $(w, `.rl-row[data-rule="${busy}"] .row-check`)),
+  kebab_click: clickAt((w) => $(w, `.rl-row[data-rule="${busy}"] [data-menu]`)),
   delete_keep: await deleteScenario(busy, { success: true, cancelled: 0, kept: 2 }, false),
   delete_cancel: await deleteScenario(busy, { success: true, cancelled: 2, kept: 1 }, true),
   delete_none: await deleteScenario(idle, { success: true, cancelled: 0, kept: 0 }, false),
@@ -164,15 +164,25 @@ const out = {
       scheduled: 1, already_scheduled: 2 }) } }),
 };
 {
+  // The list bar only hides rows: a chip, then a word of the name, then back to All.
   const { w } = boot({});
-  act(w, busy, 'edit').click();
-  const m = $(w, '.modal');
-  out.edit = {
-    title: text(m.querySelector('.modal-head h2')),
-    name: m.querySelector('#ar-name').value,
-    search: Array.from(m.querySelectorAll('.ar-searchbox .srow'))
-      .map((r) => `${text(r.querySelector('.sk'))}: ${text(r.querySelector('.sv'))}`),
-    edit_search_href: m.querySelector('.ar-searchbox-foot a').getAttribute('href'),
+  const visible = () => $$(w, '#rl-list .rl-row[data-rule]').filter((r) => !r.hidden).map((r) => Number(r.dataset.rule));
+  const chip = (k) => $(w, `[data-rl-chip="${k}"]`).click();
+  const typed = (v) => {
+    const q = $(w, '#rl-q');
+    q.value = v;
+    q.dispatchEvent(new w.Event('input', { bubbles: true }));
   };
+  out.filter = { all: visible() };
+  chip('paused');
+  out.filter.paused = visible();
+  out.filter.paused_active = $(w, '[data-rl-chip="paused"]').classList.contains('active');
+  chip('on');
+  out.filter.on = visible();
+  chip('all');
+  typed('zzz-nothing');
+  out.filter.no_match = visible();
+  typed('');
+  out.filter.cleared = visible();
 }
 process.stdout.write(JSON.stringify(out));
