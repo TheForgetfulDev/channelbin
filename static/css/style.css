@@ -2683,13 +2683,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* ── Header ────────────────────────────────────────────────────────── */
 .gd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
 
-/* ── Status / action bar ───────────────────────────────────────────── */
-.gd-actionbar {
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
-  padding: 10px 14px; display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin-bottom: 1rem;
-}
-.gd-ab-msg { font-size: var(--fs-md); color: var(--text-muted); }
-.gd-ab-actions { margin-left: auto; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+/* ── Action error ──────────────────────────────────────────────────── */
 .gd-action-error { color: var(--bad); font-size: var(--fs-sm); margin: -0.5rem 0 0.75rem; }
 
 /* ── Running hero + log ────────────────────────────────────────────── */
@@ -3137,18 +3131,13 @@ th.gd-c-part { text-align: center; }
 
 @media (max-width: 960px) {
   .gd-statezone { display: flex; flex-direction: column; }
-  /* Equal `order` keeps source order, so the bar still precedes its own error line. */
-  .gd-statezone > .gd-actionbar, .gd-statezone > .gd-action-error { order: -1; }
+  .gd-statezone > .gd-action-error { order: -1; }
 }
 
 
 /* ── Responsive ────────────────────────────────────────────────────── */
 @media (max-width: 960px) {
   .gd-head { flex-direction: column; }
-  .gd-actionbar { align-items: flex-start; }
-  .gd-ab-actions { margin-left: 0; width: 100%; }
-  .gd-ab-actions .btn { flex: 1 1 auto; justify-content: center; }
-  .gd-ab-actions .menu-wrap, .gd-ab-actions .menu-wrap .btn { flex: none; }
   /* The Bar summary stacks: an align-self:stretch rule on a wrapped flex item
      collapses to near-zero height, so the divider becomes a horizontal line. */
   /* The Create-channel-group channel rows fold: name on top, format and flag beneath it,
@@ -3756,7 +3745,7 @@ th.gd-c-part { text-align: center; }
 /* ══ Account page (DESIGN.md §17) ═════════════════════════════════════════════
    templates/account_detail.html + static/js/account-detail.js. The page's header,
    banners, action bar and section cards are the group detail page's own components
-   (.gd-head, .notice-*, .gd-actionbar, .card) - only what an account page adds that
+   (.gd-head, .notice-*, .card) - only what an account page adds that
    nothing else has lives here. */
 
 /* A statlist value that is present but empty of meaning (a zero, an "off"). The ok/warn/
@@ -4312,7 +4301,7 @@ th.gd-c-part { text-align: center; }
   margin-top: 6px; font-size: var(--fs-sm); color: var(--text-faint); }
 
 /* ── The IPTV Output page (templates/iptv_output.html, mockup 53, dev/changelog/1526) ──
-   The league page's shell (.gd-statezone, .gd-actionbar, .gd-sections, .card, .card-note,
+   The league page's shell (.gd-statezone, .gd-sections, .card, .card-note,
    table.tbl.tbl-cards.rl-tbl, .rl-filter, .switch, .notice, .frow); these are what it adds. */
 /* Off or not set up is louder than a badge: the shared .notice-banner, one step larger. */
 .of-banner { padding: 1rem 1.1rem; gap: 1rem; }
@@ -4343,9 +4332,8 @@ th.gd-c-part { text-align: center; }
 .code-snip .btn { position: absolute; top: 6px; right: 6px; }
 
 /* The AI MCP page (templates/ai_mcp.html): the IPTV Output page's shell; these are what it adds.
-   The key, the one time it is shown, is an .of-conn row inside a notice. */
+   The key, the one time it is shown, is an .of-conn row inside a notice above the tabs. */
 .ai-key-once .of-conn { border-bottom: none; padding: 8px 0 2px; }
-@media (min-width: 961px) { .ai-when { width: 1%; white-space: nowrap; color: var(--text-muted); } }
 
 .of-num { width: 1%; white-space: nowrap; color: var(--text-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .of-sw { width: 1%; white-space: nowrap; }

@@ -1,16 +1,19 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, beta_mark, page_about, history_chips %}
+{% from "_macros.html" import page_head, beta_mark, page_about, history_chips, icon_tile %}
+{#- field_shell reads the settings page's context, so it is imported with it. -#}
+{% from "_macros.html" import field_shell with context %}
 {% block title %}AI MCP - ChannelBin{% endblock %}
 
-{#  The MCP server's own page under Setup (mockup 70, dev/changelog/1815), on the IPTV Output
-    page's shell. Every value comes from routes/ai_mcp_page.py::page(); static/js/ai-mcp.js
-    swaps #ai-state, #ai-key and #ai-history for the server's render after an action, so this
-    template stays the one renderer. No key is ever in this page's source: a new key reaches
-    the page only in the answer that generated it. #}
+{#  The MCP server's own page under Setup (mockup 70, dev/changelog/1815; in tabs from mockup
+    100, design/standard.md): Connect an app, History, What it can read and Settings, each its
+    own address (?tab=). Every value comes from routes/ai_mcp_page.py::page(); static/js/ai-mcp.js
+    swaps #ai-chip, #ai-state, #ai-settings and #ai-history for the server's render after an
+    action, so this template stays the one renderer. No key is ever in this page's source: a
+    new key reaches the page only in the answer that generated it. #}
 
 {% block content %}
-{% set head_extra %}{{ beta_mark('AI MCP') }}{% endset %}
-{% call page_head('AI MCP', extra=head_extra) %}
+{% set head_extra %}{{ beta_mark('AI MCP') }} <span id="ai-chip">{% if on %}<a class="badge b-done tip-plain" href="{{ url_for('ai_mcp_page.page', tab='settings') }}" data-tab-go="settings" data-tip="AI MCP is on.&#10;Turn it off on the Settings tab.">On</a>{% else %}<span class="badge b-neutral">Off</span>{% endif %}</span>{% endset %}
+{% call page_head('AI MCP', extra=head_extra, lede='Let an AI app on your computer read what ChannelBin knows, and change nothing.') %}
   {% call page_about('AI MCP') %}
     <p>Connect an AI app you already use, like Claude or LM Studio, and ask it about your ChannelBin in plain words: "why did last night's recording fail?", "is ESPN working on any of my accounts?", "when is the Rangers game on?" The AI app asks, and ChannelBin answers from its own records. ChannelBin has no AI of its own and sends nothing anywhere by itself.</p>
     <p>The AI app can only read. It cannot schedule, cancel or change anything, and it never sees your IPTV provider logins, passwords or stream addresses.</p>
@@ -18,7 +21,7 @@
   {% endcall %}
 {% endcall %}
 
-<div class="gd-statezone" id="ai-state" data-on="{{ '1' if on else '' }}" data-has-key="{{ '1' if has_key else '' }}" data-loaded="{{ '1' if loaded else '' }}">
+<div id="ai-state" data-on="{{ '1' if on else '' }}" data-has-key="{{ '1' if has_key else '' }}" data-loaded="{{ '1' if loaded else '' }}">
   {% if not has_key %}
   <div class="notice-banner notice-banner-warn of-banner">{{ icon('warning', 'of-banner-i') }}
     <div class="notice-banner-body"><div class="notice-banner-title">AI apps cannot connect yet</div><div class="notice-banner-sub">Generate a key first. It is the password your AI app uses to reach ChannelBin. After that you can turn this on.</div></div>
@@ -37,35 +40,25 @@
   {% if refusals %}
   <div class="notice notice-warn"><div><strong>{{ refusals.count }} request{{ '' if refusals.count == 1 else 's' }} in the last hour {{ 'was' if refusals.count == 1 else 'were' }} refused for a missing or wrong key</strong>, the last from {{ refusals.address }} at {{ refusals.at | local_time_only }}. If that is your AI app, it has an old key or none: paste in the current one, or generate a new key if you no longer have it. The History says which.</div></div>
   {% endif %}
-  <div class="gd-actionbar">
-    <span class="badge b-done">On</span>
-    <span class="gd-ab-msg">An AI app with your key can connect. {% if last %}Last request {{ last.at | time_ago }}, from {{ last.address }}: {{ last_words }}{% else %}No AI app has connected in the last {{ keep_days }} days.{% endif %}</span>
-    <div class="gd-ab-actions"><button class="btn btn-sm" data-act="power" data-to="off">Turn off</button></div>
-  </div>
+  <div class="notice notice-info"><div>An AI app with your key can connect. {% if last %}Last request {{ last.at | time_ago }}, from {{ last.address }}: {{ last_words }}{% else %}No AI app has connected in the last {{ keep_days }} days.{% endif %}</div></div>
   {% endif %}
 </div>
 
-<div class="gd-sections" id="ai-sections">
-  <div class="card" id="ai-key">
-    <div class="card-head"><h2>Key</h2><div class="card-head-actions">
-      {% if has_key %}
-      <button class="btn btn-sm" data-act="key-generate">Generate a new key</button><button class="btn btn-sm btn-danger-outline" data-act="key-delete">Delete key</button>
-      {% else %}
-      <button class="btn btn-sm" data-act="key-generate">{{ icon('add') }}Generate a key</button>
-      {% endif %}
-    </div></div>
-    <div class="card-body">
-      {% if has_key %}
-      <p class="card-note" data-key-stored>A key is set. ChannelBin keeps only a scrambled copy that can check it, so it cannot show it again. If you have lost it, generate a new key; the old one stops working at once.</p>
-      <p class="card-note">With this key an AI app can read, and change nothing.</p>
-      {% else %}
-      <p class="card-note">None yet. Your AI app sends the key with every request, and ChannelBin answers nothing without it. Generate one here, then paste it into your AI app with the details below.</p>
-      {% endif %}
-    </div>
-  </div>
+<nav class="tabs" id="ai-tabs" role="tablist">
+  {%- for key, label, count in (('connect', 'Connect an app', none), ('history', 'History', history_all), ('reads', 'What it can read', tools | length), ('settings', 'Settings', none)) %}
+  <button type="button" class="tab{{ ' active' if tab == key }}" data-tab="{{ key }}" role="tab" aria-selected="{{ 'true' if tab == key else 'false' }}">{{ label }}{% if count %} <span class="count">{{ count }}</span>{% endif %}</button>
+  {%- endfor %}
+</nav>
 
+{#- ---- Connect an app --------------------------------------------------------------------- -#}
+<div data-tab-panel="connect"{{ ' hidden' if tab != 'connect' }}>
+  <div class="stat-row" id="ai-stats">
+    <div class="mtile">{{ icon_tile('nav-ai-mcp', 'violet') }}<div class="m-k">Requests, {{ keep_days }} days</div><div class="m-v">{{ '{:,}'.format(summary.requests) }}</div><div class="m-s">{% if last %}the last {{ last.at | time_ago }}{% else %}none yet{% endif %}</div></div>
+    <div class="mtile{{ ' warn' if summary.refused else '' }}">{{ icon_tile('blocking', 'rose') }}<div class="m-k">Refused, {{ keep_days }} days</div><div class="m-v">{{ '{:,}'.format(summary.refused) }}</div><div class="m-s">{{ 'see History, Problems' if summary.refused else 'none' }}</div></div>
+    <div class="mtile">{{ icon_tile('key', 'amber') }}<div class="m-k">Key</div><div class="m-v">{{ 'Set' if has_key else 'None' }}</div><div class="m-s">{% if not has_key %}generate one first{% elif summary.key_made %}made {{ summary.key_made | time_ago }}{% else %}kept as a scrambled copy{% endif %}</div></div>
+  </div>
   <div class="card" id="ai-connect" data-placeholder="{{ placeholder }}">
-    <div class="card-head"><h2>Connect your AI app</h2></div>
+    <div class="card-head"><h2>{{ icon_tile('nav-ai-mcp', 'violet') }}Connect your AI app</h2></div>
     <div class="card-body">
       <p class="card-note">Pick the app you use. Each one is set up a little differently.</p>
       {% if address.state == address_states.localhost %}
@@ -73,8 +66,8 @@
       {% elif address.state != address_states.set %}
       <div class="notice notice-info notice-act"><div><strong>ChannelBin's address is not set.</strong> Until it is, these details use the address this page was opened on, <strong>{{ address.base }}</strong>.</div><a class="btn btn-sm" href="{{ url_for('settings.settings', q='flask.public_url') }}">Set ChannelBin's address {{ icon('forward') }}</a></div>
       {% endif %}
-      <div class="tabs of-tabs" role="tablist">
-        {% for c in clients %}<button class="tab{{ ' active' if loop.first else '' }}" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}" data-act="tab" data-tab="{{ c.id }}">{{ c.name }}</button>{% endfor %}
+      <div class="chips" role="tablist">
+        {% for c in clients %}<button type="button" class="chip{{ ' active' if loop.first else '' }}" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}" data-act="app" data-app="{{ c.id }}">{{ c.name }}</button>{% endfor %}
       </div>
       {% for c in clients %}
       <div class="of-conn-pane" role="tabpanel" data-pane="{{ c.id }}"{{ ' hidden' if not loop.first else '' }}>
@@ -110,37 +103,40 @@
       <div class="notice notice-info"><div><strong>claude.ai, ChatGPT and the Claude and ChatGPT phone apps cannot connect.</strong> Their own servers make the connection, not your device, so they cannot reach ChannelBin on your home network, and they sign in a way ChannelBin does not offer, so the public port does not help them either. The apps above run on your own computer, so they can.</div></div>
     </div>
   </div>
+</div>
 
+{#- ---- History ---------------------------------------------------------------------------- -#}
+<div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
   <div class="card" id="ai-history">
-    <div class="card-head"><h2>History</h2></div>
-    <div class="card-body">
-      <p class="card-note">What AI apps asked for, what was refused and why, and what was changed here. Newest first, kept for {{ keep_days }} days.{% if history_unreached %} This page reaches the newest {{ '{:,}'.format(history_max) }}; {{ '{:,}'.format(history_unreached) }} older line{{ '' if history_unreached == 1 else 's' }} are kept but not shown, and the counts below are of the newest {{ '{:,}'.format(history_max) }}.{% endif %}</p>
-      {% if history_total or chips | length > 1 %}{{ history_chips(chips) }}{% endif %}
-      {% if history %}
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th>When</th><th>What</th><th>From</th></tr></thead>
-        <tbody>
-          {% for e in history %}
-          <tr data-kind="{{ e.kind }}">
-            <td data-label="When" class="ai-when">{{ e.at | local_time }}</td>
-            <td data-label="What" class="rl-prog"><span class="t">{% if e.badge %}<span class="badge {{ e.badge[1] }}">{{ e.badge[0] }}</span> {% endif %}{{ e.what }}</span>{% if e.detail %}<span class="s">{{ e.detail }}</span>{% endif %}{% if e.count > 1 %}<span class="s">From {{ e.first_at | local_time }} to {{ e.at | local_time }}.</span>{% endif %}</td>
-            <td data-label="From">{{ e.source }}</td>
-          </tr>
-          {% endfor %}
-        </tbody></table></div>
-      {% if history_more %}
-      <div class="rl-more"><a class="btn btn-sm" data-hist-more="1" href="{{ history_more_url }}">{%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}</a></div>
-      {% endif %}
-      {% elif history_total %}
-      <p class="card-note">Nothing of that kind in the last {{ keep_days }} days.</p>
-      {% else %}
-      <p class="card-note">Nothing yet. Every request an AI app makes and every change made here will be listed.</p>
-      {% endif %}
-    </div>
+    <div class="card-head"><h2>{{ icon_tile('timeline', 'violet') }}History</h2></div>
+    <p class="card-note">What AI apps asked for, what was refused and why, and what was changed here. Newest first, kept for {{ keep_days }} days.{% if history_unreached %} This page reaches the newest {{ '{:,}'.format(history_max) }}; {{ '{:,}'.format(history_unreached) }} older line{{ '' if history_unreached == 1 else 's' }} are kept but not shown, and the counts below are of the newest {{ '{:,}'.format(history_max) }}.{% endif %}</p>
+    {% if history_total or chips | length > 1 %}<div class="toolbar list-bar">{{ history_chips(chips) }}</div>{% endif %}
+    {% if history %}
+    <ul class="act-list">
+      {% for e in history %}
+      <li class="act-row" data-kind="{{ e.kind }}">
+        <div class="act-lead">{% if e.badge %}<span class="badge {{ e.badge[1] }}">{{ e.badge[0] }}</span>{% elif e.bucket == 'requests' %}<span class="badge b-done">Request</span>{% else %}<span class="badge b-neutral">Change</span>{% endif %}</div>
+        <div class="row-main"><div class="row-name">{{ e.what }}</div>
+          <div class="row-sub">{% if e.detail %}<span>{{ e.detail }}</span>{% endif %}{% if e.count > 1 %}<span>From {{ e.first_at | local_time }} to {{ e.at | local_time }}.</span>{% endif %}{% if e.source %}<span class="text-faint">from {{ e.source }}</span>{% endif %}</div></div>
+        <div class="act-when">{{ e.at | local_time }}</div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if history_more %}
+    <div class="rl-more"><a class="btn btn-sm" data-hist-more="1" href="{{ history_more_url }}">{%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}</a></div>
+    {% endif %}
+    {% elif history_total %}
+    <p class="card-note">Nothing of that kind in the last {{ keep_days }} days.</p>
+    {% else %}
+    <p class="card-note">Nothing yet. Every request an AI app makes and every change made here will be listed.</p>
+    {% endif %}
   </div>
+</div>
 
+{#- ---- What it can read ------------------------------------------------------------------- -#}
+<div data-tab-panel="reads"{{ ' hidden' if tab != 'reads' }}>
   <div class="card" id="ai-reads">
-    <div class="card-head"><h2>What your AI app can read</h2></div>
+    <div class="card-head"><h2>{{ icon_tile('reveal', 'blue') }}What your AI app can read</h2></div>
     <div class="card-body">
       <p class="card-note">Only what is on ChannelBin's own pages already, and nothing else. It cannot change anything: no recordings, rules, channels or settings.</p>
       <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
@@ -152,6 +148,27 @@
       <p class="card-note">If your AI app uses a model in the cloud, like Claude or Gemini, what it reads here goes to that company with your question, like anything else you type into it. A model running on your own computer, in LM Studio for example, keeps it there.</p>
     </div>
   </div>
+</div>
+
+{#- ---- Settings --------------------------------------------------------------------------- -#}
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+  <section class="card setlist" id="ai-settings" data-view="basic">
+    <div class="card-head"><h2>{{ icon_tile('nav-settings', 'blue') }}AI MCP settings</h2></div>
+    <div class="set-block">
+      <div class="band"><span class="band-name">AI MCP</span></div>
+      <div class="card-settings">
+        {% call field_shell('', 'AI MCP is on', 'When it is off, no AI app gets an answer. Your key is kept.' ~ (' The memory it used, about ' ~ memory_mb ~ ' MB, comes back the next time ChannelBin restarts.' if loaded else ''), tier='basic') %}<label class="switch{{ ' tip-plain' if not has_key else '' }}"{% if not has_key %} data-tip="Generate a key first."{% endif %}><input type="checkbox" data-act="power" data-to="{{ 'off' if on else 'on' }}" aria-label="AI MCP is on"{{ ' checked' if on else '' }}{{ ' disabled' if not has_key else '' }}><span class="knob"></span></label>{% endcall %}
+      </div>
+    </div>
+    <div class="set-block">
+      <div class="band"><span class="band-name">Your key</span><span class="band-note">The password an AI app sends with every request</span></div>
+      <div class="card-settings">
+        {% call field_shell('', 'Key', ('A key is set. ChannelBin keeps only a scrambled copy that can check it, so it cannot show it again. If you have lost it, generate a new one; the old one stops working at once. With this key an AI app can read, and change nothing.' if has_key else 'None yet. Your AI app sends the key with every request, and ChannelBin answers nothing without it. Generate one, then paste it into your AI app with the details on Connect an app.'), tier='basic') %}
+        {% if has_key %}<button class="btn btn-sm" data-act="key-generate">Generate a new key</button> <button class="btn btn-sm btn-danger-outline" data-act="key-delete">Delete key</button>{% else %}<button class="btn btn-sm btn-primary" data-act="key-generate">Generate a key</button>{% endif %}
+        {% endcall %}
+      </div>
+    </div>
+  </section>
 </div>
 {% endblock %}
 

@@ -70,6 +70,7 @@ ICONS = {
     'failed': 'close-circle',
     'warning': 'alert-outline',
     'blocking': 'alert-octagon-outline',
+    'key': 'key-variant',
     'finishing': 'progress-check',
     'partial': 'circle-slice-6',
     'best': 'star',
