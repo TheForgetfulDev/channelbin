@@ -6330,6 +6330,20 @@ def _m189_sports_sources(conn, cur):
     conn.commit()
 
 
+def _m192_channel_catchup(conn, cur):
+    """channels.catchup + catchup_days: what each account's feed says about the channel's
+    archive of past programs (app/catchup.py, dev/changelog/2121). Two nullable columns and
+    nothing backfilled, since the feed's answer was never kept: the next sync of each account
+    writes them. Guarded, so the step re-runs from the top."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if not have:
+        return
+    for name, ddl in (('catchup', 'BOOLEAN'), ('catchup_days', 'INTEGER')):
+        if name not in have:
+            cur.execute(f'ALTER TABLE channels ADD COLUMN {name} {ddl}')
+    conn.commit()
+
+
 def _m191_sports_found_by(conn, cur):
     """How each sports game was first found (DESIGN-sports-data.md 19.13, dev/changelog/2082): two
     nullable columns, nothing backfilled, since how a stored game was found was never recorded and is
@@ -6890,6 +6904,8 @@ SCHEMA_MIGRATIONS = [
     (190, 'sports_events.espn_on_* + espn_called_off*, sports_source_outcomes, _call_days: a game ESPN '
           'says is still on keeps recording', _m190_espn_kept_on),
     (191, 'sports_events.found_by + found_via: how each game was first found', _m191_sports_found_by),
+    (192, 'channels.catchup + catchup_days: what each account\'s feed says about the channel\'s '
+          'archive of past programs', _m192_channel_catchup),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

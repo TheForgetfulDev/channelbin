@@ -231,6 +231,12 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
   <span class="badge b-auto tip-plain"
         data-tip="New channel.&#10;First appeared in {{ channel.account.name }}'s synced feed on {{ lifecycle_since | local_date }}.">New</span>
   {% endif %}
+  {#- Catch-up as this account's last sync stated it (app/catchup.py): shown only when the feed
+      says the provider keeps an archive. False and "the feed said nothing" draw nothing. -#}
+  {% if channel.catchup %}
+  <span class="badge b-neutral tip-plain"
+        data-tip="Catch-up.&#10;{{ channel.account.name }}'s provider keeps an archive of this channel's past programs{% if channel.catchup_days %}, going back {{ channel.catchup_days }} day{{ '' if channel.catchup_days == 1 else 's' }}{% endif %}, as its last sync said. ChannelBin does not play or record from the archive yet.">{{ icon('catch-up') }} Catch-up{% if channel.catchup_days %} {{ channel.catchup_days }} day{{ '' if channel.catchup_days == 1 else 's' }}{% endif %}</span>
+  {% endif %}
   {% if not_normalizable %}
   <span class="badge b-warn tip-plain"
         data-tip="Not normalized.&#10;URL normalization is on for this account, but this stream URL has no user/password/id triplet to rebuild from, so it was left exactly as the provider supplied it.">Not normalized</span>
@@ -1402,6 +1408,15 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
         {% if channel.stream_id %}
         <span class="text-faint">&middot;</span>
         Stream ID: {{ channel.stream_id }}
+        {% endif %}
+        {#- All three of the feed's answers named (app/catchup.py). -#}
+        <span class="text-faint">&middot;</span>
+        {% if channel.catchup %}
+        Catch-up: {{ (channel.catchup_days ~ ' day' ~ ('' if channel.catchup_days == 1 else 's')) if channel.catchup_days else 'yes, length not given' }}
+        {% elif channel.catchup is sameas false %}
+        No catch-up
+        {% else %}
+        Catch-up not stated by the feed
         {% endif %}
       </div>
     </div>

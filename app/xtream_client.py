@@ -12,6 +12,7 @@ from datetime import datetime
 
 import requests
 
+from .catchup import take_from_catalog as take_catchup_from_catalog
 from .config import load_config, resolve_app_path, ensure_private_dir, DEFAULT_XTREAM_DUMP_DIR
 from . import db
 from .fmt_utils import fmt_bytes
@@ -280,6 +281,11 @@ class XtreamClient:
             return None
         return _live_keys_from_json(rows)
 
+    def live_catalog_rows(self) -> list | None:
+        """The live catalog's rows, or None when there is none. From the per-client cache,
+        so it costs no request once classification has asked for it."""
+        return self._fetch_live_catalog()
+
     def _get_live_streams_from_m3u(self) -> list:
         """Fetch the full m3u_plus playlist from /get.php."""
         url = f'{self.base_url}/get.php'
@@ -401,6 +407,14 @@ class FileXtreamClient:
                     return _tag_api_sourced(rows)
                 return rows
         raise FileNotFoundError(f'No stream dump files found in {self.dump_dir}')
+
+    def live_catalog_rows(self) -> list | None:
+        p = os.path.join(self.dump_dir, 'live_streams_json_api.json')
+        if not os.path.exists(p):
+            return None
+        with open(p, encoding='utf-8') as f:
+            rows = json.load(f)
+        return rows if isinstance(rows, list) and rows else None
 
     def get_live_stream_ids(self) -> tuple[set, set] | None:
         p = os.path.join(self.dump_dir, 'live_streams_json_api.json')
@@ -629,6 +643,14 @@ def _fetch_and_classify_xtream_streams(account, client: XtreamClient, cfg: dict 
                     ('the stream origin the provider declares in server_info'
                      if stream_origin else
                      "this account's base_url - the provider declared no stream origin"))
+
+    # Catch-up: the catalog is the provider's own answer, so a playlist entry takes the
+    # catalog's tv_archive fields when the catalog lists it (app/catchup.py). The catalog is
+    # the one classification already fetched; no request is added.
+    given = take_catchup_from_catalog(streams, client.live_catalog_rows())
+    if given:
+        log.info('Account %d catch-up: the live catalog answered for %d of %d playlist '
+                 'entries', account.id, given, len(streams))
 
     # Resolve category names for streams that only carry category_id
     for stream in streams:

@@ -157,6 +157,8 @@ ICONS = {
     'login': 'account-key',
     # A host a stream goes out on, an account's Hosts card (mockup 100, dev/changelog/2075).
     'host': 'server-network',
+    # A channel whose provider keeps an archive of past programs (dev/changelog/2121).
+    'catch-up': 'history',
 }
 
 

@@ -30,6 +30,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from .config import load_config, config_default
 from . import admission, db, duplicate_streams
+from .catchup import of_stream as catchup_of_stream
 from .account_links import (clear_rolled_alert_after_sync, host_list, list_playlist_rows,
                             note_playlist_changes, playlist_facts, render_host,
                             rerender_stream_urls)
@@ -2750,6 +2751,7 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
             Channel.category_name, Channel.category_id, Channel.stream_url,
             Channel.raw_stream_url, Channel.url_normalizable, Channel.provider_stream_id,
             Channel.epg_channel_id, Channel.provider_position, Channel.updated_at,
+            Channel.catchup, Channel.catchup_days,
         ).filter(Channel.account_id == account.id).all()
     }
 
@@ -2843,6 +2845,9 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
         cat_id = str(stream.get('category_id', ''))
         cat_name = stream.get('category_name') or ''
         position = _provider_position(stream, i)
+        # No fallback to the stored value: like epg_channel_id, a feed that stops saying it
+        # clears it, since the column is what the last sync said (app/catchup.py).
+        catchup, catchup_days = catchup_of_stream(stream)
 
         if sid in existing:
             ch = existing[sid]
@@ -2867,6 +2872,8 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                 'url_normalizable': normalizable,
                 'provider_stream_id': provider_sid,
                 'epg_channel_id': epg_id,
+                'catchup': catchup,
+                'catchup_days': catchup_days,
             }
             moved = [col for col, val in fields.items() if getattr(ch, col) != val]
             if ch.provider_position != position:
@@ -2906,6 +2913,8 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                 provider_stream_id=provider_sid,
                 epg_channel_id=epg_id,
                 provider_position=position,
+                catchup=catchup,
+                catchup_days=catchup_days,
                 in_guide=False,
                 guide_sort_order=0,
                 first_seen_at=sync_time,
