@@ -173,6 +173,8 @@ class PageChromeTests(_Base):
         row = next(r for r in _tag_rows(html) if '>new<' in r)
         self.assertIn('class="row-check pc-desk"', row)
         self.assertIn('<div class="row-chips pc-only"><span class="row-chip-n">Used in 1 place</span>', row)
+        other = next(r for r in _tag_rows(html) if '>live<' in r)
+        self.assertIn('<span class="row-chip-n text-faint">Not used by name yet</span>', other)
 
     def test_empty_state_offers_the_action(self):
         """DESIGN.md 3.14 - one line of text plus a primary CTA when an action exists."""

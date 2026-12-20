@@ -1,11 +1,15 @@
-/* EPG Manager (templates/epg_manager.html, dev/changelog/1822; mockup 64, dev/changelog/1727).
+/* EPG Manager (templates/epg_manager.html, dev/changelog/1822; mockup 64, dev/changelog/1727;
+   the list of accounts and the picker bar from mockup 100, dev/changelog/2125).
 
-   One scope at a time - an account, or every account on a provider - picked with the app's
-   dropdown (dropdown.js), drawn as four tabs: Sources (a column per source on a wide screen, a
-   card per source on a phone, and how far ahead each guide runs), To do (what the EPG check
-   found, grouped by what is wrong), Channels (every channel two or more sources cover) and
-   Similar schedules (the scan). A scope's data comes from /api/epg-manager/accounts/<id> or
-   /providers/<id> and is kept until something changes it.
+   With two or more accounts reading an EPG source the page opens on a list of them, banded by
+   provider (each band's button opens that provider's accounts together); with one it opens that
+   account. An open scope - an account, or every account on a provider - is picked with the
+   app's dropdown (dropdown.js), has Every account beside it to go back to the list, and is
+   drawn as four tabs: Sources (a column per source on a wide screen, a card per source on a
+   phone, and how far ahead each guide runs), To do (what the EPG check found, grouped by what is
+   wrong), Channels (every channel two or more sources cover) and Similar schedules (the scan).
+   A scope's data comes from /api/epg-manager/accounts/<id> or /providers/<id> and is kept until
+   something changes it.
 
    Every action is one the user confirms, and each goes through the route that already owns
    the change: a move, a stop and Follow again are the account page's own routes, shown first
@@ -124,14 +128,20 @@
     rows: scopeRows,
     pick: (_arg, v) => {
       const [kind, id] = v.split(':');
-      const a = kind === 'account' ? acct(Number(id)) : null;
-      if (a && !a.sources.length) {
-        showToast(`${a.name} reads no EPG source, so there is nothing to compare. Add one on its account page.`, { durationMs: 6000 });
-        return;
-      }
-      setScope({ kind, id: Number(id) });
+      if (kind === 'account') openAccount(Number(id)); else setScope({ kind, id: Number(id) });
     },
   });
+
+  // An account is opened unless it reads no source: then there is nothing to compare, and the
+  // toast says where to add one.
+  function openAccount(id) {
+    const a = acct(id);
+    if (a && !a.sources.length) {
+      showToast(`${a.name} reads no EPG source, so there is nothing to compare. Add one on its account page.`, { durationMs: 6000 });
+      return;
+    }
+    setScope({ kind: 'account', id });
+  }
 
   function setScope(scope) {
     STATE.scope = scope;
@@ -150,18 +160,25 @@
     p.delete('account');
     p.delete('provider');
     if (STATE.scope) p.set(STATE.scope.kind, STATE.scope.id);
-    if (STATE.tab === 'sources') p.delete('tab'); else p.set('tab', STATE.tab);
+    if (!STATE.scope || STATE.tab === 'sources') p.delete('tab'); else p.set('tab', STATE.tab);
     const qs = p.toString();
     history.replaceState(null, '', qs ? `${location.pathname}?${qs}` : location.pathname);
   }
 
+  // The accounts that read at least one source: the ones there is something to compare for.
+  const readers = () => ACCOUNTS.filter((a) => a.sources.length);
+
+  // The address names a scope, or the page opens on the list of accounts (two or more read a
+  // source: "a list of accounts first feels less overwhelming"), or on the one account there is.
   function initialScope() {
     const s = BOOT.scope || {};
     if (s.account && acct(s.account) && acct(s.account).sources.length) return { kind: 'account', id: s.account };
     if (s.provider && provider(s.provider) && providerAccounts(s.provider).length) return { kind: 'provider', id: s.provider };
-    // The first account the dropdown lists that reads a source.
-    const first = scopeRows().find((r) => r.v.startsWith('account:') && r.sub !== 'Reads no EPG source');
-    return first ? { kind: 'account', id: Number(first.v.split(':')[1]) } : null;
+    const only = readers();
+    // Similar schedules, and the group chip that links here, work with or without an account
+    // (a group's own listings), so a link to either lands on the first account as it always did.
+    if (only.length && (BOOT.tab === 'similar' || BOOT.group)) return { kind: 'account', id: only[0].id };
+    return only.length === 1 ? { kind: 'account', id: only[0].id } : null;
   }
 
   function load(force = false) {
@@ -176,6 +193,9 @@
       STATE.data.set(key, { error: e.message || 'Request failed.' });
     }).then(() => {
       STATE.loading = false;
+      // The list of accounts counts what each To do tab lists, so an account just read, or
+      // changed and read again, says its number as the tab does, not as the page loaded.
+      scopeParts().forEach(({ a, P }) => { a.todo = mergeShared(findingsOf(a, P)).length; });
       render();
     });
   }
@@ -187,8 +207,45 @@
     return load(true);
   }
 
+  // The picker bar: the scope's dropdown, and the way back to the list of accounts while there
+  // is more than one to list.
   function renderScope() {
-    return `<div class="em-scope"><span class="em-scope-lbl">EPG sources of</span>${dropdownTriggerHtml('emscope', 'em-scope-btn')}</div>`;
+    const every = readers().length > 1
+      ? `<button type="button" class="btn btn-sm em-every" data-act="every">${icon('back')}Every account</button>` : '';
+    return `<div class="em-scope"><span class="em-scope-lbl">EPG sources of</span>${dropdownTriggerHtml('emscope', 'em-scope-btn')}${every}</div>`;
+  }
+
+  // ── The list of accounts ───────────────────────────────────────────────────
+
+  function accountRow(a) {
+    const names = a.sources.map(srcName).join(', ');
+    const todo = a.todo
+      ? `<span class="text-warning">${counted(a.todo, 'thing')} to do</span>` : '<span class="text-faint">Nothing to do</span>';
+    const sub = a.sources.length
+      ? `<span>${escHtml(counted(a.sources.length, 'EPG source'))}</span> &middot; <span>${escHtml(names)}</span>`
+      : '<span>Reads no EPG source</span>';
+    return `<div class="band-row em-acct${a.sources.length ? '' : ' row-dim'}" data-act="scope" data-aid="${a.id}" role="link" tabindex="0">
+      <div class="row-lead"><span class="color-dot" style="background: ${escHtml(a.color || 'var(--text-faint)')}"></span></div>
+      <div class="row-main"><div class="row-name">${escHtml(a.name)}</div><div class="row-sub">${sub}</div></div>
+      <div class="row-check pc-desk"><div class="row-check-line">${a.sources.length ? todo : ''}</div></div>
+      <div class="row-chips pc-only">${a.todo ? `<span class="row-chip-n">${escHtml(counted(a.todo, 'thing'))} to do</span>` : ''}</div>
+      <div class="row-acts"></div>
+    </div>`;
+  }
+
+  // A list of rows, banded by provider; an account on none is under "On no provider". A band's
+  // button opens that provider's accounts together, as the picker's "All of" does.
+  function renderAccounts() {
+    const groups = BOOT.providers.map((p) => [p, ACCOUNTS.filter((a) => a.provider_id === p.id)])
+      .concat([[null, ACCOUNTS.filter((a) => !a.provider_id)]]).filter(([, list]) => list.length);
+    const sections = groups.map(([p, list]) => `<div><div class="band"><b class="band-name">${p ? escHtml(p.name) : 'On no provider'}</b>
+      <span class="band-note">${escHtml(counted(list.length, 'account'))}</span>
+      ${p && providerAccounts(p.id).length > 1 ? `<button type="button" class="btn btn-sm em-band-act" data-act="scope-provider" data-pid="${p.id}">All of ${escHtml(p.name)}'s accounts ${icon('forward')}</button>` : ''}</div>
+      ${list.map(accountRow).join('')}</div>`).join('');
+    return `<section class="card band-list em-card" id="em-accounts">
+      <div class="card-head"><h2>${iconTile('nav-accounts', 'amber')}Accounts <span class="cnt">${ACCOUNTS.length}</span></h2>
+      <p class="card-note">Pick an account to compare the guides it reads. With one account, this page opens it straight away.</p></div>
+      ${sections}</section>`;
   }
 
   // ── The sources side by side ───────────────────────────────────────────────
@@ -890,9 +947,13 @@
 
   // ── Page ───────────────────────────────────────────────────────────────────
 
+  // Each card's icon tile, by what it holds (design/standard.md 4.7).
+  const CARD_ICONS = { sources: ['nav-epg-manager', 'green'], reach: ['time', 'amber'], todo: ['ok', 'green'],
+    channels: ['channel', 'blue'], similar: ['duplicate', 'violet'] };
   function card(id, title, actions, body) {
+    const ic = CARD_ICONS[id];
     return `<div class="card em-card" id="em-${id}">
-      <div class="card-head"><h2>${title}</h2><div class="card-head-actions">${actions}</div></div>
+      <div class="card-head"><h2>${ic ? iconTile(ic[0], ic[1]) : ''}${title}</h2><div class="card-head-actions">${actions}</div></div>
       <div class="card-body">${body}</div></div>`;
   }
 
@@ -904,7 +965,9 @@
     const root = document.getElementById('em-root');
     if (!root) return;
     if (!STATE.scope) {
-      root.innerHTML = '<div class="empty-state"><p>No account reads an EPG source yet.</p><p class="text-muted">Add an account, or a source on an account\'s page, and its guides are compared here.</p></div>';
+      root.innerHTML = readers().length
+        ? renderAccounts()
+        : `<div class="empty-state">${iconTile('nav-epg-manager', 'green')}<b>No account reads an EPG source yet</b><span>Add an account, or a source on an account's page, and its guides are compared here.</span></div>`;
       return;
     }
     const D = scopeData();
@@ -1211,7 +1274,9 @@
       const what = el.dataset.act;
       if (what === 'sel' || what === 'sel-page' || what === 'epg-scan') return;
       if (el.tagName === 'A') e.preventDefault();
-      if (what === 'scope') { setScope({ kind: 'account', id: Number(el.dataset.aid) }); return; }
+      if (what === 'scope') { openAccount(Number(el.dataset.aid)); return; }
+      if (what === 'scope-provider') { setScope({ kind: 'provider', id: Number(el.dataset.pid) }); return; }
+      if (what === 'every') { setScope(null); return; }
       if (what === 'peek') { togglePeek(Number(el.dataset.cid)); return; }
       if (what === 'ch-more') { STATE.chShown += PER_PAGE; render(); return; }
       if (what === 'sel-none') { STATE.sel.clear(); render(); return; }
@@ -1223,6 +1288,13 @@
       }
       if (what === 'sim-more') { moreSimilar(); return; }
       act(el);
+    });
+    root.addEventListener('keydown', (e) => {
+      const row = e.target.closest('.em-acct');
+      if (row && e.target === row && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        openAccount(Number(row.dataset.aid));
+      }
     });
     root.addEventListener('change', (e) => {
       const t = e.target;

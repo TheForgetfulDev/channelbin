@@ -29,7 +29,7 @@ from tests.support import seed  # noqa: E402
 from tests.support.guide import pc  # noqa: E402
 from app import db  # noqa: E402
 from app import epg_similarity as es  # noqa: E402
-from app.database import (EPGEntry, EpgAlternateEntry, EpgFinding, EpgScan,  # noqa: E402
+from app.database import (EPGEntry, Provider, EpgAlternateEntry, EpgFinding, EpgScan,  # noqa: E402
                           EpgSource, EpgSourceChannel, EpgSourceSubscription,
                           EPG_FINDING_BETTER_SOURCE, EPG_FINDING_NAME_MATCHES,
                           EPG_FINDING_SHARED_ID, EPG_SCAN_RUNNING)
@@ -56,6 +56,17 @@ def _observe():
         db.session.add(second)
         db.session.flush()
         db.session.add(EpgSourceSubscription(source_id=second.id, account_id=acc.id, priority=2))
+        # A second account on the same IPTV provider reads the first file too, and a third reads
+        # none: the list of accounts has a provider band with two rows, a row with nothing to
+        # compare and, in its other band, an account on no provider.
+        beta = seed.make_account(name='Beta')
+        gamma = seed.make_account(name='Gamma')
+        strong = Provider(name='Strong')
+        db.session.add(strong)
+        db.session.flush()
+        acc.provider_id = strong.id
+        beta.provider_id = strong.id
+        db.session.add(EpgSourceSubscription(source_id=first.id, account_id=beta.id, priority=1))
         news = seed.make_channel(acc, name='News', epg_channel_id='news', epg_source_id=first.id)
         film = seed.make_channel(acc, name='Film', epg_channel_id='film', epg_source_id=first.id)
         now = datetime.utcnow().replace(second=0, microsecond=0)
@@ -107,6 +118,7 @@ def _observe():
                 c['better'], c['best'] = 'reach', second.id
         routes = {
             f'/api/epg-manager/accounts/{acc.id}': body,
+            f'/api/epg-manager/providers/{strong.id}': get(f'/api/epg-manager/providers/{strong.id}'),
             '/api/epg-manager/scan': get('/api/epg-manager/scan'),
             '/api/epg-manager/similar': get('/api/epg-manager/similar'),
             f'/api/epg-manager/similar?source={first.id}': get(f'/api/epg-manager/similar?source={first.id}'),
@@ -137,7 +149,8 @@ def _observe():
             json.dump(routes, fh)
         with open(os.path.join(tmp, 'meta.json'), 'w', encoding='utf-8') as fh:
             json.dump({'path': page_path}, fh)
-        ids = {'account': acc.id, 'first': first.id, 'second': second.id, 'news': news.id,
+        ids = {'beta': beta.id, 'gamma': gamma.id, 'provider': strong.id,
+               'account': acc.id, 'first': first.id, 'second': second.id, 'news': news.id,
                'film': film.id}
         proc = subprocess.run(['node', HARNESS, tmp, REPO], capture_output=True, text=True,
                               timeout=120)
@@ -162,6 +175,56 @@ class EpgManagerPageTests(unittest.TestCase):
         self.assertNotIn('error', got, got.get('error'))
         self.assertEqual(got['errors'], [], f'{name}: {got["errors"]}')
         return got
+
+    def test_with_no_scope_in_the_address_the_page_opens_on_a_list_of_accounts_by_provider(self):
+        """Mockup 100 (dev/changelog/2125): two accounts read a source, so the page opens on a
+        band-row list of accounts banded by provider, each row with its sources and what is to
+        do, and no tabs until an account is opened."""
+        got = self._clean('accounts_list')
+        first = got['first']
+        self.assertEqual([b['name'] for b in first['bands']], ['Strong', 'On no provider'])
+        self.assertEqual(first['bands'][0]['act'], "All of Strong's accounts")
+        self.assertIsNone(first['bands'][1]['act'])
+        rows = {r['name']: r for r in first['rows']}
+        self.assertEqual(set(rows), {'Alpha', 'Beta', 'Gamma'})
+        self.assertIn('2 EPG sources', rows['Alpha']['sub'])
+        self.assertIn('First file, Second file', rows['Alpha']['sub'])
+        self.assertEqual(rows['Alpha']['todo'], '3 things to do')
+        self.assertEqual(rows['Beta']['todo'], 'Nothing to do')
+        self.assertIn('Reads no EPG source', rows['Gamma']['sub'])
+        self.assertTrue(rows['Gamma']['dim'])
+        self.assertEqual(first['tabs'], 0)
+        self.assertFalse(first['scope_bar'])
+        # Nothing of the page's own is fetched until an account is opened.
+        self.assertEqual([g for g in first['gets'] if '/api/epg-manager' in g], [])
+
+    def test_a_row_opens_its_account_and_every_account_goes_back(self):
+        got = self._clean('accounts_list')
+        self.assertEqual(got['opened']['tabs'], 4)
+        self.assertEqual(got['opened']['every'], 'Every account')
+        self.assertIn('account=', got['opened']['url'])
+        self.assertFalse(got['opened']['accounts'])
+        self.assertTrue(got['back']['accounts'])
+        self.assertEqual(got['back']['tabs'], 0)
+        self.assertNotIn('account=', got['back']['url'])
+
+    def test_an_account_reading_no_source_says_so_and_stays_on_the_list(self):
+        got = self._clean('accounts_list')
+        self.assertIn('reads no EPG source', got['toast'])
+        self.assertTrue(got['stayed'])
+
+    def test_a_provider_bands_button_opens_its_accounts_together(self):
+        got = self._clean('accounts_list')
+        self.assertIn('provider=', got['provider']['url'])
+        self.assertIn('Strong', got['provider']['card'])
+
+    def test_a_link_to_similar_schedules_lands_on_the_tab_not_the_list(self):
+        """A group's What's on, the dashboard and Maintenance link here with tab=similar and no
+        account; the list of accounts would hide the tab they mean."""
+        got = self._clean('similar_landing')
+        self.assertFalse(got['list'])
+        self.assertEqual(got['active'], 'similar')
+        self.assertTrue(got['every'])
 
     def test_the_sources_open_side_by_side_with_their_stars(self):
         s = self._clean('sources')

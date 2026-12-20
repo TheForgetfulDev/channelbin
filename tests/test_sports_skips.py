@@ -317,7 +317,7 @@ class BetaMarkTests(unittest.TestCase):
         (design/standard.md §5.1, dev/changelog/1964)."""
         mark = re.compile(r'<span class="badge b-sched tip-plain beta-mark" data-tip="([^"]+) is in beta\. Still being '
                           r'built\. Some parts do not work yet, and how it works may change often\.">Beta</span>')
-        for url, name in (('/epg-manager', 'EPG Manager'), ('/sports', 'Sports'),
+        for url, name in (('/epg-manager', 'EPG manager'), ('/sports', 'Sports'),
                           (f'/sports/{self.league_id}', 'Sports'), ('/iptv-output', 'IPTV Output'),
                           ('/ai-mcp', 'AI MCP')):
             r = self.t.client.get(url)

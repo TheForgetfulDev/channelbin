@@ -24,7 +24,7 @@ from .. import db
 from ..database import (Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry,
                         EpgAlternateEntry, EpgScan, EpgScanLink, EpgScanSchedule,
                         EpgScanScheduleChannel, EpgSource, Provider, EPG_SCAN_RUNNING,
-                        EPG_STATUS_REFUSED)
+                        EPG_FINDING_SHARED_ID, EPG_STATUS_REFUSED)
 from ..db_utils import retry_on_locked
 from ..epg_similarity import latest_result, latest_scan, start_scan
 from ..epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY, CMP_NO_OVERLAP,
@@ -83,8 +83,10 @@ def _case_sensitive() -> bool:
 
 @epg_manager_bp.route('/epg-manager')
 def epg_manager():
-    """The page shell and what every scope's picker needs. Six queries whatever the count of
-    accounts, providers or sources."""
+    """The page shell and what every scope's picker needs, and what the list of accounts shows
+    of each one: its color and how many things its To do tab will hold (its stored findings,
+    one grouped read for every account, and a source it reads whose last refresh was refused).
+    A fixed number of queries whatever the count of accounts, providers or sources."""
     accounts = Account.query.order_by(func.lower(Account.name), Account.id).all()
     ids = [a.id for a in accounts]
     orders = subscriptions_for(ids)
@@ -99,12 +101,18 @@ def epg_manager():
     group = db.session.get(ChannelGroup, group_id) if group_id else None
     if group_id and group is None:
         abort(404)
+    from ..epg_scorecard import stored_findings
     scan = latest_scan()
+    found = stored_findings(ids)
+    refused = {s.id for s in sources if s.last_status == EPG_STATUS_REFUSED}
     boot = {
         'today': to_local_date(datetime.utcnow(), get_display_tz()).isoformat(),
         'accounts': [{'id': a.id, 'name': a.name, 'type': a.account_type or 'm3u',
+                      'color': a.color,
                       'provider_id': a.provider_id, 'channels': visible.get(a.id, 0),
-                      'sources': orders.get(a.id, [])} for a in accounts],
+                      'sources': orders.get(a.id, []),
+                      'todo': _todo_count(found.get(a.id, []), orders.get(a.id, []), refused)}
+                     for a in accounts],
         'providers': [{'id': p.id, 'name': p.name,
                        'list': [e.get('name') for e in lists.get(p.id, []) if e.get('name')]}
                       for p in providers],
@@ -122,6 +130,15 @@ def epg_manager():
     }
     return render_template('epg_manager.html', boot=boot,
                            running=scan is not None and scan.status == EPG_SCAN_RUNNING)
+
+
+def _todo_count(found, source_ids, refused) -> int:
+    """How many items an account's To do tab lists, as the page's script counts them: each stored
+    finding, except that the same shared id found in several sources is one item (the tab merges
+    it, `mergeShared()`), plus a source it reads whose last refresh was refused."""
+    shared = {f.subject for f, _at in found if f.kind == EPG_FINDING_SHARED_ID}
+    others = sum(1 for f, _at in found if f.kind != EPG_FINDING_SHARED_ID)
+    return others + len(shared) + sum(1 for sid in source_ids if sid in refused)
 
 
 # ── One account, one provider ────────────────────────────────────────────────
