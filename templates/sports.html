@@ -102,7 +102,7 @@
 <div data-tab-panel="events"{{ ' hidden' if tab != 'events' }}>
 {#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
     across the top, the events in the main column, three small cards beside them. -#}
-<div class="lg-cols" id="sp-layout">
+<div class="lg-cols lg-stack" id="sp-layout">
   <div class="stat-row row-4" id="sp-stats" data-section="stats">
     {%- for ic, tone, v, k, s in stats %}
     <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}</div><div class="m-s">{{ s }}</div></div>

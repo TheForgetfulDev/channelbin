@@ -315,11 +315,11 @@ class ProfilesPageTests(_RouteBase):
     def test_the_row_shows_the_posters_size(self):
         self.upload(png_bytes(1000, 1500))
         html = self.client.get('/profiles').get_data(as_text=True)
-        self.assertIn('<span class="p-ov"><span class="p-ok">Poster</span>1000 x 1500</span>', html)
+        self.assertIn('<span><span class="pf-k">Poster</span> 1000 x 1500</span>', html)
 
     def test_a_profile_without_a_poster_shows_no_poster_pill(self):
         html = self.client.get('/profiles').get_data(as_text=True)
-        self.assertNotIn('<span class="p-ok">Poster</span>', html)
+        self.assertNotIn('<span class="pf-k">Poster</span>', html)
 
     def test_the_modal_is_told_the_size_and_the_cap_by_the_server(self):
         html = self.client.get('/profiles').get_data(as_text=True)
@@ -414,7 +414,7 @@ class BackgroundRouteTests(_RouteBase):
     def test_the_row_shows_the_backgrounds_size(self):
         self.upload_bg(png_bytes(1920, 1080))
         html = self.client.get('/profiles').get_data(as_text=True)
-        self.assertIn('<span class="p-ov"><span class="p-ok">Background</span>1920 x 1080</span>', html)
+        self.assertIn('<span><span class="pf-k">Background</span> 1920 x 1080</span>', html)
 
 
 class _SidecarBase(unittest.TestCase):
@@ -660,10 +660,10 @@ class ModalJsTests(unittest.TestCase):
     _EXPORTS = 'pmSizeAdvice, pmPosterSectionHtml, pmPosterPayload'
     _HARNESS = f"""
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c]);
-const fieldRow = (o) => `<div class="gd-field"><div class="gd-field-lbl">${{o.label}}</div><div class="gd-field-meta">${{o.meta}}</div><div class="gd-field-ctl">${{o.control}}</div></div>`;
+const settingRow = (o) => `<div class="frow" data-tier="${{o.tier}}"><div class="fl-name">${{o.label}}</div><div class="fl-desc">${{o.desc}}</div><div class="fr-ctl">${{o.control}}</div></div>`;
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const api = new Function('escHtml', 'fieldRow', src + '\\nreturn {{{_EXPORTS}}};')(escHtml, fieldRow);
+const api = new Function('escHtml', 'settingRow', src + '\\nreturn {{{_EXPORTS}}};')(escHtml, settingRow);
 const {{{_EXPORTS}}} = api;
 console.log(JSON.stringify(eval(process.argv[2])));
 """
@@ -708,6 +708,14 @@ console.log(JSON.stringify(eval(process.argv[2])));
         self.assertIn("Use TheSportsDB's images when the game has them", on)
         self.assertIn('id="pm-prefer-sports-art" checked', on)
         self.assertIn('id="pm-prefer-sports-art">', off)
+
+    def test_every_image_row_is_an_advanced_settings_row(self):
+        """The poster, the background and the sports switch are Advanced rows of the
+        profile's Settings list, never a fieldset of their own."""
+        bg_spec = "{width:1920,height:1080,ratio:'16:9',expected:'a landscape background',maxMb:10}"
+        html = self.evaluate(f'pmPosterSectionHtml(null, {self.SPEC}, false, null, {bg_spec})')
+        self.assertEqual(html.count('class="frow" data-tier="advanced"'), 3)
+        self.assertNotIn('gd-fset', html)
 
     def test_the_background_row_states_its_own_size_and_shape(self):
         """dev/changelog/1508."""
