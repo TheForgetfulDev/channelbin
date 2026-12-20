@@ -1,100 +1,36 @@
-/* Hide Rules page (dev/changelog/780). Built from the approved dev/mockups/35-hide-rules.html
-   round 4 - the wizard/picker/preview shapes below are that mockup wired to the real API
-   instead of a MOCK data blob.
+/* Hide channels (dev/changelog/780; rebuilt on a plain table from mockup 100). The rules are
+   one plain table (plain-table.js, design/standard.md 4.11): its headings sort it and + Filter
+   holds Status, Type and Account. Every mutation (add, edit, delete, toggle a rule, pick
+   categories) is a real request against /api/channel-hide-rules, followed by a toast and a
+   page reload (the jobs.js/tags.js convention), which keeps this file from ever re-deriving
+   `Channel.hidden`/`hidden_deferred` client-side: app/channel_hiding.py computes those as one
+   indexed column, not something a 136,940-channel table's worth of GLOB matching should be
+   re-run for in a browser.
 
-   Two differences from the mockup, both because there is now a real backend:
-   - Every mutation (add/edit/delete/toggle a rule, pick categories) is a real request
-     against /api/channel-hide-rules, followed by a toast and a page reload (the
-     jobs.js/tags.js convention: showToast, then location.reload() after enough time to
-     read it) rather than the mockup's in-memory RULES array. That keeps this file from
-     ever needing to re-derive `Channel.hidden`/`hidden_deferred` client-side, which
-     app/channel_hiding.py already computes as one indexed column, not something a
-     136,940-channel table's worth of GLOB matching should be re-run for in a browser.
-   - A materialize refusal (the save succeeded but the rule pass was refused, e.g. by
-     database contention) is surfaced by the page itself: hide_rules_page() hands the
-     pending retry down as `pending_materialize` and the template paints a banner naming
-     the blocker and when it will retry (scheduler.py::pending_hide_materialize). The
-     toasts below point at that banner rather than restating the refusal, because the
-     reload every mutation already does is what paints it (dev/changelog/928).
+   A materialize refusal (the save succeeded but the rule pass was refused, e.g. by database
+   contention) is surfaced by the page itself: hide_rules_page() hands the pending retry down
+   as `pending_materialize` and the template paints a banner naming the blocker and when it
+   will retry (scheduler.py::pending_hide_materialize). The toasts below point at that banner
+   rather than restating the refusal (dev/changelog/928).
 
-   The summary tiles (#hr-tiles) are server-rendered from real Channel.hidden /
-   hidden_deferred aggregates, and a reload is what keeps them fresh after a mutation. The
-   Account pills rescope them from the per-account split of those same aggregates the page
-   hands down (renderTiles) - a sum of server numbers, never a re-derivation of what is
-   hidden. The rules table and the account filter ARE rendered here,
-   from the rules/accounts snapshot embedded in window.HIDE_RULES_CONFIG at page load -
-   the same "render the collection in JS from an embedded config blob" shape
-   static/js/channel-search.js already uses for its rail. */
+   The big numbers (#hr-tiles) are server-rendered from real Channel.hidden / hidden_deferred
+   aggregates. The Account filter rescopes them from the per-account split of those same
+   aggregates the page hands down (renderTiles) - a sum of server numbers, never a
+   re-derivation of what is hidden. The rules and the account list come from the snapshot
+   embedded in window.HIDE_RULES_CONFIG at page load. */
 
 const CFG = window.HIDE_RULES_CONFIG;
 const API_BASE = '/api/channel-hide-rules';
 
 const RULES = CFG.rules;          // page-load snapshot; a mutation reloads the page rather
                                    // than patching this, so it never goes stale mid-session
-let selectedAccounts = new Set(); // string keys: 'global' | '<account id>'. Empty = no filter;
-                                   // 'global' never shares the set with an account id.
 let activeWizardOverlay = null;
 let lastWizKind = 'category';     // remembered across a Back navigation within one wizard session
 let lastCatMode = 'pick';
 let categoriesCache = null;       // all categories, every account - fetched once, reused
                                    // across every time the picker is opened this page load
 
-function accountById(id) { return CFG.accounts.find(a => a.id === id) || null; }
-function accountLabel(accountId) { return accountId == null ? 'All' : ((accountById(accountId) || {}).name || `Account ${accountId}`); }
-
-function reloadAfter(message, type) {
-  showToast(message, type ? { type } : undefined);
-  setTimeout(() => window.location.reload(), 1500);
-}
-
-// A save/edit/delete succeeded; `data` is the API response ({success, rule, materialized,
-// refusal?}). materialized:false means the rule is saved but not yet applied - the banner
-// the reload paints names the blocker and when it retries, so this only has to point at it.
-function afterSave(data, successMessage) {
-  if (data.materialized === false) {
-    reloadAfter('Saved, but not applied to your channels yet - see the banner for why. It will retry automatically.', 'warning');
-  } else {
-    reloadAfter(successMessage, 'success');
-  }
-}
-
-// ── Account filter (multi-select), scoped to the rules list ────────────────────────────
-function accountFilterOptions() {
-  return [{ v: 'global', label: 'All' }].concat(CFG.accounts.map(a => ({ v: String(a.id), label: a.name })));
-}
-
-function pickedAccountIds() {
-  return Array.from(selectedAccounts).filter(v => v !== 'global').map(v => parseInt(v, 10));
-}
-
-// Two questions, so two kinds of pill that never combine (dev/changelog/1678). "All" lists
-// the rules written for every account, counted across every account. An account pill asks
-// what reaches that account - its own rules and the all-accounts ones - counted on that
-// account alone, summed when several are picked.
-function toggleAccountFilter(key) {
-  if (selectedAccounts.has(key)) {
-    selectedAccounts.delete(key);
-  } else {
-    if (key === 'global') selectedAccounts.clear(); else selectedAccounts.delete('global');
-    selectedAccounts.add(key);
-  }
-  renderAll();
-}
-
-function renderScopeControl() {
-  const pillsWrap = document.getElementById('scope-pills');
-  const opts = accountFilterOptions();
-  pillsWrap.innerHTML = opts.map(o => `<button type="button" class="scope-pill${selectedAccounts.has(o.v) ? ' active' : ''}" data-scope="${o.v}">${escHtml(o.label)}</button>`).join('');
-  pillsWrap.querySelectorAll('.scope-pill').forEach(btn => btn.addEventListener('click', () => toggleAccountFilter(btn.dataset.scope)));
-}
-
-function defaultAccountForForm() {
-  const specific = Array.from(selectedAccounts).filter(v => v !== 'global');
-  if (specific.length === 1) return parseInt(specific[0], 10);
-  return null;
-}
-
-// ── Generic sort helpers, shared by the rules table and the category picker table ──────
+// ── Generic sort helpers, for the category picker table ────────────────────────────────
 function sortBy(rows, keyFn, dir) {
   const mul = dir === 'desc' ? -1 : 1;
   return rows.slice().sort((a, b) => {
@@ -118,31 +54,56 @@ function wireSortHeaders(root, sortState, onSort) {
   }));
 }
 
-// ── Rules list ───────────────────────────────────────────────────────────────────
-let ruleSort = { col: 'target', dir: 'asc' };
-const RULE_SORT_KEYS = {
-  target: r => CFG.targetLabels[r.target] || r.target,
-  pattern: r => r.pattern.toLowerCase(),
-  account: r => accountLabel(r.account_id).toLowerCase(),
-  matches: r => { const c = scopedCounts(r); return c.counted ? (c.matched || 0) : -1; },
-  on: r => r.enabled ? 1 : 0,
-};
+// ── Rules list: a plain table (design/standard.md 4.11, plain-table.js) ──────────────────
+// Its headings sort it, + Filter holds Status, Type and Account, and the big numbers above
+// follow what it shows. Account is a rule's own: "Account is X" lists X's rules and no others
+// (a rule for every account is "Every account"), and Matches counts them on X alone.
+let table = null;
+const KIND_TONE = { name_glob: 'b-done', category_glob: 'b-sched', category_exact: 'b-sched' };
 
-function rulesForSelection() {
-  if (selectedAccounts.size === 0) return RULES.slice();
-  if (selectedAccounts.has('global')) return RULES.filter(r => r.account_id == null);
-  const picked = new Set(pickedAccountIds());
-  return RULES.filter(r => r.account_id == null || picked.has(r.account_id));
+function accountById(id) { return CFG.accounts.find(a => a.id === id) || null; }
+function accountLabel(accountId) { return accountId == null ? 'Every account' : ((accountById(accountId) || {}).name || `Account ${accountId}`); }
+
+function reloadAfter(message, type) {
+  showToast(message, type ? { type } : undefined);
+  setTimeout(() => window.location.reload(), 1500);
+}
+
+// A save/edit/delete succeeded; `data` is the API response ({success, rule, materialized,
+// refusal?}). materialized:false means the rule is saved but not yet applied - the banner
+// the reload paints names the blocker and when it retries, so this only has to point at it.
+function afterSave(data, successMessage) {
+  if (data.materialized === false) {
+    reloadAfter('Saved, but not applied to your channels yet - see the banner for why. It will retry automatically.', 'warning');
+  } else {
+    reloadAfter(successMessage, 'success');
+  }
+}
+
+// The accounts the list is counted on: the ones "Account is" names, or, with only "is not"
+// entries, every account but those. "Every account" has no counts of its own, so it adds none.
+function scopeIds() {
+  const mine = ((table && table.entries()) || []).filter(([k, v]) => k === 'acct' && v !== 'all');
+  const is = mine.filter(([, , op]) => op !== 'not').map(([, v]) => parseInt(v, 10));
+  const not = mine.filter(([, , op]) => op === 'not').map(([, v]) => parseInt(v, 10));
+  if (!is.length && !not.length) return [];
+  return (is.length ? is : CFG.accounts.map(a => a.id)).filter(id => !not.includes(id));
+}
+
+// What a new rule starts with in its Account box: the one account the list is filtered to.
+function defaultAccountForForm() {
+  const ids = scopeIds();
+  return ids.length === 1 ? ids[0] : null;
 }
 
 function accountChannels(id) { return (accountById(id) || {}).channels || 0; }
 
-// What one rule matches in the current scope. With no account pill picked (or "All") that is
-// the rule's own stored total; with accounts picked it is the stored per-account split summed
-// over the picked accounts the rule reaches. `counted` false means the rule has no
-// per-account split yet, which is not the same as matching nothing on those accounts.
+// What one rule matches in the current scope. With no account picked that is the rule's own
+// stored total; with accounts picked it is the stored per-account split summed over the picked
+// accounts the rule reaches. `counted` false means the rule has no per-account split yet,
+// which is not the same as matching nothing on those accounts.
 function scopedCounts(r) {
-  const ids = pickedAccountIds();
+  const ids = scopeIds();
   if (!ids.length) {
     return { counted: true, matched: r.match_count, deferred: r.deferred_count, parts: [],
       scopeTotal: r.account_id ? accountChannels(r.account_id) : CFG.totals.channels };
@@ -162,105 +123,117 @@ function scopedCounts(r) {
 function matchesCellHtml(r) {
   const c = scopedCounts(r);
   if (!c.counted) {
-    return '<span class="rule-match-n" data-tip="Not counted by account yet. It is counted the next time your rules are applied to your channels, at the latest when an account next syncs.">-</span>';
+    return '<span class="tip-plain" data-tip="Not counted by account yet.\nIt is counted the next time your rules are applied to your channels, at the latest when an account next syncs.">-</span>';
   }
   let tip = `${nf(c.matched)} of ${nf(c.scopeTotal)} channels in scope`;
   if (c.reach) {
     tip = `${nf(c.matched)} of ${nf(c.scopeTotal)} channels on ${joinLabels(c.reach.map(accountLabel))}`;
     if (c.parts.length > 1) tip += `: ${c.parts.map(p => `${accountLabel(p.id)} ${nf(p.matched)}`).join(', ')}`;
   }
-  const deferredHtml = c.deferred > 0
-    ? `<span class="rule-deferred-note" data-tip="${nf(c.deferred)} of these are in your TV Guide or a channel group, so they stay visible until you remove them from there.">+${nf(c.deferred)} kept visible</span>`
+  const kept = c.deferred > 0
+    ? `<div class="small text-warning tip-plain" data-tip="${nf(c.deferred)} of these are in your TV Guide or a channel group, so they stay visible until you remove them from there.">+${nf(c.deferred)} kept visible</div>`
     : '';
-  return `<span class="rule-match-n" data-tip="${escHtml(tip)}">${nf(c.matched)}</span>${deferredHtml}`;
+  return `<span class="tip-plain" data-tip="${escHtml(tip)}">${nf(c.matched)}</span>${kept}`;
 }
 
-function ruleRowHtml(r) {
-  const menuItems = r.target === 'category_exact'
+// The one line a phone card has for what a rule hides: the Matches column's number and its
+// kept-visible note, and "Not counted yet" for a rule with no per-account split.
+function phoneHidesLine(r) {
+  const c = scopedCounts(r);
+  if (!c.counted) return 'Not counted by account yet';
+  return `Hides ${nf(c.matched)}${c.deferred > 0 ? ` <span class="text-warning">+${nf(c.deferred)} kept visible</span>` : ''}`;
+}
+
+function ruleSwitchHtml(r) {
+  return `<label class="switch tip-plain" data-tip="${r.enabled ? 'Enabled: this rule is being applied.' : 'Disabled: kept for later, not applied right now.'}"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-act="toggle-rule" data-id="${r.id}" aria-label="Rule ${escHtml(r.pattern)} enabled"><span class="knob"></span></label>`;
+}
+
+function ruleMenuHtml(r) {
+  const items = r.target === 'category_exact'
     ? `<button class="menu-item danger" data-act="delete-rule" data-id="${r.id}">Delete rule</button>`
     : `<button class="menu-item" data-act="edit-rule" data-id="${r.id}">Edit</button><div class="sep"></div><button class="menu-item danger" data-act="delete-rule" data-id="${r.id}">Delete rule</button>`;
-  return `<tr class="${r.enabled ? '' : 'rule-disabled-row'}" data-rule-id="${r.id}">
-    <td data-label="Type"><span class="rule-target-badge t-${r.target}">${escHtml(CFG.targetLabels[r.target] || r.target)}</span></td>
-    <td data-label="Pattern" class="rule-pattern">${escHtml(r.pattern)}</td>
-    <td data-label="Account"><span class="rule-scope-badge">${escHtml(accountLabel(r.account_id))}</span></td>
-    <td data-label="Matches" class="num">${matchesCellHtml(r)}</td>
-    <td data-label="On"><label class="switch" data-tip="${r.enabled ? 'On - this rule is being applied' : 'Off - kept for later, not applied right now'}"><input type="checkbox" ${r.enabled ? 'checked' : ''} data-act="toggle-rule" data-id="${r.id}"><span class="knob"></span></label></td>
-    <td style="text-align:right"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for this rule">${icon('more')}</button><div class="menu pop-left">${menuItems}</div></span></td>
-  </tr>`;
+  return `<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for this rule">${icon('more')}</button><div class="menu pop-left">${items}</div></span>`;
 }
 
-function ruleTableHtml(rows, emptyText) {
-  if (!rows.length) return `<div class="rules-empty">${emptyText}</div>`;
-  const sorted = sortBy(rows, RULE_SORT_KEYS[ruleSort.col] || RULE_SORT_KEYS.target, ruleSort.dir);
-  // The rules table opts into the phone card reflow; the category picker and the preview
-  // table below do not - both live inside a modal, already constrained by the sheet.
-  // Every <td> in ruleRowHtml therefore carries a data-label (style.css, `.tbl-cards`).
-  return `<div class="table-scroll"><table class="tbl tbl-cards">
-    <thead><tr>
-      ${sortTh('target', 'Type', ruleSort)}
-      ${sortTh('pattern', 'Pattern', ruleSort)}
-      ${sortTh('account', 'Account', ruleSort)}
-      ${sortTh('matches', 'Matches', ruleSort, 'num')}
-      ${sortTh('on', 'On', ruleSort)}
-      <th></th>
-    </tr></thead>
-    <tbody>${sorted.map(r => ruleRowHtml(r)).join('')}</tbody>
-  </table></div>`;
+const RULE_COLS = [
+  { k: 'type', label: 'Type', sortLabel: 'Type, then pattern', cls: 'pc-chips',
+    sort: r => `${Object.keys(CFG.targetLabels).indexOf(r.target)}|${r.pattern.toLowerCase()}`,
+    cell: r => `<span class="badge ${KIND_TONE[r.target] || 'b-neutral'}">${escHtml(CFG.targetLabels[r.target] || r.target)}</span>` +
+      `<span class="pc-only">${accountPillOrAll(r)}</span><span class="pc-only">${ruleSwitchHtml(r)}</span>` },
+  { k: 'pattern', label: 'Pattern', cls: 'pc-main', sort: r => r.pattern.toLowerCase(),
+    cell: r => `<code>${escHtml(r.pattern)}</code><div class="pc-only small text-faint">${phoneHidesLine(r)}</div>` },
+  { k: 'acct', label: 'Account', sort: r => (r.account_id == null ? '' : accountLabel(r.account_id).toLowerCase()),
+    cell: r => accountPillOrAll(r) },
+  { k: 'matches', label: 'Matches', cls: 'num', start: -1, up: 'fewest first', down: 'most first',
+    tip: 'Matches.\nChannels the rule hides on the accounts in view. Its number\'s tooltip splits them by account.',
+    sort: r => { const c = scopedCounts(r); return c.counted ? c.matched : null; },
+    cell: r => matchesCellHtml(r) },
+  { k: 'on', label: 'Enabled', start: -1, up: 'disabled first', down: 'enabled first',
+    sort: r => (r.enabled ? 1 : 0), cell: r => ruleSwitchHtml(r) },
+  { k: 'menu', label: '', cls: 'pc-menu row-menu', cell: r => ruleMenuHtml(r) },
+];
+
+function accountPillOrAll(r) {
+  return r.account_id == null ? '<span class="text-faint">Every account</span>' : accountPill(accountById(r.account_id) || { name: accountLabel(r.account_id) });
 }
 
-function renderRulesSection() {
-  const scoped = rulesForSelection();
-  const el = document.getElementById('rules-section');
-  el.innerHTML = `<div class="card">
-    <div class="card-head"><h2>Rules <span class="cnt">${scoped.length}</span></h2></div>
-    <div class="card-body">${ruleTableHtml(scoped, selectedAccounts.size
-      ? 'No rules match the Account pills picked above. Click a picked pill again to clear it, or + Add Rule to make one.'
-      : 'No rules yet. + Add Rule makes one.')}</div>
-  </div>`;
-  wireSortHeaders(el, ruleSort, () => renderRulesSection());
-  el.querySelectorAll('[data-act="toggle-rule"]').forEach(cb => cb.addEventListener('change', () => {
-    const enabled = cb.checked;
-    // Applying a rule re-checks every channel, so the switch says it is working at once
-    // rather than after the answer (dev/changelog/1946).
-    const send = (extra = {}) => {
-      showToast(enabled ? 'Turning the rule on...' : 'Turning the rule off...',
-        { type: 'busy', durationMs: 3600000 });
-      return jsonFetch(`${API_BASE}/${cb.dataset.id}`,
-        { method: 'PATCH', body: JSON.stringify({ enabled, ...extra }) });
-    };
-    const putBack = () => { cb.checked = !enabled; };   // the knob where the server has it
-    send()
-      .catch((err) => {
-        // A rule that hides its whole scope is switched on only once the person has seen
-        // how many channels that is, as the form asks before saving one.
-        const p = err && err.status === 409 && err.data && err.data.preview;
-        if (!(enabled && p && p.hides_everything)) throw err;
-        hideToast();
-        return confirmModal({
-          title: 'Turn on a rule that hides everything?',
-          message: `This rule matches every channel in its scope, all ${nf(p.matched)} of them. Turning it on hides them all.`,
-          consequence: 'They stay on their pages, and turning the rule off shows them again.',
-          confirmLabel: 'Turn on',
-          danger: true,
-        }).then((ok) => {
-          if (!ok) { putBack(); return null; }
-          return send({ confirm: true });
-        });
-      })
-      .then((data) => {
-        if (!data) return;
-        afterSave(data, enabled
-          ? `Rule turned on. Re-applying to ${nf(data.rule.match_count)} channels...`
-          : 'Rule turned off. Channels it matched may become visible again.');
-      })
-      .catch((err) => {
-        putBack();
-        showToast(err.message || 'Could not change that rule.', { type: 'error' });
+const RULE_DIMS = [
+  { k: 'state', label: 'Status', values: [{ v: 'on', label: 'Enabled' }, { v: 'off', label: 'Disabled' }],
+    match: (r, v) => (v === 'on') === !!r.enabled },
+  { k: 'kind', label: 'Type', values: Object.keys(CFG.targetLabels).map(k => ({ v: k, label: CFG.targetLabels[k] })),
+    match: (r, v) => r.target === v },
+  // A rule is for every account or for one. "Account is X" lists X's own rules, and the big
+  // numbers and Matches count X.
+  { k: 'acct', label: 'Account',
+    values: [{ v: 'all', label: 'Every account' }].concat(CFG.accounts.map(a => ({ v: String(a.id), label: a.name }))),
+    match: (r, v) => (v === 'all' ? r.account_id == null : r.account_id === parseInt(v, 10)) },
+];
+
+// A rule's switch. Applying a rule re-checks every channel, so the switch says it is working
+// at once rather than after the answer (dev/changelog/1946).
+function onToggleRule(cb) {
+  const enabled = cb.checked;
+  // A row holds the switch twice, one for a desktop and one for a phone card: both move.
+  const twins = () => Array.from(holder.querySelectorAll(`[data-act="toggle-rule"][data-id="${cb.dataset.id}"]`));
+  twins().forEach((t) => { t.checked = enabled; });
+  const send = (extra = {}) => {
+    showToast(enabled ? 'Turning the rule on...' : 'Turning the rule off...',
+      { type: 'busy', durationMs: 3600000 });
+    return jsonFetch(`${API_BASE}/${cb.dataset.id}`,
+      { method: 'PATCH', body: JSON.stringify({ enabled, ...extra }) });
+  };
+  const putBack = () => { twins().forEach((t) => { t.checked = !enabled; }); };   // the knob where the server has it
+  send()
+    .catch((err) => {
+      // A rule that hides its whole scope is switched on only once the person has seen
+      // how many channels that is, as the form asks before saving one.
+      const p = err && err.status === 409 && err.data && err.data.preview;
+      if (!(enabled && p && p.hides_everything)) throw err;
+      hideToast();
+      return confirmModal({
+        title: 'Turn on a rule that hides everything?',
+        message: `This rule matches every channel in its scope, all ${nf(p.matched)} of them. Turning it on hides them all.`,
+        consequence: 'They stay on their pages, and turning the rule off shows them again.',
+        confirmLabel: 'Turn on',
+        danger: true,
+      }).then((ok) => {
+        if (!ok) { putBack(); return null; }
+        return send({ confirm: true });
       });
-  }));
-  el.querySelectorAll('[data-act="edit-rule"]').forEach(btn => btn.addEventListener('click', () => openPatternForm(RULES.find(x => x.id === parseInt(btn.dataset.id, 10)))));
-  el.querySelectorAll('[data-act="delete-rule"]').forEach(btn => btn.addEventListener('click', () => confirmDeleteRule(parseInt(btn.dataset.id, 10))));
+    })
+    .then((data) => {
+      if (!data) return;
+      afterSave(data, enabled
+        ? `Rule turned on. Re-applying to ${nf(data.rule.match_count)} channels...`
+        : 'Rule turned off. Channels it matched may become visible again.');
+    })
+    .catch((err) => {
+      putBack();
+      showToast(err.message || 'Could not change that rule.', { type: 'error' });
+    });
 }
+
+function ruleOf(el) { return RULES.find(x => x.id === parseInt(el.dataset.id, 10)); }
 
 function confirmDeleteRule(id) {
   const r = RULES.find(x => x.id === id);
@@ -868,11 +841,11 @@ function openCategoryPicker(onBack) {
 // ── Boot ──────────────────────────────────────────────────────────────────────
 document.getElementById('hr-add-btn').addEventListener('click', () => openAddRuleWizard());
 
-// The tiles follow the account pills: every account with none picked (or "All", which says
-// so, since the list beside it is then only the all-accounts rules), else the picked
-// accounts' own counts summed. "Rules active" counts the rules the list is showing.
-function renderTiles() {
-  const ids = pickedAccountIds();
+// The big numbers follow the account the list is filtered to: every account with none picked,
+// else the picked accounts' own counts summed. "Rules enabled" counts the rules the list is
+// showing, so it always agrees with the table.
+function renderTiles(shown) {
+  const ids = scopeIds();
   const t = ids.length
     ? ids.reduce((acc, id) => {
       const a = accountById(id) || {};
@@ -880,14 +853,13 @@ function renderTiles() {
         deferred: acc.deferred + (a.deferred || 0) };
     }, { channels: 0, hidden: 0, deferred: 0 })
     : CFG.totals;
-  const scoped = rulesForSelection();
-  const sub = ids.length ? `channels on ${joinLabels(ids.map(accountLabel))}`
-    : (selectedAccounts.has('global') ? 'channels on every account' : 'channels');
+  const sub = ids.length ? `channels on ${joinLabels(ids.map(accountLabel))}` : 'channels on every account';
   const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
   set('hr-t-hidden', nf(t.hidden));
   set('hr-t-hidden-s', sub);
-  set('hr-t-rules-on', String(scoped.filter(r => r.enabled).length));
-  set('hr-t-rules', String(scoped.length));
+  set('hr-t-rules-on', String(shown.filter(r => r.enabled).length));
+  set('hr-t-rules', String(shown.length));
+  set('hr-t-rules-s', shown.length === RULES.length ? 'every rule' : 'the rules the list shows');
   set('hr-t-deferred', nf(t.deferred));
   set('hr-t-offered', nf(t.channels - t.hidden));
   set('hr-t-offered-s', sub);
@@ -895,9 +867,23 @@ function renderTiles() {
   if (tile) tile.classList.toggle('warn', t.deferred > 0);
 }
 
-function renderAll() {
-  renderScopeControl();
-  renderTiles();
-  renderRulesSection();
-}
-renderAll();
+const holder = document.getElementById('rules-section');
+table = createPlainTable({
+  el: holder, rows: RULES, key: r => r.id, noun: 'rule', per: 100,
+  rowCls: r => (r.enabled ? '' : 'row-dim'),
+  search: { hint: 'Find a rule by its pattern', text: r => r.pattern },
+  dims: RULE_DIMS, sort: { k: 'type', dir: 1 }, cols: RULE_COLS,
+  empty: `<div class="empty-state">${iconTile('nav-hide-rules', 'violet')}<b>No rules yet</b><span>Add rule makes one.</span></div>`,
+  onPaint: renderTiles,
+});
+
+holder.addEventListener('change', (e) => {
+  const cb = e.target.closest('[data-act="toggle-rule"]');
+  if (cb) onToggleRule(cb);
+});
+holder.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act="edit-rule"], [data-act="delete-rule"]');
+  if (!btn) return;
+  if (btn.dataset.act === 'edit-rule') openPatternForm(ruleOf(btn));
+  else confirmDeleteRule(parseInt(btn.dataset.id, 10));
+});

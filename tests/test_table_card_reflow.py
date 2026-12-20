@@ -48,9 +48,9 @@ REFLOWING_PAGES = {
 
 # Tables built in JavaScript, so no server render contains them. The source file is what
 # gets read instead: (path, the function that builds the <tr>, how many tables opt in).
-REFLOWING_JS = [
-    ('static/js/hide-rules.js', 'ruleRowHtml', 1),
-]
+# Hide channels left it in dev/changelog/2123: its rules are a plain table that is a phone
+# card (design/standard.md 4.10, `.pcard`), held by test_hide_rules_page_js.
+REFLOWING_JS = []
 
 JOBS = [
     {'id': 'sync_1', 'display_name': 'Account sync: provider-one', 'type': 'recurring',

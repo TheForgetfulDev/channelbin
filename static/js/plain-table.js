@@ -30,7 +30,9 @@
      noun,      // what the foot counts ('channel')
      per,       // rows drawn before Show more (100)
      tableClass,
-   }) -> { setRows(rows), selected(), clearSelection(), visible() }
+     rowCls,    // (row) -> a class for its <tr> ('row-dim' for an inactive one)
+     onPaint,   // (visible rows) after every draw: a page's big numbers follow the list
+   }) -> { setRows(rows), selected(), clearSelection(), visible(), entries() }
 
    Cells are HTML the caller has escaped. Depends on util.js (escHtml, icon, counted, nf),
    sort-menu.js and, with `dims`, filter-bar.js. */
@@ -81,7 +83,7 @@ function createPlainTable(o) {
     const span = o.cols.length + (sel ? 1 : 0);
     // Rows a chip has not loaded yet still count, so the foot and the empty state tell the truth.
     const total = rows.length + (o.toggles || []).reduce((n, t) => n + (t.held ? t.held() : 0), 0);
-    $('tbody').innerHTML = drawn.map((r) => `<tr data-key="${escHtml(keyOf(r))}">` +
+    $('tbody').innerHTML = drawn.map((r) => `<tr data-key="${escHtml(keyOf(r))}"${o.rowCls && o.rowCls(r) ? ` class="${escHtml(o.rowCls(r))}"` : ''}>` +
       (sel ? `<td class="pt-sel pc-lead"><input type="checkbox" data-pt-pick${picked(r) ? ' checked' : ''} aria-label="Select"></td>` : '') +
       o.cols.map((c) => `<td class="${c.cls || ''}">${c.cell(r)}</td>`).join('') + '</tr>').join('')
       || `<tr><td colspan="${span}">${total ? '<div class="empty-state"><b>Nothing matches</b><span>Clear the search, a chip or a filter.</span></div>'
@@ -119,6 +121,7 @@ function createPlainTable(o) {
       const page = $('[data-pt-page]');
       page.checked = drawn.length > 0 && drawn.every(picked);
     }
+    if (o.onPaint) o.onPaint(list);
   }
 
   const fbEl = $('[data-pt-filter]');
@@ -178,6 +181,8 @@ function createPlainTable(o) {
     selected: () => rows.filter((r) => st.picked.has(keyOf(r))),
     clearSelection: () => { st.picked.clear(); paint(); },
     visible,
+    // The + Filter entries now on, [[k, v] or [k, v, 'not'], ...] (a page's numbers follow them).
+    entries: () => (fb ? fb.entries() : []),
   };
 }
 
