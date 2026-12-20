@@ -60,6 +60,9 @@ function wireSortHeaders(root, sortState, onSort) {
 // (a rule for every account is "Every account"), and Matches counts them on X alone.
 let table = null;
 const KIND_TONE = { name_glob: 'b-done', category_glob: 'b-sched', category_exact: 'b-sched' };
+// What a rule hides by, in the words the list and its Type filter use (mockup 100); the
+// server's longer labels (CFG.targetLabels) stay the dialogs'.
+const KIND_LABEL = { category_exact: 'Category', category_glob: 'Category pattern', name_glob: 'Channel name pattern' };
 
 function accountById(id) { return CFG.accounts.find(a => a.id === id) || null; }
 function accountLabel(accountId) { return accountId == null ? 'Every account' : ((accountById(accountId) || {}).name || `Account ${accountId}`); }
@@ -158,7 +161,7 @@ function ruleMenuHtml(r) {
 const RULE_COLS = [
   { k: 'type', label: 'Type', sortLabel: 'Type, then pattern', cls: 'pc-chips',
     sort: r => `${Object.keys(CFG.targetLabels).indexOf(r.target)}|${r.pattern.toLowerCase()}`,
-    cell: r => `<span class="badge ${KIND_TONE[r.target] || 'b-neutral'}">${escHtml(CFG.targetLabels[r.target] || r.target)}</span>` +
+    cell: r => `<span class="badge ${KIND_TONE[r.target] || 'b-neutral'}">${escHtml(KIND_LABEL[r.target] || r.target)}</span>` +
       `<span class="pc-only">${accountPillOrAll(r)}</span><span class="pc-only">${ruleSwitchHtml(r)}</span>` },
   { k: 'pattern', label: 'Pattern', cls: 'pc-main', sort: r => r.pattern.toLowerCase(),
     cell: r => `<code>${escHtml(r.pattern)}</code><div class="pc-only small text-faint">${phoneHidesLine(r)}</div>` },
@@ -180,7 +183,7 @@ function accountPillOrAll(r) {
 const RULE_DIMS = [
   { k: 'state', label: 'Status', values: [{ v: 'on', label: 'Enabled' }, { v: 'off', label: 'Disabled' }],
     match: (r, v) => (v === 'on') === !!r.enabled },
-  { k: 'kind', label: 'Type', values: Object.keys(CFG.targetLabels).map(k => ({ v: k, label: CFG.targetLabels[k] })),
+  { k: 'kind', label: 'Type', values: Object.keys(CFG.targetLabels).map(k => ({ v: k, label: KIND_LABEL[k] || CFG.targetLabels[k] })),
     match: (r, v) => r.target === v },
   // A rule is for every account or for one. "Account is X" lists X's own rules, and the big
   // numbers and Matches count X.
@@ -232,8 +235,6 @@ function onToggleRule(cb) {
       showToast(err.message || 'Could not change that rule.', { type: 'error' });
     });
 }
-
-function ruleOf(el) { return RULES.find(x => x.id === parseInt(el.dataset.id, 10)); }
 
 function confirmDeleteRule(id) {
   const r = RULES.find(x => x.id === id);
@@ -881,9 +882,24 @@ holder.addEventListener('change', (e) => {
   const cb = e.target.closest('[data-act="toggle-rule"]');
   if (cb) onToggleRule(cb);
 });
+function runRuleAct(act, id) {
+  if (act === 'edit-rule') openPatternForm(RULES.find(x => x.id === id));
+  else if (act === 'delete-rule') confirmDeleteRule(id);
+}
 holder.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-act="edit-rule"], [data-act="delete-rule"]');
-  if (!btn) return;
-  if (btn.dataset.act === 'edit-rule') openPatternForm(ruleOf(btn));
-  else confirmDeleteRule(parseInt(btn.dataset.id, 10));
+  if (btn) runRuleAct(btn.dataset.act, parseInt(btn.dataset.id, 10));
 });
+// On a phone a row's menu is the bottom sheet, as on every rebuilt list (util.js openMenuSheet).
+holder.addEventListener('click', (e) => {
+  const btn = e.target.closest('td.pc-menu [data-menu]');
+  if (!btn || !isPhone()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeMenus();
+  const rule = RULES.find(x => x.id === parseInt(btn.closest('tr').dataset.key, 10));
+  openMenuSheet(btn.parentElement.querySelector('.menu'), {
+    title: rule ? rule.pattern : '',
+    onAct: (act, copy) => runRuleAct(act, parseInt(copy.dataset.id, 10)),
+  });
+}, true);

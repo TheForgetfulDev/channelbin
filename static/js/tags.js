@@ -1,7 +1,7 @@
 /* Tags list page (templates/tags.html).
 
-   Thin wiring only: the form itself lives in tag-modal.js. This file owns the page's four
-   triggers (Add, Add-from-empty-state, Edit, Delete) and the ?new=1 entry point.
+   Thin wiring only: the form itself lives in tag-modal.js. This file owns the page's
+   triggers (Add, Add-from-empty-state, a row or its Edit, Delete) and the ?new=1 entry point.
 
    The delete confirm names every place the tag's NAME is spelled out, because a tag is
    referenced by name rather than by id: a {tag:live} placeholder in a filename template
@@ -46,10 +46,37 @@
     });
   }
 
+  // The whole row opens the tag's dialog (design/standard.md 4.9); its menu and any link in it
+  // do their own thing. A keyboard reaches it through the row's menu, whose Edit is the same
+  // dialog, as every rebuilt list's rows do (a row holds a real button, so it is no button).
+  const rowOf = (el) => {
+    if (el.closest('[data-menu], .menu, a')) return null;
+    const row = el.closest('.tag-row');
+    return row ? byId.get(Number(row.dataset.tag)) : null;
+  };
+
+  // On a phone a row's menu is the bottom sheet, as on every rebuilt list (util.js openMenuSheet).
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.tag-row .row-acts [data-menu]');
+    if (!btn || !isPhone()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenus();
+    const tag = byId.get(Number(btn.closest('.tag-row').dataset.tag));
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: tag ? tag.name : '',
+      onAct: (act) => { if (tag) { if (act === 'edit') openEditor(tag); else if (act === 'delete') openDelete(tag); } },
+    });
+  }, true);
+
   document.addEventListener('click', (e) => {
     if (e.target.closest('#tag-add, #tag-add-empty')) { openEditor(null); return; }
     const act = e.target.closest('[data-act]');
-    if (!act) return;
+    if (!act) {
+      const tag = rowOf(e.target);
+      if (tag) openEditor(tag);
+      return;
+    }
     const tag = byId.get(Number(act.dataset.tag));
     if (!tag) return;
     if (act.dataset.act === 'edit') openEditor(tag);

@@ -41,7 +41,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Server-rendered pages: endpoint -> how many .tbl-cards tables it must draw.
 REFLOWING_PAGES = {
-    '/tags': 1,
+    # /tags left in dev/changelog/2124: its rows are band rows (design/standard.md 4.9).
     # /accounts left in dev/changelog/2073: its comparison table is a phone card
     # (design/standard.md 4.10, `.pcard`), held by test_accounts_stats_conformance.
 }
@@ -287,18 +287,14 @@ class OptInTests(unittest.TestCase):
         # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
         # A league's page left for it too (dev/changelog/1977), and the IPTV Output page; a
         # channel's page and its two other pages (dev/changelog/2103, 2104).
-        registered = {'templates/tags.html', 'templates/rule_detail.html',
+        registered = {'templates/rule_detail.html',
                       # Both its tables; every cell's data-label is checked by
                       # tests/test_ai_mcp_page_conformance.py.
                       'templates/ai_mcp.html',
                       'templates/_account_stats.html',
                       # The EPG Manager's four tables, drawn in the script; every cell's
                       # data-label is checked by tests/test_epg_manager_page_js.py.
-                      'static/js/epg-manager-page.js',
-                      # Its table is in the template and its rows are drawn by
-                      # replacements.js::draw(), whose cells are checked for data-label by
-                      # tests/test_channel_successors_pages.py::ReviewPageTests.
-                      'templates/channels/replacements.html'} | {p for p, _b, _n in REFLOWING_JS}
+                      'static/js/epg-manager-page.js'} | {p for p, _b, _n in REFLOWING_JS}
         # util.js builds no table: its tooltip reads the class to find a card table's hidden
         # header (dev/changelog/1589), so it has no cells to check for a label.
         found.discard('static/js/util.js')

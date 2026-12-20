@@ -156,6 +156,15 @@ class AccountFilterTests(unittest.TestCase):
         self.assertEqual((t['hidden'], t['deferred'], t['offered']), ('1', '1', '1'))
         self.assertEqual(t['hidden_sub'], 'channels on Beta and Gamma')
 
+    def test_a_phone_rows_menu_is_the_bottom_sheet(self):
+        """design/standard.md 4.10: on a phone a kebab opens the bottom sheet, not a floating
+        popover, and a tap on Delete rule runs the page's own delete confirm."""
+        v = self._view('phone_menu')
+        self.assertFalse(v['popover_open'])
+        self.assertIn('Delete rule', v['acts'])
+        self.assertEqual(v['confirm'], ['Delete rule'])
+        self.assertTrue(v['title'])
+
     def test_a_disabled_rule_is_a_dim_row(self):
         rows = {r['pattern']: r['dim'] for r in self._view('boot')['rows']}
         self.assertEqual(rows, {'AR|*': False, 'US| *': False, 'UK| News': False, 'ZZ*': True})

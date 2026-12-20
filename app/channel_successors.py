@@ -260,7 +260,7 @@ def for_target(rows, old, target):
 
 def single_match_pairs(props, olds, target):
     """[(old id, new id)] for every old channel with exactly one proposal under `target` -
-    what Accept all accepts. A channel with several is left for the user to choose, and one
+    what a bulk accept takes. A channel with several is left for the user to choose, and one
     with none for the user to pick (section 4): neither is ever chosen for them."""
     pairs = []
     for old in olds:

@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 replacements_bp = Blueprint('replacements', __name__)
 
 #: The most pairs one accept request may carry. The bulk accept is a loop of one-commit units,
-#: so this bounds the request's length, not a transaction; the page sends Accept all in one.
+#: so this bounds the request's length, not a transaction; the page sends Accept selected in one.
 MAX_PAIRS = 5000
 
 
