@@ -53,6 +53,55 @@ class _Base:
         self.assertEqual(self.obs['errors'], [])
 
 
+class SettingsListTests(_Base, unittest.TestCase):
+    """The editor is a Settings list (design/standard.md 4.14): the rows moved out of fieldsets
+    into Basic and Advanced, and nothing about what is saved changed."""
+    SCENARIO = 'settings_list'
+
+    def test_it_opens_on_basic_with_the_four_common_groups_of_fields(self):
+        first = self.obs['first']
+        self.assertEqual(first['view'], 'basic')
+        self.assertEqual(first['bars'], 1)
+        self.assertEqual(first['basic'], ['Name', 'Filename template', 'Pre-record padding',
+                                          'Post-record padding', 'Auto-delete after'])
+        self.assertGreater(first['advanced'], 5)
+        self.assertEqual(first['fieldsets'], 0)
+
+    def test_the_bar_switches_the_view_and_is_never_drawn_twice(self):
+        self.assertEqual(self.obs['advanced']['view'], 'advanced')
+        self.assertEqual(self.obs['advanced']['bars'], 1)
+        self.assertEqual(self.obs['back']['view'], 'basic')
+        self.assertEqual(self.obs['back']['bars'], 1)
+
+    def test_a_bad_number_in_a_hidden_row_opens_advanced_and_sends_nothing(self):
+        refused = self.obs['refused']
+        self.assertEqual(refused['view'], 'advanced')
+        self.assertEqual(refused['sent'], 0)
+        self.assertEqual(refused['toasts'][0]['type'], 'error')
+        self.assertIn('Stall timeout', refused['toasts'][0]['msg'])
+
+    def test_a_save_sends_every_field_hidden_ones_included(self):
+        body = self.obs['saved'][0]
+        self.assertEqual(body['stall_timeout_seconds'], 45)
+        for key in ('name', 'filename_template', 'restart_delay_seconds', 'retention_days',
+                    'pre_check_enabled', 'move_when_account_full'):
+            self.assertIn(key, body)
+
+
+class HealthCheckSettingsListTests(_Base, unittest.TestCase):
+    SCENARIO = 'hc_settings_list'
+
+    def test_it_opens_on_advanced_with_three_basic_rows(self):
+        self.assertEqual(self.obs['view'], 'advanced')
+        self.assertEqual(self.obs['basic'], ['Name', 'Test duration', 'Wait between channels'])
+
+    def test_a_zero_in_a_row_is_sent_as_zero_and_a_blank_as_inherit(self):
+        body = self.obs['saved'][0]
+        self.assertEqual(body['connect_retries'], 0)
+        self.assertIsNone(body['test_duration_seconds'])
+        self.assertIsNone(body['screenshots_enabled'])
+
+
 class UseTemplateThenSaveTests(_Base, unittest.TestCase):
     SCENARIO = 'use_template_then_save'
 

@@ -226,7 +226,7 @@ class OtherTabsTests(_Case):
         db.session.commit()
         html = self.page()
         matching = self.panel(html, 'matching')
-        self.assertIn('<div class="lg-cols" id="sp-matching"', matching)
+        self.assertIn('<div class="lg-cols lg-stack" id="sp-matching"', matching)
         main, side = re.split(r'<div class="lg-col">', matching)[1:]
         self.assertEqual(re.findall(r'<section class="card[^"]*" id="(sp-\w+)"', main), ['sp-terms', 'sp-cats'])
         self.assertEqual(re.findall(r'<section class="card[^"]*" id="(sp-\w+)"', side), ['sp-skips', 'sp-lengths'])

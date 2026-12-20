@@ -1,26 +1,26 @@
-"""Both profile list pages against the design that produced them (dev/changelog/864).
+"""Both profile pages against the design that produced them (dev/changelog/864, rebuilt from
+mockup 100).
 
-/profiles and /health-check-profiles used to be nine-column tables whose cells mostly read
-"Default (N)" - 731px and 677px wider than a portrait phone respectively, the two worst
-horizontal-scroll offenders in the app (dev/changelog/859). They are now the card-row list
-DESIGN.md 3.1/9.4 describes, under their own .prof-head/.prow class names, and a row
-carries only what the profile OVERRIDES.
+/profiles and /health-check-profiles were nine-column tables whose cells mostly read "Default (N)"
+(dev/changelog/859), then a card-row list of their own. They are now one band row a profile
+(design/standard.md 4.8, 4.9) beside a Defaults card, from one shared template, and a row carries
+only what the profile OVERRIDES.
 
 Each case here is a decision a careless edit would quietly undo:
 
-  * The row is the hybrid card list (3.1), not a `.tbl` in a `.table-scroll`. Restoring the
-    table restores the sideways scroll, and jsdom cannot see layout, so the class names are
-    the only thing a test can hold onto.
+  * The row is a band row of the shared list, not a `.tbl` in a `.table-scroll`.
   * An inherited setting is ABSENT from the row. That is the whole redesign - a row that
     lists inheritance is the page this replaced.
   * A stored 0 or False is a value the user chose and must still render. This is where
     app/profile_forms.py's blank-is-not-zero rule becomes visible, and truthiness in a
     Jinja conditional is the exact way it gets collapsed: retention_days=0 ("never delete,
     even if a global window is set") and screenshots_enabled=False both have to survive.
-  * The globals appear ONCE, under the list, and are rendered through the same functions as
+  * The globals appear ONCE, in the Defaults card, and are rendered through the same functions as
     an override cell - a fallback spelled a second time in a template is how the list, the
-    line and the modal drift apart.
-  * Add and Edit stay one modal over a JSON API (3.12) - the redesign is the list only.
+    card and the editor drift apart.
+  * The Defaults card sits in the side column that goes under the list between 961 and 1279 wide
+    (`.lg-stack`, shared with Sports).
+  * Add and Edit stay one dialog over a JSON API (3.12) - the editor is a Settings list.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_profiles_page_conformance
@@ -38,7 +38,7 @@ from app.database import HealthCheckProfile, RecordingProfile  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Everything the page renders for its own list, with base.html's shell excluded - the nav
+# Everything the page renders for its own content, with base.html's shell excluded - the nav
 # and footer carry markup of their own and a whole-document scan answers about the shell.
 _PAGE_START = '<div class="page-head">'
 _PAGE_END = '</main>'
@@ -49,32 +49,37 @@ def _page(html):
 
 
 def _rows(html):
-    """Just the .prow elements - the defaults line under the list uses .p-ov too, so a
-    whole-page search for an override pair would pass on the globals alone.
+    """Just the profile rows - the Defaults card uses pairs of its own, so a whole-page search
+    for an override pair would pass on the globals alone.
 
-    Raises rather than returning [] when the list markup is missing: every caller here
-    reads a row, so an empty result is the page being wrong, and silently returning it
-    turns "the rows are gone" into a vacuous pass on any case that loops over them.
+    Raises rather than returning [] when the list markup is missing: every caller here reads a
+    row, so an empty result is the page being wrong, and silently returning it turns "the rows
+    are gone" into a vacuous pass on any case that loops over them.
     """
     body = _page(html)
-    if '<div class="prof-rows">' not in body:
-        raise AssertionError('the page rendered no .prof-rows list at all')
-    rows = body.split('<div class="prof-rows">')[1].split('</div>\n</div>')[0]
-    found = re.findall(r'<div class="prow">.*?(?=<div class="prow">|$)', rows, re.S)
+    if 'id="pr-list"' not in body:
+        raise AssertionError('the page rendered no profile list at all')
+    lst = body.split('id="pr-list"')[1].split('id="pr-defaults"')[0]
+    found = re.findall(r'<div class="band-row pf-row".*?(?=<div class="band-row pf-row"|</section>)', lst, re.S)
     if not found:
-        raise AssertionError('.prof-rows is present but contains no .prow rows')
+        raise AssertionError('the list is present but contains no profile rows')
     return found
 
 
-def _defaults_line(html):
-    body = _page(html)
-    return body.split('<p class="prof-defaults">')[1].split('</p>')[0]
+def _defaults_card(html):
+    return _page(html).split('id="pr-defaults"')[1]
 
 
 def _pairs(fragment):
-    """[(label, value)] for every .p-ov override pill in the fragment."""
+    """[(label, value)] for every override pair in the fragment."""
     return [(m.group(1).strip(), m.group(2).strip()) for m in re.finditer(
-        r'<span class="p-ov"><span class="p-ok">(.*?)</span>(.*?)</span>', fragment, re.S)]
+        r'<span><span class="pf-k">([^<]*)</span> (?!<code>)([^<]*)</span>', fragment)]
+
+
+def _srows(fragment):
+    """[(label, value)] for every statlist row of the Defaults card."""
+    return [(m.group(1).strip(), re.sub(r'<[^>]+>', '', m.group(2)).strip()) for m in re.finditer(
+        r'<span class="sk">(.*?)</span><span class="sv">(.*?)</span>', fragment, re.S)]
 
 
 class _Base(unittest.TestCase):
@@ -97,18 +102,49 @@ class _Base(unittest.TestCase):
 
 
 class _SharedListShapeTests:
-    """Run against both pages - they are one design and one set of class names."""
+    """Run against both pages - they are one design and one template."""
 
-    def test_list_is_the_card_row_not_a_scrolling_table(self):
+    def test_list_is_a_band_row_list_not_a_scrolling_table(self):
         self.make(name='Shape')
         body = _page(self.get())
-        self.assertIn('class="prof-head"', body)
-        self.assertIn('class="prof-rows"', body)
-        self.assertIn('<div class="prow">', body)
-        # The table this replaced. `.tbl` inside `.table-scroll` is what made the page
-        # 677-731px wider than a phone; bringing either back brings the drag back.
-        self.assertNotIn('<table class="tbl">', body)
-        self.assertNotIn('table-scroll', body)
+        self.assertIn('<section class="card band-list" id="pr-list">', body)
+        self.assertIn('<div class="band-row pf-row"', body)
+        for part in ('row-lead', 'row-main', 'row-check pc-desk', 'row-chips pc-only', 'row-acts'):
+            self.assertIn(f'class="{part}"', body)
+        # The retired list and the table before it.
+        for gone in ('prof-head', 'prof-rows', 'class="prow"', '<table class="tbl">', 'table-scroll'):
+            self.assertNotIn(gone, body)
+
+    def test_the_header_is_the_shared_one_with_its_add_button_and_about(self):
+        self.make(name='Head')
+        body = self.get()
+        self.assertIn('class="page-head"', body)
+        self.assertIn(f'id="{self.ADD_ID}"', body)
+        self.assertIn('data-about-open', body)
+        self.assertNotIn('class="empty-state"', _page(body))
+
+    def test_the_defaults_card_is_the_side_column_that_stacks_under_the_list(self):
+        self.make(name='Side')
+        body = _page(self.get())
+        self.assertIn('<div class="lg-cols lg-stack">', body)
+        self.assertLess(body.index('id="pr-list"'), body.index('id="pr-defaults"'))
+        self.assertIn('<div class="statlist single">', body)
+
+    def test_the_used_by_tooltip_keeps_its_line_break(self):
+        """The tooltip's heading and its sentence are split by an entity; escaping it twice
+        prints the entity."""
+        self.make(name='Tip')
+        row = _rows(self.get())[0]
+        self.assertIn('data-tip="Used by.&#10;', row)
+        self.assertNotIn('&amp;#10;', row)
+
+    def test_the_row_opens_its_editor_and_its_menu_has_edit_and_delete(self):
+        p = self.make(name='Opens')
+        row = _rows(self.get())[0]
+        self.assertIn(f'data-profile="{p.id}"', row)
+        self.assertIn('data-act="edit"', row)
+        self.assertIn('data-act="delete"', row)
+        self.assertIn('class="menu-item danger"', row)
 
     def test_inherited_settings_are_absent_from_the_row(self):
         """The entire point of the redesign. A profile that overrides one thing shows one
@@ -125,23 +161,29 @@ class _SharedListShapeTests:
         self.assertEqual(_pairs(row), [])
         self.assertIn('Inherits every', row)
 
-    def test_globals_are_stated_once_under_the_list_not_per_row(self):
+    def test_globals_are_stated_once_in_the_defaults_card_not_per_row(self):
         self.make(name='A')
         self.make(name='B')
         body = self.get()
-        line = _defaults_line(body)
-        self.assertTrue(_pairs(line), 'the defaults line lists no globals at all')
-        # Every "Default (N)" cell the retired table repeated per row is gone from the
-        # rows; the fallbacks live in this one line instead. Row count asserted so a
-        # regression that drops the rows cannot pass this by looping over nothing.
+        card = _srows(_defaults_card(body))
+        self.assertTrue(card, 'the Defaults card lists no globals at all')
+        # Row count asserted so a regression that drops the rows cannot pass this by
+        # looping over nothing.
         rows = _rows(body)
         self.assertEqual(len(rows), 2)
         for row in rows:
             self.assertEqual(_pairs(row), [])
 
-    def test_add_and_edit_are_still_one_modal_over_the_json_api(self):
-        """The redesign is the list only - reopening the form is out of scope, and a
-        standalone form page would be a second way to write the row."""
+    def test_no_profiles_is_the_empty_state_with_an_add_button(self):
+        body = _page(self.get())
+        self.assertIn('class="empty-state"', body)
+        self.assertIn(f'id="{self.ADD_ID}-empty"', body)
+        self.assertNotIn('band-row', body)
+        # The Defaults card is still there: it is what every recording or check follows.
+        self.assertIn('id="pr-defaults"', body)
+
+    def test_add_and_edit_are_still_one_dialog_over_the_json_api(self):
+        """A standalone form page would be a second way to write the row."""
         body = self.get()
         self.assertIn('profile-modal.js', body)
         self.assertIn(self.CONFIG_GLOBAL, body)
@@ -152,6 +194,7 @@ class _SharedListShapeTests:
 class RecordingProfilesTests(_SharedListShapeTests, _Base):
     URL = '/profiles'
     CONFIG_GLOBAL = 'RP_CONFIG'
+    ADD_ID = 'rp-add'
     RETIRED_FORM_PATHS = ('/profiles/new', '/profiles/1/edit')
     ONE_OVERRIDE = {'stall_timeout_seconds': 45}
     ONE_OVERRIDE_PAIR = ('Stall timeout', '45s')
@@ -194,25 +237,26 @@ class RecordingProfilesTests(_SharedListShapeTests, _Base):
         empty cell beside it has to say "every other default", not "every default"."""
         self.make(name='Templated', filename_template='{title}-{date}')
         row = _rows(self.get())[0]
-        self.assertIn('class="p-meta"', row)
+        self.assertIn('<span class="pf-k">Filename</span> <code>{title}-{date}</code>', row)
         self.assertIn('{title}-{date}', row)
         self.assertIn('Inherits every other default', row)
 
         self.make(name='Bare')
         bare = [r for r in _rows(self.get()) if 'Bare' in r][0]
-        self.assertNotIn('class="p-meta"', bare)
+        self.assertNotIn('<span class="pf-k">Filename</span>', bare)
         self.assertIn('Inherits every default', bare)
 
     def test_usage_count_keeps_its_exact_middot_spelling(self):
         """tests/test_recording_stats.py asserts on this literal string as the marker for
         the per-profile usage count, so the redesign must not respell it."""
         self.make(name='Used')
-        self.assertRegex(_rows(self.get())[0], r'0 recordings · 0 channels')
+        self.assertRegex(_rows(self.get())[0], r'Used by 0 recordings · 0 channels')
 
 
 class HealthCheckProfilesTests(_SharedListShapeTests, _Base):
     URL = '/health-check-profiles'
     CONFIG_GLOBAL = 'HCP_CONFIG'
+    ADD_ID = 'hcp-add'
     RETIRED_FORM_PATHS = ('/health-check-profiles/new', '/health-check-profiles/1/edit')
     ONE_OVERRIDE = {'test_duration_seconds': 5}
     ONE_OVERRIDE_PAIR = ('Test duration', '5s')
@@ -247,19 +291,19 @@ class DefaultsLineFidelityTests(_Base):
         db.session.commit()
         body = self.get()
         row_labels = dict(_pairs(_rows(body)[0]))
-        default_labels = dict(_pairs(_defaults_line(body)))
+        default_labels = dict(_srows(_defaults_card(body)))
         self.assertEqual(row_labels['Stall timeout'], '99s')
         # Same label, and a value in the same units - not "10" beside "45s".
         self.assertRegex(default_labels['Stall timeout'], r'^\d+s$')
 
 
 class NoTemplateRespellsAFallbackTests(unittest.TestCase):
-    """Both templates carry a comment saying never to re-spell a fallback, because the
-    modal reads the same numbers. A "Default (" literal back in either file means a cell
-    is once again writing what a profile inherits, per row."""
+    """The shared template carries a comment saying never to re-spell a fallback, because the
+    editor reads the same numbers. A "Default (" literal back in any of the three files means a
+    cell is once again writing what a profile inherits, per row."""
 
     def test_neither_template_writes_a_default_cell(self):
-        for name in ('profiles.html', 'health_check_profiles.html'):
+        for name in ('profiles.html', 'health_check_profiles.html', '_profile_page.html'):
             with open(os.path.join(REPO, 'templates', name), encoding='utf-8') as fh:
                 source = fh.read()
             # Jinja comments are stripped first: both files describe the retired

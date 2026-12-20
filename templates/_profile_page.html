@@ -1,0 +1,111 @@
+{#  The body of Recording profiles and Health check profiles (design/standard.md 4.8, 4.9, 3.4;
+    rebuilt from mockup 100): the list as one band row a profile beside a Defaults card, the card
+    going under the list between 961 and 1279 wide. A row shows only what its profile CHANGES and
+    opens its editor (static/js/profile-modal.js); its menu holds Edit and Delete. What a profile
+    inherits is the Defaults card, stated once and built in the route off the same `defaults` and
+    render functions as the override pairs - never re-spell a fallback here, or the list, the card
+    and the editor drift apart. The page sets `kind` ('rec' or 'hc') before including this. #}
+{% import "_macros.html" as m %}
+{% set rec = kind == 'rec' %}
+{% set tone = 'rose' if rec else 'teal' %}
+{% set tile = 'nav-rec-profiles' if rec else 'nav-hc-profiles' %}
+{% set add_id = 'rp-add' if rec else 'hcp-add' %}
+{% call m.page_head('Recording profiles' if rec else 'Health check profiles',
+    lede=('Named sets of padding, file names and what to do when a stream drops, to pick when you record.' if rec else 'Named sets of how long a health check watches each channel and how hard it tries to connect.')) %}
+  <button class="btn btn-primary" id="{{ add_id }}">{{ icon('add') }}Add profile</button>
+  {% call m.page_about('Recording profiles' if rec else 'Health check profiles') %}
+    {% if rec %}
+    A profile bundles a filename template, padding, and the failure and timeout thresholds a
+    recording runs with, so you can pick them by name when scheduling, or set one as a channel's
+    default. Anything a profile leaves blank follows Settings.
+    {% else %}
+    A profile bundles test duration, wait time, screenshots and connection retries, so you can
+    pick them by name when you create a health check. Having none is normal: every check uses the
+    defaults in Settings until you give it a profile.
+    {% endif %}
+  {% endcall %}
+{% endcall %}
+
+<div class="lg-cols lg-stack">
+  <div class="lg-col">
+    <section class="card band-list" id="pr-list">
+      <div class="card-head"><h2>{{ m.icon_tile(tile, tone) }}Profiles{% if profiles %} <span class="cnt">{{ profiles | length }}</span>{% endif %}</h2></div>
+      {% if not profiles %}
+      <div class="card-body">
+        <div class="empty-state">
+          {{ m.icon_tile(tile, tone) }}
+          <b>No {{ 'recording' if rec else 'health check' }} profiles yet</b>
+          {% if rec %}
+          <span>A profile bundles a filename template, padding and the failure and timeout thresholds a recording runs with. Without one, every recording follows Settings.</span>
+          {% else %}
+          <span>Every health check, the automatic TV Guide health check included, uses the defaults in <a href="{{ url_for('settings.settings') }}#sec-channel-testing">Settings {{ icon('forward') }} Channel Health Checks</a> until you give it a profile. Having none is normal.</span>
+          {% endif %}
+          <div class="es-act"><button class="btn btn-primary" id="{{ add_id }}-empty">{{ icon('add') }}Add profile</button></div>
+        </div>
+      </div>
+      {% else %}
+      <div data-section>
+        {% for p in profiles %}
+        {# Literal "·", not &middot; - tests/test_recording_stats.py asserts on this exact string
+           as the marker for the per-profile usage count. #}
+        {% if rec %}
+        {% set used = '%d recording%s · %d channel%s%s' | format(
+            rec_counts.get(p.id, 0), '' if rec_counts.get(p.id, 0) == 1 else 's',
+            channel_counts.get(p.id, 0), '' if channel_counts.get(p.id, 0) == 1 else 's',
+            (' · %d group%s' | format(group_counts[p.id], '' if group_counts[p.id] == 1 else 's')) if group_counts.get(p.id) else '') %}
+        {% set used_tip = 'Used by.&#10;Recordings that ran with it, and channels and groups that have it as their default.' | safe %}
+        {% else %}
+        {% set used = '%d health check%s' | format(job_counts.get(p.id, 0), '' if job_counts.get(p.id, 0) == 1 else 's') %}
+        {% set used_tip = 'Used by.&#10;Health checks that use it.' | safe %}
+        {% endif %}
+        <div class="band-row pf-row" data-profile="{{ p.id }}">
+          <div class="row-lead">{{ m.icon_tile(tile, tone) }}</div>
+          <div class="row-main">
+            <div class="row-name"><a class="rl-name" href="#" data-act="edit" data-profile="{{ p.id }}">{{ p.name }}</a></div>
+            {% set pairs = overrides.get(p.id, []) %}
+            {% if rec and p.filename_template %}
+            <div class="row-sub"><span><span class="pf-k">Filename</span> <code>{{ p.filename_template }}</code></span>{% if cleanup_text.get(p.id) %}<span><span class="pf-k">Cleanup</span> {{ cleanup_text[p.id] }}</span>{% endif %}</div>
+            {% endif %}
+            <div class="{{ 'row-note' if rec and p.filename_template else 'row-sub' }}">
+              {% for o in pairs %}<span><span class="pf-k">{{ o.label }}</span> {{ o.value }}</span>{% else %}<span class="pf-k">Inherits every {{ 'other ' if rec and p.filename_template }}default</span>{% endfor %}
+            </div>
+          </div>
+          <div class="row-check pc-desk"><div class="row-check-line"><span class="tip-plain" data-tip="{{ used_tip }}">Used by {{ used }}</span></div></div>
+          <div class="row-chips pc-only"><span class="row-chip-n">Used by {{ used }}</span></div>
+          <div class="row-acts">
+            <span class="menu-wrap">
+              <button class="btn btn-sm btn-icon" data-menu aria-label="Actions for {{ p.name }}">{{ icon('more') }}</button>
+              <div class="menu pop-left">
+                <button class="menu-item" data-act="edit" data-profile="{{ p.id }}">Edit</button>
+                <div class="sep"></div>
+                <button class="menu-item danger" data-act="delete" data-profile="{{ p.id }}">Delete profile</button>
+              </div>
+            </span>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </section>
+  </div>
+  <div class="lg-col">
+    <section class="card" id="pr-defaults">
+      <div class="card-head">
+        <h2>{{ m.icon_tile('nav-settings', 'blue') }}Defaults</h2>
+        <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('settings.settings') }}">Settings <span class="arw">{{ icon('forward') }}</span></a></div>
+      </div>
+      <div class="card-body">
+        <p class="card-note">Anything a profile does not set follows your global settings.</p>
+        <div class="statlist single">
+          {% for d in default_summary %}
+          <div class="srow"><span class="sk">{{ d.label }}</span><span class="sv">{{ d.value }}</span></div>
+          {% endfor %}
+          {% if rec %}
+          <div class="srow wide"><span class="sk">Filename</span><span class="sv"><code>{{ defaults.filename_template }}</code></span></div>
+          {% if default_cleanup_text %}<div class="srow wide"><span class="sk">Cleanup</span><span class="sv">{{ default_cleanup_text }}</span></div>{% endif %}
+          {% endif %}
+        </div>
+      </div>
+    </section>
+  </div>
+</div>

@@ -25,7 +25,7 @@
    node and calls them directly. Nothing test-only lives here - no module.exports tail,
    no injected globals.
 
-   Depends on util.js (escHtml, jsonFetch, showToast, buildModal, fieldRow).
+   Depends on util.js (escHtml, jsonFetch, showToast, buildModal, settingRow, settingsTierBar).
 */
 
 /* Field spec entry:
@@ -38,12 +38,12 @@
      inheritable - blank/unset falls back to the global default (adds the hint sentence)
      unit        - appended to the default value in the hint ('s', 'm', …)
      trueLabel / falseLabel - tristate option labels, also used in its default hint
-     wide        - render the control in the wider column (long free-text values) */
+     tier        - 'advanced' for a field only the Advanced view shows; anything else is Basic */
 const HEALTH_CHECK_PROFILE_SECTIONS = [
   {
     title: 'Profile',
     fields: [
-      { key: 'name', label: 'Name', type: 'text', required: true, wide: true,
+      { key: 'name', label: 'Name', type: 'text', required: true,
         placeholder: 'e.g. Quick Check, Deep Scan, Flaky Account',
         meta: 'A friendly label shown when picking a profile for a health check.' },
     ],
@@ -57,7 +57,7 @@ const HEALTH_CHECK_PROFILE_SECTIONS = [
       { key: 'wait_between_channels_seconds', label: 'Wait between channels', type: 'int',
         inheritable: true, unit: 's',
         meta: 'Pause after finishing one channel before the next one starts.' },
-      { key: 'screenshots_enabled', label: 'Capture screenshots', type: 'tristate',
+      { key: 'screenshots_enabled', tier: 'advanced', label: 'Capture screenshots', type: 'tristate',
         inheritable: true, trueLabel: 'Always capture', falseLabel: 'Never capture',
         meta: 'Grab a still frame during each channel test.' },
     ],
@@ -65,12 +65,12 @@ const HEALTH_CHECK_PROFILE_SECTIONS = [
   {
     title: 'Connecting',
     fields: [
-      { key: 'connect_retries', label: 'Connect retries', type: 'int', inheritable: true,
+      { key: 'connect_retries', tier: 'advanced', label: 'Connect retries', type: 'int', inheritable: true,
         meta: 'Extra connection attempts after the first one fails.' },
-      { key: 'connect_timeout_seconds', label: 'Connect timeout', type: 'int',
+      { key: 'connect_timeout_seconds', tier: 'advanced', label: 'Connect timeout', type: 'int',
         inheritable: true, unit: 's',
         meta: 'How long to wait for the first byte of data per attempt.' },
-      { key: 'connect_retry_delay_seconds', label: 'Retry delay', type: 'int',
+      { key: 'connect_retry_delay_seconds', tier: 'advanced', label: 'Retry delay', type: 'int',
         inheritable: true, unit: 's',
         meta: 'How long to wait between connection attempts.' },
     ],
@@ -93,11 +93,11 @@ const RECORDING_PROFILE_SECTIONS = [
   {
     title: 'Profile',
     fields: [
-      { key: 'name', label: 'Name', type: 'text', required: true, wide: true,
+      { key: 'name', label: 'Name', type: 'text', required: true,
         placeholder: 'e.g. Sports, Movies, Flaky Stream',
         meta: 'A friendly label shown when picking a profile for a recording.' },
       { key: 'filename_template', label: 'Filename template', type: 'template',
-        inheritable: true, wide: true,
+        inheritable: true,
         meta: 'Names the finished file for recordings using this profile, together with ' +
           'its own tag cleanup.' },
     ],
@@ -118,23 +118,23 @@ const RECORDING_PROFILE_SECTIONS = [
   {
     title: 'When a stream drops',
     fields: [
-      { key: 'stall_timeout_seconds', label: 'Stall timeout', type: 'int',
+      { key: 'stall_timeout_seconds', tier: 'advanced', label: 'Stall timeout', type: 'int',
         inheritable: true, unit: 's',
         meta: 'How long the file can stop growing before that counts as a stall.' },
-      { key: 'restart_delay_seconds', label: 'Restart delay', type: 'int',
+      { key: 'restart_delay_seconds', tier: 'advanced', label: 'Restart delay', type: 'int',
         inheritable: true, unit: 's',
         meta: 'How long to wait before restarting ffmpeg after a stall.' },
-      { key: 'max_consecutive_failures', label: 'Max consecutive failures', type: 'int',
+      { key: 'max_consecutive_failures', tier: 'advanced', label: 'Max consecutive failures', type: 'int',
         inheritable: true,
         meta: 'How many restarts in a row may fail before the recording moves to another ' +
           'channel, when it has one, or waits and tries again until its window ends.' },
-      { key: 'stall_move_count', label: 'Stalls before moving on', type: 'int',
+      { key: 'stall_move_count', tier: 'advanced', label: 'Stalls before moving on', type: 'int',
         inheritable: true,
         meta: 'For a recording from a channel group: how many stalls the current member ' +
           'may take inside the window below before the recording moves to another ' +
           'member, even when every restart works. The member is demoted, not dropped - ' +
           'a small group cycles back around to it. 0 turns this off.' },
-      { key: 'stall_move_window_minutes', label: 'Stall window', type: 'int',
+      { key: 'stall_move_window_minutes', tier: 'advanced', label: 'Stall window', type: 'int',
         inheritable: true, unit: ' min',
         meta: 'The rolling window those stalls have to fall inside. Wider is a looser ' +
           'trigger, not a stricter one.' },
@@ -148,16 +148,16 @@ const RECORDING_PROFILE_SECTIONS = [
         meta: 'Deletes recordings made with this profile, and their files, once they are ' +
           'this old. Enter 0 to keep them forever even when a global retention window is ' +
           'set - that is different from leaving it blank, which follows the global.' },
-      { key: 'pre_check_enabled', label: 'Pre-recording health check', type: 'tristate',
+      { key: 'pre_check_enabled', tier: 'advanced', label: 'Pre-recording health check', type: 'tristate',
         inheritable: true, trueLabel: 'Enabled', falseLabel: 'Disabled',
         meta: 'Tests the channel shortly before the recording starts, so a dead feed is ' +
           'caught while there is still time to do something about it.' },
-      { key: 'metadata_sidecar_enabled', label: 'Metadata file for media servers',
+      { key: 'metadata_sidecar_enabled', tier: 'advanced', label: 'Metadata file for media servers',
         type: 'tristate', inheritable: true, trueLabel: 'Enabled', falseLabel: 'Disabled',
         meta: 'Saves a .nfo file, a poster and a background beside each finished recording made with ' +
           'this profile, so Plex, Jellyfin, Emby and Kodi show its real title, synopsis ' +
           'and genre instead of guessing from the filename.' },
-      { key: 'move_when_account_full', label: 'When the account is full', type: 'tristate',
+      { key: 'move_when_account_full', tier: 'advanced', label: 'When the account is full', type: 'tristate',
         inheritable: true, trueLabel: 'Move to another channel', falseLabel: 'Wait for a connection',
         meta: 'When a recording on one channel finds its account with no connection free, it ' +
           'moves to another channel showing the same program, on an account with one free. ' +
@@ -230,30 +230,28 @@ function pmImageRowHtml(role, image, spec) {
   const meta = `${r.use} Needs to be ${spec.width} x ${spec.height} pixels ` +
     `(${r.shape}, ${spec.ratio || '2:3'}), JPG or PNG, up to ${spec.maxMb} MB. ` +
     'It is used exactly as uploaded - nothing is resized, cropped or converted.';
-  return fieldRow({
-    label: r.label, meta: escHtml(meta), stack: true,
-    control: `<div id="pm-${role}-current">${current}</div>` +
+  return settingRow({
+    label: r.label, desc: escHtml(meta), tier: 'advanced',
+    control: `<div class="pm-ctl"><div id="pm-${role}-current">${current}</div>` +
       `<input type="file" id="pm-${role}-file" accept="image/jpeg,image/png">` +
-      `<div id="pm-${role}-preview" class="pm-poster" hidden></div>`,
+      `<div id="pm-${role}-preview" class="pm-poster" hidden></div></div>`,
   });
 }
 
 /* `background`/`backgroundSpec` are optional so a caller with only a poster still renders. */
 function pmPosterSectionHtml(poster, spec, preferSports, background, backgroundSpec) {
-  return '<fieldset class="gd-fset"><div class="gd-fset-head">Poster and background</div>' +
-    pmImageRowHtml('poster', poster, spec) +
+  return pmImageRowHtml('poster', poster, spec) +
     (backgroundSpec ? pmImageRowHtml('background', background, backgroundSpec) : '') +
     // Saved with the profile's JSON body, not the images' file routes (pmPosterPayload).
-    fieldRow({
-      label: "Use TheSportsDB's images when the game has them",
-      meta: "For a recording matched to a TheSportsDB event, use the event's own poster and " +
+    settingRow({
+      label: "Use TheSportsDB's images when the game has them", tier: 'advanced',
+      desc: "For a recording matched to a TheSportsDB event, use the event's own poster and " +
         'background instead of the pinned ones. The pinned images are still used for every ' +
         "other recording, and for an event missing one. TheSportsDB's background never " +
         'replaces a pinned poster.',
       control: '<label class="switch"><input type="checkbox" id="pm-prefer-sports-art"' +
         `${preferSports ? ' checked' : ''}><span class="knob"></span></label>`,
-    }) +
-    '</fieldset>';
+    });
 }
 
 /* The section's one setting that travels in the JSON body. Every save sends it, like every
@@ -339,18 +337,23 @@ function pmHintText(f, defaults) {
 /* First failing field's message, or null. Mirrors the API's _read_profile_body so the
    two agree on what "a non-negative whole number" means - notably that an empty numeric
    field is valid (it means inherit) while `-1` and `1.5` are not. */
-function pmValidate(fields, values) {
+function pmFirstInvalid(fields, values) {
   for (const f of fields) {
     const v = values[f.key];
     if (f.type === 'text' || f.type === 'template') {
-      if (f.required && !String(v == null ? '' : v).trim()) return `${f.label} is required.`;
+      if (f.required && !String(v == null ? '' : v).trim()) return { field: f, message: `${f.label} is required.` };
     } else if (f.type === 'int') {
       const raw = v == null ? '' : String(v).trim();
       if (raw === '') continue;
-      if (!/^\d+$/.test(raw)) return `${f.label} must be a non-negative whole number.`;
+      if (!/^\d+$/.test(raw)) return { field: f, message: `${f.label} must be a non-negative whole number.` };
     }
   }
   return null;
+}
+
+function pmValidate(fields, values) {
+  const bad = pmFirstInvalid(fields, values);
+  return bad ? bad.message : null;
 }
 
 /* The request body. Every field is always present - an omitted key and an explicit null
@@ -399,12 +402,12 @@ function pmTemplateSummaryHtml(template, cleanup, defaults) {
 
 function pmTemplateHtml(f, value, defaults, cleanup) {
   const v = value == null ? '' : String(value);
-  return `<input type="hidden" id="pm-${f.key}" value="${escHtml(v)}">` +
+  return `<div class="pm-ctl"><input type="hidden" id="pm-${f.key}" value="${escHtml(v)}">` +
     `<div class="pm-tpl" data-pm-tpl>${pmTemplateSummaryHtml(v, cleanup, defaults)}</div>` +
     '<div class="pm-tpl-acts">' +
     '<button type="button" class="btn btn-sm" data-pm-design>Open the designer</button>' +
     `<button type="button" class="btn btn-sm" data-pm-tpl-clear${v ? '' : ' hidden'}>Use the global template</button>` +
-    '</div>';
+    '</div></div>';
 }
 
 function pmControlHtml(f, value, defaults, cleanup) {
@@ -439,18 +442,17 @@ function pmControlHtml(f, value, defaults, cleanup) {
     `placeholder="${escHtml(ph)}">`;
 }
 
-function pmSectionsHtml(sections, values, defaults, cleanup) {
-  return sections.map((s) => {
-    const rows = s.fields.map((f) => {
-      const hint = pmHintText(f, defaults);
-      return fieldRow({
-        label: escHtml(f.label),
-        wide: f.wide,
-        meta: escHtml(f.meta) + (hint ? ` ${escHtml(hint)}` : ''),
-        control: pmControlHtml(f, values[f.key], defaults, cleanup),
-      });
-    }).join('');
-    return `<fieldset class="gd-fset"><div class="gd-fset-head">${escHtml(s.title)}</div>${rows}</fieldset>`;
+/* The spec's fields as Settings-list rows (design/standard.md 4.14): the section titles are
+   the spec's grouping and the list does not draw them. */
+function pmRowsHtml(sections, values, defaults, cleanup) {
+  return pmFlatFields(sections).map((f) => {
+    const hint = pmHintText(f, defaults);
+    return settingRow({
+      label: f.label,
+      tier: f.tier,
+      desc: escHtml(f.meta) + (hint ? ` ${escHtml(hint)}` : ''),
+      control: pmControlHtml(f, values[f.key], defaults, cleanup),
+    });
   }).join('');
 }
 
@@ -459,9 +461,10 @@ function pmSectionsHtml(sections, values, defaults, cleanup) {
      sections     - field spec (HEALTH_CHECK_PROFILE_SECTIONS, …)
      values       - current values keyed by field key; {} for a new profile
      defaults     - resolved global defaults, for the hints and placeholders
+     view         - 'advanced' to open on the Advanced view, else Basic
      notice       - optional HTML notice rendered above the fields
      submitUrl / method / submitLabel
-     extra        - optional element appended after the spec-driven sections
+     extra        - optional element of Settings-list rows appended after the spec-driven rows
      cleanup      - {remove, replace}: the tag cleanup that travels with a 'template' field.
                     Sent as filename_tags_remove / filename_tags_replace; omit for a type
                     with no template field
@@ -481,9 +484,29 @@ function openProfileModal(opts) {
     ? { remove: (opts.cleanup.remove || []).slice(), replace: (opts.cleanup.replace || []).slice() }
     : null;
 
+  // The dialog is a Settings list: Basic shows the common fields, Advanced all of them. A
+  // hidden field is still read and saved, and a failed check on one opens Advanced.
   const body = document.createElement('div');
-  body.innerHTML = (opts.notice || '') + pmSectionsHtml(sections, values, opts.defaults, cleanup);
-  if (opts.extra) body.appendChild(opts.extra);
+  body.className = 'setlist';
+  body.dataset.view = opts.view === 'advanced' ? 'advanced' : 'basic';
+  const rowsHost = document.createElement('div');
+  rowsHost.innerHTML = pmRowsHtml(sections, values, opts.defaults, cleanup);
+  if (opts.extra) { opts.extra.style.display = 'contents'; rowsHost.append(opts.extra); }
+  const nAdv = rowsHost.querySelectorAll('.frow[data-tier="advanced"]').length;
+  const drawBar = () => {
+    const bar = body.querySelector('.set-note');
+    const html = settingsTierBar(body.dataset.view, nAdv);
+    if (bar) bar.outerHTML = html; else body.insertAdjacentHTML('afterbegin', html);
+  };
+  body.innerHTML = (opts.notice || '');
+  drawBar();
+  body.append(rowsHost);
+  body.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tier-set]');
+    if (!t) return;
+    body.dataset.view = t.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+    drawBar();
+  });
 
   const read = () => {
     const out = {};
@@ -509,8 +532,15 @@ function openProfileModal(opts) {
     // One request per click: a second Add while the first is out makes a second profile.
     if (saving) return;
     const current = read();
-    const error = pmValidate(fields, current);
-    if (error) { showToast(error, { type: 'error' }); return; }
+    const bad = pmFirstInvalid(fields, current);
+    if (bad) {
+      if (bad.field.tier === 'advanced' && body.dataset.view !== 'advanced') {
+        body.dataset.view = 'advanced';
+        drawBar();
+      }
+      showToast(bad.message, { type: 'error' });
+      return;
+    }
     const name = pmPayload(fields, current).name;
     saving = true;
     jsonFetch(opts.submitUrl, {
@@ -600,6 +630,7 @@ function openHealthCheckProfileModal(opts) {
   return openProfileModal({
     title: p ? `Edit "${p.name}"` : 'Add a health check profile',
     sections: HEALTH_CHECK_PROFILE_SECTIONS,
+    view: 'advanced',
     values: p || {},
     defaults: opts.defaults,
     notice: p

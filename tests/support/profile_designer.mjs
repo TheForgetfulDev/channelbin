@@ -208,6 +208,45 @@ await record('close_from_step', async () => {
   return { errors, closed, reopened: view(w) };
 });
 
+/* ── The editor is a Settings list: Basic shows the common fields, Advanced all of them, a
+      failed check on a hidden field opens Advanced, and a save sends every field ──────── */
+await record('settings_list', async () => {
+  const { w, errors, sent } = boot();
+  openEditor(w, PROFILE);
+  const state = () => ({
+    view: $(w, '.setlist').dataset.view,
+    bars: w.document.querySelectorAll('.set-note').length,
+    basic: [...w.document.querySelectorAll('.frow[data-tier="basic"] .fl-name')].map((e) => e.textContent),
+    advanced: w.document.querySelectorAll('.frow[data-tier="advanced"]').length,
+    fieldsets: w.document.querySelectorAll('.gd-fset').length,
+  });
+  const first = state();
+  $(w, '[data-tier-set="advanced"]').click();
+  const advanced = state();
+  $(w, '[data-tier-set="basic"]').click();
+  const back = state();
+  $(w, '#pm-stall_timeout_seconds').value = '-1';
+  $(w, '.modal-foot .btn-primary').click();
+  await settle(w);
+  const refused = { ...state(), toasts: w.TOASTS.slice(), sent: sent.length };
+  $(w, '#pm-stall_timeout_seconds').value = '45';
+  $(w, '.modal-foot .btn-primary').click();
+  await settle(w);
+  return { errors, first, advanced, back, refused, saved: sent.map((r) => r.body) };
+});
+
+/* ── The health check editor opens on Advanced: only its name and two timings are Basic ── */
+await record('hc_settings_list', async () => {
+  const { w, errors, sent } = boot();
+  w.openHealthCheckProfileModal({ profile: { id: 3, name: 'Quick' }, defaults: {}, onDone: () => {} });
+  const view = $(w, '.setlist').dataset.view;
+  const basic = [...w.document.querySelectorAll('.frow[data-tier="basic"] .fl-name')].map((e) => e.textContent);
+  $(w, '#pm-connect_retries').value = '0';
+  $(w, '.modal-foot .btn-primary').click();
+  await settle(w);
+  return { errors, view, basic, saved: sent.map((r) => r.body) };
+});
+
 /* ── Settings' own host is unchanged: Save posts to config, Escape in the picker steps
       back to the designer, and Escape in the designer closes it ─────────────────────── */
 await record('settings_host', async () => {

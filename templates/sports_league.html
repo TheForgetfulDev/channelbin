@@ -101,7 +101,7 @@
 <div data-tab-panel="games"{{ ' hidden' if tab != 'games' }}>
 {#- The cards a person arranges with Customize this page (design/standard.md 4.4): the big numbers
     across the top, the games in the main column, five small cards beside them. -#}
-<div class="lg-cols" id="sp-layout">
+<div class="lg-cols lg-stack" id="sp-layout">
   <div class="stat-row row-4" id="sp-stats" data-section="stats">
     {%- for ic, tone, v, k, s in stats %}
     <div class="mtile">{{ icon_tile(ic, tone) }}<div class="m-k">{{ k }}</div><div class="m-v">{{ v }}</div><div class="m-s">{{ s }}</div></div>
@@ -360,7 +360,7 @@
     app/sports_skips.py, dev/changelog/1634) beside them. A word is a word chip (design/standard.md
     4.19). Every control saves at once and sports.js then swaps #sp-matching, its one renderer. -#}
 {%- set sk = matching.skips %}
-<div class="lg-cols" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
+<div class="lg-cols lg-stack" id="sp-matching" data-terms="{{ matching.terms | tojson | forceescape }}" data-teams="{{ matching.teams | tojson | forceescape }}">
   <div class="lg-col">
     <section class="card" id="sp-terms">
       <div class="card-head">
