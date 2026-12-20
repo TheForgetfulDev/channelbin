@@ -314,14 +314,50 @@ class HistoryPageTests(_Page):
                                     address='10.0.0.9', detail='http://x.example'))
         db.session.commit()
         body = self.page()
-        self.assertEqual(body.count('<tr data-kind='), mcp_history.PAGE)
+        self.assertEqual(body.count('<li class="act-row" data-kind="'), mcp_history.PAGE)
         self.assertIn('Show 4 more', body)
         self.assertIn('data-hist="problems"', body)
         problems = self.page('/ai-mcp?hist=problems')
-        self.assertEqual(problems.count('<tr data-kind='), 1)
+        self.assertEqual(problems.count('<li class="act-row" data-kind="'), 1)
         self.assertIn('Sent from another website', problems)
         everything = self.page(f'/ai-mcp?shown={mcp_history.PAGE * 2}')
-        self.assertEqual(everything.count('<tr data-kind='), mcp_history.PAGE + 4)
+        self.assertEqual(everything.count('<li class="act-row" data-kind="'), mcp_history.PAGE + 4)
+        self.assertEqual(everything.count('<div class="act-lead"><span class="badge'), mcp_history.PAGE + 4)
+
+    def test_the_tab_follows_the_address_and_a_history_link_keeps_it(self):
+        self.t.sandbox_config(_mcp())
+        self.assertIn('data-tab="connect" role="tab" aria-selected="true"', self.page())
+        self.assertIn('data-tab="settings" role="tab" aria-selected="true"', self.page('/ai-mcp?tab=settings'))
+        self.assertIn('data-tab="connect" role="tab" aria-selected="true"', self.page('/ai-mcp?tab=nope'))
+        self.assertIn('data-tab="history" role="tab" aria-selected="true"', self.page('/ai-mcp?hist=problems'))
+        now = datetime.utcnow()
+        db.session.add(dbm.McpEvent(kind=dbm.MCP_REFUSED_KEY, at=now, first_at=now, detail='Wrong key'))
+        db.session.commit()
+        self.assertIn('href="/ai-mcp?hist=problems&amp;tab=history"', self.page())
+        self.assertIn('href="/ai-mcp?tab=history"', self.page())
+
+    def test_the_big_numbers_count_every_kept_line_not_the_pages_newest(self):
+        now = datetime.utcnow()
+        db.session.add_all([
+            dbm.McpEvent(kind=dbm.MCP_READ, at=now, first_at=now, tool='alerts', count=1),
+            dbm.McpEvent(kind=dbm.MCP_TOOL_FAILED, at=now, first_at=now, tool='alerts', count=1),
+            dbm.McpEvent(kind=dbm.MCP_LOADED, at=now, first_at=now, count=1),
+            dbm.McpEvent(kind=dbm.MCP_REFUSED_KEY, at=now, first_at=now, detail='Wrong key', count=5),
+            dbm.McpEvent(kind=dbm.MCP_KEY_GENERATED, at=now, first_at=now)])
+        db.session.commit()
+        with mock.patch.object(mcp_history, 'MAX_ROWS', 1):
+            got = mcp_history.summary()
+        self.assertEqual((got['requests'], got['refused']), (2, 5))
+        self.assertIsNotNone(got['key_made'])
+
+    def test_the_settings_switch_is_off_without_a_key_and_says_the_next_state(self):
+        body = self.page('/ai-mcp?tab=settings')
+        self.assertIn('data-act="power" data-to="on" aria-label="AI MCP is on" disabled', body)
+        self.assertIn('Generate a key first.', body)
+        self.t.sandbox_config(_mcp())
+        on = self.page('/ai-mcp?tab=settings')
+        self.assertIn('data-to="off" aria-label="AI MCP is on" checked', on)
+        self.assertNotIn('disabled', on[on.index('data-act="power"'):on.index('data-act="power"') + 120])
 
     def test_every_kind_has_its_own_sentence_and_chip(self):
         for kind in dbm.MCP_EVENT_KINDS:

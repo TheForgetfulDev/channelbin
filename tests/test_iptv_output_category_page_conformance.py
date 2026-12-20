@@ -162,11 +162,12 @@ class ChannelsCardTests(_Case):
 
     def test_the_old_phone_arrangement_left_the_stylesheet(self):
         """Its rules went with it (design/standard.md 4.13's note, CssDeadClassTests); the group
-        page's head and status zone, which other pages still use, stay."""
+        page's head and status zone, which other pages still use, stay (the action bar went with
+        the AI MCP page's last use of it)."""
         css = _read('static/css/style.css')
-        for gone in ('.gm-card', '.gm-list', '.gd-phonebar', '.gd-bulkbar', '.gd-cards-for-room', '.ct-cnum', '.oa-dir'):
+        for gone in ('.gm-card', '.gm-list', '.gd-phonebar', '.gd-bulkbar', '.gd-cards-for-room', '.ct-cnum', '.oa-dir', '.gd-actionbar'):
             self.assertNotIn(gone, css, gone)
-        for kept in ('.gd-head {', '.gd-actionbar', '.gd-statezone', '.gd-sections', '.gd-chip'):
+        for kept in ('.gd-head {', '.gd-statezone', '.gd-sections', '.gd-chip'):
             self.assertIn(kept, css, kept)
 
 

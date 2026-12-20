@@ -177,7 +177,8 @@ def describe(row) -> dict:
         log.warning('MCP: History line %s has an unknown kind %r', row.id, row.kind)
         what = f'Unknown entry ({row.kind})'
     return {'at': row.at, 'first_at': row.first_at, 'count': row.count, 'what': what,
-            'detail': detail, 'source': source, 'badge': badge, 'kind': row.kind}
+            'detail': detail, 'source': source, 'badge': badge, 'kind': row.kind,
+            'bucket': BUCKETS.get(row.kind)}
 
 
 def bucket_of(line: dict):
@@ -188,6 +189,22 @@ def lines() -> list:
     rows = (dbm.McpEvent.query.order_by(dbm.McpEvent.at.desc(), dbm.McpEvent.id.desc())
             .limit(MAX_ROWS).all())
     return [describe(r) for r in rows]
+
+
+def summary(now=None) -> dict:
+    """The big numbers over the whole kept History, not the page's newest MAX_ROWS lines:
+    requests an AI app made (a load of the MCP code is not one), requests refused or that
+    could not load, and when the key was last generated (None when its line has aged out)."""
+    now = now or datetime.utcnow()
+    since = now - timedelta(days=KEEP_DAYS)
+
+    def _sum(kinds):
+        return (db.session.query(db.func.coalesce(db.func.sum(dbm.McpEvent.count), 0))
+                .filter(dbm.McpEvent.kind.in_(kinds), dbm.McpEvent.at >= since).scalar())
+    made = (db.session.query(db.func.max(dbm.McpEvent.at))
+            .filter(dbm.McpEvent.kind.in_((dbm.MCP_KEY_GENERATED, dbm.MCP_KEY_REPLACED))).scalar())
+    return {'requests': _sum((dbm.MCP_CONNECTED, dbm.MCP_READ, dbm.MCP_TOOL_FAILED)),
+            'refused': _sum(_COUNTED), 'key_made': made}
 
 
 def total() -> int:

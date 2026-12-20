@@ -1,10 +1,10 @@
 // The AI MCP page (templates/ai_mcp.html, mockup 70, dev/changelog/1815). The server renders
-// every region; after an action this swaps #ai-state, #ai-key and #ai-history for its new
-// render, so the template stays the one renderer. The one thing only this script holds is a
+// every region; after an action this swaps #ai-chip, #ai-state, #ai-settings and #ai-history for
+// its new render, so the template stays the one renderer. The one thing only this script holds is a
 // key just generated: it is in the answer to the POST and nowhere else, so it is shown here
 // and written into the connect details until the page is left.
 (() => {
-  const SWAPPED = ['#ai-state', '#ai-key', '#ai-history'];
+  const SWAPPED = ['#ai-chip', '#ai-state', '#ai-settings', '#ai-history', '#ai-stats'];
   let newKey = null;
 
   const state = () => document.getElementById('ai-state').dataset;
@@ -29,16 +29,17 @@
     }
   }
 
+  // The key is shown above the tabs, in #ai-state, so it is seen whichever tab the person
+  // generated it from.
   function showKey() {
-    const body = document.querySelector('#ai-key .card-body');
-    const stored = body.querySelector('[data-key-stored]');
-    if (stored) stored.remove();
+    const zone = document.getElementById('ai-state');
+    zone.querySelector('.ai-key-once')?.remove();
     const box = document.createElement('div');
     box.className = 'notice notice-info ai-key-once';
-    box.innerHTML = `<div><strong>Here is your key. Copy it now: ChannelBin shows it only this once.</strong> It keeps a scrambled copy that can check a key but cannot show it again. Until you leave this page it is filled into the details below.
+    box.innerHTML = `<div><strong>Here is your key. Copy it now: ChannelBin shows it only this once.</strong> It keeps a scrambled copy that can check a key but cannot show it again. Until you leave this page it is filled into the details on Connect an app.
       <div class="of-conn"><span class="k">Key</span><span class="v" data-copy-value>${escHtml(newKey)}</span>
       <span class="a"><button class="btn btn-sm" data-act="copy" data-label="Key">${icon('copy')}Copy</button></span></div></div>`;
-    body.prepend(box);
+    zone.prepend(box);
   }
 
   async function refresh() {
@@ -102,9 +103,9 @@
     showToast(on ? 'AI MCP is on. An AI app with your key can connect now; no restart needed.' : 'AI MCP is off.');
   }
 
-  function pickTab(id) {
-    document.querySelectorAll('#ai-connect [data-act="tab"]').forEach((t) => {
-      const on = t.dataset.tab === id;
+  function pickApp(id) {
+    document.querySelectorAll('#ai-connect [data-act="app"]').forEach((t) => {
+      const on = t.dataset.app === id;
       t.classList.toggle('active', on);
       t.setAttribute('aria-selected', String(on));
     });
@@ -125,7 +126,7 @@
   }
 
   document.addEventListener('click', async (e) => {
-    const el = e.target.closest('#ai-state [data-act], #ai-sections [data-act]');
+    const el = e.target.closest('#ai-state [data-act], #ai-connect [data-act], #ai-settings [data-act]');
     if (!el) return;
     e.preventDefault();
     const act = el.dataset.act;
@@ -133,12 +134,21 @@
       if (act === 'key-generate') await generate();
       else if (act === 'key-delete') await deleteKey();
       else if (act === 'power') await power(el.dataset.to === 'on');
-      else if (act === 'tab') pickTab(el.dataset.tab);
+      else if (act === 'app') pickApp(el.dataset.app);
       else if (act === 'copy') await copy(el);
     } catch (err) {
       showToast(err.message, { type: 'error' });
     }
   });
 
+  const strip = document.getElementById('ai-tabs');
+  // The On chip (data-tab-go) chooses Settings in place.
+  initTabs(strip, {
+    param: 'tab',
+    goLinks: true,
+    onSelect: (id) => {
+      document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+    },
+  });
   bindHistoryChips('#ai-history');
 })();

@@ -26,6 +26,9 @@ ai_mcp_page_bp = Blueprint('ai_mcp_page', __name__)
 #: filled in only on the page that generated it (static/js/ai-mcp.js).
 KEY_PLACEHOLDER = 'PASTE-YOUR-KEY'
 
+#: The page's tabs, each its own address (?tab=); the first is the one a bare address opens.
+TABS = ('connect', 'history', 'reads', 'settings')
+
 
 #: What the Connect card says about reaching the MCP server from outside the home network
 #: (outside()), one per case, each drawn by its own branch in templates/ai_mcp.html.
@@ -130,8 +133,9 @@ def page():
 
     def _url(key, shown=None):
         return url_for('ai_mcp_page.page', hist=(key if key != history_filter.ALL else None),
-                       shown=shown)
-    chips, kept = history_filter.apply(mcp_history.lines(), mcp_history.bucket_of,
+                       shown=shown, tab='history')
+    every = mcp_history.lines()
+    chips, kept = history_filter.apply(every, mcp_history.bucket_of,
                                        mcp_history.FILTERS, hist, _url)
     page_size = mcp_history.PAGE
     shown = max(page_size, min(request.args.get('shown', page_size, type=int) or page_size,
@@ -140,8 +144,12 @@ def page():
     last = mcp_history.last_request()
     loaded = 'app.mcp_handler' in sys.modules
     load = mcp_history.last_load() if state['on'] and not loaded else None
+    # A history link or its Show more opens History; a bare address opens Connect an app.
+    tab = request.args.get('tab')
+    if tab not in TABS:
+        tab = 'history' if request.args.get('hist') or request.args.get('shown') else 'connect'
     return render_template(
-        'ai_mcp.html', **state,
+        'ai_mcp.html', **state, tab=tab, summary=mcp_history.summary(), history_all=mcp_history.total(),
         # The package is imported by the first request after the switch went on, and stays
         # until the process ends: that is what the off banner's memory line is about.
         loaded=loaded,

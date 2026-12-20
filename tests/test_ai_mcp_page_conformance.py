@@ -1,6 +1,7 @@
-"""The AI MCP page against what mockup 70 approved (dev/changelog/1815): the IPTV Output page's
-shell, the History on the shared history-filter chips, tables that turn into cards on a phone,
-the menu entry under Setup, and the shared helpers in its script.
+"""The AI MCP page against what mockup 70 approved (dev/changelog/1815) and mockup 100 built it
+in tabs: a header with its On chip, banners above four tabs, big numbers, the History as rows on
+the shared history-filter chips, the reads table as cards on a phone, the menu entry under Setup,
+and the shared helpers in its script.
 """
 import os
 import re
@@ -29,21 +30,86 @@ class AiMcpPageConformanceTests(unittest.TestCase):
             t.cleanup()
         cls.js = _read('static/js/ai-mcp.js')
 
-    def test_the_shell_is_the_iptv_output_pages(self):
-        for needle in ('class="page-head"', '<h1>AI MCP <span class="badge b-sched tip-plain beta-mark"',
-                       'data-about-open', 'class="gd-statezone" id="ai-state"',
-                       'class="gd-sections" id="ai-sections"', 'notice-banner notice-banner-warn of-banner',
-                       'class="tabs of-tabs"', 'id="ai-key"', 'id="ai-connect"', 'id="ai-history"',
-                       'id="ai-reads"'):
-            self.assertIn(needle, self.body)
+    @staticmethod
+    def _page(key, on):
+        """The page with a key set (or not) and the switch on (or off)."""
+        from app.config import save_config
+        t = make_test_app()
+        try:
+            from app.auth import new_api_key
+            with t.app.app_context():
+                cfg = {'integrations': {'mcp': {
+                    'api_key_hash': new_api_key()[1] if key else '', 'enabled': on}}}
+                save_config(cfg)
+            return t.app.test_client().get('/ai-mcp').get_data(as_text=True)
+        finally:
+            t.cleanup()
 
-    def test_every_table_is_a_card_list_on_a_phone(self):
+    def test_the_page_is_four_tabs_under_a_header_and_its_banners(self):
+        for needle in ('class="page-head"', '<h1>AI MCP <span class="badge b-sched tip-plain beta-mark"',
+                       'data-about-open', 'id="ai-state"', 'notice-banner notice-banner-warn of-banner',
+                       'class="tabs" id="ai-tabs"'):
+            self.assertIn(needle, self.body)
+        self.assertEqual(re.findall(r'data-tab-panel="(\w+)"', self.body),
+                         ['connect', 'history', 'reads', 'settings'])
+        self.assertEqual(re.findall(r'<button type="button" class="tab[^"]*" data-tab="(\w+)"', self.body),
+                         ['connect', 'history', 'reads', 'settings'])
+        self.assertLess(self.body.index('id="ai-state"'), self.body.index('id="ai-tabs"'))
+        for card in ('id="ai-connect"', 'id="ai-history"', 'id="ai-reads"', 'id="ai-settings"'):
+            self.assertIn(card, self.body)
+        self.assertNotIn('id="ai-key"', self.body)
+
+    def test_the_on_chip_opens_settings(self):
+        """With a key and the switch on, the header's On chip is a link that chooses Settings."""
+        on = self._page(key=True, on=True)
+        chip = on[on.index('id="ai-chip"'):on.index('</span>', on.index('id="ai-chip"'))]
+        self.assertIn('data-tab-go="settings"', chip)
+        self.assertIn('>On<', chip)
+        off = self._page(key=True, on=False)
+        self.assertIn('>Off<', off[off.index('id="ai-chip"'):off.index('id="ai-chip"') + 200])
+        self.assertNotIn('data-tab-go', off[off.index('id="ai-chip"'):off.index('id="ai-chip"') + 200])
+
+    def test_an_app_is_a_chip_not_a_nested_tab(self):
+        self.assertEqual(len(re.findall(r'class="chip[^"]*" role="tab"[^>]*data-act="app"', self.body)), 6)
+        self.assertNotIn('of-tabs', self.body)
+
+    def test_the_big_numbers_lead_the_connect_tab(self):
+        stats = self.body[self.body.index('id="ai-stats"'):self.body.index('id="ai-connect"')]
+        self.assertEqual(len(re.findall(r'class="mtile', stats)), 3)
+        for label in ('Requests, 30 days', 'Refused, 30 days', '>Key<'):
+            self.assertIn(label, stats)
+
+    def test_the_key_and_the_switch_are_settings_rows(self):
+        settings = self.body[self.body.index('id="ai-settings"'):]
+        self.assertEqual(len(re.findall(r'class="frow', settings)), 2)
+        self.assertIn('data-act="power"', settings)
+        self.assertIn('data-act="key-generate"', settings)
+
+    def test_the_history_is_rows_with_the_shared_chips(self):
+        t = make_test_app()
+        try:
+            from app import database as dbm
+            from app import mcp_history
+            with t.app.app_context():
+                mcp_history.record(dbm.MCP_KEY_GENERATED, address='10.0.0.2')
+            body = t.app.test_client().get('/ai-mcp?hist=changes').get_data(as_text=True)
+        finally:
+            t.cleanup()
+        self.assertIn('<ul class="act-list">', body)
+        self.assertIn('class="act-row" data-kind="', body)
+        self.assertIn('data-hist="changes"', body)
+        self.assertNotIn('data-tab-panel="history" hidden', body)
+
+    def test_the_reads_table_is_a_card_list_on_a_phone(self):
         tables = re.findall(r'<table class="([^"]+)"', self.body)
-        self.assertTrue(tables)
-        for cls in tables:
-            self.assertIn('tbl-cards', cls)
+        self.assertEqual(len(tables), 1)
+        self.assertIn('tbl-cards', tables[0])
         for td in re.findall(r'<td[^>]*>', self.body):
             self.assertIn('data-label=', td)
+
+    def test_the_key_icon_is_in_the_registry(self):
+        from app.icons import ICONS
+        self.assertEqual(ICONS['key'], 'key-variant')
 
     def test_a_snippet_is_the_shared_block(self):
         self.assertIn('class="code-snip"', self.body)
@@ -54,7 +120,7 @@ class AiMcpPageConformanceTests(unittest.TestCase):
         self.assertIn('Generate a key', self.body)
 
     def test_the_script_uses_the_shared_helpers(self):
-        for helper in ('jsonFetch(', 'confirmModal(', 'copyText(', 'swapFromServer(',
+        for helper in ('initTabs(', 'jsonFetch(', 'confirmModal(', 'copyText(', 'swapFromServer(',
                        'bindHistoryChips(', 'showToast('):
             self.assertIn(helper, self.js)
         self.assertNotRegex(self.js, r'(?<![\w.])confirm\(')
