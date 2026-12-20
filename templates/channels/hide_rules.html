@@ -1,35 +1,31 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, page_about %}
-{% block title %}Hide Channels - ChannelBin{% endblock %}
+{% from "_macros.html" import page_head, page_about, icon_tile %}
+{% block title %}Hide channels - ChannelBin{% endblock %}
 
-{#  Hide Channels, named Hide Rules until dev/changelog/1363 (dev/changelog/780).
+{#  Hide channels, named Hide Rules until dev/changelog/1363 (dev/changelog/780). Rebuilt from
+    mockup 100 (design/standard.md): the rules are one plain table (static/js/plain-table.js)
+    with + Filter for Status, Type and Account, and four big numbers above it that follow the
+    Account filter.
 
-    Built from the approved dev/mockups/35-hide-rules.html round 4. The summary
-    tiles below are real Channel.hidden/hidden_deferred aggregates from
+    The numbers below are real Channel.hidden/hidden_deferred aggregates from
     routes/channel_hide_rules.py::hide_rules_page - static per page load, refreshed by the
-    reload every mutation in hide-rules.js does afterward. The rules table and the account
-    filter are rendered entirely by hide-rules.js from window.HIDE_RULES_CONFIG (the same
-    "render the collection in JS from an embedded config blob" shape
-    static/js/channel-search.js already uses for its rail) - #rules-section and #scope-pills
-    below are the scaffold it fills in, not left-empty placeholders.
+    reload every mutation in hide-rules.js does afterward. The rules table is drawn entirely by
+    hide-rules.js from window.HIDE_RULES_CONFIG (the same "render the collection in JS from an
+    embedded config blob" shape static/js/channel-search.js uses) - #rules-section is the
+    scaffold it fills in.
 
-    A Setup-section page, reached from the sidebar - deliberately NOT one of the Channels
-    hub's tabs, which are on their way out (dev/changelog/782).
-
-    dev/docs/DESIGN-channel-hiding.md is the settled design this implements. #}
+    A Setup-section page, reached from the sidebar. dev/docs/DESIGN-channel-hiding.md is the
+    settled design this implements. #}
 
 {% block content %}
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
-   Hide Rules. Generic components (.page-head, .card, .tbl, .table-scroll, .btn, .menu,
-   .switch, .badge, .stat-row/.mtile, .clone-type-choice/.clone-type-opt, .modal-panel)
-   come from style.css; what lives here is specific to this page only, per DESIGN.md
+   Hide channels. The rules list is the shared plain table; what lives here is the category
+   picker and the rule form, both in dialogs, specific to this page only, per DESIGN.md
    ("a class styled only in one page's <style> block must never be reused elsewhere").
    ══════════════════════════════════════════════════════════════════════════ */
 
-/* Account filter - the page-level scope row, and the same row reused inside the category
-   picker modal (.picker-scope-row tightens its top margin since it follows the flat/grouped
-   toggle rather than opening a page section). */
+/* The category picker's account pills (a dialog's own: the page's Account is a + Filter value). */
 .scope-row { display: flex; align-items: center; gap: 12px; margin: 18px 0 6px; flex-wrap: wrap; }
 .scope-label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-muted);
   text-transform: uppercase; letter-spacing: .06em; }
@@ -43,22 +39,7 @@
 .scope-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 .picker-scope-row { margin: 0 0 12px; }
 
-/* Rules table cells */
-.rule-pattern { font-family: var(--font-mono); font-size: var(--fs-md); }
-.rule-target-badge, .rule-scope-badge {
-  font-size: var(--fs-2xs); font-weight: 600; letter-spacing: .02em; text-transform: uppercase;
-  padding: 2px 8px; border-radius: 999px; white-space: nowrap; display: inline-block;
-}
-.rule-target-badge.t-category_glob, .rule-target-badge.t-category_exact { background: var(--accent-soft); color: var(--accent-text); }
-.rule-target-badge.t-name_glob { background: var(--band-good-soft); color: var(--band-good); }
-.rule-scope-badge { background: var(--bg2); color: var(--text-muted); border: 1px solid var(--border-soft); }
-.rule-match-n { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 600; }
-.rule-deferred-note { color: var(--warn); font-size: var(--fs-sm); margin-left: 6px; cursor: help; border-bottom: 1px dotted var(--warn); }
-.rule-disabled-row td { opacity: .5; }
-.rule-disabled-row:hover td { opacity: .75; }
-.rules-empty { padding: 22px 4px; color: var(--text-muted); font-size: var(--fs-md); }
-
-/* Sortable table headers - shared by the rules table and the category picker table. */
+/* Sortable table headers of the category picker table. */
 .tbl th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .tbl th.sortable:hover { color: var(--text); }
 /* 9px, the type scale's floor - a sort caret is a mark beside a heading, not text. */
@@ -146,10 +127,9 @@
 }
 </style>
 
-{% set head_extra %}<span class="sub">{{ rules | length }} rule{{ 's' if rules | length != 1 else '' }}</span>{% endset %}
-{% call page_head('Hide Channels', extra=head_extra) %}
-  <button class="btn btn-primary" id="hr-add-btn" type="button">+ Add Rule</button>
-  {% call page_about('Hide Channels') %}
+{% call page_head('Hide channels', lede='Keep channels you never watch out of search, the guide and every list.') %}
+  <button class="btn btn-primary" id="hr-add-btn" type="button">{{ icon('add') }}Add rule</button>
+  {% call page_about('Hide channels') %}
     Hide channels or entire categories from appearing anywhere. Hide specific categories, or
     match them with a pattern. For channels you can hide them using a pattern here, or you can
     go to a channel's page to hide a specific channel. Hide rules can apply to all accounts or
@@ -167,29 +147,27 @@
    have to be visible here, on the page that just told you it saved (dev/changelog/928). #}
 {% if pending_materialize %}
 <div class="notice notice-warn">
-  <strong>{{ icon('warning') }} Your rules are saved, but not applied to your channels yet</strong><br>
+  {{ icon('warning') }}<div><strong>Your rules are saved, but not applied to your channels yet.</strong>
   The last pass did not run because {{ pending_materialize.reason or 'heavier database work was in progress' }}.
   The counts below are from the pass before it. This retries by itself
-  {{ pending_materialize.retry_at | time_until }} - nothing is lost in the meantime.
+  {{ pending_materialize.retry_at | time_until }} - nothing is lost in the meantime.</div>
 </div>
 {% endif %}
 
-{# The tiles open on every account. Picking Account pills below rescopes them in
+{# The numbers open on every account. The list's Account filter rescopes them in
    hide-rules.js::renderTiles(), from the per-account counts in HIDE_RULES_CONFIG - the one
-   updater after first paint, and it writes these same numbers back when the pills clear. #}
-<div class="stat-row" id="hr-tiles">
-  <div class="mtile"><div class="m-k">Hidden now</div><div class="m-v" id="hr-t-hidden">{{ '{:,}'.format(hidden_count) }}</div><div class="m-s" id="hr-t-hidden-s">channels</div></div>
-  <div class="mtile"><div class="m-k">Rules active</div><div class="m-v"><span id="hr-t-rules-on">{{ enabled_rules }}</span> <span style="font-size:var(--fs-lg);color:var(--text-faint);font-weight:400;">/ <span id="hr-t-rules">{{ rules | length }}</span></span></div><div class="m-s">enabled / total</div></div>
-  <div class="mtile{{ ' warn' if deferred_count else '' }}" id="hr-t-deferred-tile" data-tip="Matched by a rule, but kept visible because they're in your TV Guide or a channel group."><div class="m-k">Kept visible</div><div class="m-v" id="hr-t-deferred">{{ '{:,}'.format(deferred_count) }}</div><div class="m-s">in guide or a group</div></div>
-  <div class="mtile"><div class="m-k">Still offered</div><div class="m-v" id="hr-t-offered">{{ '{:,}'.format(total_channels - hidden_count) }}</div><div class="m-s" id="hr-t-offered-s">channels</div></div>
+   updater after first paint, and it writes these same numbers back when the filter clears. #}
+<div class="stat-row row-4" id="hr-tiles">
+  <div class="mtile">{{ icon_tile('nav-hide-rules', 'violet') }}<div class="m-k">Hidden now</div><div class="m-v" id="hr-t-hidden">{{ '{:,}'.format(hidden_count) }}</div><div class="m-s" id="hr-t-hidden-s">channels on every account</div></div>
+  <div class="mtile">{{ icon_tile('filter', 'blue') }}<div class="m-k">Rules enabled</div><div class="m-v"><span id="hr-t-rules-on">{{ enabled_rules }}</span> of <span id="hr-t-rules">{{ rules | length }}</span></div><div class="m-s" id="hr-t-rules-s">every rule</div></div>
+  <div class="mtile{{ ' warn' if deferred_count else '' }}" id="hr-t-deferred-tile" data-tip="Matched by a rule, but kept visible because they're in your TV Guide or a channel group.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Kept visible</div><div class="m-v" id="hr-t-deferred">{{ '{:,}'.format(deferred_count) }}</div><div class="m-s">in the guide or a group</div></div>
+  <div class="mtile">{{ icon_tile('channel', 'green') }}<div class="m-k">Still offered</div><div class="m-v" id="hr-t-offered">{{ '{:,}'.format(total_channels - hidden_count) }}</div><div class="m-s" id="hr-t-offered-s">channels on every account</div></div>
 </div>
 
-<div class="scope-row">
-  <div class="scope-label">Account</div>
-  <div class="scope-pills" id="scope-pills"></div>
-</div>
-
-<div id="rules-section"></div>
+<section class="card band-list" id="hr-rules">
+  <div class="card-head"><h2>{{ icon_tile('nav-hide-rules', 'violet') }}Rules <span class="cnt">{{ rules | length }}</span></h2></div>
+  <div id="rules-section"></div>
+</section>
 {% endblock %}
 
 {% block scripts %}
@@ -201,8 +179,10 @@ window.HIDE_RULES_CONFIG = {
   totals: {{ totals_json | tojson }},
 };
 </script>
-{# The Grouped view's own Sort button (design/standard.md 4.15), separate from the column
-   sort inside each group. #}
+{# The rules' plain table, and the category picker's Grouped view Sort button (design/standard.md
+   4.15), separate from the column sort inside each group. #}
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/plain-table.js') }}"></script>
 <script src="{{ url_for('static', filename='js/hide-rules.js') }}"></script>
 {% endblock %}

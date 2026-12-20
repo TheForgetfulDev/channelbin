@@ -163,7 +163,7 @@ def hide_rules_page():
         target_labels=TARGET_LABELS,
         rules_json=[_rule_payload(r) for r in rules],
         accounts=accounts,
-        accounts_json=[{'id': a.id, 'name': a.name, **by_account.get(a.id, none)}
+        accounts_json=[{'id': a.id, 'name': a.name, 'color': a.color, **by_account.get(a.id, none)}
                        for a in accounts],
         total_channels=total_channels,
         hidden_count=hidden_count,

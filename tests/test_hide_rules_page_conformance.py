@@ -1,28 +1,26 @@
-"""The Hide Rules page against the design that produced it.
+"""The Hide channels page against the design that produced it.
 
-The Hide Rules page (dev/changelog/780), built from
-the approved dev/mockups/35-hide-rules.html round 4. The page's row-level markup
-(the rules table, the account filter pills, every modal) is rendered entirely client-side by
-static/js/hide-rules.js from window.HIDE_RULES_CONFIG, so what this file can check from a
-server-rendered response is the shell around it - each a decision a careless edit would
-quietly undo:
+The page (dev/changelog/780) was rebuilt from mockup 100 (design/standard.md 4.6, 4.11, 4.12).
+The rules table and its filters are drawn client-side by static/js/hide-rules.js from
+window.HIDE_RULES_CONFIG, so what this file can check from a server-rendered response is the
+shell around it - each a decision a careless edit would quietly undo:
 
-  * The summary tiles are `.stat-row`/`.mtile` (style.css), the same component the
-    dashboard uses - not a page-local lookalike.
-  * The tiles are real `Channel.hidden`/`hidden_deferred` aggregates read once per request,
+  * The big numbers are `.stat-row`/`.mtile` (style.css), the same component the dashboard
+    and the Accounts list use, each with its icon tile - not a page-local lookalike.
+  * The numbers are real `Channel.hidden`/`hidden_deferred` aggregates read once per request,
     not client-recomputed - CLAUDE.md's "Measurements: when a stat earns a column" already
     settled that a stat with a column is read from the column, and re-deriving it in JS
     against a client-side rules snapshot would be a second, driftable copy of the same sum.
   * `window.HIDE_RULES_CONFIG` carries the rules/accounts/target-label data hide-rules.js
     needs to render without a second request - a rule saved a moment ago must show up in
     that blob on the very next load, not just in a follow-up fetch.
+  * The rules are one plain table in one band-list card, and the page carries none of the
+    old page's pieces: the Account pills row, a hand-built sortable table, "Rules active".
   * The page is reached from the sidebar's Setup section - in BOTH nav shells - and is not
     one of the Channels hub's tabs, which are on their way out (dev/changelog/782).
 
-The account-filter/sort/modal behavior itself is covered by hide-rules.js being exercised
-directly (Playwright, verified 2026-08-21 against the live database: a real rule's live
-preview, save, materialize and delete round-tripped and left the database exactly as it
-started).
+The account-filter/sort/modal behavior itself is covered by tests/test_hide_rules_page_js.py
+and tests/test_hide_rules_picker_js.py, which drive hide-rules.js in jsdom.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_hide_rules_page_conformance
@@ -95,9 +93,11 @@ class HideRulesPageTests(unittest.TestCase):
     def test_page_loads(self):
         self.assertEqual(self.resp.status_code, 200)
 
-    def test_summary_tiles_are_the_shared_dash_pulse_component(self):
-        self.assertIn('stat-row', self.html)
+    def test_big_numbers_are_the_shared_stat_row_with_icon_tiles(self):
+        self.assertIn('stat-row row-4', self.html)
         self.assertIn('class="mtile"', self.html)
+        row = re.search(r'<div class="stat-row row-4" id="hr-tiles">(.*?)\n</div>', self.html, re.S).group(1)
+        self.assertEqual(row.count('class="icon-tile'), 4)
         # Not a page-local lookalike class.
         self.assertNotIn('hr-summary-tile', self.html)
 
@@ -113,8 +113,8 @@ class HideRulesPageTests(unittest.TestCase):
         self.assertEqual(self._tile_value('Hidden now'), '1')
         self.assertEqual(self._tile_value('Kept visible'), '1')
         self.assertEqual(self._tile_value('Still offered'), '2')
-        rules_active = re.sub(r'<[^>]+>', '', self._tile_value_raw('Rules active'))
-        self.assertEqual(' '.join(rules_active.split()), '1 / 1')     # enabled / total
+        rules_enabled = re.sub(r'<[^>]+>', '', self._tile_value_raw('Rules enabled'))
+        self.assertEqual(' '.join(rules_enabled.split()), '1 of 1')     # enabled of total
 
     def _tile_value_raw(self, label):
         m = re.search(re.escape(label) + r'</div><div class="m-v"[^>]*>(.*?)</div><div class="m-s"', self.html)
@@ -130,8 +130,8 @@ class HideRulesPageTests(unittest.TestCase):
         for cls in links:
             self.assertIn('active', cls)
         # Named for what it does, in the menu and on the page (dev/changelog/1363).
-        self.assertIn('<title>Hide Channels - ChannelBin</title>', self.html)
-        self.assertRegex(self.html, r'<h1>Hide Channels\s*<span class="sub">')
+        self.assertIn('<title>Hide channels - ChannelBin</title>', self.html)
+        self.assertRegex(self.html, r'<h1>Hide channels</h1>')
         self.assertNotIn('>Hide Rules<', self.html)
         # Setup, not Channels, and never a hub tab: a tab would be a destination with no
         # menu entry (dev/changelog/782). The Channels tab strip itself is gone
@@ -154,9 +154,10 @@ class HideRulesPageTests(unittest.TestCase):
         acct = next(a for a in self._config()['accounts'] if a['id'] == self.acct_id)
         self.assertEqual((acct['channels'], acct['hidden'], acct['deferred']), (3, 1, 1))
 
-    def test_tiles_carry_the_ids_the_account_pills_rewrite(self):
+    def test_tiles_carry_the_ids_the_account_filter_rewrites(self):
         for tile_id in ('hr-t-hidden', 'hr-t-hidden-s', 'hr-t-rules-on', 'hr-t-rules',
-                        'hr-t-deferred', 'hr-t-deferred-tile', 'hr-t-offered', 'hr-t-offered-s'):
+                        'hr-t-rules-s', 'hr-t-deferred', 'hr-t-deferred-tile', 'hr-t-offered',
+                        'hr-t-offered-s'):
             self.assertIn(f'id="{tile_id}"', self.html)
 
     def test_no_superseded_ui_classes(self):
@@ -167,13 +168,30 @@ class HideRulesPageTests(unittest.TestCase):
         self.assertNotIn('qbadge-', tpl)
 
     def test_page_scaffold_has_js_mount_points(self):
-        # The rules table and account pills are rendered entirely by hide-rules.js - the
-        # server ships the mount points, not a pre-filled "nothing active" table that JS
-        # would have to reconcile against.
-        self.assertIn('id="rules-section"', self.html)
-        self.assertIn('id="scope-pills"', self.html)
+        # The rules table is rendered entirely by hide-rules.js on plain-table.js - the
+        # server ships the mount point inside one band-list card, not a pre-filled "nothing
+        # active" table that JS would have to reconcile against.
+        self.assertRegex(self.html, r'(?s)<section class="card band-list" id="hr-rules">.*?id="rules-section"')
         self.assertIn('id="hr-add-btn"', self.html)
-        self.assertIn("js/hide-rules.js", self.html)
+        for src in ('plain-table.js', 'filter-bar.js', 'sort-menu.js', 'hide-rules.js'):
+            self.assertIn(f"js/{src}", self.html)
+
+    def test_the_old_pages_pieces_are_gone(self):
+        """The Account pills row and its mount, the hand-built rules table's classes and the
+        old tile label went with the rebuild (mockup 100, dev/changelog/2123)."""
+        self.assertNotIn('id="scope-pills"', self.html)
+        self.assertNotIn('Rules active', self.html)
+        tpl = _read('templates/channels/hide_rules.html')
+        for gone in ('rule-target-badge', 'rule-scope-badge', 'rule-match-n', 'rule-deferred-note',
+                     'rule-disabled-row', 'rules-empty'):
+            self.assertNotIn(gone, tpl)
+            self.assertNotIn(gone, _read('static/js/hide-rules.js'))
+
+    def test_a_rule_the_list_shows_is_a_plain_table_not_a_hand_built_one(self):
+        js = _read('static/js/hide-rules.js')
+        self.assertIn('createPlainTable(', js)
+        self.assertNotIn('tbl-cards', js)
+        self.assertNotIn("wireSortHeaders(el, ruleSort", js)
 
 
 if __name__ == '__main__':

@@ -1,15 +1,15 @@
-"""Tier 0 - the Hide Channels page's Account pills, driven in a real DOM.
+"""Tier 0 - the Hide channels page's list and its Account filter, driven in a real DOM.
 
-Picking an account used to list only the rules written for that account, each showing its
-total across every account, so with every rule written for all accounts there was no way to
-see what a rule hides on one of them. An account pill now lists every rule that reaches the
-account - its own and the all-accounts ones - with Matches counted on the picked accounts
-alone, and the summary tiles follow; "All" keeps listing the rules written for every account
-and never combines with an account pill (dev/changelog/1678). All of it is client-side
-rendering, so the server markup cannot show it.
+The rules are a plain table (static/js/plain-table.js) and + Filter holds Status, Type and
+Account. "Account is X" lists X's own rules and no others - a rule for every account is the
+value "Every account" - with Matches counted on X alone, and the big numbers above follow it
+(dev/changelog/1678 made the account pills count per account; mockup 100's answer, "One
+account should be just that account", made the list X's own rules). All of it is
+client-side rendering, so the server markup cannot show it.
 
-tests/support/hide_rules_page.mjs runs the shipped util.js and hide-rules.js against the page
-the Flask app really rendered and reports; every assertion lives here.
+tests/support/hide_rules_page.mjs runs the shipped util.js, sort-menu.js, filter-bar.js,
+plain-table.js and hide-rules.js against the page the Flask app really rendered and reports;
+every assertion lives here.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_hide_rules_page_js
@@ -44,7 +44,8 @@ def _seed():
     - `AR|*`, every account: Alpha 2 hidden, Beta 1 kept visible (in the guide).
     - `US| *` (category), every account: Gamma 1 hidden.
     - `UK| News` (exact), Alpha only: Alpha 1 hidden.
-    - `ZZ*`, Gamma only, never counted by account (a pass that has not run since it was saved).
+    - `ZZ*`, Gamma only, switched off, never counted by account (a pass that has not run since
+      it was saved).
     """
     ChannelHideRule.query.delete()
     alpha = seed.make_account(name='Alpha')
@@ -59,7 +60,8 @@ def _seed():
              ChannelHideRule(target=HIDE_TARGET_CATEGORY_GLOB, pattern='US| *'),
              ChannelHideRule(target=HIDE_TARGET_CATEGORY_EXACT, pattern='UK| News',
                              account_id=alpha.id),
-             ChannelHideRule(target=HIDE_TARGET_NAME_GLOB, pattern='ZZ*', account_id=gamma.id)]
+             ChannelHideRule(target=HIDE_TARGET_NAME_GLOB, pattern='ZZ*', account_id=gamma.id,
+                             enabled=False)]
     db.session.add_all(rules)
     db.session.flush()
     channel_hiding.recompute()
@@ -99,7 +101,7 @@ def _observe():
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
 @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
-class AccountPillTests(unittest.TestCase):
+class AccountFilterTests(unittest.TestCase):
 
     def _view(self, name):
         got = _observe()[name]
@@ -110,53 +112,93 @@ class AccountPillTests(unittest.TestCase):
     def _matches(self, view):
         return {r['pattern']: (r['matches'], r['kept']) for r in view['rows']}
 
-    def test_with_no_pill_every_rule_shows_its_total(self):
+    def test_with_no_filter_every_rule_shows_its_total(self):
         v = self._view('boot')
         self.assertEqual(self._matches(v), {
             'AR|*': ('3', '+1 kept visible'), 'US| *': ('1', None),
             'UK| News': ('1', None), 'ZZ*': ('0', None)})
+        self.assertEqual(v['chips'], [])
 
-    def test_the_tiles_open_on_what_the_server_rendered(self):
-        """Server-rendered first paint equals the nothing-picked state JS draws."""
+    def test_the_numbers_open_on_what_the_server_rendered(self):
+        """Server-rendered first paint equals the nothing-filtered state JS draws, except
+        for the line under Rules enabled, which the page's own script writes."""
         v = self._view('boot')
-        self.assertEqual(v['tiles'], v['tiles_served'])
+        served = dict(v['tiles_served'], rules_sub=v['tiles']['rules_sub'])
+        self.assertEqual(v['tiles'], served)
         self.assertEqual((v['tiles']['hidden'], v['tiles']['deferred'], v['tiles']['offered'],
-                          v['tiles']['rules_on'], v['tiles']['rules']), ('4', '1', '1', '4', '4'))
+                          v['tiles']['rules_on'], v['tiles']['rules']), ('4', '1', '1', '3', '4'))
+        self.assertEqual(v['tiles']['rules_sub'], 'every rule')
 
-    def test_an_account_pill_shows_the_all_accounts_rules_counted_on_that_account(self):
-        v = self._view('one_account')
-        self.assertEqual(v['pills'], ['Beta'])
-        self.assertEqual(self._matches(v), {'AR|*': ('1', '+1 kept visible'),
-                                            'US| *': ('0', None)})
-        tip = next(r['tip'] for r in v['rows'] if r['pattern'] == 'AR|*')
-        self.assertEqual(tip, '1 of 1 channels on Beta')
-
-    def test_an_account_pill_rescopes_the_tiles(self):
-        t = self._view('one_account')['tiles']
-        self.assertEqual((t['hidden'], t['deferred'], t['offered'], t['rules_on'], t['rules']),
-                         ('0', '1', '1', '2', '2'))
-        self.assertTrue(t['deferred_warn'])
-        self.assertEqual((t['hidden_sub'], t['offered_sub']),
-                         ('channels on Beta', 'channels on Beta'))
-
-    def test_two_accounts_are_summed_and_split_in_the_tip(self):
+    def test_a_phone_card_keeps_a_rules_pieces_and_its_matches_line(self):
+        """design/standard.md 4.10: the Type cell is the card's chips, the Pattern its name,
+        the menu its own; the Matches column's number and kept-visible note go on a line in the
+        name's cell, since a card shows no other column, and a rule not counted by account says
+        so rather than reading "Hides 0"."""
         v = self._view('two_accounts')
-        self.assertEqual(v['pills'], ['Beta', 'Gamma'])
-        m = self._matches(v)
-        self.assertEqual(m['AR|*'], ('1', '+1 kept visible'))
-        self.assertEqual(m['US| *'], ('1', None))
-        tip = next(r['tip'] for r in v['rows'] if r['pattern'] == 'AR|*')
-        self.assertEqual(tip, '1 of 2 channels on Beta and Gamma: Beta 1, Gamma 0')
+        zz = next(r for r in v['rows'] if r['pattern'] == 'ZZ*')
+        self.assertEqual(zz['card'], 'Not counted by account yet')
+        boot = self._view('boot')
+        ar = next(r for r in boot['rows'] if r['pattern'] == 'AR|*')
+        self.assertEqual(ar['card'], 'Hides 3 +1 kept visible')
+        for r in boot['rows']:
+            self.assertEqual(len(r['cells']), 6)
+            self.assertIn('pc-chips', r['cells'][0])
+            self.assertIn('pc-main', r['cells'][1])
+            self.assertIn('pc-menu', r['cells'][5])
+            self.assertEqual(r['card_switches'], 1)
+        self.assertIn('pcard', _observe()['table_class']['cls'])
+
+    def test_is_not_an_account_counts_every_other_account(self):
+        v = self._view('not_alpha')
+        self.assertEqual(sorted(r['pattern'] for r in v['rows']), ['AR|*', 'US| *', 'ZZ*'])
         t = v['tiles']
+        # Beta and Gamma: 0 + 1 hidden, 1 kept visible, 2 channels.
         self.assertEqual((t['hidden'], t['deferred'], t['offered']), ('1', '1', '1'))
         self.assertEqual(t['hidden_sub'], 'channels on Beta and Gamma')
 
-    def test_a_rule_scoped_to_one_picked_account_counts_only_there(self):
-        v = self._view('account_after_all')
+    def test_a_disabled_rule_is_a_dim_row(self):
+        rows = {r['pattern']: r['dim'] for r in self._view('boot')['rows']}
+        self.assertEqual(rows, {'AR|*': False, 'US| *': False, 'UK| News': False, 'ZZ*': True})
+
+    def test_an_account_lists_its_own_rules_and_no_others(self):
+        v = self._view('one_account')
+        self.assertEqual(self._matches(v), {'UK| News': ('1', None)})
+        tip = v['rows'][0]['tip']
+        self.assertEqual(tip, '1 of 3 channels on Alpha')
+
+    def test_an_account_with_no_rules_of_its_own_lists_none(self):
+        v = self._view('account_without_rules')
+        self.assertEqual(v['rows'], [])
+        self.assertEqual((v['tiles']['hidden'], v['tiles']['deferred']), ('0', '1'))
+
+    def test_an_account_rescopes_the_numbers(self):
+        t = self._view('one_account')['tiles']
+        self.assertEqual((t['hidden'], t['deferred'], t['offered'], t['rules_on'], t['rules']),
+                         ('3', '0', '0', '1', '1'))
+        self.assertFalse(t['deferred_warn'])
+        self.assertEqual((t['hidden_sub'], t['offered_sub'], t['rules_sub']),
+                         ('channels on Alpha', 'channels on Alpha', 'the rules the list shows'))
+
+    def test_two_accounts_are_summed(self):
+        v = self._view('two_accounts')
+        self.assertEqual(self._matches(v), {'UK| News': ('1', None), 'ZZ*': ('-', None)})
+        t = v['tiles']
+        self.assertEqual((t['hidden'], t['offered'], t['rules_on'], t['rules']), ('4', '0', '1', '2'))
+        self.assertEqual(t['hidden_sub'], 'channels on Alpha and Gamma')
+
+    def test_every_account_lists_the_all_accounts_rules_at_their_totals(self):
+        v = self._view('every_account')
+        self.assertEqual(self._matches(v), {'AR|*': ('3', '+1 kept visible'), 'US| *': ('1', None)})
+        t = v['tiles']
+        self.assertEqual((t['hidden'], t['offered'], t['hidden_sub']),
+                         ('4', '1', 'channels on every account'))
+
+    def test_an_account_beside_every_account_counts_the_all_accounts_rules_on_that_account(self):
+        v = self._view('alpha_and_every_account')
         self.assertEqual(self._matches(v), {'AR|*': ('2', None), 'US| *': ('0', None),
                                             'UK| News': ('1', None)})
-        tip = next(r['tip'] for r in v['rows'] if r['pattern'] == 'UK| News')
-        self.assertEqual(tip, '1 of 3 channels on Alpha')
+        tip = next(r['tip'] for r in v['rows'] if r['pattern'] == 'AR|*')
+        self.assertEqual(tip, '2 of 3 channels on Alpha')
 
     def test_a_rule_never_counted_by_account_says_so_rather_than_zero(self):
         v = self._view('two_accounts')
@@ -164,22 +206,16 @@ class AccountPillTests(unittest.TestCase):
         self.assertEqual(row['matches'], '-')
         self.assertIn('Not counted by account yet', row['tip'])
 
-    def test_all_lists_the_all_accounts_rules_at_their_totals_and_drops_the_account(self):
-        v = self._view('all_after_account')
-        self.assertEqual(v['pills'], ['All'])
-        self.assertEqual(self._matches(v), {'AR|*': ('3', '+1 kept visible'),
-                                            'US| *': ('1', None)})
-        t = v['tiles']
-        self.assertEqual((t['hidden'], t['offered'], t['hidden_sub']),
-                         ('4', '1', 'channels on every account'))
+    def test_status_and_type_are_filters(self):
+        self.assertEqual([r['pattern'] for r in self._view('disabled')['rows']], ['ZZ*'])
+        self.assertEqual([r['pattern'] for r in self._view('by_type')['rows']], ['UK| News'])
+        self.assertEqual((self._view('disabled')['tiles']['rules_on'],
+                          self._view('disabled')['tiles']['rules']), ('0', '1'))
 
-    def test_an_account_pill_drops_all(self):
-        self.assertEqual(self._view('account_after_all')['pills'], ['Alpha'])
-
-    def test_clearing_the_pill_puts_the_totals_back(self):
+    def test_clearing_the_filter_puts_the_totals_back(self):
         v = self._view('cleared')
         boot = self._view('boot')
-        self.assertEqual(v['pills'], [])
+        self.assertEqual(v['chips'], [])
         self.assertEqual(v['rows'], boot['rows'])
         self.assertEqual(v['tiles'], boot['tiles'])
 
@@ -205,8 +241,9 @@ class AccountPillTests(unittest.TestCase):
 
     def test_matches_sorts_on_the_scoped_count(self):
         v = self._view('sorted_by_matches')
-        self.assertEqual(v['asc'], ['US| *', 'UK| News', 'AR|*'])
-        self.assertEqual(v['desc'], ['AR|*', 'UK| News', 'US| *'])
+        # The column starts most first; the second click reverses it.
+        self.assertEqual(v['first'], ['AR|*', 'UK| News', 'US| *'])
+        self.assertEqual(v['second'], ['US| *', 'UK| News', 'AR|*'])
 
 
 if __name__ == '__main__':

@@ -8,8 +8,8 @@
    than a fresh one; and the Grouped view's own Sort (name / category count / channel count)
    is independent of the column sort inside each group.
 
-   Real: the markup is what the Flask app rendered, and util.js + sort-menu.js + hide-rules.js
-   are the shipped files. The categories list and the pattern preview are faked - this is not
+   Real: the markup is what the Flask app rendered, and util.js, sort-menu.js, filter-bar.js, plain-table.js and
+   hide-rules.js are the shipped files. The categories list and the pattern preview are faked - this is not
    about the server's own GLOB matching (that is tests/test_channel_hide_rules.py), only about
    what the picker does with the `hidden` flag it is handed.
 
@@ -23,7 +23,7 @@ const [, , DIR, REPO] = process.argv;
 const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const IDS = JSON.parse(fs.readFileSync(`${DIR}/ids.json`, 'utf8'));
 const ACC = IDS.account_id;
-const JS = ['util.js', 'sort-menu.js', 'hide-rules.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'hide-rules.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 
@@ -75,8 +75,7 @@ function boot(cats) {
   const cfg = Array.from(w.document.querySelectorAll('script:not([src])'))
     .find((s) => s.textContent.includes('window.HIDE_RULES_CONFIG'));
   w.eval(cfg.textContent);
-  w.eval(JS[1]);
-  w.eval(JS[2]);
+  JS.slice(1).forEach((src) => w.eval(src));
   return { w, errors };
 }
 

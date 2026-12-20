@@ -1,16 +1,18 @@
-/* Drives the REAL Hide Channels page's Account pills in jsdom and prints what it observed as
-   JSON. Called by tests/test_hide_rules_page_js.py, which owns every assertion - this file
-   only reports.
+/* Drives the REAL Hide channels page's list in jsdom and prints what it observed as JSON.
+   Called by tests/test_hide_rules_page_js.py, which owns every assertion - this file only
+   reports.
 
-   What it is for: picking an account shows every rule that reaches it, counted on that
-   account alone, and the tiles follow (dev/changelog/1678). All of it is client-side
-   rendering from HIDE_RULES_CONFIG, so a page that drew every rule's total serves exactly the
-   same markup.
+   What it is for: the rules are a plain table, its + Filter holds Status, Type and Account,
+   and the big numbers above it follow the Account filter. "Account is X" lists X's own rules
+   and no others, with Matches counted on X alone (dev/changelog/1678, then mockup 100). All of
+   it is client-side rendering from HIDE_RULES_CONFIG, so a page that drew every rule's total
+   serves exactly the same markup.
 
    Real: the markup is what the Flask app rendered, the page's own HIDE_RULES_CONFIG script is
-   evaluated as served, and util.js + hide-rules.js are the shipped files. base.html's other
-   inline scripts do not run - they poll the server and are not what this is about. Nothing
-   here makes a request: the pills only re-render.
+   evaluated as served, and util.js, sort-menu.js, filter-bar.js, plain-table.js and
+   hide-rules.js are the shipped files. base.html's other inline scripts do not run - they poll
+   the server and are not what this is about. Nothing here makes a request: the filter only
+   re-renders.
 
    argv: <fixture dir> <repo root>. The fixture dir holds page.html and ids.json
    ({accounts: {name: id}, rules: {pattern: id}}). */
@@ -21,7 +23,8 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const IDS = JSON.parse(fs.readFileSync(`${DIR}/ids.json`, 'utf8'));
-const JS = ['util.js', 'hide-rules.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'hide-rules.js']
+  .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 
@@ -34,6 +37,7 @@ function boot() {
                                 url: 'http://localhost:5000/channels/hide-rules', virtualConsole: vc });
   const w = dom.window;
   w.fetch = () => Promise.reject(new Error('no request expected'));
+  w.scrollTo = () => {};   // the filter's popover scrolls to its trigger; jsdom has no layout
   w.matchMedia = (query) => ({ media: query, matches: false, addEventListener() {}, removeEventListener() {},
                                addListener() {}, removeListener() {} });
   fakeLayout(w);
@@ -42,7 +46,7 @@ function boot() {
   const cfg = Array.from(w.document.querySelectorAll('script:not([src])'))
     .find((s) => s.textContent.includes('window.HIDE_RULES_CONFIG'));
   w.eval(cfg.textContent);
-  w.eval(JS[1]);
+  JS.slice(1).forEach((src) => w.eval(src));
   return { w, errors, tilesServed };
 }
 
@@ -50,7 +54,7 @@ function tiles(w) {
   const t = (id) => text(w.document.getElementById(id));
   return {
     hidden: t('hr-t-hidden'), hidden_sub: t('hr-t-hidden-s'),
-    rules_on: t('hr-t-rules-on'), rules: t('hr-t-rules'),
+    rules_on: t('hr-t-rules-on'), rules: t('hr-t-rules'), rules_sub: t('hr-t-rules-s'),
     deferred: t('hr-t-deferred'),
     deferred_warn: w.document.getElementById('hr-t-deferred-tile').classList.contains('warn'),
     offered: t('hr-t-offered'), offered_sub: t('hr-t-offered-s'),
@@ -58,29 +62,42 @@ function tiles(w) {
 }
 
 function rows(w) {
-  return Array.from(w.document.querySelectorAll('#rules-section tbody tr')).map((tr) => {
-    const n = tr.querySelector('.rule-match-n');
+  return Array.from(w.document.querySelectorAll('#rules-section tbody tr[data-key]')).map((tr) => {
+    const n = tr.querySelector('td.num > span');
     return {
-      pattern: text(tr.querySelector('.rule-pattern')),
+      pattern: text(tr.querySelector('td.pc-main code')),
       matches: text(n),
       tip: n ? n.getAttribute('data-tip') : null,
-      kept: text(tr.querySelector('.rule-deferred-note')),
+      kept: text(tr.querySelector('td.num .text-warning')),
+      dim: tr.classList.contains('row-dim'),
+      // The phone card's pieces (design/standard.md 4.10): which cell is its lead, name, chips
+      // and menu, and the one line it keeps of the Matches column.
+      cells: Array.from(tr.children).map((td) => td.className),
+      card: text(tr.querySelector('td.pc-main .pc-only')),
+      card_switches: tr.querySelectorAll('td.pc-chips .pc-only [data-act="toggle-rule"]').length,
     };
   });
 }
 
-function pills(w) {
-  return Array.from(w.document.querySelectorAll('#scope-pills .scope-pill.active')).map(text);
+function chips(w) {
+  return Array.from(w.document.querySelectorAll('#rules-section .active-filter')).map(text);
 }
 
 function view(ctx) {
-  return { pills: pills(ctx.w), rows: rows(ctx.w), tiles: tiles(ctx.w), errors: ctx.errors };
+  return { chips: chips(ctx.w), rows: rows(ctx.w), tiles: tiles(ctx.w), errors: ctx.errors };
 }
 
-function pick(ctx, label) {
-  const pill = Array.from(ctx.w.document.querySelectorAll('#scope-pills .scope-pill'))
-    .find((b) => text(b) === label);
-  pill.click();
+const click = (ctx, el) => el.dispatchEvent(new ctx.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+
+// + Filter, the dimension, then the value: the clicks a person makes.
+function pick(ctx, dim, label, op = 'is') {
+  const doc = ctx.w.document;
+  click(ctx, doc.querySelector('#rules-section [data-pt-filter] [data-menu]'));
+  const menu = doc.querySelector('#rules-section [data-pt-fmenu]');
+  click(ctx, menu.querySelector(`[data-fdim="${dim}"]`));
+  const val = Array.from(menu.querySelectorAll('button.fb-val')).find((b) => text(b.querySelector('.fb-lbl')) === label);
+  if (!val) throw new Error(`no ${dim} value ${label}`);
+  click(ctx, op === 'is' ? val : val.parentElement.querySelector(`[data-fop="${op}"]`));
 }
 
 const out = {};
@@ -99,48 +116,77 @@ record('boot', () => {
 
 record('one_account', () => {
   const ctx = boot();
-  pick(ctx, 'Beta');
+  pick(ctx, 'acct', 'Alpha');
+  return view(ctx);
+});
+
+record('account_without_rules', () => {
+  const ctx = boot();
+  pick(ctx, 'acct', 'Beta');
   return view(ctx);
 });
 
 record('two_accounts', () => {
   const ctx = boot();
-  pick(ctx, 'Beta');
-  pick(ctx, 'Gamma');
+  pick(ctx, 'acct', 'Alpha');
+  pick(ctx, 'acct', 'Gamma');
   return view(ctx);
 });
 
-record('all_after_account', () => {
+record('every_account', () => {
   const ctx = boot();
-  pick(ctx, 'Beta');
-  pick(ctx, 'All');
+  pick(ctx, 'acct', 'Every account');
   return view(ctx);
 });
 
-record('account_after_all', () => {
+record('alpha_and_every_account', () => {
   const ctx = boot();
-  pick(ctx, 'All');
-  pick(ctx, 'Alpha');
+  pick(ctx, 'acct', 'Alpha');
+  pick(ctx, 'acct', 'Every account');
+  return view(ctx);
+});
+
+record('not_alpha', () => {
+  const ctx = boot();
+  pick(ctx, 'acct', 'Alpha', 'not');
+  return view(ctx);
+});
+
+record('table_class', () => {
+  const ctx = boot();
+  return { cls: ctx.w.document.querySelector('#rules-section table').className };
+});
+
+record('disabled', () => {
+  const ctx = boot();
+  pick(ctx, 'state', 'Disabled');
+  return view(ctx);
+});
+
+record('by_type', () => {
+  const ctx = boot();
+  pick(ctx, 'kind', 'Category (exact)');
   return view(ctx);
 });
 
 record('cleared', () => {
   const ctx = boot();
-  pick(ctx, 'Beta');
-  pick(ctx, 'Beta');
+  pick(ctx, 'acct', 'Alpha');
+  pick(ctx, 'acct', 'Alpha');
   return view(ctx);
 });
 
 record('sorted_by_matches', () => {
   const ctx = boot();
-  pick(ctx, 'Alpha');
-  // The header is re-rendered on every sort, so it is looked up again each click.
-  const head = () => ctx.w.document.querySelector('#rules-section th[data-sortcol="matches"]');
-  head().click();
-  const asc = rows(ctx.w).map((r) => r.pattern);
-  head().click();
-  const desc = rows(ctx.w).map((r) => r.pattern);
-  return { asc, desc, errors: ctx.errors };
+  pick(ctx, 'acct', 'Alpha');
+  pick(ctx, 'acct', 'Every account');
+  // The heading's own click sorts it its own way (most first), a second click reverses it.
+  const head = () => ctx.w.document.querySelector('#rules-section th[data-pt-sort="matches"]');
+  click(ctx, head());
+  const first = rows(ctx.w).map((r) => r.pattern);
+  click(ctx, head());
+  const second = rows(ctx.w).map((r) => r.pattern);
+  return { first, second, errors: ctx.errors };
 });
 
 // Switching on a rule that hides its whole scope (dev/changelog/1946): the server refuses the
@@ -160,9 +206,9 @@ async function toggleHidesEverything(answer) {
     }
     return reply(200, { success: true, materialized: true, rule: { id: 1, match_count: 5 } });
   };
-  const cb = ctx.w.document.querySelector('[data-act="toggle-rule"]');
+  const cb = ctx.w.document.querySelector('#rules-section tbody tr:first-child [data-act="toggle-rule"]');
   cb.checked = true;
-  cb.dispatchEvent(new ctx.w.Event('change'));
+  cb.dispatchEvent(new ctx.w.Event('change', { bubbles: true }));
   const settle = () => new Promise((r) => setTimeout(r, 20));
   await settle();
   const modal = ctx.w.document.querySelector('.modal');

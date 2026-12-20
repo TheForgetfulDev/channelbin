@@ -11,8 +11,8 @@ Three behaviors added to the picker (dev/changelog/1995):
   channel count, each both ways, defaulting to name A-Z), separate from the column sort
   inside each group.
 
-tests/support/hide_rules_picker.mjs runs the shipped util.js, sort-menu.js and hide-rules.js
-against the page the Flask app really rendered; the picker's own categories/preview calls are
+tests/support/hide_rules_picker.mjs runs the shipped util.js, sort-menu.js, filter-bar.js,
+plain-table.js and hide-rules.js against the page the Flask app really rendered; the picker's own categories/preview calls are
 faked here since they are not what this file is about. Every assertion lives here.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
