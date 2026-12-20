@@ -17,7 +17,7 @@ const META = JSON.parse(fs.readFileSync(`${DIR}/meta.json`, 'utf8'));
 const JS = ['util.js', 'dropdown.js', 'epg-manager.js', 'epg-manager-page.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-function boot({ phone = false } = {}) {
+function boot({ phone = false, list = false, tab = null } = {}) {
   const errors = [];
   const warnings = [];
   const vc = new VirtualConsole();
@@ -45,10 +45,17 @@ function boot({ phone = false } = {}) {
     if (url.pathname in ROUTES) return respond(200, ROUTES[url.pathname]);
     return respond(404, { error: `no fixture for ${key}` });
   };
-  const dom = new JSDOM(PAGE, {
+  // The list of accounts is what the page opens on with no account or provider in its address.
+  const page = list ? PAGE.replace(/(<script type="application\/json" id="em-boot">)(.*?)(<\/script>)/s, (_m, a, body, z) => {
+    const b = JSON.parse(body);
+    b.scope = { account: null, provider: null };
+    b.tab = tab;
+    return a + JSON.stringify(b) + z;
+  }) : PAGE;
+  const dom = new JSDOM(page, {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
-    url: `http://localhost:5000${META.path}`,
+    url: `http://localhost:5000${list ? '/epg-manager' : META.path}`,
     virtualConsole: vc,
     beforeParse(w) {
       w.fetch = fetchStub;
@@ -123,6 +130,50 @@ await record('sources', async (go) => {
     scope: c.text(c.$('.em-scope')),
     url: c.window.location.search,
   };
+});
+
+await record('accounts_list', async (go) => {
+  const c = go({ list: true });
+  await c.settle();
+  const rows = () => c.$$('#em-accounts .em-acct').map((r) => ({
+    name: c.text(r.querySelector('.row-name')), sub: c.text(r.querySelector('.row-sub')),
+    todo: c.text(r.querySelector('.row-check')), dim: r.classList.contains('row-dim'),
+    chip: c.text(r.querySelector('.row-chips')),
+  }));
+  const first = {
+    bands: c.$$('#em-accounts .band').map((b) => ({ name: c.text(b.querySelector('.band-name')), note: c.text(b.querySelector('.band-note')),
+      act: c.text(b.querySelector('.em-band-act')) })),
+    rows: rows(), tabs: c.$$('[data-tab]').length, scope_bar: Boolean(c.$('.em-scope')), url: c.window.location.search,
+    gets: c.gets.slice(),
+  };
+  // A row opens its account: the picker bar, the tabs and the account's own data.
+  c.click(c.$$('#em-accounts .em-acct')[0]);
+  await c.settle();
+  const opened = { tabs: c.$$('[data-tab]').length, every: c.text(c.$('.em-every')), url: c.window.location.search, accounts: Boolean(c.$('#em-accounts')) };
+  // Every account goes back.
+  c.click(c.$('.em-every'));
+  await c.settle();
+  const back = { accounts: Boolean(c.$('#em-accounts')), tabs: c.$$('[data-tab]').length, url: c.window.location.search };
+  // A row of an account reading no source says so and stays on the list.
+  const gamma = c.$$('#em-accounts .em-acct').find((r) => c.text(r.querySelector('.row-name')) === 'Gamma');
+  c.click(gamma);
+  await c.settle();
+  const toast = c.text(c.$('.toast'));
+  const stayed = Boolean(c.$('#em-accounts'));
+  // A provider band's button opens that provider's accounts together.
+  c.click(c.$('.em-band-act'));
+  await c.settle();
+  const provider = { url: c.window.location.search, card: c.text(c.$('#em-sources .card-head h2')) };
+  return { first, opened, back, toast, stayed, provider };
+});
+
+// A link to Similar schedules (a group's What's on, the dashboard, Maintenance) has no account
+// in it, and still lands on the tab, with the first account's data behind it.
+await record('similar_landing', async (go) => {
+  const c = go({ list: true, tab: 'similar' });
+  await c.settle();
+  return { list: Boolean(c.$('#em-accounts')), active: c.$('.tab.active') ? c.$('.tab.active').dataset.tab : null,
+           every: Boolean(c.$('.em-every')), url: c.window.location.search };
 });
 
 await record('phone', async (go) => {

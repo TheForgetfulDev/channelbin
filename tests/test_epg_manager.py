@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import admission, db  # noqa: E402
 from app.database import (Account, Channel, EPGEntry, EpgAlternateEntry,  # noqa: E402
                           EpgSource, EpgSourceChannel, EpgSourceSubscription, Provider,
+                          EpgFinding, EPG_FINDING_NAME_MATCHES, EPG_FINDING_SHARED_ID,
                           EPG_STATUS_REFUSED)
 from app.epg_scorecard import (AccountScorecard, ChannelScore, ChannelSource,  # noqa: E402
                                OWN_GUIDE_ROW, RULE_DETAIL, RULE_ORDER, RULE_REACH,
@@ -286,6 +287,35 @@ class RouteTests(_AppCase):
         self.assertIn('"name": "Idle"', html)
         self.assertIn(f'"sources": [{self.first.id}, {self.second.id}]', html)
         self.assertIn('js/dropdown.js', html)
+
+    def _boot_accounts(self):
+        import json
+        import re
+        html = self.client.get('/epg-manager').get_data(as_text=True)
+        boot = json.loads(re.search(r'<script type="application/json" id="em-boot">(.*?)</script>',
+                                    html, re.S).group(1))
+        return {a['name']: a for a in boot['accounts']}
+
+    def test_the_list_of_accounts_counts_what_each_to_do_tab_lists(self):
+        """The page's list says "N things to do" for an account, so N is what that account's To
+        do tab will hold (dev/changelog/2125): each stored finding, the same shared id found in
+        two sources as one item, and a source it reads whose last refresh was refused. A number
+        the person cannot explain is worse than none."""
+        now = datetime.utcnow()
+        for sid in (self.first.id, self.second.id):
+            db.session.add(EpgFinding(account_id=self.acc.id, source_id=sid,
+                                      kind=EPG_FINDING_SHARED_ID, subject='TS', count=2,
+                                      found_at=now, detail='{}'))
+        db.session.add(EpgFinding(account_id=self.acc.id, source_id=self.second.id,
+                                  kind=EPG_FINDING_NAME_MATCHES, count=1, found_at=now,
+                                  detail='{}'))
+        self.second.last_status = EPG_STATUS_REFUSED
+        db.session.commit()
+        accounts = self._boot_accounts()
+        # One shared id (not two), one name-match finding, one refused source.
+        self.assertEqual(accounts['Alpha']['todo'], 3)
+        self.assertEqual(accounts['Beta']['todo'], 0)
+        self.assertEqual(accounts['Alpha']['color'], self.acc.color)
 
     def test_the_account_api_carries_the_scorecard_and_the_sources(self):
         body = self.client.get(f'/api/epg-manager/accounts/{self.acc.id}').get_json()

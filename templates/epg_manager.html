@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_head, beta_mark, page_about %}
-{% block title %}EPG Manager - ChannelBin{% endblock %}
+{% block title %}EPG manager - ChannelBin{% endblock %}
 
-{#  EPG Manager (dev/changelog/1822; mockup 64, dev/changelog/1727): compare the EPG sources an
+{#  EPG manager (dev/changelog/1822; mockup 64, dev/changelog/1727; the list of accounts first
+    from mockup 100, dev/changelog/2125): compare the EPG sources an
     account or a provider's accounts read, and act on what they show. A shell: everything below
     the About text is drawn by epg-manager-page.js from the /api/epg-manager/ routes, one scope
     at a time. Every action is one the user confirms, through the writer that owns it
@@ -11,7 +12,11 @@
 
 {% block content %}
 <style>
-  .em-scope { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
+  .em-scope { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; flex-wrap: wrap; }
+  .em-every { flex: none; }
+  /* A provider band's button opens that provider's accounts together, at the band's right. */
+  .em-band-act { margin-left: auto; }
+  .em-acct[role="link"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .em-scope-lbl { font-size: var(--fs-sm); color: var(--text-muted); flex: none; }
   .em-scope-btn { max-width: 100%; }
   .em-card { margin-bottom: 16px; }
@@ -131,9 +136,9 @@
   }
 </style>
 
-{% set head_extra %}{{ beta_mark('EPG Manager') }}{% endset %}
-{% call page_head('EPG Manager', extra=head_extra) %}
-  {% call page_about('EPG Manager') %}
+{% set head_extra %}{{ beta_mark('EPG manager') }}{% endset %}
+{% call page_head('EPG manager', extra=head_extra, lede='Compare the guides each account reads, and choose which one each channel starts with. Nothing changes until you confirm it.') %}
+  {% call page_about('EPG manager') %}
     Compare the EPG sources an account reads, or every account on an IPTV provider, and act on
     what they show: which source each channel's guide should start with, what the EPG check
     found, how far ahead each guide runs, and which EPG ids carry the same schedule. Nothing
