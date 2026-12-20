@@ -3230,6 +3230,12 @@ class Channel(db.Model):
     # Written by the sync's row loop and read only as the IPTV output's "In provider's order"
     # (DESIGN-output-feed.md 16.10, dev/changelog/1866). NULL until a sync has seen it.
     provider_position = db.Column(db.Integer)
+    # Catch-up, as this account's last sync stated it (app/catchup.py, dev/changelog/2121):
+    # True = the provider keeps an archive of past programs, False = the feed said it keeps
+    # none, NULL = the feed said nothing either way. catchup_days is how many days back the
+    # archive goes, NULL when the feed did not say. Written only by the sync's row loop.
+    catchup      = db.Column(db.Boolean)
+    catchup_days = db.Column(db.Integer)
     # ── Hiding (app/channel_hiding.py, dev/changelog/775) ─────────────────────
     #
     # hidden is the MATERIALIZED EFFECTIVE ANSWER and means exactly "do not offer this
