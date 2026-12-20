@@ -1,8 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, page_about %}
+{% from "_macros.html" import page_head, page_about, icon_tile %}
 {% block title %}Tags - ChannelBin{% endblock %}
 
-{#  Tags list (dev/changelog/448).
+{#  Tags list (dev/changelog/448), as band rows (design/standard.md 4.8, 4.9; mockup 100,
+    dev/changelog/2124): the tag's color, its name with its patterns under it, where its name
+    is used, and a menu. A row opens the tag's dialog.
 
     Add and Edit are the SAME modal, opened from static/js/tag-modal.js - there is no
     standalone form page any more, the way dev/changelog/356 did it for the two profile
@@ -12,12 +14,11 @@
 {% block content %}
 <style>
 /* A provider's markers are superscript letters (ᴸᶦᵛᵉ), about half the height of the text
-   around them, so at the table's code size they could not be read (dev/changelog/1277). */
+   around them, so at a row's code size they could not be read (dev/changelog/1277). */
 .tag-pat { font-size: var(--fs-xl); }
 </style>
-{% set head_extra %}<span class="sub">{{ tags | length }} tag{{ 's' if tags | length != 1 else '' }}</span>{% endset %}
-{% call page_head('Tags', extra=head_extra) %}
-  <button class="btn btn-primary" id="tag-add">+ Add Tag</button>
+{% call page_head('Tags', lede='Names for the markers providers put in titles, like ᴸᶦᵛᵉ and ᴺᵉʷ.') %}
+  <button type="button" class="btn btn-primary" id="tag-add">{{ icon('add') }}Add tag</button>
   {% call page_about('Tags') %}
     Tags can be used to match items in various searches throughout ChannelBin, and can be used
     as a find/replace option in the file name template. Use tags to easily match on the little
@@ -32,60 +33,54 @@
   {% endcall %}
 {% endcall %}
 
-{% if not tags %}
-<div class="empty-state">
-  <p>No tags yet.</p>
-  <p class="page-intro">
-    A tag is a name, a color, and the literal text it looks for. Once one exists you can
-    reference it from a filename template and filter the guide by it.
-  </p>
-  <button class="btn btn-primary" id="tag-add-empty">+ Add Tag</button>
-</div>
-{% else %}
-<div class="card">
-  <div class="card-head"><h2>Tags <span class="cnt">{{ tags | length }}</span></h2></div>
-  <div class="card-body table-scroll">
-    <table class="tbl tbl-cards">
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>Match patterns</th>
-          <th>Used in</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for tag in tags %}
-        <tr>
-          {# The dot IS the Color column - a tag's color is how it appears everywhere else
-             (the guide paints a dot of it), so a separate column would say it twice. #}
-          <td data-label="Name">
-            <span class="color-dot" style="background: {{ tag.color }}"></span>
-            <strong>{{ tag.name }}</strong>
-          </td>
-          <td data-label="Match patterns" class="muted">
-            {% for p in tag.patterns %}<code class="tag-pat">{{ p.pattern }}</code>{% if not loop.last %} {% endif %}{% endfor %}
-          </td>
-          {# Named, not counted: "2 places" would make the user hunt for them. A tag is
-             referenced by name, so deleting one silently changes what these render. #}
-          <td data-label="Used in" class="muted small">{{ usage.get(tag.name, []) | join(', ') or '-' }}</td>
-          <td style="text-align:right;">
-            <span class="menu-wrap">
-              <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">
-                <button class="menu-item" data-act="edit" data-tag="{{ tag.id }}">Edit</button>
-                <div class="sep"></div>
-                <button class="menu-item danger" data-act="delete" data-tag="{{ tag.id }}">Delete tag</button>
-              </div>
-            </span>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+<section class="card band-list" id="tg-list">
+  <div class="card-head"><h2>{{ icon_tile('nav-tags', 'rose') }}Tags{% if tags %} <span class="cnt">{{ tags | length }}</span>{% endif %}</h2></div>
+  {%- if not tags %}
+  <div class="card-body">
+    <div class="empty-state">
+      {{ icon_tile('nav-tags', 'rose') }}
+      <b>No tags yet</b>
+      <span>A tag is a name, a color, and the literal text it looks for. Once one exists, a file name can use it and the guide can filter by it.</span>
+      <button type="button" class="btn btn-primary" id="tag-add-empty">{{ icon('add') }}Add tag</button>
+    </div>
   </div>
-</div>
-{% endif %}
+  {%- else %}
+  <div data-section>
+    {%- for tag in tags %}
+    {%- set used = usage.get(tag.name, []) %}
+    {#- Named, not counted, in the tooltip: a tag is referenced by name, so deleting one silently
+        changes what these render. #}
+    <div class="band-row tag-row" data-tag="{{ tag.id }}">
+      {#- The dot IS the Color column - a tag's color is how it appears everywhere else (the
+          guide paints a dot of it), so a separate column would say it twice. #}
+      <div class="row-lead"><span class="color-dot" style="background: {{ tag.color }}"></span></div>
+      <div class="row-main">
+        <div class="row-name">{{ tag.name }}</div>
+        <div class="row-sub">{% for p in tag.patterns %}<code class="tag-pat">{{ p.pattern }}</code>{% if not loop.last %} {% endif %}{% endfor %}</div>
+      </div>
+      <div class="row-check pc-desk">
+        {%- if used %}
+        <div class="row-check-line"><span class="tip-plain" data-tip="Where its name is used.&#10;{{ used | join('\n') }}">Used in {{ used | length }} place{{ 's' if used | length != 1 }}</span></div>
+        {%- else %}
+        <div class="row-check-line"><span class="text-faint">Not used by name yet</span></div>
+        {%- endif %}
+      </div>
+      <div class="row-chips pc-only">{% if used %}<span class="row-chip-n">Used in {{ used | length }} place{{ 's' if used | length != 1 }}</span>{% endif %}</div>
+      <div class="row-acts">
+        <span class="menu-wrap">
+          <button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ tag.name }}">{{ icon('more') }}</button>
+          <div class="menu pop-left">
+            <button type="button" class="menu-item" data-act="edit" data-tag="{{ tag.id }}">Edit</button>
+            <div class="sep"></div>
+            <button type="button" class="menu-item danger" data-act="delete" data-tag="{{ tag.id }}">Delete tag</button>
+          </div>
+        </span>
+      </div>
+    </div>
+    {%- endfor %}
+  </div>
+  {%- endif %}
+</section>
 {% endblock %}
 
 {% block scripts %}

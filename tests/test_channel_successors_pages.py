@@ -95,18 +95,26 @@ class ReviewPageTests(_Base):
         self.assertEqual(carry[successors.CARRY_NOTES], successors.PREVIEW_KEPT)
         self.assertEqual(rows[other.id]['matches'], [])
 
-    def test_every_drawn_cell_carries_a_label_for_the_phone_cards(self):
-        """The page's .tbl-cards table is drawn by replacements.js::draw(); every cell but the
-        trailing actions cell and the account header's spanning cell says what it is
-        (DESIGN.md 3.2, tests/test_table_card_reflow.py's registry points here)."""
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, 'static', 'js', 'replacements.js'), encoding='utf-8') as fh:
-            src = fh.read()
-        body = src.split('  function draw() {')[1].split('\n  function ')[0]
-        cells = [c for c in re.findall(r'<td\b[^>]*>', body) if 'colspan=' not in c]
-        self.assertGreaterEqual(len(cells), 5)
-        unlabeled = [c for c in cells[:-1] if 'data-label=' not in c]
-        self.assertEqual(unlabeled, [])
+    def test_the_list_is_a_plain_table_with_its_carry_card_above_it(self):
+        """The rows are drawn by replacements.js on plain-table.js (design/standard.md 4.11,
+        mockup 100): the page holds the mount point in a band-list card, "When you accept" is a
+        card of its own above it with the target picker in its head, and nothing of the old
+        page's table, account bands or Accept all is left (the rows' behavior is
+        tests/test_replacements_page_js.py)."""
+        ch = self.old_channel()
+        seed.make_group(name='G', members=[ch])
+        db.session.commit()
+        page = self.client.get('/channels/replacements').get_data(as_text=True)
+        self.assertIn('<section class="card band-list" id="rs-list">', page)
+        self.assertIn('id="rs-table"', page)
+        self.assertRegex(page, r'(?s)id="rs-carry">.*?card-head-actions.*?id="rs-target"')
+        self.assertLess(page.index('id="rs-carry"'), page.index('id="rs-list"'))
+        for gone in ('tbl-cards', 'rs-tbody', 'accept-all', 'rs-acct'):
+            self.assertNotIn(gone, page)
+        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'static', 'js', 'replacements.js'), encoding='utf-8').read()
+        self.assertIn('createPlainTable(', js)
+        self.assertNotIn('accept-all', js)
 
     def test_offers_only_accounts_on_the_same_provider_as_targets(self):
         prov = Provider(name='Strong')

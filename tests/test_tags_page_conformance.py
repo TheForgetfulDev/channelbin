@@ -1,11 +1,13 @@
 """The Tags page and its JSON API against the design that produced them.
 
 Chunk 5 part 4 of the fableUI rollout (dev/changelog/448) converted /tags onto the generic
-components - it has no DESIGN.md section of its own, so what it must obey is sections 3.2,
-3.6, 3.10, 3.12 and 3.14. Each case here is a decision a careless edit would quietly undo:
+components, and mockup 100 rebuilt it as band rows (design/standard.md 4.8, 4.9,
+dev/changelog/2124). Each case here is a decision a careless edit would quietly undo:
 
-  * The list is `.tbl` inside a `.card` inside `.table-scroll` (3.2), not the bare
-    `.table` in a `.table-responsive` this page carried.
+  * The list is one `.band-list` card of `.band-row`s, a row a tag: its color, its name with
+    its patterns under it, where its name is used, and a menu. The row opens the tag's dialog.
+    The `.tbl` with its Color column and the phone's "label: value" form (`.tbl-cards`) are
+    gone.
   * Add and Edit are one modal over a JSON API (3.12), the way dev/changelog/356 did it
     for the two profile types. templates/tag_form.html and the two view functions behind
     it are DELETED, not left dead - a form page that still renders is a second way to
@@ -39,9 +41,10 @@ from app.database import Tag, TagPattern, RecordingProfile  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _tr_rows(html):
-    body = html.split('<tbody>')[1].split('</tbody>')[0]
-    return re.findall(r'<tr\b.*?</tr>', body, re.S)
+def _tag_rows(html):
+    """Each tag's band row, from its opening tag to the next row's (or the card's end)."""
+    body = html.split('<div data-section>')[1].split('</section>')[0]
+    return re.findall(r'<div class="band-row tag-row".*?(?=<div class="band-row tag-row"|\Z)', body, re.S)
 
 
 def _page_body(html):
@@ -102,24 +105,24 @@ class PageChromeTests(_Base):
         self.assertIn('<div class="page-head">', self.html)
         self.assertNotIn('class="page-header"', self.html)
 
-    def test_page_has_exactly_one_h1_carrying_the_count(self):
+    def test_page_has_exactly_one_h1_and_the_count_is_on_the_card(self):
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
-        self.assertEqual(len(h1s), 1)
-        self.assertIn('Tags', h1s[0])
-        self.assertIn('1 tag', h1s[0])
+        self.assertEqual(h1s, ['Tags'])
+        self.assertIn('<span class="cnt">1</span>', self.html)
 
-    def test_the_count_is_singular_and_plural_correctly(self):
+    def test_the_count_follows_the_tags(self):
         self.make_tag(name='new', patterns=('NEW',))
         html = self.client.get('/tags').get_data(as_text=True)
-        self.assertIn('2 tags', re.findall(r'<h1[^>]*>(.*?)</h1>', html, re.S)[0])
+        self.assertIn('<span class="cnt">2</span>', html)
 
-    def test_the_table_is_the_shared_component_in_a_card(self):
-        """DESIGN.md 3.2 - .tbl in a .card, not .table in .table-responsive, and opted into
-        the phone card reflow (dev/changelog/1017)."""
-        self.assertRegex(
-            self.html, r'<div class="card-body table-scroll">\s*<table class="tbl tbl-cards">')
+    def test_the_list_is_band_rows_in_one_card_not_a_table(self):
+        """design/standard.md 4.8, 4.9 - a list is rows inside one card, never a table of
+        label-and-value cells."""
+        self.assertIn('<section class="card band-list" id="tg-list">', self.html)
+        self.assertEqual(len(_tag_rows(self.html)), 1)
+        self.assertNotIn('<table', self.html.split('id="tg-list"')[1].split('</section>')[0])
+        self.assertNotIn('tbl-cards', self.html)
         self.assertNotIn('table-responsive', self.html)
-        self.assertNotIn('<table class="table">', self.html)
 
     def test_add_is_a_button_not_a_link_to_a_form_page(self):
         """The create flow is the modal. A link would go to a page that no longer exists."""
@@ -129,21 +132,29 @@ class PageChromeTests(_Base):
     def test_row_actions_are_behind_a_kebab(self):
         """DESIGN.md 3.6 - the actions cell used to hold a loose button and an
         inline <form method="post">."""
-        for row in _tr_rows(self.html):
+        for row in _tag_rows(self.html):
             self.assertIn('data-menu', row)
             self.assertIn('data-act="edit"', row)
             self.assertIn('data-act="delete"', row)
         self.assertNotIn('<form method="post"', self.html)
 
+    def test_a_row_opens_the_tags_dialog_and_has_no_arrow(self):
+        """4.9: the whole row opens what it is about (static/js/tags.js, held by
+        tests/test_tags_page_js.py) and nothing at its end says "open". A keyboard reaches the
+        same dialog through the row's menu, so the row is not itself a button: it holds one."""
+        row = _tag_rows(self.html)[0]
+        self.assertNotIn('role="button"', row)
+        self.assertNotIn('data-href', row)
+        self.assertNotIn("icon-forward", row)
+
     def test_no_confirm_dialog_survives(self):
         """DESIGN.md 3.12 / 4 - confirms are buildModal with verb-named buttons."""
         self.assertNotIn('confirm(', self.html)
 
-    def test_the_colour_is_a_dot_on_the_name_not_its_own_column(self):
-        headers = re.findall(r'<th[^>]*>(.*?)</th>', self.html, re.S)
-        self.assertNotIn('Color', [h.strip() for h in headers])
-        row = _tr_rows(self.html)[0]
-        self.assertRegex(row, r'<span class="color-dot" style="background: #f85149">')
+    def test_the_colour_is_the_rows_lead_not_its_own_column(self):
+        self.assertNotIn('<th', self.html)
+        row = _tag_rows(self.html)[0]
+        self.assertRegex(row, r'<div class="row-lead"><span class="color-dot" style="background: #f85149"></span></div>')
 
     def test_the_dot_uses_the_shared_class_not_an_inline_built_circle(self):
         """CLAUDE.md CSS - a sixth hand-rolled copy of "a small round div" is the
@@ -152,12 +163,16 @@ class PageChromeTests(_Base):
         css = open(os.path.join(REPO, 'static', 'css', 'style.css')).read()
         self.assertIn('.color-dot {', css)
 
-    def test_nothing_is_hidden_at_a_breakpoint(self):
-        """DESIGN.md 16.5 point 5 - hiding a column at a width deletes information
-        rather than rearranging it."""
-        body = _page_body(self.html)
-        self.assertNotIn('display: none', body)
-        self.assertNotIn('display:none', body)
+    def test_the_phone_card_says_where_a_tag_is_used(self):
+        """The desktop's Used-in column is hidden on a phone (.pc-desk); the same fact is a
+        chip under the name there (.pc-only), so nothing is lost at the breakpoint."""
+        self.make_tag(name='new', patterns=('NEW',))
+        with mock.patch('app.routes.tags.load_config',
+                        return_value={'recording': {'filename_template': '{title}{tag:new}'}}):
+            html = self.client.get('/tags').get_data(as_text=True)
+        row = next(r for r in _tag_rows(html) if '>new<' in r)
+        self.assertIn('class="row-check pc-desk"', row)
+        self.assertIn('<div class="row-chips pc-only"><span class="row-chip-n">Used in 1 place</span>', row)
 
     def test_empty_state_offers_the_action(self):
         """DESIGN.md 3.14 - one line of text plus a primary CTA when an action exists."""
@@ -210,8 +225,8 @@ class UsageColumnTests(_Base):
     def test_an_unreferenced_tag_says_so_rather_than_rendering_blank(self):
         self.make_tag()
         html = self.client.get('/tags').get_data(as_text=True)
-        row = _tr_rows(html)[0]
-        self.assertIn('-', row)
+        row = _tag_rows(html)[0]
+        self.assertIn('Not used by name yet', row)
 
     def test_a_profile_referencing_a_different_tag_is_not_named(self):
         self.make_tag()

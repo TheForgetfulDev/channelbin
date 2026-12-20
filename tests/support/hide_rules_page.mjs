@@ -28,7 +28,7 @@ const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'hide-
 
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 
-function boot() {
+function boot(phone = false) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
@@ -38,8 +38,8 @@ function boot() {
   const w = dom.window;
   w.fetch = () => Promise.reject(new Error('no request expected'));
   w.scrollTo = () => {};   // the filter's popover scrolls to its trigger; jsdom has no layout
-  w.matchMedia = (query) => ({ media: query, matches: false, addEventListener() {}, removeEventListener() {},
-                               addListener() {}, removeListener() {} });
+  w.matchMedia = (query) => ({ media: query, matches: phone && query.includes('max-width: 960px'),
+                               addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   fakeLayout(w);
   const tilesServed = tiles(w);
   w.eval(JS[0]);
@@ -152,6 +152,21 @@ record('not_alpha', () => {
   return view(ctx);
 });
 
+// On a phone a row's kebab opens the bottom sheet, and a tap on its Delete rule asks the
+// delete's own confirm.
+record('phone_menu', () => {
+  const ctx = boot(true);
+  const kebab = ctx.w.document.querySelector('#rules-section td.pc-menu [data-menu]');
+  click(ctx, kebab);
+  const sheet = ctx.w.document.querySelector('.modal .acct-sheet');
+  const acts = sheet ? Array.from(sheet.querySelectorAll('.sheet-act')).map(text) : [];
+  const title = sheet ? text(sheet.closest('.modal').querySelector('.modal-head h2')) : null;
+  const del = sheet && Array.from(sheet.querySelectorAll('.sheet-act')).find((b) => text(b) === 'Delete rule');
+  if (del) click(ctx, del);
+  const confirm = Array.from(ctx.w.document.querySelectorAll('.modal')).map((m) => text(m.querySelector('.modal-head h2')));
+  return { acts, title, confirm, popover_open: !!ctx.w.document.querySelector('#rules-section .menu.open'), errors: ctx.errors };
+});
+
 record('table_class', () => {
   const ctx = boot();
   return { cls: ctx.w.document.querySelector('#rules-section table').className };
@@ -165,7 +180,7 @@ record('disabled', () => {
 
 record('by_type', () => {
   const ctx = boot();
-  pick(ctx, 'kind', 'Category (exact)');
+  pick(ctx, 'kind', 'Category');
   return view(ctx);
 });
 

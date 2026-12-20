@@ -1,12 +1,19 @@
 /* The Replacements page (templates/channels/replacements.html, DESIGN-channel-successors.md
-   section 9, mockup 66 approved in dev/changelog/1789). Draws one row per channel the last
-   sync did not list from the server's boot block, with its proposals and what an accept would
-   bring over, and sends accepts to /api/replacements/accept. The server re-checks every pair
-   from database ids; this page only chooses which pairs to ask for.
+   section 9, mockup 66 approved in dev/changelog/1789; a plain table since mockup 100,
+   dev/changelog/2124). Draws one row per channel the last sync did not list from the server's
+   boot block, with its proposals and what an accept would bring over, and sends accepts to
+   /api/replacements/accept. The server re-checks every pair from database ids; this page only
+   chooses which pairs to ask for.
+
+   The list is createPlainTable() (plain-table.js, design/standard.md 4.11 to 4.13): headings
+   that sort it, a search and + Filter (Status, Account, Group), and the bulk bar once a row
+   is ticked. A row's state (ready, needs a choice, no match) is worked out here from the
+   chosen target account and the person's picks, so a pick or a target change redraws the rows
+   through setRows(), which keeps the search, the filters, the order and what is ticked.
 
    util.js supplies escHtml, nf, counted, joinLabels, icon, accountPill, healthBandCss,
    fmtDateTz, tzDayLabel, jsonFetch, buildModal, showToast, hideToast, readBootJson;
-   filter-bar.js supplies createFilterBar. */
+   filter-bar.js, sort-menu.js and plain-table.js the table. */
 (() => {
   'use strict';
 
@@ -27,10 +34,9 @@
   let rows = P.rows.slice();     // the channels still waiting; an accepted one leaves
   const chosen = new Map();      // old id -> the proposal picked among several
   const handPicked = new Map();  // old id -> {id, name, account_id, account} from "Pick a channel"
-  const picks = new Set();       // rows ticked for Accept selected
   const skipped = new Map();     // old id -> why the server refused its last accept
   let target = 'own';
-  let filterBar = null;
+  let table = null;
 
   const carryOn = () => [...document.querySelectorAll('[data-carry]')]
     .filter((cb) => cb.checked).map((cb) => cb.dataset.carry);
@@ -124,6 +130,8 @@
     return h;
   }
 
+  // The order a person met this list in: by account, then name. The table's stable sort keeps
+  // it among rows its sort key ties.
   function sortRows() {
     rows.sort((a, b) => {
       const x = ch(a.old_id);
@@ -133,101 +141,83 @@
     });
   }
 
-  function draw() {
-    const tb = byId('rs-tbody');
-    if (!rows.length) {
-      byId('rs-main').innerHTML = '<div class="empty-state"><p>Every channel in your groups was in its account\'s last sync.</p><p class="text-muted">Nothing to replace.</p></div>';
+  // A column's facts said again inside the name's cell on a phone's card, which shows only the
+  // main cell, the chips cell and the buttons (design/standard.md 4.10).
+  const fact = (k, html) => `<div class="pc-only pc-fact"><span class="pc-fact-k">${escHtml(k)}</span> ${html}</div>`;
+
+  const accountCell = (row) => {
+    const old = ch(row.old_id);
+    const a = acct(old.account_id);
+    return `${pill(old.account_id)}
+      <div class="text-faint small">last synced ${escHtml(when(a.last_sync_at))}</div>
+      ${a.shrunk ? '<span class="badge b-warn tip-plain" data-tip="Its last sync was much shorter than usual.&#10;A playlist that came back short drops channels it still has. Check the account before replacing anything on it.">Short playlist</span>' : ''}`;
+  };
+  const groupChips = (row) => row.groups.map((g) => `<a class="mem-chip grp" href="/channel-groups/${g}"><span class="mc-glyph">${icon('group')}</span> ${escHtml(groupName(g))}</a>`).join(' ')
+    || (ch(row.old_id).in_guide ? '<span class="small">Own guide row</span>' : '');
+  const proposed = (row) => {
+    const hp = handPicked.get(row.old_id);
+    if (hp) return hp.name;
+    const p = pickOf(row);
+    return p ? ch(p.id).name : null;
+  };
+
+  const COLS = [
+    { k: 'old', label: 'Not in the last sync', cls: 'pc-main', sort: (r) => ch(r.old_id).name,
+      cell: (r) => { const old = ch(r.old_id);
+        return `${chLink(old)} ${scorePill(old)}
+          <div class="text-faint small">Last listed ${escHtml(day(old.last_seen))} &middot; stream id <code>${escHtml(old.psid || '-')}</code></div>
+          ${fact('Account', accountCell(r))}${fact('In groups', groupChips(r) || '-')}${fact('Brings over', carriesCell(r))}`; } },
+    { k: 'acct', label: 'Account', sort: (r) => acct(ch(r.old_id).account_id).name, cell: accountCell },
+    { k: 'groups', label: 'In groups', sort: (r) => r.groups.length, start: -1, up: 'fewest first', down: 'most first',
+      cell: groupChips },
+    { k: 'new', label: 'Replace with', cls: 'pc-chips', sort: (r) => proposed(r),
+      cell: (r) => `<div class="rs-newcell">${matchCell(r)}</div>` },
+    { k: 'brings', label: 'Brings over', cell: carriesCell },
+    { k: 'acts', label: '', cls: 'pc-menu row-menu',
+      cell: (r) => (rowState(r) === 'one'
+        ? `<button class="btn btn-sm btn-primary" type="button" data-act="accept" data-cid="${r.old_id}">Accept</button>` : '') },
+  ];
+
+  const DIMS = [
+    { k: 'state', label: 'Status', values: [
+      { v: 'one', label: 'Ready' }, { v: 'several', label: 'Needs a choice' }, { v: 'none', label: 'No match' }],
+      match: (r, v) => rowState(r) === v },
+    { k: 'account', label: 'Account',
+      values: () => [...new Set(rows.map((r) => ch(r.old_id).account_id))]
+        .map((id) => ({ v: String(id), label: acct(id).name })),
+      match: (r, v) => String(ch(r.old_id).account_id) === v },
+    { k: 'group', label: 'Group',
+      values: () => [...new Set(rows.flatMap((r) => r.groups))]
+        .sort((a, b) => groupName(a).localeCompare(groupName(b)))
+        .map((g) => ({ v: String(g), label: groupName(g) })),
+      match: (r, v) => r.groups.some((g) => String(g) === v) },
+  ];
+
+  // What the rows the list shows say, under the card's title.
+  function paintStats(list) {
+    const n = (st) => list.filter((r) => rowState(r) === st).length;
+    const groups = new Set(list.flatMap((r) => r.groups));
+    byId('rs-stats').textContent = `${nf(n('one'))} ready · ${nf(n('several'))} need a choice · ${nf(n('none'))} no match · in ${counted(groups.size, 'group')}`;
+    byId('rs-count').textContent = nf(rows.length);
+  }
+
+  // Redraw after something a row's cells read changed (a pick, the target, a carry box).
+  const refresh = () => table.setRows(rows);
+
+  // Accept selected acts on the ticked rows that are ready; the others have no one replacement
+  // to ask for yet, and the person is told how many were passed over.
+  function acceptSelected(picked) {
+    const ready = picked.filter((r) => rowState(r) === 'one');
+    const left = picked.length - ready.length;
+    if (!ready.length) {
+      showToast('None of the ticked channels has one replacement yet. Choose one for each, or pick a channel by hand.', { type: 'warning' });
       return;
     }
-    let last = null;
-    tb.innerHTML = rows.map((row) => {
-      const old = ch(row.old_id);
-      const a = acct(old.account_id);
-      const st = rowState(row);
-      let h = '';
-      if (old.account_id !== last) {
-        last = old.account_id;
-        h += `<tr class="rs-acct" data-acct="${old.account_id}"><td colspan="6">${pill(old.account_id)}
-          <span class="text-faint small">last synced ${escHtml(when(a.last_sync_at))}</span>
-          ${a.shrunk ? '<span class="badge b-warn tip-plain" data-tip="Its last sync was much shorter than usual.&#10;A playlist that came back short drops channels it still has. Check the account before replacing anything on it.">Short playlist</span>' : ''}</td></tr>`;
-      }
-      const sel = picks.has(old.id);
-      h += `<tr data-cid="${old.id}" data-state="${st}"${sel ? ' class="rs-picked"' : ''}>
-        <td data-label="Select">${st === 'one' ? `<input type="checkbox" data-act="pick-row" data-cid="${old.id}"${sel ? ' checked' : ''} aria-label="Select ${escHtml(old.name)}">` : ''}</td>
-        <td data-label="Not in the last sync">${chLink(old)} ${scorePill(old)}
-          <div class="text-faint small">Last listed ${escHtml(day(old.last_seen))} &middot; stream id <code>${escHtml(old.psid || '-')}</code></div></td>
-        <td data-label="In groups">${row.groups.map((g) => `<a class="mem-chip grp" href="/channel-groups/${g}"><span class="mc-glyph">${icon('group')}</span> ${escHtml(groupName(g))}</a>`).join(' ') || (old.in_guide ? '<span class="small">Own guide row</span>' : '')}</td>
-        <td data-label="Replace with">${matchCell(row)}</td>
-        <td data-label="Brings over">${carriesCell(row)}</td>
-        <td class="num rs-acts">${st === 'one' ? `<button class="btn btn-sm btn-primary" type="button" data-act="accept" data-cid="${old.id}">Accept</button>` : ''}</td>
-      </tr>`;
-      return h;
-    }).join('');
-    applyFilter();
-  }
-
-  function visibleRows() {
-    return filterBar ? rows.filter((r) => filterBar.matches(r)) : rows;
-  }
-
-  function applyFilter() {
-    const vis = new Set(visibleRows().map((r) => r.old_id));
-    document.querySelectorAll('#rs-tbody tr[data-cid]').forEach((tr) => { tr.hidden = !vis.has(Number(tr.dataset.cid)); });
-    document.querySelectorAll('#rs-tbody tr.rs-acct').forEach((tr) => {
-      let n = tr.nextElementSibling;
-      let any = false;
-      while (n && !n.classList.contains('rs-acct')) { if (!n.hidden) any = true; n = n.nextElementSibling; }
-      tr.hidden = !any;
-    });
-    const shown = visibleRows();
-    byId('rs-count').textContent = shown.length === rows.length ? counted(rows.length, 'channel')
-      : `${nf(shown.length)} of ${counted(rows.length, 'channel')}`;
-    const n = (s) => shown.filter((r) => rowState(r) === s).length;
-    const all = document.querySelector('[data-act="accept-all"]');
-    all.textContent = `Accept all ${nf(n('one'))}`;
-    all.disabled = !n('one');
-    const groups = new Set(shown.flatMap((r) => r.groups));
-    byId('rs-stats').textContent = `${nf(n('one'))} ready · ${nf(n('several'))} need a choice · ${nf(n('none'))} no match · in ${counted(groups.size, 'group')}`;
-    [...picks].forEach((id) => { if (!vis.has(id)) picks.delete(id); });
-    updateBar();
-  }
-
-  function updateBar() {
-    const btn = document.querySelector('[data-act="accept-selected"]');
-    btn.disabled = !picks.size;
-    btn.textContent = picks.size ? `Accept ${nf(picks.size)} selected` : 'Accept selected';
-  }
-
-  function wireFilters() {
-    filterBar = createFilterBar({
-      chipsEl: byId('rs-filter-chips'),
-      menuEl: byId('rs-filter-menu'),
-      dims: [
-        { k: 'state', label: 'Replacement', values: [
-          { v: 'one', label: 'Ready' }, { v: 'several', label: 'Needs a choice' }, { v: 'none', label: 'Not found' }],
-          match: (r, v) => rowState(r) === v },
-        { k: 'group', label: 'Group',
-          values: () => [...new Set(rows.flatMap((r) => r.groups))]
-            .sort((a, b) => groupName(a).localeCompare(groupName(b)))
-            .map((g) => ({ v: String(g), label: groupName(g) })),
-          match: (r, v) => r.groups.some((g) => String(g) === v) },
-        { k: 'account', label: 'Account',
-          values: () => [...new Set(rows.map((r) => ch(r.old_id).account_id))]
-            .map((id) => ({ v: String(id), label: acct(id).name })),
-          match: (r, v) => String(ch(r.old_id).account_id) === v },
-      ],
-      rows: () => rows,
-      note: 'Choices inside one filter are an "or"; different filters are an "and".',
-      onChange: applyFilter,
-    });
-    if (boot.group && rows.some((r) => r.groups.includes(boot.group))) {
-      filterBar.setFrom([['group', String(boot.group)]]);
-    }
-    filterBar.render();
+    send(ready, left);
   }
 
   // ── Accepting ─────────────────────────────────────────────────────────
-  function send(list) {
+  function send(list, passedOver = 0) {
     const pairs = list.map((row) => {
       const p = pickOf(row);
       return { old_id: row.old_id, new_id: p.id, picked: !!p.picked };
@@ -243,26 +233,31 @@
       rows = rows.filter((r) => !gone.has(r.old_id));
       // Every refusal stays on its own row with the server's reason, not only the first.
       d.skipped.forEach((s) => skipped.set(s.old_id, s.reason));
-      gone.forEach((id) => { picks.delete(id); handPicked.delete(id); chosen.delete(id); });
+      gone.forEach((id) => { handPicked.delete(id); chosen.delete(id); });
       // The menu's count (base.html) is the number of rows this page still lists.
       document.querySelectorAll('.nav-count-replacements').forEach((el) => {
         el.textContent = rows.length;
         el.style.display = rows.length ? '' : 'none';
       });
-      draw();
-      if (d.replaced.length === 1 && !d.skipped.length) {
+      redraw();
+      // Ticked rows with no one replacement yet were left out of the request; the same toast
+      // says so, since a second one would replace this one before it could be read.
+      const left = passedOver
+        ? `; ${counted(passedOver, 'ticked channel')} still ${passedOver === 1 ? 'needs' : 'need'} a choice or ${passedOver === 1 ? 'has' : 'have'} no match, so ${passedOver === 1 ? 'it is' : 'they are'} left for now` : '';
+      if (d.replaced.length === 1 && !d.skipped.length && !left) {
         const r = d.replaced[0];
         showToast(`Replaced: ${r.summary}.`);
       } else {
         const skip = d.skipped.length ? `; ${nf(d.skipped.length)} not replaced, each row says why` : '';
-        showToast(`Replaced ${counted(d.replaced.length, 'channel')}${skip}.`,
-          { type: d.skipped.length ? 'warning' : 'success', durationMs: d.skipped.length ? 12000 : 5000 });
+        const bad = d.skipped.length || left;
+        showToast(`Replaced ${counted(d.replaced.length, 'channel')}${skip}${left}.`,
+          { type: bad ? 'warning' : 'success', durationMs: bad ? 12000 : 5000 });
       }
     }).catch((e) => {
       hideToast();
       if (pairs.length === 1 && e.status === 409) {
         skipped.set(pairs[0].old_id, e.message);
-        draw();
+        redraw();
       }
       showToast(e.message || 'The replacement did not go through.', { type: 'error', durationMs: 10000 });
     });
@@ -288,7 +283,7 @@
           if (!choice) { showToast('Choose a channel first.', { type: 'warning' }); return false; }
           handPicked.set(cid, choice);
           close();
-          draw();
+          refresh();
           return true;
         } },
       ],
@@ -319,49 +314,46 @@
     run();
   }
 
-  document.addEventListener('click', (e) => {
+  // Every row was accepted: the page says so, as the server's render does when none waits.
+  function redraw() {
+    if (rows.length) { refresh(); return; }
+    byId('rs-main').innerHTML = `<section class="card"><div class="empty-state">${iconTile('ok', 'green')}<b>Nothing to replace</b><span>Every channel in your groups was in its account's last sync.</span></div></section>`;
+  }
+
+  byId('rs-main').addEventListener('click', (e) => {
     const el = e.target.closest('[data-act]');
-    if (!el || !byId('rs-main').contains(el)) return;
+    if (!el) return;
     const cid = Number(el.dataset.cid);
     switch (el.dataset.act) {
       case 'accept': send([rowOf(cid)]); break;
-      case 'accept-selected': send(rows.filter((r) => picks.has(r.old_id) && rowState(r) === 'one')); break;
-      case 'accept-all': send(visibleRows().filter((r) => rowState(r) === 'one')); break;
-      case 'rechoose': chosen.delete(cid); picks.delete(cid); draw(); break;
+      case 'rechoose': chosen.delete(cid); refresh(); break;
       case 'pick': openPicker(cid); break;
       default: break;
     }
   });
 
-  document.addEventListener('change', (e) => {
+  byId('rs-main').addEventListener('change', (e) => {
     const el = e.target;
-    if (!byId('rs-main') || !byId('rs-main').contains(el)) return;
     if (el.id === 'rs-target') {
       target = el.value;
-      picks.clear();
-      draw();
+      table.clearSelection();
+      refresh();
     } else if (el.dataset.carry) {
-      draw();
+      refresh();
     } else if (el.dataset.act === 'choose') {
       chosen.set(Number(el.dataset.cid), Number(el.value));
-      draw();
-    } else if (el.dataset.act === 'pick-row') {
-      const cid = Number(el.dataset.cid);
-      if (el.checked) picks.add(cid); else picks.delete(cid);
-      el.closest('tr').classList.toggle('rs-picked', el.checked);
-      updateBar();
-    } else if (el.dataset.act === 'select-all') {
-      document.querySelectorAll('#rs-tbody tr[data-cid]:not([hidden]) input[data-act="pick-row"]').forEach((cb) => {
-        cb.checked = el.checked;
-        const cid = Number(cb.dataset.cid);
-        if (el.checked) picks.add(cid); else picks.delete(cid);
-        cb.closest('tr').classList.toggle('rs-picked', el.checked);
-      });
-      updateBar();
+      refresh();
     }
   });
 
   sortRows();
-  wireFilters();
-  draw();
+  table = createPlainTable({
+    el: byId('rs-table'), rows, key: (r) => r.old_id, noun: 'channel', per: 100,
+    tableClass: 'acts-under', sort: { k: 'acct', dir: 1 }, cols: COLS, dims: DIMS,
+    filters: boot.group && rows.some((r) => r.groups.includes(boot.group)) ? [['group', String(boot.group)]] : [],
+    search: { hint: 'Find a channel', text: (r) => `${ch(r.old_id).name} ${proposed(r) || ''}` },
+    select: { noun: 'channel', acts: [{ act: 'accept', label: 'Accept selected', cls: 'btn-primary' }] },
+    onAct: (act, picked) => { if (act === 'accept') acceptSelected(picked); },
+    onPaint: paintStats,
+  });
 })();
