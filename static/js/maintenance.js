@@ -1,9 +1,6 @@
 /* Maintenance page (templates/maintenance.html).
-   Design: DESIGN.md 16, mockups dev/mockups/29-ops-desktop.html +
-   30-ops-mobile.html; rollout dev/changelog/444. Lifted out of settings.js when
-   the four panels moved off Settings - the behavior is unchanged apart from the
-   two blocking browser dialogs becoming buildModal(), and Storage and Index
-   adopting the approved renderings.
+   Design: DESIGN.md 16; rollout dev/changelog/444; its cards as mockup 106 draws them,
+   dev/changelog/2141. Lifted out of settings.js when the four panels moved off Settings.
 
    One updater per DOM region, per CLAUDE.md's frontend rules: #search-index-rows
    has exactly one writer and #storage-details-content has exactly one, so a poll
@@ -28,19 +25,23 @@
     $('#btn-apply-backup').disabled = !has;
   };
 
+  // The count rides on the picker's first line; the line under the buttons speaks only when
+  // there is nothing to pick, or the list could not be read.
   const loadBackups = () =>
     jsonFetch('/api/settings/backups')
       .then((backups) => {
-        backupSel.innerHTML = '<option value="">- select a backup -</option>';
+        backupSel.innerHTML = `<option value="">${backups.length
+          ? `Pick a backup (${backups.length.toLocaleString()})` : 'No backups yet'}</option>`;
         backups.forEach((b) => {
           const opt = document.createElement('option');
           opt.value = b.filename;
           opt.textContent = `${b.created_at}  (${b.filename})`;
           backupSel.appendChild(opt);
         });
-        $('#backup-list-meta').textContent = backups.length
-          ? `${counted(backups.length, 'backup')} available.`
-          : 'No backups found yet.';
+        $('#backup-list-meta').textContent = backups.length ? ''
+          : `No backups found yet. ${BOOT.backup.enabled
+            ? 'The first is made at the next scheduled time, or by Back up now.'
+            : 'Automatic backups are off; Back up now makes one.'}`;
         updateBackupButtons();
       })
       .catch(() => { $('#backup-list-meta').textContent = 'Could not read the backup list.'; });
@@ -61,11 +62,10 @@
   (() => {
     const { hour, enabled } = BOOT.backup;
     const label = $('#backup-schedule-label');
-    if (!enabled) { label.textContent = 'Automatic backups are disabled.'; return; }
+    if (!enabled) { label.textContent = 'Automatic backups are off.'; return; }
     // A whole-hour local wall clock, not an instant, so it goes through fmtHhmm rather than
     // fmtTimeTz - there is no timezone to convert it through.
-    const timeStr = fmtHhmm(`${hour}:00`);
-    label.textContent = `Scheduled: daily at ${timeStr}`;
+    label.textContent = `Daily at ${fmtHhmm(`${hour}:00`)}.`;
   })();
 
   $('#btn-backup-now').addEventListener('click', (e) => {
@@ -158,31 +158,36 @@
   const indexPill = (ix) => {
     // vocab-literal-ok: the search index's own status words (app/search_index.py STATUS_*),
     // not a database.py family.
-    if (ix.status === 'BUILDING') return ['warn', 'REBUILDING'];
-    if (ix.status === 'FAILED') return ['bad', 'FAILED'];  // vocab-literal-ok: search index status
-    if (ix.status === 'NEVER_BUILT') return ['warn', 'NEVER BUILT'];
-    if (ix.status === 'OK') return ix.ready ? ['ok', 'READY'] : ['warn', 'STALE'];  // vocab-literal-ok: search index status
-    return ['warn', ix.status];
+    if (ix.status === 'BUILDING') return ['b-running', 'Rebuilding'];
+    if (ix.status === 'FAILED') return ['b-fail', 'Failed'];  // vocab-literal-ok: search index status
+    if (ix.status === 'NEVER_BUILT') return ['b-warn', 'Never built'];
+    if (ix.status === 'OK') return ix.ready ? ['b-done', 'Ready'] : ['b-warn', 'Stale'];  // vocab-literal-ok: search index status
+    return ['b-warn', ix.status];
   };
 
   const DASH = '--';
 
+  // A band row per index (design/standard.md 4.9): what it holds, how long it took and when,
+  // with its state on the right.
   const renderIndexRows = (data) => {
     indexRowsEl.innerHTML = data.indexes.map((ix) => {
       const [cls, label] = indexPill(ix);
       // The reason string is the server's own wording (search_index_readiness),
       // deliberately not re-worded here - two spellings of one condition drift apart.
       const why = !ix.ready && ix.reason
-        ? `<span class="ix-why">${escHtml(ix.reason)}</span>` : '';
+        ? `<div class="row-note warn">${escHtml(ix.reason)}</div>` : '';
       const err = ix.error
-        ? `<span class="ix-why bad">Error: ${escHtml(ix.error)}</span>` : '';
-      return `<div class="ix-row">
-        <span class="ix-name">${escHtml(ix.label)}</span>
-        <span class="h-mini ${cls}">${escHtml(label)}</span>
-        <span class="ix-meta">${ix.row_count === null ? DASH : `${ix.row_count.toLocaleString()} ${escHtml(ix.unit)}`}</span>
-        <span class="ix-meta">${ix.duration_ms === null ? DASH : fmtDur(ix.duration_ms / 1000)}</span>
-        <span class="ix-meta">${ix.rebuilt_at === null ? 'never built' : escHtml(ix.rebuilt_at)}</span>
-        ${why}${err}
+        ? `<div class="row-note bad">Error: ${escHtml(ix.error)}</div>` : '';
+      const facts = [
+        ix.row_count === null ? DASH : `${ix.row_count.toLocaleString()} ${escHtml(ix.unit)}`,
+        ix.duration_ms === null ? `built in ${DASH}` : `built in ${fmtDur(ix.duration_ms / 1000)}`,
+        ix.rebuilt_at === null ? 'never built' : escHtml(ix.rebuilt_at),
+      ];
+      return `<div class="band-row mt-ix">
+        <div class="row-lead">${iconTile('search', 'teal')}</div>
+        <div class="row-main"><div class="row-name">${escHtml(ix.label)}</div>
+          <div class="row-sub">${facts.join(' &middot; ')}</div>${why}${err}</div>
+        <div class="row-acts"><span class="badge ${cls}">${escHtml(label)}</span></div>
       </div>`;
     }).join('');
     const busy = data.rebuilding || data.indexes.some((ix) => ix.status === 'BUILDING');
@@ -200,8 +205,8 @@
     return jsonFetch('/api/settings/search-index')
       .then(renderIndexRows)
       .catch((e) => {
-        indexRowsEl.innerHTML =
-          `<div class="mrow"><span class="grow">Could not read index status: ${escHtml(e.message || 'unknown')}</span></div>`;
+        indexRowsEl.innerHTML = `<div class="band-row mt-ix"><div class="row-main"><div class="row-note bad">
+          Could not read index status: ${escHtml(e.message || 'unknown')}</div></div></div>`;
       });
   }
 
@@ -251,22 +256,26 @@
   // ── Storage ─────────────────────────────────────────────────────────────
   const storageEl = $('#storage-details-content');
 
-  const srow = (k, v, cls, tip) =>
-    `<div class="srow"><span class="sk">${escHtml(k)}</span>
-       <span class="sv${cls ? ` ${cls}` : ''}"${tip ? ` data-tip="${escHtml(tip)}"` : ''}>${escHtml(v)}</span></div>`;
+  const srow = (k, v, { cls = '', sub = '', wide = false } = {}) =>
+    `<div class="srow${wide ? ' wide' : ''}"><span class="sk">${escHtml(k)}${sub ? `<span class="srow-sub">${escHtml(sub)}</span>` : ''}</span>
+       <span class="sv${cls ? ` ${cls}` : ''}">${v}</span></div>`;
 
   // The database is dvr.db and its -wal together, and the share still in the -wal is said,
   // since on a new install that is nearly all of it (dev/docs/BUGS.md 2026-10-26 09:35:01 AM).
-  const dbTip = (d) => (d.db_wal_bytes
-    ? `${fmtBytes(d.db_bytes - d.db_wal_bytes)} in the database file and ${fmtBytes(d.db_wal_bytes)} `
-      + 'of recent changes in its write-ahead log (the -wal file beside it), which the '
-      + 'database folds in over time.'
-    : null);
+  const dbSub = (d) => (d.db_wal_bytes
+    ? `Of which the write-ahead log, recent changes it folds in over time: ${fmtBytes(d.db_wal_bytes)}`
+    : '');
 
   // A directory the server could not measure reports null rather than 0. Keeping
   // the row and dashing the value says so: "we did not measure this" and "this is
   // empty" are different answers and the panel must not collapse them into one.
   const bytesOrDash = (n) => (n === null || n === undefined ? DASH : fmtBytes(n));
+
+  const recordingsLine = (d) => {
+    const files = d.dvr_file_count === null || d.dvr_file_count === undefined
+      ? '' : ` in ${counted(d.dvr_file_count, 'file')}`;
+    return `${bytesOrDash(d.dvr_bytes)}${files}`;
+  };
 
   // Drawn only when the server sent both ends of the proportion; an unmounted /dvr
   // sends null for each, and a meter at 0% would be a number nothing backs.
@@ -276,51 +285,43 @@
     // free tile and the readiness row on this same page color by one pair of thresholds.
     const usedPct = d.disk_used_pct;
     const cls = d.disk_level === 'ok' ? '' : (d.disk_level || '');
-    // `stacked` is load-bearing, not decorative: without it the meter is a flex
-    // item beside .disk-head, sized by content, and its percentage fill resolves
-    // against zero width. See the rule's comment in maintenance.html.
-    return `<div class="mrow stacked">
+    // A block of its own (.mt-meter), never a flex item: see the rule's comment in
+    // maintenance.html.
+    return `<div class="mt-meter">
       <div class="disk-head">
-        <span class="text-muted">Disk on ${escHtml(d.dvr_dir || '')}</span>
-        <span class="mono"><strong>${usedPct}% used</strong> &middot;
-          ${fmtBytes(d.disk_free)} free of ${fmtBytes(d.disk_total)}</span>
+        <strong>Disk on ${escHtml(d.dvr_dir || '')}</strong>
+        <span class="dh-n">${usedPct}% used &middot; ${fmtBytes(d.disk_free)} free of ${fmtBytes(d.disk_total)}</span>
       </div>
       <div class="meter ${cls}"><span style="width:${usedPct}%"></span></div>
     </div>`;
   };
 
-  const diskFreeClass = (d) => d.disk_level || '';
-
   const loadStorageDetails = () => {
-    storageEl.innerHTML = '<div class="mrow"><span class="grow">Loading...</span></div>';
+    storageEl.innerHTML = '<p class="mt-line">Loading...</p>';
     return jsonFetch('/api/system/storage-details')
       .then((d) => {
-        const stats = [
-          srow('Recordings', bytesOrDash(d.dvr_bytes)),
-          srow('Files', d.dvr_file_count === null || d.dvr_file_count === undefined
-            ? DASH : d.dvr_file_count.toLocaleString()),
-          srow('Database', bytesOrDash(d.db_bytes), '', dbTip(d)),
-          srow('Images', bytesOrDash(d.images_bytes)),
-          srow('Config backups', bytesOrDash(d.backup_bytes)),
+        const rows = [
+          srow('Recordings', escHtml(recordingsLine(d))),
+          srow('Database', escHtml(bytesOrDash(d.db_bytes)), { sub: dbSub(d) }),
+          srow('Images', escHtml(bytesOrDash(d.images_bytes))),
+          srow('Config backups', escHtml(bytesOrDash(d.backup_bytes))),
         ];
-        if (d.disk_free !== null && d.disk_free !== undefined) {
-          stats.push(srow('Disk free', fmtBytes(d.disk_free), diskFreeClass(d)));
+        // No meter (nothing measured both ends) still says what is free when that one is known.
+        if (!diskMeterHtml(d) && d.disk_free !== null && d.disk_free !== undefined) {
+          rows.push(srow('Disk free', escHtml(fmtBytes(d.disk_free)), { cls: d.disk_level || '' }));
         }
-        // The paths are what turn a number into something actionable, and they are
-        // long enough that they get their own full-width row rather than a value
-        // column that word-breaks a /dvr path down to one character per line.
+        // The paths are what turn a number into something actionable, and they are long
+        // enough that they get their own full-width row rather than a value column that
+        // word-breaks a /dvr path down to one character per line.
         const paths = [];
-        if (d.dvr_dir) paths.push(`<div class="srow wide"><span class="sk">Recordings directory</span>
-          <span class="sv">${escHtml(d.dvr_dir)}</span></div>`);
-        if (d.images_dir) paths.push(`<div class="srow wide"><span class="sk">Images directory</span>
-          <span class="sv">${escHtml(d.images_dir)}</span></div>`);
-        if (d.db_path) paths.push(`<div class="srow wide"><span class="sk">Database path</span>
-          <span class="sv">${escHtml(d.db_path)}</span></div>`);
-        storageEl.innerHTML = diskMeterHtml(d) +
-          `<div class="statlist${paths.length ? ' has-wide' : ''}">${stats.join('')}${paths.join('')}</div>`;
+        if (d.dvr_dir) paths.push(srow('Recordings folder', `<code>${escHtml(d.dvr_dir)}</code>`, { wide: true }));
+        if (d.images_dir) paths.push(srow('Images folder', `<code>${escHtml(d.images_dir)}</code>`, { wide: true }));
+        if (d.db_path) paths.push(srow('Database file', `<code>${escHtml(d.db_path)}</code>`, { wide: true }));
+        storageEl.innerHTML = diskMeterHtml(d)
+          + `<div class="statlist${paths.length ? ' has-wide' : ''}">${rows.join('')}${paths.join('')}</div>`;
       })
       .catch(() => {
-        storageEl.innerHTML = '<div class="mrow"><span class="grow">Failed to load storage details.</span></div>';
+        storageEl.innerHTML = '<p class="mt-line">Could not read the storage details.</p>';
       });
   };
 
@@ -338,19 +339,12 @@
   const toolSource = (t) => t.source_label || '';
 
   // Every row is full-width, so the four read down the card as two labelled pairs
-  // (ffmpeg, its path, ffprobe, its path). The default two-column .statlist put the
-  // pair of version rows side by side above two full-width path rows, which broke the
-  // association between a binary and the path it was found at.
-  const toolVersionRow = (t) => (t.found
-    ? `<div class="srow wide"><span class="sk">${escHtml(t.name)}</span>
-      <span class="sv ok">${escHtml(t.version || 'unknown version')}</span></div>`
-    : `<div class="srow wide"><span class="sk">${escHtml(t.name)}</span>
-      <span class="sv bad">not found</span></div>`);
-
-  const toolPathRow = (t) => {
+  // (ffmpeg, its path, ffprobe, its path), keeping a binary beside the path it was found at.
+  const toolRows = (t) => {
     const suffix = t.found && toolSource(t) ? ` (${toolSource(t)})` : '';
-    return `<div class="srow wide"><span class="sk">${escHtml(t.name)} path</span>
-      <span class="sv">${escHtml(t.path)}${escHtml(suffix)}</span></div>`;
+    return srow(t.name, t.found ? escHtml(t.version || 'unknown version') : 'not found',
+      { cls: t.found ? 'ok' : 'bad', wide: true })
+      + srow(`${t.name} path`, `<code>${escHtml(t.path)}</code>${escHtml(suffix)}`, { wide: true });
   };
 
   // The alert raised at startup says the same thing, but an operator who is already
@@ -362,46 +356,50 @@
       ? 'Recordings and health checks cannot run at all.'
       : 'Recording still works, but nothing can be probed: no format detection, no '
         + 'recording health numbers, and no channel-group format matching.';
-    return `<div class="mrow"><span class="grow"><strong>${escHtml(missing.join(' and '))}</strong>
+    return `<div class="notice notice-bad"><strong>${escHtml(missing.join(' and '))}</strong>
       could not be run. ${escHtml(what)} Install ffmpeg on this machine (it supplies both
       binaries), or set <code>ffmpeg.path</code> in Settings to an absolute path - ffprobe is
-      taken from the same directory automatically.</span></div>`;
+      taken from the same directory automatically.</div>`;
   };
 
   // What the resolved ffmpeg build includes, limited to the components ChannelBin invokes.
   // Three states, never two: `available: null` means the listing that would answer it could
-  // not be read, and rendering that as "not in this build" would be a false alarm. The line
-  // under the label says what uses the component, or what breaks when it is absent.
+  // not be read, and rendering that as "not in this build" would be a false alarm. The words
+  // after the name say what uses the component, or what breaks when it is absent.
   const capabilityStatus = (c) => {
-    if (c.available === true) return ['ok', 'in this build'];
-    if (c.available === false) return ['bad', 'not in this build'];
-    return ['warn', 'could not be checked'];
+    if (c.available === true) return ['ok', 'ok', 'In this build'];
+    if (c.available === false) return ['bad', 'failed', 'Not in this build'];
+    return ['warn', 'unknown', 'Could not be checked'];
   };
 
   const capabilityRows = (caps) => {
     if (!caps || !caps.length) return '';
     const rows = caps.map((c) => {
-      const [cls, text] = capabilityStatus(c);
-      const sub = c.available === false ? c.without : c.used_for;
-      return `<div class="srow wide"><span class="sk">${escHtml(c.label)}<span class="srow-sub">${escHtml(sub)}</span></span>
-        <span class="sv ${cls}">${escHtml(text)}</span></div>`;
+      const [cls, ic, text] = capabilityStatus(c);
+      // A part that is there says what uses it; one that is not says so, then what breaks.
+      const sub = c.available === true ? c.used_for
+        : `${text}. ${c.available === false ? c.without : c.used_for}`;
+      return `<div class="mt-cap ${cls}">${icon(ic)}<span><b>${escHtml(c.label)}</b>
+        <span class="text-faint">${escHtml(sub)}</span></span></div>`;
     }).join('');
-    return `<div class="mrow"><span class="grow">What this ffmpeg build includes, limited to
-      the parts ChannelBin uses.</span></div><div class="statlist has-wide">${rows}</div>`;
+    return `<p class="mt-line">What this ffmpeg build includes, limited to the parts ChannelBin
+      uses.</p><div class="mt-caps">${rows}</div>`;
   };
 
   const loadTools = () => {
-    toolsEl.innerHTML = '<div class="mrow"><span class="grow">Loading...</span></div>';
+    toolsEl.innerHTML = '<p class="mt-line">Loading...</p>';
     return jsonFetch('/api/system/tools')
       .then((d) => {
         const tools = [d.tools.ffmpeg, d.tools.ffprobe];
+        const caps = d.capabilities || [];
+        $('#tools-n').textContent = caps.length
+          ? `${caps.filter((c) => c.available === true).length} of ${counted(caps.length, 'part')}` : '';
         toolsEl.innerHTML = toolsWarning(d.missing || [])
-          + `<div class="statlist has-wide">${tools.map(
-            (t) => toolVersionRow(t) + toolPathRow(t)).join('')}</div>`
-          + capabilityRows(d.capabilities);
+          + `<div class="statlist has-wide">${tools.map(toolRows).join('')}</div>`
+          + capabilityRows(caps);
       })
       .catch(() => {
-        toolsEl.innerHTML = '<div class="mrow"><span class="grow">Failed to load external tool versions.</span></div>';
+        toolsEl.innerHTML = '<p class="mt-line">Could not read the external tool versions.</p>';
       });
   };
 

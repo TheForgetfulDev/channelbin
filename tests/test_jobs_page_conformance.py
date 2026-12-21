@@ -261,6 +261,9 @@ class JobsPageConformanceTests(unittest.TestCase):
              **widths(media('@media (min-width: 961px) and (max-width: 1279px)'))}
         room = 727 * (1 - w['name'] / 100) - w['type'] - w['next'] - w['menu']
         self.assertGreaterEqual(room, 170)
+        # dev/docs/BUGS.md 2026-12-21, the Jobs table at 961: the kebab and its cell's padding
+        # take 54px, and a 48px column let the button run past the table's edge.
+        self.assertGreaterEqual(w['menu'], 56)
 
     def test_the_page_script_is_a_file_not_an_inline_block(self):
         self.assertIn('js/jobs.js', self.html)

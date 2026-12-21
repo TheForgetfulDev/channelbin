@@ -95,7 +95,10 @@ class LogsPageConformanceTests(unittest.TestCase):
         # none rewrites the state it was rendered from (dev/changelog/979).
         cls.t = make_test_app()
         cls.client = cls.t.app.test_client()
-        cls.html = cls.client.get('/logs').get_data(as_text=True)
+        # With a log file set, which is the page this file is about; the page with none is
+        # its own cases below.
+        with patch('app.routes.logs._log_file_path', return_value='/var/log/channelbin.log'):
+            cls.html = cls.client.get('/logs').get_data(as_text=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -157,7 +160,45 @@ class LogsPageConformanceTests(unittest.TestCase):
     def test_a_configured_log_file_shows_no_such_notice(self):
         with patch('app.routes.logs._log_file_path', return_value='/var/log/channelbin.log'):
             html = self.client.get('/logs').get_data(as_text=True)
-        self.assertNotIn('No log file is configured', html)
+        self.assertNotIn('No log file is set', html)
+
+    def test_with_no_log_file_there_is_nothing_to_stream_or_filter(self):
+        """With nothing to read, the page is the empty state alone (mockup 106,
+        dev/changelog/2141): no Live badge, no Stop or Copy, no filters, no box. logs.js
+        returns at once when the box is not there."""
+        with patch('app.routes.logs._log_file_path', return_value=None):
+            html = self.client.get('/logs').get_data(as_text=True)
+        for gone in ('id="log-status"', 'id="btn-live"', 'id="btn-copy"', 'id="log-box"', 'id="src-chips"'):
+            self.assertNotIn(gone, html)
+        self.assertIn("if (!box) return;", self.js)
+
+    # ── The Log card (mockup 106, dev/changelog/2141) ───────────────────
+
+    def test_the_filters_box_and_foot_are_one_card(self):
+        card = re.search(r'<section class="card log-card" id="lg-card">(.*?)</section>', self.html, re.S)
+        self.assertIsNotNone(card, 'the Log card is gone')
+        body = card.group(1)
+        self.assertRegex(body, r'<h2>.*?Log <span class="cnt" id="log-count"></span></h2>')
+        order = [body.index(x) for x in ('id="logfilter-btn"', 'id="log-filters"', 'id="log-box"', 'class="card-foot"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('Holds the last 5,000 lines.', body)
+
+    def test_level_comes_first_and_the_sources_are_from(self):
+        bar = re.search(r'<div class="log-toolbar" id="log-filters">(.*?)</div>\s*</div>', self.html, re.S).group(1)
+        self.assertLess(bar.index('>Level<'), bar.index('id="log-search"'))
+        self.assertLess(bar.index('id="log-search"'), bar.index('>From<'))
+        self.assertNotIn('>Sources<', bar)
+
+    def test_levels_are_said_in_words(self):
+        labels = re.findall(r"\{ id: '([A-Z]+)',\s*label: '([^']+)'", self.js)
+        self.assertEqual(labels, [('DEBUG', 'Debug'), ('INFO', 'Info'), ('WARNING', 'Warning'),
+                                  ('ERROR', 'Error'), ('CRITICAL', 'Critical')])
+
+    def test_a_rows_level_is_a_badge(self):
+        body = _fn_body(self.js, 'buildRow')
+        self.assertIn('<span class="log-lv"><span class="badge ${lv.badge}">', body)
+        self.assertNotRegex(self.css, r'\.log-lv\.(DEBUG|INFO|WARNING|ERROR|CRITICAL)\b',
+                            'the level is colored by its badge, not a class of its own')
 
     # ── The fixed box (16.1) ────────────────────────────────────────────
 

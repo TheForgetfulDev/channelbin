@@ -288,15 +288,14 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
    here adds only what differs - its surface (bg1/bg2/bg3), font, size, padding and width -
    so a focus-ring or border change lands everywhere at once. A new text control joins
    this list instead of restating the recipe, which had been written eight times over
-   before it was consolidated. The page-local contexts (Maintenance's .mrow,
-   Settings' .yaml-pane, Hide rules' .rule-form-row, the search
+   before it was consolidated. The page-local contexts (Settings' .yaml-pane, Hide rules' .rule-form-row, the search
    page's .wf-c and its find boxes .pop-search/.rsearch) are named here rather than
    carrying copies in their pages; their own rules keep only their differences.
    tests/test_css_token_restatements.py holds this to one spelling of the focus rule. */
 .form-control, .search, .tagcombo select, .cust-grid input, .fd-tpl,
 .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl input[type=time], .fr-ctl select, .fr-ctl textarea,
 .gd-field-ctl select, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])), .gd-field-ctl textarea,
-.mrow select, .yaml-pane textarea,
+.yaml-pane textarea,
 .wf-c input, .wf-c select, .rule-form-row select, .rule-form-row input[type=text], .pop-search, .rsearch,
 .bulk-bar select, .em-sim-tools select {
   border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text);
@@ -304,7 +303,7 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .form-control:focus, .search:focus, .tagcombo select:focus, .cust-grid input:focus, .fd-tpl:focus,
 .fr-ctl input:focus, .fr-ctl select:focus, .fr-ctl textarea:focus,
 .gd-field-ctl select:focus, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])):focus, .gd-field-ctl textarea:focus,
-.mrow select:focus, .yaml-pane textarea:focus,
+.yaml-pane textarea:focus,
 .wf-c input:focus, .wf-c select:focus, .rule-form-row select:focus, .rule-form-row input[type=text]:focus,
 .pop-search:focus, .rsearch:focus, .bulk-bar select:focus, .em-sim-tools select:focus {
   outline: none; border-color: var(--accent);

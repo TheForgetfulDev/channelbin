@@ -73,9 +73,51 @@ class MaintenancePageConformanceTests(unittest.TestCase):
         The EPG similarity scan sits with the Search index, the other on-demand pass over
         the database with a readout and a Run-now (dev/changelog/1325).
         """
-        self.assertEqual(re.findall(r'<div class="card" id="(m-[a-z]+)"', self.html),
+        self.assertEqual(re.findall(r'<section class="card[^"]*" id="(m-[a-z]+)"', self.html),
                          ['m-storage', 'm-tools', 'm-index', 'm-epg',
                           'm-backup', 'm-bundle', 'm-service'])
+
+    def test_what_you_read_beside_what_you_do(self):
+        """Mockup 106 (dev/changelog/2141): two columns, the readouts in the main one and
+        the three cards that act in the side one, on the shared .lg-cols that stacks under
+        1280 wide (.lg-stack) and on a phone."""
+        body = re.search(r'<div class="lg-cols lg-stack" id="m-body">(.*)', self.html, re.S)
+        self.assertIsNotNone(body, 'the two columns are gone')
+        cols = re.split(r'<div class="lg-col">', body.group(1))[1:]
+        self.assertEqual(len(cols), 2)
+        ids = [re.findall(r'id="(m-[a-z]+)"', c) for c in cols]
+        self.assertEqual(ids, [['m-storage', 'm-tools', 'm-index', 'm-epg'],
+                               ['m-backup', 'm-bundle', 'm-service']])
+
+    def test_an_index_row_names_its_own_phone_areas(self):
+        """The phone's band row names three areas ("lead main acts"); a row that sets only
+        two columns leaves its badge on the area that spans both lines, over the index's
+        name. Found in review before landing (dev/changelog/2141)."""
+        with open('templates/maintenance.html') as fh:
+            page = fh.read()
+        phone = page[page.index('@media (max-width: 960px)'):]
+        self.assertRegex(phone, r'\.band-row\.mt-ix\s*\{[^}]*grid-template-areas:\s*"lead main"\s*"lead acts"')
+        self.assertRegex(phone, r'\.band-row\.mt-ix\s*>\s*\.row-acts\s*\{[^}]*grid-area:\s*acts')
+
+    def test_the_columns_share_a_row_only_side_by_side(self):
+        """With no big numbers there is no first row to leave, so the columns take it, but
+        only from 1280 wide: stacked, both on row 1 would be drawn over each other."""
+        with open('templates/maintenance.html') as fh:
+            page = fh.read()
+        self.assertRegex(page, r'@media \(min-width: 1280px\)\s*\{\s*#m-body > \.lg-col\s*\{\s*grid-row:\s*1;')
+        self.assertNotRegex(page.split('@media')[0], r'#m-body > \.lg-col\s*\{[^}]*grid-row')
+
+    def test_each_cards_action_is_in_its_head(self):
+        """A card's one control sits on the right of its head (design/standard.md 4.7):
+        Refresh, Rebuild now, Scan now, Back up now."""
+        for card, control in (('m-storage', 'id="btn-refresh-storage"'),
+                              ('m-index', 'id="btn-rebuild-index"'),
+                              ('m-epg', 'data-act="epg-scan"'),
+                              ('m-backup', 'id="btn-backup-now"')):
+            head = re.search(rf'id="{card}">\s*<div class="card-head">(.*?)<div class="card-body">|'
+                             rf'id="{card}">\s*<div class="card-head">(.*?)<div id=', self.html, re.S)
+            self.assertIsNotNone(head, card)
+            self.assertIn(control, head.group(1) or head.group(2), card)
 
     def test_no_back_link_to_settings(self):
         """DESIGN.md 4/16.1 (amended in dev/changelog/1277): Maintenance is its own sidebar
@@ -104,7 +146,7 @@ class MaintenancePageConformanceTests(unittest.TestCase):
         `.meter` has no intrinsic width, so as a flex ITEM beside `.disk-head` it
         is sized by its content and its percentage-width fill resolves against
         zero. The bar was simply not there, with no error anywhere, and it looked
-        correct at 375px only because the media query turns `.mrow` into a block.
+        correct at 375px only because the media query turned its row into a block.
 
         The width itself needs real layout and is Tier 4. What this asserts is the
         coupling: the JS emits the class and the CSS defines it, so neither can be
@@ -116,10 +158,10 @@ class MaintenancePageConformanceTests(unittest.TestCase):
             page = fh.read()
         meter_row = re.search(r'return `<div class="([^"]*)">\s*<div class="disk-head"', js)
         self.assertIsNotNone(meter_row, 'the disk meter row is gone')
-        self.assertIn('stacked', meter_row.group(1),
+        self.assertIn('mt-meter', meter_row.group(1),
                       'the meter row lost the class that stops it collapsing')
         desktop = page.split('@media')[0]
-        self.assertRegex(desktop, r'\.mrow\.stacked\s*\{\s*display:\s*block')
+        self.assertRegex(desktop, r'\.mt-meter\s*\{\s*display:\s*block')
 
     def test_no_confirm_or_alert_survives_the_move(self):
         """The restart flow used confirm() on Settings. Both dialogs became

@@ -1,5 +1,5 @@
 /* Log viewer (templates/logs.html).
-   Rollout: dev/changelog/447. DESIGN.md section 16.
+   Rollout: dev/changelog/447. DESIGN.md section 16; the Log card of mockup 106, dev/changelog/2141.
 
    Lifted out of the template, where it lived as an inline IIFE. Two rules shape
    everything below:
@@ -42,15 +42,14 @@
     { id: 'app',                           label: 'App',           hidden: false },
   ];
 
-  /* Label is what the chip and the row show; id is what the record carries.
-     WARNING/CRITICAL are abbreviated because the level column is a fixed 8.5ch
-     and the full words are what pushed it wider than the timestamp. */
+  /* Label is what the chip and the row's badge say; id is what the record carries.
+     The level column's track is sized for the widest badge, "Critical" (logs.html). */
   const LEVELS = [
-    { id: 'DEBUG',    label: 'DEBUG' },
-    { id: 'INFO',     label: 'INFO' },
-    { id: 'WARNING',  label: 'WARN' },
-    { id: 'ERROR',    label: 'ERROR' },
-    { id: 'CRITICAL', label: 'CRIT' },
+    { id: 'DEBUG',    label: 'Debug',    badge: 'b-neutral' },
+    { id: 'INFO',     label: 'Info',     badge: 'b-running' },
+    { id: 'WARNING',  label: 'Warning',  badge: 'b-warn' },
+    { id: 'ERROR',    label: 'Error',    badge: 'b-fail' },
+    { id: 'CRITICAL', label: 'Critical', badge: 'b-fail' },
   ];
 
   const MAX_ROWS = 5000;
@@ -58,11 +57,13 @@
   const SOURCE_MAP = {};
   KNOWN_SOURCES.forEach((s) => { SOURCE_MAP[s.id] = s; });
   const LEVEL_MAP = {};
-  LEVELS.forEach((l) => { LEVEL_MAP[l.id] = l.label; });
+  LEVELS.forEach((l) => { LEVEL_MAP[l.id] = l; });
 
   const $ = (id) => document.getElementById(id);
 
   const box = $('log-box');
+  // No log file is set: the page says so and there is nothing to read (logs.html).
+  if (!box) return;
   const srcChips = $('src-chips');
   const lvChips = $('lv-chips');
   const searchWrap = $('log-search-wrap');
@@ -99,7 +100,7 @@
   function renderSourceChips() {
     srcChips.innerHTML = seenSources.map((id) => {
       const known = SOURCE_MAP[id];
-      const tip = id + (known && known.hidden ? '\nOff by default - noisy.' : '');
+      const tip = id + (known && known.hidden ? '\nOff to start: noisy, and rarely what you need.' : '');
       return `<button class="chip${activeSources.has(id) ? ' active' : ''}" type="button"
         data-src="${escHtml(id)}" data-tip="${escHtml(tip)}">${escHtml(srcLabel(id))}
         <span class="cn" data-cn="${escHtml(id)}">${sourceCounts[id] || 0}</span></button>`;
@@ -148,26 +149,21 @@
 
   function filterSummary() {
     const parts = [];
-    parts.push(activeLevels.size === LEVELS.length ? 'All levels'
-      : activeLevels.size === 0 ? 'No levels'
+    parts.push(activeLevels.size === LEVELS.length ? 'Every level'
+      : activeLevels.size === 0 ? 'No level'
         : LEVELS.filter((l) => activeLevels.has(l.id)).map((l) => l.label).join(', '));
-    const atDefault = seenSources.every((id) => {
-      const known = SOURCE_MAP[id];
-      return activeSources.has(id) === !(known && known.hidden);
-    });
-    parts.push(activeSources.size === seenSources.length ? 'all sources'
-      : atDefault ? 'default sources'
-        : `${activeSources.size} of ${seenSources.length} sources`);
+    parts.push(activeSources.size === seenSources.length ? 'every source'
+      : counted(activeSources.size, 'source'));
     if (searchText) parts.push(`"${searchText}"`);
-    return parts.join(' · ');
+    return parts.join(', ');
   }
 
   /* Any count rendered next to filterable rows is recomputed by the filter,
      never left at the total it was first written with. */
   function syncCounts() {
     $('log-count').textContent = total === 0 ? ''
-      : shown === total ? `${total.toLocaleString()} lines`
-        : `${shown.toLocaleString()} of ${total.toLocaleString()} lines`;
+      : shown === total ? counted(total, 'line')
+        : `${shown.toLocaleString()} of ${counted(total, 'line')}`;
     $('lf-cur').textContent = filterSummary();
     $('logfilter-btn').classList.toggle('on', shown < total);
     srcChips.querySelectorAll('.chip').forEach((c) => {
@@ -191,17 +187,19 @@
     const bad = r.level === 'ERROR' || r.level === 'CRITICAL';
     const warn = r.level === 'WARNING';
     // DESIGN.md 16.1: rule + tint on the row, so a failure is findable while
-    // scrolling past. `sev` is the row's own class - the level never rides on
-    // the row as a class, because .log-lv.ERROR is the LEVEL COLUMN's rule.
+    // scrolling past. `sev` is the row's own class; the level itself is said by the
+    // badge in the level column, never by a level class on the row.
     row.className = `log-row${bad ? ' sev' : warn ? ' sev warn' : ''}`;
     row.dataset.level = r.level;
     row.dataset.source = r.source;
     row.dataset.msg = `${r.source} ${r.message}`.toLowerCase();
 
     const time = r.ts ? r.ts.substring(11, 19) : '';
+    // A level the list does not name still shows, in its own word on the neutral badge.
+    const lv = LEVEL_MAP[r.level] || { label: r.level, badge: 'b-neutral' };
     row.innerHTML =
       `<span class="log-ts" data-tip="${escHtml(r.ts || '')}">${escHtml(time)}</span>` +
-      `<span class="log-lv ${escHtml(r.level)}">${escHtml(LEVEL_MAP[r.level] || r.level)}</span>` +
+      `<span class="log-lv"><span class="badge ${lv.badge}">${escHtml(lv.label)}</span></span>` +
       `<span class="log-src" data-tip="${escHtml(r.source)}">${escHtml(srcLabel(r.source))}</span>` +
       `<span class="log-msg">${escHtml(r.message)}</span>`;
 
@@ -393,7 +391,7 @@
     if (sheet) { sheet.closeModal(); return; }
     const note = document.createElement('div');
     note.className = 'lf-note';
-    note.textContent = 'Three sources are off by default because they are noisy. '
+    note.textContent = 'Three sources are off to start because they are noisy. '
       + 'The count on a chip is how many of the loaded lines came from it.';
     filters.appendChild(note);
     sheet = buildModal({

@@ -532,11 +532,13 @@ left, such as **Run 4 more checks**. What needs you is listed first, then what i
 then what works; open one to see its checks. The red and amber numbers beside Readiness in the
 menu come from here.
 
-**Maintenance** holds the rest of the upkeep:
+**Maintenance** holds the rest of the upkeep, what you read on the left and what you do on the
+right:
 
-- **Storage**, **External tools** and **Search index**: disk space, the ffmpeg and ffprobe
-  versions, and the state of the search index.
-- **Backup & Restore**: back up your settings now, or pick an earlier backup, see what it would
+- **Storage**, **External tools**, **Search index** and **EPG similarity scan**: disk space, the
+  ffmpeg and ffprobe versions and what the build includes, the state of the search index, and
+  the last scan for guide ids that carry the same schedule.
+- **Backup and restore**: back up your settings now, or pick an earlier backup, see what it would
   change, and apply it. Applying one always asks for a restart, so every restored setting
   takes effect. A full backup (database included) is covered in the
   [README](../README.md#backup-and-restore).
@@ -551,8 +553,10 @@ tasks) with when each runs next, and lets you run one now or skip its next run. 
 waiting for another one to finish are at the top, first in line first. The dot beside a job says
 whether another job runs at the same time or close to it; **+ Filter** can list only those.
 
-**Logs** shows the app's log as it is written. **Clear view** empties what is on screen; it does
-not touch the log file.
+**Logs** shows the app's log as it is written, each line with its level in words (Debug, Info,
+Warning, Error, Critical) and where it came from. Filter it by level, by where lines came from
+(the chip's number is how many of the loaded lines did) or by its words; three noisy sources start
+off. **Clear view** empties what is on screen; it does not touch the log file.
 
 ## Settings
 

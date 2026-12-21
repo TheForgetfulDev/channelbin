@@ -17,33 +17,30 @@
     b.textContent = busy ? 'Scanning...' : 'Scan now';
   });
 
-  // The Maintenance card: the latest scan's state, every status named.
+  // The Maintenance card (mockup 106, dev/changelog/2141): the latest scan's state on its badge,
+  // when and how long, then what it found. Every status named.
   const card = () => document.getElementById('epg-scan-card');
   const renderCard = (scan) => {
     const el = card();
     if (!el) return;
     const n = (v) => (v === null || v === undefined ? '--' : Number(v).toLocaleString());
     let pill;
-    if (!scan) pill = ['warn', 'NEVER RUN'];
-    else if (scan.status === STATUS.RUNNING) pill = ['warn', 'SCANNING'];
-    else if (scan.status === STATUS.FAILED) pill = ['bad', 'FAILED'];
-    else if (scan.status === STATUS.SUCCESS) pill = ['ok', 'DONE'];
-    else pill = ['warn', scan.status];
-    const when = !scan ? 'never run'
-      : scan.status === STATUS.RUNNING ? `started ${escHtml(scan.started_at)}`
+    if (!scan) pill = ['b-neutral', 'Never run'];
+    else if (scan.status === STATUS.RUNNING) pill = ['b-running', 'Scanning'];
+    else if (scan.status === STATUS.FAILED) pill = ['b-fail', 'Failed'];
+    else if (scan.status === STATUS.SUCCESS) pill = ['b-done', 'Done'];
+    else pill = ['b-warn', scan.status];
+    const when = !scan ? 'Not run yet'
+      : scan.status === STATUS.RUNNING ? `Started ${escHtml(scan.started_at)}`
         : escHtml(scan.finished_at || scan.started_at);
+    const took = scan && scan.status !== STATUS.RUNNING && scan.elapsed_ms !== null && scan.elapsed_ms !== undefined
+      ? `, in ${fmtDur(scan.elapsed_ms / 1000)}` : '';
     const found = scan && scan.status === STATUS.SUCCESS
-      ? `${n(scan.schedules)} schedules, ${n(scan.clusters)} carried by two or more ids, ${n(scan.links)} related pairs`
+      ? `<p class="mt-line">${n(scan.schedules)} schedules, ${n(scan.clusters)} carried by two or more ids, ${n(scan.links)} related pairs.</p>`
       : '';
-    const err = scan && scan.error ? `<span class="ix-why bad">Error: ${escHtml(scan.error)}</span>` : '';
-    el.innerHTML = `<div class="ix-row">
-      <span class="ix-name">Similarity scan</span>
-      <span class="h-mini ${pill[0]}">${escHtml(pill[1])}</span>
-      <span class="ix-meta">${when}</span>
-      <span class="ix-meta">${scan && scan.elapsed_ms !== null && scan.elapsed_ms !== undefined ? fmtDur(scan.elapsed_ms / 1000) : '--'}</span>
-      <span class="ix-meta">${escHtml(found)}</span>
-      ${err}
-    </div>`;
+    const err = scan && scan.error ? `<p class="mt-line row-note bad">Error: ${escHtml(scan.error)}</p>` : '';
+    el.innerHTML = `<div class="mt-scan"><span class="badge ${pill[0]}">${escHtml(pill[1])}</span>
+      <span>${when}${took}</span></div>${found}${err}`;
   };
 
   const finished = () => {
