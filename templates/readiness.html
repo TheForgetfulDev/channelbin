@@ -69,8 +69,10 @@
 @media (max-width: 960px) {
   /* The actions go under the words: at 375px a button beside two lines of prose leaves
      neither enough width. */
-  .band-row.rd-cap { grid-template-columns: 34px minmax(0, 1fr); }
-  .band-row.rd-cap > .row-acts { grid-column: 2; justify-content: flex-start; }
+  /* The shared phone card names three areas (lead, main, acts on the right); this row puts
+     its actions under the words, so it names its own two. */
+  .band-row.rd-cap { grid-template-columns: 34px minmax(0, 1fr); grid-template-areas: "lead main" "lead acts"; }
+  .band-row.rd-cap > .row-acts { grid-area: acts; justify-content: flex-start; }
   .rd-check { padding-left: 18px; grid-template-columns: 24px minmax(0, 1fr); }
   .rd-check > .row-acts { grid-column: 2; justify-content: flex-start; }
   .rd-detail { grid-template-columns: 1fr; }

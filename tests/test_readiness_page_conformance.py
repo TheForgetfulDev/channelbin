@@ -102,6 +102,16 @@ class ReadinessPageConformanceTests(unittest.TestCase):
         order = re.findall(r'href="(/alerts|/readiness|/jobs)"', sidebar)
         self.assertEqual(order[:3], ['/alerts', '/readiness', '/jobs'])
 
+    def test_a_capability_row_names_its_own_phone_areas(self):
+        """dev/docs/BUGS.md 2026-12-21 @ 11:48:46 AM: under 960px the shared band row names
+        three areas (lead, main, acts on the right), and a capability row that set only two
+        columns put its fix button and chevron on top of its name and reason. Its phone rule
+        names its own two areas, the actions under the words."""
+        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
+        phone = style[style.index('@media (max-width: 960px)'):]
+        self.assertRegex(phone, r'\.band-row\.rd-cap \{[^}]*grid-template-areas: "lead main" "lead acts"')
+        self.assertRegex(phone, r'\.band-row\.rd-cap > \.row-acts \{[^}]*grid-area: acts')
+
 
 if __name__ == '__main__':
     unittest.main()
