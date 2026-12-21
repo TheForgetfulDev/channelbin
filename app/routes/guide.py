@@ -486,8 +486,11 @@ def guide():
     # A group's badge counts channels: a provider stream once (dev/changelog/1893).
     counts = channel_counts(obj.id for kind, obj, _active in entries if kind == 'group')
     # A channel's own row is drawn under the name and logo a lineup gives it.
+    # A group's row wears the logo of the channel serving it, by the same rule
+    # (dev/changelog/2152).
     lineup_names = provider_lineups.named(
-        obj.provider_channel_id for kind, obj, _active in entries if kind == 'channel')
+        (obj if kind == 'channel' else active).provider_channel_id
+        for kind, obj, active in entries if kind == 'channel' or active is not None)
     for kind, obj, active in entries:
         if kind == 'channel':
             lineup_logo = (lineup_names.get(obj.provider_channel_id) or (None, None))[1]
@@ -500,7 +503,9 @@ def guide():
         else:
             rows.append({
                 'dom_id': f'g{obj.id}', 'group_id': obj.id, 'name': obj.name,
-                'logo_url': resolve_logo_url(active),
+                'logo_url': (resolve_logo_url(
+                    active, (lineup_names.get(active.provider_channel_id) or (None, None))[1])
+                    if active is not None else ''),
                 'notes': None,
                 'is_group': True, 'member_count': counts[obj.id].channels,
             })

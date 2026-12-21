@@ -252,6 +252,10 @@ def recompute(cfg=None) -> int:
     # (dev/changelog/2042).
     from . import channel_answers
     channel_answers.fold_changed(stats)
+    # And the hide pass, for a row that came onto or off a stream a group holds: a group
+    # protects every row of its member's stream (dev/changelog/2145).
+    from . import channel_hiding
+    channel_hiding.fold_changed(stats)
     # And what the lineups say about each channel, which is decided from the channels and
     # carriers this just settled (dev/changelog/2046).
     from . import provider_lineups

@@ -237,3 +237,54 @@ class CredentialMaskingFilter(logging.Filter):
             record.exc_text = mask_creds_in_text(
                 self._exc_formatter.formatException(record.exc_info))
         return True
+
+
+def fetch_failure_sentence(exc, url=None) -> str:
+    """Why a download failed, as one plain sentence fit to store and show: "Could not
+    connect to lists.example." in place of the exception's own text
+    ("ConnectionError: HTTPSConnectionPool(host=..., port=443): Max retries exceeded ...").
+    Names the host and never the path, which for an account's or a lineup's address may be
+    the credential. A failure it has no words for keeps its own message, with account URLs
+    masked by the caller's `url`; the exception's full text belongs in the log
+    (dev/changelog/2153).
+
+    Every kind is named: the trailing branch is for an exception that is none of them."""
+    import requests
+    from urllib.parse import urlsplit
+    target = getattr(getattr(exc, 'request', None), 'url', None) or url or ''
+    try:
+        host = urlsplit(target).hostname if '://' in str(target) else None
+    except ValueError:
+        host = None     # an address that is no address names no host
+    it, who = host or 'the server', host or 'The server'
+    text = str(exc)
+    if isinstance(exc, requests.exceptions.SSLError):
+        return (f'The secure connection to {it} could not be set up (its certificate was '
+                'not accepted).')
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return f'{who} did not answer in time.'
+    if isinstance(exc, requests.exceptions.Timeout):
+        return f'{who} took too long to send the file.'
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        low = text.lower()
+        if ('name or service not known' in low or 'nameresolution' in low
+                or 'getaddrinfo' in low or 'no address associated' in low):
+            return (f'The address of {it} could not be found. Check the address, or the DNS '
+                    'this machine uses.')
+        if 'connection refused' in low:
+            return f'{who} refused the connection.'
+        return f'Could not connect to {it}.'
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = getattr(getattr(exc, 'response', None), 'status_code', None)
+        words = {401: 'asked for a login', 403: 'refused the request',
+                 404: 'says the file is not there', 410: 'says the file is gone',
+                 429: 'says it was asked too often'}.get(status)
+        if words is None and status is not None:
+            words = 'had an error of its own' if status >= 500 else 'refused the request'
+        return f'{who} {words} (HTTP {status}).' if words else f'{who} answered with an error.'
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return f'{who} kept redirecting and never sent the file.'
+    text = text or type(exc).__name__
+    if url:
+        text = mask_account_urls_in_text(text, url)
+    return text if text.rstrip().endswith(('.', '!', '?')) else f'{text.rstrip()}.'

@@ -200,6 +200,7 @@ class TeardownTests(_TwoAccounts):
         return Alert.query.filter_by(alert_type='EPG_SOURCE_REMOVED').all()
 
     def test_deleting_the_owner_moves_readers_to_their_next_source_and_says_so(self):
+        src_id = self.src.id   # read before the delete: the source's row goes with the account
         r = self.client.delete(f'/api/accounts/{self.acct.id}')
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(self._winner(self.ev), self.bsrc.id, 'back to its own one program')
@@ -207,7 +208,7 @@ class TeardownTests(_TwoAccounts):
         self.assertIsNone(self._winner(self.gap))
         self.assertEqual(self._active(self.gap), [])
         (alert,) = self._removed()
-        self.assertEqual(alert.source, f'epg-source:{self.src.id}:removed')
+        self.assertEqual(alert.source, f'epg-source:{src_id}:removed')
         self.assertIn('"Beta"', alert.body)
         self.assertIn('with its account "Alpha"', alert.body)
         self.assertIn('1 of those channel(s) now take their guide from another source',

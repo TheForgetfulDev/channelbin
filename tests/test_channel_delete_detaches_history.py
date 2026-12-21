@@ -105,9 +105,11 @@ class MissingChannelDeleteTests(_Base):
 
 
 class AccountDeleteTests(_Base):
-    def test_a_recording_still_capturing_keeps_its_link(self):
-        """A NULL channel_id on a running recording reads as "recorded from a typed URL", so
-        the delete leaves a live recording and its open segment as they are."""
+    def test_a_recording_that_has_started_refuses_the_delete_and_is_named(self):
+        """Tearing the row out from under a capture would leave it naming a channel that is
+        gone, so the delete is refused and nothing of the account goes
+        (dev/docs/BUGS.md 2026-12-21, account delete over a running recording)."""
+        from app.database import Account
         from app.routes.accounts import _delete_account_and_jobs
         ch = seed.make_channel(self.account, stream_id=2, name='Gone')
         db.session.commit()
@@ -118,11 +120,43 @@ class AccountDeleteTests(_Base):
         db.session.commit()
         rec_id, seg_id = rec.id, seg.id
 
+        deleted, why = _delete_account_and_jobs(self.account.id)
+        self.assertFalse(deleted)
+        self.assertIn('"Live" is recording from this account right now ("Gone")', why)
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(Account, self.account.id))
+        self.assertEqual(db.session.get(Recording, rec_id).channel_id, channel_id)
+        self.assertEqual(db.session.get(RecordingSegment, seg_id).channel_id, channel_id)
+
+    def test_a_scheduled_recording_moves_to_another_accounts_row_of_its_channel(self):
+        from app.database import REC_STATUS_SCHEDULED
+        from app.routes.accounts import _delete_account_and_jobs
+        ch = seed.make_channel(self.account, stream_id=1, name='Gone')
+        now = datetime.utcnow()
+        self.kept.last_seen_at, self.other.last_sync_at = now, now
+        seed.one_stream(self.kept, ch)
+        rec = seed.make_recording(status=REC_STATUS_SCHEDULED, channel_id=ch.id, name='Later')
+        db.session.commit()
+        rec_id, kept_id = rec.id, self.kept.id
+
         deleted, _name = _delete_account_and_jobs(self.account.id)
         self.assertTrue(deleted)
         db.session.expire_all()
-        self.assertEqual(db.session.get(Recording, rec_id).channel_id, channel_id)
-        self.assertEqual(db.session.get(RecordingSegment, seg_id).channel_id, channel_id)
+        self.assertEqual(db.session.get(Recording, rec_id).channel_id, kept_id)
+
+    def test_a_scheduled_recording_no_other_account_carries_does_not_refuse_it(self):
+        """It keeps its provider channel, which is what the recordings list names it from,
+        and its start looks for a row again."""
+        from app.database import REC_STATUS_SCHEDULED
+        from app.routes.accounts import _delete_account_and_jobs
+        ch = seed.make_channel(self.account, stream_id=2, name='Gone')
+        rec = seed.make_recording(status=REC_STATUS_SCHEDULED, channel_id=ch.id, name='Later')
+        db.session.commit()
+        rec_id = rec.id
+        deleted, _name = _delete_account_and_jobs(self.account.id)
+        self.assertTrue(deleted)
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(Recording, rec_id).provider_channel_id)
 
 
     def test_recording_segment_and_group_event_lose_the_deleted_channels_id(self):
@@ -217,13 +251,14 @@ class ThreeMoreColumnsTests(_Base):
         by_rule, _members, _sources = auto_rules._reach_inputs([1])
         self.assertEqual([None], [r.channel_id for r in by_rule[1]])
 
-    def test_the_ledger_row_of_a_recording_still_capturing_keeps_its_link(self):
+    def test_the_ledger_row_of_a_recording_still_to_start_keeps_its_link(self):
         from app.database import RuleMatch
         from app.routes.accounts import _delete_account_and_jobs
         ch = seed.make_channel(self.account, stream_id=2, name='Gone')
         db.session.commit()
         channel_id = ch.id
-        rec = seed.make_recording(status=REC_STATUS_IN_PROGRESS, channel_id=channel_id, name='Live')
+        from app.database import REC_STATUS_SCHEDULED
+        rec = seed.make_recording(status=REC_STATUS_SCHEDULED, channel_id=channel_id, name='Later')
         db.session.commit()
         match_id, _play, _scan = _three_more(channel_id, rule_recording_id=rec.id)
         _delete_account_and_jobs(self.account.id)

@@ -114,6 +114,8 @@
       <div class="row-sub">
         {% if src | trim %}<span>{{ src }}</span>{% elif entry.kind == 'group_event' %}<span>The group</span>{% endif %}
         {% if entry.obj.detail %}<span>{{ entry.obj.detail }}</span>{% endif %}
+        {#- Written on another account's row of this channel (dev/changelog/2149). #}
+        {% if entry.via_account %}<span>from this channel on {{ entry.via_account }}</span>{% endif %}
       {% endif %}
         {#- Whose fact it was (dev/changelog/1883). #}
         {% if entry.scope %}<span class="tip" data-tip="{{ entry.scope.long }}.">about {{ entry.scope.short }}</span>{% endif %}

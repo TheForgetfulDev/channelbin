@@ -89,6 +89,31 @@ class GridTests(_TwoCarriers):
         self.assertEqual([r['id'] for r in rows], [self.lead.id])
         self.assertIn('Evening News', [p['title'] for p in rows[0]['programs']])
 
+    def test_the_line_about_it_is_on_every_accounts_page_of_the_channel(self):
+        """dev/changelog/2149: the line is written on the row a person asked on, and the
+        channel's page on another account reads it from there, saying where it came from."""
+        from app import channel_answers
+        from app.database import CHANNEL_ADDED_TO_GUIDE, CHANNEL_REMOVED_FROM_GUIDE
+        from app.routes.channels import _build_channel_timeline
+        channel_answers.give_guide_row(self.copy, 1)
+        db.session.commit()
+        channel_answers.take_guide_row(db.session.get(type(self.copy), self.copy.id))
+        db.session.commit()
+
+        def lines(channel):
+            return sorted((e['obj'].event_type, e.get('via_account'))
+                          for e in _build_channel_timeline(channel.id)
+                          if e['kind'] == 'channel_event' and e['obj'].event_type in (
+                              CHANNEL_ADDED_TO_GUIDE, CHANNEL_REMOVED_FROM_GUIDE))
+
+        asked_on = self.copy.account.name
+        self.assertEqual(lines(self.copy), [(CHANNEL_ADDED_TO_GUIDE, None),
+                                            (CHANNEL_REMOVED_FROM_GUIDE, None)])
+        self.assertEqual(lines(self.lead), [(CHANNEL_ADDED_TO_GUIDE, asked_on),
+                                            (CHANNEL_REMOVED_FROM_GUIDE, asked_on)])
+        html = self.t.client.get(f'/channels/{self.lead.id}').get_data(as_text=True)
+        self.assertIn(f'from this channel on {asked_on}', html)
+
     def test_a_group_row_fills_from_its_members_streams(self):
         """The serving member's guide first, a second member's filling the time it lacks."""
         other = seed.make_channel(self.one, stream_id=2, name='News Two')

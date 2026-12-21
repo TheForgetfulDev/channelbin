@@ -135,6 +135,7 @@
         </td>
         <td class="rec-st pc-chips">
           {{ status_badge(r.badge_class, r.badge_label, pulse=r.badge_pulse) }}
+          {% if r.not_listed %}<span class="badge b-warn tip-plain" data-tip="{{ r.not_listed }}">Not listed</span>{% endif %}
           {% if r.converted_gaps %}<span class="badge b-warn tip-plain" data-tip="The converted file is missing {{ r.converted_gaps }} of video the recording has, so it stalls there. The source .ts was kept - Retry conversion on the recording converts it again.">Gaps in file</span>{% endif %}
           {% if r.health.cls in ('warn', 'bad') %}<span class="pc-only h-mini {{ r.health.cls }}">{{ icon('warning') }}{{ r.health.text }}</span>{% endif %}
           {% if r.acct_name %}<span class="pc-only rec-acct">{{ r.acct_name }}</span>{% endif %}

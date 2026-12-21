@@ -368,6 +368,94 @@ class TeardownTests(_TwoAccounts):
         self.assertEqual(len(self._guide()), 3)
 
 
+class RowLeavesTests(_TwoAccounts):
+    """One account's row of a stream another account still shows is hidden, shown again or
+    deleted: the stream's guide is chosen again from the rows left, once the change has
+    committed, without waiting for an import (dev/docs/BUGS.md 2026-12-21, guide of a
+    shared stream)."""
+
+    def setUp(self):
+        super().setUp()
+        self._import(self.b_src, _schedule('b.id', ['B News', 'B Film', 'B Sport']))
+        self._import(self.a_src, _schedule('a.id', REAL))
+        self.assertEqual(first_source(self.a_row), self.a_src.id)
+
+    def _owed(self):
+        db.session.expire_all()
+        return db.session.get(ProviderChannel, self.pc).guide_resolve_owed
+
+    def _hide(self, row, value):
+        from app import channel_hiding
+        db.session.get(Channel, row.id).hidden_override = value
+        channel_hiding.recompute([row.id])
+        db.session.commit()
+
+    def test_hiding_one_row_moves_the_guide_to_the_rows_left(self):
+        self._hide(self.a_row, True)
+        self.assertTrue(self._owed())
+        es.settle_owed_guides(False)
+        db.session.expire_all()
+        self.assertEqual(first_source(self.b_row), self.b_src.id)
+        self.assertEqual({s for s, _t in self._guide()}, {self.b_src.id})
+        self.assertFalse(self._owed())
+
+    def test_showing_it_again_brings_its_source_back(self):
+        self._hide(self.a_row, True)
+        es.settle_owed_guides(False)
+        self._hide(self.a_row, None)
+        self.assertTrue(self._owed())
+        es.settle_owed_guides(False)
+        db.session.expire_all()
+        self.assertEqual(first_source(self.a_row), self.a_src.id)
+
+    def test_a_stream_with_one_row_owes_nothing(self):
+        only = seed.make_channel(self.alpha, name='Film', epg_channel_id='film.id')
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        self._hide(only, True)
+        self.assertEqual(ProviderChannel.query.filter_by(guide_resolve_owed=True).count(), 0)
+
+    def test_the_whole_table_pass_settles_what_it_owed(self):
+        from app import channel_hiding
+        db.session.get(Channel, self.a_row.id).hidden_override = True
+        db.session.commit()
+        self.assertTrue(channel_hiding.materialize('test').granted)
+        db.session.expire_all()
+        self.assertEqual(first_source(self.b_row), self.b_src.id)
+        self.assertFalse(self._owed())
+
+    def test_deleting_one_row_moves_the_guide_to_the_rows_left(self):
+        from app.routes.channels import _delete_channel_rows
+        _delete_channel_rows([self.a_row.id], set())
+        duplicate_streams.recompute()
+        db.session.commit()
+        self.assertTrue(self._owed())
+        es.settle_owed_guides(False)
+        db.session.expire_all()
+        self.assertEqual(first_source(self.b_row), self.b_src.id)
+        self.assertEqual({s for s, _t in self._guide()}, {self.b_src.id})
+
+    def test_deleting_an_account_moves_a_shared_streams_guide(self):
+        """The guide started from a source of a third account that only Alpha read."""
+        from app.routes.accounts import _delete_account_and_jobs
+        gamma = seed.make_account(name='Gamma')
+        g_src = make_epg_source(gamma)
+        db.session.add(EpgSourceSubscription(source_id=g_src.id, account_id=self.alpha.id,
+                                             priority=0))
+        db.session.commit()
+        self._import(g_src, _schedule('a.id', ['G News', 'G Film', 'G Sport']))
+        self.assertEqual(first_source(self.a_row), g_src.id)
+        with self.t.app.test_request_context():
+            ok, _name = _delete_account_and_jobs(self.alpha.id)
+            self.assertTrue(ok)
+            from app.health_recompute import settle_owed_after_request
+            settle_owed_after_request(self.t.app.logger)
+        db.session.expire_all()
+        self.assertEqual(first_source(self.b_row), self.b_src.id)
+        self.assertEqual({s for s, _t in self._guide()}, {self.b_src.id})
+
+
 class BackfillTests(_TwoAccounts):
     """The guide as migration 180 leaves it: the new tables empty, the old ones kept under
     migrations.GUIDE_TABLES_BEFORE_180 and keyed on channel rows."""

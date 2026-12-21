@@ -26,7 +26,7 @@ from ..accounts import (
 from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
                               group_channel_ids,
                               report_orphaned_guide_groups)
-from .. import (admission, channel_answers, channel_avoids, channel_hiding, duplicate_streams, history_filter,
+from .. import (admission, recording_copies, channel_answers, channel_avoids, channel_hiding, duplicate_streams, history_filter,
                long_jobs, pip_channels, provider_channels)
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
@@ -240,9 +240,10 @@ def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None)
     something visibly in the live guide or a group is the riskier of the two options the
     spec left open (dev/changelog/248).
     blocked_active: referenced by a non-terminal Recording - deleting the channel out from
-    under an in-flight capture/concatenation must never happen. REC_STATUS_SCHEDULED is in
-    that set, so a channel with a recording scheduled against it blocks rather than
-    cascading - the deliberate answer to "block, cascade or warn" (dev/changelog/772).
+    under an in-flight capture/concatenation must never happen. A recording that is only
+    scheduled blocks too (dev/changelog/772), unless another account still lists the same
+    provider channel: then the delete moves the recording to that row and says so on its
+    timeline (dev/changelog/2146).
 
     `group_id` and `channel_ids` may combine: `group_id` scopes the candidate set to that
     group/health check's own channels and exempts THIS group's own membership rows from
@@ -292,11 +293,17 @@ def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None)
     if group_id is not None:
         grouped_ids_q = grouped_ids_q.filter(ChannelGroupMember.group_id != group_id)
     grouped_ids = {r[0] for r in grouped_ids_q.all()}
-    active_rec_ids = {
-        r[0] for r in db.session.query(Recording.channel_id)
-        .filter(Recording.channel_id.in_(candidate_ids))
-        .filter(Recording.status.in_(ACTIVE_RECORDING_STATUSES)).all()
-    }
+    needing = db.session.query(Recording.channel_id, Recording.status).filter(
+        Recording.channel_id.in_(candidate_ids),
+        Recording.status.in_(ACTIVE_RECORDING_STATUSES)).all()
+    # A recording still to start is of the provider channel and moves to another account's
+    # row of it when this one is deleted (recording_copies.repoint_from_deleted()), so it
+    # holds a row back only when no such row is left. One that has started holds the row it
+    # is on (dev/changelog/2146).
+    scheduled = {cid for cid, status in needing if status == REC_STATUS_SCHEDULED}
+    movable = recording_copies.movable_rows(scheduled, cfg) if scheduled else set()
+    active_rec_ids = {cid for cid, status in needing
+                      if status != REC_STATUS_SCHEDULED or cid not in movable}
 
     blocked_inuse, blocked_active, eligible = [], [], []
     for ch in candidates:
@@ -792,6 +799,12 @@ def _build_channel_timeline(channel_id):
                          'blend_breakdown': extra.get('blend_breakdown'),
                          'excluded': kind is not None and (kind, e.id) in excluded,
                          'scope': scope_words(extra.get('scope')) if kind is not None else None})
+    # What was said about the channel from another account's page of it, or written on the
+    # row that leads it: its own guide row and a merge of answers are the channel's.
+    for e, account in channel_answers.stream_wide_events(channel_id):
+        entries.append({'kind': 'channel_event', 'ts': e.timestamp, 'obj': e,
+                        'blend_breakdown': None, 'excluded': False, 'scope': None,
+                        'via_account': account or 'another account'})
     cfg = load_config()
     # The stream's facts this channel's score read from its other copies.
     for o in observation_ledger(channel_id, cfg):
@@ -2009,7 +2022,6 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
     eligible set is worked out afresh by every run. The counters, the duplicate fold and the
     orphaned-group alert run at the end whatever happened to the chunks."""
     from ..recorder import delete_files
-    from ..channel_successors import before_channel_delete
 
     @retry_on_locked()
     def _partition():
@@ -2060,29 +2072,7 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
             channel_ids=chunk)[0]]
         paths, pips, unlinked = [], set(), 0
         if now_ids:
-            # A replacement link naming one of these moves the history the channel that
-            # replaced it was counting onto that channel, before the tests and events go
-            # (dev/docs/DESIGN-channel-successors.md section 7) - and before the screenshot
-            # paths are read, so a moved test keeps its file. An answer keeping a channel off
-            # games moves to a copy no later chunk deletes (dev/changelog/1889).
-            before_channel_delete(now_ids, cfg)
-            channel_avoids.forget_channels(now_ids, going=still_going)
-            clear_guide_listings_pins_on(now_ids)
-            # What these rows observed about their stream stays with the stream, on a row
-            # another account still has (dev/changelog/2042). Then the copies on other
-            # accounts are owed a replay, queued while the rows and observations exist:
-            # they stop reading whatever did go with these rows.
-            from ..health_recompute import keep_stream_history
-            keep_stream_history(now_ids, going=still_going)
-            duplicate_streams.queue_rescores_for_deleted(now_ids)
-            # Screenshot files are not rows and do not go with them (CLAUDE.md "teardown
-            # releases everything the create path acquired"): their paths are read while the
-            # tests that carry them still exist, and unlinked once the rows are gone for good.
-            paths = [p for (p,) in db.session.query(ChannelTest.screenshot_path)
-                     .filter(ChannelTest.channel_id.in_(now_ids))
-                     .filter(ChannelTest.screenshot_path.isnot(None))]
-            paths.extend(manual_screenshot_paths(cfg, now_ids))
-            unlinked = _delete_channel_rows(now_ids, pips)
+            unlinked, paths = delete_channel_chunk(now_ids, still_going, cfg, pips)
         db.session.commit()
         return len(now_ids), len(chunk) - len(now_ids), unlinked, paths, pips
 
@@ -2139,14 +2129,58 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
     })
 
 
-def _delete_channel_rows(ids, pip_rows) -> int:
+def delete_channel_chunk(now_ids, still_going, cfg, pip_rows, collect_paths=True,
+                         member_reason='its last row was deleted', certain=False):
+    """One chunk of a channel delete, everything a channel row holds and the rows last, in
+    the caller's transaction: the missing-channel delete's chunk and the account delete's
+    (dev/changelog/2148). `still_going` is every row the whole delete has yet to take,
+    these included, so what moves to a row that stays never lands on one a later chunk
+    takes. `certain` says every row of `still_going` does go (an account's delete), where the
+    missing-channel delete asks each chunk again and may keep some: only then is what a
+    provider channel holds taken down ahead of its last row, and a scheduled recording kept
+    off the rows still to go. Does not commit. Returns (finished recordings unlinked, screenshot paths to
+    unlink once the commit is in; none when `collect_paths` is off, for a caller that read
+    them all before its first chunk)."""
+    # A replacement link naming one of these moves the history the channel that replaced it
+    # was counting onto that channel, before the tests and events go
+    # (dev/docs/DESIGN-channel-successors.md section 7) - and before the screenshot paths
+    # are read, so a moved test keeps its file. An answer keeping a channel off games moves
+    # to a copy no later chunk deletes (dev/changelog/1889).
+    from ..channel_successors import before_channel_delete
+    before_channel_delete(now_ids, cfg)
+    channel_avoids.forget_channels(now_ids, going=still_going)
+    clear_guide_listings_pins_on(now_ids)
+    # What these rows observed about their stream stays with the stream, on a row another
+    # account still has (dev/changelog/2042). Then the copies on other accounts are owed a
+    # replay, queued while the rows and observations exist: they stop reading whatever did
+    # go with these rows.
+    from ..health_recompute import keep_stream_history
+    keep_stream_history(now_ids, going=still_going)
+    duplicate_streams.queue_rescores_for_deleted(now_ids)
+    paths = []
+    if collect_paths:
+        # Screenshot files are not rows and do not go with them (CLAUDE.md "teardown
+        # releases everything the create path acquired"): their paths are read while the
+        # tests that carry them still exist, and unlinked once the rows are gone for good.
+        paths = [p for (p,) in db.session.query(ChannelTest.screenshot_path)
+                 .filter(ChannelTest.channel_id.in_(now_ids))
+                 .filter(ChannelTest.screenshot_path.isnot(None))]
+        paths.extend(manual_screenshot_paths(cfg, now_ids))
+    return _delete_channel_rows(now_ids, pip_rows, going=still_going if certain else None,
+                                member_reason=member_reason), paths
+
+
+def _delete_channel_rows(ids, pip_rows, going=None,
+                         member_reason='its last row was deleted') -> int:
     """Every row of these channels, the channels last. Does not commit. Returns how many
-    finished recordings were unlinked from them.
+    finished recordings were unlinked from them. `going` is every row the caller's whole
+    delete takes, when these are one chunk of it: a scheduled recording is never moved onto
+    a row a later chunk deletes.
 
     A group member is a provider channel and outlives one account's row of it: it goes only
     when these were the last rows of its stream (drop_members_without_carrier())."""
     # No recording on an eligible channel is still capturing: an active one blocks it.
-    unlinked = detach_channel_references(ids, pip_rows=pip_rows)
+    unlinked = detach_channel_references(ids, pip_rows=pip_rows, going=going)
     streams = {pc for (pc,) in db.session.query(Channel.provider_channel_id).filter(
         Channel.id.in_(ids), Channel.provider_channel_id.isnot(None)).distinct()}
     # The other rows of the streams these are copies of: one of them is the row its
@@ -2157,8 +2191,10 @@ def _delete_channel_rows(ids, pip_rows) -> int:
     # The guide is the provider channel's (dev/changelog/2039): it goes with the last row
     # of a stream, asked before the rows go, and a stream another account still carries
     # keeps its listings, keys and override.
-    from ..epg_sources import forget_provider_channels
+    from ..epg_sources import forget_provider_channels, owe_resolve_for_shared_rows
     forget_provider_channels(provider_channels.losing_last_carrier(ids))
+    # One another row still shows is resolved again without these rows, once this commits.
+    owe_resolve_for_shared_rows(ids)
     for model in (ChannelTest, ChannelEvent,
                   # A query-level delete skips Channel.health_exclusions' ORM cascade.
                   ChannelHealthExclusion):
@@ -2166,7 +2202,7 @@ def _delete_channel_rows(ids, pip_rows) -> int:
             synchronize_session=False)
     db.session.query(Channel).filter(Channel.id.in_(ids)).delete(synchronize_session=False)
     duplicate_streams.rerank(siblings)
-    drop_members_without_carrier(streams, 'its last row was deleted')
+    drop_members_without_carrier(streams, member_reason)
     return unlinked
 
 

@@ -72,6 +72,7 @@
   {#- Words here, where the list has a column heading to lean on and this page has none:
       a bare green check beside the status read as nothing at all. -#}
   {% if row.health.tip %}<span class="h-mini {{ row.health.cls }} tip-plain" data-tip="{{ row.health.tip }}">{% if row.health.icon %}{{ icon(row.health.icon) }} {% endif %}{{ row.health.text or row.health.label }}{% if row.health.score is not none %} · {{ row.health.score }}/100{% endif %}</span>{% endif %}
+  {% if row.not_listed %}<span class="badge b-warn tip-plain" data-tip="{{ row.not_listed }}">Not listed</span>{% endif %}
   {% if row.pill %}{{ channel_pill(row.pill.label, row.pill.url, logo_url=row.pill.logo_url, initials=row.pill.initials, acct_color=row.pill.acct_color) }}{% endif %}
   {% if row.member_pill %}{{ channel_pill(row.member_pill.label, row.member_pill.url, logo_url=row.member_pill.logo_url, initials=row.member_pill.initials, acct_color=row.member_pill.acct_color, tip=row.member_pill.tip) }}{% endif %}
   {% for acct in distinct_accounts %}{{ account_pill(acct.name, url_for('accounts.account_detail', account_id=acct.id), acct.color, tip='Recorded via account "' ~ acct.name ~ '" - click for the account page.') }}{% endfor %}

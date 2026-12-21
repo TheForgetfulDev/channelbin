@@ -1401,6 +1401,13 @@ def _quick_view(rec, section):
     return 'other'
 
 
+#: The "Not listed" chip's tooltip, on a scheduled recording whose channel no account has a
+#: row for (the list and the recording's page).
+NOT_LISTED_TIP = ('No IPTV subscription lists this channel right now, so there is nothing to '
+                  'record it from. It records if one lists the channel again by the time it '
+                  'starts.')
+
+
 def _without_row(recordings) -> dict:
     """provider_lineups.without_row() for the single-channel recordings whose channel no
     account has a row for: what _index_row() names such a recording's channel from. One
@@ -1545,6 +1552,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
     # channel/group pill (channel/group relationships are lazy='joined')
     pill = None
     member_pill = None
+    not_listed = None
     group = rec.group
     if group is not None:
         # A group recording's channel_id is stamped to its serving member at creation
@@ -1594,6 +1602,10 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
                 'logo_url': provider_channel_logo_url(rec.provider_channel_id, logo) or None,
                 'initials': fmt_utils.initials(label),
                 'acct_color': None}
+        # Said on the row while the recording has yet to start: nothing can open it until
+        # an account lists the channel again (recorder._recover_carrier() looks at the start).
+        if rec.status == REC_STATUS_SCHEDULED:
+            not_listed = NOT_LISTED_TIP
 
     acct = rec.channel.account if rec.channel else None
     # A SCHEDULED recording has never captured a frame, so a file at its thumbnail
@@ -1613,7 +1625,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
         'badge_class': badge_class, 'badge_label': badge_label, 'badge_pulse': pulse,
         'thumb_url': url_for('recordings.live_thumbnail', recording_id=rec.id) if has_thumb else None,
         'tech_line': tech_line, 'tech_source': tech_source,
-        'pill': pill, 'member_pill': member_pill,
+        'pill': pill, 'member_pill': member_pill, 'not_listed': not_listed,
         'acct_name': acct.name if acct else None,
         'day': day, 'start': rec.start_time, 'stop': rec.stop_time, 'rel': rel,
         'dur_str': cells['dur_str'], 'dur_flag': cells['dur_flag'], 'dur_tip': cells['dur_tip'],

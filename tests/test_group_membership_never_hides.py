@@ -277,3 +277,51 @@ class CreateGroupInheritanceTests(unittest.TestCase):
         new group is Recording-off, so the row it used to create could never have recorded."""
         group = self._create()
         self.assertFalse(any(m.recording_enabled for m in group.memberships))
+
+
+class ANewRowOfAMembersStreamTests(unittest.TestCase):
+    """A sync applies the hide rules to an account's rows before the fold gives a new row
+    its provider channel, and membership is asked through the provider channel: the fold
+    asks the hide pass again about a row that just joined a group member's stream
+    (dev/docs/BUGS.md 2026-12-21, a new row of a member's stream)."""
+
+    def setUp(self):
+        from app.database import HIDE_TARGET_NAME_GLOB, ChannelHideRule
+        self.t = make_test_app(csrf=False)
+        self.ctx = self.t.app.app_context()
+        self.ctx.push()
+        self.alpha = seed.make_account(name='Alpha')
+        self.beta = seed.make_account(name='Beta')
+        self.member = seed.make_channel(self.alpha, name='FS1', stream_id=900)
+        self.group = seed.make_group(name='Fox Sports 1', members=[self.member], in_guide=False)
+        db.session.add(ChannelHideRule(target=HIDE_TARGET_NAME_GLOB, pattern='FS1*',
+                                       enabled=True))
+        db.session.commit()
+
+    def tearDown(self):
+        self.ctx.pop()
+        self.t.cleanup()
+
+    def _sync_adds(self, **kw):
+        """What a sync does, in its order: the row, the account's hide pass, the fold."""
+        from app import channel_hiding, duplicate_streams
+        row = seed.make_channel(self.beta, provider_channel=False, **kw)
+        db.session.commit()
+        channel_hiding.recompute(account_id=self.beta.id)
+        db.session.commit()
+        duplicate_streams.recompute()
+        db.session.commit()
+        db.session.expire_all()
+        return db.session.get(Channel, row.id)
+
+    def test_a_new_row_of_a_members_stream_is_not_hidden(self):
+        row = self._sync_adds(name='FS1 HD', stream_id=900)
+        self.assertEqual(row.provider_channel_id,
+                         db.session.get(Channel, self.member.id).provider_channel_id,
+                         'the fixture: both rows are one stream')
+        self.assertFalse(row.hidden)
+        self.assertTrue(row.hidden_deferred)
+
+    def test_a_new_row_of_any_other_stream_stays_hidden(self):
+        row = self._sync_adds(name='FS1 HD', stream_id=901)
+        self.assertTrue(row.hidden)

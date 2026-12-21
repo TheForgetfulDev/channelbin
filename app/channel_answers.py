@@ -33,6 +33,7 @@ import json
 import logging
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import aliased
 
 from . import db
 from .database import (CHANNEL_ADDED_TO_GUIDE, CHANNEL_ANSWERS, CHANNEL_ANSWERS_MERGED,
@@ -123,6 +124,26 @@ def store_without_row(pc: ProviderChannel, **values) -> None:
     for name, value in values.items():
         if getattr(pc, name) != value:
             setattr(pc, name, value)
+
+
+#: The timeline lines that are about the channel and are written on one account's row of it:
+#: the row a person asked on, or the lead row for a merge. A channel's page reads them from
+#: every row of its stream (stream_wide_events()), so each account's page of the channel
+#: tells the same story (dev/changelog/2149).
+STREAM_WIDE_EVENTS = (CHANNEL_ADDED_TO_GUIDE, CHANNEL_REMOVED_FROM_GUIDE, CHANNEL_ANSWERS_MERGED)
+
+
+def stream_wide_events(channel_id: int) -> list:
+    """[(ChannelEvent, the account's name)] for the STREAM_WIDE_EVENTS written on the other
+    rows of this row's provider channel. One query; nothing for a row with no stream yet."""
+    mine, other = aliased(Channel), aliased(Channel)
+    return db.session.execute(
+        select(ChannelEvent, Account.name)
+        .join(other, other.id == ChannelEvent.channel_id)
+        .join(mine, mine.provider_channel_id == other.provider_channel_id)
+        .outerjoin(Account, Account.id == other.account_id)
+        .where(mine.id == channel_id, other.id != channel_id,
+               ChannelEvent.event_type.in_(STREAM_WIDE_EVENTS))).all()
 
 
 def give_guide_row(channel, position, detail=None) -> bool:

@@ -1968,8 +1968,9 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
     A recording in CHANNEL_NEEDING_STATUSES, its segments and its ledger row are left as
     they are. A NULL
     channel_id on a scheduled or running recording means "recorded from a typed URL" to the
-    conflict check and the recorder, which a deleted channel is not. An account's delete does
-    not refuse over such a recording, so it can still leave one naming a gone channel.
+    conflict check and the recorder, which a deleted channel is not. An account's delete
+    refuses over one that has started and leaves a scheduled one with no other row naming
+    the gone row: its provider channel still says what it is of (dev/changelog/2147).
 
     A picture-in-picture channel's picture of one of these channels is unlinked by
     pip_channels.detach_refs(), that table's one writer; the rows it touched are added to
@@ -2001,7 +2002,7 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
     # A recording still to capture is of a provider channel, so it goes to another account's
     # row of the same stream when one is left (recording_copies.repoint_from_deleted()).
     from .recording_copies import repoint_from_deleted
-    repoint_from_deleted(ids)
+    repoint_from_deleted(ids, going=going)
     live = db.session.query(Recording.id).filter(
         Recording.status.in_(CHANNEL_NEEDING_STATUSES))
     unlinked = Recording.query.filter(

@@ -416,6 +416,10 @@ def build_group_rows(groups, ctx) -> list:
     # Counted in channels, one query for the page: a provider stream once, however many
     # accounts' rows of it a group holds (dev/changelog/1893).
     counts = channel_counts(g.id for g in groups)
+    # The serving channel's logo is its lineup's where a lineup names it, as on its own row.
+    from . import provider_lineups
+    lineup_names = provider_lineups.named(
+        s.provider_channel_id for s in serving_by_group.values() if s is not None)
 
     out = []
     for group in groups:
@@ -427,7 +431,9 @@ def build_group_rows(groups, ctx) -> list:
             'name': group.name,
             # A group has no logo of its own: its tile shows the logo of the channel it would
             # record from, the one `serving` names (dev/changelog/2003).
-            'logo_url': resolve_logo_url(serving) if serving is not None else '',
+            'logo_url': (resolve_logo_url(
+                serving, (lineup_names.get(serving.provider_channel_id) or (None, None))[1])
+                if serving is not None else ''),
             'initials': initials(group.name),
             # A group holds a guide row of its own; that is the whole point of the column,
             # and it is NOT `Channel.in_guide` wearing the same name (dev/changelog/751).

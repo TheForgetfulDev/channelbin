@@ -503,6 +503,50 @@ class MissingDeleteRouteTests(unittest.TestCase):
         self.assertEqual(data['deleted_count'], 0)
         self.assertIsNotNone(db.session.get(Channel, ch_id))
 
+    def _carried_elsewhere(self, ch):
+        """Another account's row of `ch`'s stream, listed by its provider right now."""
+        other = seed.make_account(name='Acct B')
+        row = seed.make_channel(other, stream_id=1, name='Same Ch (B)')
+        now = datetime.utcnow()
+        row.last_seen_at, other.last_sync_at = now, now
+        seed.one_stream(ch, row)
+        db.session.commit()
+        return row
+
+    def test_a_scheduled_recording_moves_to_another_accounts_row_and_the_row_goes(self):
+        """dev/changelog/2146: a recording still to start is of the provider channel."""
+        ch = _missing_channel(self.account, 1)
+        db.session.commit()
+        row = self._carried_elsewhere(ch)
+        rec = seed.make_recording(status='SCHEDULED', channel_id=ch.id)
+        db.session.commit()
+        ch_id, rec_id, row_id = ch.id, rec.id, row.id
+
+        data = self._post(self.account.id).get_json()
+        db.session.expire_all()
+        self.assertEqual(data['deleted_count'], 1)
+        self.assertIsNone(db.session.get(Channel, ch_id))
+        self.assertEqual(db.session.get(Recording, rec_id).channel_id, row_id)
+
+    def test_a_scheduled_recording_with_no_other_row_still_blocks(self):
+        ch = _missing_channel(self.account, 1)
+        db.session.commit()
+        seed.make_recording(status='SCHEDULED', channel_id=ch.id)
+        db.session.commit()
+        ch_id = ch.id
+        self.assertEqual(self._post(self.account.id).get_json()['deleted_count'], 0)
+        self.assertIsNotNone(db.session.get(Channel, ch_id))
+
+    def test_a_recording_that_has_started_blocks_whoever_else_carries_the_channel(self):
+        ch = _missing_channel(self.account, 1)
+        db.session.commit()
+        self._carried_elsewhere(ch)
+        seed.make_recording(status='IN_PROGRESS', channel_id=ch.id)
+        db.session.commit()
+        ch_id = ch.id
+        self.assertEqual(self._post(self.account.id).get_json()['deleted_count'], 0)
+        self.assertIsNotNone(db.session.get(Channel, ch_id))
+
     def test_in_guide_channel_survives(self):
         ch = _missing_channel(self.account, 1, in_guide=True)
         db.session.commit()

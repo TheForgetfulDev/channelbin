@@ -173,20 +173,55 @@ def backfill_targets(cfg: dict) -> None:
             stamped, what, gone, none)
 
 
-def repoint_from_deleted(channel_ids) -> int:
+def _rows_left(streams, going, cfg) -> dict:
+    """{provider channel id: the row a recording of it goes to} once the rows `going` are
+    deleted: the best-scored row outside them that a provider still lists. A stream with
+    no such row is left out."""
+    from sqlalchemy import select
+    from . import db
+    from .database import Channel
+    from .db_utils import chunked
+    from .duplicate_streams import effective_health, missing_expr
+    left = {}
+    for chunk in chunked(sorted(s for s in streams if s is not None), 500):
+        for row in db.session.execute(
+                select(Channel).where(Channel.provider_channel_id.in_(chunk), ~missing_expr(cfg))
+                .order_by(effective_health().desc(), Channel.id.asc())).scalars():
+            if row.id not in going:
+                left.setdefault(row.provider_channel_id, row)
+    return left
+
+
+def movable_rows(channel_ids, cfg) -> set:
+    """The rows among `channel_ids` that a scheduled recording would be moved off if they
+    were deleted (repoint_from_deleted()): another account's row of the same provider
+    channel is left and still listed. What a delete asks before it refuses over a scheduled
+    recording; the same rows-left answer the move itself uses."""
+    from . import db
+    from .database import Channel
+    from .db_utils import chunked
+    ids = {int(c) for c in channel_ids}
+    stream_of = {}
+    for chunk in chunked(sorted(ids), 500):
+        stream_of.update(db.session.query(Channel.id, Channel.provider_channel_id).filter(
+            Channel.id.in_(chunk), Channel.provider_channel_id.isnot(None)).all())
+    left = _rows_left(set(stream_of.values()), ids, cfg)
+    return {cid for cid, pc in stream_of.items() if pc in left}
+
+
+def repoint_from_deleted(channel_ids, going=None) -> int:
     """Put every scheduled recording on one of the rows being deleted onto another account's
     row of the same provider channel, when one is left: the best-scored row the provider
     still lists. Mutates without committing, inside the delete's own unit, before the rows
     go. One with no other row is left naming the gone row, as before; so is a recording that
     is capturing, whose seat and capture belong to the row it is on. A moved recording's
-    rule ledger row moves with it. Returns how many moved."""
-    from sqlalchemy import select
-    from . import db
+    rule ledger row moves with it. `going` is every row the caller's delete takes, when it
+    calls this a chunk at a time: a recording never moves onto a row a later chunk deletes.
+    Returns how many moved."""
     from .accounts import normalize_url
     from .config import load_config
     from .database import (RECORDING_MOVED_TO_COPY, REC_STATUS_SCHEDULED, Channel, Recording,
                            RuleMatch, add_recording_event)
-    from .duplicate_streams import effective_health, missing_expr
     ids = set(channel_ids)
     recs = Recording.query.filter(Recording.channel_id.in_(ids),
                                   Recording.status == REC_STATUS_SCHEDULED).all()
@@ -195,12 +230,7 @@ def repoint_from_deleted(channel_ids) -> int:
     cfg = load_config()
     gone = {c.id: c for c in Channel.query.filter(Channel.id.in_({r.channel_id for r in recs}))}
     streams = {c.provider_channel_id for c in gone.values() if c.provider_channel_id is not None}
-    left = {}
-    for row in db.session.execute(
-            select(Channel).where(Channel.provider_channel_id.in_(streams),
-                                  Channel.id.notin_(ids), ~missing_expr(cfg))
-            .order_by(effective_health().desc(), Channel.id.asc())).scalars():
-        left.setdefault(row.provider_channel_id, row)
+    left = _rows_left(streams, ids | {int(c) for c in (going or ())}, cfg)
     moved = 0
     for rec in recs:
         old = gone.get(rec.channel_id)

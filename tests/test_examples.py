@@ -397,6 +397,7 @@ class DeleteTests(_Case):
         euronews = make_channel(ex, name='Euronews FR', in_guide=True)
         make_channel_test(euronews)
         db.session.commit()
+        euronews_id = euronews.id   # read before the delete: the row is gone after it
         text = ' '.join(self.client.get('/api/examples/removal').get_json()['lines'])
         self.assertIn('4 example channels in your TV Guide, including any you put there '
                       'yourself.', text)
@@ -404,7 +405,7 @@ class DeleteTests(_Case):
                       'yourself.', text)
         self.assertEqual(self.client.post('/api/examples/remove').status_code, 200)
         db.session.expire_all()
-        self.assertIsNone(db.session.get(Channel, euronews.id))
+        self.assertIsNone(db.session.get(Channel, euronews_id))
 
     def test_the_done_message_promises_only_what_stays(self):
         self.own_setup()
