@@ -528,8 +528,9 @@ superscript ᵁᴴᴰ and ᴴᴰᴿ markers).
 install itself is healthy: every login, folder, tool and service ChannelBin depends on, each with
 what it found and what breaks without it. The checks that cost something (opening a stream,
 sending a notification) wait for you to click the button that runs them, which says how many are
-left, such as **Run 4 more checks**. The red and amber numbers beside Readiness in the menu come
-from here.
+left, such as **Run 4 more checks**. What needs you is listed first, then what is not set up yet,
+then what works; open one to see its checks. The red and amber numbers beside Readiness in the
+menu come from here.
 
 **Maintenance** holds the rest of the upkeep:
 
@@ -547,7 +548,8 @@ from here.
 
 **Jobs** lists everything ChannelBin runs on a schedule (syncs, health checks, recordings, clean-up
 tasks) with when each runs next, and lets you run one now or skip its next run. Health checks
-waiting for another one to finish are at the top, first in line first.
+waiting for another one to finish are at the top, first in line first. The dot beside a job says
+whether another job runs at the same time or close to it; **+ Filter** can list only those.
 
 **Logs** shows the app's log as it is written. **Clear view** empties what is on screen; it does
 not touch the log file.

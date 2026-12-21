@@ -1,28 +1,22 @@
-"""The Scheduled Jobs page against the design that produced it.
+"""The Jobs tab against the designs that produced it.
 
-Chunk 5 part 2b of the fableUI rollout (dev/changelog/446) converted /jobs onto
-the generic components - it has no DESIGN.md section of its own, so what it must
-obey is sections 3.2, 3.4, 3.6, 3.10 and 3.14. Each case here is a decision a
-careless edit would quietly undo:
+Converted onto the generic components in dev/changelog/446, redrawn from mockup 106 in
+dev/changelog/2139: one card holding the shared plain table (design/standard.md 4.11,
+static/js/plain-table.js), drawn by static/js/jobs.js from the page's boot list. Each case is
+a decision a careless edit would quietly undo:
 
-  * The list is `.tbl` inside a `.card` inside `.table-scroll` (3.2), not the
-    bespoke `.jobs-table` this page carried.
-  * Overlap is a dot plus a left EDGE, never a row tint (3.4). The edge is an
-    inset shadow rather than a border, because a border on a `td` moves that
-    cell's content while its neighbours stay put.
-  * Every job type gets an explicit branch. A type added to _build_job_list must
-    be named here rather than landing in a silent `else` - CLAUDE.md's
-    "states are enumerated" rule, which this page's old chain violated by
-    rendering "One-off" for anything unrecognized.
-  * Row actions live behind a kebab (3.6), and a job with no actions renders no
-    empty menu.
-  * Nothing on the page hides data at a breakpoint. The version this replaced
-    display:none'd columns 2 and 4 below 600px, so a phone was shown a table
-    with two columns silently missing.
+  * The list is the plain table in a `.band-list` card: a search and + Filter in its list bar
+    (the All and "Near another job" chips became + Filter values, one shape on every table,
+    dev/changelog/2139), headings that sort, a phone card a row.
+  * Overlap is a dot plus a left EDGE, never a row tint. The edge is an inset shadow rather
+    than a border, because a border on a `td` moves that cell's content while its neighbours
+    stay put; the dot's colors are said in words in the card's note.
+  * Every job type gets an explicit entry. A type added to _build_job_list must be named in
+    jobs.js rather than drawn as a real one it is not.
+  * Row actions live behind a kebab, and a job with no actions renders no empty menu.
 
-The page's JavaScript moved to static/js/jobs.js in the same change, and the
-three confirm() prompts became modals - see tests below for why that mattered:
-two of them meant "run the job" when you pressed Cancel.
+The rows are drawn in jsdom (tests/support/jobs_render.py), since the server's HTML holds
+only the boot list.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_jobs_page_conformance
@@ -33,6 +27,7 @@ import unittest
 from unittest import mock
 
 from tests.support.app import make_test_app
+from tests.support import jobs_render
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,6 +50,11 @@ JOBS = [
      'schedule_description': 'Runs after each recording finishes post-processing',
      'edit_url': '/settings?q=post_script', 'run_url': '/api/jobs/run-post-script',
      'run_keep_schedule_prompt': True, 'overlap': 'green'},
+    {'id': 'check_wait_1', 'display_name': 'Health check: Waiting', 'type': 'waiting',
+     'next_run_et': 'When the tester is free', 'next_run_relative': 'next in line',
+     'stop_run_et': None, 'schedule_description': 'Waits for the tester',
+     'edit_url': None, 'cancel_url': '/api/check-line/1/cancel', 'cancel_waiting': True,
+     'overlap': 'green', 'overlap_waiting': True},
 ]
 
 
@@ -63,6 +63,11 @@ def _tr_rows(html):
     return re.findall(r'<tr\b.*?</tr>', body, re.S)
 
 
+def _style(html):
+    return re.search(r'<style>(.*?)</style>', html, re.S).group(1)
+
+
+@unittest.skipIf(not jobs_render.available(), 'node or jsdom not installed')
 class JobsPageConformanceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -73,146 +78,150 @@ class JobsPageConformanceTests(unittest.TestCase):
         cls.patcher = mock.patch('app.routes.jobs._build_job_list', return_value=JOBS)
         cls.patcher.start()
         cls.html = cls.client.get('/jobs').get_data(as_text=True)
+        cls.card = jobs_render.jobs_card(cls.html)
 
     @classmethod
     def tearDownClass(cls):
         cls.patcher.stop()
         cls.t.cleanup()
 
+    def _row(self, name):
+        return [r for r in _tr_rows(self.card) if name in r][0]
+
     def test_the_page_renders(self):
         self.assertEqual(self.client.get('/jobs').status_code, 200)
 
     def test_page_has_exactly_one_h1(self):
-        """DESIGN.md 3.10. The page is the System page's Jobs tab (dev/changelog/1965): the
-        heading is System and the chosen tab names Jobs."""
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
         self.assertEqual(len(h1s), 1)
         self.assertTrue(h1s[0].startswith('System '), h1s[0])
         self.assertRegex(self.html, r'<a class="tab active" href="/jobs" aria-current="page">Jobs</a>')
 
-    def test_the_table_is_the_shared_component_in_a_card(self):
-        """DESIGN.md 3.2 - the bespoke .jobs-table and .jobs-table-wrap are gone. On a phone
-        the table is the phone card of design/standard.md 4.10 (.pcard), never the "label:
-        value" form (.tbl-cards) it had until dev/changelog/1966."""
-        self.assertIn('<table class="tbl pcard">', self.html)
-        self.assertRegex(
-            self.html, r'(?s)<div class="card band-list">.*?<div class="table-scroll">\s*<table class="tbl pcard">')
-        self.assertNotIn('tbl-cards', self.html)
-        self.assertNotIn('data-label=', self.html)
-        self.assertNotIn('jobs-table', self.html)
+    def test_the_table_is_the_plain_table_in_a_band_list_card(self):
+        self.assertRegex(self.card, r'^<section class="card band-list" id="jb-card">')
+        self.assertIn('<div id="jb-table" class="ptable">', self.card)
+        self.assertIn('<table class="tbl pcard">', self.card)
+        self.assertIn('data-pt-q', self.card, 'the list bar lost its search')
+        self.assertIn('data-pt-filter', self.card, 'the list bar lost + Filter')
+        self.assertIn('class="btn btn-sm sort-btn"', self.card, "a phone's Sort is gone")
+        self.assertEqual(len(_tr_rows(self.card)), len(JOBS))
+        for gone in ('jb-legend', 'id="jb-live"', 'jobs-table', 'tbl-cards'):
+            self.assertNotIn(gone, self.html + self.card, gone)
 
-    def test_each_cell_has_its_place_in_the_phone_card(self):
-        """design/standard.md 4.10 (dev/changelog/1966): the name and its lines are the card's
-        main, the type chip its chips, the menu its menu, and every line of the Next run and
-        Schedule columns is said on the card too, so a phone loses none of them."""
-        row = _tr_rows(self.html)[0]
-        self.assertRegex(row, r'<td class="pc-main">\s*<div class="jb-name">')
-        self.assertIn('<td class="pc-chips">', row)
-        self.assertIn('<td class="row-menu pc-menu">', row)
-        self.assertRegex(row, r'<div class="row-sub pc-only">Next: ')
-        self.assertIn('<div class="jb-stop pc-only">stops Aug 03, 2026 10:00 PM</div>', row)
-        sync = _tr_rows(self.html)[1]
-        self.assertIn('<div class="row-sub pc-only">every 12 hours</div>', sync)
+    def test_near_another_job_is_a_filter_not_a_chip(self):
+        """Jobs' All and "Near another job" chips moved into + Filter (dev/changelog/2139), so
+        the list bar has no toggle chip, and the script names the filter."""
+        self.assertNotIn('data-pt-toggle', self.card)
+        with open(os.path.join(REPO, 'static/js/jobs.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertIn("label: 'Near another job'", js)
+        self.assertIn("label: 'Type'", js)
+
+    def test_the_headings_sort_and_next_run_is_the_start(self):
+        heads = re.findall(r'<th class="([^"]*)"[^>]*>([^<]*)', self.card)
+        self.assertEqual([h for _c, h in heads], ['Job name', 'Type', 'Next run', 'Schedule', ''])
+        self.assertRegex(self.card, r'<th class="sortable jb-c-next sorted"[^>]*aria-sort="ascending"')
 
     def test_the_name_column_is_not_a_repeat_of_the_card_title(self):
-        """Under a card titled Jobs, a bare `Job` header read as a repeat
-        (dev/changelog/1368). The phone card's label follows the header."""
-        self.assertIn('<th>Job name</th>', self.html)
-        self.assertNotIn('<th>Job</th>', self.html)
+        """The card is titled "Jobs"; a column also called "Job" read as a stutter."""
+        self.assertIn('>Job name<', self.card)
+
+    def test_each_cell_has_its_place_in_the_phone_card(self):
+        """A phone card (design/standard.md 4.10) places each cell by its pc-* class, and the
+        name cell carries every line the desktop-only Next run and Schedule columns hold."""
+        row = self._row('Record: The Bear')
+        self.assertIn('<td class="pc-main jb-c-name">', row)
+        self.assertIn('<td class="pc-chips jb-c-type">', row)
+        self.assertIn('<td class="row-menu pc-menu jb-c-menu">', row)
+        self.assertIn('<div class="row-sub pc-only">Next: Aug 03, 2026 09:00 PM (in 2 hours)</div>', row)
+        self.assertIn('<div class="row-sub pc-only">Stops Aug 03, 2026 10:00 PM</div>', row)
+        sync = self._row('Account sync')
+        self.assertIn('<div class="row-sub pc-only">every 12 hours</div>', sync)
 
     def test_overlap_is_an_edge_and_a_dot_not_a_row_tint(self):
-        """DESIGN.md 3.4. The page previously set a tinted `background` on the
-        `tr` for red and yellow, which is the status tint the section rules out
-        and which also fights `.tbl tbody tr:hover`."""
-        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
-        rules = re.findall(r'tr\[data-overlap="(\w+)"\] td:first-child\s*{([^}]*)}', style)
-        # red and yellow each appear twice: the desktop edge, and the phone rule that
-        # clears it because the card carries the edge on the row instead.
-        self.assertEqual(sorted(k for k, _ in rules), ['red', 'red', 'yellow', 'yellow'])
+        """A tinted `background` on the `tr` is the status tint the standard rules out, and
+        it also fights `.tbl tbody tr:hover`."""
+        style = _style(self.html)
+        rules = re.findall(r'tr\.jb-(red|yellow) td:first-child[^{]*{([^}]*)}', style)
+        self.assertTrue(rules)
         for key, decl in rules:
             self.assertNotIn('background', decl, key)
         painted = [(k, d) for k, d in rules if 'none' not in d]
         self.assertEqual(sorted(k for k, _ in painted), ['red', 'yellow'])
         for key, decl in painted:
             self.assertIn('inset', decl, key)
-        for row in _tr_rows(self.html):
-            self.assertRegex(row, r'data-overlap="(red|yellow|green)"')
-            self.assertRegex(row, r'<span class="jb-dot (red|yellow|green) tip-plain"')
+        self.assertRegex(self._row('Record: The Bear'), r'^<tr data-key="start_12" class="jb-red">')
+        self.assertRegex(self._row('Account sync'), r'^<tr data-key="sync_1" class="jb-yellow">')
+        self.assertRegex(self._row('Sports HD'), r'^<tr data-key="active_9">')
 
     def test_the_phone_card_carries_the_overlap_edge_on_the_row(self):
         """Below 960px the row IS the card, so an edge on its first cell marks one line of
-        the card rather than the card (dev/changelog/1017). The phone rule clears the cell
-        edge and repaints it on the `tr`, where the inset shadow follows the card's own
-        border-radius around the corner."""
-        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
-        phone = re.search(r'@media \(max-width: 960px\) {(.*?)\n}', style, re.S)
+        the card rather than the card (dev/changelog/1017)."""
+        phone = re.search(r'@media \(max-width: 960px\) {(.*?)\n}', _style(self.html), re.S)
         self.assertIsNotNone(phone, 'the jobs page lost its phone block entirely')
         body = phone.group(1)
         for key, token in (('red', '--bad'), ('yellow', '--warn')):
-            self.assertRegex(
-                body, rf'\.pcard tbody tr\[data-overlap="{key}"\] {{[^}}]*inset[^}}]*{token}',
-                f'the {key} overlap edge is not painted on the card itself')
-            self.assertRegex(
-                body,
-                rf'tr\[data-overlap="{key}"\] td:first-child[^{{]*{{[^}}]*box-shadow: none',
-                f'the {key} cell edge is not cleared, so the card shows a stripe beside '
-                'its first line as well as the band down its edge')
+            self.assertRegex(body, rf'\.pcard tbody tr\.jb-{key} {{[^}}]*inset[^}}]*{token}')
+            self.assertRegex(body, rf'tr\.jb-{key} td:first-child[^{{]*{{[^}}]*box-shadow: none')
 
     def test_every_overlap_state_explains_itself(self):
-        """CLAUDE.md principle 1 - a colored dot the user cannot decode is a
-        number they cannot explain. Each dot carries its own tooltip AND the
-        legend stays on the page."""
-        for row in _tr_rows(self.html):
-            tip = re.search(r'<span class="jb-dot \w+ tip-plain"\s*data-tip="([^"]*)"', row)
+        """CLAUDE.md principle 1 - a colored dot the user cannot decode is a number they
+        cannot explain. Each dot carries its own tooltip, a job left out of the comparison
+        says so, and the card's note names every color in words."""
+        for row in _tr_rows(self.card):
+            tip = re.search(r'<span class="jb-dot (\w+) tip-plain" data-tip="([^"]*)"', row)
             self.assertIsNotNone(tip, row[:120])
-            self.assertTrue(tip.group(1).strip())
-        self.assertIn('jb-legend', self.html)
+            self.assertTrue(tip.group(2).strip())
+        self.assertIn('<span class="jb-dot none tip-plain" data-tip="Not compared', self._row('Health check: Waiting'))
+        note = self.card[self.card.index('<p class="card-note">'):self.card.index('</p>')]
+        for words in ('at the same time', 'within 5 minutes', 'nothing near', 'not compared'):
+            self.assertIn(words, note)
 
-    def test_every_job_type_has_its_own_branch(self):
-        """CLAUDE.md: a branch chain over an enum names every state. The old
-        chain ended in a bare `else` that rendered "One-off", so an unrecognized
-        type was displayed as a real one."""
-        rows = _tr_rows(self.html)
+    def test_every_job_type_has_its_own_entry(self):
+        """CLAUDE.md: a branch over an enum names every state. The page once rendered
+        "One-off" for anything unrecognized."""
         badges = [re.search(r'<span class="badge (b-\w+)">([^<]*)</span>', r).groups()
-                  for r in rows]
-        self.assertEqual(badges, [('b-done', 'One-off'), ('b-sched', 'Recurring'),
-                                  ('b-warn', 'Active'), ('b-paused', 'Per Recording')])
+                  for r in _tr_rows(self.card)]
+        self.assertEqual(sorted(badges), sorted([
+            ('b-sched', 'One-off'), ('b-neutral', 'Recurring'), ('b-running', 'Active'),
+            ('b-sched', 'Per recording'), ('b-warn', 'Waiting')]))
 
     def test_an_unknown_job_type_is_not_rendered_as_a_real_one(self):
-        odd = dict(JOBS[0], id='mystery_1', type='not_a_real_type',
-                   display_name='Something new')
+        odd = dict(JOBS[0], id='mystery_1', type='not_a_real_type', display_name='Something new')
         with mock.patch('app.routes.jobs._build_job_list', return_value=[odd]):
-            html = self.client.get('/jobs').get_data(as_text=True)
-        badge = re.search(r'<span class="badge (b-\w+)">([^<]*)</span>', html).groups()
+            card = jobs_render.jobs_card(self.client.get('/jobs').get_data(as_text=True))
+        badge = re.search(r'<span class="badge (b-\w+)">([^<]*)</span>', card).groups()
         self.assertEqual(badge, ('b-abort', 'not_a_real_type'))
 
     def test_row_actions_are_behind_a_kebab(self):
-        """DESIGN.md 3.6 - the actions cell used to hold up to four loose buttons."""
-        rows = _tr_rows(self.html)
-        with_actions = [r for r in rows if 'data-menu' in r]
-        self.assertEqual(len(with_actions), 3)
+        with_actions = [r for r in _tr_rows(self.card) if 'data-menu' in r]
+        self.assertEqual(len(with_actions), 4)
         for row in with_actions:
             self.assertEqual(row.count('data-menu'), 1)
             self.assertIn('<div class="menu pop-left">', row)
 
     def test_a_job_with_no_actions_renders_no_menu(self):
         """An empty popover is a control that does nothing when clicked."""
-        row = [r for r in _tr_rows(self.html) if 'Health check: Sports HD' in r][0]
+        row = self._row('Health check: Sports HD')
         self.assertNotIn('data-menu', row)
-        self.assertIn('<span class="muted">-</span>', row)
+        self.assertIn('<td class="row-menu pc-menu jb-c-menu"></td>', row)
 
     def test_the_run_action_carries_what_the_prompt_needs(self):
-        """The Run modal names the next scheduled run and offers keeping or
-        dropping it. Both facts travel on the trigger, so the modal cannot be
-        built from a job whose data attributes went missing."""
-        sync = [r for r in _tr_rows(self.html) if 'Account sync' in r][0]
+        """The Run modal names the next scheduled run and offers keeping or dropping it. Both
+        facts travel on the trigger, so the modal cannot be built from a job whose data
+        attributes went missing."""
+        sync = self._row('Account sync')
         self.assertIn('data-act="run"', sync)
         self.assertIn('data-skip-url="/api/jobs/skip/sync_1"', sync)
         self.assertIn('data-next-run="Aug 04, 2026 03:00 AM (in 8 hours)"', sync)
         self.assertIn('data-name="Account sync: provider-one"', sync)
-
-        post = [r for r in _tr_rows(self.html) if 'Post-processing' in r][0]
-        self.assertIn('data-keep-prompt="1"', post)
+        self.assertIn('data-keep-prompt="1"', self._row('Post-processing'))
+        waiting = self._row('Health check: Waiting')
+        self.assertIn('data-waiting="1">Cancel waiting run</button>', waiting)
+        self.assertNotIn('<div class="menu pop-left"><div class="sep">', waiting, 'a menu opens on a separator')
+        self.assertIn('>Cancel scheduled run</button>', self._row('Record: The Bear'))
+        self.assertIn('<a href="/recordings/12">Edit</a>', self._row('Record: The Bear'))
+        self.assertIn('<a href="/settings?q=sync">Settings</a>', sync)
 
     def test_no_blocking_browser_dialog_survives(self):
         """DESIGN.md 3.12/4: confirm() and alert() are gone, and the modal's
@@ -234,26 +243,26 @@ class JobsPageConformanceTests(unittest.TestCase):
 
     def test_the_page_script_is_a_file_not_an_inline_block(self):
         self.assertIn('js/jobs.js', self.html)
+        self.assertIn('js/plain-table.js', self.html)
         self.assertNotIn('function runJob', self.html)
 
     def test_nothing_is_hidden_at_a_breakpoint(self):
-        """The old media query display:none'd the Type and Schedule columns below
-        600px. .table-scroll is how a wide table meets a phone (3.2); hiding two
-        columns of a five-column table is data the user is never told is missing."""
-        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
+        """An old media query display:none'd the Type and Schedule columns below 600px; a
+        phone card carries their words instead."""
+        style = _style(self.html)
         self.assertNotIn('display: none', style)
         self.assertNotIn('nth-child', style)
 
     def test_the_empty_state_is_the_shared_component_with_a_way_out(self):
-        """DESIGN.md 3.14 - one line of text plus a CTA when an action exists."""
+        """One line of text plus a way out when an action exists."""
         with mock.patch('app.routes.jobs._build_job_list', return_value=[]):
-            html = self.client.get('/jobs').get_data(as_text=True)
-        self.assertIn('<div class="empty-state">', html)
-        self.assertIn('btn btn-primary', html.split('<div class="empty-state">')[1])
+            card = jobs_render.jobs_card(self.client.get('/jobs').get_data(as_text=True))
+        self.assertIn('<div class="empty-state">', card)
+        self.assertIn('btn btn-primary', card.split('<div class="empty-state">')[1])
 
     def test_no_em_dash_in_the_template_or_its_script(self):
         """CLAUDE.md: no em dashes. The old actions cell rendered two."""
         for path in ('templates/jobs.html', 'static/js/jobs.js'):
             with open(os.path.join(REPO, path), encoding='utf-8') as fh:
                 self.assertNotIn('—', fh.read(), path)
-        self.assertNotIn('—', self.html.split('<tbody>')[1].split('</tbody>')[0])
+        self.assertNotIn('\u2014', self.card)

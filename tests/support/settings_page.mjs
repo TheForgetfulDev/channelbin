@@ -347,5 +347,53 @@ await record('yaml_validate', async (start) => {
   return { opened, bad, edited, good, posts: c.posts };
 });
 
+/* ── A search that matches nothing lights no section (dev/changelog/2139) ── */
+await record('rail_no_match', async (start) => {
+  const c = start('advanced');
+  await c.settle();
+  const lit = () => ({
+    here: Array.from(c.document.querySelectorAll('.sec-rail-btn.here')).map((b) => b.dataset.rail),
+    bar: c.$('#sp-cur').textContent,
+    barNoHit: c.$('#secpick').classList.contains('nohit'),
+  });
+  const before = lit();
+  c.search('zzqqxxnothingmatchesthis');
+  const none = lit();
+  c.search('');
+  return { before, none, after: lit() };
+});
+
+/* ── The scrollspy's reading line, with room (dev/changelog/2139) ─────
+   jsdom computes no layout, so each section's place is set by hand: the reading line is the
+   sections' scroll-margin-top (80px here) plus 2. */
+await record('rail_room', async (start) => {
+  const c = start('advanced');
+  await c.settle();
+  const { window } = c;
+  const realStyle = window.getComputedStyle.bind(window);
+  window.getComputedStyle = (el, ...rest) => (el.classList && el.classList.contains('sec-card')
+    ? { scrollMarginTop: '80px', getPropertyValue: () => '' } : realStyle(el, ...rest));
+  const secs = Array.from(c.document.querySelectorAll('.sec-card'));
+  const place = (rects) => secs.forEach((el, i) => {
+    const r = rects[i] || { top: 5000 + i * 1000, bottom: 5900 + i * 1000 };
+    el.getBoundingClientRect = () => ({ top: r.top, bottom: r.bottom, left: 0, right: 0, width: 0, height: r.bottom - r.top });
+  });
+  const lit = () => {
+    window.dispatchEvent(new window.Event('scroll'));
+    return Array.from(c.document.querySelectorAll('.sec-rail-btn.here')).map((b) => b.dataset.rail);
+  };
+  const ids = secs.map((el) => el.dataset.sec);
+  // Only 5px of the first section left under the line, the second 12px below that.
+  place([{ top: -900, bottom: 87 }, { top: 99, bottom: 900 }]);
+  const sliver = lit();
+  // Plenty of the first section still under the line.
+  place([{ top: -900, bottom: 282 }, { top: 294, bottom: 1100 }]);
+  const plenty = lit();
+  // The second section landed where a jump puts it.
+  place([{ top: -1900, bottom: 68 }, { top: 80, bottom: 900 }]);
+  const landed = lit();
+  return { ids: ids.slice(0, 2), sliver, plenty, landed };
+});
+
 // base.html's polls leave timers armed in every window, so node would never exit on its own.
 process.stdout.write(JSON.stringify(out), () => process.exit(0));

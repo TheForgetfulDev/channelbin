@@ -68,7 +68,7 @@ function boot({ conflicts = [], payloads = [payload] } = {}) {
     requests,
     reads: () => reads,
     click,
-    capRow: (id) => $$(`.rd-caprow[data-cap="${id}"]`)[0],
+    capRow: (id) => $$(`.band-row[data-cap="${id}"]`)[0],
     fixButton: () => $$('[data-fix="account_sync"]')[0],
     modalText: () => {
       const panels = $$('.modal-panel');

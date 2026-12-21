@@ -12,6 +12,7 @@ conflict. Invariants:
 
   python3 -m unittest tests.test_jobs_overlap_probes
 """
+import re
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -19,7 +20,7 @@ from unittest import mock
 from app import db
 from app import scheduler as scheduler_mod
 from app.routes.jobs import PROBE_JOBS
-from tests.support import seed
+from tests.support import jobs_render, seed
 from tests.support.app import make_test_app
 from tests.support.scheduler_fakes import FakeJob, fake_scheduler
 
@@ -84,10 +85,11 @@ class OverlapProbeTests(unittest.TestCase):
         with mock.patch.object(scheduler_mod, 'get_scheduler',
                                return_value=fake_scheduler(jobs)):
             html = self.t.client.get('/jobs').get_data(as_text=True)
-        self.assertIn('Not compared&#10;A quick check', html)
-        self.assertIn('Quick checks that run every few minutes are left out', html)
-        self.assertNotIn('<tr data-overlap="yellow">', html)
-        self.assertEqual(html.count('<tr data-overlap="green">'), 2)
+        card = jobs_render.jobs_card(html)
+        self.assertIn('class="jb-dot none tip-plain" data-tip="Not compared\nA quick check', card)
+        self.assertIn('Quick checks that run every few minutes', card)
+        self.assertNotIn('class="jb-yellow"', card)
+        self.assertEqual(len(re.findall(r'<tr data-key="[^"]*">', card)), 2)
 
 
 if __name__ == '__main__':

@@ -369,6 +369,13 @@
 
   // One writer for the bar itself.
   const syncPicker = () => {
+    // A search that matches nothing leaves no section on screen, so the bar names none.
+    if (!state.cur) {
+      $('#sp-cur').textContent = 'No matches';
+      $('#sp-n').textContent = '0';
+      $('#secpick').classList.add('nohit');
+      return;
+    }
     const sec = secById(state.cur) || SECTIONS[0];
     if (!sec) return;
     const n = isFiltering() ? (state.hits[sec.id] || 0) : viewTotal(sec);
@@ -384,6 +391,9 @@
   // cannot freeze the spy pointing at a section the reader has left.
   let jumpTarget = null;
   let jumpTimer = null;
+  // How much of a section must still be under the scrollspy's reading line for it to stay
+  // the one lit (syncSpy below).
+  const SPY_ROOM_PX = 64;
 
   const pinJump = (id) => {
     jumpTarget = id;
@@ -771,13 +781,22 @@
     // places is the CSS defect class in CLAUDE.md, and 2px of drift is enough to
     // make the bar name the section you just left.
     const line = parseFloat(getComputedStyle(SECTIONS[0].el).scrollMarginTop || 0) + 2;
-    // A section a filter took away has no place on the page, so it is never the current one.
+    // A section a filter took away has no place on the page, so it is never the current one;
+    // with none left, nothing is lit.
     const shown = SECTIONS.filter((sec) => !sec.el.hidden);
-    if (!shown.length) return;
-    let best = shown[0];
-    shown.forEach((sec) => {
-      if (sec.el.getBoundingClientRect().top <= line) best = sec;
+    if (!shown.length) {
+      releaseJump();
+      if (state.cur) markCurrent('');
+      return;
+    }
+    let at = 0;
+    shown.forEach((sec, i) => {
+      if (sec.el.getBoundingClientRect().top <= line) at = i;
     });
+    // A section whose last few pixels are all that is left under the line has been read past:
+    // the next one is what is on screen (dev/changelog/2139).
+    if (at + 1 < shown.length && shown[at].el.getBoundingClientRect().bottom - line < SPY_ROOM_PX) at += 1;
+    const best = shown[at];
     if (jumpTarget) {
       if (best.id !== jumpTarget) return;   // still travelling; the target stays marked
       releaseJump();

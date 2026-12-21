@@ -28,7 +28,7 @@ from app.database import (
     SYNC_LOG_SKIPPED, SYNC_LOG_SUCCESS, record_job_run,
 )
 from app.routes.jobs import LAST_RUN_BAD, LAST_RUN_OK, LAST_RUN_WARN
-from tests.support import seed
+from tests.support import jobs_render, seed
 from tests.support.app import make_test_app
 from tests.support.scheduler_fakes import FakeJob, fake_scheduler
 
@@ -176,8 +176,9 @@ class UntrackedRowsTests(_Case):
         self.assertIsNone(item['last_run_line'])
 
 
+@unittest.skipIf(not jobs_render.available(), 'node or jsdom not installed')
 class RenderedLineTests(_Case):
-    """(e)"""
+    """(e) The rows are drawn by static/js/jobs.js (dev/changelog/2139)."""
 
     def test_the_page_renders_a_failed_run_in_the_bad_tone(self):
         record_job_run('config_backup_daily', START, START + timedelta(seconds=3),
@@ -188,8 +189,9 @@ class RenderedLineTests(_Case):
         with mock.patch.object(scheduler_mod, 'get_scheduler',
                                return_value=fake_scheduler(jobs)):
             html = self.t.client.get('/jobs').get_data(as_text=True)
-        self.assertIn('class="jb-rel jb-last bad">Last run ', html)
-        self.assertIn('Past runs are not recorded for this job.', html)
+        card = jobs_render.jobs_card(html)
+        self.assertIn('<div class="row-sub bad">Last run ', card)
+        self.assertIn('Past runs are not recorded for this job.', card)
 
 
 if __name__ == '__main__':

@@ -136,5 +136,28 @@ class ReadinessCardTests(unittest.TestCase):
             self.assertIn(f"{check['label']}: {check['note']}", self.r['runAllTip'])
 
 
+    def test_the_verdict_is_a_banner_in_its_level(self):
+        """Mockup 106 (dev/changelog/2139): the verdict is the shared notice banner, its color
+        the verdict's level."""
+        level = self.payload['verdict']['level']
+        self.assertEqual(self.r['bannerClass'], f'notice-banner notice-banner-{level}')
+
+    def test_capabilities_are_band_rows_under_bands_in_order(self):
+        """Needs you first, then Not set up, then Working; an empty band is left out; every
+        capability is a band row with its icon tile, and none of the old parts are drawn."""
+        order = ['need', 'none', 'can']
+        self.assertTrue(self.r['bands'])
+        self.assertEqual(self.r['bands'], [k for k in order if k in self.r['bands']])
+        names = {'need': 'Needs you', 'none': 'Not set up', 'can': 'Working'}
+        self.assertEqual(self.r['bandNames'], [names[k] for k in self.r['bands']])
+        self.assertEqual(self.r['capRows'], self.r['capCount'])
+        self.assertEqual(self.r['capTiles'], self.r['capCount'])
+        self.assertEqual(self.r['oldParts'], 0)
+
+    def test_ignore_lives_in_a_checks_menu(self):
+        self.assertEqual(self.r['ignoreOutsideMenus'], 0)
+        self.assertGreater(self.r['ignoreInMenus'], 0, 'the opened capability shows no ignorable check')
+
+
 if __name__ == '__main__':
     unittest.main()
