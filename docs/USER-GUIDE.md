@@ -473,7 +473,8 @@ title, episode and channel), or from the recording's profile.
 Without a notification service, you only find out about a failed recording by opening ChannelBin
 and looking. Turn one on:
 
-1. Open **Settings** and click **Notification settings**.
+1. Open **Alerts** (under System in the menu, or **All alerts** at the foot of the bell) and choose its
+   **Notifications** tab.
 2. Add a service: Discord, Home Assistant, Pushover, SMTP2Go (email) or WhatsApp. Paste its URL,
    click **Save**, then **Send test** to make sure a message actually arrives.
 3. Set **ChannelBin's address** to the address you open ChannelBin at, so a notification links straight to
@@ -484,7 +485,9 @@ and looking. Turn one on:
 Every alert also shows on the **Alerts** page, and the menu shows a count beside it. Most alerts
 clear themselves when the problem goes away. Those stay on the page for a day under **Cleared
 recently**, so an alert that came and went while you were not looking still leaves a trace.
-**Dismiss** hides one you have read.
+**Dismiss** takes one you have read off the list. **Hide alerts like this**, in an alert's menu
+there or in the bell, stops alerts like that one, or every alert of its kind, from showing or
+being pushed; the **Hidden** tab lists what you hid and shows it again.
 
 ![The Alerts page with nothing active and two alerts under Cleared recently, both "Recording not capturing" for the same recording, each saying when it was raised, that it cleared itself a few minutes later, and linking to the recording.](screenshots/alerts.png)
 

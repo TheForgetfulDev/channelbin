@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% from '_macros.html' import page_head, field_shell, secret_reveal_btn %}
+{% from '_macros.html' import field_shell, secret_reveal_btn %}
+{% from '_alerts_parts.html' import alerts_head %}
 {% block title %}Notifications - ChannelBin{% endblock %}
 
 {% block content %}
@@ -94,11 +95,11 @@
 }
 </style>
 
-<a class="back" href="{{ url_for('settings.settings') }}">{{ icon('back') }} Settings</a>
-{% set head_extra %}<span class="sub" id="notif-count"></span>{% endset %}
-{% call page_head('Notifications', extra=head_extra) %}
-    <a class="btn btn-sm" href="{{ url_for('alerts.alert_center') }}">View alerts</a>
-{% endcall %}
+{#- A tab of the Alerts page since dev/changelog/2135; its body is rebuilt by the next part. -#}
+{% call alerts_head('notify', head) %}<p>Where alerts go besides the Alerts page. A service is an
+  Apprise address that pushes to your phone or email. Each kind of alert shows on the Alerts page,
+  and can also push. A hidden kind is never pushed. Alerts inside one push window go out
+  together.</p>{% endcall %}
 
 <div class="card">
   <div class="card-head"><h2>Delivery</h2></div>

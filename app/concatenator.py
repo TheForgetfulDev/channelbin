@@ -1005,7 +1005,7 @@ def _run_concatenation(app, recording_id: int, *, reason: str):
                         'status': REC_STATUS_FAILED,
                     })
                     # Typed rather than left to the log->alert catch-all, which gave this
-                    # an "Application Error (log)" label and no deep link to the recording
+                    # an "Application error (log)" label and no deep link to the recording
                     # it is about (dev/changelog/930). Nothing clears it: there is no file
                     # to recover and nothing re-runs this concatenation.
                     from .alerts import create_alert

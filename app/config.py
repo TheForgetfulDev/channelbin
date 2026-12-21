@@ -1312,7 +1312,9 @@ def _check_against_defaults(data, defaults, prefix, lines, problems):
         path = f'{prefix}.{key}' if prefix else str(key)
         line = lines.get(path)
         if key not in defaults:
-            if prefix not in _OPEN_CONFIG_MAPS:
+            # A row of an open map may carry keys its default row has none of (a hidden alert
+            # kind's `hidden_at`, dev/changelog/2135), as a row with no default carries any.
+            if prefix not in _OPEN_CONFIG_MAPS and prefix.rpartition('.')[0] not in _OPEN_CONFIG_MAPS:
                 problems.append(_config_problem(
                     'warning', 'Not a setting ChannelBin reads - it is kept but ignored.',
                     path, line))

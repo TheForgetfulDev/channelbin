@@ -187,7 +187,7 @@ class OneAlertPerFailureTests(_LiveAlertHandlerCase):
         db.session.expire_all()
         rows = self._alerts_for(rid)
         self.assertEqual([r.alert_type for r in rows], ['CONCATENATION_FAILED'],
-                         f'a lost capture must not read as "Application Error (log)" - '
+                         f'a lost capture must not read as "Application error (log)" - '
                          f'got {[r.alert_type for r in rows]}')
 
 

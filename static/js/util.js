@@ -2083,27 +2083,39 @@ document.addEventListener('change', (e) => {
   if (note) note.textContent = e.target.checked ? DELETE_FILES_ON : DELETE_FILES_OFF;
 });
 
-// ── Ignore-alert confirm ──────────────────────────────────────────────────────────────
-// Shared by the Alert Center row kebab (alerts.js) and the nav banner's "Show details"
-// modal (base.html) - the second entry point dev/changelog/615 added so the action isn't
-// reachable only by finding the matching row in the Alert Center list.
-function confirmIgnoreAlert(alertId, title, onDone) {
-  buildModal({
-    title: 'Ignore future alerts like this',
-    body: `<p>Alerts matching "<strong>${escHtml(title)}</strong>" (even if a number in the ` +
-          'title changes) will stop appearing here and stop being pushed. Nothing is ' +
-          'deleted, and this alert is dismissed now the same way Dismiss would. You can ' +
-          'undo this anytime from <strong>Manage ignored alerts</strong>.</p>',
+// ── Hide alerts like this (dev/changelog/2135) ────────────────────────────────────────
+// Shared by an alert's menu on the Alerts page (alerts.js) and a row's menu in the bell
+// (nav-alerts.js). Two scopes, a choice the person makes in the dialog: alerts like this one
+// (same words, a number aside - an ignore pattern, and this alert is dismissed) or every alert
+// of its kind (the kind is hidden whole and not pushed; where it pushed is kept). `a` is
+// { id, title, kind } with `kind` the kind's label.
+function openHideAlerts(a, onDone) {
+  const kind = a.kind || 'this kind of';
+  const overlay = buildModal({
+    title: 'Hide alerts like this',
+    panelClass: 'modal-narrow',
+    body: `<p class="sd-quote">"${escHtml(a.title)}"</p>`
+      + '<label class="sd-opt"><input type="radio" name="sd-scope" value="like" checked>'
+      + '<span><b>Alerts like this one</b><span>Same words, even if a number changes. This one is dismissed too.</span></span></label>'
+      + `<label class="sd-opt"><input type="radio" name="sd-scope" value="kind"><span><b>Every "${escHtml(kind)}" alert</b>`
+      + '<span>None show on the Alerts page or in the bell, and none are pushed.</span></span></label>'
+      + '<p class="card-note">They are still in the log. Show them again from Hidden.</p>',
     footer: [
       { label: 'Cancel', class: 'btn' },
       {
-        label: 'Ignore future alerts',
+        label: 'Hide',
         class: 'btn btn-primary',
         onClick: (close) => {
+          const picked = overlay.querySelector('input[name="sd-scope"]:checked');
+          const scope = picked ? picked.value : 'like';
           close();
-          jsonFetch(`/api/alerts/${alertId}/ignore`, { method: 'POST' })
-            .then(() => { if (onDone) onDone(); })
-            .catch((e) => showToast(`Could not ignore that alert: ${e.message}`, { type: 'error' }));
+          jsonFetch(`/api/alerts/${a.id}/ignore`, { method: 'POST', body: JSON.stringify({ scope }) })
+            .then(() => {
+              showToast(scope === 'kind' ? `"${kind}" alerts are hidden. Show them again from Hidden.`
+                : 'Alerts like this one are hidden. Show them again from Hidden.');
+              if (onDone) onDone();
+            })
+            .catch((e) => showToast(`Could not hide those alerts: ${e.message}`, { type: 'error' }));
         },
       },
     ],

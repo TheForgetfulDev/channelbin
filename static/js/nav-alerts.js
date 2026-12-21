@@ -35,10 +35,6 @@
   const refresh = () => { if (window.fetchNavStatus) window.fetchNavStatus(); };
 
   // ---------- The lists ----------
-  const SEVERITY = {
-    CRIT: ['Critical', 'b-fail'], ERROR: ['Error', 'b-fail'],
-    WARN: ['Warning', 'b-warn'], INFO: ['Info', 'b-running'],
-  };
   const chip = (label, cls) => `<span class="badge ${cls || 'b-sched'}">${escHtml(label)}</span>`;
   const band = (label, n) => `<div class="pop-band"><span>${escHtml(label)}</span><span class="cnt">${n}</span></div>`;
   const more = (href, label) => `<a class="pop-more" href="${escHtml(href)}">${escHtml(label)} ${icon('forward')}</a>`;
@@ -58,15 +54,19 @@
     const needs = (alerts.error_count || 0) + (alerts.warn_count || 0);
     const info = Math.max(0, (alerts.count || 0) - needs);
     const rows = items.length ? items.map((a) => {
-      const [word, cls] = SEVERITY[a.severity] || [a.severity, 'b-sched'];
-      // The X marks it read: out of the bell and the count, kept on the Alerts page. It is
+      // The row opens what the alert is about (dev/changelog/2135: no "Lineup ->" words under
+      // it). Its menu hides alerts like it or opens it on the Alerts page with its details
+      // open; the X marks it read: out of the bell and the count, kept on the Alerts page. It is
       // not Dismiss, which the server refuses for a problem still happening.
       return `<div class="pop-row"><a class="pop-main" href="${escHtml(a.link)}">`
         + `<span class="pop-t">${escHtml(a.title)}</span>`
-        + `<span class="pop-d">${chip(word, cls)} <span>${escHtml(a.created_age || '')}</span></span>`
-        + `<span class="pop-go">${escHtml(a.link_label || '')} ${icon('forward')}</span></a>`
+        + `<span class="pop-d">${chip(a.severity_word || a.severity, a.severity_cls)} <span>${escHtml(a.created_age || '')}</span></span></a>`
+        + '<span class="bell-acts"><span class="menu-wrap row-menu">'
+        + `<button type="button" class="btn btn-icon" data-menu aria-label="More for: ${escHtml(a.title)}">${icon('more')}</button>`
+        + `<div class="menu"><button type="button" class="menu-item" data-hide="${a.id}">Hide alerts like this...</button>`
+        + `<a href="${escHtml(a.details)}">Show details</a></div></span>`
         + `<button type="button" class="btn btn-icon pop-x" data-read="${a.id}" aria-label="Mark read: ${escHtml(a.title)}"`
-        + ` data-tip="Mark read.&#10;Takes it out of the bell and the count. It stays on the Alerts page.">${icon('close')}</button></div>`;
+        + ` data-tip="Mark read.&#10;Takes it out of the bell and the count. It stays on the Alerts page.">${icon('close')}</button></span></div>`;
     }).join('') : `<div class="empty-state pop-empty"><b>Nothing to read</b><span>No unread alerts.</span></div>`;
     return shell({
       tile: 'nav-alerts', tone: 'amber', title: 'Alerts', n: needs || null,
@@ -210,7 +210,12 @@
     if (!openKind) return;
     const html = BUILD[openKind]();
     if (!html) { close(); return; }
-    if (html !== shownHtml) { panel.innerHTML = html; shownHtml = html; }
+    // A row's menu open in the list is never swapped out from under the person; the next
+    // poll after it closes brings the list up to date.
+    if (html !== shownHtml && !panel.querySelector('.menu.open')) {
+      panel.innerHTML = html;
+      shownHtml = html;
+    }
   }
 
   function close() {
@@ -267,6 +272,10 @@
       if (!panel.contains(e.target)) { close(); return; }
       const x = e.target.closest('[data-read]');
       if (x) { e.preventDefault(); markRead(Number(x.dataset.read)); return; }
+      const h = e.target.closest('[data-hide]');
+      if (h) { e.preventDefault(); hideLike(Number(h.dataset.hide)); return; }
+      // A row's menu opens inside the list; util.js's own listener does the opening.
+      if (e.target.closest('[data-menu]')) return;
       if (e.target.closest('.pop-read-all')) { markAllRead(); return; }
       // A row or the foot's link navigates; the list goes with the page.
     });
@@ -290,6 +299,15 @@
     jsonFetch(`/api/alerts/${id}/read`, { method: 'POST' })
       .catch((err) => showToast(`Could not mark that alert read: ${err.message}`, { type: 'error' }))
       .finally(refresh);
+  }
+
+  // Hide alerts like this (util.js::openHideAlerts): the list closes first, since the dialog
+  // takes the screen; the count and the list move on the next read.
+  function hideLike(id) {
+    const a = ((alerts && alerts.items) || []).find((x) => x.id === id);
+    close();
+    if (!a) return;
+    openHideAlerts({ id: a.id, title: a.title, kind: a.type_label }, refresh);
   }
 
   function markAllRead() {

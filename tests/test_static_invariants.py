@@ -939,8 +939,7 @@ class CssDeadClassTests(unittest.TestCase):
     # prefix -> where the name is assembled. NOT a "known failures" list to grow when this
     # test goes red: a genuinely dead class must be deleted, not allowlisted.
     DYNAMIC_PREFIXES = {
-        'sev-':              'nav-alerts.js `alert-severity sev-${a.severity}`; '
-                             'notifications.js `sev-${escHtml(r.severity)}`',
+        'sev-':              'notifications.js `sev-${escHtml(r.severity)}`',
         'toast-':            'util.js::showToast `toast toast-${type}`',
         'd-':                'recording_detail.html `run-tl-dot d-{{ rep.kind }}` (the segment timeline)',
         'hb-':               'the health-band modifier (app/health_bands.py): guide.js '

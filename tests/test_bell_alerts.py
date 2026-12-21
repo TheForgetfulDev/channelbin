@@ -92,8 +92,20 @@ class BellDestinationTests(_AppCase):
         db.session.commit()
         a = Alert.query.filter_by(title='Postprocessor stalled').one()
         row = self._summary()['items'][0]
-        self.assertEqual(row['link'], f'/alerts#alert-{a.id}')
-        self.assertEqual(row['link_label'], 'This alert, on Alerts')
+        self.assertEqual(row['link'], f'/alerts?open={a.id}#alert-{a.id}')
+        self.assertEqual(row['link_label'], 'Alerts')
+
+    def test_every_row_carries_show_details_and_its_words(self):
+        """The row's menu (dev/changelog/2135): Show details opens the alert on the Alerts page
+        with its details open, Hide alerts like this names its kind, and the severity's word and
+        chip come from alerts.SEVERITY_CHIPS, the Alerts page's own."""
+        self._alert('WARN', 'EPG fetch failed', source='account:5:epg-fetch', body='why')
+        db.session.commit()
+        a = Alert.query.filter_by(title='EPG fetch failed').one()
+        row = self._summary()['items'][0]
+        self.assertEqual(row['details'], f'/alerts?open={a.id}#alert-{a.id}')
+        self.assertEqual((row['severity_word'], row['severity_cls']), ('Warning', 'b-warn'))
+        self.assertEqual(row['alert_type'], a.alert_type)
 
     def test_the_alerts_page_carries_that_anchor(self):
         self._alert('ERROR', 'Postprocessor stalled', source='postprocessor')

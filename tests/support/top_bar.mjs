@@ -33,12 +33,14 @@ function block(anchor) {
 const ALERTS = {
   count: 4, error_count: 1, warn_count: 2,
   items: [
-    { id: 9, severity: 'ERROR', title: 'Move failed: <img src=x onerror="window.__xss=1">', created_age: '2h ago',
-      link: '/accounts/2', link_label: 'Account' },
-    { id: 4, severity: 'WARN', title: 'EPG fetch failed', created_age: '1d ago',
-      link: '/alerts#alert-4', link_label: 'This alert, on Alerts' },
-    { id: 5, severity: 'WARN', title: 'Disk filling', created_age: '3d ago', link: '/maintenance', link_label: 'Maintenance' },
-    { id: 6, severity: 'INFO', title: 'Stream URLs built', created_age: '4d ago', link: '/alerts#alert-6', link_label: 'This alert, on Alerts' },
+    { id: 9, severity: 'ERROR', severity_word: 'Error', severity_cls: 'b-fail', title: 'Move failed: <img src=x onerror="window.__xss=1">', created_age: '2h ago',
+      link: '/accounts/2', link_label: 'Account', details: '/alerts?open=9#alert-9' },
+    { id: 4, severity: 'WARN', severity_word: 'Warning', severity_cls: 'b-warn', title: 'EPG fetch failed', created_age: '1d ago',
+      link: '/alerts?open=4#alert-4', link_label: 'Alerts', details: '/alerts?open=4#alert-4' },
+    { id: 5, severity: 'WARN', severity_word: 'Warning', severity_cls: 'b-warn', title: 'Disk filling', created_age: '3d ago', link: '/maintenance', link_label: 'Maintenance',
+      details: '/alerts?open=5#alert-5' },
+    { id: 6, severity: 'INFO', severity_word: 'Info', severity_cls: 'b-running', title: 'Stream URLs built', created_age: '4d ago', link: '/alerts?open=6#alert-6', link_label: 'Alerts',
+      details: '/alerts?open=6#alert-6' },
   ],
 };
 const REC = (n, sched) => ({
@@ -106,7 +108,10 @@ async function main() {
   const panel = d.querySelector('.pop-panel');
   const pop = () => ({
     open: !panel.hidden, cls: panel.className,
-    rows: [...panel.querySelectorAll('.pop-rows a')].map((a) => ({ href: a.getAttribute('href'), text: a.textContent.replace(/\s+/g, ' ').trim() })),
+    // A row's own link, never one in its menu (the bell's Show details, dev/changelog/2135).
+    rows: [...panel.querySelectorAll('.pop-rows a')].filter((a) => !a.closest('.menu'))
+      .map((a) => ({ href: a.getAttribute('href'), text: a.textContent.replace(/\s+/g, ' ').trim() })),
+    menuLinks: [...panel.querySelectorAll('.pop-rows .menu a')].map((a) => [a.textContent.trim(), a.getAttribute('href')]),
     bands: [...panel.querySelectorAll('.pop-band')].map((b) => b.textContent.replace(/\s+/g, ' ').trim()),
     xs: [...panel.querySelectorAll('[data-read]')].map((b) => b.dataset.read),
     foot: [...panel.querySelectorAll('.pop-foot a')].map((a) => a.getAttribute('href')),
