@@ -149,6 +149,14 @@ class NotificationsPageConformanceTests(unittest.TestCase):
         self.assertRegex(html, r'data-path="notifications.push_rate_limit_seconds" data-tier="advanced"')
         self.assertIn('<div class="fl-also"><a href="/settings#sec-system">Also on Settings, System', html)
 
+    def test_a_kinds_name_wraps(self):
+        """dev/docs/BUGS.md 2026-12-21 (Push to cut off at 1024): held to one line, the longest
+        kind's name held its column at 450px."""
+        import os
+        css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                'static', 'css', 'style.css'), encoding='utf-8').read()
+        self.assertRegex(css, r'#nt-kinds td\.pc-main \.row-name \{ white-space: normal; \}')
+
     def test_delivery_opens_on_the_view_last_chosen(self):
         from app import db
         from app.database import UserPref

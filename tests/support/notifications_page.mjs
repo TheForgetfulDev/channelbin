@@ -93,6 +93,7 @@ await record('boot', async (start) => {
     addMenu: c.$$('#nt-add .menu .menu-item').map((b) => b.textContent.trim()),
     addMenuHtml: c.$('#nt-add').innerHTML,
     tierBar: Boolean(c.$('#nt-tierbar .tierseg')),
+    tableClass: c.$('#nt-kinds-table table').className,
     hiddenKindPush: (c.$('[data-push="VIEWER_REFUSED"]') || { textContent: '' }).textContent.trim(),
     shownKindPush: (c.$('[data-push="CONVERSION_FAILED"]') || { textContent: '' }).textContent.trim(),
     shownKindPushDisabled: Boolean(c.$('[data-push="CONVERSION_FAILED"] button[disabled]')),
