@@ -67,6 +67,14 @@
   #jb-table .jb-c-menu { width: 64px; }
   #jb-table td { overflow-wrap: anywhere; }
 }
+/* A desktop under 1280 has about 730px for the table: the fixed columns give way so Schedule
+   keeps room for its words. */
+@media (min-width: 961px) and (max-width: 1279px) {
+  #jb-table .jb-c-name { width: 32%; }
+  #jb-table .jb-c-type { width: 110px; }
+  #jb-table .jb-c-next { width: 160px; }
+  #jb-table .jb-c-menu { width: 48px; }
+}
 </style>
 
 {% set head_extra %}<span class="sub" id="jb-count">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }}</span>{% endset %}

@@ -241,6 +241,27 @@ class JobsPageConformanceTests(unittest.TestCase):
                       'Skip it', 'Cancel the run'):
             self.assertIn(label, js)
 
+    def test_the_schedule_keeps_room_on_a_narrow_desktop(self):
+        """dev/docs/BUGS.md 2026-12-21 @ 11:48:46 AM: at 1024 wide the fixed columns (36%,
+        130px, 200px, 64px) left Schedule about 71px of a 727px table, its words broken
+        mid-word. Under 1280 the fixed columns leave Schedule at least 170px of a 727px table."""
+        style = _style(self.html)
+
+        def widths(block):
+            found = dict(re.findall(r'\.jb-c-(name|type|next|menu) \{ width: (\d+)(?:%|px)', block))
+            return {k: int(v) for k, v in found.items()}
+
+        def media(head):
+            if head not in style:
+                return ''
+            block = style[style.index(head):]
+            return block[:block.index('\n}')]
+        # What applies at 1024: the desktop widths, then any a narrower desktop rule overrides.
+        w = {**widths(media('@media (min-width: 961px)')),
+             **widths(media('@media (min-width: 961px) and (max-width: 1279px)'))}
+        room = 727 * (1 - w['name'] / 100) - w['type'] - w['next'] - w['menu']
+        self.assertGreaterEqual(room, 170)
+
     def test_the_page_script_is_a_file_not_an_inline_block(self):
         self.assertIn('js/jobs.js', self.html)
         self.assertIn('js/plain-table.js', self.html)
