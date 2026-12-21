@@ -35,6 +35,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, case, delete, func, insert, literal, select, union_all, update
+from sqlalchemy.orm import aliased
 
 from . import db, long_jobs
 from .database import (Account, Channel, ChannelEvent, CHANNEL_EPG_FILL_CHANGED,
@@ -5751,9 +5752,23 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
     unrefreshed = sources_without_directory(candidates)
     held_cov = _held_coverage_from(held, unrefreshed) if unrefreshed else None
 
+    # A change that both stops sources and adds some (a join) stops first: each channel on
+    # a stopped source is put on the best source it still reads and holds, and only then
+    # is the new order followed (provider_changed()). That is where a channel stays when
+    # the new order's pick holds nothing for it (dev/changelog/2150).
+    interim = dict(after)
+    interim[aid] = [s for s in present.get(aid, ()) if s not in stopped]
+
+    def _where_the_stop_leaves(r):
+        kept, _why = resolve_row(r, interim, keys, coverage, case_sensitive, held_cov)
+        if kept is not None and (kept in held[0].get(r.id, {}) or kept in held[1].get(r.id, {})):
+            return kept
+        return None
+
     first: dict[int, int | None] = {}
     for r in rows:
-        now_first = None if r.epg_source_id in dropped[r.id] else r.epg_source_id
+        now_first = (_where_the_stop_leaves(r) if r.epg_source_id in dropped[r.id]
+                     else r.epg_source_id)
         if t.refirst is not None and r.id not in t.refirst:
             first[r.id] = now_first
             continue
@@ -6233,6 +6248,48 @@ def _fold_merged(old: int, new: int) -> None:
                        .execution_options(synchronize_session=False))
 
 
+def owe_guide_resolve(pc_ids) -> int:
+    """Record that these provider channels owe a fresh choice of guide source from rows held
+    (ProviderChannel.guide_resolve_owed), in the caller's transaction; settle_owed_guides()
+    makes it once that has committed. For a change that is not an import and cannot
+    re-resolve inside its own unit, since a re-resolve commits in chunks: a merge of
+    provider channels, or one account's row of a stream another account still carries being
+    hidden, shown again or deleted (dev/changelog/2144). No commit. Returns how many."""
+    ids = sorted({int(p) for p in (pc_ids or ()) if p is not None})
+    for chunk in chunked(ids, _CHUNK):
+        db.session.execute(
+            update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+            .values(guide_resolve_owed=True).execution_options(synchronize_session=False))
+    if ids:
+        from flask import g, has_request_context
+        if has_request_context():
+            g.guide_resolve_queued = True
+    return len(ids)
+
+
+def owe_resolve_for_shared_rows(channel_ids=None, account_id=None) -> int:
+    """owe_guide_resolve() for the streams these channel rows (or every row of one account)
+    are a copy of, where another row of the stream is visible: the rows are being
+    hidden, shown again or deleted, and the stream's guide is resolved from the rows that
+    are visible. A stream with no other visible row is not asked: its guide goes or comes
+    with its own row (forget_provider_channels(), channel_hiding.purge_hidden_epg()).
+    Called before a delete, while the rows exist. No commit."""
+    other = aliased(Channel)
+    q = db.session.query(Channel.provider_channel_id).filter(
+        Channel.provider_channel_id.isnot(None),
+        select(other.id).where(other.provider_channel_id == Channel.provider_channel_id,
+                               (other.account_id != Channel.account_id) if account_id is not None
+                               else (other.id != Channel.id),
+                               other.hidden.is_(False)).exists())
+    if account_id is not None:
+        return owe_guide_resolve(pc for (pc,) in q.filter(
+            Channel.account_id == account_id).distinct())
+    owed = set()
+    for chunk in chunked(sorted({int(c) for c in (channel_ids or ())}), _CHUNK):
+        owed.update(pc for (pc,) in q.filter(Channel.id.in_(chunk)).distinct())
+    return owe_guide_resolve(owed)
+
+
 def provider_channels_changed(merges: dict, removed) -> None:
     """The fold's recompute merged provider channels (`merges`, {merged id: the id it
     became}) or removed some (`removed`): the guide follows. A removed channel's guide is
@@ -6261,14 +6318,7 @@ def provider_channels_changed(merges: dict, removed) -> None:
             _fold_merged(old, new)
             owing.add(new)
             folded += 1
-    for chunk in chunked(sorted(owing), _CHUNK):
-        db.session.execute(
-            update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
-            .values(guide_resolve_owed=True).execution_options(synchronize_session=False))
-    if owing:
-        from flask import g, has_request_context
-        if has_request_context():
-            g.guide_resolve_queued = True
+    owe_guide_resolve(owing)
     forget_provider_channels((removed - set(merges)) & touched)
     # A channel nobody carries any more but something still points at: no account reads a
     # source for it, so its listings would only go stale. One a lineup names keeps the guide

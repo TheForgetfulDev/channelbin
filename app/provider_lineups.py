@@ -57,7 +57,7 @@ from .database import (Account, Channel, EpgSource, LineupConversion, Provider,
                        LISTING_ORDER_LINEUP, LISTING_ORDER_OWN_LISTS)
 from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted, join_labels, plural
-from .url_utils import mask_account_urls_in_text, mask_url_path
+from .url_utils import fetch_failure_sentence, mask_account_urls_in_text, mask_url_path
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +132,10 @@ class RefreshResult(NamedTuple):
     added: int = 0
     removed: int = 0
     message: str = ''
+    #: Channels whose new guide id the lineup's guide holds no listings for yet, and that
+    #: guide: refresh_standalone() refreshes it once the lineup's own refresh has ended.
+    guide_waiting: int = 0
+    guide_source_id: Optional[int] = None
 
 
 # ── Owners ────────────────────────────────────────────────────────────────────
@@ -1212,7 +1216,8 @@ def fetch_lines(url: str, timeout: int, cfg=None) -> list:
     resp.raise_for_status()
     text = resp.content.decode('utf-8-sig', errors='replace').strip()
     if not _looks_like_m3u(text):
-        raise ValueError(f'Expected an M3U playlist from {mask_url_path(url)}, got: {text[:200]!r}')
+        raise ValueError(f'{mask_url_path(url)} did not send an M3U playlist. '
+                         f'What it sent starts: {text[:200]!r}')
     return parse_lines(_parse_m3u_as_streams(text))
 
 
@@ -1329,8 +1334,9 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
     _hide_entries(lineup)
     place(owner)
     db.session.flush()
+    guide_waiting = 0
     if guide_moved and lineup.epg_source_id:
-        _move_rekeyed_listings(owner, lineup, rekeyed, guide_moved)
+        guide_waiting = _move_rekeyed_listings(owner, lineup, rekeyed, guide_moved)
     channels = lineup.carried_count + lineup.uncarried_count
     message = (f'{counted(channels, "channel")}: {lineup.carried_count:,} on your accounts, '
                f'{lineup.uncarried_count:,} not'
@@ -1341,7 +1347,9 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
     add_event(owner, EVENT_REFRESHED, f'Lineup "{lineup.name}" refreshed. {message}',
               lineup_id=lineup.id,
               extra={'added': len(fresh), 'removed': len(dropped), 'changed': len(changed)})
-    return RefreshResult(LINEUP_REFRESH_OK, len(lines), len(fresh), len(dropped), message)
+    return RefreshResult(LINEUP_REFRESH_OK, len(lines), len(fresh), len(dropped), message,
+                         guide_waiting=guide_waiting,
+                         guide_source_id=lineup.epg_source_id if guide_waiting else None)
 
 
 def _alert_source(lineup_id: int) -> str:
@@ -1370,14 +1378,15 @@ def _update_alert(lineup_id: int) -> None:
 
 
 def _move_rekeyed_listings(owner: Owner, lineup: ProviderLineup, rekeyed: dict,
-                           lines: int) -> None:
+                           lines: int) -> int:
     """A refresh changed the guide id of `rekeyed` ({entry id: (old id, new id)}): move the
     listings of the channels those entries name now, through the guide's own mover
     (epg_sources.lineup_keys_changed()), and say in the lineup's activity what moved and
     what follows at the guide's next refresh. Only an entry that gives its channel the id it
     reads (the first not hidden, guide_keys()) changes anything; a lineup that is switched
     off names no guide id at all. After the placement, which says which channel each entry
-    names. Does not commit."""
+    names. Does not commit. Returns how many channels wait on the guide's next refresh, which
+    the refresh that called this then starts (refresh_standalone())."""
     from . import epg_sources
     from .config import load_config
     source = db.session.get(EpgSource, lineup.epg_source_id)
@@ -1411,12 +1420,17 @@ def _move_rekeyed_listings(owner: Owner, lineup: ProviderLineup, rekeyed: dict,
     if not lineup.enabled:
         detail += ' The lineup is switched off, so it names no guide id and no listings move.'
     elif later:
-        detail += f' The listings of {counted(later, "channel")} follow at the next refresh of {guide}.'
+        detail += (f' The listings of {counted(later, "channel")} follow when {guide} is '
+                   + ('refreshed. It is switched off, so nothing refreshes it.'
+                      if source is not None and not source.enabled else
+                      'refreshed. ChannelBin asks for that refresh as soon as this one has '
+                      'finished, and it waits its turn if something else is syncing.'))
     elif not done['moved']:
         detail += (f' No channel reads its guide id from those lines, or {guide} holds nothing '
                    f'for the new ids yet; its next refresh brings what there is.')
     add_event(owner, EVENT_GUIDE_IDS, detail, lineup_id=lineup.id,
               extra={'lines': lines, **done})
+    return later if lineup.enabled else 0
 
 
 def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
@@ -1436,8 +1450,11 @@ def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
     except (requests.RequestException, OSError, ValueError) as exc:
         # A fetch that failed or an answer that is no playlist: stored on the lineup and
         # alerted on, never raised into the job that asked.
-        error = mask_account_urls_in_text(f'{type(exc).__name__}: {exc}', url)
-        log.warning('Lineup %d: refresh failed: %s', lineup_id, error)
+        # The sentence is what the lineup, its alert and the Jobs tab show; the
+        # exception's own text goes to the log (dev/changelog/2153).
+        error = fetch_failure_sentence(exc, url)
+        log.warning('Lineup %d: refresh failed: %s (%s)', lineup_id, error,
+                    mask_account_urls_in_text(f'{type(exc).__name__}: {exc}', url))
     if error is not None:
         return _record_failure(lineup_id, error)
 
@@ -1497,10 +1514,11 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
             return ticket
     with _refreshing_lock:
         _refreshing.add(lineup_id)
+    result = None
     try:
         with app.app_context():
             try:
-                refresh(lineup_id, force=force)
+                result = refresh(lineup_id, force=force)
             except Exception as exc:
                 # The boundary of a background refresh: whatever stopped it after the fetch
                 # (a write that could not be made) is logged, stamped on the lineup and
@@ -1513,7 +1531,32 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
         with _refreshing_lock:
             _refreshing.discard(lineup_id)
         admission.release(ticket)
+    if result is not None and result.guide_waiting:
+        try:
+            _refresh_guide_for_new_ids(app, lineup_id, result)
+        except Exception:  # noqa: BLE001 - the boundary of a background refresh, which is done
+            log.exception('Lineup %d: its guide\'s refresh could not be started; the guide '
+                          'refreshes at its own next time', lineup_id)
     return None
+
+
+def _refresh_guide_for_new_ids(app, lineup_id: int, result: RefreshResult) -> None:
+    """A lineup's refresh gave channels guide ids its guide holds no listings for yet: refresh
+    that guide now and not at its own interval, up to 6 hours off, during which those
+    channels go on showing the old id's listings (dev/changelog/2154). Once per lineup
+    refresh that left ids waiting, after its sync ticket is back, through the one door a
+    refresh outside a sync uses: admission is asked there, and a refusal waits its turn."""
+    from .accounts import start_source_refresh
+    with app.app_context():
+        source = db.session.get(EpgSource, result.guide_source_id)
+        if source is None or not source.enabled:
+            log.info('Lineup %d: %d channel(s) wait on new guide ids, and its guide is %s, '
+                     'so nothing was refreshed', lineup_id, result.guide_waiting,
+                     'gone' if source is None else 'switched off')
+            return
+        started, message = start_source_refresh(app, source.id)
+        log.info('Lineup %d: %d channel(s) have guide ids "%s" holds no listings for yet. %s',
+                 lineup_id, result.guide_waiting, source.name, message)
 
 
 def refreshing_ids() -> frozenset:

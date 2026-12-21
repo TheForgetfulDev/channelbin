@@ -296,6 +296,13 @@ ALERT_TYPES = {
     'ACCOUNT_BECAME_LINEUP': {
         'label': 'Account became a lineup', 'severity': 'INFO',
         'desc': 'An account that only listed channels was turned into a lineup.'},
+    # An account delete a stop interrupted could not be finished at the next start
+    # (routes/accounts.py::resume_interrupted_deletes(), dev/changelog/2148). Cleared with the
+    # account's other alerts when the account goes.
+    'ACCOUNT_DELETE_INTERRUPTED': {
+        'label': 'An account delete did not finish', 'severity': 'WARN',
+        'self_clearing': True,
+        'desc': 'A delete was interrupted and the account is still here with part of its channels.'},
     'LINEUP_CONVERSION_STOPPED': {
         'label': 'Turning an account into a lineup stopped', 'severity': 'WARN',
         'self_clearing': True},

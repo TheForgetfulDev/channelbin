@@ -315,6 +315,52 @@ class RefreshTests(_Case):
         self.assertEqual(self.store(self.lu, full[:1], force=True).status, LINEUP_REFRESH_OK)
         self.assertEqual(len(self.entries(self.lu)), 1)
 
+    def test_a_fetch_nothing_answers_is_said_in_plain_words(self):
+        """dev/docs/BUGS.md 2026-12-21 (lineup refresh wording): the Jobs tab, the lineup's
+        badge and its alert showed "ConnectionError: HTTPSConnectionPool(host=..." as the
+        reason. A real fetch against a loopback port nothing listens on."""
+        self.store(self.lu, [line(10, 'Sports One')])
+        lu = db.session.get(ProviderLineup, self.lu.id)
+        lu.url = 'http://127.0.0.1:9/lists/secret-token'
+        db.session.commit()
+        with self.assertLogs('app.provider_lineups', level='WARNING') as logs:
+            result = pl.refresh(self.lu.id)
+        db.session.expire_all()
+        lu = db.session.get(ProviderLineup, self.lu.id)
+        self.assertEqual(result.status, LINEUP_REFRESH_FAILED)
+        self.assertEqual(lu.last_error, '127.0.0.1 refused the connection.')
+        self.assertIn('ConnectionError', '\n'.join(logs.output), 'the log keeps the raw text')
+        self.assertNotIn('secret-token', '\n'.join(logs.output))
+
+    def test_each_kind_of_failed_download_has_its_own_sentence(self):
+        import requests
+        from app.url_utils import fetch_failure_sentence as say
+        url = 'https://lists.example/Curated/secret-token'
+        gone = requests.Response()
+        gone.status_code = 404
+        broken = requests.Response()
+        broken.status_code = 502
+        ex = requests.exceptions
+        cases = [
+            (ex.ConnectTimeout('x'), 'lists.example did not answer in time.'),
+            (ex.ReadTimeout('x'), 'lists.example took too long to send the file.'),
+            (ex.ConnectionError('Max retries exceeded (Caused by NameResolutionError(...))'),
+             'The address of lists.example could not be found. Check the address, or the DNS '
+             'this machine uses.'),
+            (ex.ConnectionError('[Errno 111] Connection refused'),
+             'lists.example refused the connection.'),
+            (ex.ConnectionError('Max retries exceeded'), 'Could not connect to lists.example.'),
+            (ex.SSLError('bad cert'), 'The secure connection to lists.example could not be set up '
+                                      '(its certificate was not accepted).'),
+            (ex.HTTPError('404', response=gone), 'lists.example says the file is not there (HTTP 404).'),
+            (ex.HTTPError('502', response=broken), 'lists.example had an error of its own (HTTP 502).'),
+            (ex.TooManyRedirects('x'), 'lists.example kept redirecting and never sent the file.'),
+            (ValueError(f'{url} is odd'), 'https://lists.example/*** is odd.'),
+        ]
+        for exc, want in cases:
+            self.assertEqual(say(exc, url), want, type(exc).__name__)
+        self.assertEqual(say(ex.ConnectionError('down')), 'Could not connect to the server.')
+
     def test_a_failed_fetch_keeps_the_entries_says_why_and_alerts_until_a_good_one(self):
         self.store(self.lu, [line(10, 'Sports One')])
         url = db.session.get(ProviderLineup, self.lu.id).url

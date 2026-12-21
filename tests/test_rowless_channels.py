@@ -460,6 +460,22 @@ class PointerNameTests(_Rowless):
             html = self.client.get(address).get_data(as_text=True)
             self.assertIn(f'href="/channels/provider/{kids.id}"', html, address)
             self.assertIn('Kids Central', html, address)
+            # And says nothing can open it yet (dev/changelog/2146).
+            self.assertIn('>Not listed</span>', html, address)
+            self.assertIn('No IPTV subscription lists this channel right now', html, address)
+
+    def test_a_finished_recording_of_one_is_not_called_not_listed(self):
+        from app.database import REC_STATUS_COMPLETED
+        kids = self.rowless('Kids Central')
+        start = self.now - timedelta(hours=3)
+        rec = Recording(name='Cartoon block', provider_channel_id=kids.id,
+                        start_time=start, stop_time=start + timedelta(hours=1),
+                        status=REC_STATUS_COMPLETED, url='')
+        db.session.add(rec)
+        db.session.commit()
+        for address in (f'/recordings/{rec.id}', '/recordings'):
+            html = self.client.get(address).get_data(as_text=True)
+            self.assertNotIn('>Not listed</span>', html, address)
 
     def test_a_rule_s_pick_is_named_when_its_row_is_gone(self):
         from types import SimpleNamespace as Pick

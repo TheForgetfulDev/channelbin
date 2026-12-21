@@ -346,6 +346,41 @@ class ProviderOrderTests(_Rig):
         self.assertEqual(es.join_trial([self.beta], pid).trials, [], 'already on it')
 
 
+    def test_joining_keeps_a_channel_on_a_source_it_still_holds(self):
+        """dev/docs/BUGS.md 2026-12-21 (join preview): Beta leaves provider Old, whose
+        source started b2's guide, for Strong, whose first source lists b2's id and holds
+        no listings for it yet. The join stops Old's source first, which puts b2 on Beta's
+        own guide, and never moves it onto a source holding nothing: the preview said b2
+        would have no guide."""
+        pid = self._strong()
+        es.move_provider_entry(pid, self._full_entry(), -1, False)
+        # full's file lists z.test before any channel carries that id: its directory
+        # covers it and the database holds no listing of it.
+        self._import(self.full, _slots('a.test', 0, 19, 'Full') + _slots('b.test', 0, 19, 'Full')
+                     + _slots('z.test', 0, 19, 'Full'))
+        beta = db.session.get(Account, self.beta)
+        old_pid = links.create_provider('Old', [self.beta], case_sensitive=False)[0].id
+        old_src = self._url_source(beta, 'OldSrc', 2)
+        es.move_source_to_provider(old_src.id, old_pid, 24, False)
+        entry = ProviderEpgOrder.query.filter_by(source_id=old_src.id).one().id
+        es.move_provider_entry(old_pid, entry, -1, False)
+        b2 = seed.make_channel(beta, stream_id=102, name='B2', epg_channel_id='z.test').id
+        db.session.commit()
+        self._import(self.bg, _slots('b.test', 0, 9, 'BGuide') + _slots('z.test', 0, 9, 'BGuide'))
+        self._import(old_src.id, _slots('z.test', 0, 9, 'Old'))
+        self.assertEqual(self._state([b2])[0][b2], old_src.id, 'the fixture: Old starts b2')
+        self.assertEqual(
+            EpgAlternateEntry.query.filter_by(provider_channel_id=pc(b2), source_id=self.full).count()
+            + EPGEntry.query.filter_by(provider_channel_id=pc(b2), source_id=self.full).count(),
+            0, 'the fixture: nothing of full is held for b2')
+        trial = es.join_trial([self.beta], pid)
+        p = self._assert_predicts(
+            trial, lambda: links.move_account_provider(self.beta, pid, False),
+            self.channels + [b2])
+        self.assertEqual(p.changes.get((old_src.id, self.bg)), 1, 'b2 stays on its own guide')
+        self.assertEqual(p.lost, 0)
+
+
 class DeleteSourceTests(_OneAccount):
     """Deleting a source: its dialog shows the dry run's counts, its listings go a span of ids
     per transaction, and it runs under the EPG-change admission kind (dev/docs/BUGS.md

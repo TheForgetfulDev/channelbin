@@ -573,8 +573,23 @@ def create_app(config_overrides=None, start_scheduler=True):
         init_scheduler(app)
         from .readiness import start_gpu_trial_at_startup
         start_gpu_trial_at_startup(app, cfg)
+        _resume_account_deletes(app)
 
     return app
+
+
+def _resume_account_deletes(app):
+    """An account delete a stop interrupted is finished on a thread of its own
+    (routes/accounts.py::resume_interrupted_deletes(), dev/changelog/2148). No thread when
+    none is owed, which is every ordinary start."""
+    from .migrations import pending_obligations
+    from .routes.accounts import _DELETE_OBLIGATION, resume_interrupted_deletes
+    with app.app_context():
+        owed = pending_obligations(_DELETE_OBLIGATION)
+    if owed:
+        import threading
+        threading.Thread(target=resume_interrupted_deletes, args=(app,), daemon=True,
+                         name='resume-account-deletes').start()
 
 
 def _resolve_secret_key(cfg):

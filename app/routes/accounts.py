@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, current_app,
                    abort, jsonify)
 
-from .. import admission, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
+from .. import admission, long_jobs, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
 from ..long_jobs import long_job
 from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
                         coerce_normalization_mode, global_normalization_mode,
@@ -17,7 +17,7 @@ from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_M
                         start_source_refresh, sync_signature, update_source_expiry_alerts,
                         update_source_stale_alert)
 from .. import account_expiry, account_stats_view, lineup_conversion
-from ..fmt_utils import iso_or_none, join_labels, plural
+from ..fmt_utils import counted, iso_or_none, join_labels, plural
 from ..account_links import (add_host, add_login, add_login_host, configured_seats,
                              copy_account_hosts_to_login, delete_hosts_for_account,
                              delete_logins_for_account, host_list, hosts_all_off,
@@ -34,7 +34,7 @@ from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without
 from ..channel_search import GROUP_ANY, OTHER_NEW, OTHER_REMOVED
 from ..config import load_config, config_default
 from ..alerts import mark_cleared
-from ..database import (Account, AccountBlock, AccountHost, Alert, AccountLogin, AccountStatDay,
+from ..database import (Account, AccountBlock, ChannelGroup, AccountHost, Alert, AccountLogin, AccountStatDay,
                         AccountStatLoginDay, Channel, LineupConversion, Login, Provider,
                         AccountSyncLog, ChannelGroupMember, ChannelTest, EpgSource,
                         EpgSourceSubscription,
@@ -57,7 +57,7 @@ from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REAL_SCHEDULE_MIN_TITLES, 
                            delete_sources_for_account, delete_url_source,
                            ensure_provider_source, foreign_guided_channels, foreign_readers, has_directory,
                            forget_reader, ignore_shared_id, move_source, name_match_review,
-                           propose_again, shared_ids,
+                           owe_resolve_for_shared_rows, propose_again, shared_ids,
                            refresh_busy_message, refreshing_source_names, reject_name_matches,
                            rejected_name_matches, reresolve_channels, subscriber_ids,
                            stop_using_source, subscribe_to_source, update_url_source,
@@ -1264,6 +1264,178 @@ def _sync_still_running_message(account_id):
             'delete again in a minute.')
 
 
+#: The ledger name of an account delete that has begun taking channels (migrations.
+#: register_obligation()): `account_delete.<account id>`. Account ids are never re-issued.
+_DELETE_OBLIGATION = 'account_delete.'
+
+
+def _finish_delete_obligation(account_id) -> None:
+    """Clear the record that this account's delete began, in the caller's commit. Nothing
+    to clear for a delete that took no channel a chunk at a time (an account with none, a
+    conversion's): on a database that never registered one the ledger may not exist."""
+    from ..migrations import finish_obligation, obligation_pending
+    name = f'{_DELETE_OBLIGATION}{account_id}'
+    if obligation_pending(name):
+        finish_obligation(name)
+
+
+#: One account delete at a time in this process: the page's and the start-up resume's would
+#: otherwise each count the other's rows as still to go.
+_delete_lock = threading.Lock()
+
+
+class _StartedRecording(Exception):
+    """A recording started on a row an account delete had yet to take; its message is the
+    refusal."""
+
+
+def _delete_channels_in_chunks(account_id, channel_ids, cfg) -> None:
+    """Every channel of an account that is being deleted, a chunk to a commit, by the
+    teardown the missing-channel delete uses (routes/channels.py::delete_channel_chunk()).
+    The account row and everything else it owns go afterward, in the caller's own unit.
+
+    That the delete began is recorded before the first chunk and cleared in the commit that
+    takes the account, so a stop in between is found at the next start and finished there
+    (resume_interrupted_deletes()): what is left to do is every channel the account still
+    has, read again each time, never inferred from what a chunk left behind."""
+    from ..migrations import register_obligation
+    from .channels import _chain_ordered, delete_channel_chunk
+    if not channel_ids:
+        return
+
+    @retry_on_locked()
+    def _note_started_and_commit():
+        register_obligation(f'{_DELETE_OBLIGATION}{account_id}')
+        db.session.commit()
+
+    _note_started_and_commit()
+    name = db.session.query(Account.name).filter(Account.id == account_id).scalar()
+    reason = f'its last account, "{name}", was deleted'
+    chunks = _chain_ordered(sorted(channel_ids))
+    db.session.rollback()   # the reads above hold no snapshot across the chunks
+    total = len(channel_ids)
+    long_jobs.report(done=0, total=total, text='deleting its channels')
+
+    @retry_on_locked()
+    def _delete_chunk_and_commit(chunk, still_going):
+        pips, shots, logos = set(), [], []
+        now_ids = [cid for (cid,) in db.session.query(Channel.id).filter(
+            Channel.id.in_(chunk), Channel.account_id == account_id)]
+        if now_ids:
+            # Asked again for each chunk, in the unit that deletes it: the commits between
+            # chunks are what let a recording start on a row this delete has yet to take.
+            capturing = _capturing_message(account_id, now_ids)
+            if capturing:
+                db.session.rollback()
+                raise _StartedRecording(capturing)
+            # Files are not rows: read while the rows are here, unlinked once they are gone.
+            logos = [p for (p,) in db.session.query(Channel.logo_cache_path).filter(
+                Channel.id.in_(now_ids), Channel.logo_cache_path.isnot(None))]
+            _unlinked, shots = delete_channel_chunk(now_ids, still_going, cfg, pips,
+                                                    member_reason=reason, certain=True)
+        db.session.commit()
+        return pips, shots, logos
+
+    from ..recorder import delete_files
+    remaining = set(channel_ids)
+    done = 0
+    try:
+        for chunk in chunks:
+            pips, shots, logos = _delete_chunk_and_commit(chunk, set(remaining))
+            # Each chunk's own leftovers go with it, so a delete that stops partway leaves
+            # no file or picture behind for the chunks it finished.
+            delete_files(shots)
+            delete_cached_logos(logos)
+            pip_channels.refresh_detached(pips, 'channel')
+            remaining.difference_update(chunk)
+            done += len(chunk)
+            long_jobs.report(done=done, total=total)
+    except BaseException:
+        # A chunk that failed on anything but a lock left its transaction open with part of
+        # its deletes in it: never let a later commit take half a chunk.
+        db.session.rollback()
+        raise
+    long_jobs.report(text='deleting the account')
+
+
+def resume_interrupted_deletes(app) -> int:
+    """Finish every account delete a stop interrupted after it began taking channels, and
+    say so. Called at start-up, on a thread of its own once the scheduler is up: a large
+    account's channels take minutes and nothing waits on them. Returns how many it found."""
+    from ..migrations import pending_obligations
+    with app.app_context():
+        owed = pending_obligations(_DELETE_OBLIGATION)
+        for entry in owed:
+            try:
+                account_id = int(entry[len(_DELETE_OBLIGATION):])
+            except ValueError:
+                app.logger.warning('Account delete: the ledger entry %r names no account '
+                                   'and is left as it is', entry)
+                continue
+            name = db.session.query(Account.name).filter(Account.id == account_id).scalar()
+            left = Channel.query.filter_by(account_id=account_id).count()
+            app.logger.warning(
+                'Account delete: the delete of %s was interrupted before it finished '
+                '(%d of its channels are still here). Finishing it now.',
+                f'"{name}"' if name else f'account {account_id}', left)
+            label = f'"{name}"' if name else f'account {account_id}'
+            deleted, why = _delete_account_and_jobs(account_id)
+            if not deleted:
+                app.logger.warning(
+                    'Account delete: the interrupted delete of %s could not be finished: '
+                    '%s It is tried again at the next start, or delete the account again '
+                    'from its page.', label, why)
+                # Standing until the account goes, which clears every alert of its own.
+                from ..alerts import create_alert
+                source = f'account:{account_id}:delete'
+                if Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED', source=source,
+                                         dismissed_at=None).first() is None:
+                    create_alert(
+                        'ACCOUNT_DELETE_INTERRUPTED', title=f'The delete of {label} did not finish',
+                        body=(f'ChannelBin stopped while it was deleting {label}, with {left:,} of '
+                              f'its channels still here, and could not finish the delete at this '
+                              f'start: {why} Until it is deleted, a sync of the account brings '
+                              f'its channels back. Delete the account again from its page.'),
+                        source=source)
+                continue
+            # A group the stopped run took members from was read by that run alone: every
+            # group in the TV Guide is asked instead.
+            report_orphaned_guide_groups(
+                [gid for (gid,) in db.session.query(ChannelGroup.id).filter(
+                    ChannelGroup.in_guide.is_(True))],
+                cause=f'The channels it could record from belonged to the deleted account {label}.')
+        if owed:
+            # What the deletes owe is settled at the end of a request; this is none.
+            from ..health_recompute import settle_stream_changes
+            from ..epg_sources import settle_owed_guides
+            settle_stream_changes()
+            settle_owed_guides()
+        return len(owed)
+
+
+def _capturing_message(account_id, channel_ids=None):
+    """Why a delete is refused over a recording that has started on one of the account's
+    channels (or on one of `channel_ids`, a chunk of them), or None. A recording still to start does not refuse it: it is of its provider
+    channel and moves to another account's row of it (recording_copies.repoint_from_deleted()),
+    or waits for one to list the channel. One that has started holds the row it is on, its
+    seat and its segments, and tearing the row out would leave it naming a channel that is
+    gone (dev/changelog/2147)."""
+    from ..database import CHANNEL_NEEDING_STATUSES, REC_STATUS_SCHEDULED, Recording
+    started = [s for s in CHANNEL_NEEDING_STATUSES if s != REC_STATUS_SCHEDULED]
+    q = (db.session.query(Recording.name, Channel.name)
+         .join(Channel, Channel.id == Recording.channel_id)
+         .filter(Channel.account_id == account_id, Recording.status.in_(started)))
+    if channel_ids is not None:
+        q = q.filter(Recording.channel_id.in_(list(channel_ids)))
+    rows = q.order_by(Recording.id).all()
+    if not rows:
+        return None
+    rec_name, channel_name = rows[0]
+    more = f' and {counted(len(rows) - 1, "other recording")}' if len(rows) > 1 else ''
+    return (f'"{rec_name}"{more} is recording from this account right now ("{channel_name}"). '
+            'Stop the recording or wait for it to finish, then delete the account.')
+
+
 def _delete_account_and_jobs(account_id, handing_on=None):
     """Delete an account and everything the create path scheduled for it.
 
@@ -1283,12 +1455,26 @@ def _delete_account_and_jobs(account_id, handing_on=None):
     lineup: its rows' history goes to the rows that stay before anything is torn down, a
     group's channel only it had stays in its group, and the conversion's next step is stamped
     in the delete's own commit. Everything else goes exactly as for any account."""
+    if not _delete_lock.acquire(blocking=False):
+        return False, 'An account is being deleted right now. Try again once that has finished.'
+    try:
+        return _delete_account_and_jobs_locked(account_id, handing_on)
+    finally:
+        _delete_lock.release()
+
+
+def _delete_account_and_jobs_locked(account_id, handing_on):
+    """_delete_account_and_jobs() once it holds the one-delete-at-a-time lock."""
     from ..accounts import stop_sync_and_wait
     from ..scheduler import get_scheduler, remove_job_if_exists, sync_retry_job_id
 
     if not stop_sync_and_wait(account_id, 'Cancelled by account delete',
                               _SYNC_STOP_TIMEOUT_SECONDS):
         return False, _sync_still_running_message(account_id)
+
+    capturing = _capturing_message(account_id)
+    if capturing:
+        return False, capturing
 
     # A source refresh has no stop signal to send, and one left running would go on writing
     # rows for sources the delete below removes - refused, like a sync that will not stop.
@@ -1368,13 +1554,32 @@ def _delete_account_and_jobs(account_id, handing_on=None):
 
     pip_rows = set()
     lineups_gone = []
+    had_channels = bool(channel_ids)
+    if handing_on is None:
+        # The channels go first, a chunk to a commit, so no transaction here holds the write
+        # lock for long and a recording or the scheduler gets its writes in between
+        # (dev/changelog/2148). A conversion's delete keeps the one unit: what it hands on is
+        # counted while every row is still there.
+        try:
+            _delete_channels_in_chunks(account_id, channel_ids, cfg)
+        except _StartedRecording as exc:
+            return False, (f'{exc} The channels deleted so far stay deleted, and the delete '
+                           'picks up where it stopped when you delete the account again.')
+        channel_ids = [cid for (cid,) in db.session.query(Channel.id).filter(
+            Channel.account_id == account_id).all()]
+        # Each chunk unlinked its own files.
+        cached_paths, screenshot_paths = [], []
+    detached = set(pip_rows)
 
     @retry_on_locked()
     def _delete():
         pip_rows.clear()    # a retried attempt names only what it deleted
+        pip_rows.update(detached)
         lineups_gone.clear()
         account = db.session.get(Account, account_id)
         if account is None:
+            _finish_delete_obligation(account_id)
+            db.session.commit()
             return None
         name = account.name
         if handing_on is not None:
@@ -1407,6 +1612,11 @@ def _delete_account_and_jobs(account_id, handing_on=None):
         # never re-issued, so every `account:<id>:` source is this account's (dev/changelog/1732).
         mark_cleared(Alert.query.filter(Alert.source.like(f'account:{account_id}:%'),
                                         Alert.dismissed_at.is_(None)).all())
+        # The delete finishing is that alert's own end, so it is named here though the
+        # statement above already takes it with the account's others.
+        mark_cleared(Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED',
+                                           source=f'account:{account_id}:delete',
+                                           dismissed_at=None).all())
         # A replacement link naming one of these channels re-homes the history it counted
         # before the cascade takes it (dev/docs/DESIGN-channel-successors.md section 7).
         from ..channel_successors import before_channel_delete
@@ -1432,6 +1642,9 @@ def _delete_account_and_jobs(account_id, handing_on=None):
         from ..health_recompute import keep_stream_history
         keep_stream_history(account_id=account.id)
         duplicate_streams.queue_rescores_for_deleted(account_id=account.id)
+        # A stream another account still shows keeps its guide, chosen again without this
+        # account's rows and sources once the delete has committed (dev/changelog/2144).
+        owe_resolve_for_shared_rows(account_id=account.id)
         db.session.delete(account)
         # A deleted channel may have been the copy its cluster kept; without this the
         # copies on other accounts stay folded behind a row that no longer exists.
@@ -1445,6 +1658,7 @@ def _delete_account_and_jobs(account_id, handing_on=None):
         duplicate_streams.recompute(cfg)
         if handing_on is not None:
             handing_on.after()
+        _finish_delete_obligation(account_id)
         db.session.commit()
         return name
 
@@ -1455,7 +1669,7 @@ def _delete_account_and_jobs(account_id, handing_on=None):
         current_app.logger.info('Account %s: its %s %s went with it', account_id,
                  plural(len(lineups_gone), 'lineup'),
                  join_labels([f'"{n}"' for _id, n in lineups_gone]))
-    if channel_ids:
+    if had_channels:
         # Its channels leave every rule that matched them (dev/changelog/1291).
         channel_hiding.refresh_rule_stats_and_commit()
     for sid in owned_source_ids:

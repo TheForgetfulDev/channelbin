@@ -310,6 +310,34 @@ def obligation_pending(name: str) -> bool:
     return row is not None and row[0] is None
 
 
+def register_obligation(name: str):
+    """Record that `name` is owed, through the ORM's connection, for phased work that is not
+    a migration step's (an account's delete, which commits its channels a chunk at a time,
+    dev/changelog/2148). A name already there is opened again. Executes; does NOT commit:
+    the caller commits it before the work's first write, so the only state a stop can leave
+    is an obligation with work still to do."""
+    from sqlalchemy import text
+    db.session.execute(text(_BACKFILL_LEDGER_DDL))
+    db.session.execute(
+        text('INSERT INTO migration_backfills (name, registered_at) VALUES (:n, :t) '
+             'ON CONFLICT(name) DO UPDATE SET completed_at = NULL'),
+        {'n': name, 't': _utc_stamp()})
+
+
+def pending_obligations(prefix: str) -> list:
+    """The names starting with `prefix` that are registered and not finished, in name
+    order. Nothing for a database that has no ledger yet."""
+    from sqlalchemy import text
+    present = db.session.execute(text(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_backfills'"
+    )).fetchone()
+    if present is None:
+        return []
+    return [n for (n,) in db.session.execute(
+        text('SELECT name FROM migration_backfills WHERE completed_at IS NULL '
+             'AND name LIKE :p ORDER BY name'), {'p': prefix.replace('%', '') + '%'})]
+
+
 def finish_obligation(name: str):
     """Mark `name` discharged. Executes; does NOT commit - the caller owns the commit so the
     work and its completion stamp land as one retry_on_locked unit."""
@@ -6330,6 +6358,57 @@ def _m189_sports_sources(conn, cur):
     conn.commit()
 
 
+#: Statuses in which a recording still needs its channel row, as they stood at migration
+#: 193 (database.CHANNEL_NEEDING_STATUSES): its link, its segments' and its rule pick's are
+#: left alone.
+_M193_LIVE = "('SCHEDULED', 'IN_PROGRESS', 'PAUSED', 'RETRYING', 'CONCATENATING', 'ANALYZING')"
+
+#: (table, what happens to a row naming a channels.id no row has, an extra condition).
+_M193_REPAIRS = (
+    ('recordings', 'null', f'status NOT IN {_M193_LIVE}'),
+    ('recording_segments', 'null',
+     f'recording_id NOT IN (SELECT id FROM recordings WHERE status IN {_M193_LIVE})'),
+    ('channel_group_events', 'null', None),
+    ('rule_matches', 'null',
+     f'(recording_id IS NULL OR recording_id NOT IN '
+     f'(SELECT id FROM recordings WHERE status IN {_M193_LIVE}))'),
+    ('output_feed_plays', 'null', None),
+    ('output_feed_play_stretches', 'null', None),
+    ('epg_scan_schedule_channels', 'delete', None),
+)
+
+
+def _m193_rows_naming_gone_channels(conn, cur):
+    """History rows that still name a channels.id no channel has (dev/changelog/2147). A
+    channel's delete has cleared its id from these columns since dev/changelog/1569 and
+    1594 (database.detach_channel_references()); rows written before them kept it, and
+    channels.id is re-issued, so such a row reads as the next channel given that id. Each
+    column loses the id where no channels row holds it, by the rule the delete itself
+    applies: a link is set NULL and the row keeps its own text, a similarity-scan row is
+    deleted, and a recording still to finish, its segments and its rule pick are left. An
+    id that was already re-issued cannot be told from a true link and stays.
+
+    Every statement asks the tables as they are, so the step re-runs from the top; what it
+    changed is logged per table."""
+    tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'channels' not in tables:
+        return
+    for table, action, extra in _M193_REPAIRS:
+        if table not in tables or not _has_column(cur, table, 'channel_id'):
+            continue
+        where = ('channel_id IS NOT NULL AND channel_id NOT IN (SELECT id FROM channels)'
+                 + (f' AND {extra}' if extra else ''))
+        if action == 'delete':
+            cur.execute(f'DELETE FROM {table} WHERE {where}')
+        else:
+            cur.execute(f'UPDATE {table} SET channel_id = NULL WHERE {where}')
+        if cur.rowcount:
+            log.info('Migration 193: %d row(s) of %s named a channel that no longer exists; %s',
+                     cur.rowcount, table,
+                     'deleted' if action == 'delete' else 'the link was cleared and the row kept')
+    conn.commit()
+
+
 def _m192_channel_catchup(conn, cur):
     """channels.catchup + catchup_days: what each account's feed says about the channel's
     archive of past programs (app/catchup.py, dev/changelog/2121). Two nullable columns and
@@ -6906,6 +6985,8 @@ SCHEMA_MIGRATIONS = [
     (191, 'sports_events.found_by + found_via: how each game was first found', _m191_sports_found_by),
     (192, 'channels.catchup + catchup_days: what each account\'s feed says about the channel\'s '
           'archive of past programs', _m192_channel_catchup),
+    (193, 'history rows naming a channel id no channel has lose the id',
+     _m193_rows_naming_gone_channels),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

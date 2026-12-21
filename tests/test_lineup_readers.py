@@ -288,6 +288,26 @@ class NamedRowTests(_Case):
         self.assertIn('Lineup: Curated', page)
 
 
+    def test_a_group_s_row_wears_the_lineup_s_logo_for_the_channel_serving_it(self):
+        """dev/docs/BUGS.md 2026-12-21 (a group's logo): a group's row in the TV Guide and
+        in the Channels search drew the serving channel's own logo, so a channel its
+        account gives no logo had none on the group's row, and a replaced lineup logo kept
+        the old address."""
+        import zlib
+        from app.channel_search_rows import GROUP_ROW
+        lead = self.lead()
+        self.assertFalse(lead.logo_url, 'the fixture: its account gives it no logo')
+        group = seed.make_group(name='Sports group', members=[lead], in_guide=True)
+        db.session.commit()
+        want = f'/api/channels/{lead.id}/logo?v={zlib.crc32(b"http://l.example/1.png"):08x}'
+        self.assertIn(want, self.client.get('/guide').get_data(as_text=True))
+        state = SearchState(standing=SHOW_ALL)
+        ctx = SearchContext.build()
+        rows = [r for r in build_rows(search(state, ctx), state, ctx)
+                if r.get('kind') == GROUP_ROW and r['id'] == group.id]
+        self.assertEqual([r['logo_url'] for r in rows], [want])
+
+
 class CategoryTests(_Case):
 
     def setUp(self):
@@ -501,7 +521,61 @@ class GuideIdTests(_Case):
         said = [e.detail for e in ProviderLineupEvent.query.filter_by(kind=pl.EVENT_GUIDE_IDS)]
         self.assertEqual(len(said), 1)
         self.assertIn('The listings of 1 channel moved to the new id at once.', said[0])
-        self.assertNotIn('follow at the next refresh', said[0])
+        self.assertNotIn('follow when', said[0])
+
+    def _rekeyed_lineup(self):
+        self.channel(self.alpha, 10, 'Alpha Ten')
+        self.fold()
+        source = make_epg_source(self.alpha, kind='url', url='http://g.example/x.xml')
+        source.owner_account_id, source.owner_provider_id = None, self.northwind.id
+        db.session.commit()
+        lu = self.lineup([line(10, 'Sports One', guide_id='one.us')], epg_source_id=source.id)
+        return lu.id, source.id
+
+    def test_ids_the_guide_holds_nothing_for_start_its_refresh_once_the_ticket_is_back(self):
+        """dev/changelog/2154: the new id's listings are not here, so the lineup's guide is
+        refreshed now instead of up to 6 hours later, after the lineup's refresh has given
+        its sync ticket back, and the lineup's activity says so."""
+        from app import accounts, admission
+        lu_id, source_id = self._rekeyed_lineup()
+        held = []
+
+        def start(app, sid, force=False):
+            held.append((sid, admission.KIND_SYNC in admission.active_kinds()))
+            return True, 'Refreshing now.'
+
+        with mock.patch.object(pl, 'fetch_lines',
+                               return_value=[line(10, 'Sports One', guide_id='sports.one.us')]), \
+                mock.patch.object(accounts, 'start_source_refresh', side_effect=start):
+            pl.refresh_standalone(self.t.app, lu_id)
+        self.assertEqual(held, [(source_id, False)])
+        said = [e.detail for e in ProviderLineupEvent.query.filter_by(kind=pl.EVENT_GUIDE_IDS)]
+        self.assertIn('The listings of 1 channel follow when', said[0])
+        self.assertIn('ChannelBin asks for that refresh as soon as this one has finished', said[0])
+
+    def test_a_refresh_that_leaves_no_id_waiting_refreshes_no_guide(self):
+        from app import accounts
+        lu_id, _source_id = self._rekeyed_lineup()
+        moved = {'moved': 1, 'waiting': 0, 'left': 0}
+        with mock.patch.object(pl, 'fetch_lines',
+                               return_value=[line(10, 'Sports One', guide_id='sports.one.us')]), \
+                mock.patch.object(es, 'lineup_keys_changed', return_value=moved), \
+                mock.patch.object(accounts, 'start_source_refresh') as start:
+            pl.refresh_standalone(self.t.app, lu_id)
+            pl.refresh_standalone(self.t.app, lu_id)   # and one that changes no id at all
+        start.assert_not_called()
+
+    def test_a_guide_that_is_switched_off_is_not_refreshed(self):
+        from app import accounts
+        from app.database import EpgSource
+        lu_id, source_id = self._rekeyed_lineup()
+        db.session.get(EpgSource, source_id).enabled = False
+        db.session.commit()
+        with mock.patch.object(pl, 'fetch_lines',
+                               return_value=[line(10, 'Sports One', guide_id='sports.one.us')]), \
+                mock.patch.object(accounts, 'start_source_refresh') as start:
+            pl.refresh_standalone(self.t.app, lu_id)
+        start.assert_not_called()
 
     def test_a_line_whose_id_the_channel_does_not_read_moves_nothing(self):
         self.channel(self.alpha, 10, 'Alpha Ten')

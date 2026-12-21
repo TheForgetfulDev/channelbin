@@ -356,6 +356,12 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
         stmt.returning(Channel.id).execution_options(synchronize_session=False))]
     changed = len(moved)
     purge_hidden_epg(scope_terms)
+    if moved:
+        # A stream another row still shows keeps its guide, and that guide is resolved from
+        # the rows that are visible: it is chosen again once this has committed
+        # (dev/changelog/2144).
+        from . import epg_sources
+        epg_sources.owe_resolve_for_shared_rows(moved)
     # `hidden` is the top rung of the duplicate keep rule, and this bulk write is one the
     # session's after-flush re-rank never sees. A scoped pass re-ranks its own channels'
     # clusters. A whole-table pass re-ranks the clusters of the rows whose answer moved, an
@@ -408,6 +414,24 @@ def refresh_hidden_channel_counts(account_ids=None) -> None:
     db.session.execute(stmt.execution_options(synchronize_session=False))
 
 
+def fold_changed(stats: dict) -> int:
+    """Ask the hide pass again about the rows provider_channels.assign() just moved onto, or
+    off, a stream a channel group holds (`stats`, its return). Membership protects every
+    account's row of a member's stream and is asked through the provider channel, which a
+    row a sync inserted does not name until the fold has run - after the sync's own hide
+    pass (dev/changelog/2145). Called by duplicate_streams.recompute() in its transaction;
+    no commit. Returns how many rows were asked about."""
+    moved = stats.get('moved_rows') or {}
+    if not moved:
+        return 0
+    held = set(db.session.execute(
+        select(ChannelGroupMember.provider_channel_id).distinct()).scalars())
+    rows = [cid for cid, (old, new) in moved.items() if old in held or new in held]
+    if rows:
+        recompute(rows)
+    return len(rows)
+
+
 def purge_hidden_epg(scope_terms=()) -> int:
     """Delete the EPG entries of the provider channels that have no visible row right now.
     Returns the row count.
@@ -435,8 +459,8 @@ def purge_hidden_epg(scope_terms=()) -> int:
     # A guide is its provider channel's (dev/changelog/2039), so it goes only when no row
     # of the stream is visible any more: hiding one account's copy of a channel another
     # account still shows deletes nothing. A channel that keeps a visible row keeps its
-    # guide as it is; the hidden row stops bringing its sources and its id at the next
-    # import of any source the channel reads.
+    # guide, chosen again from the rows still visible once the pass has committed
+    # (recompute() owes it, dev/changelog/2144).
     shown = aliased(Channel)
     dark = select(Channel.provider_channel_id).where(
         Channel.hidden.is_(True), Channel.provider_channel_id.isnot(None),
@@ -510,6 +534,16 @@ def materialize(label: str, channel_ids=None, account_id=None,
 
         rows = _recompute_and_commit()
         refresh_rule_stats_and_commit()
+        from sqlalchemy.exc import SQLAlchemyError
+        from . import epg_sources
+        try:
+            epg_sources.settle_owed_guides()
+        except SQLAlchemyError:
+            # The pass itself is committed. The guides stay owed and the next import or
+            # start chooses them.
+            db.session.rollback()
+            log.warning('Hide rules: the guides of streams a row was hidden on or shown on '
+                        'again could not be chosen again now and stay owed', exc_info=True)
         return MaterializeResult(granted=True, rows=rows)
     finally:
         admission.release(ticket)
