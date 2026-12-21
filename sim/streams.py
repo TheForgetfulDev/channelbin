@@ -41,17 +41,32 @@ placeholder clip or another loop, or arm a silence or a close on its connection.
 connection plays, it reads its channel's faults on every piece and applies them by channel
 time: video withheld, timestamps moved, another pace, lumps at the live edge. A 302 to a play
 URL is never faulted.
+
+A channel the backend keeps an archive for (`archive_days()`) also answers a catch-up read, as
+four real providers did (dev/changelog/2122, DESIGN-catch-up.md): the path form
+`/timeshift/<user>/<pass>/<minutes>/<YYYY-MM-DD:HH-MM>/<id>.ts` and the php form
+`/streaming/timeshift.php?username=&password=&stream=&start=&duration=` (`archive_path()` turns
+the second into the first), each answered with one 302 to a play URL on a stream host. The
+start is read in the backend's own time zone. The play URL answers a file: the channel as it
+aired from the cut point at or before the start, for the minutes asked, cut a few seconds
+behind live when it reaches the present, its length given, sent at the archive's speed. Before
+the window, or for a channel with no archive, it is a 404 with an empty text/html body. Its
+seat stays counted for the archive's `release_hold_seconds` after it closes, whatever the
+backend's over-limit policy. Assumed, never read on a real provider: a HEAD (the length, no
+seat), the `.m3u8` spelling answered as the `.ts` one, and a 404 or empty answer holding no
+seat (a real one was let go 18-29 s later).
 """
 import datetime as _dt
 import math
 import re
 import threading
 import time
+import zoneinfo
 from dataclasses import dataclass, field
 
 from .content import PROFILES, RADIO_PROFILE, ContentError, profile_for_format
-from .faults import (FORM_HLS_MASTER, FORM_HLS_PLAYLIST, FORM_HLS_SEGMENT, FORM_RADIO, FORM_TS,
-                     STAGE_REDIRECT, STAGE_SERVE, drifted_credentials)
+from .faults import (FORM_ARCHIVE, FORM_HLS_MASTER, FORM_HLS_PLAYLIST, FORM_HLS_SEGMENT,
+                     FORM_RADIO, FORM_TS, STAGE_REDIRECT, STAGE_SERVE, drifted_credentials)
 from .lineup import KIND_LIVE, KIND_NO_ID, KIND_RADIO, BackendChannel, channel_label
 from .mp3 import SAMPLES_PER_FRAME
 from .rand import derive
@@ -81,6 +96,13 @@ _RADIO_RX = re.compile(r'^/radio/(?P<slug>[a-z0-9-]+)\.mp3$')
 _TP_HLS_RX = re.compile(r'^/hls/(?P<slug>[a-z0-9-]+)/(?:index\.m3u8|(?P<variant>v\d)/'
                         r'(?:index\.m3u8|(?P<seq>\d+)\.ts))$')
 _VOD_RX = re.compile(r'^/(?:movie|series)/')
+_ARCHIVE_RX = re.compile(r'^/timeshift/(?P<user>[^/]+)/(?P<password>[^/]+)/(?P<minutes>\d+)/'
+                         r'(?P<start>[^/]+)/(?P<sid>\d+)(?:\.(?:ts|m3u8))?$')
+_ARCHIVE_PLAY_RX = re.compile(r'^/archive/play/(?P<token>[0-9a-f]{16})/(?P<sid>\d+)\.ts$')
+ARCHIVE_PHP = '/streaming/timeshift.php'
+# A read reaching into the present ends this far behind live: "a few seconds" (measured,
+# dev/changelog/2122; the number itself is assumed).
+ARCHIVE_LIVE_LAG_SECONDS = 5.0
 _RANGE_RX = re.compile(r'^\s*bytes=(?P<start>\d+)-\d*\s*$')
 
 
@@ -104,7 +126,41 @@ class ChannelClock:
 def is_stream_path(path: str) -> bool:
     """A path a panel's own host answers as a stream rather than as a panel endpoint."""
     return bool(_CRED_RX.match(path) or _PLAY_RX.match(path) or _SEGMENT_RX.match(path)
-                or _VOD_RX.match(path))
+                or _VOD_RX.match(path) or _ARCHIVE_RX.match(path)
+                or _ARCHIVE_PLAY_RX.match(path))
+
+
+def archive_path(path: str, query: dict) -> str:
+    """The php spelling of an archive read as the path spelling, which the headend answers;
+    any other request, or a php one missing a parameter, unchanged. Both spellings gave the
+    same program on every channel measured (dev/changelog/2122)."""
+    if path != ARCHIVE_PHP:
+        return path
+    keys = ('username', 'password', 'duration', 'start', 'stream')
+    if any(not query.get(k) or '/' in query[k] for k in keys):
+        return path
+    return '/timeshift/{username}/{password}/{duration}/{start}/{stream}.ts'.format(**query)
+
+
+def archive_days(seed: int, spec, ch) -> int:
+    """How many days back the backend keeps `ch`, 0 for none: `share` of its live channels,
+    fixed by the seed, keep the archive's `days`."""
+    share = spec.archive.share
+    if ch.kind != KIND_LIVE or share <= 0:
+        return 0
+    return spec.archive.days if derive(seed, 'archive', spec.name, ch.stream_id) / 2.0 ** 64 \
+        < share else 0
+
+
+def archive_start_ns(start: str, timezone: str) -> int | None:
+    """An archive start, `YYYY-MM-DD:HH-MM` on the provider's own clock, as channel time
+    (nanoseconds since the epoch, UTC); None when it is not that shape."""
+    try:
+        local = _dt.datetime.strptime(start, '%Y-%m-%d:%H-%M')
+    except ValueError:
+        return None
+    utc = local.replace(tzinfo=zoneinfo.ZoneInfo(timezone)).astimezone(_dt.timezone.utc)
+    return epoch_ns(utc.replace(tzinfo=None))
 
 
 # --- one channel's timing on one loop ---------------------------------------------------------
@@ -400,6 +456,83 @@ class ClipConnection:
             self.seat.release()
 
 
+class ArchiveConnection:
+    """A catch-up read: the channel's own stream from the cut point at or before `start_ns`
+    up to `end_ns`, as it aired, so a test can hold it against what a live read of the same
+    moment got. It is a file - its length is known before the first byte - sent at up to `speed`
+    times real time and then ended (dev/changelog/2122). A client reading slower simply reads
+    slower. `jump` is an archive_timestamp_jump fault: from `at_seconds` into the file every
+    timestamp moves by `seconds`, which changes no byte count."""
+
+    def __init__(self, loop, feed: Feed, start_ns: int, end_ns: int, speed: float, seat=None,
+                 jump=None):
+        self.timing = TsTiming(loop, feed)
+        self.loop = loop
+        self.seat = seat
+        self.speed = speed
+        s0 = self.timing.send_time(start_ns)
+        self.g = self.first = loop.cut_packet(max(loop.cuts_through(s0) - 1, 0))
+        self.g_end = max(self.first, loop.packets_through(self.timing.send_time(end_ns)))
+        self.length = (self.g_end - self.first) * TS
+        self.jump_at, self.jump90 = self.g_end, 0
+        if jump is not None:
+            p = jump.params
+            self.jump_at = min(self.g_end, loop.packets_through(
+                loop.send_time(self.first) + int(p['at_seconds'] * CLOCK_HZ)))
+            self.jump90 = round(p['seconds'] * PTS_HZ)
+        self._s_from = loop.send_time(self.g)
+        self.t0 = time.monotonic_ns()
+        self.ended = ''
+        self.applied = []
+        self.withheld = ()
+        self.client_gone = None
+
+    def _cut(self, g0: int, g1: int) -> bytes:
+        base = self.timing.base90
+        if g1 <= self.jump_at:
+            return self.loop.cut(g0, g1, base)
+        moved = (base + self.jump90) % PTS_WRAP
+        if g0 >= self.jump_at:
+            return self.loop.cut(g0, g1, moved)
+        return self.loop.cut(g0, self.jump_at, base) + self.loop.cut(self.jump_at, g1, moved)
+
+    def pieces(self, stopping: threading.Event):
+        loop = self.loop
+        while True:
+            if stopping.is_set():
+                self.ended = 'the simulator stopped'
+                return
+            if self.seat is not None and self.seat.is_cut():
+                self.ended = self.seat.kicked_why
+                return
+            if self.g >= self.g_end:
+                self.ended = 'the archive read ended'
+                return
+            sent_by = self._s_from + int(self.speed * (time.monotonic_ns() - self.t0) * 27
+                                         // 1000)
+            due = min(self.g_end, loop.packets_through(sent_by))
+            if due > self.g:
+                g1 = min(due, self.g + CHUNK_PACKETS)
+                piece = self._cut(self.g, g1)
+                yield piece
+                self.g = g1     # after the yield, as TsConnection.pieces()
+                if g1 < due:
+                    continue
+            stopping.wait(TICK_SECONDS)
+
+    def offered(self) -> tuple | None:
+        """Channel time, in seconds since the epoch, of the first and the last packet sent."""
+        if self.g == self.first:
+            return None
+        t = self.timing
+        return (round(t.channel_seconds(self.loop.send_time(self.first)), 6),
+                round(t.channel_seconds(self.loop.send_time(self.g - 1)), 6))
+
+    def close(self) -> None:
+        if self.seat is not None:
+            self.seat.release()
+
+
 class Mp3Connection:
     """One client of a radio mount: whole frames, a small burst, then real time."""
 
@@ -575,7 +708,10 @@ class Seats:
         self._by_login[login] = alive
         return alive
 
-    def acquire(self, lg, backend, kind: str, hls_idle: float) -> Grant:
+    def acquire(self, lg, backend, kind: str, hls_idle: float,
+                hold: float | None = None) -> Grant:
+        """`hold`, when given, is how long the seat stays counted after it closes, in place
+        of the over-limit policy's (an archive read's, dev/changelog/2122)."""
         policy = backend.over_limit
         with self._lock:
             live = self._live(lg.username, hls_idle)
@@ -605,7 +741,10 @@ class Seats:
                     notes.append(f'over the limit of {lg.max_connections} ({n} of '
                                  f'{policy.ban_after} before a ban): allowed (assumed)')
             seat = Seat(self, self._next, lg.username, kind)
-            seat.hold = policy.release_hold_seconds if policy.policy == 'refuse' else 0.0
+            if hold is not None:
+                seat.hold = hold
+            else:
+                seat.hold = policy.release_hold_seconds if policy.policy == 'refuse' else 0.0
             self._next += 1
             self._by_login.setdefault(lg.username, []).append(seat)
             return Grant(seat, None, notes)
@@ -669,6 +808,8 @@ class Target:
     token: str | None = None
     seq: int | None = None
     variant: str | None = None
+    minutes: int | None = None
+    start: str | None = None
 
 
 @dataclass
@@ -702,6 +843,7 @@ class _Play:
     feed: Feed
     hls: HlsTiming | None = None
     seat: Seat | None = None
+    archive: tuple | None = None    # (start ns, minutes) for an archive read's token
 
 
 class Headend:
@@ -755,6 +897,13 @@ class Headend:
         m = _PLAY_RX.match(path)
         if m:
             return Target('play', backend, token=m['token'], sid=int(m['sid']))
+        m = _ARCHIVE_PLAY_RX.match(path)
+        if m:
+            return Target('archive_play', backend, token=m['token'], sid=int(m['sid']))
+        m = _ARCHIVE_RX.match(path)
+        if m:
+            return Target('archive', backend, m['user'], m['password'], int(m['sid']),
+                          minutes=int(m['minutes']), start=m['start'])
         m = _SEGMENT_RX.match(path)
         if m:
             return Target('segment', backend, token=m['token'], sid=int(m['sid']),
@@ -774,8 +923,18 @@ class Headend:
         if t is None:
             return None
         out = {'login': None, 'channel': None, 'backend': t.backend, 'stage': STAGE_SERVE,
-               'form': None, 'credentialed': t.kind in (KIND_TS, KIND_HLS)}
-        if t.kind in ('play', 'segment'):
+               'form': None, 'credentialed': t.kind in (KIND_TS, KIND_HLS, 'archive')}
+        if t.kind == 'archive_play':
+            p = self._play(t)
+            if p is not None:
+                out.update(login=self.world.logins.get(p.login), channel=p.channel,
+                           form=FORM_ARCHIVE)
+        elif t.kind == 'archive':
+            ch = self._channel(t.backend, t.sid)
+            out.update(login=self.login_of(t),
+                       channel=channel_label(t.backend, ch) if ch is not None else None,
+                       stage=STAGE_REDIRECT, form=FORM_ARCHIVE)
+        elif t.kind in ('play', 'segment'):
             p = self._play(t)
             if p is not None:
                 out.update(login=self.world.logins.get(p.login), channel=p.channel,
@@ -800,7 +959,7 @@ class Headend:
     def login_of(self, t: Target):
         """The login a stream request's credentials name on its backend, or None. Credentials
         a `url_drift` fault put in the panel's URLs name that panel's first login."""
-        if t.kind in ('play', 'segment'):
+        if t.kind in ('play', 'segment', 'archive_play'):
             p = self._play(t)
             return self.world.logins.get(p.login) if p else None
         if t.username is None:
@@ -928,6 +1087,8 @@ class Headend:
                 self._third_party_hls(t, ch, spec)
         if t.kind in ('play', 'segment'):
             return self._from_token(t, method, lg, status, spec, plan)
+        if t.kind == 'archive_play':
+            return self._archive_read(t, method, lg, status, spec, plan)
         who = lg.username if lg else None
         if lg is None:
             return StreamAnswer(401, note='unknown credentials (assumed)')
@@ -938,6 +1099,8 @@ class Headend:
             return StreamAnswer(404, note='no such stream id', login=who)
         feed = self._feed(t.backend, ch)
         label = channel_label(t.backend, ch)
+        if t.kind == 'archive':
+            return self._archive_redirect(t, lg, ch, feed, label, spec)
         if t.kind == KIND_HLS or spec.stream_redirect:
             return self._redirect(t, lg, ch, feed, label, spec)
         gated = self._gate(plan, who, label)
@@ -1015,6 +1178,79 @@ class Headend:
         where = self.origin(edge) + path if self.origin else path
         return StreamAnswer(302, headers={'Location': where}, login=lg.username, channel=label,
                             note=f'redirected to a play URL on {edge}')
+
+    def _archive_redirect(self, t: Target, lg, ch, feed, label, spec) -> StreamAnswer:
+        """An archive read is answered with one 302 to a play URL on the backend's next stream
+        host, whatever `stream_redirect` says (every request on four providers,
+        dev/changelog/2122). What the read finds - the window, the channel's archive - is
+        answered there."""
+        start = archive_start_ns(t.start, spec.timezone)
+        if start is None:
+            return StreamAnswer(400, note='an archive start not shaped YYYY-MM-DD:HH-MM '
+                                          '(assumed)', login=lg.username, channel=label)
+        hosts = spec.stream_host_names()
+        with self._play_lock:
+            n = self._next_play
+            self._next_play += 1
+            edge = hosts[self._next_edge.get(spec.name, 0) % len(hosts)]
+            self._next_edge[spec.name] = self._next_edge.get(spec.name, 0) + 1
+            token = f'{derive(self.world.seed, "play-token", n):016x}'
+            self._plays[token] = _Play(token, 'archive', lg.username, t.backend, ch.stream_id,
+                                       label, feed, archive=(start, t.minutes))
+            while len(self._plays) > PLAY_TOKENS_KEPT:
+                del self._plays[next(iter(self._plays))]
+        path = f'/archive/play/{token}/{ch.stream_id}.ts'
+        where = self.origin(edge) + path if self.origin else path
+        return StreamAnswer(302, headers={'Location': where}, login=lg.username, channel=label,
+                            note=f'archive read redirected to a play URL on {edge}')
+
+    def _archive_read(self, t: Target, method: str, lg, status, spec, plan) -> StreamAnswer:
+        p = self._play(t)
+        if p is None or p.archive is None or lg is None:
+            return StreamAnswer(404, note='no such archive token')
+        if status != 'Active':
+            return StreamAnswer(403, note=f'login {status} (assumed)', login=p.login,
+                                channel=p.channel)
+
+        def empty(code, why):
+            return StreamAnswer(code, b'', 'text/html', note=why, login=p.login,
+                                channel=p.channel)
+
+        if plan.archive_status is not None:
+            return empty(plan.archive_status, f'answered {plan.archive_status} with an empty '
+                                              f'body by {plan.archive_by}')
+        ch = self._channel(p.backend, p.sid)
+        days = archive_days(self.world.seed, spec, ch) if ch is not None else 0
+        if not days:
+            return empty(404, 'the channel keeps no archive')
+        start, minutes = p.archive
+        now = self.clock.now_ns()
+        if start < now - days * 86400 * 1_000_000_000:
+            return empty(404, f'before the archive window of {days} day(s)')
+        end = min(start + minutes * 60 * 1_000_000_000,
+                  now - int(ARCHIVE_LIVE_LAG_SECONDS * 1e9))
+        if end <= start:
+            # assumed: no read asked for a start in the future or for 0 minutes.
+            return empty(404, 'nothing archived from that start yet (assumed)')
+        feed = p.feed
+        loop = self.library.load(feed.profile)
+        probe = ArchiveConnection(loop, feed, start, end, spec.archive.speed,
+                                  jump=plan.archive_jump)
+        headers = {'Content-Length': str(probe.length)}
+        if method == 'HEAD':
+            return StreamAnswer(200, content_type=TS_TYPE, headers=headers, login=p.login,
+                                channel=p.channel)
+        grant = self.seats.acquire(lg, spec, KIND_TS, self.hls_idle(spec.name),
+                                   hold=spec.archive.release_hold_seconds)
+        if grant.seat is None:
+            return StreamAnswer(grant.refusal[0], note=grant.refusal[1], login=p.login,
+                                channel=p.channel)
+        probe.seat = grant.seat
+        cut = ' (cut behind live)' if end < start + minutes * 60 * 1_000_000_000 else ''
+        return StreamAnswer(200, content_type=TS_TYPE, headers=headers, stream=probe,
+                            login=p.login, channel=p.channel, profile=feed.profile,
+                            note='; '.join([f'archive read of {minutes} min{cut}']
+                                           + grant.notes))
 
     def _play(self, t: Target):
         with self._play_lock:
@@ -1173,4 +1409,5 @@ class Headend:
 
 
 __all__ = ['ChannelClock', 'ClipConnection', 'Feed', 'Headend', 'HlsTiming', 'Mp3Connection',
-           'Seats', 'StreamAnswer', 'TsConnection', 'epoch_ns', 'is_stream_path']
+           'Seats', 'StreamAnswer', 'TsConnection', 'archive_days', 'archive_path',
+           'archive_start_ns', 'epoch_ns', 'is_stream_path']

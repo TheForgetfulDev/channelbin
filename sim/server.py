@@ -27,6 +27,7 @@ import socketserver
 import sys
 import threading
 import time
+import zoneinfo
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -141,7 +142,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._write_cut_chunks(body)
                 self.close_connection = True
             else:
-                self.send_header('Content-Length', str(len(resp.body)))
+                if 'Content-Length' not in resp.headers:
+                    # A HEAD answer may carry the length of the body a GET would get.
+                    self.send_header('Content-Length', str(len(resp.body)))
                 self.end_headers()
                 if drip is not None:
                     self._write_drip(body, drip.params['chunk_bytes'],
@@ -480,6 +483,21 @@ class Simulator:
         view = self.provider.view(panel, login=lg.username)
         return {row.channel.stream_id: self.provider.stream_url(spec, row, lg, view)
                 for row in view.rows}
+
+    def archive_url(self, panel: str, stream_id: int, start: _dt.datetime, minutes: int,
+                    username: str | None = None, php: bool = False) -> str:
+        """A catch-up read of `minutes` from `start` (naive UTC) on a panel's host, in the path
+        spelling or the php one, the start written on the backend's own clock as a provider
+        expects it (dev/changelog/2122)."""
+        lg = self.world.logins[username] if username else self.world.logins_on(panel)[0]
+        tz = zoneinfo.ZoneInfo(self.world.backends[self.world.panels[panel].backend].timezone)
+        when = start.replace(tzinfo=_dt.timezone.utc).astimezone(tz).strftime('%Y-%m-%d:%H-%M')
+        if php:
+            return self.url(panel, f'/streaming/timeshift.php?username={lg.username}'
+                                   f'&password={lg.password}&stream={stream_id}&start={when}'
+                                   f'&duration={minutes}')
+        return self.url(panel, f'/timeshift/{lg.username}/{lg.password}/{minutes}/{when}/'
+                               f'{stream_id}.ts')
 
     # --- streams --------------------------------------------------------------------------
 

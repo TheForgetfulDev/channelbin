@@ -85,6 +85,7 @@ FORM_HLS_PLAYLIST = 'hls_playlist'  # a media playlist
 FORM_HLS_SEGMENT = 'hls_segment'
 FORM_HLS_MASTER = 'hls_master'
 FORM_RADIO = 'radio'
+FORM_ARCHIVE = 'archive'            # a catch-up archive read: a file of past minutes
 _HLS_FORMS = (FORM_HLS_PLAYLIST, FORM_HLS_SEGMENT)
 STAGE_SERVE = 'serve'
 STAGE_REDIRECT = 'redirect'
@@ -278,7 +279,7 @@ class Ask:
     channel: str | None = None     # a stream request's channel, backend:stream id
     backend: str | None = None     # and its backend
     stage: str | None = None       # serve, or redirect for a 302 to a play URL
-    form: str | None = None        # ts, hls_playlist, hls_segment, hls_master or radio
+    form: str | None = None        # ts, hls_playlist, hls_segment, hls_master, radio, archive
     credentialed: bool = False     # a stream request carrying a login, not a play URL's token
 
 
@@ -1434,6 +1435,28 @@ _KINDS = (
           'the channel\'s timestamps are shifted so the 33-bit wrap falls at `wrap_at`',
           {'wrap_at': (_REQUIRED, lambda v, w: _time(v, w))},
           forms=(FORM_TS, FORM_HLS_SEGMENT)),
+    # --- the catch-up archive (dev/changelog/2122) ----------------------------------------------
+    _kind('archive_missing', SCOPE_CHANNEL, LAYER_OPEN, (EP_STREAM,), MEASURED,
+          'dev/changelog/2122: two channels the catalog listed with tv_archive 1 answered every '
+          'archive read in both spellings with HTTP 404, text/html and no body, while their live '
+          'streams played (one on each of two providers)',
+          'every archive read of the channel is answered 404 with an empty text/html body, '
+          'whatever the catalog says; its live stream is untouched',
+          forms=(FORM_ARCHIVE,)),
+    _kind('archive_empty', SCOPE_CHANNEL, LAYER_OPEN, (EP_STREAM,), MEASURED,
+          'dev/changelog/2122: three of five channels on one provider, each listed with '
+          'tv_archive 1, answered every archive spelling (the .m3u8 path form too) with an '
+          'empty 200 text/html',
+          'every archive read of the channel is answered 200 with an empty text/html body',
+          forms=(FORM_ARCHIVE,)),
+    _kind('archive_timestamp_jump', SCOPE_CHANNEL, LAYER_OPEN, (EP_STREAM,), MEASURED,
+          'dev/changelog/2122: two archive reads of 3 minutes each held a timestamp jump, a '
+          'program span of 26 hours read from the file; which way it went and where in the '
+          'file were not kept, so the defaults (forward, 60 s in) are assumed',
+          'an archive read of the channel has every timestamp from `at_seconds` into the file '
+          'on moved by `seconds`; the file\'s length and its pictures are unchanged',
+          {'seconds': (93600.0, _signed_seconds), 'at_seconds': (60.0, _seconds)},
+          forms=(FORM_ARCHIVE,)),
     _kind('hls_stale', SCOPE_CHANNEL, LAYER_STREAM, (EP_STREAM,), ASSUMED,
           'none; HLS is under 0.1% of both installs\' lineups',
           'the media playlist stops moving on: it answers the window as of the fault\'s start',
