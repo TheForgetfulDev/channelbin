@@ -32,7 +32,7 @@ from .guide import GuideShape, Program, filler_programs, programs
 from .ledger import split_target
 from .lineup import KIND_NO_ID, KIND_RADIO
 from .rand import derive
-from .streams import is_stream_path
+from .streams import archive_days, archive_path, is_stream_path
 from .world import LOGO_HOST
 from .writers import gzip_bytes, m3u, php_json, png, xmltv
 
@@ -203,6 +203,7 @@ class Provider:
 
     def handle(self, host: str, method: str, target: str, headers=None) -> Response:
         path, query = split_target(target)
+        path = archive_path(path, query)
         if method not in ('GET', 'HEAD'):
             return Response(405, note='only GET and HEAD are served')
         ask = self.ask(host, path, query, headers)
@@ -353,7 +354,8 @@ class Provider:
                 address, port = self.layout.where(hosts[0])
             payload['server_info'] = {
                 'url': address, 'port': str(port), 'https_port': '443',
-                'server_protocol': 'http', 'rtmp_port': '1935', 'timezone': 'UTC',
+                'server_protocol': 'http', 'rtmp_port': '1935',
+                'timezone': self.world.backends[panel.backend].timezone,
                 'timestamp_now': _epoch(now), 'time_now': f'{now:%Y-%m-%d %H:%M:%S}',
                 'process': True,
             }
@@ -370,8 +372,10 @@ class Provider:
 
     def live_streams(self, panel, lg, view=None) -> list:
         out = []
+        spec = self.world.backends[panel.backend]
         for row in self._rows(panel, view):
             ch = row.channel
+            days = archive_days(self.world.seed, spec, ch)
             direct = (self.stream_url(panel, row, lg, view) if ch.kind in (KIND_RADIO, KIND_NO_ID)
                       else '')
             out.append({
@@ -382,8 +386,9 @@ class Provider:
                 'added': str(1_600_000_000 + derive(self.world.seed, 'added', ch.stream_id)
                              % 100_000_000),
                 'is_adult': 0, 'category_id': row.category_id,
-                'category_ids': [int(row.category_id)], 'custom_sid': '', 'tv_archive': 0,
-                'direct_source': direct, 'tv_archive_duration': 0,
+                'category_ids': [int(row.category_id)], 'custom_sid': '',
+                'tv_archive': 1 if days else 0,
+                'direct_source': direct, 'tv_archive_duration': days,
             })
         return out
 

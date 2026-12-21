@@ -11,7 +11,9 @@ The shape, from the top down:
   seats, and how its streams play: which loop (`content`), how much a new connection gets at
   once (`burst_seconds`), whether a stream request is redirected to a play URL on a stream
   host (`stream_redirect`), the HLS segment length, window and how long an idle HLS client
-  keeps its seat, and what happens to a login over its connection limit (`over_limit`).
+  keeps its seat, and what happens to a login over its connection limit (`over_limit`). It
+  also keeps the catch-up archive (`archive`) and names the time zone its servers report
+  (`timezone`), which an archive request's start is read in (dev/changelog/2122).
 - A **panel** is a front end on a backend: its own API host, a lineup drawn from the backend's
   channels (possibly renamed and re-categorized), and a guide. Two panels on one backend is the
   shape of one provider seen through two services. A panel is either `xtream` (player_api.php,
@@ -25,6 +27,7 @@ The shape, from the top down:
 import datetime as _dt
 import os
 import re
+import zoneinfo
 from dataclasses import dataclass, field
 
 import yaml
@@ -128,6 +131,20 @@ class OverLimit:
 
 
 @dataclass(frozen=True)
+class Archive:
+    """A backend's catch-up archive, as four real providers' were measured (dev/changelog/2122,
+    DESIGN-catch-up.md). `share` of its live channels (never an event slot, a radio mount or a
+    third-party channel) are listed with `tv_archive` 1 and keep `days` days; a read is a file
+    sent at up to `speed` times real time; a closed read stays counted against the login for
+    `release_hold_seconds`. The default share is 0, so a world
+    that says nothing about the archive serves the catalog it always did."""
+    share: float = 0.0
+    days: int = 3                       # assumed: the measured accounts list 1 to 7
+    speed: float = 10.0                 # measured: about 10x on two providers, 30-120x, 1.2x
+    release_hold_seconds: float = 300.0     # measured: 271 to 325 s, 16 times on four providers
+
+
+@dataclass(frozen=True)
 class BackendSpec:
     name: str
     channels: int
@@ -146,6 +163,8 @@ class BackendSpec:
     # content loop, for a ChannelBin whose channels came from somewhere else (a copy of a real
     # install's database, dev/changelog/1499). The lineup, playlists and guides are unchanged.
     any_stream_id: bool = False
+    archive: Archive = Archive()
+    timezone: str = 'UTC'       # server_info.timezone; an archive start is read in it
 
     def stream_host_names(self) -> list[str]:
         return [f'{self.name}-streams-{i + 1}' for i in range(self.stream_hosts)]
@@ -281,6 +300,27 @@ def _over_limit(d, where: str) -> OverLimit:
                      _seconds(v['kick_delay_seconds'], f'{where}.kick_delay_seconds'), hold)
 
 
+def _archive(d, where: str) -> Archive:
+    default = Archive()
+    v = _take(d, where, {'share': default.share, 'days': default.days, 'speed': default.speed,
+                         'release_hold_seconds': default.release_hold_seconds})
+    speed = _seconds(v['speed'], f'{where}.speed')
+    if speed <= 0:
+        raise WorldError(f'{where}.speed must be above 0, not {speed!r}')
+    return Archive(_share(v['share'], f'{where}.share'), _count(v['days'], f'{where}.days', 1),
+                   speed, _seconds(v['release_hold_seconds'], f'{where}.release_hold_seconds'))
+
+
+def _timezone(value, where: str) -> str:
+    if not isinstance(value, str):
+        raise WorldError(f'{where} must be an IANA time zone name, not {value!r}')
+    try:
+        zoneinfo.ZoneInfo(value)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        raise WorldError(f'{where} must be an IANA time zone name, not {value!r}') from None
+    return value
+
+
 def _backend(d, i, cal) -> BackendSpec:
     where = f'backends[{i}]'
     v = _take(d, where, {'name': None, 'channels': 200, 'stream_hosts': 1,
@@ -292,7 +332,8 @@ def _backend(d, i, cal) -> BackendSpec:
                          'hls_window': BackendSpec.hls_window,
                          'hls_idle_seconds': BackendSpec.hls_idle_seconds,
                          'hls_variant': 'h264_720p2997_aac', 'over_limit': None,
-                         'any_stream_id': False})
+                         'any_stream_id': False, 'archive': None,
+                         'timezone': BackendSpec.timezone})
     no_id = v['no_id_share']
     if no_id is None:
         no_id = cal.stream_url_shape.get('no_id', 0.0)
@@ -326,7 +367,9 @@ def _backend(d, i, cal) -> BackendSpec:
         hls_idle_seconds=_seconds(v['hls_idle_seconds'], f'{where}.hls_idle_seconds', 1.0),
         hls_variant=variant,
         over_limit=_over_limit(v['over_limit'], f'{where}.over_limit'),
-        any_stream_id=any_id)
+        any_stream_id=any_id,
+        archive=_archive(v['archive'], f'{where}.archive'),
+        timezone=_timezone(v['timezone'], f'{where}.timezone'))
 
 
 def _default_url_shape(cal) -> dict:

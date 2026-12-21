@@ -104,10 +104,13 @@ class StreamCatalogTests(unittest.TestCase):
         self.assertEqual(check_catalog(), [])
 
     def test_every_stream_kind_is_read_back_in_this_module(self):
-        """A kind nothing reads back is a claim nobody checked."""
-        tree = ast.parse(HERE.read_text(encoding='utf-8'))
-        named = {n.value for n in ast.walk(tree)
-                 if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        """A kind nothing reads back is a claim nobody checked. The catch-up archive's kinds
+        are read back beside the archive itself, in tests/test_sim_archive.py."""
+        named = set()
+        for path in (HERE, HERE.with_name('test_sim_archive.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            named |= {n.value for n in ast.walk(tree)
+                      if isinstance(n, ast.Constant) and isinstance(n.value, str)}
         self.assertEqual(sorted(set(STREAM_KINDS) - named), [])
 
     def test_targets(self):

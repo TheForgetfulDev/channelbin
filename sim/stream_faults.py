@@ -65,6 +65,9 @@ class OpenPlan:
     close_after: int | None = None
     close_by: str = 'close_mid_stream'
     range_start: int = 0            # the request's Range, which only the placeholder honors
+    archive_status: int | None = None   # an archive read answered with an empty text/html body
+    archive_by: str = ''
+    archive_jump: object = None     # the archive_timestamp_jump fault, when a read takes one
     names: list = field(default_factory=list)
 
     def gate(self):
@@ -102,6 +105,11 @@ def plan_open(taken) -> OpenPlan:
             plan.silent_after, plan.hold_silence = p['after_bytes'], p['hold_seconds']
         elif name in ('close_mid_stream', 'keeps_dropping') and plan.close_after is None:
             plan.close_after, plan.close_by = p['after_bytes'], name
+        elif name in ('archive_missing', 'archive_empty') and plan.archive_status is None:
+            plan.archive_status = 404 if name == 'archive_missing' else 200
+            plan.archive_by = name
+        elif name == 'archive_timestamp_jump' and plan.archive_jump is None:
+            plan.archive_jump = a
     return plan
 
 
