@@ -1626,7 +1626,7 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
     many = many or f'{one}s'
     opts = settings(cfg)
     if not opts['enabled']:
-        return (f'Checks before a {one} are off in Settings, under Health Checks, so nothing checks '
+        return (f'Checks before a {one} are off in Settings, under Health checks, so nothing checks '
                 f'these channels on its own. Run a health check to check them now.')
     rule = rule_for(event, cfg)
     if rule == CHECK_OFF:

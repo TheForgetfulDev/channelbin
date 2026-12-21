@@ -86,7 +86,7 @@ const dialog = () => {
   const ov = d.querySelector('.modal');
   if (!ov) return null;
   const q = (s) => ov.querySelector(s);
-  const link = Array.from(ov.querySelectorAll('.modal-body a')).find((a) => /Settings, under Health Checks/.test(a.textContent));
+  const link = Array.from(ov.querySelectorAll('.modal-body a')).find((a) => /Settings, under Health checks/.test(a.textContent));
   return {
     title: q('.modal-head h2').textContent,
     panel: q('.modal-panel').className,

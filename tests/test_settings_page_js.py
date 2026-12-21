@@ -123,13 +123,16 @@ class NeverChosenOpensInBasicTests(_Base, unittest.TestCase):
     def test_opening_the_page_saves_nothing(self):
         self.assertEqual(self.obs['posts'], [])
 
-    def test_a_card_with_nothing_basic_collapses_with_its_count_and_stays_on_the_rail(self):
+    def test_a_card_with_nothing_basic_keeps_its_head_and_foot_and_dims_on_the_rail(self):
+        """Mockup 106 (dev/changelog/2138): with no filter on, every section stays; one
+        with nothing Basic is its head, "0 of N", and its foot saying what Advanced holds."""
         for sec in EMPTY_IN_BASIC:
             with self.subTest(sec=sec):
                 n = len(card_paths(self.cards, sec))
                 s = self.obs['sections'][sec]
-                self.assertTrue(s['collapsed'])
-                self.assertEqual(s['head'], f"{n} advanced setting{'' if n == 1 else 's'}")
+                self.assertFalse(s['collapsed'])
+                self.assertEqual(s['head'], f'0 of {n}')
+                self.assertEqual(s['more'], f"{n} more setting{'' if n == 1 else 's'} in Advanced Show Advanced")
                 self.assertTrue(s['railDim'])
                 self.assertEqual(s['rail'], '0')
 
@@ -139,10 +142,21 @@ class NeverChosenOpensInBasicTests(_Base, unittest.TestCase):
         rows = card_paths(self.cards, 'recording')
         basic = BASIC_SETTINGS.intersection(rows)
         self.assertEqual(rec['rail'], str(len(basic)))
-        self.assertEqual(rec['more'], f'{len(rows) - len(basic)} more in Advanced Show Advanced')
+        self.assertEqual(rec['head'], f'{len(basic)} of {len(rows)}')
+        self.assertEqual(rec['more'], f'{len(rows) - len(basic)} more settings in Advanced Show Advanced')
         rows = card_paths(self.cards, 'integrations')
         self.assertEqual(self.obs['sections']['integrations']['more'],
-                         f'{len(rows) - len(BASIC_SETTINGS.intersection(rows))} more in Advanced Show Advanced')
+                         f'{len(rows) - len(BASIC_SETTINGS.intersection(rows))} more settings in Advanced '
+                         'Show Advanced')
+
+    def test_each_band_counts_its_basic_rows_of_all(self):
+        """design/standard.md 4.14: a band says "1 of 2" in Basic."""
+        bands = dict(self.obs['sections']['recording']['bands'])
+        groups = {h: paths for _, h, paths in self.cards['recording']}
+        for name, count in bands.items():
+            with self.subTest(band=name):
+                paths = groups[name]
+                self.assertEqual(count, f'{len(BASIC_SETTINGS.intersection(paths))} of {len(paths)}')
 
     def test_a_group_with_nothing_basic_hides_its_heading(self):
         self.assertEqual(self.obs['sections']['recording']['hiddenGroups'],
@@ -219,11 +233,23 @@ class SavedAdvancedTests(_Base, unittest.TestCase):
         self.assertCountEqual(opened['shownPaths'], ALL_SETTINGS)
         self.assertFalse(any(s['collapsed'] for s in opened['sections'].values()))
         self.assertFalse(any(s['more'] for s in opened['sections'].values()))
+        n = len(card_paths(self.cards, 'watchdog'))
+        self.assertEqual(opened['sections']['watchdog']['head'], f'{n} settings')
+        self.assertIn(['Stall detection', '4 settings'], opened['sections']['watchdog']['bands'])
 
     def test_switching_back_saves_basic_once(self):
         self.assertCountEqual(self.obs['switched']['shownPaths'], BASIC_SETTINGS)
         self.assertEqual(self.obs['posts'],
                          [{'path': f'/api/user-prefs/{SETTINGS_VIEW_PREF}', 'body': {'value': False}}])
+
+
+class SurfaceSearchTests(_Base, unittest.TestCase):
+    SCENARIO = 'surface_search'
+
+    def test_a_page_that_answers_the_search_is_a_slim_card_above_the_sections(self):
+        """Mockup 106: an answer that is not a row (design/standard.md 4.32)."""
+        self.assertEqual(self.obs['surfaces'], ['Backup and restore'])
+        self.assertIn(' + 1 page', self.obs['chip'])
 
 
 class DeepLinkTests(_Base, unittest.TestCase):

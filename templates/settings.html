@@ -1,17 +1,16 @@
 {% extends "base.html" %}
-{% from '_macros.html' import page_head, csrf_field, secret_reveal_btn,
+{% from '_macros.html' import page_head, page_about, icon_tile, csrf_field, secret_reveal_btn,
    field_shell, field_text, field_number, field_time, field_bool, field_select, field_list, field_readonly with context %}
 {% block title %}Settings - ChannelBin{% endblock %}
 
 {% block content %}
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
-   Settings page. DESIGN.md 15 (approved 2026-08-02); reference mockups
-   dev/mockups/27-settings-desktop.html + 28-settings-mobile.html; rollout
-   dev/changelog/439. Everything generic (.card, .tbl, .btn, .switch, .badge,
-   .search-wrap, .tabs, .modal-*) comes from style.css - only the rail, the
-   field row and the mobile section picker live here, because only this page
-   has them.
+   Settings page. Mockup 106 (dev/changelog/2130 to 2134), built in dev/changelog/2138:
+   each section a Settings list (design/standard.md 4.14) with a band per subject, reached by
+   the section rail (4.33) or a phone's Section bar; answers that are not rows are 4.32.
+   DESIGN.md 15.7 and 15.9 still govern what the page does. Everything generic comes from
+   style.css; what stays here is this page's search, its view and its phone picker.
    ══════════════════════════════════════════════════════════════════════════ */
 
 /* The mobile section-picker bar's height is style.css's --pick-h (the shared .pickbar).
@@ -20,11 +19,6 @@
 
 /* The main control on this toolbar, so it gets more room than the shared 250px. */
 .set-page .toolbar .search { width: 340px; max-width: 100%; }
-
-/* The changed-from-default filter (DESIGN.md 15.9, dev/changelog/1006). Its count is
-   written by settings.js, which is what knows which changed paths have a row here. */
-.chip-count { margin-left: 5px; font-variant-numeric: tabular-nums; color: var(--text-faint); }
-.chip.active .chip-count { color: inherit; }
 #schanged:disabled { opacity: .5; cursor: default; }
 #schanged:disabled:hover { color: var(--text-muted); }
 
@@ -34,72 +28,34 @@
 /* Before settings.js has run, the stamped view alone decides, so a Basic page never
    paints all of its advanced rows and then collapses them. */
 .set-page[data-view="basic"]:not(.ready) .frow[data-tier="advanced"] { display: none; }
-/* An advanced row on screen in Basic is there because the search reached it. */
-.set-page[data-view="basic"] .frow.hit[data-tier="advanced"] .tier-badge { display: inline-flex; }
 .tier-badge-on { display: inline-flex; }
 .tab .tier-badge-on { margin-left: 6px; }
-.tier-more { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 18px 12px; font-size: var(--fs-sm); color: var(--text-faint);
-  border-top: 1px solid var(--border-soft); }
-.xtier { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 11px 16px;
-  margin-bottom: 14px; background: var(--accent-soft); border: 1px solid var(--accent);
-  border-radius: var(--radius); font-size: var(--fs-md); color: var(--text); }
-.xtier .btn { margin-left: auto; }
+/* A section's foot: how many more Advanced holds, and the way to them. */
+.tier-more { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap;
+  padding: 12px 18px; font-size: var(--fs-md); color: var(--text-muted); border-top: 1px solid var(--border-soft); }
+#xtier-slot .notice { margin: 0 0 14px; }
 
-/* ── The rail (desktop) ───────────────────────────────────────────────── */
-.set-wrap { display: flex; align-items: flex-start; gap: 22px; }
-.set-rail { flex: 0 0 194px; position: sticky; top: calc(var(--sticky-top) + 18px); align-self: flex-start; }
-.set-rail-inner { background: var(--bg1); border: 1px solid var(--border-soft);
-  border-radius: var(--radius); padding: 6px; box-shadow: var(--shadow-row); }
-.rail-lbl { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .08em;
-  color: var(--text-faint); font-weight: 700; padding: 7px 10px 5px; }
-.rail-a { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 5px 10px; border-radius: var(--radius-sm); color: var(--text-muted);
-  font-size: var(--fs-md); font-weight: 500; cursor: pointer; border: none; background: none;
-  font-family: inherit; width: 100%; text-align: left; }
-.rail-a:hover { background: var(--bg2); color: var(--text); text-decoration: none; }
-.rail-a.here { background: var(--accent-soft); color: var(--accent-text); }
-.rail-a .rc { font-size: var(--fs-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.rail-a.here .rc { color: var(--accent-text); }
-/* A section with no search hit dims rather than vanishing: the rail is a map of
-   the page, and a map that loses roads while you use it is worse than one that
-   greys them. Clicking a dimmed one still goes there and says why. */
-.rail-a.nohit { opacity: .38; }
-.set-body { flex: 1; min-width: 0; }
-.set-body .card:first-child { margin-top: 0; }
-
-/* ── Section cards ────────────────────────────────────────────────────── */
+/* ── The rail and the sections ────────────────────────────────────────── */
+/* The rail is style.css's .sec-rail (design/standard.md 4.33); this is its column. */
+.set-wrap { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 20px; align-items: start; }
+.set-body { min-width: 0; }
 /* The reading line the scrollspy uses is READ OFF this value, so a jump lands a
    card exactly where the spy considers it current: under the shell's sticky top bar,
    with room to spare. With no room the derived line sat at the bar's edge, so a
    section only became "current" once its heading had scrolled off the top - measured
    in the browser pass as the rail naming the previous section for the first 50-100px
    of every section. */
-.sec-card { scroll-margin-top: calc(var(--sticky-top) + 28px); }
-.sec-card .card-head { padding: 11px 18px; }
-.sec-card .card-body { padding: 0 0 2px; }
-/* A section the query does not touch collapses to its own head rather than
-   hiding: the rail lists eleven sections and a page that shows four contradicts
-   it, and "Debug: no matches" is itself an answer. */
-.sec-card.nohit { margin-top: 6px; opacity: .6; }
-.sec-card.nohit .card-head { padding: 6px 18px; border-bottom: none; }
-.sec-card.nohit .card-body { display: none; }
-.sec-card.nohit .card-head h2 { color: var(--text-faint); }
-.sec-note { padding: 10px 18px 2px; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; }
-.sec-sub { padding: 16px 18px 2px; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5;
-  border-top: 1px solid var(--border-soft); margin-top: 6px; }
-.sec-sub strong { display: block; font-size: var(--fs-md); color: var(--text); margin-bottom: 3px; }
-/* A card's first group sits right under the card head, which already draws the rule. */
-.card-body > [data-sub]:first-child > .sec-sub { border-top: none; margin-top: 0; }
+.sec-card { scroll-margin-top: calc(var(--sticky-top) + 14px); }
+.set-body > .sec-card { margin: 0 0 20px; }
+.sec-note { padding: 10px 18px 2px; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; margin: 0; }
 .auth-password-form { padding: 6px 18px 16px; max-width: 340px; }
 /* The reverse-proxy check: a button, then the one line it answers with, the width of the card. */
 .proxy-check { padding: 6px 18px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .proxy-check-result { margin-bottom: 0; align-self: stretch; }
 
 /* ── The field row's own rules. The anatomy itself (.frow / .fl* / .fr-ctl /
-      .restart-badge, and the ≤960px stack) lives in style.css as of
-      dev/changelog/440, because Notifications' Delivery card is the second page
-      to use it. What stays here is what belongs to THIS page's search, not to
-      the row. ─────────────────────────────────────────────────────────────── */
+      .restart-badge, and the ≤960px stack) lives in style.css. What stays here is
+      what belongs to THIS page's search, not to the row. ──────────────────── */
 .frow.hit { background: rgba(var(--accent-rgb), .05); }
 .frow.off { display: none; }
 /* A row whose gate is off: nothing reads it, so it fades and its gate badge says why, and
@@ -115,27 +71,14 @@
 /* The filename-template row shows the stored template above its own action, so
    the control column stacks. Keyed off the path rather than a modifier class:
    the shell macro emits one .fr-ctl for every field kind, and one row wanting a
-   different arrangement is not worth a parameter on all 84. */
+   different arrangement is not worth a parameter on all of them. */
 .frow[data-path="recording.filename_template"] .fr-ctl { flex-direction: column; align-items: flex-end; gap: 6px; }
 .fr-ctl .tpl-now { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--text-muted);
-  overflow-wrap: break-word; text-align: left; max-width: 100%; }
+  overflow-wrap: anywhere; text-align: left; max-width: 100%; }
 
-/* ── Search answers that are not field rows. The designer, Notifications and
-      the Maintenance page are things this page can answer for, so they are
-      drawn as real results above the sections rather than as a footnote. ── */
-.sres { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
-.sres-card { display: flex; align-items: center; gap: 14px; padding: 12px 16px;
-  background: var(--bg1); border: 1px solid var(--accent); border-left-width: 3px;
-  border-radius: var(--radius); box-shadow: var(--shadow-row); }
-.sres-txt { flex: 1; min-width: 0; }
-.sres-name { font-size: var(--fs-lg); font-weight: 600; color: var(--text); display: flex;
-  align-items: center; gap: 8px; flex-wrap: wrap; }
-.sres-kind { font-size: var(--fs-2xs); font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
-  background: var(--accent-soft); color: var(--accent-text); border-radius: 999px; padding: 1px 8px; }
-.sres-desc { font-size: var(--fs-md); color: var(--text-muted); line-height: 1.45; margin-top: 2px; }
-.sres-card .btn { flex: none; }
-.no-hits { padding: 28px 18px; text-align: center; color: var(--text-muted); font-size: var(--fs-lg); }
-#no-hits-slot .card { margin-top: 0; margin-bottom: 14px; }
+/* Search answers that are not field rows are style.css's .else-card (design/standard.md
+   4.32), in fixed slots above the sections. */
+#sres > .else-card, #no-hits-slot > .card { margin: 0 0 12px; }
 
 /* ── The config.yaml pane ─────────────────────────────────────────────── */
 /* Text color and focus come from style.css's shared text-input recipe; the softer
@@ -158,8 +101,7 @@
 /* ── The mobile section picker (DESIGN.md 15.5 item 1) ─────────────────
    Desktop's rail is a column beside the content; there is no such column on a
    phone, and stacking it above the body pushes the first setting below the fold
-   and then scrolls away - the map is gone exactly when you are lost in the
-   middle of 84 rows. The bar is sticky under the top bar and names the section
+   and then scrolls away. The bar is sticky under the top bar and names the section
    you are in, driven by the same scrollspy the rail uses. Its list is a bottom
    sheet, which is what buildModal() already becomes at these widths (9.6). */
 .secpick { display: none; }
@@ -175,31 +117,24 @@
 .sp-row.nohit { opacity: .4; }
 .sp-note { font-size: var(--fs-sm); color: var(--text-faint); line-height: 1.45; padding: 10px 10px 2px; }
 
-/* ── Responsive ──────────────────────────────────────────────────────────
-   960 is the app's one mobile breakpoint (style.css, dev/changelog/1094). This page used to
-   split at 900 rather than 768 and argue the case in this comment - the rail and the section
-   picker both belong to the shell, so they had to move when base.html swapped the sidebar for
-   the .topnav bar, not one width later. The merge settled that argument by making it moot. */
+/* A narrow desktop's rail is narrower; its tiles go (style.css), so the rows keep their width. */
+@media (max-width: 1279px) and (min-width: 961px) {
+  .set-wrap { grid-template-columns: 180px minmax(0, 1fr); }
+}
+/* 960 is the app's one mobile breakpoint (style.css, dev/changelog/1094). */
 @media (max-width: 960px) {
-  .set-wrap { display: block; }
-  .set-rail { display: none; }
+  .set-wrap { grid-template-columns: minmax(0, 1fr); }
   .secpick { display: block; position: sticky; top: var(--topnav-h); z-index: 120;
     margin: 12px 0 0; padding-bottom: 10px; background: var(--bg0); }
   /* Two sticky layers sit above the content here, so a jump target has to clear
      BOTH or the section head lands underneath them. Same one-value rule as the
      desktop offset above: the spy reads whatever this resolves to. */
   .sec-card { scroll-margin-top: calc(var(--topnav-h) + var(--pick-h) + 20px); }
-
-  /* The row itself stacks in style.css; these are the page's own knock-ons. */
-  .sec-card .card-head { padding: 10px 14px; }
   .sec-note { padding: 10px 14px 2px; }
-  .sec-sub { padding: 14px 14px 2px; }
   .proxy-check { padding: 6px 14px 14px; }
   .auth-password-form { padding: 6px 14px 16px; max-width: none; }
   .tier-more { padding: 10px 14px 12px; }
-  .xtier .btn { margin-left: 0; }
-  .sres-card { flex-direction: column; align-items: flex-start; }
-  .sres-card .btn { width: 100%; justify-content: center; }
+  .set-page .tierseg { margin-left: 0; }
 }
 </style>
 
@@ -236,19 +171,25 @@
 {% set hacfg = cfg.get('integrations', {}).get('home_assistant', {}) %}
 {% set ha_has_key = (hacfg.get('api_key_hash') or '').strip() != '' %}
 
-{# The field-row macros live in _macros.html (imported at the top of this file) as
-   of dev/changelog/440 - Notifications' Delivery card is the second caller. Only
-   this page's own section shell is local. #}
-{% macro section(id, title) %}
-<section class="card sec-card" id="sec-{{ id }}" data-sec="{{ id }}" data-sec-title="{{ title }}">
-  <div class="card-head"><h2>{{ title }} <span class="cnt" data-cnt="{{ id }}"></span></h2></div>
-  <div class="card-body">{{ caller() }}<div class="tier-more" data-more="{{ id }}" hidden></div></div>
+{#- A setting a feature's own page holds too says so under its words, with a link
+    (design/standard.md 4.14, "Also on"). Only rows that page really draws. -#}
+{% set also_feed = ('IPTV Output, Settings', url_for('iptv_output.page', tab='settings')) %}
+{% set also_notify = ('Alerts, Notifications', url_for('settings.notifications_settings')) %}
+
+{# The field-row macros live in _macros.html (imported at the top of this file). Only this
+   page's own section shell is local: a Settings list card (design/standard.md 4.14) whose
+   icon and tone the rail reads back off it, so the rail and the cards are one list. #}
+{% macro section(id, title, ic, tone) %}
+<section class="card setlist sec-card" id="sec-{{ id }}" data-sec="{{ id }}" data-sec-title="{{ title }}" data-icon="{{ ic }}" data-tone="{{ tone }}">
+  <div class="card-head"><h2>{{ icon_tile(ic, tone) }}{{ title }} <span class="cnt" data-cnt="{{ id }}"></span></h2></div>
+  {{ caller() }}<div class="tier-more" data-more="{{ id }}" hidden></div>
 </section>
 {% endmacro %}
 
 {% set head_extra %}<span class="sub">ChannelBin v{{ app_version }}</span>{% endset %}
-{% call page_head('Settings', extra=head_extra) %}
-    <a class="btn btn-sm" href="{{ url_for('settings.notifications_settings') }}">Notification settings</a>
+{% call page_head('Settings', extra=head_extra, lede='Changes save as you make them.') %}
+  <a class="btn" href="{{ url_for('settings.notifications_settings') }}">Notifications {{ icon('forward') }}</a>
+  {% call page_about('Settings') %}<p>Every setting ChannelBin has, in sections. Basic settings shows the ones most people change; Advanced settings shows them all, and the choice is kept for you. Search finds a setting by its name, its words, its default or its key, whichever view is open, and Changed from default lists only the ones you have changed.</p><p>A setting that needs a restart says so, and a bar at the top offers one. A setting another page holds too says where, with a link. The config.yaml tab is the whole file, secrets masked, for anyone who would rather edit it by hand; Save refuses a file that would not load.</p>{% endcall %}
 {% endcall %}
 
 <div class="tabs" role="tablist">
@@ -265,11 +206,13 @@
              placeholder="Search settings by name, description or key">
       <button class="search-clear" id="sclear" type="button" aria-label="Clear the search">{{ icon('close') }}</button>
     </div>
-    <span class="chip" id="shits" style="display:none"></span>
-    <button type="button" class="chip" id="schanged" aria-pressed="false">Changed from default <span class="chip-count" id="schanged-n"></span></button>
+    <div class="chips">
+      <button type="button" class="chip" id="schanged" aria-pressed="false">Changed from default <span class="chip-n" id="schanged-n"></span></button>
+      <span class="chip" id="shits" style="display:none"></span>
+    </div>
     <div class="tierseg" role="radiogroup" aria-label="Which settings to show">
-      <button type="button" class="tierseg-opt{{ '' if show_advanced else ' on' }}" data-view-set="basic" role="radio" aria-checked="{{ 'false' if show_advanced else 'true' }}">Basic</button>
-      <button type="button" class="tierseg-opt{{ ' on' if show_advanced else '' }}" data-view-set="advanced" role="radio" aria-checked="{{ 'true' if show_advanced else 'false' }}">Advanced</button>
+      <button type="button" class="tierseg-opt{{ '' if show_advanced else ' on' }}" data-view-set="basic" role="radio" aria-checked="{{ 'false' if show_advanced else 'true' }}">Basic settings</button>
+      <button type="button" class="tierseg-opt{{ ' on' if show_advanced else '' }}" data-view-set="advanced" role="radio" aria-checked="{{ 'true' if show_advanced else 'false' }}">Advanced settings</button>
     </div>
   </div>
 
@@ -290,16 +233,16 @@
   </div>
 
   <div class="set-wrap">
-    <nav class="set-rail" aria-label="Settings sections">
-      <div class="set-rail-inner">
-        <div class="rail-lbl">Sections</div>
+    <nav class="sec-rail" aria-label="Settings sections">
+      <div class="sec-rail-in">
+        <div class="sec-rail-l">Sections</div>
         <div id="rail"></div>
       </div>
     </nav>
 
     <div class="set-body" id="secs">
 
-    {% call section('display', 'Display') %}
+    {% call section('display', 'Display', 'theme', 'blue') %}
       {{ field_select('display.timezone', 'Timezone',
          'IANA timezone identifier used for all displayed times. Affects display only - recordings are always stored in UTC.', dsp.get('timezone', 'America/New_York'), timezone_options, tier='basic') }}
       {{ field_select('display.time_format', 'Time format',
@@ -311,9 +254,9 @@
          'On the TV Guide page, skips stretches of time with no matching programs when a search filter is active, with a jagged divider marking each skip.', dsp.get('guide_collapse_gaps', True), tier='basic') }}
     {% endcall %}
 
-    {% call section('recording', 'Recording') %}
-      <div data-sub="output">
-        <div class="sec-sub"><strong>Output</strong></div>
+    {% call section('recording', 'Recording', 'record', 'red') %}
+      <div class="set-block" data-sub="output">
+        <div class="band"><span class="band-name">Output</span><span class="band-n" data-blk-n></span></div>
         {{ field_text('recording.dvr_output_dir', 'Output directory',
            'Directory where recording files are written.', rec.get('dvr_output_dir', '/dvr'), tier='basic') }}
         {{ field_text('recording.images_dir', 'Images directory',
@@ -327,20 +270,20 @@
         {{ field_number('recording.segment_duration_seconds', 'Segment duration (seconds)',
            'How long each recording segment runs before a clean restart. 0 = one long run per restart (disabled). Any other value also makes every capture read the stream at real-time speed, whatever the real-time setting under FFmpeg says, because a timed segment read at full speed ends in seconds on a provider that sends a buffered backlog.', rec.get('segment_duration_seconds', 0), tier='advanced') }}
       </div>
-      <div data-sub="full-account">
-        <div class="sec-sub"><strong>When an account is full</strong></div>
+      <div class="set-block" data-sub="full-account">
+        <div class="band"><span class="band-name">When an account is full</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('recording.move_when_account_full', 'Move to another channel when the account is full',
            'When a recording on one channel finds its account with no connection free - at start, or when an auto-record rule schedules it - it moves to another channel showing the same program, on an account that has a connection free, instead of waiting. Channels whose latest health check passed are tried first, then channels never checked, then channels whose latest check failed; a channel on a failing streak is never used. The recording says where it moved and why. Off, it waits for a connection on its own channel and records what is left once one frees. At start, a recording from a channel group is not affected - the group already chooses among its channels.', rec.get('move_when_account_full', True), overridable_by='recording_profile', tier='advanced') }}
       </div>
-      <div data-sub="retention">
-        <div class="sec-sub"><strong>Retention</strong></div>
+      <div class="set-block" data-sub="retention">
+        <div class="band"><span class="band-name">Retention</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('recording.retention_days', 'Auto-delete recordings after (days)',
            'Automatically delete completed, failed, and aborted recordings once they are this many days old. 0 = never delete. A daily sweep runs at 04:00.', rec.get('retention_days', 0), overridable_by='recording_profile', tier='basic') }}
         {{ field_bool('recording.retention_delete_file', 'Also delete the file on disk',
            'When retention deletes a recording, also remove its file from disk. Off keeps the file and removes only the recording and its thumbnail from ChannelBin.', rec.get('retention_delete_file', False), tier='basic') }}
       </div>
-      <div data-sub="conversion">
-        <div class="sec-sub"><strong>Conversion</strong></div>
+      <div class="set-block" data-sub="conversion">
+        <div class="band"><span class="band-name">Conversion</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('recording.post_process.enabled', 'Post-process (remux)',
            'Losslessly remux the final .ts file to another container after the segments are joined. Near-zero CPU usage.', pp.get('enabled', True), tier='basic') }}
         {{ field_select('recording.post_process.format', 'Output format',
@@ -378,11 +321,9 @@
         {{ field_bool('recording.post_process.loudness_normalize', 'Level loudness',
            'Bring every recording to the same loudness (-24 LUFS, the broadcast target) with one measured gain and a peak limiter, so switching between recordings does not mean reaching for the volume - channels measured here differed by almost 5 dB. Costs one extra read of the audio before converting, about 2 minutes of CPU for a 4-hour recording. A quiet recording is raised by at most 12 dB, and a silent one is left alone.', pp.get('loudness_normalize', False), gated_by=['recording.post_process.enabled', 'recording.post_process.format!=mkv'], tier='advanced') }}
       </div>
-      <div data-sub="conversion-resilience">
-        <div class="sec-sub"><strong>Conversion resilience</strong>
-          A conversion can be interrupted mid-flight (an ffmpeg crash, a stall, or a service restart).
-          These control whether the app monitors and restarts it, and how it shows progress.
-        </div>
+      <div class="set-block" data-sub="conversion-resilience">
+        <div class="band"><span class="band-name">Conversion resilience</span><span class="band-n" data-blk-n></span></div>
+        <p class="sec-note">A conversion can be interrupted mid-flight (an ffmpeg crash, a stall, or a service restart). These control whether the app monitors and restarts it, and how it shows progress.</p>
         {{ field_number('recording.post_process.pre_output_timeout_seconds', 'No-output timeout (seconds)',
            'How long a conversion may run without producing its first frame of output before it is treated as stuck. This is not a limit on the whole job: once output is advancing, a conversion runs for as long as it keeps advancing, however long that takes. Only the stall timeout below can end one that has started producing output.', pp.get('pre_output_timeout_seconds', 1800), gated_by=['recording.post_process.enabled'], tier='advanced') }}
         {{ field_bool('recording.post_process.auto_restart', 'Auto-restart stopped conversions',
@@ -394,11 +335,9 @@
         {{ field_number('recording.post_process.progress_interval_seconds', 'Progress update interval (seconds)',
            'How often the conversion writes progress (size, % complete, ETA) that the detail page and dashboard show. Clamped to 1-60.', pp.get('progress_interval_seconds', 5), gated_by=['recording.post_process.enabled'], tier='advanced') }}
       </div>
-      <div data-sub="collision-avoidance">
-        <div class="sec-sub"><strong>Collision avoidance</strong>
-          A conversion is local CPU/disk work that can compete with a scheduled recording for
-          the same resources. These control what happens when the two collide.
-        </div>
+      <div class="set-block" data-sub="collision-avoidance">
+        <div class="band"><span class="band-name">Collision avoidance</span><span class="band-n" data-blk-n></span></div>
+        <p class="sec-note">A conversion is local CPU/disk work that can compete with a scheduled recording for the same resources. These control what happens when the two collide.</p>
         {{ field_select('recording.post_process.collision_policy', 'When a conversion collides with a recording',
            'What to do when an mp4 conversion and a scheduled/in-progress recording want the same local resources at the same time.', pp.get('collision_policy', 'cancel'),
            [('cancel','Pause the conversion, resume once clear (recommended - the recording is never delayed)'),
@@ -407,8 +346,8 @@
         {{ field_number('recording.post_process.collision_lookahead_multiplier', 'Conversion speed assumption (x realtime)',
            "How far ahead of a scheduled recording's start to avoid beginning - or to pause - a conversion, expressed as a multiple of realtime. 1 assumes the conversion runs at 1x realtime and looks ahead however much source is still left to encode (always safe); 2 assumes 2x realtime and only looks ahead half of it. The window shrinks as the conversion progresses, so a job that is nearly finished steps aside for almost nothing. Minimum 0.1.", pp.get('collision_lookahead_multiplier', 1.0), step='0.1', gated_by=['recording.post_process.enabled', 'recording.post_process.collision_policy!=off'], tier='advanced') }}
       </div>
-      <div data-sub="after-completion">
-        <div class="sec-sub"><strong>After completion</strong></div>
+      <div class="set-block" data-sub="after-completion">
+        <div class="band"><span class="band-name">After completion</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('recording.move_on_complete.enabled', 'Move on complete',
            'Move the finished file to a different folder after all post-processing is done.', mc.get('enabled', False), tier='basic') }}
         {{ field_text('recording.move_on_complete.destination', 'Move destination',
@@ -420,15 +359,15 @@
         {{ field_text('recording.post_script.path', 'Post-completion script path',
            'Absolute path to the script. Invoked with no arguments; working directory is set to the script\'s parent folder.', ps.get('path', ''), gated_by=['recording.post_script.enabled'], tier='advanced') }}
       </div>
-      <div data-sub="measurement">
-        <div class="sec-sub"><strong>Measurement and local contention</strong></div>
+      <div class="set-block" data-sub="measurement">
+        <div class="band"><span class="band-name">Measurement and local contention</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('recording.gather_health_data', 'Gather recording health data',
            'After the segments are joined, read the final .ts file back before any conversion: its resolution, fps, frame count and bitrate, a scan for missing video, and where the picture, the sound or both are missing. Each is a read of the whole file. Disable to save time on very long recordings.', rec.get('gather_health_data', True), tier='advanced') }}
         {{ field_bool('recording.serialize_concat', 'Serialize concatenation',
            'Only run one join+conversion job at a time, and none while any recording is IN_PROGRESS. A queued job waits (segments are already safely on disk) rather than failing. Local CPU/disk contention control - unrelated to per-account connection limits.', rec.get('serialize_concat', False), tier='advanced') }}
       </div>
-      <div data-sub="thumbnails-logos">
-        <div class="sec-sub"><strong>Thumbnails and logos</strong></div>
+      <div class="set-block" data-sub="thumbnails-logos">
+        <div class="band"><span class="band-name">Thumbnails and logos</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('recording.live_thumbnail.enabled', 'Live thumbnail preview',
            'Show a periodically-refreshed frame from the current segment on the recording detail page while a recording is in progress.', lt.get('enabled', True), tier='basic') }}
         {{ field_number('recording.live_thumbnail.auto_refresh_seconds', 'Live thumbnail refresh interval (seconds)',
@@ -445,9 +384,9 @@
       </div>
     {% endcall %}
 
-    {% call section('watchdog', 'Watchdog') %}
-      <div data-sub="stall-detection">
-        <div class="sec-sub"><strong>Stall detection</strong></div>
+    {% call section('watchdog', 'Watchdog', 'retrying', 'amber') %}
+      <div class="set-block" data-sub="stall-detection">
+        <div class="band"><span class="band-name">Stall detection</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('watchdog.poll_interval_seconds', 'Poll interval (seconds)',
            'How often the watchdog checks the recording file size for growth.', wd.get('poll_interval_seconds', 5), tier='advanced') }}
         {{ field_number('watchdog.stall_timeout_seconds', 'Stall timeout (seconds)',
@@ -457,15 +396,15 @@
         {{ field_number('watchdog.max_consecutive_failures', 'Max consecutive failures',
            'After this many consecutive restarts with no progress, a recording moves to another channel when it has one - another member of its group, or another channel showing the game it is recording - and otherwise waits and tries again on the dead-stream retry schedule below, until its window ends. Resets on any successful restart and after each wait.', wd.get('max_consecutive_failures', 10), overridable_by='recording_profile', tier='advanced') }}
       </div>
-      <div data-sub="moving-off-a-member">
-        <div class="sec-sub"><strong>Moving off a member</strong></div>
+      <div class="set-block" data-sub="moving-off-a-member">
+        <div class="band"><span class="band-name">Moving off a member</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('watchdog.stall_move_count', 'Stalls before moving to another member',
            'Move a group recording onto another member of its group once the one it is on stalls this many times inside the window below, even though every restart succeeds - the case none of the other limits catch, because a successful restart resets them. The member is demoted rather than dropped: it ranks below the members not yet moved off and stays selectable, so a small group cycles back around to it. 0 turns this off.', wd.get('stall_move_count', 3), overridable_by='recording_profile', tier='advanced') }}
         {{ field_number('watchdog.stall_move_window_minutes', 'Stall window (minutes)',
            'The rolling window those stalls must fall inside. A wider window is a looser trigger, not a stricter one - the count is the same and there is more time to reach it.', wd.get('stall_move_window_minutes', 30), overridable_by='recording_profile', tier='advanced') }}
       </div>
-      <div data-sub="dead-stream">
-        <div class="sec-sub"><strong>Dead-stream detection</strong></div>
+      <div class="set-block" data-sub="dead-stream">
+        <div class="band"><span class="band-name">Dead-stream detection</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('watchdog.early_fail_window_seconds', 'Dead-stream: early-failure window (seconds)',
            'A segment that stalls within this many seconds of starting is a candidate "early failure" for dead-stream detection.', wd.get('early_fail_window_seconds', 60), tier='advanced') }}
         {{ field_number('watchdog.early_fail_min_bytes', 'Dead-stream: early-failure min bytes',
@@ -479,16 +418,16 @@
       </div>
     {% endcall %}
 
-    {% call section('ffmpeg', 'FFmpeg') %}
-      <div data-sub="binaries">
-        <div class="sec-sub"><strong>Binaries</strong></div>
+    {% call section('ffmpeg', 'FFmpeg', 'tools', 'teal') %}
+      <div class="set-block" data-sub="binaries">
+        <div class="band"><span class="band-name">Binaries</span><span class="band-n" data-blk-n></span></div>
         {{ field_text('ffmpeg.path', 'ffmpeg binary path',
            'Path to the ffmpeg executable. Uses system PATH if just "ffmpeg". A leading ~ is expanded.', ff.get('path', 'ffmpeg'), tier='basic') }}
         {{ field_text('ffmpeg.ffprobe_path', 'ffprobe binary path',
            'Path to the ffprobe executable, used for every format and health measurement. Leave blank to follow ffmpeg: the ffprobe beside the path above, or system PATH. Set it only when the two live apart.', ff.get('ffprobe_path', ''), tier='advanced') }}
       </div>
-      <div data-sub="capture">
-        <div class="sec-sub"><strong>Capture</strong></div>
+      <div class="set-block" data-sub="capture">
+        <div class="band"><span class="band-name">Capture</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('ffmpeg.read_timeout_seconds', 'Stream read timeout (seconds)',
            'How long a single read off a stream may block before ffmpeg drops the connection and reconnects. Without one, a provider that stops sending but leaves the connection open blocks ffmpeg forever, so the watchdog has to kill it - which costs a restart delay, a new segment and a new connection for every stall, where ffmpeg could have reconnected inside the same segment. Keep it well below the watchdog stall timeout or it never gets to fire, and above the gap between chunks on a provider that sends video in pieces - too short and a normal gap reads as a dead connection, and some providers answer the reconnect by sending the same buffered video again. It also bounds the very first read, so a provider slower than this to answer fails instead of waiting. 0 turns it off.', ff.get('read_timeout_seconds', 20), tier='advanced') }}
         {{ field_bool('ffmpeg.pace_realtime', 'Read streams at real-time speed',
@@ -498,8 +437,8 @@
         {{ field_list('ffmpeg.extra_output_args', 'Extra output arguments',
            'Extra ffmpeg arguments inserted after the input URL, one per line.', ff.get('extra_output_args', []), tier='advanced') }}
       </div>
-      <div data-sub="join">
-        <div class="sec-sub"><strong>Join</strong></div>
+      <div class="set-block" data-sub="join">
+        <div class="band"><span class="band-name">Join</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('ffmpeg.concat_pre_output_timeout_seconds', 'Concat start timeout (seconds)',
            'How long the join may run without writing anything before it is given up on. It is not a budget for the join itself - once the output file is growing, the stall timeout below is the only bound and a join that keeps writing is never stopped, however large the recording.', ff.get('concat_pre_output_timeout_seconds', 300), tier='advanced') }}
         {{ field_number('ffmpeg.concat_stall_seconds', 'Concat stall timeout (seconds)',
@@ -507,14 +446,14 @@
       </div>
     {% endcall %}
 
-    {% call section('sync', 'Account Sync / EPG') %}
-      <div data-sub="connections">
-        <div class="sec-sub"><strong>Connections</strong></div>
+    {% call section('sync', 'Account sync and guide', 'refresh', 'blue') %}
+      <div class="set-block" data-sub="connections">
+        <div class="band"><span class="band-name">Connections</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('accounts.default_max_connections', 'Default max connections per account',
            'Fallback cap on concurrent connections (recordings + channel tests) to a single provider. Does not apply to account sync.', acct_cfg.get('default_max_connections', 1), overridable_by='account', tier='advanced') }}
       </div>
-      <div data-sub="hosts">
-        <div class="sec-sub"><strong>Stream hosts and logins</strong></div>
+      <div class="set-block" data-sub="hosts">
+        <div class="band"><span class="band-name">Stream hosts and logins</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('hosts.roll_cooldown_minutes', 'Host roll cooldown (minutes)',
            'When a capture fails because an account\'s active stream host stopped resolving, ChannelBin swaps the account to the next host on its list. This is the least time between two such swaps on one account, so a flaky resolver cannot walk the whole list in a minute. The list itself is on each account\'s page.', hosts_cfg.get('roll_cooldown_minutes', 10), tier='advanced') }}
         {{ field_number('hosts.check_interval_hours', 'Host check interval (hours)',
@@ -526,8 +465,8 @@
         {{ field_number('logins.refusal_cooldown_minutes', 'Login refusal cooldown (minutes)',
            'When a capture fails because the server refused one of an account\'s listed logins (401 or 403), that login is skipped for this long while another login on the account has a free seat. With no other login it is tried again at once. The list itself is on each account\'s page.', logins_cfg.get('refusal_cooldown_minutes', 30), tier='advanced') }}
       </div>
-      <div data-sub="sync-schedule">
-        <div class="sec-sub"><strong>Sync schedule</strong></div>
+      <div class="set-block" data-sub="sync-schedule">
+        <div class="band"><span class="band-name">Sync schedule</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('sync.sync_interval_hours', 'Sync interval (hours)',
            'How often to refresh channel lists and EPG data from M3U/Xtream accounts. A low value means more frequent playlist and guide downloads from each provider, and some providers rate-limit or ban accounts for that.', sync_cfg.get('sync_interval_hours', 12), overridable_by='account', tier='basic') }}
         {{ field_number('sync.request_timeout_seconds', 'Request timeout (seconds)',
@@ -541,8 +480,8 @@
         {{ field_bool('sync.manual_sync_restarts_schedule', 'Sync now skips the scheduled sync',
            'Where the switch in the Sync now dialog starts. With it on, a manual sync replaces the account\'s next scheduled sync: the next automatic one runs a full sync interval after the manual one. You can still change it each time in the dialog, and the schedule only moves if the manual sync succeeds.', sync_cfg.get('manual_sync_restarts_schedule', True), tier='advanced') }}
       </div>
-      <div data-sub="guide-data">
-        <div class="sec-sub"><strong>Guide data</strong></div>
+      <div class="set-block" data-sub="guide-data">
+        <div class="band"><span class="band-name">Guide data</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('sync.epg_days_ahead', 'EPG days ahead',
            'How many days of future EPG program data to store. Also sets how many days the TV Guide grid spans, so the guide never promises more time than there is data for.', sync_cfg.get('epg_days_ahead', 3), tier='basic') }}
         {{ field_number('sync.epg_keep_days', 'EPG keep days',
@@ -554,15 +493,15 @@
         {{ field_number('sync.epg_coverage_lost_alert_percent', 'Lost-guide alert threshold (%)',
            'Raise an alert when one EPG refresh leaves at least this percent of the channels that had a guide with none. A smaller loss is normal provider churn and is noted on the account\'s Activity instead. A source whose refreshes keep failing is judged on every channel its kept listings have run out for, not one refresh at a time. 0 = alert on every loss.', sync_cfg.get('epg_coverage_lost_alert_percent', 10), tier='advanced') }}
       </div>
-      <div data-sub="stream-urls">
-        <div class="sec-sub"><strong>Stream URLs</strong></div>
+      <div class="set-block" data-sub="stream-urls">
+        <div class="band"><span class="band-name">Stream URLs</span><span class="band-n" data-blk-n></span></div>
         {{ field_select('sync.url_normalization', 'URL normalization',
            'Rewrite every stream URL into one consistent form. Only the URL shape changes - the address and credentials the provider supplied are always kept, and a URL with no user/password/id in it is left untouched. MPEG-TS without live is recommended: a trailing .ts is often blocked by Cloudflare.', norm_mode_value, norm_mode_options, overridable_by='account', tier='advanced') }}
         {{ field_number('sync.url_drift_alert_min_channels', 'URL-change alert threshold (channels)',
            'Raise an informational alert when one sync rewrites the stream URL of this many existing channels (the provider moved its stream domain or rotated credentials). 0 = disabled.', sync_cfg.get('url_drift_alert_min_channels', 50), tier='advanced') }}
       </div>
-      <div data-sub="channel-lifecycle">
-        <div class="sec-sub"><strong>Channel lifecycle</strong></div>
+      <div class="set-block" data-sub="channel-lifecycle">
+        <div class="band"><span class="band-name">Channel lifecycle</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('sync.channel_missing_after_days', 'Channel missing after (days)',
            'Show a "Missing from provider" badge and raise a digest alert when a channel hasn\'t appeared in this account\'s synced feed for this many days. Display only - channels are never deleted or disabled. 0 = off.', sync_cfg.get('channel_missing_after_days', 7), tier='advanced') }}
         {{ field_number('sync.channel_new_within_days', 'Channel new within (days)',
@@ -570,8 +509,8 @@
         {{ field_number('sync.feed_shrink_percent', 'Feed shrink alert threshold (%)',
            'Raise an advisory alert when this percent or more of an account\'s previously-synced channels are absent from one sync (possible provider outage). Channels are never deleted. 0 = disabled.', sync_cfg.get('feed_shrink_percent', 50), tier='advanced') }}
       </div>
-      <div data-sub="search">
-        <div class="sec-sub"><strong>Search</strong></div>
+      <div class="set-block" data-sub="search">
+        <div class="band"><span class="band-name">Search</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('search.tag_id_cache_enabled', 'Cache tag search results',
            'Remember which channels carry each tag instead of recalculating it on every search. Fixes real slowdowns from common-word tag patterns (e.g. "live"). Costs a small amount of RAM (typically kilobytes to a few tens of MB) - turn off if the box is RAM constrained.', search_cfg.get('tag_id_cache_enabled', True), tier='advanced') }}
         {{ field_number('search.standing_breakdown_cache_ttl_seconds', 'Airing count cache (seconds)',
@@ -585,14 +524,14 @@
       </div>
     {% endcall %}
 
-    {% call section('http', 'HTTP') %}
+    {% call section('http', 'HTTP', 'host', 'teal') %}
       {{ field_text('http.user_agent', 'User-Agent',
          'User-Agent header sent on all M3U, XMLTV, and Xtream API requests. Some providers restrict access based on this.', http.get('user_agent', 'VLC/3.0.18 LibVLC/3.0.18'), tier='advanced') }}
     {% endcall %}
 
-    {% call section('channel-testing', 'Channel Health Checks') %}
-      <div data-sub="scheduling">
-        <div class="sec-sub"><strong>Scheduling around recordings</strong></div>
+    {% call section('channel-testing', 'Health checks', 'health-check', 'green') %}
+      <div class="set-block" data-sub="scheduling">
+        <div class="band"><span class="band-name">Scheduling around recordings</span><span class="band-n" data-blk-n></span></div>
         <div class="sec-note">
           The automatic guide run's schedule (and pausing it) is managed on the
           <a href="{{ url_for('channels.channels_health_checks') }}">TV Guide health check</a>
@@ -603,8 +542,8 @@
         {{ field_number('channel_testing.skip_if_recording_within_minutes', 'Defer health check window (minutes)',
            'If a recording is scheduled to start within this many minutes, hold a scheduled health check run (system or custom) and retry it later, and warn before starting a manual one. 0 = off.', ct.get('skip_if_recording_within_minutes', 10), tier='advanced') }}
       </div>
-      <div data-sub="test-execution">
-        <div class="sec-sub"><strong>Test execution</strong></div>
+      <div class="set-block" data-sub="test-execution">
+        <div class="band"><span class="band-name">Test execution</span><span class="band-n" data-blk-n></span></div>
         {{ field_number('channel_testing.test_duration_seconds', 'Test duration (seconds)',
            'How long to test each channel.', ct.get('test_duration_seconds', 30), overridable_by='health_check_profile', tier='advanced') }}
         {{ field_number('channel_testing.wait_between_channels_seconds', 'Wait between channels (seconds)',
@@ -616,8 +555,8 @@
         {{ field_number('channel_testing.connect_retry_delay_seconds', 'Retry delay (seconds)',
            'Seconds to wait between connection retry attempts.', ct.get('connect_retry_delay_seconds', 10), overridable_by='health_check_profile', tier='advanced') }}
       </div>
-      <div data-sub="scoring">
-        <div class="sec-sub"><strong>Scoring</strong></div>
+      <div class="set-block" data-sub="scoring">
+        <div class="band"><span class="band-name">Scoring</span><span class="band-n" data-blk-n></span></div>
         <div class="sec-note">
           Health bands turn a 0-100 score into a word and a color everywhere it is shown - the
           TV Guide badge, the channel page, group cards and the search filter. Each number below
@@ -640,8 +579,8 @@
         {{ field_number('channel_testing.bitrate_fail_4k_kbps', 'Bitrate fail threshold - 4K (kbps)',
            'Mark test as failed if video height is above 1080 and measured bitrate is below this value.', ct.get('bitrate_fail_4k_kbps', 3000), tier='advanced') }}
       </div>
-      <div data-sub="screenshots-history">
-        <div class="sec-sub"><strong>Screenshots and history</strong></div>
+      <div class="set-block" data-sub="screenshots-history">
+        <div class="band"><span class="band-name">Screenshots and history</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('channel_testing.screenshots_enabled', 'Capture screenshots',
            'Take a screenshot during each channel test.', ct.get('screenshots_enabled', True), overridable_by='health_check_profile', tier='basic') }}
         {{ field_number('channel_testing.screenshots_keep_count', 'Screenshots to keep (per test)',
@@ -652,8 +591,8 @@
            'Number of test results to retain per test - each guide run and each on-demand job keeps its own newest N for a channel. 0 = keep all results forever.', ct.get('test_history_keep', 0), tier='advanced') }}
       </div>
       {% set pc = ct.get('pre_check', {}) %}
-      <div data-sub="pre-check">
-        <div class="sec-sub"><strong>Pre-recording checks</strong></div>
+      <div class="set-block" data-sub="pre-check">
+        <div class="band"><span class="band-name">Pre-recording checks</span><span class="band-n" data-blk-n></span></div>
         {{ field_bool('channel_testing.pre_check.enabled', 'Pre-recording health checks',
            'Test a recording\'s channel a lead time before it starts, so a dead channel surfaces before the recording is committed to it. Off by default - it spends a provider connection.', pc.get('enabled', False), overridable_by='recording_profile', tier='advanced') }}
         {{ field_number('channel_testing.pre_check.lead_minutes', 'Pre-check lead time (minutes)',
@@ -676,8 +615,8 @@
            gc.get('profile_id') if gc.get('profile_id') is not none else '', game_check_profile_options, tier='advanced') }}
       </div>
       {% set win = ct.get('window', {}) %}
-      <div data-sub="window">
-        <div class="sec-sub"><strong>Maintenance window</strong></div>
+      <div class="set-block" data-sub="window">
+        <div class="band"><span class="band-name">Maintenance window</span><span class="band-n" data-blk-n></span></div>
         {{ field_time('channel_testing.window.start', 'Maintenance window start',
            'Recurring health checks set to run "in the maintenance window" run back-to-back inside this range instead of at an exact time, so they can never collide. Takes effect immediately - no restart needed.', win.get('start', '02:00'), tier='basic') }}
         {{ field_time('channel_testing.window.end', 'Maintenance window end',
@@ -690,7 +629,7 @@
       </div>
     {% endcall %}
 
-    {% call section('logging', 'Logging') %}
+    {% call section('logging', 'Logging', 'nav-logs', 'violet') %}
       {{ field_select('logging.level', 'Log level',
          'Application log verbosity.', lgcfg.get('level', 'INFO'),
          [('DEBUG','DEBUG'), ('INFO','INFO'), ('WARNING','WARNING'), ('ERROR','ERROR')],
@@ -699,7 +638,7 @@
          'Absolute path to the log file. Leave empty to log to stdout only.', lgcfg.get('file', ''), nullable=True, restart=True, tier='advanced') }}
     {% endcall %}
 
-    {% call section('backups', 'Config Backups') %}
+    {% call section('backups', 'Config backups', 'backup', 'teal') %}
       {{ field_bool('config_backup.enabled', 'Enable automatic backups',
          'Run a nightly backup of config.yaml automatically.', cb.get('enabled', True), restart=True, tier='advanced') }}
       {{ field_number('config_backup.backup_hour_et', 'Backup hour',
@@ -710,7 +649,7 @@
          'Directory where backup files are saved. Created automatically (private, 0700) if it does not exist; a relative path is resolved against the app directory. Backups are config.yaml verbatim, secrets included - pointing this at a shared or network mount exposes them to everyone who can read that share.', cb.get('backup_dir', 'instance/config-backups'), tier='advanced') }}
     {% endcall %}
 
-    {% call section('security', 'Security') %}
+    {% call section('security', 'Security', 'locked', 'red') %}
       {% call field_shell('auth.enabled', 'Require a password',
          'When on, every page and API endpoint requires signing in with the password below. One shared password for the whole app - no usernames, no per-user access.', false, false, 'password login sign in gate lock require', tier='basic') %}
       <label class="switch{{ ' tip-plain' if not auth_has_password else '' }}"{% if not auth_has_password %} data-tip="Set a password below first"{% endif %}>
@@ -722,12 +661,9 @@
          'How long a device stays signed in before being asked to sign in again. Counted from the moment of login and never extended by activity - a tab left open does not postpone it. 0 = stay signed in indefinitely on that device.', authcfg.get('session_timeout_minutes', 0), gated_by=['auth.enabled'], tier='advanced') }}
       {{ field_bool('auth.cookie_secure', 'Secure cookie (HTTPS only)',
          'Only send the session cookie over HTTPS. Enable this only when ChannelBin is always reached over HTTPS (e.g. behind a TLS-terminating reverse proxy) - on a plain-HTTP LAN setup the cookie would never be sent and every login would fail immediately.', authcfg.get('cookie_secure', False), restart=True, tier='advanced') }}
-      <div data-tier="basic">
-      <div class="sec-sub">
-        <strong>{{ 'Change password' if auth_has_password else 'Set password' }}</strong>
-        {% if auth_has_password %}Changing it signs out every other device immediately. This browser stays signed in.
-        {% else %}No password is set yet - the gate above stays off until one is set.{% endif %}
-      </div>
+      <div class="set-block" data-tier="basic">
+      <div class="band"><span class="band-name">{{ 'Change password' if auth_has_password else 'Set password' }}</span></div>
+      <p class="sec-note">{% if auth_has_password %}Changing it signs out every other device immediately. This browser stays signed in. {% else %}No password is set yet - the gate above stays off until one is set.{% endif %}</p>
       <form id="auth-password-form" class="auth-password-form" autocomplete="off">
         {% if auth_has_password %}
         <div class="form-group">
@@ -763,7 +699,7 @@
       </div>
     {% endcall %}
 
-    {% call section('integrations', 'Integrations') %}
+    {% call section('integrations', 'Integrations', 'nav-setup', 'violet') %}
       {% call field_shell('integrations.home_assistant.enabled', 'Home Assistant integration',
          'When on, ChannelBin exposes a read-only status API at /api/ha/v1/* for the Home Assistant custom_component to poll - recording activity, disk space, unread alerts, account health. Requires an API key below.', false, false, 'home assistant ha integration api key rest sensor poll', tier='basic') %}
       <label class="switch{{ ' tip-plain' if not ha_has_key else '' }}"{% if not ha_has_key %} data-tip="Generate an API key below first"{% endif %}>
@@ -771,34 +707,32 @@
         <span class="knob"></span>
       </label>
       {% endcall %}
-      <div data-tier="basic">
-      <div class="sec-sub">
-        <strong>{{ 'Regenerate API key' if ha_has_key else 'Generate API key' }}</strong>
-        {% if ha_has_key %}Shown once, on generation. Regenerating invalidates the old key immediately - update the Home Assistant integration's config with the new one or it stops polling.
-        {% else %}Home Assistant authenticates its polling requests with this key. It is shown once, then stored hashed - if lost, generate a new one.{% endif %}
-      </div>
+      <div class="set-block" data-tier="basic">
+      <div class="band"><span class="band-name">{{ 'Regenerate API key' if ha_has_key else 'Generate API key' }}</span></div>
+      <p class="sec-note">{% if ha_has_key %}Shown once, on generation. Regenerating invalidates the old key immediately - update the Home Assistant integration's config with the new one or it stops polling. {% else %}Home Assistant authenticates its polling requests with this key. It is shown once, then stored hashed - if lost, generate a new one.{% endif %}</p>
       <div class="auth-password-form">
         <button type="button" class="btn btn-sm" id="ha-generate-key-btn">{{ 'Regenerate key' if ha_has_key else 'Generate key' }}</button>
       </div>
       </div>
 
+      <div class="set-block" data-sub="iptv-output">
+      <div class="band"><span class="band-name">IPTV output</span><span class="band-n" data-blk-n></span></div>
       {#- The output feed (app/output_feed.py, DESIGN-output-feed.md 9): one switch, and the
           rest only reads while it is on. The switch is disabled until a login exists -
           the route refuses it too. The help text says what is served and that a recording
           always wins a seat; in redirect and mixed modes it says what ChannelBin cannot see. -#}
       {% set feedcfg = cfg.get('integrations', {}).get('output_feed', {}) %}
       {% call field_shell('integrations.output_feed.enabled', 'IPTV output',
-         'When enabled, an IPTV player such as TiviMate can connect to ChannelBin as if it were an IPTV provider and gets the TV Guide: every channel and group in it that has not been taken off the output, in the guide\'s order, with the guide\'s own listings. A group plays as one channel from the member ChannelBin would record from, and moves to another member if that one dies. A recording always wins: an IPTV player holding the connection a recording needs moves to another channel of its group or game that has a connection free, and when there is none it is cut and told why on the Alerts page. The login a player uses, the details to type into it, which channels it gets and who is watching are on the IPTV Output page, which has these same settings.', false, false, 'output feed tivimate xtream m3u xmltv iptv player app client username password login', tier='basic') %}
+         'When enabled, an IPTV player such as TiviMate can connect to ChannelBin as if it were an IPTV provider and gets the TV Guide: every channel and group in it that has not been taken off the output, in the guide\'s order, with the guide\'s own listings. A group plays as one channel from the member ChannelBin would record from, and moves to another member if that one dies. A recording always wins: an IPTV player holding the connection a recording needs moves to another channel of its group or game that has a connection free, and when there is none it is cut and told why on the Alerts page. The login a player uses, the details to type into it, which channels it gets and who is watching are on the IPTV Output page, which has these same settings.', false, false, 'output feed tivimate xtream m3u xmltv iptv player app client username password login', tier='basic', also=also_feed) %}
       <label class="switch{{ ' tip-plain' if not feed_has_login else '' }}"{% if not feed_has_login %} data-tip="Add a login on the IPTV Output page first"{% endif %}>
         <input type="checkbox" data-setting-path="integrations.output_feed.enabled"{{ ' checked' if feedcfg.get('enabled') else '' }}{{ ' disabled' if not feed_has_login else '' }}>
         <span class="knob"></span>
       </label>
-      <a class="btn btn-sm" href="{{ url_for('iptv_output.page') }}">IPTV Output {{ icon('forward') }}</a>
       {% endcall %}
       {#- The same three modes as app/output_feed_view.py MODE_LABELS, written as literals because the gates below are checked against them (SettingsGateDeclarationTests), and as "Name - explanation" because a gate badge names an option by the part before " - " (settings.js optionName). -#}
       {{ field_select('integrations.output_feed.mode', 'How the IPTV player gets the stream',
          'Proxy: ChannelBin plays every channel through itself, so it can hold a connection for the IPTV player, move a group to another member mid-stream and say why a play stopped. Redirect: the IPTV player is sent straight to the provider\'s stream for the member chosen at that moment - no failover, the provider\'s credentials reach the IPTV player, and ChannelBin never sees when the play ends, so a recording that then needs the connection is refused by the provider rather than warned about here. Mixed: channel groups and sports channels play through ChannelBin, which is what moving to another member mid-stream and a sports channel\'s waiting screen turning into the game need, and every other channel is sent straight to the provider.',
-         feedcfg.get('mode', 'proxy'), [('proxy', 'Proxy - relayed through ChannelBin'), ('mixed', 'Mixed - groups and sports channels relayed, the rest straight from the provider'), ('redirect', 'Redirect - played straight from the provider')], tier='basic', gated_by=['integrations.output_feed.enabled']) }}
+         feedcfg.get('mode', 'proxy'), [('proxy', 'Proxy - relayed through ChannelBin'), ('mixed', 'Mixed - groups and sports channels relayed, the rest straight from the provider'), ('redirect', 'Redirect - played straight from the provider')], tier='basic', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
       {{ field_list('integrations.output_feed.accounts', 'Accounts the IPTV output may play from',
          'The IPTV Output page has a switch per account that writes this list. Account ids, one per line (the number in an account page\'s address). Empty means every account. A group member on any other account is skipped before the format lock, and a channel on one is not served at all.',
          feedcfg.get('accounts', []), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
@@ -807,38 +741,40 @@
          feed_held_seats_lines, tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=proxy']) }}
       {{ field_number('integrations.output_feed.reserve_seconds', 'Seconds behind live',
          'Proxy and mixed modes. How much of the stream ChannelBin holds in memory before the IPTV player gets it. A dropout, a reconnect or a group failover shorter than this plays through without the picture freezing - but the seconds the provider never sent are still missing, so the picture skips forward by that much instead. 0 passes bytes straight through. About 1 MB of memory per second per IPTV player.',
-         feedcfg.get('reserve_seconds', 3), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}
+         feedcfg.get('reserve_seconds', 3), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
       {{ field_number('integrations.output_feed.buffer_mb', 'Memory held for each player (MB)',
          'Proxy and mixed modes. The most of the stream ChannelBin keeps in memory for each IPTV player; it is a limit, used only as far as the stream needs. An IPTV provider sends 13 to 29 seconds of a channel at once when a play starts, and this has to hold that on top of the seconds behind live: about 32 MB for an HD channel, and 64 leaves room for a higher bitrate. When it fills, the stream goes out sooner than the seconds behind live, and the play says so. An IPTV player that falls further behind than this is cut and told so.',
-         feedcfg.get('buffer_mb', 64), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}
+         feedcfg.get('buffer_mb', 64), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
       {{ field_number('integrations.output_feed.max_viewers', 'IPTV players at once',
          'Proxy and mixed modes. The most streams ChannelBin relays at the same time; one more is refused with a message naming the cap. Each one is an ffmpeg process, a provider connection and a buffer. A player on a sports channel\'s waiting screen is not counted until its game comes on, and one on an Up next channel is not counted at all.',
-         feedcfg.get('max_viewers', 3), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}
+         feedcfg.get('max_viewers', 3), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
       {{ field_number('integrations.output_feed.sports_before_minutes', 'Sports channels: start early by (minutes)',
          'How long before a game\'s guide listing starts its sports channel already plays the channel that lists it, so an IPTV player tuning in early gets the pregame show instead of nothing. 0 starts at the listing. Every mode.',
-         feedcfg.get('sports_before_minutes', 60), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
+         feedcfg.get('sports_before_minutes', 60), tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
       {{ field_number('integrations.output_feed.sports_after_minutes', 'Sports channels: keep playing after (minutes)',
          'How long after a game\'s guide listing ends its sports channel still plays the channel that carried it, because games run long. Counted from the end of the listing, not the start of the game. When this runs into the next game\'s early start, the game that just ended keeps the channel until the next one\'s listing begins. A play already running is never cut either way, even when its channel fails and it moves to another one carrying the game. 0 stops at the listing\'s end. Every mode.',
-         feedcfg.get('sports_after_minutes', 120), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
+         feedcfg.get('sports_after_minutes', 120), tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
       {{ field_bool('integrations.output_feed.sports_logos', 'Sports channels: team and league badges as icons',
          'A team\'s sports channel shows the team\'s badge as its icon in an IPTV player, and a league\'s numbered channels the league\'s, both from TheSportsDB. Until a badge is downloaded the channel shows ChannelBin\'s icon, and the Up next and picture-in-picture channels always do. Off: every sports channel shows ChannelBin\'s icon. An IPTV player picks up a changed icon when it next reloads its channel list. Every mode.',
-         feedcfg.get('sports_logos', true) is not sameas false, tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
+         feedcfg.get('sports_logos', true) is not sameas false, tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
       {{ field_number('integrations.output_feed.idle_seconds', 'Cut when the player reads nothing for (seconds)',
          'Proxy and mixed modes. An IPTV player that has read nothing for this long is treated as gone and its stream ended, so a device switched off at the wall does not hold a provider connection.',
-         feedcfg.get('idle_seconds', 30), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}
+         feedcfg.get('idle_seconds', 30), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
       {{ field_number('integrations.output_feed.max_session_hours', 'Longest single play (hours)',
          'Proxy and mixed modes. The hard cap on one play, so an IPTV player left on a channel for a week does not hold a provider connection for a week. The player tunes in again and gets a fresh session.',
-         feedcfg.get('max_session_hours', 12), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect']) }}
+         feedcfg.get('max_session_hours', 12), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}
       {{ field_number('integrations.output_feed.xmltv_days', 'Days of guide it sends',
          'How far ahead the guide an IPTV player downloads reaches. A channel\'s listings end where ChannelBin\'s own guide does, which is set to ' ~ sync_cfg.get('epg_days_ahead', 3) ~ (' day' if sync_cfg.get('epg_days_ahead', 3) == 1 else ' days') ~ ' ("EPG days ahead"). A sports channel\'s games come from TheSportsDB and can reach further.',
-         feedcfg.get('xmltv_days', 3), tier='advanced', gated_by=['integrations.output_feed.enabled']) }}
+         feedcfg.get('xmltv_days', 3), tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
+      </div>
       {#- The public port (app/public_listener.py, dev/changelog/1761): one port for every
           service, each switched public on its own and every switch off until chosen, so
           setting the port makes nothing public by itself. Not gated on any service's own
           switch: the port opens at startup either way. -#}
       {% set pubcfg = cfg.get('public', {}) %}
-      <div data-sub>
-      <div class="sec-sub"><strong>Public port</strong>A second port for sharing the IPTV output or the MCP server outside your home network through a reverse proxy, while ChannelBin's pages stay at home. Only the services you switch on below answer there.</div>
+      <div class="set-block" data-sub>
+      <div class="band"><span class="band-name">Public port</span><span class="band-n" data-blk-n></span></div>
+      <p class="sec-note">A second port for sharing the IPTV output or the MCP server outside your home network through a reverse proxy, while ChannelBin's pages stay at home. Only the services you switch on below answer there.</p>
       {{ field_number('public.port', 'Public port',
          'ChannelBin opens this second port at startup. It answers only the services switched on below, and with none switched on it answers nothing: no page, no setting and no other address of ChannelBin is ever reachable on it. Point your reverse proxy at this port only, never at the web UI\'s own, turn on "The public port is behind a reverse proxy" below, and forward only the proxy\'s port on your router, never this one: a visitor reaching it directly could claim a new address with every wrong password or key and never be locked out, unless "Reverse proxy addresses" under System names your proxy. 0 is off. Pick a port nothing else uses, like ' ~ suggested_public_port ~ ': far from the ones scanners try first. In Docker, map it too. README.md, "Sharing ChannelBin over the internet", has the steps.',
          pubcfg.get('port', 0), restart=True, tier='advanced') }}
@@ -860,8 +796,9 @@
       {#- How the Sports pages' worker paces itself (app/sports_data.py). What to follow
           is on that page, not here: these are the system's half of it. -#}
       {% set sportscfg = cfg.get('sports_data', {}) %}
-      <div data-sub>
-      <div class="sec-sub"><strong>TheSportsDB</strong>How the <a href="{{ url_for('sports.sports_page') }}">Sports</a> page keeps its schedules current. With nothing followed, no calls are made.</div>
+      <div class="set-block" data-sub>
+      <div class="band"><span class="band-name">TheSportsDB</span><span class="band-n" data-blk-n></span></div>
+      <p class="sec-note">How the <a href="{{ url_for('sports.sports_page') }}">Sports</a> page keeps its schedules current. With nothing followed, no calls are made.</p>
       {{ field_number('sports_data.call_spacing_seconds', 'Seconds between calls',
          'How long to wait between one call to TheSportsDB and the next. With the variation below, the shortest possible wait has to be at least 8 seconds: TheSportsDB answers about 10 calls a minute from one address, then refuses every call for two minutes.',
          sportscfg.get('call_spacing_seconds', 10), tier='advanced') }}
@@ -878,8 +815,9 @@
          'For a recording matched to a TheSportsDB event, download the event\'s poster and background once and use them in the files written beside the recording for Plex, Jellyfin and Kodi. An image pinned to the recording\'s profile still comes first, unless the profile is set to use TheSportsDB\'s images when the game has them. It also downloads the badges of the teams playing next on the IPTV output\'s sports channels. Off, nothing is downloaded, none already downloaded is used, and the poster and background are a frame from the program.',
          sportscfg.get('download_images', true), tier='advanced') }}
       </div>
-      <div data-sub>
-      <div class="sec-sub"><strong>ESPN</strong>A second source beside TheSportsDB, for the leagues it has: a copy of ESPN's schedule, each of its games tied to TheSportsDB's, so a league's page can say which games TheSportsDB has not sent, and a game ESPN says is still being played keeps recording and keeps playing on its sports channel past its listing. Each league can be turned off on its own page.</div>
+      <div class="set-block" data-sub>
+      <div class="band"><span class="band-name">ESPN</span><span class="band-n" data-blk-n></span></div>
+      <p class="sec-note">A second source beside TheSportsDB, for the leagues it has: a copy of ESPN's schedule, each of its games tied to TheSportsDB's, so a league's page can say which games TheSportsDB has not sent, and a game ESPN says is still being played keeps recording and keeps playing on its sports channel past its listing. Each league can be turned off on its own page.</p>
       {{ field_bool('sports_data.espn_enabled', 'Ask ESPN',
          'Keep a copy of ESPN\'s schedule for each followed league ESPN has (the NFL, NBA, NHL, college football, the Premier League, Formula 1 and NASCAR\'s top two series), beside TheSportsDB\'s, for each day of your guide: about 5 or 6 calls a day for a team league and one for a racing series. On a day a game is being recorded or is on a sports channel, one more call about 10 minutes before it would end, and one about every 20 minutes while ESPN says it is still on. Off, ESPN is never called and nothing it said is used or shown, so a recording ends with its listing even when the game runs long. Everything else that uses TheSportsDB works either way.',
          sportscfg.get('espn_enabled', true), tier='advanced') }}
@@ -889,14 +827,14 @@
       </div>
     {% endcall %}
 
-    {% call section('system', 'System') %}
+    {% call section('system', 'System', 'nav-system', 'teal') %}
       {#- ChannelBin's address first: it is the one row here anyone needs, and it is not the
           bind address below it. Only it and the proxy switch are editable; the save route
           refuses every other flask.* key (dev/changelog/1648). -#}
       {{ field_text('flask.public_url', 'ChannelBin\'s address',
          'The address your other devices use to reach ChannelBin, starting with http:// or https://. The IPTV Output page gives it to IPTV players as the server address, push notifications start every link with it, and anything else that has to tell a device where ChannelBin is uses it too. Safe to change at any time: it only changes the address ChannelBin hands out, never where ChannelBin listens, so it cannot cut you off from this page. Left blank, the IPTV Output page uses the address it was opened on, and push notifications carry no link. An IPTV player is always answered on the address it connected on, whatever is set here.',
          fsk.get('public_url', ''), tier='basic', placeholder='https://channelbin.example.com',
-         examples=['https://channelbin.example.com', 'http://192.168.1.1:5000']) }}
+         examples=['https://channelbin.example.com', 'http://192.168.1.1:5000'], also=also_notify) }}
       {#- The test below reads /api/settings/proxy-check through static/js/settings.js. -#}
       {{ field_bool('flask.behind_proxy', 'The web UI is behind a reverse proxy',
          'Turn this on when you reach ChannelBin\'s pages through a reverse proxy, like nginx, Caddy, Traefik or Nginx Proxy Manager. It covers the web UI\'s port only; the IPTV output\'s public port has its own switch beside it under IPTV output. With it off, ChannelBin sees the proxy in place of each visitor: the IPTV Output page lists every IPTV player under the proxy\'s address, an IPTV player changing channel has to wait for the channel it is leaving to let go, an IPTV player can be told ChannelBin is on http and port 80 when you reach it on https, and with the login gate on, the login page says the connection is not encrypted and everyone\'s wrong passwords count as one visitor\'s, so one person can lock everyone out, for 5 minutes at first and for up to a day at a time if they keep at it. Turning it on cannot lock you out: a visit straight to ChannelBin\'s own address carries no proxy headers, and nothing about it changes. But while it is on, anyone who can reach this port without going through the proxy can send a made-up address with every wrong password and never be locked out, so leave it off if you open ChannelBin straight at home, or fill in "Reverse proxy addresses" below. Run the test below through your proxy first. To undo it, turn it off here and restart, or set flask.behind_proxy: false in config.yaml and restart.',
@@ -904,11 +842,9 @@
       {{ field_list('flask.trusted_proxies', 'Reverse proxy addresses',
          'The addresses your reverse proxy connects to ChannelBin from, one per line: a single address like 192.168.1.10, or a range like 172.18.0.0/16. With any listed, ChannelBin believes a proxy\'s word for who a visitor is only when the connection comes from one of them, on the web UI\'s port and the IPTV output\'s public port alike. Left empty, a port whose switch is on believes any caller, and a caller who reaches that port without going through your proxy can send a different made-up address with every wrong password, so the wrong-login lockout never stops them. The Test below names the address your proxy connects from. In Docker that is often the Docker network\'s gateway and not the proxy\'s own address, and then other programs on the same machine are believed too. A proxy left off the list is not believed: everyone who comes through it then counts as one visitor, and the Readiness page says so.',
          fsk.get('trusted_proxies', []), restart=True, tier='advanced') }}
-      <div data-tier="advanced">
-      <div class="sec-sub">
-        <strong>Test the reverse proxy</strong>
-        Open Settings through your proxy and press Test. It looks at what the proxy adds to this page's requests and says whether turning on "The web UI is behind a reverse proxy" would work, and whether it would be safe. It tests the proxy in front of the web UI, since that is the one this page came through; the public port answers no page, so what it has heard is on the IPTV Output page. It only explains: it never changes the setting.
-      </div>
+      <div class="set-block" data-tier="advanced">
+      <div class="band"><span class="band-name">Test the reverse proxy</span></div>
+      <p class="sec-note">Open Settings through your proxy and press Test. It looks at what the proxy adds to this page's requests and says whether turning on "The web UI is behind a reverse proxy" would work, and whether it would be safe. It tests the proxy in front of the web UI, since that is the one this page came through; the public port answers no page, so what it has heard is on the IPTV Output page. It only explains: it never changes the setting.</p>
       <div class="proxy-check">
         <button type="button" class="btn btn-sm" id="proxy-check-btn">Test</button>
         <div class="notice proxy-check-result" id="proxy-check-result" role="status" hidden></div>
@@ -938,7 +874,7 @@
          dbcfg.get('path', 'dvr.db'), tier='advanced') }}
     {% endcall %}
 
-    {% call section('debug', 'Debug') %}
+    {% call section('debug', 'Debug', 'debug', 'rose') %}
       {{ field_bool('debug.xtream_debug_mode', 'Xtream debug mode',
          'Show "Fetch & Dump" and "Sync from Dump" buttons on Xtream account pages. Useful for troubleshooting sync issues. '
          'A dump stores that account\'s username/password in plaintext, since every stream URL in it embeds them.', dbg.get('xtream_debug_mode', False), overridable_by='account', tier='advanced') }}
@@ -994,27 +930,27 @@
   'view_pref_key': view_pref_key,
   'surfaces': [
     {'id': 'fd', 'kind': 'Tool', 'name': 'Filename template designer',
-     'desc': 'Build the template that names finished recordings, with a live preview and tag cleanup.',
+     'desc': 'Builds the name a finished recording is saved under, from parts, with a preview.',
      'hay': 'filename template designer naming name file rename variables tag cleanup preview title channel date',
      'btn': 'Open the designer', 'action': 'open-fd'},
-    {'id': 'notif', 'kind': 'Page', 'name': 'Notification settings',
-     'desc': 'Delivery services, the app URL used in push links, and which alert types go where.',
+    {'id': 'notif', 'kind': 'Page', 'name': 'Notifications',
+     'desc': 'Where alerts are pushed, kind by kind. On Alerts, Notifications.',
      'hay': 'notification notifications push pushover discord ntfy gotify slack smtp2go whatsapp apprise alert routing email home assistant rate limit',
-     'btn': 'Open notification settings', 'href': url_for('settings.notifications_settings')},
-    {'id': 'backup', 'kind': 'Page', 'name': 'Backup & Restore',
-     'desc': 'Automatic daily backups of config.yaml, the restore picker and diff, and the support bundle.',
+     'btn': 'Open Notifications', 'href': url_for('settings.notifications_settings')},
+    {'id': 'backup', 'kind': 'Page', 'name': 'Backup and restore',
+     'desc': 'Back up, compare and restore config.yaml, and the support bundle. On System, Maintenance.',
      'hay': 'backup restore rollback diff config.yaml support bundle diagnostic zip snapshot maintenance',
      'btn': 'Open Maintenance', 'href': url_for('system.maintenance')},
     {'id': 'service', 'kind': 'Page', 'name': 'Service control',
-     'desc': 'Restart the ChannelBin service. Refuses while a capture, join or conversion is running.',
+     'desc': 'Restart ChannelBin. Refuses while a capture, join or conversion is running. On System, Maintenance.',
      'hay': 'service restart reboot stop start systemd restart.sh maintenance',
      'btn': 'Open Maintenance', 'href': url_for('system.maintenance')},
     {'id': 'index', 'kind': 'Page', 'name': 'Search index',
-     'desc': 'State of the channel and program search indexes, and a manual rebuild.',
+     'desc': 'When the search indexes were built, and Rebuild now. On System, Maintenance.',
      'hay': 'search index rebuild fts channels airings program stale maintenance',
      'btn': 'Open Maintenance', 'href': url_for('system.maintenance')},
     {'id': 'storage', 'kind': 'Page', 'name': 'Storage',
-     'desc': 'How much disk the recordings, the database, screenshots and config backups are using.',
+     'desc': 'What is on the disk and how much is free. On System, Maintenance.',
      'hay': 'storage disk space size usage dvr database screenshots free maintenance',
      'btn': 'Open Maintenance', 'href': url_for('system.maintenance')},
   ],

@@ -117,13 +117,17 @@ function boot(start, { query = '', changed = false } = {}) {
         const id = sec.dataset.sec;
         const more = $(`[data-more="${id}"]`);
         sections[id] = {
-          collapsed: sec.classList.contains('nohit'),
+          // Gone from the page: a filter found nothing in it.
+          collapsed: sec.hidden,
           head: text($(`[data-cnt="${id}"]`)),
           rail: text($(`[data-rc="${id}"]`)),
           railDim: $(`[data-rail="${id}"]`).classList.contains('nohit'),
           more: more && !more.hidden ? text(more) : null,
           hiddenGroups: $$('[data-sub]', sec).filter((g) => g.hidden).map((g) => g.dataset.sub),
           hiddenUnits: $$('[data-tier]:not(.frow)', sec).filter((u) => u.hidden).length,
+          // Each shown subject's band: its name and its count.
+          bands: $$('[data-sub]', sec).filter((g) => !g.hidden)
+            .map((g) => [text(g.querySelector('.band-name')), text(g.querySelector('[data-blk-n]'))]),
         };
       });
       return {
@@ -137,7 +141,7 @@ function boot(start, { query = '', changed = false } = {}) {
           .map((r) => r.dataset.path),
         placeholder: $('#ssearch').placeholder,
         chip: text($('#shits')),
-        notice: text($('#xtier-slot .xtier')),
+        notice: text($('#xtier-slot .notice')),
         noticeAction: text($('#xtier-slot [data-view-go]')),
         pickerCount: text($('#sp-n')),
         changedPaths: rows.filter((r) => r.dataset.changed === 'true').map((r) => r.dataset.path),
@@ -148,6 +152,7 @@ function boot(start, { query = '', changed = false } = {}) {
           count: text($('#schanged-n')),
         },
         verdict: text($('#no-hits-slot')),
+        surfaces: $$('#sres .else-card .else-name').map((el) => text(el)),
         // Every gated row's gate badge, keyed by path (null while it is hidden); a row whose
         // gates all hold is absent.
         gated: Object.fromEntries(rows.filter((r) => r.classList.contains('gated'))
@@ -230,6 +235,13 @@ await record('advanced_boot', async (start) => {
 await record('deep_link', async (start) => {
   const c = start('basic', { query: 'early_fail_abort_count' });
   await c.settle();
+  return c.snap();
+});
+
+/* ── A search a page or a tool answers, beside the rows ─────────────── */
+await record('surface_search', async (start) => {
+  const c = start('basic');
+  c.search('backup');
   return c.snap();
 });
 

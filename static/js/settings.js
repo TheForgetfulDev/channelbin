@@ -1,10 +1,10 @@
 /* Settings page (templates/settings.html).
-   Design: DESIGN.md 15, mockups dev/mockups/27-settings-desktop.html +
-   28-settings-mobile.html; rollout dev/changelog/439.
+   Design: mockup 106, built in dev/changelog/2138 (each section a Settings list with a band
+   per subject, the section rail, answers that are not rows); DESIGN.md 15.7 and 15.9.
 
    One updater per DOM region, per CLAUDE.md's frontend rules: applyFilters() is
    the sole writer for the field rows, the section counts, the rail, the mobile
-   picker bar, the open section sheet, the group headings, the "more in Advanced"
+   picker bar, the open section sheet, the bands and their counts, the "more in Advanced"
    footers, the Basic/Advanced switch, the surface results, the hit chip, the
    cross-tier notice, the changed-from-default chip, the gated-row dim and the empty
    state. Its inputs are the search query, the Basic/Advanced view and the
@@ -27,7 +27,13 @@
   const SECTIONS = $$('.sec-card').map((el) => ({
     id: el.dataset.sec,
     title: el.dataset.secTitle,
+    icon: el.dataset.icon,
+    tone: el.dataset.tone,
     el,
+    // A subject's band says how many of its rows are on screen.
+    groups: $$('[data-sub]', el).map((g) => ({
+      el: g, n: $('[data-blk-n]', g), rows: $$('.frow[data-path]', g),
+    })),
     rows: $$('.frow', el),
     cnt: $('[data-cnt]', el),
     more: $('[data-more]', el),
@@ -325,8 +331,8 @@
 
   // ── The rail ────────────────────────────────────────────────────────────
   $('#rail').innerHTML = SECTIONS.map((sec) => `
-    <button class="rail-a${sec.id === state.cur ? ' here' : ''}" type="button" data-rail="${escHtml(sec.id)}">
-      <span>${escHtml(sec.title)}</span><span class="rc" data-rc="${escHtml(sec.id)}">${viewTotal(sec)}</span>
+    <button class="sec-rail-btn${sec.id === state.cur ? ' here' : ''}" type="button" data-rail="${escHtml(sec.id)}">
+      ${iconTile(sec.icon, sec.tone)}<span class="sec-rail-t">${escHtml(sec.title)}</span><span class="sec-rail-n" data-rc="${escHtml(sec.id)}">${viewTotal(sec)}</span>
     </button>`).join('');
   SECTIONS.forEach((sec) => {
     sec.rail = $(`[data-rail="${CSS.escape(sec.id)}"]`);
@@ -398,6 +404,13 @@
   };
 
   const goToSection = (id) => {
+    // A section a filter took away is not on the page: say why and stay where the reader is.
+    const target = secById(id);
+    if (target && target.el.hidden) {
+      toast(state.q.trim() ? 'No settings in that section match the current search.'
+        : 'No setting in that section is changed from its default.');
+      return;
+    }
     if (state.q.trim() && !state.hits[id]) {
       toast('No settings in that section match the current search.');
     } else if (state.changed && !state.hits[id]) {
@@ -454,11 +467,10 @@
 
   searchEl.placeholder = `Search ${FIELD_TOTAL} settings by name, description or key`;
 
-  const surfaceHtml = (s) => `<div class="sres-card">
-    <div class="sres-txt">
-      <div class="sres-name">${escHtml(s.name)} <span class="sres-kind">${escHtml(s.kind)}</span></div>
-      <div class="sres-desc">${escHtml(s.desc)}</div>
-    </div>
+  const surfaceHtml = (s) => `<div class="card else-card">
+    <span class="badge b-neutral">${escHtml(s.kind)}</span>
+    <span class="else-name">${escHtml(s.name)}</span>
+    <span class="else-desc">${escHtml(s.desc)}</span>
     ${surfaceActionHtml(s)}
   </div>`;
 
@@ -468,12 +480,12 @@
   // modal in dev/changelog/441 and no longer has a URL to link to.
   function surfaceActionHtml(s) {
     if (s.action) {
-      return `<button class="btn btn-sm btn-primary" type="button" data-sact="${escHtml(s.action)}">${escHtml(s.btn)}</button>`;
+      return `<button class="btn btn-sm" type="button" data-sact="${escHtml(s.action)}">${escHtml(s.btn)}</button>`;
     }
     if (s.href) {
-      return `<a class="btn btn-sm btn-primary" href="${escHtml(s.href)}">${escHtml(s.btn)}</a>`;
+      return `<a class="btn btn-sm" href="${escHtml(s.href)}">${escHtml(s.btn)} ${icon('forward')}</a>`;
     }
-    return `<button class="btn btn-sm btn-primary" type="button" data-scroll="${escHtml(s.scroll)}">${escHtml(s.btn)}</button>`;
+    return `<button class="btn btn-sm" type="button" data-scroll="${escHtml(s.scroll)}">${escHtml(s.btn)}</button>`;
   }
 
   // A gated row names the fields that decide whether anything reads it (DESIGN.md 15.9):
@@ -555,12 +567,19 @@
       $$('[data-tier]:not(.frow)', sec.el).forEach((unit) => {
         unit.hidden = onlyChanged || (!q && !inView(unit));
       });
-      // A group heading over zero visible rows reads as an empty group, not a miss.
-      $$('[data-sub]', sec.el).forEach((group) => {
-        group.hidden = !$$('.frow', group).some((row) => !row.classList.contains('off'));
+      // A band over zero visible rows reads as an empty subject, not a miss. Its count is
+      // "2 of 5" in Basic or while a filter is on, and "5 settings" in Advanced.
+      sec.groups.forEach((g) => {
+        const shown = g.rows.filter((row) => !row.classList.contains('off')).length;
+        g.el.hidden = !$$('.frow', g.el).some((row) => !row.classList.contains('off'));
+        if (!g.n) return;
+        const all = g.rows.length;
+        g.n.textContent = !filtering && state.view === 'advanced'
+          ? counted(all, 'setting') : `${shown} of ${all}`;
       });
-      // A section nothing on screen belongs to collapses to its own head rather than
-      // hiding: the rail lists every section and a page showing fewer contradicts it.
+      // While a filter is on, a section with nothing in it goes and its rail entry dims. With
+      // none on, every section stays: one with nothing Basic is its head and its foot, which
+      // says how many settings Advanced holds.
       const empty = filtering ? hits === 0 : visible === 0;
       state.hits[sec.id] = hits;
       state.empty[sec.id] = empty;
@@ -568,16 +587,16 @@
       const { cnt, rc, rail, more } = sec;
       if (cnt) {
         cnt.textContent = filterCount(hits)
-          ?? (empty && sec.total ? counted(sec.total, 'advanced setting') : '');
+          ?? (state.view === 'advanced' ? counted(sec.total, 'setting') : `${sec.basic} of ${sec.total}`);
       }
       if (rc) rc.textContent = filtering ? hits : viewTotal(sec);
       if (rail) rail.classList.toggle('nohit', empty);
-      sec.el.classList.toggle('nohit', empty);
+      sec.el.hidden = filtering && empty;
       if (more) {
-        const show = !filtering && !empty && hiddenByView > 0;
+        const show = !filtering && hiddenByView > 0;
         more.hidden = !show;
         more.innerHTML = show
-          ? `<span>${hiddenByView} more in Advanced</span>
+          ? `<span>${counted(hiddenByView, 'more setting')} in Advanced</span>
              <button class="btn btn-sm" type="button" data-view-go="advanced">Show Advanced</button>`
           : '';
       }
@@ -597,9 +616,7 @@
     const surfaces = q && !onlyChanged
       ? BOOT.surfaces.filter((s) => `${s.name} ${s.desc} ${s.hay}`.toLowerCase().includes(q))
       : [];
-    const sres = $('#sres');
-    sres.className = surfaces.length ? 'sres' : '';
-    sres.innerHTML = surfaces.map(surfaceHtml).join('');
+    $('#sres').innerHTML = surfaces.map(surfaceHtml).join('');
 
     const changedTotal = $$('.frow[data-path][data-changed="true"]').length;
     changedChip.classList.toggle('active', onlyChanged);
@@ -626,8 +643,8 @@
       ? (one ? '1 match is an Advanced setting.' : `${crossTier} matches are Advanced settings.`)
       : (one ? '1 changed setting is Advanced.' : `${crossTier} changed settings are Advanced.`);
     $('#xtier-slot').innerHTML = crossTier
-      ? `<div class="xtier"><span>${lead} ${one ? 'It is' : 'They are'} marked ${badge} and ${one ? 'shows' : 'show'} only ${whileOn}.</span>
-          <button class="btn btn-sm" type="button" data-view-go="advanced">Show Advanced</button></div>`
+      ? `<div class="notice notice-info"><div>${lead} ${one ? 'It is' : 'They are'} marked ${badge} and ${one ? 'shows' : 'show'} only ${whileOn}.
+          <div class="notice-btns"><button class="btn btn-sm" type="button" data-view-go="advanced">Show Advanced</button></div></div></div>`
       : '';
 
     // The verdict goes at the top, and only when BOTH kinds found nothing - a page
@@ -636,14 +653,19 @@
     let verdict = '';
     if (filtering && total === 0 && surfaces.length === 0) {
       const what = !q ? 'No setting on this page is changed from its default.'
-        : onlyChanged ? `Nothing changed from its default matches <strong>${escHtml(state.q)}</strong>.`
-          : `Nothing matches <strong>${escHtml(state.q)}</strong>.`;
-      const btn = q ? '<button class="btn btn-sm" type="button" id="nh-clear">Clear the search</button>'
-        : '<button class="btn btn-sm" type="button" id="nh-changed-off">Show all settings</button>';
-      verdict = `<div class="card no-hits">${what}
-          <div style="margin-top:10px">${btn}</div></div>`;
+        : onlyChanged ? `Nothing changed from its default matches "${escHtml(state.q)}".`
+          : `Nothing matches "${escHtml(state.q)}".`;
+      const hint = !q ? '' : onlyChanged ? 'Try fewer words, or turn off Changed from default.'
+        : 'Try fewer words, or a key such as watchdog.stall.';
+      const btn = q ? '<button class="btn" type="button" id="nh-clear">Clear the search</button>'
+        : '<button class="btn" type="button" id="nh-changed-off">Show all settings</button>';
+      verdict = `<div class="card"><div class="empty-state">${iconTile('search', 'blue')}<b>${what}</b>${hint ? `
+          <span>${hint}</span>` : ''}
+          <div class="es-act">${btn}</div></div></div>`;
     }
     $('#no-hits-slot').innerHTML = verdict;
+    // A filter can take away the section the rail names, with no scroll to move it on.
+    syncSpy();
   }
 
   // Switching view keeps what the reader clicked from where it is on screen. Anchoring to a
@@ -671,9 +693,10 @@
     if (!go) return;
     // A card footer vanishes in Advanced, so the row above it is what stays put. The
     // search notice changes no row, so it needs no anchor.
+    // A section with nothing Basic anchors on its own head, which stays.
     const card = go.closest('.sec-card');
     const rows = card ? $$('.frow', card).filter((r) => !r.classList.contains('off')) : [];
-    setView(go.dataset.viewGo, rows[rows.length - 1]);
+    setView(go.dataset.viewGo, rows[rows.length - 1] || (card && $('.card-head', card)));
   });
 
   // Keeps `?q=` in the address bar in sync with the live search, so any of the page's
@@ -748,8 +771,11 @@
     // places is the CSS defect class in CLAUDE.md, and 2px of drift is enough to
     // make the bar name the section you just left.
     const line = parseFloat(getComputedStyle(SECTIONS[0].el).scrollMarginTop || 0) + 2;
-    let best = SECTIONS[0];
-    SECTIONS.forEach((sec) => {
+    // A section a filter took away has no place on the page, so it is never the current one.
+    const shown = SECTIONS.filter((sec) => !sec.el.hidden);
+    if (!shown.length) return;
+    let best = shown[0];
+    shown.forEach((sec) => {
       if (sec.el.getBoundingClientRect().top <= line) best = sec;
     });
     if (jumpTarget) {

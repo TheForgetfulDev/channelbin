@@ -349,7 +349,7 @@ class LeagueCheckAnswersTests(unittest.TestCase):
         for changes in ({'check_profile': 3}, {'check_plan': {'rule': 'checks', 'count': 2}}):
             with self.subTest(changes=changes), self.assertRaises(ValueError) as cm:
                 st.set_default(changes)
-            self.assertIn('Settings, under Health Checks', str(cm.exception))
+            self.assertIn('Settings, under Health checks', str(cm.exception))
 
     def test_a_hand_edited_bad_answer_falls_back_to_the_default(self):
         rules = st.Rules({'sports_data': {'game_times': {'leagues': {4387: {

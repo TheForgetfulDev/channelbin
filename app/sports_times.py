@@ -431,7 +431,7 @@ def problem(changes: dict, league: bool) -> str:
     for key, value in changes.items():
         if key in _LEAGUE_FIELDS and not league:
             return ("Every league's health check profile and how far its check goes are set in "
-                    'Settings, under Health Checks.')
+                    'Settings, under Health checks.')
         if key not in _FIELDS + _LEAGUE_FIELDS:
             return f'There is no setting called {key}.'
         if value is None and league:

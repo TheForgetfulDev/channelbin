@@ -57,11 +57,11 @@ class _CardParser(HTMLParser):
         self._in_heading = False
 
     def handle_starttag(self, tag, attrs):
-        if tag not in ('section', 'div', 'strong'):
+        if tag not in ('section', 'div', 'span'):
             return
         a = dict(attrs)
-        if tag == 'strong':
-            if self._stack and self._stack[-1][1] == 'heading':
+        if tag == 'span':
+            if 'band-name' in (a.get('class') or '').split() and self._group is not None:
                 self._in_heading = True
             return
         kind = None
@@ -73,8 +73,6 @@ class _CardParser(HTMLParser):
             kind = 'group'
             self._group = [a['data-sub'], '', []]
             self.cards[self._card].append(self._group)
-        elif 'sec-sub' in (a.get('class') or '').split() and self._group:
-            kind = 'heading'
         elif a.get('data-path') and self._card:
             groups = self.cards[self._card]
             if self._group is None:
@@ -86,7 +84,7 @@ class _CardParser(HTMLParser):
         self._stack.append((tag, kind))
 
     def handle_endtag(self, tag):
-        if tag == 'strong':
+        if tag == 'span':
             self._in_heading = False
             return
         if tag not in ('section', 'div') or not self._stack:

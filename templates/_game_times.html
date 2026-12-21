@@ -48,7 +48,7 @@
       dev/changelog/1806, mockup 68): a row of this card so it moves with it. -#}
   {%- set ck = t.check %}
   {%- set hc = t.check_how %}
-  {%- set hc_link = ('<a href="' ~ url_for('settings.settings', q='channel_testing.game_check') ~ '" target="_blank" rel="noopener">Settings, under Health Checks</a>') | safe -%}
+  {%- set hc_link = ('<a href="' ~ url_for('settings.settings', q='channel_testing.game_check') ~ '" target="_blank" rel="noopener">Settings, under Health checks</a>') | safe -%}
   <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Check channels before</span></div>
     <div class="fl-desc">
       {%- if rule.check_games == ck.ALL %}Every {{ one }}.

@@ -133,6 +133,9 @@ ICONS = {
     'backup': 'backup-restore',
     'support-bundle': 'zip-box-outline',
 
+    # Settings' Debug section (mockup 106).
+    'debug': 'bug-outline',
+
     # Home's Timeline card heading (mockup 92).
     'timeline': 'chart-timeline-variant',
 
