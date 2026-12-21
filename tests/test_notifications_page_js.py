@@ -116,6 +116,13 @@ class AsItOpensTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['shownKindPush'], 'Push to nowhere')
         self.assertFalse(self.obs['shownKindPushDisabled'])
 
+    def test_the_kinds_table_is_cards_in_a_narrow_box(self):
+        """dev/docs/BUGS.md 2026-12-21 (Push to cut off at 1024): beside the sidebar at 1024
+        wide the card is about 726px, less than the four columns need, so the table turns into
+        the phone's cards there (design/standard.md 4.10)."""
+        self.assertIn('cards-under-900', self.obs['tableClass'].split())
+        self.assertIn('pcard', self.obs['tableClass'].split())
+
     def test_delivery_has_its_basic_and_advanced_switch(self):
         self.assertTrue(self.obs['tierBar'])
 

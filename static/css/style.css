@@ -4804,6 +4804,9 @@ th.gd-c-part { text-align: center; }
    a kind's sentence on when it fires wraps under its name. */
 .band-row.nt-svc { cursor: pointer; }
 .band-row.nt-svc .row-sub { white-space: normal; }
+/* A kind's name wraps: held to one line, the longest held its column at 450px and pushed Push to
+   out of a 1024 window's card. */
+#nt-kinds td.pc-main .row-name { white-space: normal; }
 #nt-kinds .nt-desc { white-space: normal; font-size: var(--fs-sm); }
 /* Class-only, so a phone card's .pc-menu placement outranks the desktop's narrow cell. */
 .tbl td.nt-in, .tbl td.nt-pushcol { width: 1%; white-space: nowrap; }

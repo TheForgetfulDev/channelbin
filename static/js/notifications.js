@@ -329,6 +329,8 @@
     key: (r) => r.k,
     noun: 'kind',
     per: 200,
+    // The cards in a narrow box too: four columns do not fit a 1024 window beside the sidebar.
+    tableClass: 'cards-under-900',
     // Its key (config.yaml's name for it) still finds it, though the row no longer shows it.
     search: { hint: 'Find a kind of alert', text: (r) => `${r.label} ${r.desc || ''} ${r.k}` },
     sort: { k: 'label', dir: 1 },
