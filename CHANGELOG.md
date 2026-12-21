@@ -5,6 +5,30 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.64.0 - 2026-12-21
+
+A channel several accounts carry now behaves as one channel when one account's copy is hidden, deleted or drops off its list, deleting a big account no longer gets in the way of recordings, and lineups keep their guides and logos current.
+
+**Added**
+
+- A scheduled recording whose channel no IPTV subscription lists right now shows a Not listed chip on the Recordings list and on its page, with the reason and what brings it back.
+- "Added to the TV Guide" and "Removed from the TV Guide" show on a channel's page for every account that carries it, each saying which account's page it was done from.
+
+**Changed**
+
+- Delete missing channels moves a scheduled recording to another account's copy of the same channel instead of refusing. It still refuses for a recording that has started or has no other copy to move to.
+- A failed lineup refresh says why in one plain sentence naming the host, on the Jobs tab, the lineup's badge, its banner and its alert.
+
+**Fixed**
+
+- Deleting a big account held the database long enough that a recording starting or failing over meanwhile could fail. Its channels now go 500 at a time with a running count, and a delete a restart interrupts is finished at the next start.
+- Deleting an account while one of its channels was recording left the recording naming a channel that was gone. The delete is now refused and names the recording.
+- A channel several accounts carry kept its guide source when one account's copy was hidden, shown again or deleted, until the next guide import. It now picks its guide again right away.
+- A sync could hide a new account's copy of a channel that a channel group holds, until the next hide pass.
+- A lineup that changes a channel's guide id left the old id's listings showing for up to 6 hours. The lineup refresh now refreshes the guide at once.
+- A channel group's row in the TV Guide and in the Channels search did not use the lineup's logo for the channel serving it, so it could show no logo or an old one.
+- The preview for joining a provider could say a channel "would have no guide" when the join leaves it on a source it still holds.
+
 ## 0.63.0 - 2026-12-21
 
 The new look reaches the TV Guide, Alerts, Settings, the System page, the Library pages, Auto-record, the profile pages and AI MCP, and + Filter works better on every list. The new design is still a work in progress, but it is getting close: most pages are now rebuilt, and the ones that are not keep their old layout in the new colors until a later release.
