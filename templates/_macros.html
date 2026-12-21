@@ -361,26 +361,26 @@
 </div>
 {% endmacro %}
 
-{% macro field_text(path, label, description, value, nullable=false, restart=false, tier=none, gated_by=none, overridable_by=none, placeholder=none, examples=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, examples=examples) %}
+{% macro field_text(path, label, description, value, nullable=false, restart=false, tier=none, gated_by=none, overridable_by=none, placeholder=none, examples=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, examples=examples, also=also) %}
 <input type="text" data-setting-path="{{ path }}"{% if nullable %} data-nullable="true"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %} value="{{ value if value is not none else '' }}">
 {% endcall %}
 {% endmacro %}
 
-{% macro field_number(path, label, description, value, restart=false, step=none, tier=none, gated_by=none, overridable_by=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by) %}
+{% macro field_number(path, label, description, value, restart=false, step=none, tier=none, gated_by=none, overridable_by=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, also=also) %}
 <input type="number"{% if step %} step="{{ step }}"{% endif %} data-setting-path="{{ path }}" value="{{ value }}">
 {% endcall %}
 {% endmacro %}
 
-{% macro field_time(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by) %}
+{% macro field_time(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, also=also) %}
 <input type="time" data-setting-path="{{ path }}" value="{{ value }}">
 {% endcall %}
 {% endmacro %}
 
-{% macro field_bool(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by) %}
+{% macro field_bool(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, also=also) %}
 <label class="switch">
   <input type="checkbox" data-setting-path="{{ path }}"{{ ' checked' if value else '' }}>
   <span class="knob"></span>
@@ -388,8 +388,8 @@
 {% endcall %}
 {% endmacro %}
 
-{% macro field_select(path, label, description, value, options, restart=false, tier=none, gated_by=none, overridable_by=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by) %}
+{% macro field_select(path, label, description, value, options, restart=false, tier=none, gated_by=none, overridable_by=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, also=also) %}
 <select data-setting-path="{{ path }}">
   {% for opt in options %}
   <option value="{{ opt[0] }}"{{ ' selected' if value|string == opt[0]|string else '' }}>{{ opt[1] }}</option>
@@ -398,8 +398,8 @@
 {% endcall %}
 {% endmacro %}
 
-{% macro field_list(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none) %}
-{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by) %}
+{% macro field_list(path, label, description, value, restart=false, tier=none, gated_by=none, overridable_by=none, also=none) %}
+{% call field_shell(path, label, description, restart, tier=tier, gated_by=gated_by, overridable_by=overridable_by, also=also) %}
 <textarea data-setting-path="{{ path }}" data-setting-type="list" rows="3">{{ value | join('\n') if value else '' }}</textarea>
 {% endcall %}
 {% endmacro %}

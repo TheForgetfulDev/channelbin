@@ -536,7 +536,7 @@ async function openCheckPlan(url, saveUrl, saved) {
     `<label class="fp-radio"><input type="radio" name="gk-use" value="own"${own ? ' checked' : ''}> Its own, for ${escHtml(s.league)} only` +
     `<span class="text-muted">${escHtml(s.own_words)}</span></label>` +
     `<fieldset class="gd-fset" id="gk-own"><div class="gd-fset-head">How far it goes</div>${plan.html}</fieldset>` +
-    `<p class="sp-why">The default is set in <a href="${escHtml(s.settings_url)}" target="_blank" rel="noopener">Settings, under Health Checks</a>, where checks before a ${escHtml(s.one)} can be turned off for every league.</p>`;
+    `<p class="sp-why">The default is set in <a href="${escHtml(s.settings_url)}" target="_blank" rel="noopener">Settings, under Health checks</a>, where checks before a ${escHtml(s.one)} can be turned off for every league.</p>`;
   const $ = (sel) => body.querySelector(sel);
   const useOwn = () => $('input[name="gk-use"]:checked').value === 'own';
   let saveBtn = null;

@@ -2427,6 +2427,35 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .setlist .fr-ctl select, .setlist .fr-ctl input[type=datetime-local] { width: 100%; }
 .setlist .fr-ctl input[type=datetime-local] { color-scheme: var(--color-scheme); font-family: var(--font-mono); }
 .set-foot { padding: 11px 18px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-faint); margin: 0; }
+/* The section rail (design/standard.md 4.33, mockup 106): a long page's sections beside them, each
+   with its icon tile and its count, sticky under the top bar and lit on the section the scroll is
+   in. A section with nothing to show dims and stays, since the rail is a map of the page. A narrow
+   desktop drops the tiles so the rows keep their width; a phone has the Section bar instead. */
+.sec-rail { position: sticky; top: calc(var(--sticky-top) + 14px); }
+.sec-rail-in { background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 10px 8px; }
+.sec-rail-l { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .08em; color: var(--text-faint); font-weight: 700; padding: 2px 8px 8px; }
+.sec-rail-btn { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px; border: 0; background: none;
+  color: var(--text); font: inherit; font-size: var(--fs-md); text-align: left; border-radius: var(--radius-sm); cursor: pointer; }
+.sec-rail-btn .icon-tile { width: 24px; height: 24px; flex: none; }
+.sec-rail-btn .icon-tile .icon { width: 14px; height: 14px; }
+.sec-rail-btn:hover { background: var(--bg2); }
+.sec-rail-btn.here { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.sec-rail-btn.nohit { opacity: .45; }
+.sec-rail-t { flex: 1; min-width: 0; }
+.sec-rail-n { font-size: var(--fs-xs); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.sec-rail-btn.here .sec-rail-n { color: var(--accent-text); }
+/* An answer that is not a row (design/standard.md 4.32): a slim card above a list naming a tool or
+   a page that matches the search, what kind it is, one line on it, and the way to it. */
+.else-card { display: flex; align-items: center; gap: 10px; padding: 12px 18px; flex-wrap: wrap; }
+.else-card .else-name { font-weight: 600; color: var(--text); }
+.else-card .else-desc { flex: 1; min-width: 200px; color: var(--text-muted); font-size: var(--fs-md); }
+@media (max-width: 1279px) and (min-width: 961px) {
+  .sec-rail-btn .icon-tile { display: none; }
+}
+@media (max-width: 960px) {
+  .sec-rail { display: none; }
+  .else-card .btn { width: 100%; justify-content: center; }
+}
 /* Two neutral badges in the label line (DESIGN.md 15.9, dev/changelog/1007): where else a
    value can be set (a link to that page), and the gate that means nothing reads it right now.
    Facts, not warnings. The gate badge renders hidden and empty; the page's script fills and

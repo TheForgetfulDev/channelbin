@@ -585,7 +585,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
         {% elif testing_now %}
         <div class="bigthumb" title="The screenshot from this test appears here when it finishes.">TESTING NOW<span class="shot-age">test started {{ latest_test.test_started_at | local_time }}</span></div>
         {% elif latest_test.screenshot_path and latest_test.screenshot_pruned %}
-        <div class="bigthumb" title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Channel Health Checks.">SCREENSHOT PRUNED<span class="shot-age">{{ latest_test.test_started_at | local_time }}</span></div>
+        <div class="bigthumb" title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Health checks.">SCREENSHOT PRUNED<span class="shot-age">{{ latest_test.test_started_at | local_time }}</span></div>
         {% elif latest_test.screenshot_path %}
         {% set shot_url = url_for('channel_tests.serve_screenshot', filename=latest_test.screenshot_path.rsplit('/', 1)[-1]) %}
         <a class="bigthumb has-img" href="{{ shot_url }}" target="_blank" aria-label="Open the screenshot">
@@ -1172,7 +1172,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
               {% if t.screenshot_path %}
                 {% if t.screenshot_pruned %}
                 <div class="test-row-screenshot screenshot-placeholder pruned"
-                     title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Channel Health Checks.">
+                     title="Screenshot was pruned by the retention policy. Change how many screenshots are kept per test in Settings &gt; Health checks.">
                   Pruned
                 </div>
                 {% else %}

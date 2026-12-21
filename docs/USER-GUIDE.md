@@ -171,7 +171,7 @@ line the same way. A waiting check shows on its own page and on **Jobs**, each w
 
 A health check profile bundles the test length, the wait between channels, screenshots, and the
 connection retry settings, so you can pick them by name. Having none is normal. Every health
-check uses the defaults in **Settings → Channel Health Checks** until you give it a profile.
+check uses the defaults in **Settings → Health checks** until you give it a profile.
 
 ## Accounts, logins, hosts and providers
 
@@ -426,7 +426,7 @@ ESPN off for the league, or in Settings, takes them away.
 **Checking a game's channels before it starts.** Each league's Game time settings card has
 **Check channels before**: every game, the games you record (the default), the games you record
 and the games on your IPTV output, the games on your IPTV output, or none. ChannelBin checks the
-chosen games' channels a while before they start (how long is in Settings, under Health Checks),
+chosen games' channels a while before they start (how long is in Settings, under Health checks),
 using only connections nothing else is using.
 
 **If a sport is not matching, please tell me.** Matching depends on how each provider's guide
@@ -554,10 +554,13 @@ not touch the log file.
 
 ## Settings
 
-Settings opens in **Basic**, which shows the settings a new user is likely to want. Switch to
-**Advanced** to see everything. Each setting shows its config key beside its label, which is the
-name to search for in `config.yaml` or in a support thread. The search box at the top finds a
-setting in either view.
+Settings opens in **Basic settings**, which shows the settings a new user is likely to want.
+Switch to **Advanced settings** to see everything; a section's foot says how many more it holds.
+The sections are listed beside them (a **Section** bar on a phone), each with its count. Each
+setting shows its config key beside its label, which is the name to search for in `config.yaml`
+or in a support thread. The search box at the top finds a setting in either view, and
+**Changed from default** lists only the ones you have changed. A setting another page holds too,
+like the IPTV output's, says where under its words, with a link.
 
 Running recordings keep the settings they started with. A change applies to the next recording.
 

@@ -140,13 +140,45 @@ class SettingsPageConformanceTests(unittest.TestCase):
 
         The rail is built client-side by reading .sec-card, so the server renders
         the sections and an empty rail container - never a second hand-written list
-        of section names that could drift from the cards.
+        of section names that could drift from the cards. Each card carries the icon
+        tile the rail draws for it (dev/changelog/2138).
         """
-        cards = re.findall(r'class="card sec-card" id="sec-([a-z-]+)" data-sec="([a-z-]+)"', self.html)
+        cards = re.findall(r'class="card setlist sec-card" id="sec-([a-z-]+)" data-sec="([a-z-]+)" '
+                           r'data-sec-title="[^"]+" data-icon="([a-z-]+)" data-tone="([a-z]+)"', self.html)
         self.assertEqual(len(cards), 13)
-        for elem_id, data_sec in cards:
+        for elem_id, data_sec, ic, tone in cards:
             self.assertEqual(elem_id, data_sec)
+            self.assertIn(f'<span class="icon-tile it-{tone}"', self.html)
         self.assertIn('<div id="rail"></div>', self.html)
+
+    def test_the_sections_have_their_plainer_names(self):
+        """Mockup 106, settled in round 1 (dev/changelog/2138): Account sync and guide,
+        Health checks, Config backups, in sentence case."""
+        titles = re.findall(r'data-sec-title="([^"]+)"', self.html)
+        self.assertEqual(titles, ['Display', 'Recording', 'Watchdog', 'FFmpeg', 'Account sync and guide',
+                                  'HTTP', 'Health checks', 'Logging', 'Config backups', 'Security',
+                                  'Integrations', 'System', 'Debug'])
+
+    def test_a_setting_another_page_holds_too_says_where(self):
+        """Mockup 106: a row another page draws too links to it under its words, and only
+        those rows. Every IPTV Output Settings row names that tab; ChannelBin's address names
+        the Notifications tab, whose own row links back here (dev/changelog/2136, 2138)."""
+        rows = dict(re.findall(r'data-path="([^"]+)"(.*?)<div class="fl-key">', self.html, re.S))
+        also = {p: m.group(1) for p, body in rows.items()
+                if (m := re.search(r'<div class="fl-also"><a href="([^"]+)">', body))}
+        linked = set(also)
+        feed = {f'integrations.output_feed.{k}' for k in (
+            'enabled', 'mode', 'max_viewers', 'xmltv_days', 'sports_before_minutes', 'sports_after_minutes',
+            'sports_logos', 'reserve_seconds', 'idle_seconds', 'max_session_hours', 'buffer_mb')}
+        self.assertEqual(linked, feed | {'flask.public_url'})
+        self.assertEqual(also['integrations.output_feed.mode'], '/iptv-output?tab=settings')
+        self.assertEqual(also['flask.public_url'], '/settings/notifications')
+
+    def test_the_header_says_changes_save_and_links_to_notifications(self):
+        head = self.html[self.html.index('class="page-head'):self.html.index('role="tablist"')]
+        self.assertIn('Changes save as you make them.', head)
+        self.assertIn('href="/settings/notifications">Notifications', head)
+        self.assertIn('data-about-open', head)
 
 
 class SecurityCardTests(unittest.TestCase):
@@ -360,6 +392,7 @@ class SubGroupTests(unittest.TestCase):
     matters while a switch is on sits directly under that switch (dev/changelog/1004).
     """
 
+    # A heading is the band's name (dev/changelog/2138); the parser reads .band-name.
     GROUPS = {
         'recording': ['Output', 'When an account is full', 'Retention', 'Conversion', 'Conversion resilience',
                       'Collision avoidance', 'After completion',
@@ -517,7 +550,7 @@ class TierTests(unittest.TestCase):
                 self.assertEqual('tier-badge' in badge, path not in BASIC_SETTINGS)
 
     def test_the_forms_filter_as_basic_units(self):
-        self.assertEqual(self.basic_html.count('<div data-tier="basic">'), 2)
+        self.assertEqual(self.basic_html.count('<div class="set-block" data-tier="basic">'), 2)
 
     def test_the_first_paint_follows_the_saved_view(self):
         self.assertIn('class="set-page" data-view="basic"', self.basic_html)
@@ -581,7 +614,7 @@ class ChangedFromDefaultTests(unittest.TestCase):
         html = self._page()
         self.assertNotIn('data-changed', html)
         self.assertIn('id="schanged"', html)
-        self.assertIn('Changed from default <span class="chip-count" id="schanged-n"></span>', html)
+        self.assertIn('Changed from default <span class="chip-n" id="schanged-n"></span>', html)
 
     def test_a_changed_row_is_marked_and_its_default_line_is_untouched(self):
         self._write({'recording': {'retention_days': 30}})

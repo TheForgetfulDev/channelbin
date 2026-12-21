@@ -1834,7 +1834,7 @@ class LeaguePlanRouteTests(_Game):
         self.assertIn('takes at least 4 checks', r.get_json()['error'])
         r = self.client.put('/api/sports/game-times', json={'check_plan': {'rule': 'checks', 'count': 2}})
         self.assertEqual(r.status_code, 400)
-        self.assertIn('Settings, under Health Checks', r.get_json()['error'])
+        self.assertIn('Settings, under Health checks', r.get_json()['error'])
         self.assertIsNone(self.rule().check_plan)
 
     def test_the_profile_row_saves_an_id_the_global_settings_or_the_default(self):

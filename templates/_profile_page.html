@@ -38,7 +38,7 @@
           {% if rec %}
           <span>A profile bundles a filename template, padding and the failure and timeout thresholds a recording runs with. Without one, every recording follows Settings.</span>
           {% else %}
-          <span>Every health check, the automatic TV Guide health check included, uses the defaults in <a href="{{ url_for('settings.settings') }}#sec-channel-testing">Settings {{ icon('forward') }} Channel Health Checks</a> until you give it a profile. Having none is normal.</span>
+          <span>Every health check, the automatic TV Guide health check included, uses the defaults in <a href="{{ url_for('settings.settings') }}#sec-channel-testing">Settings {{ icon('forward') }} Health checks</a> until you give it a profile. Having none is normal.</span>
           {% endif %}
           <div class="es-act"><button class="btn btn-primary" id="{{ add_id }}-empty">{{ icon('add') }}Add profile</button></div>
         </div>

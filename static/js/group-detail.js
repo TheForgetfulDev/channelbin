@@ -848,7 +848,7 @@
       return '<span class="gd-shot-none tip-plain" data-tip="No screenshot.&#10;None was captured for this test.">No shot</span>';
     }
     if (t.screenshot_pruned) {
-      return '<span class="gd-shot-none tip-plain" data-tip="Pruned.&#10;The screenshot was deleted by the retention policy. Change how many are kept in Settings &rsaquo; Channel Health Checks.">Pruned</span>';
+      return '<span class="gd-shot-none tip-plain" data-tip="Pruned.&#10;The screenshot was deleted by the retention policy. Change how many are kept in Settings &rsaquo; Health checks.">Pruned</span>';
     }
     const src = `/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}`;
     return `<img src="${escHtml(src)}" class="gd-shot" loading="lazy" alt="Screenshot"
