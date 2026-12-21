@@ -60,7 +60,7 @@
       const i = list.indexOf(svc);
       if (checked && i === -1) list.push(svc);
       if (!checked && i !== -1) list.splice(i, 1);
-      markRoutingDirty();
+      markRoutingDirty(key, 'push_services');
       // "Pushes somewhere" is derived from this list, so a toggle can change
       // which rows the filter shows even though the table content is unchanged.
       if (pushOnly) applyRoutingFilter();
@@ -82,12 +82,6 @@
       toast(`${SVC[key].label} added. Paste its Apprise URL, then enable it.`);
     },
   });
-
-  // ── Header count ────────────────────────────────────────────────────────
-  function syncCount() {
-    $('#notif-count').textContent =
-      `${enabledServices().length} of ${counted(addedServices().length, 'added service')} enabled`;
-  }
 
   // ── Services region: one writer for the bar, the cards and the empty state ──
   function renderServices() {
@@ -112,7 +106,6 @@
         '<div><button class="btn btn-primary btn-sm" type="button" data-msel="addsvc">Add a service</button></div></div>');
       grid.style.display = 'none';
       grid.innerHTML = '';
-      syncCount();
       return;
     }
 
@@ -169,16 +162,21 @@
       });
       initSecretReveal(grid);
     }
-    syncCount();
   }
 
   // ── Alert routing ───────────────────────────────────────────────────────
+  // A hidden kind pushes nothing (app/alerts.py::create_alert), so its row says so in place of
+  // the picker; its services are kept for when it is shown again (dev/changelog/2135).
+  function pushPicksHtml(key, r, anyEnabled) {
+    if (!r.in_app) return '<span class="rt-none">Not pushed while hidden</span>';
+    if (anyEnabled) return dropdownTriggerHtml(`push:${key}`);
+    return '<span class="rt-none">No services enabled yet</span>';
+  }
+
   function renderRouting() {
     const anyEnabled = enabledServices().length > 0;
     $('#rt-body').innerHTML = Object.entries(ROUTING).map(([key, r]) => {
-      const picks = anyEnabled
-        ? dropdownTriggerHtml(`push:${key}`)
-        : '<span class="rt-none">No services enabled yet</span>';
+      const picks = pushPicksHtml(key, r, anyEnabled);
       const hay = `${r.label} ${key}`.toLowerCase();
       return `<tr data-type="${escHtml(key)}" data-sev="${escHtml(r.severity)}" data-hay="${escHtml(hay)}">
         <td>
@@ -207,7 +205,8 @@
 
   function routingRowVisible(row) {
     if (!activeSeverities.has(row.dataset.sev)) return false;
-    if (pushOnly && ROUTING[row.dataset.type].push_services.length === 0) return false;
+    const r = ROUTING[row.dataset.type];
+    if (pushOnly && (!r.in_app || r.push_services.length === 0)) return false;
     if (rtSearchText && !row.dataset.hay.includes(rtSearchText)) return false;
     return true;
   }
@@ -229,15 +228,23 @@
   }
 
   // A permanently-live Save is a dead control: routing saves only once something changed.
-  function markRoutingDirty() { $('#rt-save').disabled = false; }
+  // Only what changed here is sent, field by field: a kind hidden from the Alerts page or the
+  // bell while this page was open stays hidden (dev/changelog/2135).
+  const changed = new Map();   // alert type -> Set of the fields changed on this page
+  function markRoutingDirty(key, field) {
+    if (!changed.has(key)) changed.set(key, new Set());
+    changed.get(key).add(field);
+    $('#rt-save').disabled = false;
+  }
 
   function saveRouting() {
     const payload = {};
-    Object.entries(ROUTING).forEach(([key, r]) => {
-      payload[key] = { in_app: r.in_app, push_services: r.push_services };
+    changed.forEach((fields, key) => {
+      payload[key] = {};
+      fields.forEach((f) => { payload[key][f] = ROUTING[key][f]; });
     });
     jsonFetch('/api/notifications/routing', { method: 'POST', body: JSON.stringify(payload) })
-      .then(() => { $('#rt-save').disabled = true; toast('Routing saved'); })
+      .then(() => { changed.clear(); $('#rt-save').disabled = true; toast('Routing saved'); })
       .catch((e) => toast(e.message || 'Could not save routing', true));
   }
 
@@ -368,7 +375,16 @@
       return;
     }
     const inApp = e.target.closest('[data-rt-inapp]');
-    if (inApp) { ROUTING[inApp.dataset.rtInapp].in_app = inApp.checked; markRoutingDirty(); return; }
+    if (inApp) {
+      const key = inApp.dataset.rtInapp;
+      ROUTING[key].in_app = inApp.checked;
+      markRoutingDirty(key, 'in_app');
+      const cell = inApp.closest('tr').querySelector('.rt-push');
+      cell.innerHTML = `<span class="rt-cl">Push to</span>${
+        pushPicksHtml(key, ROUTING[key], enabledServices().length > 0)}`;
+      if (pushOnly) applyRoutingFilter();
+      return;
+    }
     if (e.target.id === 'rate-limit-input') saveRateLimit();
   });
 

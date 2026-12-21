@@ -197,8 +197,11 @@ class NotificationSaveTests(_SavingRoutes):
         routing = self.file_cfg()['notifications']['routing']
         self.assertEqual(list(routing), ['LOG_ERROR'],
                          'the untouched default routing rows were written into the file')
+        # A kind turned off here records when, and that it was here (dev/changelog/2135).
+        stamp = routing['LOG_ERROR'].pop('hidden_at')
+        self.assertTrue(stamp)
         self.assertEqual(routing['LOG_ERROR'],
-                         {'in_app': False, 'push_services': ['pushover']})
+                         {'in_app': False, 'push_services': ['pushover'], 'hidden_from': 'notify'})
 
     def test_rate_limit_save_stores_only_that_leaf(self):
         resp = self.client.post('/api/notifications/rate-limit', json={'seconds': 90})

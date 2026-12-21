@@ -154,7 +154,7 @@ class AlertsPageTests(unittest.TestCase):
     def test_it_says_how_long_the_alert_stood(self):
         now = datetime.utcnow()
         _alert(created_at=now - timedelta(minutes=4), dismissed_at=now, cleared_by_app=True)
-        self.assertRegex(self._page(), r'4m after it was raised')
+        self.assertRegex(self._page(), r'4m after it started')
 
     def test_a_cleared_row_draws_no_unread_edge(self):
         _alert(dismissed_at=datetime.utcnow(), cleared_by_app=True)

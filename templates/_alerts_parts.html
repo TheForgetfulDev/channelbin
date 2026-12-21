@@ -1,0 +1,36 @@
+{#- The Alerts page (mockup 106, dev/changelog/2135): Alerts, Hidden and Notifications as the tabs
+    of one page. Each tab is its own page at its own address (/alerts, /alerts/ignored,
+    /settings/notifications), and the tabs are links, as the System page's are
+    (design/standard.md 4.5), so an old bookmark lands on its tab and each tab's own live
+    updating runs only while it is on screen. `head` is routes/alerts.py::head_context(). -#}
+{% from "_macros.html" import page_head, page_about %}
+
+{#- The header's one line: the count alone. -#}
+{% macro alerts_lede(head) -%}
+{%- if head.unread %}{{ head.unread }} unread, {{ head.need }} need you{% else %}Nothing unread{% endif -%}
+{%- endmacro %}
+
+{#- The header and the tab strip. The caller's block is the About text for the tab on screen;
+    `acts` are the tab's own buttons, before About. -#}
+{% macro alerts_head(tab, head, acts=none) -%}
+{%- set about = caller() -%}
+{%- set lede %}<span id="al-unread">{{ alerts_lede(head) }}</span>{% endset -%}
+{% call page_head('Alerts', lede=lede) %}
+  {% if acts %}{{ acts }}{% endif %}
+  {% call page_about('Alerts') %}{{ about }}{% endcall %}
+{% endcall %}
+<nav class="tabs" id="al-tabs" aria-label="Alerts">
+  {%- for key, label, endpoint, n in [('alerts', 'Alerts', 'alerts.alert_center', head.unread),
+                                      ('hidden', 'Hidden', 'alerts.ignored_alerts', head.hidden),
+                                      ('notify', 'Notifications', 'settings.notifications_settings', 0)] %}
+  <a class="tab{% if key == tab %} active{% endif %}" href="{{ url_for(endpoint) }}"{% if key == tab %} aria-current="page"{% endif %}>{{ label }}
+    {%- if n %} <span class="count">{{ n }}</span>{% endif %}</a>
+  {%- endfor %}
+</nav>
+{%- endmacro %}
+
+{#- A severity in words on its chip (app/alerts.py::SEVERITY_CHIPS, which the bell reads too). -#}
+{% macro sev_chip(sev, chips) -%}
+{%- set c = chips.get(sev) or (sev, 'b-neutral', '') -%}
+<span class="badge {{ c[1] }}">{{ c[0] }}</span>
+{%- endmacro %}

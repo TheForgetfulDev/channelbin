@@ -1,27 +1,21 @@
-"""The Alerts page against the design that produced it.
+"""The Alerts page's Alerts tab against the design that produced it.
 
-Chunk 5 part 2b of the fableUI rollout (dev/changelog/446) converted /alerts onto
-the generic components - it has no DESIGN.md section of its own, so what it must
-obey is sections 3.3, 3.4, 3.6, 3.10 and 3.14. Each case here is a decision that
-a careless edit would quietly undo:
+/alerts was converted onto the generic components in dev/changelog/446 and rebuilt from
+mockup 106 in dev/changelog/2135 (design/standard.md 4.5 tabs, 4.6 big numbers, 4.8 and 4.9
+the band list and its rows, 4.12 the list bar). Each case here is a decision a careless edit
+would quietly undo:
 
-  * The severity badge is style.css's shared `.alert-severity` + `.sev-*`, the
-    same one the nav alert banner and notifications_settings.html use. The page
-    used to restate that rule in its own <style> block in old rgba() literals,
-    which - being page-local - silently won for this page alone. A re-declaration
-    is the defect returning, so it is asserted against.
-  * Severity colors the row's left EDGE, never its background. DESIGN.md 3.4
-    rules status tints out app-wide, and the tint is what this page drew.
-  * Severity rides on a data attribute rather than a `sev-ERROR` class on the
-    row, precisely because `.sev-*` IS the badge rule - putting it on the row
-    would give the row the badge's background and reintroduce the tint.
-  * Row actions live behind a kebab (3.6), not as loose buttons in the row.
-  * Read and dismissed are different states with different actions. A row offers
-    only the actions still available to it, which is the half a bulk "mark all"
-    path is most likely to get wrong.
+  * The page is the first of three tabs (Alerts, Hidden, Notifications), each a link to its
+    own address, and the header's one line is the count alone ("2 unread, 1 need you").
+  * Severity is a chip in words leading the row, and an unread row's EDGE takes its color,
+    never its background (DESIGN.md 3.4 rules status tints out app-wide).
+  * Row actions live behind a kebab, and a row offers only the actions still open to it.
+  * The title is the link to what the alert is about; no "Search ->" words under it.
+  * The details start closed, but the bell's Show details (?open=<id>) opens its alert's.
+  * Active alerts (still happening, cleared by the app) offer no Dismiss, asserted on the
+    routes too (dev/changelog/932).
 
-The page's JavaScript moved to static/js/alerts.js in the same change; an inline
-<script> here would mean it came back.
+The page's JavaScript is static/js/alerts.js; an inline <script> here would mean it came back.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_alerts_page_conformance
@@ -54,6 +48,11 @@ def _div_at(html, start):
     raise AssertionError('unbalanced <div> in the rendered page')
 
 
+def _title(row):
+    """An alert row's title: the link's words, or the plain span's."""
+    return re.search(r'class="al-t"[^>]*>(.*?)</', row, re.S).group(1)
+
+
 def _alert(**kw):
     kw.setdefault('alert_type', 'TEST')
     kw.setdefault('severity', 'ERROR')
@@ -72,11 +71,13 @@ class AlertsPageConformanceTests(unittest.TestCase):
         cls.t = make_test_app()
         cls.client = cls.t.app.test_client()
         with cls.t.app.app_context():
-            _alert(severity='CRIT', title='Capture died', body='a long traceback\nsecond line')
+            crit = _alert(severity='CRIT', title='Capture died', source='capture',
+                          body='a long traceback\nsecond line')
             _alert(severity='WARN', title='Stream stalled', read_at=datetime.utcnow())
-            _alert(severity='INFO', title='Sync finished',
-                   read_at=datetime.utcnow(), dismissed_at=datetime.utcnow())
+            info = _alert(severity='INFO', title='Sync finished',
+                          read_at=datetime.utcnow(), dismissed_at=datetime.utcnow())
             db.session.commit()
+            cls.crit_id, cls.info_id = crit.id, info.id
         cls.html = cls.client.get('/alerts').get_data(as_text=True)
         # The dismissed alert is only on the page that asks for it, so the
         # "what can this row still do" cases read the include_dismissed view.
@@ -87,21 +88,24 @@ class AlertsPageConformanceTests(unittest.TestCase):
         cls.t.cleanup()
 
     def _rows(self, html=None):
-        """Each rendered .al-row, as its own balanced chunk of markup."""
+        """Each rendered alert row, as its own balanced chunk of markup."""
         html = self.html if html is None else html
         return [_div_at(html, m.start())
-                for m in re.finditer(r'<div class="al-row[^"]*"', html)]
+                for m in re.finditer(r'<div class="band-row al-row[^"]*"', html)]
+
+    def _by_title(self, html=None):
+        return {_title(r): r for r in self._rows(html)}
 
     def test_the_page_renders(self):
         self.assertEqual(self.client.get('/alerts').status_code, 200)
 
-    def test_the_intro_says_how_long_a_not_capturing_alert_waits(self):
+    def test_the_about_says_how_long_a_not_capturing_alert_waits(self):
         """Finding 27 of dev/docs/UX-first-time-user-2026-10.md: the alert stood about a
         minute after the stream returned on a page saying alerts clear themselves. The
-        intro names the watchdog's own early-fail window, the key it clears on."""
+        About text names the watchdog's own early-fail window, the key it clears on."""
         from app.config import load_config
         window = load_config()['watchdog']['early_fail_window_seconds']
-        self.assertRegex(self.html, rf'kept coming for\s+{window} s\b')
+        self.assertRegex(self.html, rf'has run for\s+{window} s\b')
 
     def test_page_has_exactly_one_h1_and_it_names_the_page(self):
         """DESIGN.md 3.10 - the page used to title itself with an h2."""
@@ -109,131 +113,150 @@ class AlertsPageConformanceTests(unittest.TestCase):
         self.assertEqual(len(h1s), 1)
         self.assertIn('Alerts', h1s[0])
 
-    def test_the_list_is_a_card(self):
-        """DESIGN.md 3.3 - the rows used to sit loose on the page background. The seeded
-        alerts are all one-time types, so they render in the Past card (dev/changelog/932)."""
-        self.assertRegex(self.html, r'<div class="card" id="al-card-past">\s*<div class="card-head">')
+    def test_three_tabs_each_a_link_to_its_own_address(self):
+        """Alerts, Hidden (the old Ignored page) and Notifications are one page's tabs, each
+        at the address it had, so an old bookmark lands on its tab (dev/changelog/2135)."""
+        strip = re.search(r'<nav class="tabs" id="al-tabs"[^>]*>(.*?)</nav>', self.html, re.S).group(1)
+        tabs = re.findall(r'<a class="tab( active)?" href="([^"]+)"[^>]*>\s*(\w+)', strip)
+        self.assertEqual([(t[1], t[2]) for t in tabs],
+                         [('/alerts', 'Alerts'), ('/alerts/ignored', 'Hidden'),
+                          ('/settings/notifications', 'Notifications')])
+        self.assertEqual([t[2] for t in tabs if t[0]], ['Alerts'])
+
+    def test_the_header_line_is_the_count_alone(self):
+        """Mockup 106: the line under the title is the count, "4 unread,
+        3 need you" - need you being the bell's count, which never includes INFO."""
+        self.assertRegex(self.html, r'<p class="page-lede"><span id="al-unread">1 unread, 1 need you</span>')
+
+    def test_the_lists_are_band_list_cards(self):
+        """A card a section (Active, Cleared recently, Past), a row an alert. The seeded alerts
+        are one-time types, so they render in the Past card (dev/changelog/932)."""
+        self.assertRegex(self.html, r'<section class="card band-list al-card" id="al-card-past" data-section="past">')
         self.assertIn('<div id="alerts-past">', self.html)
+        self.assertNotIn('id="al-card-active"', self.html)
+
+    def test_four_big_numbers_and_hidden_opens_its_tab(self):
+        tiles = re.search(r'<div id="al-tiles">(.*?)<div id="al-live"', self.html, re.S).group(1)
+        self.assertEqual(re.findall(r'<div class="m-k">([^<]+)</div>', tiles),
+                         ['Unread', 'Active', 'Cleared recently', 'Hidden'])
+        self.assertIn('data-href="/alerts/ignored"', tiles)
+
+    def test_severity_is_a_chip_in_words(self):
+        """Severity in words (mockup 106): the chip the bell draws, from
+        alerts.SEVERITY_CHIPS, never the old upper-case `.alert-severity` code."""
+        by = self._by_title()
+        self.assertIn('<span class="badge b-fail">Critical</span>', by['Capture died'])
+        self.assertIn('<span class="badge b-warn">Warning</span>', by['Stream stalled'])
+        self.assertNotIn('alert-severity', ''.join(self._rows()))
 
     def test_severity_is_a_row_edge_not_a_row_tint(self):
-        """DESIGN.md 3.4: a status renders as a badge plus optionally the row's
-        left edge color - never a row tint. The page previously set a tinted
-        `background` on `.alert-row.unread` for each severity. The edge is now
-        a 3px inset bar (`::before`, clipped by the row's own overflow:hidden
-        so it wraps the rounded corner - dev/changelog/878) rather than a
-        border-left, so its color lives on the `::before` selector's own
-        `background`, not on the row element itself."""
-        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
-        edge_rules = re.findall(r'\.al-row\.unread\[data-sev="(\w+)"\]::before\s*{([^}]*)}', style)
-        self.assertEqual(sorted(s for s, _ in edge_rules), ['CRIT', 'ERROR', 'INFO', 'WARN'])
-        for sev, body in edge_rules:
-            self.assertIn('background', body, sev)
-        # The row element itself must never carry a per-severity background -
-        # that is exactly the tint 3.4 forbids; only its ::before bar may.
-        row_rules = re.findall(r'\.al-row\.unread\[data-sev="\w+"\](::before)?\s*{([^}]*)}', style)
-        for is_before, body in row_rules:
-            if not is_before:
-                self.assertNotIn('background', body)
-
-    def test_the_row_carries_severity_as_data_not_as_the_badge_class(self):
-        """`.sev-*` is the shared BADGE rule (style.css). On the row it would
-        paint the badge's background, which is the tint 3.4 forbids."""
-        rows = self._rows()
-        self.assertTrue(rows)
-        for row in rows:
-            opening = row.split('>')[0]
-            self.assertRegex(opening, r'data-sev="(CRIT|ERROR|WARN|INFO)"')
-            self.assertNotRegex(opening, r'class="[^"]*sev-')
-
-    def test_the_severity_badge_is_the_shared_component(self):
-        """style.css owns .alert-severity/.sev-*; the page must not re-declare it."""
-        self.assertIn('<span class="alert-severity sev-CRIT">CRIT</span>', self.html)
-        style = re.search(r'<style>(.*?)</style>', self.html, re.S).group(1)
-        self.assertNotRegex(style, r'\.alert-severity\s*{')
-        self.assertNotRegex(style, r'\.sev-\w+\s*{')
+        """DESIGN.md 3.4: a status renders as a chip plus optionally the row's left edge -
+        never a row tint. An unread row draws a 3px `::before` bar in its severity's color;
+        the row element itself never carries a per-severity background."""
+        with open(os.path.join(REPO, 'static/css/style.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        for tone in ('al-bad', 'al-warn'):
+            self.assertRegex(css, rf'\.band-row\.al-row\.unread\.{tone}::before\s*{{[^}}]*background')
+        self.assertIsNone(re.search(r'\.al-row\.unread\.al-\w+\s*{[^}]*background', css))
+        self.assertIn('al-bad unread', self._by_title()['Capture died'].split('>')[0])
 
     def test_row_actions_are_behind_a_kebab(self):
-        """DESIGN.md 3.6. Every row gets exactly one menu, and the actions are
-        inside it rather than loose in the row."""
+        """DESIGN.md 3.6. Every row gets exactly one menu, and the actions are inside it."""
         rows = self._rows(self.html_all)
         self.assertEqual(len(rows), 3)
         for row in rows:
             self.assertEqual(row.count('data-menu'), 1)
-            self.assertEqual(row.count('<div class="menu pop-left">'), 1)
-            for act in re.findall(r'data-act="(read|dismiss|ignore)"', row):
-                idx = row.index(f'data-act="{act}"')
-                self.assertLess(row.index('<div class="menu pop-left">'), idx, act)
+            self.assertEqual(row.count('<div class="menu">'), 1)
+            for act in re.findall(r'data-act="(read|dismiss|hide)"', row):
+                self.assertLess(row.index('<div class="menu">'), row.index(f'data-act="{act}"'), act)
 
     def test_a_row_offers_only_the_actions_still_open_to_it(self):
-        """Read and dismissed are separate states. An already-read alert must not
-        offer Mark read, and a dismissed one must not offer Dismiss or Ignore."""
-        by_title = {re.search(r'<div class="al-title">(.*?)</div>', r, re.S).group(1): r
-                    for r in self._rows(self.html_all)}
-        unread = by_title['Capture died']
+        """Read and dismissed are separate states. An already-read alert must not offer Mark
+        read, and a dismissed one must not offer Dismiss or Hide."""
+        by = self._by_title(self.html_all)
+        unread = by['Capture died']
         self.assertIn('data-act="read"', unread)
         self.assertIn('data-act="dismiss"', unread)
-        self.assertIn('data-act="ignore"', unread)
+        self.assertIn('data-act="hide"', unread)
 
-        read_only = by_title['Stream stalled']
+        read_only = by['Stream stalled']
         self.assertNotIn('data-act="read"', read_only)
         self.assertIn('data-act="dismiss"', read_only)
-        self.assertIn('data-act="ignore"', read_only)
+        self.assertIn('data-act="hide"', read_only)
 
-        gone = by_title['Sync finished']
+        gone = by['Sync finished']
         self.assertNotIn('data-act="read"', gone)
         self.assertNotIn('data-act="dismiss"', gone)
-        self.assertNotIn('data-act="ignore"', gone)
+        self.assertNotIn('data-act="hide"', gone)
+
+    def test_hide_is_named_hide_never_ignore(self):
+        """Mockup 106: "Hide", never "Stop" or "Ignore", in every word the user reads."""
+        self.assertIn('Hide alerts like this...', self.html)
+        self.assertNotRegex(self.html, r'>[^<]*\bIgnore')
 
     def test_unread_is_a_class_on_the_row_the_edge_rules_key_off(self):
-        by_title = {re.search(r'<div class="al-title">(.*?)</div>', r, re.S).group(1): r
-                    for r in self._rows()}
-        self.assertIn('al-row unread', by_title['Capture died'].split('>')[0])
-        self.assertNotIn('unread', by_title['Stream stalled'].split('>')[0])
+        by = self._by_title()
+        self.assertIn(' unread', by['Capture died'].split('>')[0])
+        self.assertNotIn('unread', by['Stream stalled'].split('>')[0])
 
     def test_the_alert_body_is_a_disclosure_and_starts_closed(self):
-        """The body is a raw multi-line string. It renders hidden behind a
-        toggle rather than clipped to a fixed height with no way to see the rest;
-        `hidden` works because the global reset carries [hidden] (DESIGN.md 16.6)."""
-        row = [r for r in self._rows() if 'Capture died' in r][0]
+        """The body is a raw multi-line string, behind a toggle rather than clipped; `hidden`
+        works because the global reset carries [hidden] (DESIGN.md 16.6). The source moved into
+        the details with it."""
+        row = self._by_title()['Capture died']
         self.assertIn('data-act="detail"', row)
         self.assertIn('<div class="al-detail" hidden>', row)
-        # An alert with no body gets no toggle at all.
-        self.assertNotIn('data-act="detail"', [r for r in self._rows()
-                                               if 'Stream stalled' in r][0])
+        self.assertIn('Source: <code>capture</code>', row)
+        # An alert with neither a body nor a source gets no toggle at all.
+        self.assertNotIn('data-act="detail"', self._by_title()['Stream stalled'])
+
+    def test_show_details_opens_its_alerts_details(self):
+        """The bell's Show details is /alerts?open=<id>#alert-<id>: that alert's details start
+        open, every other row's closed."""
+        html = self.client.get(f'/alerts?open={self.crit_id}').get_data(as_text=True)
+        row = self._by_title(html)['Capture died']
+        self.assertIn('<div class="al-detail">', row)
+        self.assertIn('aria-expanded="true">Hide details', row)
+
+    def test_show_details_of_a_dismissed_alert_brings_the_dismissed_ones(self):
+        html = self.client.get(f'/alerts?open={self.info_id}').get_data(as_text=True)
+        self.assertIn(f'id="alert-{self.info_id}"', html)
 
     def test_the_page_script_is_a_file_not_an_inline_block(self):
         body = self.html.split('{% block content %}')[-1]
         self.assertIn('js/alerts.js', body)
-        # base.html supplies its own inline scripts; what must not come back is an
-        # inline block carrying this page's handlers.
+        self.assertIn('js/filter-bar.js', body)
         self.assertNotIn('function markRead', body)
         self.assertNotIn('function dismissAll', body)
 
+    def test_the_list_bar_is_the_shared_one(self):
+        """A search and + Filter (Severity, Kind, Status), filter-bar.js's own (4.12)."""
+        bar = re.search(r'<div class="toolbar list-bar" id="al-bar"[^>]*>', self.html).group(0)
+        self.assertNotIn('hidden', bar)
+        self.assertIn('id="al-q"', self.html)
+        self.assertRegex(self.html, r'<button type="button" class="chip chip-add" data-menu>')
+
     def test_dismissed_alerts_are_hidden_by_default_and_reachable(self):
         self.assertNotIn('Sync finished', self.html)
-        with_dismissed = self.client.get('/alerts?include_dismissed=1').get_data(as_text=True)
-        self.assertIn('Sync finished', with_dismissed)
+        self.assertIn('Sync finished', self.html_all)
         self.assertIn('include_dismissed=1', self.html)
 
     def test_the_empty_state_is_the_shared_component(self):
         """DESIGN.md 3.14 - the page had its own `.alerts-empty` variant."""
-        # A fresh app has no alerts; deleting the class's rows would rewrite the state the
-        # shared render came from.
         empty = make_test_app()
         try:
             html = empty.client.get('/alerts').get_data(as_text=True)
         finally:
             empty.cleanup()
         self.assertIn('<div class="empty-state">', html)
-        self.assertNotIn('alerts-empty', html)
+        self.assertRegex(html, r'id="al-bar" hidden')
+        self.assertNotIn('class="mtile', html.split('id="al-tiles"')[1].split('id="al-live"')[0])
 
     def test_no_em_dash_in_the_template_or_its_script(self):
-        """CLAUDE.md: no em dashes in anything this project outputs. Asserted on
-        the two files the alerts page owns rather than on the rendered page, since
-        base.html still carries grandfathered ones."""
-        for path in ('templates/alerts.html', 'static/js/alerts.js'):
+        """CLAUDE.md: no em dashes in anything this project outputs."""
+        for path in ('templates/alerts.html', 'templates/_alerts_parts.html', 'static/js/alerts.js'):
             with open(os.path.join(REPO, path), encoding='utf-8') as fh:
-                self.assertNotIn('—', fh.read(), path)
+                self.assertNotIn('\u2014', fh.read(), path)
 
 
 class AlertsPageStaleCountTests(unittest.TestCase):
@@ -290,11 +313,13 @@ class AlertsActivePastSplitTests(unittest.TestCase):
             return active.id, past.id
 
     def _card(self, html, which):
-        marker = f'<div class="card" id="al-card-{which}">'
-        return _div_at(html, html.index(marker)) if marker in html else None
+        m = re.search(rf'<section class="[^"]*" id="al-card-{which}"', html)
+        if not m:
+            return None
+        return html[m.start():html.index('</section>', m.start())]
 
     def _titles(self, card):
-        return re.findall(r'<div class="al-title">(.*?)</div>', card or '', re.S)
+        return re.findall(r'class="al-t"[^>]*>(.*?)</', card or '', re.S)
 
     def test_a_still_true_problem_is_active_and_a_one_time_failure_is_past(self):
         self._seed()
@@ -309,9 +334,9 @@ class AlertsActivePastSplitTests(unittest.TestCase):
         card = self._card(html, 'active')
         self.assertNotIn('data-act="dismiss"', card)
         self.assertIn('Clears itself once fixed', card)
-        # Mark read and Ignore are untouched: neither one claims the problem is over.
+        # Mark read and Hide are untouched: neither one claims the problem is over.
         self.assertIn('data-act="read"', card)
-        self.assertIn('data-act="ignore"', card)
+        self.assertIn('data-act="hide"', card)
 
     def test_a_past_row_still_offers_dismiss(self):
         self._seed()
@@ -376,11 +401,11 @@ class AlertsActivePastSplitTests(unittest.TestCase):
         self.assertFalse(past['self_clearing'])
         self.assertFalse(past['is_active_problem'])
 
-    def test_the_intro_explains_both_cards(self):
+    def test_the_about_explains_the_cards(self):
         html = self.client.get('/alerts').get_data(as_text=True)
-        self.assertIn('Active alerts are problems that are still true right now', html)
+        self.assertIn('Active alerts are problems that are still happening', html)
         self.assertIn('so it has no Dismiss', html)
-        self.assertIn('Past alerts already happened', html)
+        self.assertIn('Past alerts stay until you dismiss them', html)
 
     def test_the_empty_state_still_appears_when_neither_card_has_rows(self):
         html = self.client.get('/alerts').get_data(as_text=True)
@@ -413,9 +438,10 @@ class AlertsChannelLifecycleLinkTests(unittest.TestCase):
             db.session.commit()
             acct_id = acct.id
         html = self.client.get('/alerts').get_data(as_text=True)
-        self.assertIn(f'/channels?f.other=new&amp;f.acct={acct_id}', html)
-        self.assertIn(f'/channels?f.other=removed&amp;f.acct={acct_id}', html)
-        self.assertIn('>Search <svg class="icon" data-icon="forward"', html)
+        # The title is the link: no "Search ->" words under it (mockup 106, round 1).
+        self.assertIn(f'<a class="al-t" href="/channels?f.other=new&amp;f.acct={acct_id}">', html)
+        self.assertIn(f'<a class="al-t" href="/channels?f.other=removed&amp;f.acct={acct_id}">', html)
+        self.assertNotIn('data-icon="forward"', html.split('id="al-live"')[1])
 
     def test_an_alert_with_no_recognizable_source_gets_no_link(self):
         """A malformed or missing `source` must not crash the page - it just gets no
@@ -426,4 +452,5 @@ class AlertsChannelLifecycleLinkTests(unittest.TestCase):
                   source='not-the-expected-shape')
             db.session.commit()
         html = self.client.get('/alerts').get_data(as_text=True)
-        self.assertEqual(html.count('>Search <svg class="icon" data-icon="forward"'), 0)
+        self.assertEqual(html.count('<a class="al-t"'), 0)
+        self.assertEqual(html.count('<span class="al-t">'), 2)

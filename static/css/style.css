@@ -608,7 +608,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .suggest-table .st-ch { min-width: 160px; }
 .suggest-table .st-meta { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 1px; }
 
-/* Severity badge (used in alerts.html and notifications_settings.html) */
+/* Severity badge (the Notifications tab's kinds table, notifications.js) */
 .alert-severity {
   display: inline-block;
   flex-shrink: 0;
@@ -923,9 +923,12 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
 .pop-wrap { flex-wrap: wrap; column-gap: 6px; row-gap: 2px; }
 .pop-prog .t { color: var(--text); }
 .pop-st { margin-top: 2px; }
-.pop-go { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-hover); font-size: var(--fs-md); }
-.pop-go .icon { width: 14px; height: 14px; }
 .pop-x { flex: none; }
+/* An alert's row in the bell: its menu and the X side by side at the row's top right, the same
+   size (dev/changelog/2135). */
+.pop-row .bell-acts { flex: none; display: inline-flex; align-items: center; gap: 2px; margin: -4px -8px 0 0; }
+.pop-row .bell-acts .row-menu { display: inline-flex; }
+.pop-panel .menu { min-width: 210px; }
 .pop-stat { align-items: center; }
 .pop-stat .num { font-variant-numeric: tabular-nums; }
 .pop-stat .v-warn { color: var(--warn-text); }
@@ -4798,6 +4801,42 @@ th.gd-c-part { text-align: center; }
    color, and its health bar is the small one. */
 .band-row.h-row { grid-template-columns: 34px minmax(0, 1fr) auto; }
 .band-row.h-row > .row-acts { grid-column: 3; }
+/* An alert's row (the Alerts page, mockup 106, dev/changelog/2135): its severity chip leads, so
+   the lead track is the widest chip's ("Critical"); an unread row has its severity's 3px edge.
+   The title is the alert and wraps rather than ending in "...". The row is not opened whole:
+   its title is the link to what it is about. */
+.band-row.al-row { grid-template-columns: 80px minmax(0, 1fr) auto; position: relative; cursor: default;
+  scroll-margin-top: calc(var(--sticky-top) + 12px); }
+.band-row.al-row > .row-acts { grid-column: 3; align-self: start; }
+.band-row.al-row > .row-lead { padding-top: 1px; }
+.band-row.al-row .row-lead .badge { min-width: 64px; justify-content: center; }
+.band-row.al-row.unread::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: transparent; }
+/* Every severity has its own rule: one added later draws no edge rather than another's. */
+.band-row.al-row.unread.al-bad::before { background: var(--bad); }
+.band-row.al-row.unread.al-warn::before { background: var(--warn); }
+.band-row.al-row.unread.al-info::before { background: var(--accent); }
+.band-row.al-row.unread .row-name { font-weight: 700; }
+.band-row.al-row:not(.unread) .row-name { font-weight: 500; }
+.band-row.al-row .row-name, .band-row.ig-row .row-name, .band-row.ig-row .row-sub { white-space: normal; overflow-wrap: anywhere; }
+.band-row.ig-row { cursor: default; }
+.al-t { color: inherit; }
+a.al-t:hover { color: var(--accent-hover); }
+/* The alert's body is a raw multi-line string (a traceback, an ffmpeg tail), so it keeps its
+   own newlines and wraps rather than being clipped to a line. */
+.al-toggle { display: inline-block; margin-top: 4px; padding: 0; background: none; border: 0; font: inherit; font-size: var(--fs-sm); color: var(--accent-text); cursor: pointer; }
+.al-detail { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-muted); white-space: pre-wrap; word-break: break-word; }
+.al-src { margin-top: 6px; }
+.al-src code { font-family: var(--font-mono); }
+#al-list > #al-bar { padding: 0; margin: 0 0 4px; }
+#al-live > .card, #al-list > #al-nomatch { margin: 14px 0 0; }
+/* A choice of scope in a dialog (design/standard.md 4.31, dev/changelog/2135): what it is
+   about, quoted, then each choice a radio with its bold name over one line. */
+.sd-quote { margin: 0 0 12px; padding: 10px 12px; background: var(--bg2); border-radius: var(--radius-sm); font-weight: 600; word-break: break-word; }
+.sd-opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 8px; cursor: pointer; }
+.sd-opt input { margin-top: 3px; flex: none; }
+.sd-opt > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sd-opt > span > span { color: var(--text-muted); font-size: var(--fs-md); }
+.sd-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
 .h-acct .row-lead { display: grid; place-items: center; height: 20px; }
 .h-acct .stackbar.sm { width: 90px; }
 /* The Accounts list's row (4.9, mockup 100, dev/changelog/2073): Home's account row with the
@@ -5034,6 +5073,13 @@ th.gd-c-part { text-align: center; }
   .band-row .pc-desk { display: none; }
   .band-row .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   .band-row .row-note { margin-top: 4px; }
+  /* An alert's row gives its title the card's whole width: the chip and the menu on a line
+     above it, and no two-line clamp, since the title is the alert. */
+  .band-row.al-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lead acts" "main main"; row-gap: 4px; }
+  .band-row.al-row > .row-acts { grid-area: acts; }
+  .band-row.al-row > .row-lead { padding-top: 6px; }
+  .band-row.al-row .row-name, .band-row.ig-row .row-name { display: block; -webkit-line-clamp: unset; }
+  .band-row.al-row .row-sub { white-space: normal; }
   /* A big number's links run under its icon on a phone, one to a line, each tall enough to
      tap without covering the other. */
   .mtile:has(a.h-mlink) > .icon-tile { grid-row: span 2; }

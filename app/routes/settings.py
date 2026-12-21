@@ -32,7 +32,7 @@ from ..normalize import AUDIO_CHANNELS_CHOICES, MAX_HEIGHT_CHOICES, VIDEO_CODECS
 from ..postprocessor import VIDEO_ENCODERS
 from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
-from ..alerts import ALERT_TYPES, RETIRED_ALERT_TYPES
+from ..alerts import ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, routing_row
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
@@ -1577,11 +1577,12 @@ def notifications_settings():
     # placeholder hint), which the masked payload below can no longer tell apart from a
     # real credential - so compute it before masking, and pass only the resulting boolean
     # through (never the raw url itself).
-    raw_services = load_config().get('notifications', {}).get('services', {})
+    raw_cfg = load_config()
+    raw_services = raw_cfg.get('notifications', {}).get('services', {})
 
     # Mask so the service URL inputs render MASK_SENTINEL instead of the real webhook token;
     # the sentinel round-trips back on save via api_notifications_service_save -> save_config.
-    cfg = mask_config(load_config())
+    cfg = mask_config(raw_cfg)
     notif_cfg = cfg.get('notifications', {})
     services = notif_cfg.get('services', {})
     routing = notif_cfg.get('routing', {})
@@ -1624,8 +1625,9 @@ def notifications_settings():
             'push_services': [s for s in r.get('push_services', []) if s in SERVICE_LABELS],
         }
 
+    from .alerts import head_context
     return render_template(
-        'notifications_settings.html',
+        'notifications_settings.html', tab='notify', head=head_context(raw_cfg),
         boot={
             'services': boot_services,
             'routing': full_routing,
@@ -1728,16 +1730,22 @@ def api_notifications_service_test(name):
 def api_notifications_routing_save():
     data = request.get_json(silent=True) or {}
     with config_write_lock:
-        file_cfg = _load_config_file() or {}
+        cfg, file_cfg = load_for_edit()
+        had = cfg.get('notifications', {}).get('routing', {}) or {}
         routing = file_cfg.setdefault('notifications', {}).setdefault('routing', {})
         for alert_type, row in data.items():
-            if alert_type not in ALERT_TYPES:
+            if alert_type not in ALERT_TYPES or not isinstance(row, dict):
                 continue
-            routing[alert_type] = {
-                'in_app': bool(row.get('in_app', True)),
-                'push_services': [s for s in (row.get('push_services') or [])
-                                  if s in SERVICE_LABELS],
-            }
+            # A patch, not a replace: the page sends only what was changed on it, so a tab
+            # left open never puts back a kind hidden from the Alerts page or the bell since it
+            # loaded. routing_row() keeps when and where a hidden kind was hidden
+            # (dev/changelog/2135).
+            old = had.get(alert_type) or {}
+            in_app = bool(row['in_app']) if 'in_app' in row else old.get('in_app', True)
+            push = row['push_services'] if 'push_services' in row else old.get('push_services')
+            routing[alert_type] = routing_row(
+                old, in_app, [s for s in (push or []) if s in SERVICE_LABELS],
+                HIDDEN_FROM_NOTIFY)
         save_config(file_cfg)
     return jsonify({'success': True})
 

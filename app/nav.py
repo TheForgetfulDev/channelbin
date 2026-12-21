@@ -102,13 +102,14 @@ GROUPS = (
         )),
         # System folds like Setup and holds what it held before the redesign (dev/changelog/1964). Alerts is also the bell's foot link.
         Fold('system', 'System', 'nav-system', (
-            Link('alerts', 'Alerts', 'alerts.alert_center', 'nav-alerts', prefixes=('alerts.',)),
+            # Notifications is a tab of the Alerts page at its old address (dev/changelog/2135).
+            Link('alerts', 'Alerts', 'alerts.alert_center', 'nav-alerts',
+                 lights=('settings.notifications_settings',), prefixes=('alerts.',)),
             Link('ready', 'Readiness', 'system.readiness_page', 'nav-readiness'),
             Link('jobs', 'Jobs', 'jobs.jobs_page', 'nav-jobs', prefixes=('jobs.',)),
             Link('logs', 'Logs', 'logs.logs_page', 'nav-logs', prefixes=('logs.',)),
             Link('maint', 'Maintenance', 'system.maintenance', 'nav-maintenance'),
-            Link('settings', 'Settings', 'settings.settings', 'nav-settings',
-                 prefixes=('settings.',)),
+            Link('settings', 'Settings', 'settings.settings', 'nav-settings'),
         )),
     )),
 )

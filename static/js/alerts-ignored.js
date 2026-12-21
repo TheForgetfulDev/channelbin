@@ -1,30 +1,27 @@
-/* Ignored-alert-pattern management (templates/alerts_ignored.html). */
+/* The Alerts page's Hidden tab (templates/alerts_ignored.html, dev/changelog/2135). Show them
+   again on a row; the list and the tab strip's counts then come back from the server
+   (util.js::swapFromServer), so they have one writer and the page never guesses a count. */
 (() => {
   'use strict';
 
-  const list = document.getElementById('ignored-list');
+  const refresh = () => swapFromServer(['#ig-list', '#al-tabs'])
+    .catch((err) => console.warn('Hidden tab refresh failed; a reload shows the list.', err));
 
-  function refreshCount() {
-    const cnt = document.querySelector('.card-head .cnt');
-    const sub = document.querySelector('.page-head .sub');
-    if (!list) return;
-    const n = list.querySelectorAll('tr').length;
-    if (cnt) cnt.textContent = n;
-    if (sub) sub.textContent = `${n} pattern${n === 1 ? '' : 's'}`;
-    if (n === 0) location.reload();
-  }
-
-  function remove(row, id) {
-    jsonFetch(`/api/alerts/ignored/${id}/remove`, { method: 'POST' })
-      .then(() => { row.remove(); refreshCount(); })
-      .catch((e) => showToast(`Could not remove that pattern: ${e.message}`, { type: 'error' }));
+  function showAgain(btn) {
+    const kind = btn.dataset.act === 'untype';
+    const url = kind ? `/api/alerts/kinds/${encodeURIComponent(btn.dataset.arg)}/show`
+      : `/api/alerts/ignored/${btn.dataset.arg}/remove`;
+    jsonFetch(url, { method: 'POST' })
+      .then(() => {
+        showToast(kind ? 'That kind of alert will show again, and push where it did.'
+          : 'Alerts like that one will show again.');
+        refresh();
+      })
+      .catch((e) => showToast(`Could not show those alerts again: ${e.message}`, { type: 'error' }));
   }
 
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-act="remove"]');
-    if (!btn) return;
-    const row = btn.closest('tr');
-    if (!row) return;
-    remove(row, btn.dataset.id);
+    const btn = e.target.closest('#ig-list [data-act="unpattern"], #ig-list [data-act="untype"]');
+    if (btn) showAgain(btn);
   });
 })();

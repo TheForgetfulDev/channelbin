@@ -110,6 +110,19 @@ class AlertSignatureTests(unittest.TestCase):
             self._moves(lambda: cleanup_old_alerts(self.t.app))
         self.assertIsNone(db.session.get(Alert, gone_id))
 
+    def test_hiding_a_whole_kind_and_showing_it_again_move_it(self):
+        """Only config.yaml records a kind hidden whole, and the page draws it (the Hidden
+        chip, the Hidden tile, the tab count) - dev/changelog/2135."""
+        self._moves(lambda: self.client.post(f'/api/alerts/{self.past.id}/ignore',
+                                             json={'scope': 'kind'}))
+        self._moves(lambda: self.client.post('/api/alerts/kinds/CONCATENATION_FAILED/show'))
+
+    def test_showing_alerts_hidden_like_one_alert_again_moves_it(self):
+        """Removing a pattern writes no alert row, but the Hidden tile counts it."""
+        resp = self.client.post(f'/api/alerts/{self.past.id}/ignore', json={'scope': 'like'})
+        pattern_id = resp.get_json()['pattern_id']
+        self._moves(lambda: self.client.post(f'/api/alerts/ignored/{pattern_id}/remove'))
+
     def test_reading_the_page_and_polling_do_not_move_it(self):
         before = self._sig()
         self.client.get('/alerts')
@@ -131,7 +144,8 @@ class AlertSignatureTests(unittest.TestCase):
         db.session.commit()
         self.assertTrue(self._sig())
         html = self.client.get('/alerts').get_data(as_text=True)
-        self.assertIn('<div id="al-live" data-alert-sig="0|||">', html)
+        self.assertIn(f'<div id="al-live" data-alert-sig="{self._sig()}">', html)
+        self.assertTrue(self._sig().startswith('0|||'))
 
 
 class AlertAgeTests(unittest.TestCase):
@@ -152,8 +166,9 @@ class AlertAgeTests(unittest.TestCase):
                                  created_at=datetime.utcnow() - timedelta(minutes=12, seconds=5)))
             db.session.commit()
         html = self.client.get('/alerts').get_data(as_text=True)
-        meta = re.search(r'<div class="al-meta">(.*?)</div>', html, re.S).group(1)
-        self.assertRegex(meta, r'&middot;&nbsp;12m \d+s ago')
+        # Since dev/changelog/2135 the row says the age and its tooltip the local time.
+        sub = re.search(r'<div class="row-sub">(.*?)</div>', html, re.S).group(1)
+        self.assertRegex(sub, r'<span class="tip-plain" data-tip="[^"]+">12m \d+s ago</span>')
 
 
 if __name__ == '__main__':

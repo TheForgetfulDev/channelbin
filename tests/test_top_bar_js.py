@@ -111,9 +111,13 @@ class BellListTests(_Base):
     def test_each_row_opens_what_it_is_about(self):
         rows = self.obs['bellOpen']['pop']['rows']
         self.assertEqual([r['href'] for r in rows],
-                         ['/accounts/2', '/alerts#alert-4', '/maintenance', '/alerts#alert-6'])
-        self.assertIn('Account', rows[0]['text'])
-        self.assertIn('This alert, on Alerts', rows[1]['text'])
+                         ['/accounts/2', '/alerts?open=4#alert-4', '/maintenance',
+                          '/alerts?open=6#alert-6'])
+        # No words naming where it goes under a row, and severity in words (dev/changelog/2135).
+        self.assertNotIn('Account', rows[0]['text'])
+        self.assertIn('Error', rows[0]['text'])
+        self.assertEqual(self.obs['bellOpen']['pop']['menuLinks'][1],
+                         ['Show details', '/alerts?open=4#alert-4'])
 
     def test_each_row_has_its_own_mark_read_and_the_list_has_mark_all_read(self):
         o = self.obs['bellOpen']['pop']

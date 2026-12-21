@@ -178,7 +178,8 @@ class IgnoreRoutesTests(unittest.TestCase):
         html = self.client.get('/alerts/ignored').get_data(as_text=True)
         self.assertEqual(self.client.get('/alerts/ignored').status_code, 200)
         self.assertIn('Acct: skipped 5 malformed channel URL(s)', html)
-        self.assertIn('Malformed Channel URLs Skipped', html)
+        self.assertIn('Malformed channel URLs skipped', html)
+        self.assertIn('3 hidden since', html)
 
     def test_remove_deletes_the_pattern_and_alerts_surface_again(self):
         with self.t.app.app_context():

@@ -132,7 +132,7 @@ class OneNameTests(_FeedCase):
         from app import alerts, readiness
         check = next(c for c in readiness.CHECKS if c[0] == 'output_feed')
         self.assertNotIn('output feed', ' '.join(v for v in check if isinstance(v, str)).lower())
-        self.assertEqual(alerts.ALERT_TYPES['FEED_NO_MEMBER']['label'], 'IPTV Output Has Nothing To Play')
+        self.assertEqual(alerts.ALERT_TYPES['FEED_NO_MEMBER']['label'], 'IPTV output has nothing to play')
 
 
 # ── Config and the gate ────────────────────────────────────────────────────────────────────

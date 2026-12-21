@@ -1,67 +1,74 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_head, page_about %}
-{% block title %}Ignored Alerts - ChannelBin{% endblock %}
+{% from "_macros.html" import icon_tile %}
+{% from "_alerts_parts.html" import alerts_head %}
+{% block title %}Hidden alerts - ChannelBin{% endblock %}
 
-{#  Ignored-alert-pattern management (dev/changelog/539).
-
-    Reuses the tags.html shape (.card + .table-scroll + table.tbl) rather than inventing a
-    new list component - no page-local CSS needed. #}
+{#  The Alerts page's Hidden tab (mockup 106, dev/changelog/2135; was the Ignored Alerts page,
+    dev/changelog/539). One card, a band for each way something was hidden: alerts like one
+    alert (an ignore pattern) and whole kinds (a kind's routing row off). Each row says when it
+    was hidden and from where, and Show them again is in its menu. #}
 
 {% block content %}
-<a class="back" href="{{ url_for('alerts.alert_center') }}">{{ icon('back') }} Alerts</a>
-{% set head_extra %}<span class="sub">{{ patterns | length }} pattern{{ 's' if patterns | length != 1 else '' }}</span>{% endset %}
-{% call page_head('Ignored Alerts', extra=head_extra) %}
-  {% call page_about('Ignored Alerts') %}Alerts matching one of these patterns are suppressed before they ever
-    reach the Alerts page - the underlying condition still gets logged normally, it just
-    stops being surfaced here or pushed. Removing a pattern lets matching alerts start
-    appearing again.{% endcall %}
-{% endcall %}
+{% call alerts_head('hidden', head) %}<p>Hidden alerts are not shown on the Alerts page or in the
+  bell, and are not pushed. What caused them is still in the log.</p>
+  <p>Alerts like one alert match its words, even if a number in them changes. A whole kind is
+  every alert of that kind; Show them again shows it here and pushes it where it pushed
+  before.</p>{% endcall %}
 
-{% if not patterns %}
-<div class="empty-state">
-  <p>No ignored alert patterns.</p>
-  <p class="page-intro">
-    Use <strong>Ignore future alerts like this</strong> on any active alert to create one.
-  </p>
+{% macro row_menu(name, act, arg) -%}
+<div class="row-acts">
+  <span class="menu-wrap row-menu">
+    <button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for {{ name }}">{{ icon('more') }}</button>
+    <div class="menu"><button type="button" class="menu-item" data-act="{{ act }}" data-arg="{{ arg }}">Show them again</button></div>
+  </span>
 </div>
-{% else %}
-<div class="card">
-  <div class="card-head"><h2>Ignored patterns <span class="cnt">{{ patterns | length }}</span></h2></div>
-  <div class="card-body table-scroll">
-    <table class="tbl">
-      <thead>
-        <tr>
-          <th>Alert type</th>
-          <th>Example</th>
-          <th>Ignored since</th>
-          <th>Times suppressed</th>
-          <th>Last matched</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody id="ignored-list">
-        {% for p in patterns %}
-        <tr data-id="{{ p.id }}">
-          <td>{{ type_labels.get(p.alert_type, p.alert_type) }}</td>
-          <td class="muted">{{ p.example_title or p.title_pattern }}</td>
-          <td class="muted small">{{ p.created_at | local_time if p.created_at else '' }}</td>
-          <td class="muted small">{{ p.match_count }}</td>
-          <td class="muted small">{{ p.last_matched_at | local_time if p.last_matched_at else 'Never' }}</td>
-          <td style="text-align:right;">
-            <span class="menu-wrap">
-              <button class="btn btn-sm btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
-              <div class="menu pop-left">
-                <button class="menu-item" data-act="remove" data-id="{{ p.id }}">Remove</button>
-              </div>
-            </span>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+{%- endmacro %}
+
+<div id="ig-list">
+{%- set n = patterns | length + kinds | length %}
+<section class="card band-list">
+{%- if not n %}
+  <div class="empty-state">{{ icon_tile('inactive', 'violet') }}<b>Nothing is hidden</b><span>Use Hide alerts like this on any alert, on the Alerts tab or in the bell.</span></div>
+{%- else %}
+  <div class="card-head">
+    <h2>{{ icon_tile('inactive', 'violet') }}Hidden alerts <span class="cnt">{{ n }}</span></h2>
+    <p class="card-note">Not shown on the Alerts page or in the bell, and not pushed. Still in the log.</p>
   </div>
+  {%- if patterns %}
+  <div data-section="like">
+    <div class="band"><b class="band-name">Like one alert</b><span class="band-note">Same words, even if a number changes</span><span class="band-n">{{ patterns | length }}</span></div>
+    {%- for p in patterns %}
+    <div class="band-row h-row ig-row" data-id="{{ p.id }}">
+      <div class="row-lead">{{ icon_tile('inactive', 'violet') }}</div>
+      <div class="row-main">
+        <div class="row-name">"{{ p.example_title or p.title_pattern }}"</div>
+        <div class="row-sub">{{ type_labels.get(p.alert_type, p.alert_type) }}</div>
+        <div class="row-note">Hidden {{ p.created_at | local_time if p.created_at else '' }} &middot;
+          {% if p.match_count %}{{ p.match_count }} hidden since{% if p.last_matched_at %}, the last one {{ p.last_matched_at | time_ago }}{% endif %}{% else %}none hidden since{% endif %}</div>
+      </div>
+      {{ row_menu(p.example_title or p.title_pattern, 'unpattern', p.id) }}
+    </div>
+    {%- endfor %}
+  </div>
+  {%- endif %}
+  {%- if kinds %}
+  <div data-section="kind">
+    <div class="band"><b class="band-name">Whole kinds</b><span class="band-note">Every alert of the kind</span><span class="band-n">{{ kinds | length }}</span></div>
+    {%- for k in kinds %}
+    <div class="band-row h-row ig-row" data-type="{{ k.type }}">
+      <div class="row-lead">{{ icon_tile('inactive', 'violet') }}</div>
+      <div class="row-main">
+        <div class="row-name">{{ k.label }}</div>
+        <div class="row-sub">{{ 'Hidden from an alert' if k.hidden_from == 'alert' else 'Turned off on Notifications' }}{% if k.hidden_at %} {{ k.hidden_at | local_time }}{% endif %}</div>
+      </div>
+      {{ row_menu(k.label, 'untype', k.type) }}
+    </div>
+    {%- endfor %}
+  </div>
+  {%- endif %}
+{%- endif %}
+</section>
 </div>
-{% endif %}
 {% endblock %}
 
 {% block scripts %}

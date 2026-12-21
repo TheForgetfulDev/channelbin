@@ -8,11 +8,14 @@ POST /api/alerts/<id>/read      - Mark one alert read
 POST /api/alerts/read_all       - Mark all unread alerts read
 POST /api/alerts/<id>/dismiss   - Dismiss (hide) one alert
 POST /api/alerts/dismiss_all    - Dismiss all read alerts
-POST /api/alerts/<id>/ignore    - Acknowledge + suppress future matching alerts
-GET  /alerts/ignored            - Ignored-alert-pattern management page
-POST /api/alerts/ignored/<id>/remove - Remove one suppression rule
+POST /api/alerts/<id>/ignore    - Hide alerts like this one ({scope: 'like'}, the default) or
+                                  every alert of its kind ({scope: 'kind'})
+GET  /alerts/ignored            - The Alerts page's Hidden tab
+POST /api/alerts/ignored/<id>/remove - Show alerts like one again (remove the pattern)
+POST /api/alerts/kinds/<type>/show   - Show a hidden kind again
 """
 import re
+import zlib
 from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, render_template, request, url_for
@@ -20,8 +23,9 @@ from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 
 from .. import db
-from ..alerts import (ALERT_TYPES, SELF_CLEARING_ALERT_TYPES, is_self_clearing,
-                      normalize_alert_title)
+from ..alerts import (ALERT_TYPES, HIDDEN_FROM_ALERT, SELF_CLEARING_ALERT_TYPES,
+                      SEVERITY_CHIPS, SEVERITY_ORDER, hidden_kinds, is_self_clearing,
+                      normalize_alert_title, set_kind_shown)
 from ..channel_search import OTHER_NEW, OTHER_REMOVED
 from ..database import Alert, IgnoredAlertPattern
 from ..config import load_config
@@ -165,17 +169,34 @@ def alert_signature() -> str:
       max(read_at)      Mark read / Mark all read, from any surface
       max(dismissed_at) a dismiss, or a problem clearing itself
       count(*)          the retention prune deleting dismissed rows (never the newest ones)
+      patterns          Hide alerts like this, and showing a pattern's alerts again
+      hidden kinds      a kind hidden or shown whole, which the page draws (the Hidden chip,
+                        the Hidden tile, the tab count) and only config.yaml records
+                        (dev/changelog/2135); the kinds themselves, so the signature is the
+                        same for two apps that hold the same answers
     No max(id): every writer stamps created_at with the current time, so it adds nothing.
     One aggregate over a table the prune keeps small, on every nav poll of every page."""
-    count, created, read, dismissed = db.session.query(
+    patterns = db.session.query(func.count(IgnoredAlertPattern.id)).scalar_subquery()
+    count, created, read, dismissed, hidden = db.session.query(
         func.count(Alert.id), func.max(Alert.created_at),
-        func.max(Alert.read_at), func.max(Alert.dismissed_at)).one()
-    return '|'.join('' if v is None else str(v) for v in (count, created, read, dismissed))
+        func.max(Alert.read_at), func.max(Alert.dismissed_at), patterns).one()
+    kinds = zlib.crc32(','.join(sorted(k['type'] for k in hidden_kinds(load_config()))).encode())
+    return '|'.join('' if v is None else str(v)
+                    for v in (count, created, read, dismissed, hidden, kinds))
 
 
-@alerts_bp.route('/alerts')
-def alert_center():
-    include_dismissed = request.args.get('include_dismissed') == '1'
+def head_context(cfg) -> dict:
+    """What the Alerts page's header and tab strip say on each of its three tabs (Alerts, Hidden,
+    Notifications): the unread count, how many of those need you (the bell's count, never
+    INFO), and how many things are hidden. Two counting queries and the config already loaded."""
+    counts = _unread_severity_counts()
+    return {'unread': counts['count'],
+            'need': counts['error_count'] + counts['warn_count'],
+            'hidden': IgnoredAlertPattern.query.count() + len(hidden_kinds(cfg))}
+
+
+def _alert_page_context(include_dismissed: bool, open_id) -> dict:
+    """The Alerts tab's cards, numbers and row facts, read once per render."""
     # Read before the rows: a change landing between the two then makes the next poll
     # re-render once more, where the other order would leave that change unseen.
     alert_sig = alert_signature()
@@ -198,20 +219,37 @@ def alert_center():
         if a.id in cleared_ids:
             continue
         (active_alerts if _is_active_problem(a) else past_alerts).append(a)
-    unread_count = Alert.query.filter(Alert.read_at.is_(None),
-                                      Alert.dismissed_at.is_(None)).count()
-    alert_links = {a.id: _resolve_alert_link(a) for a in alerts + cleared_alerts}
-    return render_template('alerts.html',
-                           active_alerts=active_alerts,
-                           past_alerts=past_alerts,
-                           cleared_alerts=cleared_alerts,
-                           include_dismissed=include_dismissed,
-                           unread_count=unread_count,
-                           alert_links=alert_links,
-                           alert_sig=alert_sig,
-                           # The page says how long a "not capturing" alert outlives the
-                           # stream's return; the watchdog clears it on this same key.
-                           early_fail_window=load_config()['watchdog']['early_fail_window_seconds'])
+    cfg = load_config()
+    head = head_context(cfg)
+    kinds = hidden_kinds(cfg)
+    return {
+        'active_alerts': active_alerts, 'past_alerts': past_alerts,
+        'cleared_alerts': cleared_alerts, 'include_dismissed': include_dismissed,
+        'head': head, 'open_id': open_id,
+        'alert_links': {a.id: _resolve_alert_link(a) for a in alerts + cleared_alerts},
+        'alert_sig': alert_sig,
+        'type_labels': {k: v['label'] for k, v in ALERT_TYPES.items()},
+        'hidden_types': frozenset(k['type'] for k in kinds),
+        'hidden_patterns': head['hidden'] - len(kinds), 'hidden_kinds_n': len(kinds),
+        'sev_chips': SEVERITY_CHIPS, 'sev_order': SEVERITY_ORDER,
+        # The page says how long a "not capturing" alert outlives the stream's return; the
+        # watchdog clears it on this same key.
+        'early_fail_window': cfg['watchdog']['early_fail_window_seconds'],
+    }
+
+
+@alerts_bp.route('/alerts')
+def alert_center():
+    """The Alerts tab (design/standard.md 4.5, mockup 106, dev/changelog/2135). `?open=<id>` is
+    the bell's Show details: that alert's details start open, and a dismissed one brings the
+    dismissed alerts in with it so it is on the page."""
+    include_dismissed = request.args.get('include_dismissed') == '1'
+    open_id = request.args.get('open', type=int)
+    if open_id is not None and not include_dismissed:
+        target = db.session.get(Alert, open_id)
+        include_dismissed = bool(target and target.dismissed_at is not None)
+    return render_template('alerts.html', tab='alerts',
+                           **_alert_page_context(include_dismissed, open_id))
 
 
 #: The most alerts one read returns, and how many when the caller does not say.
@@ -281,6 +319,10 @@ def _summary_alert_dict(a: Alert) -> dict:
             'created_short': format_local(a.created_at, 'short_datetime'),
             'created_age': time_ago_filter(a.created_at),
             'is_active_problem': _is_active_problem(a),
+            'alert_type': a.alert_type,
+            'type_label': ALERT_TYPES.get(a.alert_type, {}).get('label', a.alert_type),
+            'severity_word': SEVERITY_CHIPS.get(a.severity, (a.severity,))[0],
+            'severity_cls': SEVERITY_CHIPS.get(a.severity, (None, 'b-neutral'))[1],
             'link': link[0] if link else None, 'link_label': link[1] if link else None}
 
 
@@ -291,7 +333,9 @@ def _unread_alert_summary():
     `items` are the first BELL_ROWS unread alerts, the most severe first and the newest within
     a severity, INFO last: showing the newest first let a routine note sit above four unread
     errors (dev/changelog/923). Each carries where it opens: its subject when
-    _resolve_alert_link() names one, else itself on the Alerts page."""
+    _resolve_alert_link() names one, else itself on the Alerts page; and `details`, itself on
+    the Alerts page with its details open, which the row's Show details opens
+    (dev/changelog/2135)."""
     summary = _unread_severity_counts()
     rows = (Alert.query
             .filter(Alert.read_at.is_(None), Alert.dismissed_at.is_(None))
@@ -301,9 +345,10 @@ def _unread_alert_summary():
     items = []
     for a in rows:
         d = _summary_alert_dict(a)
+        d['details'] = url_for('alerts.alert_center', open=a.id) + f'#alert-{a.id}'
         if not d['link']:
-            d['link'] = url_for('alerts.alert_center') + f'#alert-{a.id}'
-            d['link_label'] = 'This alert, on Alerts'
+            d['link'] = d['details']
+            d['link_label'] = 'Alerts'
         items.append(d)
     summary['items'] = items
     return summary
@@ -426,19 +471,45 @@ def _dismiss_alert(alert_id):
 
 @alerts_bp.route('/api/alerts/<int:alert_id>/ignore', methods=['POST'])
 def api_ignore(alert_id):
+    """Hide alerts like this (dev/changelog/2135). `scope` 'like' (the default) hides alerts
+    with this one's words, a number aside, and dismisses this one; 'kind' hides every alert of
+    its kind, keeping where the kind pushes for when it is shown again, and leaves the alerts
+    already written where they are."""
     alert = db.session.get(Alert, alert_id)
     if not alert:
         return jsonify({'error': 'Not found'}), 404
+    scope = (request.get_json(silent=True) or {}).get('scope', 'like')
+    if scope == 'kind':
+        if alert.alert_type not in ALERT_TYPES:
+            return jsonify({'error': 'ChannelBin no longer knows this kind of alert.'}), 400
+        alert_type = alert.alert_type
+        set_kind_shown(alert_type, False, HIDDEN_FROM_ALERT)
+        return jsonify({'success': True, 'alert_type': alert_type})
+    if scope != 'like':
+        return jsonify({'error': f'Unknown scope {scope!r}'}), 400
     pattern_id = _get_or_create_ignored_pattern(alert.alert_type, alert.title)
     _dismiss_alert(alert_id)
     return jsonify({'success': True, 'pattern_id': pattern_id})
 
 
+@alerts_bp.route('/api/alerts/kinds/<alert_type>/show', methods=['POST'])
+def api_show_kind(alert_type):
+    """Show a kind hidden whole again: it shows on the Alerts page and pushes where it did."""
+    if alert_type not in ALERT_TYPES:
+        return jsonify({'error': 'Not found'}), 404
+    set_kind_shown(alert_type, True)
+    return jsonify({'success': True})
+
+
 @alerts_bp.route('/alerts/ignored')
 def ignored_alerts():
+    """The Alerts page's Hidden tab: alerts hidden like one alert (the patterns) and the kinds
+    hidden whole, each saying when and where (dev/changelog/2135)."""
+    cfg = load_config()
     patterns = IgnoredAlertPattern.query.order_by(IgnoredAlertPattern.created_at.desc()).all()
     type_labels = {k: v['label'] for k, v in ALERT_TYPES.items()}
-    return render_template('alerts_ignored.html', patterns=patterns, type_labels=type_labels)
+    return render_template('alerts_ignored.html', tab='hidden', head=head_context(cfg),
+                           patterns=patterns, kinds=hidden_kinds(cfg), type_labels=type_labels)
 
 
 @alerts_bp.route('/api/alerts/ignored/<int:pattern_id>/remove', methods=['POST'])

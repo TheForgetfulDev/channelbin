@@ -46,8 +46,8 @@ def _observe():
     try:
         client = t.app.test_client()
 
-        def snapshot(state):
-            for suffix, url in (('html', '/alerts'), ('json', '/api/nav-status')):
+        def snapshot(state, page='/alerts'):
+            for suffix, url in (('html', page), ('json', '/api/nav-status')):
                 resp = client.get(url)
                 if resp.status_code != 200:
                     raise AssertionError(f'{url} answered {resp.status_code} at state {state}')
@@ -66,12 +66,15 @@ def _observe():
         db.session.add_all([standing, failed])
         db.session.commit()
         snapshot('base')
+        # The page as the bell's Show details opens it: this alert's details drawn open.
+        snapshot('opened_base', f'/alerts?open={failed.id}')
 
         note = Alert(alert_type='JOB_SKIPPED', severity='INFO', title='A job was skipped',
                      created_at=now - timedelta(minutes=1))
         db.session.add(note)
         db.session.commit()
         snapshot('raised')
+        snapshot('opened_raised', f'/alerts?open={failed.id}')
 
         failed.read_at = datetime.utcnow()
         db.session.commit()
@@ -95,10 +98,15 @@ def _observe():
         if proc.returncode != 0:
             raise AssertionError(f'harness failed:\n{proc.stdout[-2000:]}\n{proc.stderr[-4000:]}')
         _RESULT = json.loads(proc.stdout)
+        _RESULT['_ids'] = {'standing': standing.id, 'failed': failed.id, 'note': note.id}
         return _RESULT
     finally:
         t.cleanup()
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _observe_ids():
+    return _observe()['_ids']
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
@@ -145,8 +153,8 @@ class NewAlertTests(_Base, unittest.TestCase):
     def test_the_unread_count_moves_with_the_cards(self):
         """An INFO alert never moves the nav's red or yellow count, so this header is the
         only count on screen that says it arrived."""
-        self.assertEqual(self.obs['before']['unread'], '2 unread')
-        self.assertEqual(self.obs['unread'], '3 unread')
+        self.assertEqual(self.obs['before']['unread'], '2 unread, 2 need you')
+        self.assertEqual(self.obs['unread'], '3 unread, 2 need you')
 
     def test_the_region_takes_the_new_signature_and_then_settles(self):
         self.assertFalse(self.obs['sameNode'], 'rows must be the fresh render, not patched')
@@ -201,6 +209,22 @@ class OpenDetailsTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['toggleLabel'], 'Hide details')
 
 
+class ClosedDetailsTests(_Base, unittest.TestCase):
+    """Opened from the bell's Show details, the address carries ?open=<id>, so every refresh
+    fetches a page with those details drawn open. One the person closed stays closed
+    (dev/changelog/2135)."""
+    SCENARIO = 'details_closed'
+
+    def test_the_address_opens_the_details(self):
+        self.assertTrue(self.obs['openAtLoad'])
+
+    def test_closed_by_the_person_they_stay_closed_across_a_refresh(self):
+        self.assertEqual(self.obs['pageFetches'], 1)
+        self.assertFalse(self.obs['sameNode'])
+        self.assertFalse(self.obs['openAfter'])
+        self.assertEqual(self.obs['toggleLabel'], 'Show details')
+
+
 class AgedRenderTests(_Base, unittest.TestCase):
     """"20m 3s ago" drifts while no alert changes."""
     SCENARIO = 'aged'
@@ -231,7 +255,7 @@ class MarkReadTests(_Base, unittest.TestCase):
         self.assertEqual(landed['pageFetches'], 2)
         self.assertFalse(landed['unread'])
         self.assertFalse(landed['readItem'], 'a read row offers no Mark read')
-        self.assertEqual(landed['unreadLabel'], '2 unread')
+        self.assertEqual(landed['unreadLabel'], '2 unread, 1 need you')
         self.assertEqual(landed['liveSig'], landed['navSig'])
 
     def test_the_nav_counts_still_move_on_the_click(self):
@@ -248,6 +272,78 @@ class FailedRefreshTests(_Base, unittest.TestCase):
     def test_the_next_poll_retries(self):
         self.assertEqual(self.obs['retried']['pageFetches'], 2)
         self.assertEqual(self.obs['retried']['past'], ['note', 'failed'])
+
+class SearchTests(_Base, unittest.TestCase):
+    """The search over the cards (dev/changelog/2135): a card with nothing left showing goes,
+    its count says what is shown, "Nothing matches" says so, and a live refresh's fresh rows
+    are searched again."""
+    SCENARIO = 'search'
+
+    def test_the_search_shows_only_what_it_finds(self):
+        self.assertEqual(self.obs['one']['visible'], ['failed'])
+        self.assertTrue(self.obs['one']['activeHidden'])
+        self.assertEqual(self.obs['one']['pastCount'], '1')
+        self.assertTrue(self.obs['one']['nomatch'])
+
+    def test_nothing_matches_says_so(self):
+        self.assertEqual(self.obs['none']['visible'], [])
+        self.assertFalse(self.obs['none']['nomatch'])
+
+    def test_a_refresh_keeps_the_search(self):
+        self.assertEqual(self.obs['afterSwap']['visible'], ['failed'])
+        self.assertTrue(self.obs['afterSwap']['activeHidden'])
+
+
+class HideDialogTests(_Base, unittest.TestCase):
+    """Hide alerts like this (mockup 106): one item, a dialog with two scopes, Hide its verb."""
+    SCENARIO = 'hide'
+
+    def test_two_scopes_like_one_first(self):
+        self.assertEqual(self.obs['title'], 'Hide alerts like this')
+        self.assertEqual(self.obs['opts'], [['like', True], ['kind', False]])
+        self.assertIn('Every "Join failed" alert', self.obs['kindWords'])
+
+    def test_the_chosen_scope_is_posted(self):
+        self.assertEqual(self.obs['posts'][0], f'/api/alerts/{_observe_ids()["failed"]}/ignore')
+        self.assertEqual(json.loads(self.obs['bodies'][0]), {'scope': 'kind'})
+
+
+class BellMenuTests(_Base, unittest.TestCase):
+    """The bell's rows (mockup 106): a menu beside the X with Hide alerts like this and Show
+    details, and no "Lineup ->" words under a row - the row itself opens what it is about."""
+    SCENARIO = 'bell'
+
+    def test_each_row_has_its_menu_and_x_and_no_destination_words(self):
+        self.assertFalse(self.obs.get('noBell'), 'the page drew no bell')
+        self.assertGreater(self.obs['rows'], 0)
+        self.assertEqual(self.obs['goWords'], 0)
+        self.assertEqual(self.obs['menus'], self.obs['rows'])
+        self.assertEqual(self.obs['xs'], self.obs['rows'])
+
+    def test_show_details_opens_the_alert_with_its_details(self):
+        fid = _observe_ids()['failed']
+        self.assertEqual(self.obs['details'], [['Show details', f'/alerts?open={fid}#alert-{fid}']])
+        self.assertEqual(self.obs['chipWord'], 'Error')
+
+    def test_hide_closes_the_list_and_opens_the_dialog(self):
+        self.assertTrue(self.obs['panelClosed'])
+        self.assertEqual(self.obs['dialog'], 'Hide alerts like this')
+
+
+class BellMenuPollTests(_Base, unittest.TestCase):
+    """A poll that brings the bell's list a change never closes a row's menu the person has
+    open in it; the list catches up once the menu closes (dev/changelog/2135)."""
+    SCENARIO = 'bell_menu_poll'
+
+    def test_an_open_menu_survives_a_poll_that_changed_the_list(self):
+        self.assertFalse(self.obs.get('noBell'), 'the page drew no bell')
+        self.assertTrue(self.obs['openBefore'])
+        self.assertTrue(self.obs['openAfterPoll'])
+        self.assertTrue(self.obs['sameMenu'])
+        self.assertEqual(self.obs['rowsWhileOpen'], self.obs['rowsBefore'])
+
+    def test_the_list_catches_up_once_the_menu_closes(self):
+        self.assertGreater(self.obs['rowsAfterClose'], self.obs['rowsBefore'])
 
 
 if __name__ == '__main__':

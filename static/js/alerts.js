@@ -1,44 +1,96 @@
-/* Alert center (templates/alerts.html).
-   Rollout: dev/changelog/446.
-
-   Lifted out of the template, where it lived as an inline var + string-concat
-   block. Row actions arrive through one delegated listener, because the rows they
-   act on are replaced whenever the page re-renders itself.
-
-   Every request path reports its own failure. The version this replaced ended
-   each call with `.catch(function() {})`, so a failed Dismiss removed nothing and
-   said nothing - the user's only evidence was that the row was still there. That
-   is the silence CLAUDE.md's principle 1 exists to forbid (BUGS.md 2026-08-03). */
 (() => {
+  /* The Alerts tab of the Alerts page (templates/alerts.html; mockup 106, dev/changelog/2135).
+     Rollout: dev/changelog/446.
+
+     Row actions arrive through one delegated listener, because the rows they act on are
+     replaced whenever the page re-renders itself. Every request path reports its own failure:
+     a failed Dismiss that said nothing left the row standing with no word why (BUGS.md
+     2026-08-03). */
   'use strict';
 
-  // The page renders two cards (dev/changelog/932). Active alerts are problems still
+  // The page renders three cards (dev/changelog/932, 1293). Active alerts are problems still
   // happening, which the app clears by itself, so no row there offers Dismiss - and the
   // dismiss routes refuse one anyway, so a stale page cannot hide a live problem either.
   //
   // ── Live refresh (dev/changelog/1131) ─────────────────────────────────────
-  // #al-live (both cards and the empty state) and #al-unread have ONE writer: refresh(),
-  // which swaps in the server's fresh copy. No action edits a row itself any more - each
-  // one asks for a refresh once the server has answered, so a card's rows, its count and
-  // the empty state are always the template's, never a client-side guess at them.
-  // Triggers, the shape accounts.js uses:
+  // The cards (#al-live), the numbers (#al-tiles), the header's count (#al-unread) and the tab
+  // strip's (#al-tabs) have ONE writer: refresh(), which swaps in the server's fresh copy. No
+  // action edits a row itself - each asks for a refresh once the server has answered, so a
+  // card's rows, its count and the empty state are always the template's.
+  // Triggers:
   //   1. base.html's /api/nav-status poll hands over routes/alerts.py::alert_signature(),
-  //      and it differs from the one #al-live was rendered at - an alert was raised,
-  //      re-raised, read, dismissed or cleared itself, here or anywhere else;
+  //      and it differs from the one #al-live was rendered at;
   //   2. the render is a minute old, so "4m 10s ago" does not quietly drift. Skipped in a
   //      background tab, where nobody reads it;
   //   3. one of this page's own actions succeeded.
   // A poll-driven refresh waits while a row's menu is open - swapping the row out from under
   // it would close it mid-choice - and the next poll asks again. An open "Show details" does
-  // not hold it (a disclosure left open would freeze the page for as long as it stayed
-  // open); the swap re-opens it instead.
-  const LIVE_REGIONS = ['#al-live', '#al-unread'];
+  // not hold it; the swap re-opens it instead. The search and + Filter are the person's and
+  // sit outside the swapped region; applyFilter() runs again over the fresh rows.
+  const LIVE_REGIONS = ['#al-live', '#al-tiles', '#al-unread', '#al-tabs'];
   const RERENDER_MS = 60 * 1000;
+  const BOOT = readBootJson('al-boot', { sev: {}, order: [] });
   let renderedAt = Date.now();
   let inFlight = false;
   let again = false;
 
   const menuOpen = () => Boolean(document.querySelector('#al-live .menu.open'));
+  const allRows = () => Array.from(document.querySelectorAll('#al-live .al-row'));
+
+  // ── The search and + Filter (4.12): Severity, Kind, and Status, whose one value is Unread
+  // ("is not Unread" is the read ones). Unsaved: a visit starts with every alert in view, which
+  // is what lets the bell's Show details always land on its alert.
+  const qBox = document.getElementById('al-q');
+  const chipsEl = document.getElementById('al-fchips');
+  const sevWord = (s) => (BOOT.sev[s] || [s])[0];
+  const DIMS = [
+    { k: 'sev', label: 'Severity',
+      values: () => BOOT.order.filter((s) => allRows().some((r) => r.dataset.sev === s))
+        .map((s) => ({ v: s, label: sevWord(s) })),
+      match: (r, v) => r.dataset.sev === v },
+    { k: 'kind', label: 'Kind',
+      values: () => {
+        const seen = new Map();
+        allRows().forEach((r) => seen.set(r.dataset.type, r.dataset.typeLabel));
+        return [...seen].map(([v, label]) => ({ v, label })).sort((a, b) => a.label.localeCompare(b.label));
+      },
+      match: (r, v) => r.dataset.type === v },
+    { k: 'status', label: 'Status', values: [{ v: 'unread', label: 'Unread' }],
+      match: (r) => r.hasAttribute('data-unread') },
+  ];
+  const bar = chipsEl ? createFilterBar({
+    chipsEl, menuEl: document.getElementById('al-fmenu'), dims: DIMS, rows: allRows,
+    onChange: () => applyFilter(),
+  }) : null;
+
+  function applyFilter() {
+    const q = qBox ? qBox.value.trim().toLowerCase() : '';
+    let shown = 0;
+    document.querySelectorAll('#al-live .al-card').forEach((card) => {
+      let n = 0;
+      card.querySelectorAll('.al-row').forEach((r) => {
+        const words = `${r.querySelector('.al-t')?.textContent || ''} ${r.dataset.typeLabel} ${r.dataset.type}`.toLowerCase();
+        const on = (!q || words.includes(q)) && (!bar || bar.matches(r));
+        r.hidden = !on;
+        if (on) n += 1;
+      });
+      card.hidden = n === 0;
+      const cnt = card.querySelector('.card-head .cnt');
+      if (cnt) cnt.textContent = n;
+      shown += n;
+    });
+    const any = allRows().length > 0;
+    const barEl = document.getElementById('al-bar');
+    if (barEl) barEl.hidden = !any;
+    const none = document.getElementById('al-nomatch');
+    if (none) none.hidden = !any || shown > 0;
+  }
+  if (qBox) {
+    qBox.addEventListener('input', applyFilter);
+    qBox.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && qBox.value) { qBox.value = ''; applyFilter(); e.stopPropagation(); }
+    });
+  }
 
   function refresh() {
     if (inFlight) { again = true; return Promise.resolve(); }
@@ -48,10 +100,16 @@
     return swapFromServer(LIVE_REGIONS)
       .then(() => {
         renderedAt = Date.now();
-        open.forEach((id) => {
-          const btn = document.querySelector(`#alert-${id} [data-act="detail"]`);
-          if (btn) toggleDetail(btn);
+        // Details open exactly where they were before the swap, both ways: the server draws
+        // a ?open= alert's open on every fetch of this address, and one the person closed
+        // stays closed.
+        document.querySelectorAll('#al-live [data-act="detail"]').forEach((btn) => {
+          const det = btn.parentElement.querySelector('.al-detail');
+          const id = btn.closest('.al-row')?.dataset.id;
+          if (det && det.hidden === open.includes(id)) toggleDetail(btn);
         });
+        if (bar) bar.render();
+        applyFilter();
       })
       .catch((err) => console.warn('Alerts page refresh failed; the next poll retries.', err))
       .finally(() => {
@@ -71,8 +129,7 @@
 
   // The nav counts belong to static/js/nav-alerts.js. Calling ITS updater rather than
   // writing a second one is what keeps one updater per DOM region: this only makes the
-  // counts move on the click instead of at the next poll. The payload carries no list, so
-  // the bell's number moves and its list is dropped until the next poll brings it back.
+  // counts move on the click instead of at the next poll.
   const refreshCount = () => jsonFetch('/api/alerts/unread_count')
     .then((d) => {
       if (window.__applyAlerts) window.__applyAlerts(d);
@@ -90,13 +147,16 @@
 
   function dismiss(row) {
     jsonFetch(`/api/alerts/${row.dataset.id}/dismiss`, { method: 'POST' })
-      .then(afterAction)
+      .then(() => { afterAction(); showToast('Dismissed. Show dismissed brings it back.'); })
       .catch((e) => showToast(`Could not dismiss that alert: ${e.message}`, { type: 'error' }));
   }
 
-  function ignore(row) {
-    const title = row.querySelector('.al-title')?.textContent || 'this alert';
-    confirmIgnoreAlert(row.dataset.id, title, afterAction);
+  function hide(row) {
+    openHideAlerts({
+      id: row.dataset.id,
+      title: row.querySelector('.al-t')?.textContent || 'this alert',
+      kind: row.dataset.typeLabel,
+    }, afterAction);
   }
 
   function toggleDetail(btn) {
@@ -104,32 +164,21 @@
     if (!detail) return;
     detail.hidden = !detail.hidden;
     btn.textContent = detail.hidden ? 'Show details' : 'Hide details';
+    btn.setAttribute('aria-expanded', detail.hidden ? 'false' : 'true');
   }
 
   function dismissAll() {
-    // Verb-named buttons, per DESIGN.md 4 - "OK" said nothing about what was
-    // about to happen to which alerts. A footer button carrying an onClick does
-    // not auto-close, so the action closes the modal itself.
-    buildModal({
-      title: 'Dismiss all read alerts',
-      body: '<p>Alerts you have already read will be hidden from this page. Nothing is deleted - ' +
-            'they stay reachable under <strong>Show dismissed</strong>. Unread alerts are left ' +
-            'alone, and so is anything under <strong>Active alerts</strong>: those are problems ' +
-            'that are still happening, and the app clears them itself once they are fixed.</p>',
-      footer: [
-        { label: 'Cancel', class: 'btn' },
-        {
-          label: 'Dismiss read alerts',
-          class: 'btn btn-danger',
-          onClick: (close) => {
-            close();
-            jsonFetch('/api/alerts/dismiss_all', { method: 'POST' })
-              .then(afterAction)
-              .catch((e) => showToast(`Could not dismiss the read alerts: ${e.message}`,
-                                      { type: 'error' }));
-          },
-        },
-      ],
+    confirmModal({
+      title: 'Dismiss all read alerts?',
+      message: 'The alerts you have read leave this list. Show dismissed brings them back.',
+      consequence: 'An alert that is still happening stays.',
+      confirmLabel: 'Dismiss all read',
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      jsonFetch('/api/alerts/dismiss_all', { method: 'POST' })
+        .then(afterAction)
+        .catch((e) => showToast(`Could not dismiss the read alerts: ${e.message}`, { type: 'error' }));
     });
   }
 
@@ -148,7 +197,11 @@
     if (!row) return;
     if (btn.dataset.act === 'detail') toggleDetail(btn);
     else if (btn.dataset.act === 'read') markRead(row);
-    else if (btn.dataset.act === 'ignore') ignore(row);
+    else if (btn.dataset.act === 'hide') hide(row);
     else if (btn.dataset.act === 'dismiss') dismiss(row);
   });
+  // The Hidden number opens the Hidden tab.
+  bindNavClicks(document.getElementById('al-list'), (e) => e.target.closest('.mtile[data-href]')?.dataset.href);
+
+  applyFilter();
 })();
