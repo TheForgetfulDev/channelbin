@@ -96,6 +96,36 @@ class RetiredAlertTypesTests(unittest.TestCase):
         self.assertEqual([], overlap,
                          f'retired types must not have default routing rows: {overlap}')
 
+    def test_every_type_not_retired_is_named_by_code_in_app(self):
+        """dev/docs/BUGS.md 2026-12-21 (Notifications offered a kind nothing raises): a type
+        out of RETIRED_ALERT_TYPES is a row on the Notifications tab, so something in app/ has
+        to name it outside its own ALERT_TYPES entry, its constant and the comments. The other
+        direction of the scan above, by name rather than by raise call, since many types reach
+        create_alert() through a constant or a variable."""
+        import re
+        sources = {p: p.read_text(encoding='utf-8') for p in sorted(_APP_DIR.rglob('*.py'))}
+        alerts_py = _APP_DIR / 'alerts.py'
+        unnamed = []
+        for alert_type in sorted(set(ALERT_TYPES) - RETIRED_ALERT_TYPES):
+            word = re.compile(rf'\b{alert_type}\b')
+            entry = re.compile(rf"^\s*('{alert_type}'|{alert_type})\s*[:=]")
+            named = False
+            for path, text in sources.items():
+                for line in text.splitlines():
+                    code = line.split('#', 1)[0]
+                    if code.lstrip().startswith(('import ', 'from ')):
+                        continue
+                    if not word.search(code) or (path == alerts_py and entry.match(code)):
+                        continue
+                    named = True
+                    break
+                if named:
+                    break
+            if not named:
+                unnamed.append(alert_type)
+        self.assertEqual([], unnamed, 'nothing in app/ names these types, so nothing raises them: '
+                         'retire them (RETIRED_ALERT_TYPES) or raise them')
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

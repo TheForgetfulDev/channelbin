@@ -806,7 +806,6 @@ class CssClassDefinedTests(unittest.TestCase):
     # per miss (767, 821, 950, 1038, 1345, 1346). Kept as the proof the scan still reads the
     # scripts that emit them - a scan matching nothing would pass the test above vacuously.
     HAND_LISTED_BEFORE = ('msel', 'mlbl', 'mopt', 'mo-t', 'mo-s',
-                          'svc-enable', 'rt-cl', 'rt-none', 'alert-severity',
                           # The shared filter bar (static/js/filter-bar.js). Two of these
                           # shipped with no rule at all: the chip's remove glyph drew as
                           # bare body text, and a chosen value in a drilled-into dimension
@@ -835,10 +834,8 @@ class CssClassDefinedTests(unittest.TestCase):
     # badges and rail pip in base.html, which applyReadiness() unhides. The scan above reads
     # what scripts emit, so these stay a named list; both badges shipped with no rule, drawn
     # grey like any plain count (dev/docs/BUGS.md 2026-09-18 @ 09:48:43 PM,
-    # dev/changelog/1038). `btn-accent` reaches its markup as a function argument
-    # (notifications.js -> dropdownTriggerHtml), which the scan cannot read either.
-    TEMPLATE_SHOWN_BY_SCRIPT = ('nav-count-ready-bad', 'nav-count-ready-warn', 'pip-ready',
-                                'btn-accent')
+    # dev/changelog/1038).
+    TEMPLATE_SHOWN_BY_SCRIPT = ('nav-count-ready-bad', 'nav-count-ready-warn', 'pip-ready')
 
     def test_template_classes_only_a_script_shows_are_defined(self):
         defined = css_rule_classes()
@@ -939,7 +936,6 @@ class CssDeadClassTests(unittest.TestCase):
     # prefix -> where the name is assembled. NOT a "known failures" list to grow when this
     # test goes red: a genuinely dead class must be deleted, not allowlisted.
     DYNAMIC_PREFIXES = {
-        'sev-':              'notifications.js `sev-${escHtml(r.severity)}`',
         'toast-':            'util.js::showToast `toast toast-${type}`',
         'd-':                'recording_detail.html `run-tl-dot d-{{ rep.kind }}` (the segment timeline)',
         'hb-':               'the health-band modifier (app/health_bands.py): guide.js '

@@ -152,6 +152,9 @@ RETIRED_ALERT_TYPES = frozenset({
     'SYNC_EPG_FETCH_FAILED',
     'SYNC_EPG_COLLAPSE_REFUSED',
     'SYNC_EPG_IMPORT_TRUNCATED',
+    # Nothing has written it since a recording that cannot have a connection slot waits for one
+    # instead of connecting over the limit (dev/changelog/854).
+    'RECORDING_OVER_CONNECTION_LIMIT',
 })
 
 # Registry of all known alert types.
@@ -166,9 +169,16 @@ RETIRED_ALERT_TYPES = frozenset({
 # The flag lives on the entry rather than in a list elsewhere so that it is in front of
 # whoever adds the type; tests/test_self_clearing_alerts.py scans app/ for the dismiss call
 # sites and fails if the two disagree in either direction.
+#
+# desc: one short sentence on when or why the kind fires, under its name on the Alerts page's
+# Notifications tab. A kind whose name already says it has none (dev/changelog/2133).
 ALERT_TYPES = {
-    'LOG_ERROR':   {'label': 'Application error (log)',    'severity': 'ERROR'},
-    'LOG_CRIT':    {'label': 'Application critical (log)', 'severity': 'CRIT'},
+    'LOG_ERROR': {
+        'label': 'Application error (log)', 'severity': 'ERROR',
+        'desc': 'Any error ChannelBin writes to its log.'},
+    'LOG_CRIT': {
+        'label': 'Application critical (log)', 'severity': 'CRIT',
+        'desc': 'Anything ChannelBin writes to its log as critical.'},
     'JOB_SKIPPED': {'label': 'Scheduled job skipped',      'severity': 'INFO'},
     'MALFORMED_CHANNEL_URLS': {'label': 'Malformed channel URLs skipped', 'severity': 'INFO'},
     # A stream_id repeated within one playlist/catalog - the URL-derived id can collide
@@ -190,7 +200,8 @@ ALERT_TYPES = {
     # scores move with nothing the user did behind them, which is precisely the number a user
     # cannot otherwise explain, so it is announced rather than left on each channel's timeline.
     'HEALTH_SCORES_REPAIRED': {
-        'label': 'Channel health scores recomputed', 'severity': 'INFO'},
+        'label': 'Channel health scores recomputed', 'severity': 'INFO',
+        'desc': 'ChannelBin fixed health scores that had counted something twice.'},
     'GROUP_FORMAT_MISMATCH': {'label': 'Channel group format mismatch', 'severity': 'WARN'},
     # Retired along with GROUP_FORMAT_MISMATCH above: a group whose lock leaves nothing
     # eligible says so on the group page's own override banner, and the recording made under
@@ -204,15 +215,19 @@ ALERT_TYPES = {
     # all, and the row will go on looking normal in the guide until somebody fixes it.
     'GROUP_GUIDE_NO_RECORDING_MEMBER': {
         'label': 'Channel group in guide has no recording member', 'severity': 'ERROR',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'A group in the guide has no channel set to record, so it cannot record.'},
     # A group's delete date came, and a recording scheduled from it kept the group: deleting it
     # would have cancelled that recording, which only a person decides
     # (app/channel_groups.py::delete_due_groups, dev/changelog/1839). It stays kept until the
     # person acts, so it is taken down by a change of the date and by the group's delete.
     'GROUP_DELETE_HELD': {
         'label': 'Channel group kept for a scheduled recording', 'severity': 'WARN',
-        'self_clearing': True},
-    'GROUP_DELETE_FAILED': {'label': 'Channel group delete failed', 'severity': 'WARN'},
+        'self_clearing': True,
+        'desc': "A group's delete date came, but a scheduled recording still needs it."},
+    'GROUP_DELETE_FAILED': {
+        'label': 'Channel group delete failed', 'severity': 'WARN',
+        'desc': 'A group could not be deleted on its delete date.'},
     'RECORDING_FORMAT_OVERRIDE': {'label': 'Recording started off the group format', 'severity': 'WARN'},
     # A recording that actually changed format part-way through. Distinct from the override
     # above, which is about where a recording STARTED: this one is about the finished file
@@ -224,7 +239,9 @@ ALERT_TYPES = {
     # Not self_clearing, unlike every other SYNC_* type below: _alert_url_drift refreshes a
     # standing row but has no dismiss branch, because nothing observes the URLs going back
     # to what they were. A drift that has been dealt with is dismissed by hand.
-    'PROVIDER_URLS_CHANGED': {'label': 'Provider stream URLs changed', 'severity': 'WARN'},
+    'PROVIDER_URLS_CHANGED': {
+        'label': 'Provider stream URLs changed', 'severity': 'WARN',
+        'desc': "A sync found the provider's stream addresses changed."},
     # Retired: the three per-account EPG types became the per-source EPG_SOURCE_* types
     # below, so a provider feed and a URL feed fail the same way (DESIGN-epg-sources.md §9,
     # dev/changelog/1101). Kept so their rows still render.
@@ -240,13 +257,15 @@ ALERT_TYPES = {
         'label': 'EPG source fetch failed', 'severity': 'WARN', 'self_clearing': True},
     'EPG_SOURCE_COLLAPSE_REFUSED': {
         'label': 'EPG source import refused (collapse guard)', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'A guide came back far smaller than before, so the old listings were kept.'},
     # Distinct from the two above because the source's old listings are already gone by
     # the time this fires: the delete commits before the parse loop, so their "previous
     # listings were kept" wording would be false here (DESIGN-sync-resilience.md §3).
     'EPG_SOURCE_IMPORT_TRUNCATED': {
         'label': 'EPG source import cut short (truncated feed)', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'A guide download ended early, so some listings are missing.'},
     # An import left channels that had a guide with none from any source - at least
     # sync.epg_coverage_lost_alert_percent of them; a smaller loss is routine provider churn
     # and is named on the sync log only (dev/changelog/1360). The one surface that sees a
@@ -256,21 +275,27 @@ ALERT_TYPES = {
     # nothing ever observes the loss being over. One row per lossy import, dismissed by the
     # user - it used to clear on the next import that lost nothing new, which hid a loss
     # nobody had read while the channels stayed dark (dev/changelog/1361).
-    'EPG_SOURCE_COVERAGE_LOST': {'label': 'Channels lost their guide', 'severity': 'WARN'},
+    'EPG_SOURCE_COVERAGE_LOST': {
+        'label': 'Channels lost their guide', 'severity': 'WARN',
+        'desc': 'A guide import left channels with no listings.'},
     # A source on its own refresh interval with no good refresh in twice that interval. A
     # source riding its owner's sync is covered by SYNC_ACCOUNT_OVERDUE instead
     # (DESIGN-epg-sources.md §12.1).
     'EPG_SOURCE_STALE': {
-        'label': 'EPG source stale', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'EPG source stale', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A guide has not refreshed in twice its usual time.'},
     # A lineup's last refresh failed or was refused; its entries are the ones it held. Clears
     # at its next good refresh, when it is turned off, or when it is deleted
     # (provider_lineups._update_alert(), dev/changelog/2046).
     'PROVIDER_LINEUP_REFRESH_FAILED': {
-        'label': 'Lineup not refreshed', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Lineup not refreshed', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A lineup could not refresh, so it keeps the channels it had.'},
     # An account that was really a curated list became a lineup (app/lineup_conversion.py,
     # dev/changelog/2053); the report it links to is on the lineup's page. And one that
     # stopped partway, which clears when a later try finishes it.
-    'ACCOUNT_BECAME_LINEUP': {'label': 'Account became a lineup', 'severity': 'INFO'},
+    'ACCOUNT_BECAME_LINEUP': {
+        'label': 'Account became a lineup', 'severity': 'INFO',
+        'desc': 'An account that only listed channels was turned into a lineup.'},
     'LINEUP_CONVERSION_STOPPED': {
         'label': 'Turning an account into a lineup stopped', 'severity': 'WARN',
         'self_clearing': True},
@@ -279,69 +304,86 @@ ALERT_TYPES = {
     # deleted; the heads-up also clears when the expired one takes its place
     # (accounts.update_source_expiry_alerts(), dev/changelog/1724).
     'EPG_SOURCE_EXPIRING': {
-        'label': 'EPG source expires soon', 'severity': 'INFO', 'self_clearing': True},
+        'label': 'EPG source expires soon', 'severity': 'INFO', 'self_clearing': True,
+        'desc': 'The end date you gave a guide is near.'},
     'EPG_SOURCE_EXPIRED': {
-        'label': 'EPG source expired', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'EPG source expired', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'The end date you gave a guide has passed.'},
     # The end date an Xtream account's provider reports is within a week, or has passed
     # (app/account_expiry.py, dev/changelog/2002). Keyed on the account and the date, so a
     # renewal clears it and a person's Dismiss holds for that date. WARN while nothing is
     # lost yet; ERROR once the provider will refuse every stream on it.
     ACCOUNT_EXPIRING: {
-        'label': 'IPTV subscription expires soon', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'IPTV subscription expires soon', 'severity': 'WARN', 'self_clearing': True,
+        'desc': "The provider's end date is less than a week away."},
     ACCOUNT_EXPIRED: {
-        'label': 'IPTV subscription expired', 'severity': 'ERROR', 'self_clearing': True},
+        'label': 'IPTV subscription expired', 'severity': 'ERROR', 'self_clearing': True,
+        'desc': 'The provider says the subscription has ended. Its streams will be refused.'},
     # A source other accounts read was deleted, by hand or with its owner. Not
     # self-clearing: nothing will ever refresh a source that is gone, so this is the one
     # place its readers' lost channels are named (DESIGN-epg-sources.md §9.5).
-    'EPG_SOURCE_REMOVED': {'label': 'EPG source removed', 'severity': 'INFO'},
+    'EPG_SOURCE_REMOVED': {
+        'label': 'EPG source removed', 'severity': 'INFO',
+        'desc': 'A guide other accounts used was deleted.'},
     'SYNC_FEED_SHRUNK': {
-        'label': 'Provider feed shrunk', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Provider feed shrunk', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A sync listed far fewer channels than the one before.'},
     'SYNC_LIVE_CLASSIFY_UNAVAILABLE': {
-        'label': 'Live/VOD catalog unavailable', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Live/VOD catalog unavailable', 'severity': 'WARN', 'self_clearing': True,
+        'desc': "The provider's catalog could not be read to tell live channels from VOD."},
     'SYNC_LIVE_CLASSIFY_REFUSED': {
         'label': 'Live/VOD filtering refused (collapse guard)', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'Telling live channels from VOD would have dropped too many, so it was skipped.'},
     'SYNC_STREAM_URLS_CONSTRUCTED': {'label': 'Stream URLs constructed, not provided', 'severity': 'INFO'},
     # app/stream_check.py: a stream check found the account itself not working (a refused
     # login, an unreachable stream server, URLs the provider does not recognize). Cleared by
     # the next check in which a channel plays (dev/changelog/1665).
     'ACCOUNT_STREAM_CHECK_FAILED': {
-        'label': 'Account stream check failed', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Account stream check failed', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A stream check found the account not working: a refused login, or a server that does not answer.'},
     'SYNC_URL_CONSTRUCTION_BLOCKED': {
         'label': 'Cannot build stream URLs (no format set)', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'An account has no stream address format, so no channels could be added.'},
     'SYNC_CHANNELS_MISSING': {'label': 'Channels missing from provider', 'severity': 'INFO'},
     'SYNC_CHANNELS_NEW': {'label': 'New channels from provider', 'severity': 'INFO'},
-    # Kept, and kept meaning what it always meant, purely so historical rows still render
-    # with a label: nothing writes it any more. A recording that cannot have a slot now
-    # waits for one instead of connecting over the limit (dev/changelog/854), which is
-    # RECORDING_WAITING_FOR_CONNECTION_SLOT below.
+    # Retired, kept purely so historical rows still render with a label: nothing writes it any
+    # more. A recording that cannot have a slot now waits for one instead of connecting over
+    # the limit (dev/changelog/854), which is RECORDING_WAITING_FOR_CONNECTION_SLOT below.
     'RECORDING_OVER_CONNECTION_LIMIT': {'label': 'Recording started over connection limit', 'severity': 'WARN'},
     # WARN, not ERROR: nothing malfunctioned, and the recording may yet start in full. It
     # is not INFO either - a recording that is not capturing while its window runs is
     # degrading, and the user is the only one who can free a slot or raise the limit.
     'RECORDING_WAITING_FOR_CONNECTION_SLOT': {
         'label': 'Recording waiting for a connection slot', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': "A recording is waiting for one of the account's connections to free up."},
     'RECORDING_FAILED_CONNECTION_LIMIT': {
-        'label': 'Recording failed (waited for a connection slot)', 'severity': 'ERROR'},
+        'label': 'Recording failed (waited for a connection slot)', 'severity': 'ERROR',
+        'desc': 'A recording waited for a free connection, and none came in time.'},
     'RECORDING_CHANNEL_FAILING': {
-        'label': 'Scheduled recording channel failing', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Scheduled recording channel failing', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'The channel for an upcoming recording is failing.'},
     # ERROR, unlike the pre-start warning above: this is content being lost right now, and
     # the person may still have time to record it some other way. One row per outage,
     # cleared when a segment captures past the dead-stream window again or the recording
     # ends (dev/changelog/1264).
     RECORDING_RETRYING: {
         'label': 'Recording not capturing (retrying a dead stream)', 'severity': 'ERROR',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': "A recording's stream died, and ChannelBin is retrying it."},
     # The watchdog ran out of things to try before the stop time and ended the capture, which is
     # joined. ERROR: the rest of the window is lost. Not self-clearing, since nothing brings that
     # back; a record of the loss, cleared by the user (dev/changelog/1404).
-    'RECORDING_GAVE_UP': {'label': 'Recording ended early', 'severity': 'ERROR'},
+    'RECORDING_GAVE_UP': {
+        'label': 'Recording ended early', 'severity': 'ERROR',
+        'desc': 'A recording ran out of things to try and stopped before its end time.'},
     'SEARCH_INDEX_REBUILD_FAILED': {
         'label': 'Search index rebuild failed', 'severity': 'ERROR', 'self_clearing': True},
     'CONVERSION_FAILED': {
-        'label': 'Conversion failed', 'severity': 'ERROR', 'self_clearing': True},
+        'label': 'Conversion failed', 'severity': 'ERROR', 'self_clearing': True,
+        'desc': 'A finished recording could not be converted.'},
     # The three below name failures that used to reach the Alerts page only through the
     # log->alert catch-all in app/__init__.py. With no type of their own they had no deep
     # link and, more to the point, nothing that could ever clear them: one sync failure
@@ -361,7 +403,8 @@ ALERT_TYPES = {
     # sync is deliberately NOT an alert - it is shown on the account's own sync history and in
     # the corrected "next sync" time (dev/changelog/923 decision 8).
     'SYNC_ACCOUNT_OVERDUE': {
-        'label': 'Account sync overdue', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Account sync overdue', 'severity': 'WARN', 'self_clearing': True,
+        'desc': "An account's sync keeps waiting for recordings and is now a full interval late."},
     # The account's active stream host stopped resolving and a capture failure rolled it
     # onto the next listed host, rewriting the account's stream URLs (app/account_links.py,
     # dev/changelog/1168). WARN: the recording that tripped it relaunches on the new host
@@ -369,28 +412,33 @@ ALERT_TYPES = {
     # the same type says so. Self-clearing: the next successful sync on the new host, or
     # the user editing the host list, dismisses it.
     ACCOUNT_HOST_ROLLED: {
-        'label': 'Account stream host rolled', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Account stream host rolled', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'The stream host in use stopped working, so ChannelBin moved to the next one.'},
     # The same for a login's own host list (dev/changelog/1778): streams seated on the login
     # go out on the new host from their next segment, on every account holding it. Cleared
     # when the user edits the login's list or makes another of its hosts active; a sync
     # proves nothing about a login's host, so it does not clear it.
     LOGIN_HOST_ROLLED: {
-        'label': 'Login stream host rolled', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Login stream host rolled', 'severity': 'WARN', 'self_clearing': True,
+        'desc': "A login's stream host stopped working, so ChannelBin moved to the next one."},
     # The active host did not answer at its last full check (dev/changelog/1674). WARN, not
     # ERROR: streams still use it, and a host is swapped only when it stops resolving, so this
     # is the user's cue to Make active another one. Self-clearing: the next full check that
     # finds it answering, or the account moving to another active host, dismisses it.
     ACCOUNT_HOST_NOT_ANSWERING: {
-        'label': 'Account active stream host not answering', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Account active stream host not answering', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'The stream host in use did not answer its last check.'},
     # The same for a login's own active host: streams seated on the login still use it on
     # every account holding it. Self-clearing: a full check that finds it answering, or the
     # login moving to another active host, dismisses it.
     LOGIN_HOST_NOT_ANSWERING: {
-        'label': 'Login active stream host not answering', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Login active stream host not answering', 'severity': 'WARN', 'self_clearing': True,
+        'desc': "A login's stream host in use did not answer its last check."},
     # A standby host started or stopped answering. INFO: nothing streams from it, so it is a
     # line on the account's Activity card, not a problem; the user dismisses it.
     ACCOUNT_HOST_ANSWER_CHANGED: {
-        'label': 'Account standby stream host answer changed', 'severity': 'INFO'},
+        'label': 'Account standby stream host answer changed', 'severity': 'INFO',
+        'desc': 'A standby stream host started or stopped answering.'},
     # A listed login was refused by the server (401/403) and is skipped for the refusal
     # cooldown while another login on the account has a free seat (dev/changelog/1169).
     # WARN: the capture relaunches on another login at its next segment. NOT self-clearing,
@@ -399,66 +447,84 @@ ALERT_TYPES = {
     # in Active alerts until the login was removed. Raised at most once per cooldown window
     # per login instead, and the user dismisses it.
     ACCOUNT_LOGIN_REFUSED: {
-        'label': 'Account login refused', 'severity': 'WARN'},
+        'label': 'Account login refused', 'severity': 'WARN',
+        'desc': 'The provider refused a login, so ChannelBin uses another for a while.'},
     # A sync rewrote the playlist's own host or login row because the playlist changed; the
     # switch beside it stayed where the user left it. One alert per change, so each is a line
     # on the account's Activity card. Not self-clearing: it is a fact about one sync, not a
     # standing condition, and the user dismisses it.
     ACCOUNT_PLAYLIST_CHANGED: {
-        'label': 'Account playlist host or login changed (in use)', 'severity': 'WARN'},
+        'label': 'Account playlist host or login changed (in use)', 'severity': 'WARN',
+        'desc': 'A sync found a new host or login in the playlist.'},
     ACCOUNT_PLAYLIST_CHANGED_UNUSED: {
-        'label': 'Account playlist host or login changed (turned off)', 'severity': 'INFO'},
+        'label': 'Account playlist host or login changed (turned off)', 'severity': 'INFO',
+        'desc': 'A sync found a new host or login in the playlist, for one you turned off.'},
     # Stalls on two or more accounts of one provider inside five minutes. WARN: every
     # recording restarts and fails over on its own; this is the one line that says the stalls
     # are one outage. Refreshed while the window keeps filling, never stacked. NOT
     # self-clearing, for the same reason as ACCOUNT_LOGIN_REFUSED: "the provider recovered"
     # has no cheap signal, and a self-clearing alert cannot be dismissed by hand.
     PROVIDER_STALLS_CORRELATED: {
-        'label': 'Provider stalls correlated', 'severity': 'WARN'},
+        'label': 'Provider stalls correlated', 'severity': 'WARN',
+        'desc': "Streams stalled on two or more of one provider's accounts within 5 minutes."},
     'RECORDING_MOVE_FAILED': {
-        'label': 'Recording move failed', 'severity': 'ERROR', 'self_clearing': True},
+        'label': 'Recording move failed', 'severity': 'ERROR', 'self_clearing': True,
+        'desc': 'A finished recording could not be moved to its folder.'},
     # The converted file is missing video its source has, so the source was kept rather than
     # deleted (dev/changelog/1200). WARN, not ERROR: nothing is lost while the source is on
     # disk, and a Retry converts it again. Cleared by a later conversion that checks clean,
     # and at startup once the kept source is gone - deleting it by hand is how the user
     # accepts the damaged file, since an Active alert offers no Dismiss.
     'CONVERTED_FILE_GAPS': {
-        'label': 'Converted file has gaps', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Converted file has gaps', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A converted file is missing video the original has, so the original was kept.'},
     # The picture and sound end apart (app/track_ends.py). No self-clearing path: nothing
     # re-captures the recording, so what clears it is a person who has looked.
     'RECORDING_OUT_OF_STEP': {
-        'label': 'Picture and sound out of step', 'severity': 'WARN'},
+        'label': 'Picture and sound out of step', 'severity': 'WARN',
+        'desc': "A recording's picture and sound end at different times."},
     # Unlike the two above, this one has no self-clearing path and is not expected to grow
     # one: nothing re-runs a concatenation that found nothing to concatenate, so it is a
     # record of a loss and is cleared only by deleting the recording.
     # The TYPE is stored on existing rows and compared against, so it keeps its name; only
     # the label a human reads is the phase's own word (dev/changelog/961).
-    'CONCATENATION_FAILED': {'label': 'Join failed', 'severity': 'ERROR'},
+    'CONCATENATION_FAILED': {
+        'label': 'Join failed', 'severity': 'ERROR',
+        'desc': "A recording's pieces could not be joined into one file."},
     'CONFIG_FILE_MISSING': {'label': 'Config file missing', 'severity': 'CRIT'},
     # A setting a user had turned on no longer exists, so what it did has stopped. Raised once,
     # when startup removes the key from config.yaml (dev/changelog/1498).
-    'SETTING_REMOVED': {'label': 'Setting removed', 'severity': 'WARN'},
+    'SETTING_REMOVED': {
+        'label': 'Setting removed', 'severity': 'WARN',
+        'desc': 'An upgrade removed a setting you had on, so what it did has stopped.'},
     # A setting startup moved somewhere else, where it still does what it did. Raised once,
     # when the key leaves config.yaml (the main IPTV output login, dev/changelog/1781).
-    'SETTING_MOVED': {'label': 'Setting moved', 'severity': 'INFO'},
+    'SETTING_MOVED': {
+        'label': 'Setting moved', 'severity': 'INFO',
+        'desc': 'An upgrade moved a setting. It still works.'},
     'HEALTH_CHECK_COMPLETE': {'label': 'Health check completed', 'severity': 'INFO'},
     # A repeating health check whose row has no hour or minute, so it was not scheduled
     # and will never run on its own (dev/changelog/1110). Registering it anyway would fire
     # it every second. Not self_clearing: the delete path cancels a job's schedule inside
     # its caller's commit unit, where an alert dismiss would commit that unit early.
     'HEALTH_CHECK_SCHEDULE_INVALID': {
-        'label': 'Health check has no time set', 'severity': 'WARN'},
+        'label': 'Health check has no time set', 'severity': 'WARN',
+        'desc': 'A repeating health check has no time set, so it never runs.'},
     'HEALTH_CHECK_WINDOW': {
         'label': 'Maintenance window closed with work left over', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'The maintenance window closed before its work was done.'},
     # WARN, not ERROR: the log->alert handler in app/__init__.py already creates an alert
     # for any ERROR-level log record, so this stays WARN to avoid a second, duplicate alert
     # if the lockout is also logged at ERROR - it isn't (log.warning), but the severity
     # still has to not collide with that path.
-    'AUTH_LOGIN_LOCKOUT': {'label': 'Login lockout (too many failed attempts)', 'severity': 'WARN'},
+    'AUTH_LOGIN_LOCKOUT': {
+        'label': 'Login lockout (too many failed attempts)', 'severity': 'WARN',
+        'desc': 'Too many wrong passwords, so logins are paused for a while.'},
     NOTIFICATION_SERVICE_URL_PLACEHOLDER: {
         'label': 'Notification service URL is still its placeholder', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': "A service's address is still the example one."},
     # WARN for the same reason its placeholder sibling above is: nothing in the app
     # malfunctioned, one outbound service is degraded. ERROR would also double up with the
     # log->alert handler, since the send failure is logged on the way here.
@@ -466,34 +532,46 @@ ALERT_TYPES = {
         'label': 'Push notification service failing', 'severity': 'WARN',
         'self_clearing': True},
     'SECOND_INSTANCE_DETECTED': {
-        'label': 'Second live instance detected', 'severity': 'CRIT'},
+        'label': 'Second live instance detected', 'severity': 'CRIT',
+        'desc': 'Another ChannelBin is running on the same files.'},
     # The output feed (app/output_feed.py, DESIGN-output-feed.md section 8). INFO for the two
     # about one viewer: a recording taking an IPTV player's seat is ChannelBin doing what it is for, and
     # the IPTV player reconnects on its own; the point is that the cut is named, never silent. WARN
     # for a group played with nothing servable - that one is a configuration to fix.
-    'VIEWER_PREEMPTED': {'label': 'IPTV player cut for a recording', 'severity': 'INFO'},
-    'VIEWER_REFUSED': {'label': 'IPTV player refused', 'severity': 'INFO'},
-    'FEED_NO_MEMBER': {'label': 'IPTV output has nothing to play', 'severity': 'WARN'},
+    'VIEWER_PREEMPTED': {
+        'label': 'IPTV player cut for a recording', 'severity': 'INFO',
+        'desc': 'A recording took the connection an IPTV player was using.'},
+    'VIEWER_REFUSED': {
+        'label': 'IPTV player refused', 'severity': 'INFO',
+        'desc': 'An IPTV player asked for a channel and was turned away.'},
+    'FEED_NO_MEMBER': {
+        'label': 'IPTV output has nothing to play', 'severity': 'WARN',
+        'desc': 'An IPTV player asked for a channel, and nothing could play it.'},
     # The one thread every scheduled recording, sync and window check depends on has
     # exited. Self-clearing because the only thing that ends the condition is the next
     # start, and init_scheduler() dismisses the row there (dev/changelog/1114).
     'SCHEDULER_STOPPED': {
-        'label': 'Scheduler stopped', 'severity': 'ERROR', 'self_clearing': True},
+        'label': 'Scheduler stopped', 'severity': 'ERROR', 'self_clearing': True,
+        'desc': 'The scheduler stopped, so nothing scheduled will start.'},
     # A scheduler pass failed between dispatching its jobs and writing their next run
     # times, and the loop kept going. Not self-clearing: it is an event, not a state, and
     # a job handed off just before the failure may have run twice - that is for a person
     # to look at and dismiss.
     'SCHEDULER_PASS_FAILED': {
-        'label': 'Scheduler pass failed', 'severity': 'ERROR'},
+        'label': 'Scheduler pass failed', 'severity': 'ERROR',
+        'desc': 'A scheduler pass failed, so a job may have run twice.'},
     'RECORDING_RESUME_REFUSED': {
-        'label': 'Recording resume refused (segment still growing)', 'severity': 'ERROR'},
+        'label': 'Recording resume refused (segment still growing)', 'severity': 'ERROR',
+        'desc': 'After a restart, a recording looked like it was still running, so it was left alone.'},
     # WARN, not ERROR: nothing in the app malfunctioned - it was not running. The
     # recording is degraded (its tail was never captured), which is the WARN band the
     # sync-degradation types above already use.
     'CAPTURE_LOST_TO_OUTAGE': {
-        'label': 'Capture lost while service was down', 'severity': 'WARN'},
+        'label': 'Capture lost while service was down', 'severity': 'WARN',
+        'desc': 'ChannelBin was not running for part of a recording.'},
     'RECORDING_FAILED_CONVERSION_COLLISION': {
-        'label': 'Recording failed (waited for conversion)', 'severity': 'ERROR'},
+        'label': 'Recording failed (waited for conversion)', 'severity': 'ERROR',
+        'desc': 'A recording waited for a conversion to finish, and its time ran out.'},
     # WARN, matching the log level the same condition is written at, and matching the band
     # every other "nothing malfunctioned, something the user asked for is degraded" type
     # above already uses. Not ERROR/CRIT: those would also double up with the log->alert
@@ -501,14 +579,16 @@ ALERT_TYPES = {
     # than a failure.
     AUTH_GATE_INERT: {
         'label': 'Login gate enabled but has no password', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'Require a password is on, but no password is set.'},
     # ERROR, unlike the WARN band the other "configuration is degraded" types above sit
     # in: a DVR output directory that stopped answering does not degrade recording, it
     # disables it outright, and every recording that starts meanwhile fails immediately.
     # No double-up with the log->alert handler in app/__init__.py, which keys on a log
     # record's own level - the condition is logged at WARNING (app/fs_utils.py).
     STORAGE_PATH_UNUSABLE: {
-        'label': 'Storage path unusable', 'severity': 'ERROR', 'self_clearing': True},
+        'label': 'Storage path unusable', 'severity': 'ERROR', 'self_clearing': True,
+        'desc': 'A recordings folder stopped answering, so recordings there fail.'},
     # ERROR for the same reason STORAGE_PATH_UNUSABLE above is, and not the WARN band the
     # "something is degraded" types sit in: a missing ffmpeg does not degrade recording, it
     # disables it, and every recording that starts meanwhile fails immediately. A missing
@@ -518,37 +598,43 @@ ALERT_TYPES = {
     # (app/toolchain.py).
     EXTERNAL_TOOL_MISSING: {
         'label': 'External tool missing (ffmpeg/ffprobe)', 'severity': 'ERROR',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'ffmpeg or ffprobe cannot be found, so nothing can record.'},
     # WARN, not ERROR: a conversion still completes, on the CPU. The alert exists so a GPU
     # that was asked for and is not doing the work is never a quiet fallback
     # (dev/changelog/1125). Raised by app/toolchain.py when the trial encode fails and
     # dismissed by it on the next pass, so it clears itself the moment the device works.
     GPU_ENCODER_UNAVAILABLE: {
         'label': 'GPU encoder not working (conversion falling back to software)',
-        'severity': 'WARN', 'self_clearing': True},
+        'severity': 'WARN', 'self_clearing': True,
+        'desc': 'The GPU failed its test, so conversions use the CPU.'},
     # A rule left at least one upcoming showing unscheduled because it already has as many
     # scheduled recordings as its cap allows: a recording that will not be made. Cleared by
     # an evaluation that leaves none, or by the rule being paused, edited or deleted.
     AUTO_RULE_CAPPED: {
-        'label': 'Auto-record rule at its cap', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Auto-record rule at its cap', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A rule skipped a showing because it is at its limit of recordings.'},
     # A rule that cannot run at all - it names something that is gone, its search no longer
     # parses, or it matches more than the engine will read. Never a rule quietly matching
     # nothing. Cleared by an evaluation that runs it, or by a pause, edit or delete.
     AUTO_RULE_BROKEN: {
-        'label': 'Auto-record rule cannot run', 'severity': 'WARN', 'self_clearing': True},
+        'label': 'Auto-record rule cannot run', 'severity': 'WARN', 'self_clearing': True,
+        'desc': 'A rule names something that is gone, or its search no longer works.'},
     # An enabled rule exists and the guide, or a source a rule's matches depend on, reaches
     # less than a day ahead: every rule would match nothing from it and look fine. One row,
     # recomputed by every evaluation.
     AUTO_RULES_GUIDE_SHORT: {
         'label': 'Guide too short for auto-record rules', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'The guide reaches less than a day ahead, so rules have little to match.'},
     # A game an auto-record rule is about starts within six hours with no guide listing, no event
     # channel naming it and nothing recording it. Days ahead that is normal and only shown on the
     # rule's page; this close it is a recording that will not happen. Cleared by the next
     # evaluation that finds something, or by a pause, edit or delete.
     AUTO_RULE_GAME_UNLISTED: {
         'label': 'Auto-record rule has a game nothing lists', 'severity': 'WARN',
-        'self_clearing': True},
+        'self_clearing': True,
+        'desc': 'A game a rule wants starts within 6 hours, and no channel lists it.'},
 }
 
 #: The self_clearing types above, as a set. Derived rather than written out a second time:

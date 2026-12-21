@@ -1,13 +1,9 @@
-"""The Notifications surface against the design standard it was converted to.
+"""The Alerts page's Notifications tab against the design it was built from.
 
-DESIGN.md 15.2/15.3/15.6/15.7 (approved 2026-08-02) and the app-wide rules it
-inherits. Rollout: dev/changelog/440. The Playwright pass that produced the approved
-design logged two conformance gaps in the shipped pages; the search one is guarded in
-tests/test_settings_page_conformance.py, and the one this file opens with - no h1 on
-this surface at all - is the other (dev/docs/BUGS.md 2026-08-03).
-
-Layout (the popover's clamping, the routing table becoming cards) needs real geometry
-and is Tier 4; what is assertable here is the markup contract those behaviors need.
+Mockup 106 (dev/changelog/2136): the services as rows, Delivery as a Settings list, every kind
+of alert as a table with one sentence on when it fires; DESIGN.md 15.2 and 15.7 for what a
+service's "added" means and the one writer of its region. What the tab's script does is
+tests/test_notifications_page_js.py; this file holds the markup and the payload it reads.
 """
 import json
 import re
@@ -61,19 +57,13 @@ class NotificationsPageConformanceTests(unittest.TestCase):
         """
         self.assertEqual(len(re.findall(r'<h1[ >]', self._html())), 1)
 
-    def test_the_services_region_has_no_server_rendered_cards(self):
-        """DESIGN.md 15.7: one writer for the add bar, the cards and the empty state.
-
-        A Jinja first paint plus a JS re-render after every add/remove is two writers,
-        and two writers can disagree about which services are added. The server renders
-        the two empty containers and the data; notifications.js writes all three
-        regions from that one computation.
-        """
+    def test_the_services_and_kinds_are_drawn_by_the_script_alone(self):
+        """DESIGN.md 15.7: one writer for a region. The server renders the empty containers and
+        the payload; notifications.js draws the rows, their count and the Add menu from it."""
         html = self._html(_cfg({'pushover': {'enabled': True, 'url': 'pover://x'}}))
-        self.assertIn('<div id="svc-bar"></div>', html)
-        self.assertIn('<div class="svc-grid" id="svc-grid"></div>', html)
-        self.assertNotIn('data-svc-url=', html)
-        self.assertNotIn('class="svc-body"', html)
+        self.assertIn('<div id="nt-svc-rows"></div>', html)
+        self.assertIn('<div id="nt-kinds-table"></div>', html)
+        self.assertNotIn('data-svc="pushover"', html)
 
     def test_added_is_derived_from_enabled_or_a_stored_url(self):
         """DESIGN.md 15.2: added and enabled are two different things, and `added`
@@ -118,47 +108,53 @@ class NotificationsPageConformanceTests(unittest.TestCase):
             'in_app': True, 'push_services': ['pushover', 'gone_service']}}))
         self.assertEqual(boot['routing']['CONVERSION_FAILED']['push_services'], ['pushover'])
 
-    def test_the_routing_row_labels_its_controls_for_mobile(self):
-        """DESIGN.md 15.5 item 4: the routing table becomes cards at <=960px, and each
-        card labels its two controls in words - which is what a scrolled table loses
-        the moment its header scrolls off. The labels are in one markup, hidden above
-        the breakpoint, so there is no second rendering of the same rows.
-        """
-        import os
-        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                               'static', 'js', 'notifications.js'), encoding='utf-8').read()
-        self.assertIn('Show on the Alerts page', js)
-        self.assertIn('>Push to<', js)
-        html = self._html()
-        self.assertIn('.rt-cl { display: none;', html)
-        mobile = re.search(r'@media \(max-width: 960px\) \{(.*?)\n\}', html, re.S)
-        self.assertIsNotNone(mobile, 'the page has no 960px block')
-        self.assertIn('.rt-cl { display: block; }', mobile.group(1))
-
-    def test_routing_table_has_search_and_severity_filters(self):
-        """dev/changelog/532: 21+ alert types is already more than fits on a screen, so
-        the routing table gets a dedicated search + severity/push filter bar (this page
-        has no page-wide search of its own to scope into - it's a standalone settings
-        subpage). DESIGN.md 3.11 requires a clear `x` on every search/filter input.
-        """
+    def test_each_kind_carries_its_sentence(self):
+        """The kind's key gives way to one short sentence on when or why it fires; seven whose
+        names say it have none (mockup 106, dev/changelog/2133 and 2136)."""
         from app.alerts import ALERT_TYPES
-        html = self._html()
-        self.assertIn('id="rt-search"', html)
-        self.assertIn('id="rt-search-clear"', html, 'search input has no clear x (DESIGN.md 3.11)')
-        self.assertIn('id="rt-sev-chips"', html)
-        self.assertIn('id="rt-push-chip"', html)
-        self.assertIn('id="rt-no-results"', html, 'no empty state for a filter with zero matches')
+        boot = self._boot(_cfg({}))
+        for key, row in boot['routing'].items():
+            self.assertEqual(row['desc'], ALERT_TYPES[key].get('desc', ''), key)
+        self.assertEqual(sorted(k for k, r in boot['routing'].items() if not r['desc']), [
+            'CONFIG_FILE_MISSING', 'EPG_SOURCE_FETCH_FAILED', 'EXAMPLES_INCOMPLETE',
+            'LINEUP_CONVERSION_STOPPED', 'NOTIFICATION_SERVICE_SEND_FAILED',
+            'SEARCH_INDEX_REBUILD_FAILED', 'SYNC_FAILED'])
 
+    def test_a_kind_nothing_raises_is_not_offered(self):
+        """RECORDING_OVER_CONNECTION_LIMIT has had no writer since dev/changelog/854; a row for it
+        was a switch and a push that could never fire (dev/changelog/2136)."""
+        self.assertNotIn('RECORDING_OVER_CONNECTION_LIMIT', self._boot(_cfg({}))['routing'])
+
+    def test_the_tab_never_says_routing(self):
+        """The tab says Save or Saved and never "routing" (mockup 106, dev/changelog/2132). The
+        words a person reads are the template's and the strings notifications.js draws."""
         import os
+        html = re.sub(r'<script\b.*?</script>', '', self._html(), flags=re.S)
+        self.assertNotRegex(html.lower(), r'\brouting\b')
         js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                'static', 'js', 'notifications.js'), encoding='utf-8').read()
-        sevs = re.search(r"SEVERITIES = \[(.*?)\]", js)
-        self.assertIsNotNone(sevs, 'notifications.js declares no severity chip list')
-        chip_severities = set(re.findall(r"'(\w+)'", sevs.group(1)))
-        # The chip list must cover every severity ALERT_TYPES actually uses, or a
-        # future alert type with a new severity becomes unfilterable-to.
-        real_severities = {meta['severity'] for meta in ALERT_TYPES.values()}
-        self.assertEqual(chip_severities, real_severities)
+        # Comments and the code names (the payload's key, the save route) are not words a
+        # person reads.
+        js = re.sub(r'/\*.*?\*/|//[^\n]*', '', js, flags=re.S)
+        js = js.replace('BOOT.routing', '').replace('/api/notifications/routing', '')
+        self.assertNotRegex(js.lower(), r'\brouting\b')
+
+    def test_delivery_is_a_settings_list(self):
+        """design/standard.md 4.14: Basic and Advanced at its top, kept for this tab; ChannelBin's
+        address says it is also on Settings."""
+        html = self._html()
+        self.assertIn('<section class="card setlist" id="nt-delivery" data-view="basic" '
+                      'data-tier-pref="notifications_settings_view">', html)
+        self.assertRegex(html, r'data-path="flask.public_url" data-tier="basic"')
+        self.assertRegex(html, r'data-path="notifications.push_rate_limit_seconds" data-tier="advanced"')
+        self.assertIn('<div class="fl-also"><a href="/settings#sec-system">Also on Settings, System', html)
+
+    def test_delivery_opens_on_the_view_last_chosen(self):
+        from app import db
+        from app.database import UserPref
+        db.session.add(UserPref(key='notifications_settings_view', value='"advanced"'))
+        db.session.commit()
+        self.assertIn('id="nt-delivery" data-view="advanced"', self._html())
 
 
 class ServiceRemovalTests(unittest.TestCase):

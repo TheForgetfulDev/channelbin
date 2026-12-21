@@ -32,7 +32,8 @@ from ..normalize import AUDIO_CHANNELS_CHOICES, MAX_HEIGHT_CHOICES, VIDEO_CODECS
 from ..postprocessor import VIDEO_ENCODERS
 from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
-from ..alerts import ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, routing_row
+from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVERITY_CHIPS,
+                      SEVERITY_ORDER, routing_row)
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
@@ -45,6 +46,9 @@ log = logging.getLogger(__name__)
 # route stamps the first paint from it and hands it to settings.js to write back, so the
 # two cannot disagree on the spelling (DESIGN.md 15.9).
 SETTINGS_VIEW_PREF = 'settings_show_advanced'
+# The Notifications tab's Delivery list keeps its own Basic/Advanced choice ('"advanced"' or
+# '"basic"', as the other Settings lists store theirs).
+NOTIFY_VIEW_PREF = 'notifications_settings_view'
 
 # The flask.* keys a Settings control writes. The rest are read once at startup, and a wrong
 # port, host or secret key can leave the page unreachable or every session signed out, with
@@ -1564,14 +1568,12 @@ def filename_template_save_api():
 
 @settings_bp.route('/settings/notifications', methods=['GET'])
 def notifications_settings():
-    """The Notifications surface (DESIGN.md 15.2/15.6; rollout dev/changelog/440).
+    """The Alerts page's Notifications tab (mockup 106, dev/changelog/2136): the services as rows,
+    Delivery as a Settings list, and every kind of alert as a table.
 
-    The page is rendered from one boot payload rather than from several template
-    variables, because 15.7 requires a single writer for the whole services region -
-    the add bar, the cards and the empty state - and the heading's count and the
-    cards below it must come from one computation. A Jinja first paint plus a JS
-    re-render after every add/remove is two writers, which is the thing that rule
-    forbids.
+    The services and the kinds are drawn by notifications.js from one boot payload, so a row,
+    its count and the Add a service menu come from one computation and a change redraws them
+    together (DESIGN.md 15.7). Delivery is server-rendered field rows.
     """
     # Broken-URL detection needs the raw value (a service's URL equal to its own
     # placeholder hint), which the masked payload below can no longer tell apart from a
@@ -1590,7 +1592,7 @@ def notifications_settings():
     # DESIGN.md 15.2: added and enabled are two different things, and `added` needs no
     # new config key - it is "enabled, or a URL is stored", both of which
     # notifications.services.<name> already carries. A service that is configured and
-    # then paused therefore keeps its card, and its URL.
+    # then paused therefore keeps its row, and its URL.
     boot_services = {}
     for name, label in SERVICE_LABELS.items():
         scfg = services.get(name, {})
@@ -1620,17 +1622,25 @@ def notifications_settings():
         r = routing.get(key, {})
         full_routing[key] = {
             'label': meta['label'],
+            'desc': meta.get('desc', ''),
             'severity': meta['severity'],
             'in_app': r.get('in_app', True),
             'push_services': [s for s in r.get('push_services', []) if s in SERVICE_LABELS],
         }
 
+    from ..database import UserPref
     from .alerts import head_context
+    view = db.session.get(UserPref, NOTIFY_VIEW_PREF)
     return render_template(
         'notifications_settings.html', tab='notify', head=head_context(raw_cfg),
+        changed_paths={p for p in changed_from_default(raw_cfg)
+                       if p in ('flask.public_url', 'notifications.push_rate_limit_seconds')},
+        settings_view='advanced' if view and view.value == '"advanced"' else 'basic',
+        settings_view_pref=NOTIFY_VIEW_PREF,
         boot={
             'services': boot_services,
             'routing': full_routing,
+            'severities': {s: list(SEVERITY_CHIPS[s][:2]) for s in SEVERITY_ORDER},
             'rate_limit': notif_cfg.get('push_rate_limit_seconds', 60),
             'base_url': public_url(cfg),
         },
@@ -1761,4 +1771,5 @@ def api_notifications_rate_limit():
         file_cfg = _load_config_file() or {}
         file_cfg.setdefault('notifications', {})['push_rate_limit_seconds'] = seconds
         save_config(file_cfg)
-    return jsonify({'success': True})
+        still_changed = 'notifications.push_rate_limit_seconds' in changed_from_default(load_config())
+    return jsonify({'success': True, 'changed_from_default': still_changed})

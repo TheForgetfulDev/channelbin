@@ -475,12 +475,14 @@ and looking. Turn one on:
 
 1. Open **Alerts** (under System in the menu, or **All alerts** at the foot of the bell) and choose its
    **Notifications** tab.
-2. Add a service: Discord, Home Assistant, Pushover, SMTP2Go (email) or WhatsApp. Paste its URL,
-   click **Save**, then **Send test** to make sure a message actually arrives.
-3. Set **ChannelBin's address** to the address you open ChannelBin at, so a notification links straight to
-   the recording or page it is about.
-4. **Alert routing**, further down, says which kinds of alert go to which service, and which stay
-   in the app only.
+2. **Add a service**: Discord, Home Assistant, Pushover, SMTP2Go (email) or WhatsApp. Paste its
+   Apprise address, click **Save**, then **Send test** on its row to make sure a message actually
+   arrives. Click a service to change it; **Remove** is in its menu.
+3. Under **Delivery**, set **ChannelBin's address** to the address you open ChannelBin at, so a
+   notification links straight to the recording or page it is about.
+4. **Each kind of alert**, further down, lists every alert ChannelBin can raise with a line on when
+   it fires. Its switch shows it on the Alerts page or hides it, and **Push to** picks the services
+   it goes to. Both save as you change them. A hidden kind is never pushed.
 
 Every alert also shows on the **Alerts** page, and the menu shows a count beside it. Most alerts
 clear themselves when the problem goes away. Those stay on the page for a day under **Cleared

@@ -636,11 +636,22 @@ class ChangedFromDefaultTests(unittest.TestCase):
         self.assertIn('data-changed="true"', self._row(html, 'flask.secret_key'))
         self.assertNotIn('sekrit-value-that-must-not-render', html)
 
-    def test_notifications_rows_carry_no_mark(self):
+    def test_notifications_delivery_rows_carry_the_mark(self):
+        """The Notifications tab's Delivery is a Settings list (design/standard.md 4.14,
+        dev/changelog/2136): a changed row says so, an unchanged one does not, and the page has
+        no Settings-page summary of its own."""
         self._write({'notifications': {'push_rate_limit_seconds': 5}})
         html = self.client.get('/settings/notifications').get_data(as_text=True)
-        self.assertNotIn('data-changed', html)
+        self.assertIn('data-changed="true"', self._row(html, 'notifications.push_rate_limit_seconds'))
+        self.assertNotIn('data-changed', self._row(html, 'flask.public_url'))
         self.assertNotIn('id="schanged"', html)
+
+    def test_the_push_window_save_reports_whether_it_still_differs(self):
+        r = self.client.post('/api/notifications/rate-limit', json={'seconds': 15})
+        self.assertIs(r.get_json()['changed_from_default'], True)
+        default = self.cfgmod.config_default('notifications.push_rate_limit_seconds')
+        r = self.client.post('/api/notifications/rate-limit', json={'seconds': default})
+        self.assertIs(r.get_json()['changed_from_default'], False)
 
 
 PP = 'recording.post_process'
