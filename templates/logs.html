@@ -150,6 +150,9 @@ body.on-logs .main {
 /* 16px so iOS does not zoom the sheet on focus (DESIGN.md 15.5 item 2). */
 .modal-body .log-toolbar .search { width: 100%; font-size: 16px; }
 .modal-body .log-chips .chip { padding: 5px 11px; font-size: var(--fs-sm); }
+/* Last, after From: appended to the toolbar while the sheet is open, and an item with no
+   `order` of its own would go first. */
+.modal-body .log-toolbar > .lf-note { order: 6; }
 .lf-note { font-size: var(--fs-sm); color: var(--text-faint); line-height: 1.45; margin-top: 14px; }
 
 /* ══════════════════════════════════════════════════════════════════════════

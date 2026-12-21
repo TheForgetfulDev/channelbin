@@ -4309,8 +4309,10 @@ th.gd-c-part { text-align: center; }
 .of-when { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
 /* A play's row on a phone: its chip and when go under its words, which keep the row's width. */
 @media (max-width: 960px) {
-  .band-row.of-play-row { grid-template-columns: 26px minmax(0, 1fr); }
-  .band-row.of-play-row > .row-acts { grid-column: 2; justify-content: flex-start; }
+  /* Areas, not only columns: the phone's band row names three, and two columns alone left an
+     implicit third that squeezed the words to 40px (dev/changelog/2142). */
+  .band-row.of-play-row { grid-template-columns: 26px minmax(0, 1fr); grid-template-areas: "lead main" "lead acts"; }
+  .band-row.of-play-row > .row-acts { grid-area: acts; justify-content: flex-start; }
 }
 .of-held-line { margin-top: 4px; }
 .of-held-line label { display: inline-flex; align-items: center; gap: 8px; }
