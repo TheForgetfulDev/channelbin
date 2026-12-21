@@ -2016,8 +2016,10 @@ class RetiredAlertDismissMigrationTests(unittest.TestCase):
             M._m052_dismiss_retired_alert_type_rows(conn, cur)
 
             # Types retired after 52 shipped are covered by the later migration that
-            # retired them, never by an edit to 52.
-            later = set(M._M072_RETIRED_ALERT_TYPES)
+            # retired them, never by an edit to 52. RECORDING_OVER_CONNECTION_LIMIT was retired
+            # because nothing raises it any more (dev/changelog/2136), not because it was never a
+            # problem: an open row of it is a real past problem, left for the person to dismiss.
+            later = set(M._M072_RETIRED_ALERT_TYPES) | {'RECORDING_OVER_CONNECTION_LIMIT'}
             still_open = [t for t, (dismissed, _read) in self._rows(cur).items()
                           if dismissed is None and t not in later]
             self.assertEqual(

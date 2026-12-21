@@ -223,7 +223,7 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
 
 /* ── Buttons (DESIGN.md 3.5 - the one system) ───────────────────────
    .btn / .btn-primary / .btn-danger / .btn-icon / .btn-sm are the full
-   sanctioned set, plus .btn-accent (15.6). The legacy .btn-warning and
+   sanctioned set. The legacy .btn-warning and
    .btn-secondary were retired in dev/changelog/1212. */
 .btn {
   font: inherit; font-size: var(--fs-lg); font-weight: 600; cursor: pointer; border-radius: var(--radius-sm);
@@ -243,11 +243,6 @@ code { font-family: var(--font-mono); background: var(--bg3); padding: 1px 5px; 
 .btn-primary:hover { background: var(--accent); border-color: var(--accent); }
 .btn-danger { color: var(--bad); }
 .btn-danger:hover { background: var(--bad-soft); border-color: var(--bad); }
-/* Outlined accent (DESIGN.md 15.6): the primary action of a REGION, on a surface
-   whose page-level .btn-primary lives somewhere else. Weaker than .btn-primary on
-   purpose - it claims a group, not the page. */
-.btn-accent { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
-.btn-accent:hover { background: var(--accent-soft); filter: brightness(1.25); }
 .btn-icon { padding: 7px 10px; font-weight: 700; min-width: 38px; }
 /* 32px tall (design/standard.md 2.6): a 20px line (fs-md's 16px content area plus an even 4px,
    see .btn) plus 5px each way and the border. */
@@ -294,14 +289,14 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
    so a focus-ring or border change lands everywhere at once. A new text control joins
    this list instead of restating the recipe, which had been written eight times over
    before it was consolidated. The page-local contexts (Maintenance's .mrow,
-   Notifications' .svc-body, Settings' .yaml-pane, Hide rules' .rule-form-row, the search
+   Settings' .yaml-pane, Hide rules' .rule-form-row, the search
    page's .wf-c and its find boxes .pop-search/.rsearch) are named here rather than
    carrying copies in their pages; their own rules keep only their differences.
    tests/test_css_token_restatements.py holds this to one spelling of the focus rule. */
 .form-control, .search, .tagcombo select, .cust-grid input, .fd-tpl,
 .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl input[type=time], .fr-ctl select, .fr-ctl textarea,
 .gd-field-ctl select, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])), .gd-field-ctl textarea,
-.mrow select, .svc-body .secret-field input[type=text], .svc-body input[type=number], .yaml-pane textarea,
+.mrow select, .yaml-pane textarea,
 .wf-c input, .wf-c select, .rule-form-row select, .rule-form-row input[type=text], .pop-search, .rsearch,
 .bulk-bar select, .em-sim-tools select {
   border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text);
@@ -309,7 +304,7 @@ label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom
 .form-control:focus, .search:focus, .tagcombo select:focus, .cust-grid input:focus, .fd-tpl:focus,
 .fr-ctl input:focus, .fr-ctl select:focus, .fr-ctl textarea:focus,
 .gd-field-ctl select:focus, .gd-field-ctl input:where(:not([type=checkbox]):not([type=radio])):focus, .gd-field-ctl textarea:focus,
-.mrow select:focus, .svc-body .secret-field input[type=text]:focus, .svc-body input[type=number]:focus, .yaml-pane textarea:focus,
+.mrow select:focus, .yaml-pane textarea:focus,
 .wf-c input:focus, .wf-c select:focus, .rule-form-row select:focus, .rule-form-row input[type=text]:focus,
 .pop-search:focus, .rsearch:focus, .bulk-bar select:focus, .em-sim-tools select:focus {
   outline: none; border-color: var(--accent);
@@ -607,23 +602,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .suggest-table th.st-num { text-align: right; }
 .suggest-table .st-ch { min-width: 160px; }
 .suggest-table .st-meta { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 1px; }
-
-/* Severity badge (the Notifications tab's kinds table, notifications.js) */
-.alert-severity {
-  display: inline-block;
-  flex-shrink: 0;
-  font-size: var(--fs-2xs);
-  font-weight: 700;
-  letter-spacing: .5px;
-  text-transform: uppercase;
-  padding: 0.2rem 0.45rem;
-  border-radius: 999px;
-  margin-right: 0.4rem;
-}
-.sev-ERROR { background: var(--bad-soft);    color: var(--bad); }
-.sev-CRIT  { background: var(--bad-soft);    color: var(--bad); }
-.sev-WARN  { background: var(--warn-soft);   color: var(--warn); }
-.sev-INFO  { background: var(--accent-soft); color: var(--accent-text); }
 
 /* Danger-outline btn */
 .btn-danger-outline {
@@ -2404,6 +2382,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .fl-default { font-size: var(--fs-sm); color: var(--text-faint); margin-top: 3px; }
 .fl-eg { font-size: var(--fs-md); color: var(--text-muted); margin-top: 3px; }
 .fl-eg code { background: var(--bg2); border-radius: var(--radius-sm); padding: 0 5px; }
+/* "Also on Settings, System": the same setting has a row on another page too (mockup 106). */
+.fl-also { margin-top: 4px; font-size: var(--fs-sm); }
+.fl-also .icon { width: 13px; height: 13px; vertical-align: -2px; }
 .fl-default code { background: var(--bg2); border-radius: var(--radius-sm); padding: 0 5px; color: var(--text-muted); }
 /* DESIGN.md 15.1: the config key is always visible. Never hover-only - a phone
    has no hover, so a hover-only key is unreachable. */
@@ -4819,6 +4800,17 @@ th.gd-c-part { text-align: center; }
 .band-row.al-row:not(.unread) .row-name { font-weight: 500; }
 .band-row.al-row .row-name, .band-row.ig-row .row-name, .band-row.ig-row .row-sub { white-space: normal; overflow-wrap: anywhere; }
 .band-row.ig-row { cursor: default; }
+/* The Notifications tab (mockup 106, dev/changelog/2136): a service's row opens its Edit dialog,
+   a kind's sentence on when it fires wraps under its name. */
+.band-row.nt-svc { cursor: pointer; }
+.band-row.nt-svc .row-sub { white-space: normal; }
+#nt-kinds .nt-desc { white-space: normal; font-size: var(--fs-sm); }
+/* Class-only, so a phone card's .pc-menu placement outranks the desktop's narrow cell. */
+.tbl td.nt-in, .tbl td.nt-pushcol { width: 1%; white-space: nowrap; }
+.url-preview { font-size: var(--fs-sm); color: var(--text-faint); overflow-wrap: anywhere; }
+#nt-delivery .frow[data-path="flask.public_url"] .fr-ctl { flex-direction: column; align-items: stretch; gap: 6px; }
+.nt-dlg .frow { padding-left: 0; padding-right: 0; }
+.nt-dlg .notice { margin-bottom: 4px; }
 .al-t { color: inherit; }
 a.al-t:hover { color: var(--accent-hover); }
 /* The alert's body is a raw multi-line string (a traceback, an ffmpeg tail), so it keeps its
