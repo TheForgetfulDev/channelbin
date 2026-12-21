@@ -67,13 +67,14 @@
   #jb-table .jb-c-menu { width: 64px; }
   #jb-table td { overflow-wrap: anywhere; }
 }
-/* A desktop under 1280 has about 730px for the table: the fixed columns give way so Schedule
-   keeps room for its words. */
+/* A desktop under 1280 has 665 to 730px for the table: the fixed columns give way so Schedule
+   keeps room for its words. The menu's column holds its kebab and the cell's padding: at 48px
+   the button ran 6px past the table's edge at 961 wide, so it needs 54 (dev/changelog/2141). */
 @media (min-width: 961px) and (max-width: 1279px) {
-  #jb-table .jb-c-name { width: 32%; }
+  #jb-table .jb-c-name { width: 30%; }
   #jb-table .jb-c-type { width: 110px; }
   #jb-table .jb-c-next { width: 160px; }
-  #jb-table .jb-c-menu { width: 48px; }
+  #jb-table .jb-c-menu { width: 60px; }
 }
 </style>
 

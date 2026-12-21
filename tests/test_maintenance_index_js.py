@@ -107,14 +107,14 @@ class StaleThenBuildingTests(_Base, unittest.TestCase):
     def test_going_stale_re_reads_the_card_but_starts_no_poll(self):
         self.assertEqual(self.obs['afterStale']['calls'], self.obs['base'] + 1)
         self.assertEqual(self.obs['afterStale']['polls'], 0)
-        self.assertIn('STALE', self.obs['afterStale']['text'])
+        self.assertIn('Stale', self.obs['afterStale']['text'])
 
     def test_the_rebuild_is_noticed_although_ready_did_not_move(self):
         self.assertEqual(self.obs['afterBuilding']['calls'], self.obs['base'] + 2)
         self.assertEqual(self.obs['afterBuilding']['polls'], 1)
 
     def test_the_card_names_the_rebuild_and_locks_the_button(self):
-        self.assertIn('REBUILDING', self.obs['afterBuilding']['text'])
+        self.assertIn('Rebuilding', self.obs['afterBuilding']['text'])
         self.assertEqual(self.obs['afterBuilding']['btn'],
                          {'disabled': True, 'label': 'Rebuilding...'})
 
@@ -131,7 +131,7 @@ class PollStopsWhereItAlwaysDidTests(_Base, unittest.TestCase):
 
     def test_the_button_is_usable_again(self):
         self.assertEqual(self.obs['btn'], {'disabled': False, 'label': 'Rebuild now'})
-        self.assertIn('READY', self.obs['text'])
+        self.assertIn('Ready', self.obs['text'])
 
 
 class OneReaderAtATimeTests(_Base, unittest.TestCase):

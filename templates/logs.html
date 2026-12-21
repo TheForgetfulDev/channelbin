@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon_tile %}
 {% from "_system_tabs.html" import system_head with context %}
 {% block title %}Logs - ChannelBin{% endblock %}
 
@@ -9,13 +10,14 @@
 
 {#  Log viewer (dev/changelog/447), the System page's Logs tab since dev/changelog/1965.
 
-    DESIGN.md section 16 governs this page: 16.1 settles the fixed box and
-    rule-plus-tint severity, 16.5 items 4 and 5 settle the phone treatment (the
-    filters become a summary bar plus a sheet, and the source column is KEPT -
-    hiding a column at a breakpoint deletes information rather than rearranging
-    it). Everything generic - .page-head, .chip, .search-wrap, .badge, .btn,
-    .modal - comes from style.css; this file styles only the log row, the log
-    box and the phone filter bar.
+    Built from mockup 106 (dev/changelog/2141): one Log card holding the filters, the box
+    and its foot, the level in words on a badge. DESIGN.md section 16 still governs what
+    the box does: 16.1 settles the fixed box and rule-plus-tint severity, 16.5 items 4 and
+    5 settle the phone treatment (the filters become a summary bar plus a sheet, and the
+    source column is KEPT - hiding a column at a breakpoint deletes information rather
+    than rearranging it). Everything generic - .page-head, .card, .chip, .search-wrap,
+    .badge, .btn, .modal - comes from style.css; this file styles only the log row, the
+    log box and the phone filter bar.
 
     The page's script is static/js/logs.js. There is deliberately no second
     overlay component for the phone sheet: buildModal() already becomes a bottom
@@ -26,7 +28,7 @@
 {% block content %}
 <style>
 /* ══════════════════════════════════════════════════════════════════════════
-   THE SHELL - the log box fills the viewport and the page does not scroll.
+   THE SHELL - the log card fills the viewport and the page does not scroll.
 
    Taken by flex off .shell, never by a calc() that subtracts the chrome above
    it: .main can grow an alert banner or a restart banner at any moment, and a
@@ -48,32 +50,38 @@ body.on-logs .main {
   padding-bottom: 10px;
 }
 .logs-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* The box is what this tab is for: the filter bar's own top margin is the gap under the
-   System tabs, not both. */
+/* The card's own top margin is the gap under the System tabs, not both. */
+.log-path { font-family: var(--font-mono); }
 .logs-page > .tabs { margin-bottom: 0; }
+/* The Log card (design/standard.md 4.7, mockup 106): its head, the filters, the box and its foot
+   in one column, the box taking what the others leave. */
+.log-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.log-card > .card-head, .log-card > .card-foot { flex: none; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    THE FILTER TOOLBAR
    Five grid children rather than two nested rows, so the phone sheet can
    reorder them with `order` alone - one markup, two arrangements, no second
-   copy of the chips to keep in step.
+   copy of the chips to keep in step. Level and the search on the first line,
+   From under them.
    ══════════════════════════════════════════════════════════════════════════ */
 .log-toolbar {
-  display: grid; grid-template-columns: 3.6rem minmax(0, 1fr) auto;
-  gap: 9px 10px; align-items: center; margin: 14px 0 12px;
+  display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) auto;
+  gap: 9px 12px; align-items: center; padding: 12px 18px;
+  border-top: 1px solid var(--border-soft);
 }
 .log-toollabel {
-  font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .07em;
+  font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .08em;
   color: var(--text-faint); font-weight: 700;
 }
-.log-toolbar > .lt-lbl-src { grid-area: 1 / 1; }
-.log-toolbar > .lt-src     { grid-area: 1 / 2 / auto / 4; }
-.log-toolbar > .lt-lbl-lv  { grid-area: 2 / 1; }
-.log-toolbar > .lt-lv      { grid-area: 2 / 2; }
-.log-toolbar > .search-wrap { grid-area: 2 / 3; }
+.log-toolbar > .lt-lbl-lv  { grid-area: 1 / 1; }
+.log-toolbar > .lt-lv      { grid-area: 1 / 2; }
+.log-toolbar > .search-wrap { grid-area: 1 / 3; }
+.log-toolbar > .lt-lbl-src { grid-area: 2 / 1; }
+.log-toolbar > .lt-src     { grid-area: 2 / 2 / auto / 4; }
 .log-toolbar .search { width: 240px; }
 .log-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-/* The compact spelling of .chip: the source row holds fourteen of them, and at
+/* The compact spelling of .chip: the From row holds fourteen of them, and at
    the full control height they wrap to three rows before any log is visible.
    Padding only - the type size stays on the scale. */
 .log-chips .chip { padding: 3px 10px; font-size: var(--fs-sm); }
@@ -89,45 +97,38 @@ body.on-logs .main {
 /* ══════════════════════════════════════════════════════════════════════════
    THE LOG BOX AND ITS ROWS
    ══════════════════════════════════════════════════════════════════════════ */
-.log-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+.log-wrap { position: relative; flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--border-soft); }
 .log-box {
   flex: 1; min-height: 0; overflow: auto;
-  background: var(--bg1); border: 1px solid var(--border-soft); border-radius: var(--radius);
   font-family: var(--font-mono); font-size: var(--fs-sm);
 }
 /* Fixed lengths and one fr only: each row is its own grid container, so a
    content-dependent track (auto/max-content) would size itself per row and the
-   timestamp column would jitter line to line (CLAUDE.md, CSS defect class). */
+   timestamp column would jitter line to line (CLAUDE.md, CSS defect class).
+   The level's track is the widest of its badges, "Critical", in the UI font. */
 .log-row {
-  display: grid; grid-template-columns: 8ch 8.5ch 13ch minmax(0, 1fr);
-  gap: 0 14px; padding: 3px 14px;
+  display: grid; grid-template-columns: 8ch 5.25rem 13ch minmax(0, 1fr);
+  gap: 0 14px; padding: 3px 18px; align-items: baseline;
   border-bottom: 1px solid var(--border-soft); line-height: 1.5; min-width: 0;
 }
 .log-row:hover { background: var(--bg2); }
 .log-ts { color: var(--text-faint); white-space: nowrap; }
-.log-lv { font-weight: 700; white-space: nowrap; }
-.log-lv.DEBUG { color: var(--text-faint); }
-.log-lv.INFO { color: var(--accent-text); }
-.log-lv.WARNING { color: var(--warn); }
-.log-lv.ERROR, .log-lv.CRITICAL { color: var(--bad); }
+/* The level in words on its badge (mockup 106), smaller than a list's so a line of the log stays
+   a line. */
+.log-lv .badge { font-family: var(--font); font-size: var(--fs-xs); padding: 0 8px; }
 .log-src { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-msg { color: var(--text); min-width: 0; overflow-wrap: break-word; white-space: pre-wrap; word-break: break-word; }
 /* DESIGN.md 16.1: rule + tint on the row itself, so a failure is findable while
    scrolling past without reading the level column. This is the one place the
    3.4 no-status-tint rule is deliberately lifted, and section 16 lifts it by
-   name. COUPLED: the 2px rule plus 12px padding has to total the 14px the
+   name. COUPLED: the 3px rule plus 15px padding has to total the 18px the
    unmarked rows carry, or a marked row's text steps sideways. */
-.log-row.sev { border-left: 2px solid var(--bad); padding-left: 12px; background: rgba(var(--bad-rgb), .06); }
-.log-row.sev.warn { border-left-color: var(--warn); background: rgba(var(--warn-rgb), .06); }
+.log-row.sev { border-left: 3px solid var(--bad); padding-left: 15px; background: rgba(var(--bad-rgb), .07); }
+.log-row.sev.warn { border-left-color: var(--warn); background: rgba(var(--warn-rgb), .07); }
 .log-empty { padding: 40px 20px; text-align: center; color: var(--text-muted); font-family: var(--font); font-size: var(--fs-lg); }
 /* Positioned against the box rather than the page: in the normal flow it lands
    somewhere different depending on how much of the box the rows fill. */
 .btn-tobottom { position: absolute; right: 16px; bottom: 12px; box-shadow: var(--shadow-pop); }
-.log-foot {
-  flex: none; display: flex; align-items: baseline; gap: 10px; margin-top: 9px;
-  font-size: var(--fs-sm); color: var(--text-faint); flex-wrap: wrap;
-}
-.log-foot .grow { margin-left: auto; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    THE PHONE FILTER BAR AND ITS SHEET (DESIGN.md 16.5 item 4)
@@ -137,9 +138,9 @@ body.on-logs .main {
 .logfilter { display: none; }
 
 /* The same toolbar node, re-laid-out once it has been moved into the sheet:
-   search first, then Level, then Sources. `order` only - the DOM is untouched,
+   search first, then Level, then From. `order` only - the DOM is untouched,
    so the chips keep their listeners and their state across the move. */
-.modal-body .log-toolbar { display: flex; flex-direction: column; align-items: stretch; margin: 0; gap: 0; }
+.modal-body .log-toolbar { display: flex; flex-direction: column; align-items: stretch; margin: 0; padding: 0; border: none; gap: 0; }
 .modal-body .log-toolbar > .search-wrap { order: 1; width: 100%; }
 .modal-body .log-toolbar > .lt-lbl-lv { order: 2; }
 .modal-body .log-toolbar > .lt-lv { order: 3; }
@@ -161,21 +162,22 @@ body.on-logs .main {
 @media (max-width: 960px) {
   body.on-logs .shell { height: calc(100dvh - var(--topnav-h) - var(--tabbar-h) - env(safe-area-inset-bottom)); }
   body.on-logs .main { padding-bottom: 8px; }
+  .log-card { margin-top: 12px; }
   /* The toolbar itself is not hidden - only its desktop slot is. It lives in the
      sheet while that is open, and a rule on .log-toolbar would hide it there too. */
   #log-filter-slot { display: none; }
   /* Not sticky, unlike Settings' section picker: nothing above the box scrolls
      here, because the box is the page's only scroller. A sticky bar in a column
      that never moves is a z-index waiting to fight something. */
-  .logfilter { display: block; flex: none; margin: 10px 0; }
+  .logfilter { display: block; flex: none; padding: 0 14px 12px; }
 
   /* TWO LINES, not four columns, and the source SURVIVES (16.5 item 5): meta on
      the first line, message wrapping full width under it. Still fixed tracks so
      the timestamps line up down the page. */
-  .log-row { grid-template-columns: 8ch 6.5ch minmax(0, 1fr); gap: 0 8px; padding: 6px 11px; }
-  .log-row.sev { padding-left: 9px; }
+  .log-row { grid-template-columns: 8ch 5.25rem minmax(0, 1fr); gap: 0 8px; padding: 6px 14px; }
+  .log-row.sev { padding-left: 11px; }
   .log-msg { grid-column: 1 / -1; margin-top: 2px; line-height: 1.45; }
-  .log-ts, .log-lv, .log-src { font-size: var(--fs-xs); }
+  .log-ts, .log-src { font-size: var(--fs-xs); }
   .log-box { font-size: var(--fs-sm); }
   .btn-tobottom { right: 12px; bottom: 12px; }
 }
@@ -185,73 +187,81 @@ body.on-logs .main {
 @media (max-width: 960px) and (max-height: 500px) {
   body.on-logs .shell { height: auto; }
   body.on-logs .main { overflow: visible; padding-bottom: calc(var(--shell-bottom) + 8px); }
-  .logs-page { flex: none; }
+  .logs-page, .log-card { flex: none; }
   .log-wrap { flex: none; height: calc(100dvh - var(--topnav-h) - var(--shell-bottom) - 16px); }
 }
 </style>
 
 <div class="logs-page">
-  {% set head_extra %}{%- if log_path %} <span class="sub" data-tip="Every line below is tailed from this file.">{{ log_path }}</span>{% endif %}{% endset %}
+  {% set head_extra %}{%- if log_path %} <span class="sub log-path tip-plain" data-tip="The log file this tab reads. Every line below is tailed from it.">{{ log_path }}</span>{% endif %}{% endset %}
   {% call system_head('logs', extra=head_extra) %}
+    {%- if log_path %}
       {# Server-rendered as the state before any JS has run, per the rule that
          initial markup must equal "nothing active" - logs.js moves it to Live
          once the stream is actually open. #}
       <span class="badge b-abort" id="log-status">Connecting</span>
       <button id="btn-live" class="btn btn-sm" type="button">Stop</button>
       <button id="btn-copy" class="btn btn-sm" type="button"
-              data-tip="Copies only the rows the active filters leave visible.&#10;Copying hidden rows would hand back something other than what is on screen.">Copy</button>
+              data-tip="Copies only the lines the filters leave showing.&#10;Copying hidden lines would hand back something other than what is on screen.">Copy</button>
       <button id="btn-clear" class="btn btn-sm" type="button"
-              data-tip="Empties the view only. Nothing on disk is deleted.">Clear view</button>
+              data-tip="Empties the view only. The log file is not touched.">Clear view</button>
+    {%- endif %}
   {% endcall %}
 
   {# Every row on this page is tailed from logging.file, and that setting has no default -
-     so an install that never set one shows an empty page with nothing wrong and nothing
+     so an install that never set one would show an empty page with nothing wrong and nothing
      said, which is the silence this app exists to not have. State the reason and name the
      setting. Server-rendered because it is a fact about configuration, not active state. #}
   {% if not log_path %}
-  <div class="empty-state">
-    <p>No log file is configured, so there is nothing for this page to read.</p>
-    <p>Set <strong>logging.file</strong> in Settings to a writable path and restart. The
-      application is still logging - without a file it writes to standard output, which is
-      wherever this process's output goes (<code>docker logs</code> for a container).</p>
-    <a class="btn" href="{{ url_for('settings.settings') }}">Settings {{ icon('forward') }}</a>
-  </div>
-  {% endif %}
+  <section class="card" id="lg-card">
+    <div class="empty-state">
+      {{ icon_tile('nav-logs', 'violet') }}
+      <b>No log file is set</b>
+      <span>ChannelBin is still logging, to standard output: wherever this process's output goes
+        (<code>docker logs</code> for a container). Set <strong>logging.file</strong> in Settings to
+        a writable path and restart to read it here.</span>
+      <div class="es-act"><a class="btn" href="{{ url_for('settings.settings') }}">Settings {{ icon('forward') }}</a></div>
+    </div>
+  </section>
+  {% else %}
+  <section class="card log-card" id="lg-card">
+    <div class="card-head">
+      <h2>{{ icon_tile('nav-logs', 'violet') }}Log <span class="cnt" id="log-count"></span></h2>
+    </div>
 
-  <div class="logfilter">
-    {# style.css's .pickbar; .on is set by logs.js while anything is hidden, so "there is
-       more than this" is readable without opening the sheet. #}
-    <button class="pickbar" id="logfilter-btn" type="button">
-      <span class="pb-lbl">Filter</span>
-      <span class="pb-cur" id="lf-cur"></span>
-      <span class="pb-caret">{{ icon('dropdown') }}</span>
-    </button>
-  </div>
+    <div class="logfilter">
+      {# style.css's .pickbar; .on is set by logs.js while anything is hidden, so "there is
+         more than this" is readable without opening the sheet. #}
+      <button class="pickbar" id="logfilter-btn" type="button">
+        <span class="pb-lbl">Filter</span>
+        <span class="pb-cur" id="lf-cur"></span>
+        <span class="pb-caret">{{ icon('dropdown') }}</span>
+      </button>
+    </div>
 
-  <div id="log-filter-slot">
-    <div class="log-toolbar" id="log-filters">
-      <span class="log-toollabel lt-lbl-src">Sources</span>
-      <div class="log-chips lt-src" id="src-chips"></div>
-      <span class="log-toollabel lt-lbl-lv">Level</span>
-      <div class="log-chips lt-lv" id="lv-chips"></div>
-      <div class="search-wrap" id="log-search-wrap">
-        <input type="search" id="log-search" class="search" placeholder="Filter messages" autocomplete="off">
-        <button class="search-clear" id="log-search-clear" type="button" aria-label="Clear the filter">{{ icon('close') }}</button>
+    <div id="log-filter-slot">
+      <div class="log-toolbar" id="log-filters">
+        <span class="log-toollabel lt-lbl-lv">Level</span>
+        <div class="log-chips lt-lv" id="lv-chips"></div>
+        <div class="search-wrap" id="log-search-wrap">
+          <input type="search" id="log-search" class="search" placeholder="Filter messages" aria-label="Filter messages" autocomplete="off">
+          <button class="search-clear" id="log-search-clear" type="button" aria-label="Clear the filter">{{ icon('close') }}</button>
+        </div>
+        <span class="log-toollabel lt-lbl-src">From</span>
+        <div class="log-chips lt-src" id="src-chips"></div>
       </div>
     </div>
-  </div>
 
-  <div class="log-wrap">
-    <div class="log-box" id="log-box">
-      <div class="log-empty" id="log-empty">Loading history...</div>
+    <div class="log-wrap">
+      <div class="log-box" id="log-box">
+        <div class="log-empty" id="log-empty">Loading history...</div>
+      </div>
+      <button class="btn btn-sm btn-tobottom" id="btn-bottom" type="button" hidden>{{ icon('bottom') }} Bottom</button>
     </div>
-    <button class="btn btn-sm btn-tobottom" id="btn-bottom" type="button" hidden>{{ icon('bottom') }} Bottom</button>
-  </div>
 
-  <div class="log-foot">
-    <span id="log-count"></span>
-    <span class="grow">Newest at the bottom. The view holds the last 5,000 lines.</span>
-  </div>
+    <div class="card-foot">Newest at the bottom. Holds the last 5,000 lines.</div>
+  </section>
+  {% endif %}
 </div>
 {% endblock %}
 

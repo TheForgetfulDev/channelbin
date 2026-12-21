@@ -257,7 +257,8 @@ class ClearAndCopyTests(_Base, unittest.TestCase):
 
     def test_the_stream_keeps_working_after_a_clear(self):
         self.assertEqual(self.obs['rowsAfterEmit'], 1)
-        self.assertEqual(self.obs['countAfterEmit'], '1 lines')
+        # One line is "1 line" (dev/docs/BUGS.md 2026-12-21, the Log card's count).
+        self.assertEqual(self.obs['countAfterEmit'], '1 line')
 
 
 class PhoneSheetTests(_Base, unittest.TestCase):
@@ -265,7 +266,7 @@ class PhoneSheetTests(_Base, unittest.TestCase):
 
     def test_the_bar_says_what_is_currently_filtered(self):
         """Nothing may be hidden by being collapsed (DESIGN.md 16.5 item 4)."""
-        self.assertEqual(self.obs['summaryBefore'], 'All levels · default sources')
+        self.assertEqual(self.obs['summaryBefore'], 'Every level, 11 sources')
 
     def test_the_sheet_is_the_shared_modal_holding_the_one_toolbar(self):
         state = self.obs['openState']
@@ -276,7 +277,7 @@ class PhoneSheetTests(_Base, unittest.TestCase):
 
     def test_the_moved_toolbar_still_filters(self):
         self.assertEqual(self.obs['filteredInSheet'], 4)
-        self.assertEqual(self.obs['summaryFiltered'], 'DEBUG, WARN, ERROR, CRIT · default sources')
+        self.assertEqual(self.obs['summaryFiltered'], 'Debug, Warning, Error, Critical, 11 sources')
         self.assertTrue(self.obs['barLit'], 'the bar does not show that rows are being withheld')
 
     def test_reset_returns_the_defaults_without_closing_the_sheet(self):
@@ -300,7 +301,7 @@ class EmptyHistoryTests(_Base, unittest.TestCase):
     def test_the_first_streamed_line_replaces_the_placeholder(self):
         self.assertEqual(self.obs['rowsAfterEmit'], 1)
         self.assertTrue(self.obs['emptyGone'])
-        self.assertEqual(self.obs['count'], '1 lines')
+        self.assertEqual(self.obs['count'], '1 line')
 
 
 if __name__ == '__main__':
