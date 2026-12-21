@@ -263,7 +263,7 @@
   // The database is dvr.db and its -wal together, and the share still in the -wal is said,
   // since on a new install that is nearly all of it (dev/docs/BUGS.md 2026-10-26 09:35:01 AM).
   const dbSub = (d) => (d.db_wal_bytes
-    ? `Of which the write-ahead log, recent changes it folds in over time: ${fmtBytes(d.db_wal_bytes)}`
+    ? `Of which the write-ahead log: ${fmtBytes(d.db_wal_bytes)}`
     : '');
 
   // A directory the server could not measure reports null rather than 0. Keeping

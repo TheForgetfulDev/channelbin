@@ -311,6 +311,11 @@ class LogsPageConformanceTests(unittest.TestCase):
         self.assertIn('filterSlot.appendChild(filters)', self.js,
                       'the toolbar is never put back, so closing the sheet loses the filter')
 
+    def test_the_sheets_note_comes_after_the_chips(self):
+        """The note is appended while the sheet is open; with no `order` of its own it went
+        above the search (dev/changelog/2142)."""
+        self.assertRegex(self.css, r'\.modal-body \.log-toolbar > \.lf-note\s*\{\s*order:\s*6')
+
     # ── Phone layout (16.5) ─────────────────────────────────────────────
 
     def test_the_source_column_survives_at_phone_width(self):
