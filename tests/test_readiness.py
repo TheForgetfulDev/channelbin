@@ -70,7 +70,6 @@ class RegistryTests(unittest.TestCase):
                   readiness.NOT_SET_UP}
         self.assertEqual(set(readiness.CAP_REPORT_WORD), states)
         self.assertEqual(set(readiness.CAP_MARK), states)
-        self.assertEqual(set(readiness.CAP_HEALTH), states)
 
     def test_the_checks_that_cost_something_are_the_five_that_were_designed_that_way(self):
         """A cheap check that becomes expensive has to be declared ON_DEMAND in the same

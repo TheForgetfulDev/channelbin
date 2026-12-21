@@ -2,8 +2,8 @@
    Called by tests/test_jobs_page_js.py, which owns every assertion - this file only
    reports. Same shape as tests/support/accounts_page.mjs.
 
-   What it is for: the jobs table keeps itself current by swapping in a fresh server render
-   when base.html's /api/nav-status poll reports that the running background work or the
+   What it is for: the jobs table keeps itself current by reading the list again from
+   /api/jobs/scheduled when base.html's /api/nav-status poll reports that the running background work or the
    recording signature moved, and once a minute in a visible tab (dev/changelog/1164). None
    of that is reachable from Python - a page whose hooks never registered renders exactly
    the same markup.
@@ -14,7 +14,8 @@
    signature, which a scenario rewrites to say "something changed".
 
    argv: <fixture dir> <repo root>. The fixture dir holds empty.html, a.html, b.html,
-   run.html (an EPG refresh row with Run now) and nav.json. */
+   run.html (an EPG refresh row with Run now), each state's /api/jobs/scheduled answer as
+   <state>.json, and nav.json. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { fakeLayout } from './jsdom_layout.mjs';
@@ -22,8 +23,9 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
 const PAGES = { empty: read('empty.html'), a: read('a.html'), b: read('b.html'), run: read('run.html') };
+const LISTS = Object.fromEntries(Object.keys(PAGES).map((k) => [k, JSON.parse(read(`${k}.json`))]));
 const NAV = JSON.parse(read('nav.json'));
-const JS = ['util.js', 'jobs.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'jobs.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 function boot(start, { serve = start } = {}) {
   const errors = [];
@@ -45,17 +47,8 @@ function boot(start, { serve = start } = {}) {
     const url = new URL(String(target), 'http://localhost:5000/jobs');
     sent.push(url.pathname);
     if ((opts.method || 'GET').toUpperCase() !== 'GET') posts.push(url.pathname);
-    if (url.pathname === '/jobs') {
-      const body = PAGES[server.page];
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        headers: { get: () => 'text/html' },
-        text: () => Promise.resolve(body),
-        json: () => Promise.reject(new Error('not json')),
-      });
-    }
-    const payload = url.pathname === '/api/nav-status' ? server.nav
+    const payload = url.pathname === '/api/jobs/scheduled' ? LISTS[server.page]
+      : url.pathname === '/api/nav-status' ? server.nav
       : url.pathname.endsWith('/run-now') ? server.runReply : { success: true };
     return Promise.resolve({
       ok: true,
@@ -95,9 +88,9 @@ function boot(start, { serve = start } = {}) {
     settle: (ms = 60) => new Promise((r) => setTimeout(r, ms)),
     poll: async () => { window.fetchNavStatus(); await c.settle(); },
     click: (el) => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })),
-    pageFetches: () => sent.filter((p) => p === '/jobs').length,
-    rows: () => Array.from(document.querySelectorAll('#jb-live tbody tr'))
-      .map((tr) => tr.querySelector('.jb-name').textContent.trim()),
+    pageFetches: () => sent.filter((p) => p === '/api/jobs/scheduled').length,
+    rows: () => Array.from(document.querySelectorAll('#jb-table tbody tr[data-key]'))
+      .map((tr) => tr.querySelector('.row-name').textContent.trim()),
     count: () => ($('#jb-count') || { textContent: '' }).textContent.trim(),
     // The two things base.html's poll reports that mean "the job list moved".
     syncStarts: () => {
@@ -161,8 +154,8 @@ await record('recording_change', async (start) => {
 await record('menu_open', async (start) => {
   const c = start('a');
   await c.settle();
-  c.click(c.$('#jb-live [data-menu]'));
-  const menuOpen = Boolean(c.$('#jb-live .menu.open'));
+  c.click(c.$('#jb-table [data-menu]'));
+  const menuOpen = Boolean(c.$('#jb-table .menu.open'));
   c.server.page = 'b';
   c.syncStarts();
   await c.poll();
@@ -194,8 +187,8 @@ await record('aged', async (start) => {
 await record('skip_action', async (start) => {
   const c = start('a');
   await c.settle();
-  c.click(c.$('#jb-live [data-menu]'));
-  c.click(c.$('#jb-live .menu-item[data-act="skip"]'));
+  c.click(c.$('#jb-table [data-menu]'));
+  c.click(c.$('#jb-table .menu-item[data-act="skip"]'));
   const modal = c.$('.modal');
   const skipIt = modal && Array.from(modal.querySelectorAll('button'))
     .find((b) => b.textContent.trim() === 'Skip it');
@@ -218,13 +211,13 @@ await record('skip_action', async (start) => {
 await record('from_empty', async (start) => {
   const c = start('empty', { serve: 'a' });
   await c.settle();
-  const before = { rows: c.rows().length, empty: Boolean(c.$('#jb-live .empty-state')), count: c.count() };
+  const before = { rows: c.rows().length, empty: Boolean(c.$('#jb-table .empty-state')), count: c.count() };
   c.syncStarts();
   await c.poll();
   return {
     errors: c.errors,
     before,
-    after: { rows: c.rows().length, empty: Boolean(c.$('#jb-live .empty-state')), count: c.count() },
+    after: { rows: c.rows().length, empty: Boolean(c.$('#jb-table .empty-state')), count: c.count() },
   };
 });
 
@@ -233,8 +226,8 @@ const runNow = async (start, reply) => {
   const c = start('run');
   c.server.runReply = reply;
   await c.settle();
-  c.click(c.$('#jb-live [data-menu]'));
-  c.click(c.$('#jb-live .menu-item[data-act="run"]'));
+  c.click(c.$('#jb-table [data-menu]'));
+  c.click(c.$('#jb-table .menu-item[data-act="run"]'));
   const modal = c.$('.modal');
   const go = modal && Array.from(modal.querySelectorAll('button'))
     .find((b) => b.textContent.trim() === 'Run now');

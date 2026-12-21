@@ -14,7 +14,7 @@ from unittest import mock
 from app import channel_tester, check_line, db
 from app.database import (CHECK_LINE_GAME, CHECK_LINE_JOB, CheckLineEntry, OnDemandTestJob,
                           SportsEvent, SportsLeague)
-from tests.support import seed
+from tests.support import jobs_render, seed
 from tests.support.app import make_test_app
 
 
@@ -450,11 +450,12 @@ class PagesShowTheLineTests(_Base):
         self.assertIn('A test of 1 channel', rows[1]['what'])
         self.assertEqual(rows[1]['next_run_relative'], '1 ahead of it')
 
+    @unittest.skipIf(not jobs_render.available(), 'node or jsdom not installed')
     def test_the_jobs_page_renders_the_waiting_row(self):
         check_line.add_job(self.job_id)
-        html = self.client.get('/jobs').get_data(as_text=True)
-        self.assertIn('Cancel waiting run', html)
-        self.assertIn('Waiting', html)
+        card = jobs_render.jobs_card(self.client.get('/jobs').get_data(as_text=True))
+        self.assertIn('Cancel waiting run', card)
+        self.assertIn('<span class="badge b-warn">Waiting</span>', card)
 
     def test_the_signature_moves_when_a_run_joins_or_leaves_the_line(self):
         before = channel_tester.health_check_signature()['sig']

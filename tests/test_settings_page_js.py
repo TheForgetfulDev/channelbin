@@ -470,6 +470,41 @@ class GatedRowTests(_Base, unittest.TestCase):
         self.assertNotIn('recording.move_on_complete.destination', self.obs['moveOn']['gated'])
 
 
+
+class RailNoMatchTests(_Base, unittest.TestCase):
+    """dev/changelog/2139: a search that matched nothing left one rail entry lit, and the
+    phone's Section bar naming it, though no section was on screen."""
+    SCENARIO = 'rail_no_match'
+
+    def test_one_section_is_lit_before_the_search(self):
+        self.assertEqual(len(self.obs['before']['here']), 1)
+
+    def test_nothing_is_lit_when_nothing_matches(self):
+        self.assertEqual(self.obs['none']['here'], [])
+        self.assertEqual(self.obs['none']['bar'], 'No matches')
+        self.assertTrue(self.obs['none']['barNoHit'])
+
+    def test_clearing_the_search_lights_a_section_again(self):
+        self.assertEqual(len(self.obs['after']['here']), 1)
+        self.assertNotEqual(self.obs['after']['bar'], 'No matches')
+
+
+class RailRoomTests(_Base, unittest.TestCase):
+    """dev/changelog/2139: crossing a card boundary left the section above lit while only a
+    few pixels of it showed under the top bar; a section stays lit only while it has room
+    under the reading line."""
+    SCENARIO = 'rail_room'
+
+    def test_a_sliver_of_a_section_gives_way_to_the_next(self):
+        self.assertEqual(self.obs['sliver'], [self.obs['ids'][1]])
+
+    def test_a_section_with_room_stays_lit(self):
+        self.assertEqual(self.obs['plenty'], [self.obs['ids'][0]])
+
+    def test_a_section_a_jump_lands_on_is_lit(self):
+        self.assertEqual(self.obs['landed'], [self.obs['ids'][1]])
+
+
 if __name__ == '__main__':
     unittest.main()
 

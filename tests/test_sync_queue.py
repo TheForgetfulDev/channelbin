@@ -37,7 +37,7 @@ import yaml
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support import seed  # noqa: E402
+from tests.support import jobs_render, seed  # noqa: E402
 from app import admission, config as cfgmod, db, readiness, sync_queue  # noqa: E402
 from app import scheduler as sched  # noqa: E402
 from app.database import Account, REC_STATUS_IN_PROGRESS  # noqa: E402
@@ -298,9 +298,9 @@ class RouteTests(_QueueCase):
 
     def test_the_jobs_page_names_it(self):
         sync_queue._arm(self.ids, 3, self.queued_at, False, 3600)
-        html = self.t.client.get('/jobs').get_data(as_text=True)
-        self.assertIn('Account Sync Queue', html)
-        self.assertIn('3 accounts left to sync, one at a time', html)
+        card = jobs_render.jobs_card(self.t.client.get('/jobs').get_data(as_text=True))
+        self.assertIn('Account Sync Queue', card)
+        self.assertIn('3 accounts left to sync, one at a time', card)
 
     def test_a_dead_scheduler_is_said_out_loud(self):
         with mock.patch('app.scheduler.scheduler_is_live', return_value=False):

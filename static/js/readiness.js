@@ -1,7 +1,8 @@
 /* The Readiness check page (templates/readiness.html): what this install can and cannot do,
    and what stands behind each answer. Server side is app/readiness.py, which owns the registries,
    the states and the verdict sentence. Rules and design record: dev/changelog/950, built
-   from dev/mockups/40-readiness.html.
+   from dev/mockups/40-readiness.html; its body redrawn from mockup 106 (dev/changelog/2139): the
+   verdict as a banner, the capabilities as band rows under Needs you, Not set up and Working.
 
    ONE updater for the page: render(). Every action mutates `state` and calls it; nothing
    writes into #rd-content anywhere else. Events are delegated on #readiness, because render()
@@ -45,10 +46,16 @@
     checking:  { label: 'Checking', cls: 'b-running', tip: 'Running right now.' },
   };
 
-  const CAP_CLASS = {
-    can: 'rd-cap-can', cannot: 'rd-cap-cannot', degraded: 'rd-cap-degraded',
-    unknown: 'rd-cap-unknown', none: 'rd-cap-none',
-  };
+  // A capability's icon tile: its mark (the server's CAP_MARK) in its state's tone.
+  const CAP_TONE = { can: 'green', cannot: 'red', degraded: 'amber', unknown: 'amber', none: 'blue' };
+
+  /* The three bands, in this order (mockup 106: what needs you first). Every capability state
+     is named in one of them, so a new state has to be placed rather than vanish. */
+  const BANDS = [
+    { k: 'need', name: 'Needs you', note: 'Not working, or not fully', states: ['cannot', 'degraded', 'unknown'] },
+    { k: 'none', name: 'Not set up', note: 'Nothing to check until you use it', states: ['none'] },
+    { k: 'can', name: 'Working', note: '', states: ['can'] },
+  ];
 
   const state = {
     data: null,
@@ -157,16 +164,20 @@
     return '';
   }
 
-  function ignoreButton(row) {
+  /* Ignore and Stop ignoring are in the check's menu (mockup 106). A ready check that is not
+     ignored has nothing to put there, so it has no menu. */
+  function ignoreMenu(row) {
     if (!row.ignorable) return '';
+    let item;
     if (row.ignored) {
-      return `<button class="btn btn-sm" data-unignore="${escHtml(row.id)}"
+      item = `<button type="button" class="menu-item tip-plain" data-act="unignore" data-unignore="${escHtml(row.id)}"
         data-tip="Count this one again.">Stop ignoring</button>`;
-    }
-    if (statusOf(row) === 'ready') return '';
-    return `<button class="btn btn-sm" data-ignore="${escHtml(row.id)}"
-      data-tip="Stop counting this check. It stays on the page, dimmed, but no longer
-affects the verdict or the count beside Readiness in the menu.">Ignore this</button>`;
+    } else if (statusOf(row) !== 'ready') {
+      item = `<button type="button" class="menu-item tip-plain" data-act="ignore" data-ignore="${escHtml(row.id)}"
+        data-tip="Stop counting this check. It stays on the page, dimmed, but no longer affects the verdict or the count beside Readiness in the menu.">Ignore this</button>`;
+    } else return '';
+    return `<span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for ${
+      escHtml(row.label)}">${icon('more')}</button><div class="menu">${item}</div></span>`;
   }
 
   function detailBlock(row) {
@@ -210,20 +221,21 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
     const key = `${capId}:${row.id}`;
     const open = state.rows.has(key);
     const status = statusOf(row);
-    return `<div class="rd-row s-${escHtml(status)}${open ? ' open' : ''}${
+    return `<div class="rd-check s-${escHtml(status)}${open ? ' open' : ''}${
       row.ignored ? ' rd-muted' : ''}" data-row="${escHtml(key)}">
-      <div class="rd-rname" data-rowtoggle="${escHtml(key)}"><span class="rd-rcaret">${icon('expand')}</span>${
-      escHtml(row.label)}</div>
-      <div class="rd-rfound">${pill(status)} ${escHtml(row.found)}</div>
-      <div class="rd-ract">${fixButtons(row)}${ignoreButton(row)}</div>
-      ${open ? detailBlock(row) : ''}
+      <button type="button" class="rd-caret" data-rowtoggle="${escHtml(key)}" aria-expanded="${open}"
+        aria-label="${open ? 'Hide' : 'Show'} what this check found">${icon('expand')}</button>
+      <div class="rd-c-main">
+        <div class="rd-c-name" data-rowtoggle="${escHtml(key)}">${escHtml(row.label)} ${pill(status)}</div>
+        <div class="row-sub" data-rd="found">${escHtml(row.found)}</div>
+        ${open ? detailBlock(row) : ''}
+      </div>
+      <div class="row-acts" data-rd="act">${fixButtons(row)}${ignoreMenu(row)}</div>
     </div>`;
   }
 
-  /* One capability. `.grp-item` and its children are style.css's own expanding row - the
-     same anatomy the Channel Groups page uses - so the left-edge state colour comes from
-     `data-health` with no rule of this page's own. Rows are NOT auto-opened: eleven rows with
-     four open is a long page, and the reason line already says how many are wrong
+  /* One capability: a band row (design/standard.md 4.9) whose click opens its checks under it.
+     Rows are NOT auto-opened: the reason line already says how many are wrong
      (dev/changelog/950). */
   function capRow(cap) {
     const open = state.open.has(cap.id);
@@ -240,26 +252,24 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
       if (settable) act = fixButtons(settable);
     }
     const chip = bad > 1
-      ? `<span class="chip" data-tip="Open this row to see what is wrong and how to fix each one.">${bad} to fix</span>`
+      ? ` <span class="badge b-fail tip-plain" data-tip="Open this row to see what is wrong and how to fix each one.">${bad} to fix</span>`
       : '';
     const order = ['problem', 'unknown', 'attention', 'not_run', 'nothing', 'ready'];
     const ordered = rows.slice().sort((a, b) =>
       (order.indexOf(statusOf(a)) - order.indexOf(statusOf(b)))
       || (cap.needs.indexOf(a.id) - cap.needs.indexOf(b.id)));
-    return `<div class="grp-item ${CAP_CLASS[cap.state]}" data-health="${escHtml(cap.health)}">
-      <div class="grp-summary">
-        <button type="button" class="grp-expand" aria-expanded="${open}"
-                aria-label="Show the checks behind this" data-cap="${escHtml(cap.id)}"><span class="grp-caret"></span></button>
-        <div class="rd-caprow" data-cap="${escHtml(cap.id)}">
-          <div class="rd-capmark" aria-hidden="true">${icon(cap.mark)}</div>
-          <div class="rd-capname">${escHtml(cap.label)}</div>
-          <div class="rd-capwhy">${reasonLine(cap)}</div>
-          <div class="rd-capact">${chip}${act}</div>
+    return `<div data-item="${escHtml(cap.id)}">
+      <div class="band-row rd-cap${open ? ' open' : ''}" data-cap="${escHtml(cap.id)}">
+        <div class="row-lead">${iconTile(cap.mark, CAP_TONE[cap.state] || 'amber')}</div>
+        <div class="row-main">
+          <div class="row-name" data-rd="name">${escHtml(cap.label)}${chip}</div>
+          <div class="row-sub" data-rd="why">${reasonLine(cap)}</div>
         </div>
+        <div class="row-acts" data-rd="act">${act}<button type="button" class="btn btn-sm btn-icon rd-open" data-cap="${
+          escHtml(cap.id)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the checks behind this">${
+          icon('expand')}</button></div>
       </div>
-      ${open ? `<div class="grp-detail">
-        <div class="rd-rows">${ordered.map((r) => checkRow(cap.id, r)).join('')}</div>
-      </div>` : ''}
+      ${open ? `<div class="rd-checks">${ordered.map((r) => checkRow(cap.id, r)).join('')}</div>` : ''}
     </div>`;
   }
 
@@ -287,6 +297,9 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
   function render() {
     const d = state.data;
     if (!d) return;
+    // A redraw takes an open check menu with it; closing it first lets the scroll lock it set
+    // go too (util.js closeMenus).
+    if (root.querySelector('.menu.open')) closeMenus();
     const [cls, label, tip] = headPillFor(d);
     headPill.className = `badge ${cls}`;
     headPill.textContent = label;
@@ -322,18 +335,32 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
          <span>${escHtml(state.progress.label)}</span></div>`
       : '';
 
-    content.innerHTML = `<div class="rd-verdict ${escHtml(v.level)}">
-        <div class="rd-vmark" aria-hidden="true">${icon(v.mark)}</div>
-        <div class="rd-vbody">
-          <div class="rd-vhead">${escHtml(v.head)}</div>
-          <div class="rd-vsub">${escHtml(v.sub)}</div>
-          <div class="rd-vmeta">${escHtml(meta.join(' · '))}</div>
+    const caps = d.capabilities;
+    const bands = BANDS.map((b) => {
+      const list = caps.filter((cap) => b.states.includes(cap.state));
+      if (!list.length) return '';
+      return `<div data-section="${b.k}"><div class="band"><b class="band-name">${b.name}</b>${
+        b.note ? `<span class="band-note">${b.note}</span>` : ''}<span class="band-n">${list.length}</span></div>${
+        list.map(capRow).join('')}</div>`;
+    }).join('');
+    const placed = new Set(BANDS.flatMap((b) => b.states));
+    caps.filter((cap) => !placed.has(cap.state))
+      .forEach((cap) => console.error(`Readiness: no band for capability state "${cap.state}"`));
+
+    content.innerHTML = `<div class="notice-banner notice-banner-${escHtml(v.level)}" id="rd-verdict">
+        ${icon(v.mark)}
+        <div class="notice-banner-body">
+          <div class="notice-banner-title" data-rd="head">${escHtml(v.head)}</div>
+          <div class="notice-banner-sub" data-rd="sub">${escHtml(v.sub)}</div>
+          <div class="notice-banner-sub" data-rd="meta">${escHtml(meta.join(' · '))}</div>
         </div>
       </div>
       ${progress}
-      <p class="rd-intro">What this install can do right now. Open a row to see the checks
-        behind it, what each one found, and how to fix it.</p>
-      <div class="rd-caps">${d.capabilities.map(capRow).join('')}</div>`;
+      <section class="card band-list" id="rd-list">
+        <div class="card-head"><h2>${iconTile('nav-readiness', 'green')}What ChannelBin can do <span class="cnt">${
+          caps.length}</span></h2><p class="card-note">Open one to see its checks.</p></div>
+        ${bands}
+      </section>`;
   }
 
   function apply(payload) {
@@ -346,7 +373,8 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
   }
 
   /* While a sync queue runs, the page re-reads itself so the row follows it, and says when it
-     ends. A re-read waits out a drag-select, because render() would wipe it. */
+     ends. A re-read waits out a drag-select, an open menu and a dialog, because render() would
+     wipe them. */
   const QUEUE_POLL_MS = 10000;
   let queueTimer = null;
   let queueWasActive = false;
@@ -361,7 +389,7 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
   }
 
   function rereadForQueue() {
-    if (hasSelectionIn(root)) queueTimer = setTimeout(rereadForQueue, QUEUE_POLL_MS);
+    if (hasSelectionIn(root) || overlayOpen()) queueTimer = setTimeout(rereadForQueue, QUEUE_POLL_MS);
     else load();
   }
 
@@ -369,7 +397,7 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
     jsonFetch('/api/readiness')
       .then(apply)
       .catch((e) => {
-        content.innerHTML = `<p class="rd-intro">Could not load the readiness check:
+        content.innerHTML = `<p class="page-intro">Could not load the readiness check:
           ${escHtml(e.message)}</p>`;
       });
   }
@@ -456,15 +484,29 @@ affects the verdict or the count beside Readiness in the menu.">Ignore this</but
       .catch((e) => showToast(`Could not change that: ${e.message}`, { type: 'error' }));
   }
 
+  // On a phone a check's menu is the bottom sheet, as on every rebuilt list (util.js openMenuSheet).
+  root.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.rd-check [data-menu]');
+    if (!btn || !isPhone()) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    closeMenus();
+    const row = byId(btn.closest('[data-row]').dataset.row.split(':')[1]);
+    openMenuSheet(btn.parentElement.querySelector('.menu'), {
+      title: row ? row.label : '',
+      onAct: (act, copy) => setIgnored(copy.dataset.ignore || copy.dataset.unignore, act === 'ignore'),
+    });
+  }, true);
+
   root.addEventListener('click', (ev) => {
     const run = ev.target.closest('[data-run]');
     if (run) { ev.stopPropagation(); runCheck(run.dataset.run); return; }
     const fix = ev.target.closest('[data-fix]');
     if (fix) { ev.stopPropagation(); applyFix(fix.dataset.fix); return; }
     const ignore = ev.target.closest('[data-ignore]');
-    if (ignore) { ev.stopPropagation(); setIgnored(ignore.dataset.ignore, true); return; }
+    if (ignore) { ev.stopPropagation(); closeMenus(); setIgnored(ignore.dataset.ignore, true); return; }
     const unignore = ev.target.closest('[data-unignore]');
-    if (unignore) { ev.stopPropagation(); setIgnored(unignore.dataset.unignore, false); return; }
+    if (unignore) { ev.stopPropagation(); closeMenus(); setIgnored(unignore.dataset.unignore, false); return; }
     if (ev.target.closest('#rd-runall')) { runAll(); return; }
     if (ev.target.closest('#rd-copy')) {
       // Written server-side (app/readiness.py::report_text), the same text the support

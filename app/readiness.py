@@ -106,12 +106,10 @@ NOT_SET_UP = 'none'      # at least one has nothing to look at yet
 CAP_REPORT_WORD = {CAN: 'YES', CANNOT: 'NO', DEGRADED: 'PARTLY', CAP_UNKNOWN: 'UNKNOWN',
                    NOT_SET_UP: 'NOT SET UP'}
 
-#: The mark drawn on the capability row (a registry meaning, app/icons.py), and the left-edge
-#: color class `.grp-item` keys off.
+#: The mark drawn in the capability row's icon tile (a registry meaning, app/icons.py); the
+#: tile's color comes from the state in static/js/readiness.js.
 CAP_MARK = {CAN: 'ok', CANNOT: 'failed', DEGRADED: 'warning', CAP_UNKNOWN: 'unknown',
             NOT_SET_UP: 'not-set-up'}
-CAP_HEALTH = {CAN: 'st-ok', CANNOT: 'st-bad', DEGRADED: 'st-warn',
-              CAP_UNKNOWN: 'st-warn', NOT_SET_UP: 'st-none'}
 
 #: Areas exist as the registry's own organization and as the grouping in the copied report.
 #: The page itself does not draw them - the capability list replaced that framing.
@@ -1458,7 +1456,6 @@ def _capability_state(cap, by_id, headline=False):
         'label': cap.label,
         'state': state,
         'mark': CAP_MARK[state],
-        'health': CAP_HEALTH[state],
         'needs': [r['id'] for r in rows],
         'blockers': [r['id'] for r in blockers],
         'degraded': [r['id'] for r in soft],

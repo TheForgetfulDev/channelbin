@@ -796,7 +796,6 @@ class CssClassDefinedTests(unittest.TestCase):
     # script emits any more fails the test below.
     UNSTYLED_BY_DESIGN = {
         'gd-q-item': 'a cell of .gd-q-grid; .gd-q-lbl and .gd-q-val under it carry the rules',
-        'rd-rows': "wraps a capability's .rd-row list; each row carries the rules",
         'dup-transfer-label': 'styled inline where dup-modal.js builds it',
         'ext-scope-label': 'styled inline where dup-modal.js and group-modal.js build it',
     }
@@ -817,15 +816,14 @@ class CssClassDefinedTests(unittest.TestCase):
                           # a prior 'b-mute' call site had no matching rule anywhere and
                           # rendered unstyled; renamed to the existing muted-badge class.
                           'b-abort',
-                          # The Readiness card (static/js/readiness.js, dev/changelog/950).
-                          # Every one of these is emitted only from a template literal, so
-                          # a missing rule is invisible to a grep of templates/ - which is
-                          # exactly how the two shipped invisible-UI bugs above got in.
-                          'rd-verdict', 'rd-vmark', 'rd-vhead', 'rd-vsub', 'rd-vmeta',
-                          'rd-caps', 'rd-caprow', 'rd-capmark', 'rd-capname', 'rd-capwhy',
-                          'rd-capact', 'rd-whylist', 'rd-row', 'rd-rname', 'rd-rcaret',
-                          'rd-rfound', 'rd-ract', 'rd-muted', 'rd-detail', 'rd-dk', 'rd-dv',
-                          'rd-comp', 'rd-progress', 'rd-bar', 'rd-intro',
+                          # The Readiness card (static/js/readiness.js, dev/changelog/950,
+                          # redrawn in 2139). Every one of these is emitted only from a
+                          # template literal, so a missing rule is invisible to a grep of
+                          # templates/ - which is exactly how the two shipped invisible-UI
+                          # bugs above got in.
+                          'rd-checks', 'rd-check', 'rd-caret', 'rd-c-main', 'rd-c-name',
+                          'rd-whylist', 'rd-muted', 'rd-detail', 'rd-dk', 'rd-dv',
+                          'rd-comp', 'rd-progress', 'rd-bar',
                           # Columns tucked away for room on the channel search, and the
                           # group page's wrapping name cell (dev/changelog/1345, 1346).
                           'col-tucked', 'cols-tucked', 'gd-c-name')

@@ -1645,56 +1645,6 @@ details.notice-fold > .nf-body { margin-top: 6px; }
 .sw-q { margin: 14px 0 4px; font-weight: 600; }
 .sw-from { color: var(--text-muted); margin: 0 0 8px; }
 
-/* ── The expanding row (`grp-`): the IPTV output's categories (templates/iptv_output_arrange.html)
-   and Readiness's capabilities. The Groups list it was first drawn for is a band list since
-   dev/changelog/1967. */
-.grp-list-compact { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1.5rem; }
-.grp-item {
-  border: 1px solid var(--border-soft); border-left: none; border-radius: var(--radius); background: var(--bg1);
-  overflow: hidden; position: relative; box-shadow: var(--shadow-row);
-  /* Health colour is a 3px inset bar (::before below), clipped by this card's own
-     overflow:hidden so it follows the rounded corner the way a real border-left of
-     mismatched width does not (measured, dev/changelog/878). padding-left reserves the
-     bar's width so .grp-expand keeps its old flush-left position. It keys off the
-     data-health attribute the row already carries for filtering/sorting - there is no
-     separate stripe element. */
-  padding-left: var(--edge-w);
-}
-.grp-item::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
-/* Must not repaint the left border - that edge carries the health colour. */
-.grp-item:hover { border-top-color: var(--border); border-right-color: var(--border); border-bottom-color: var(--border); background: var(--bg2); }
-.grp-item[data-health="st-ok"]::before   { background: var(--ok); }
-.grp-item[data-health="st-warn"]::before { background: var(--warn); }
-.grp-item[data-health="st-bad"]::before  { background: var(--bad); }
-/* A health check running now, not a recording - var(--live) is the recording alarm red and
-   reads as Failed at a glance (dev/changelog/816). --accent is the color of a check doing its job. */
-.grp-item[data-health="st-run"]::before  { background: var(--accent); }
-.grp-item[data-health="st-none"]::before { background: var(--text-faint); }
-.grp-summary { display: flex; align-items: stretch; }
-.grp-expand {
-  flex-shrink: 0; width: 2.1rem; border: none; border-right: 1px solid var(--border-soft);
-  background: transparent; color: var(--text-faint); cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-}
-/* Border-drawn triangle, not a glyph: renders identically at every size in every
-   font (a glyph triangle rendered as a dot in testing - round 3). */
-.grp-caret {
-  width: 0; height: 0;
-  border-top: 5px solid transparent; border-bottom: 5px solid transparent;
-  border-left: 7px solid currentColor;
-  transition: transform .15s ease;
-}
-.grp-expand[aria-expanded="true"] .grp-caret { transform: rotate(90deg); }
-.grp-item:hover .grp-expand { color: var(--text-muted); }
-.grp-expand:disabled { opacity: 0.35; cursor: default; }
-.grp-expand[aria-expanded="true"] { color: var(--accent); }
-.grp-row {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
-  padding: 0.7rem 0.85rem; text-decoration: none; color: inherit; cursor: pointer;
-}
-.grp-row:hover { text-decoration: none; }
-.grp-detail { padding: 0.35rem 0.85rem 0.7rem; border-top: 1px solid var(--border-soft); background: var(--bg0); }
-
 .sec-note { font-size: var(--fs-sm); color: var(--text-faint); font-weight: 400; text-transform: none; letter-spacing: 0; }
 
 
@@ -1718,10 +1668,6 @@ details.notice-fold > .nf-body { margin-top: 6px; }
 .secret-reveal-btn .eye-off { display: none; }
 .secret-reveal-btn.revealed .eye-on { display: none; }
 .secret-reveal-btn.revealed .eye-off { display: block; }
-
-@media (max-width: 480px) {
-  .grp-row { padding: 0.6rem 0.7rem; }
-}
 
 /* ── Cards (DESIGN.md 3.3) ─────────────────────────────────────────── */
 /* ── Card (design/standard.md 4.7) ───────────────────────────────────

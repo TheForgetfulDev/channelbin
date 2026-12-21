@@ -2,7 +2,7 @@
 
 The Scheduled Jobs page was load-once behind a manual Refresh button: next-run times and
 "in 23m" countdowns never moved, and a job that fired kept its old row until a reload. It
-now swaps in a fresh server render when base.html's /api/nav-status poll reports that the
+now reads the list again from /api/jobs/scheduled (dev/changelog/2139) when base.html's /api/nav-status poll reports that the
 running background work or the recording signature moved, and once a minute in a visible
 tab (dev/changelog/1164). All of that happens in the browser - a page whose hooks never
 registered serves exactly the same markup.
@@ -81,6 +81,11 @@ def _observe():
             if resp.status_code != 200:
                 raise AssertionError(f'/jobs answered {resp.status_code} at state {state}')
             write(f'{state}.html', resp.get_data(as_text=True))
+            with mock.patch('app.routes.jobs._build_job_list', return_value=jobs):
+                resp = client.get('/api/jobs/scheduled')
+            if resp.status_code != 200:
+                raise AssertionError(f'/api/jobs/scheduled answered {resp.status_code} at state {state}')
+            write(f'{state}.json', resp.get_data(as_text=True))
         resp = client.get('/api/nav-status')
         if resp.status_code != 200:
             raise AssertionError(f'/api/nav-status answered {resp.status_code}')
@@ -135,7 +140,7 @@ class PageAsItOpensTests(_Base, unittest.TestCase):
 class BackgroundChangeTests(_Base, unittest.TestCase):
     SCENARIO = 'background_change'
 
-    def test_a_sync_starting_swaps_in_the_new_table_and_count(self):
+    def test_a_sync_starting_redraws_the_table_and_count(self):
         self.assertEqual(self.obs['after']['pageFetches'], 1)
         self.assertEqual(self.obs['after']['rows'], B_ROWS)
         self.assertEqual(self.obs['after']['count'], '3 jobs')
@@ -148,7 +153,7 @@ class RecordingChangeTests(_Base, unittest.TestCase):
     """A recording's start/stop jobs are rows here, so its signature moving is a trigger."""
     SCENARIO = 'recording_change'
 
-    def test_a_recording_signature_change_swaps_the_table(self):
+    def test_a_recording_signature_change_redraws_the_table(self):
         self.assertEqual(self.obs['pageFetches'], 1)
         self.assertEqual(self.obs['rows'], B_ROWS)
 
@@ -187,7 +192,7 @@ class AgedRenderTests(_Base, unittest.TestCase):
 class SkipActionTests(_Base, unittest.TestCase):
     SCENARIO = 'skip_action'
 
-    def test_skip_swaps_the_table_instead_of_reloading_the_page(self):
+    def test_skip_redraws_the_table_instead_of_reloading_the_page(self):
         self.assertTrue(self.obs['modalShown'])
         self.assertEqual(self.obs['posts'], ['/api/jobs/account_sync_1/skip'])
         self.assertTrue(self.obs['modalGone'])
