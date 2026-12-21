@@ -5,6 +5,39 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.63.0 - 2026-12-21
+
+The new look reaches the TV Guide, Alerts, Settings, the System page, the Library pages, Auto-record, the profile pages and AI MCP, and + Filter works better on every list. The new design is still a work in progress, but it is getting close: most pages are now rebuilt, and the ones that are not keep their old layout in the new colors until a later release.
+
+**Added**
+
+- Hovering a recording on the TV Guide or a channel's What's on lights the whole recording, across every program it covers. A click where a recording runs asks what to open: each recording there, earliest first, or the program.
+- "Hide alerts like this" hides alerts like one alert or a whole kind of alert, from the Alerts page or the bell. A hidden kind is never pushed either.
+- A channel's page shows a Catch-up badge with the number of days when the provider keeps an archive of past programs, and its Accounts tab says what each account's provider reports about it.
+- A filter whose rows carry several values, such as the TV Guide's Tags, can ask for any or all of the ones picked, said on one chip.
+
+**Changed**
+
+- The TV Guide and a channel's What's on are in the new look: the grid sits in a card with the status bar at its foot, logos sit on a light tile and each row's left edge shows its health. One + Filter beside the search (tag, recording, marks, length, channel, account, provider, rating) replaces the Tags and Length panels, and a "Search whole guide" line replaces the Search all button.
+- The guide's own health check is a Health check tab beside the guide, with its schedule, its last runs and the last run's channels.
+- A group's What's on has the guide's search, + Filter, hover and click, in place of its two rows of chips.
+- A filter chip on any list page opens its filter so it can be changed, and only its x removes it. The Filter menu is as wide as its rows need.
+- Alerts, hidden alerts and Notifications are three tabs of one Alerts page. The Alerts tab has four big numbers, a search and + Filter. Notifications lists push services as rows edited in a dialog, and every kind of alert in a table with one sentence on when it fires, a switch and a push picker that save as they change.
+- Settings shows each section as a card with an icon and a count, beside a rail with icon tiles. A setting that the IPTV Output page or the Notifications tab also holds links there.
+- The System page's Readiness tab shows its verdict as a banner, and what ChannelBin can do under Needs you, Not set up and Working. Jobs is a table with a search, + Filter and sortable headings. Logs is one card that fills the screen, with each line's level as a badge in words. Maintenance is two columns: what you read beside what you do.
+- Hide channels' rules are a table filtered by status, type and account. Tags are rows you open. Replacements is a table with an Account column, filtered by status, account and group, with Accept selected in place of Accept all.
+- The EPG manager opens on a list of accounts, grouped by provider, when two or more accounts read an EPG source.
+- Auto-record is one row per rule, and a rule's page has tabs: Expected games, Coming up, History and Settings, where the rule's form is edited in place.
+- The profile pages are one row per profile beside a Defaults card, and the create and edit dialog has Basic and Advanced.
+- The AI MCP page has four tabs: Connect an app, History, What it can read and Settings.
+- Notifications no longer offers "Recording started over connection limit", which nothing raises.
+
+**Fixed**
+
+- A kind of alert turned off on Notifications stayed off the Alerts page but was still pushed.
+- A Settings search that matched nothing left a section lit on the rail, and the rail could name a section of which only a few pixels showed.
+- On a phone, the IPTV output page's recent plays no longer squeeze a channel's name.
+
 ## 0.62.0 - 2026-12-18
 
 ESPN joins TheSportsDB on the Sports pages: a game that runs long is recorded to the end, the games TheSportsDB's free key leaves out are found, and each game shows its TV networks. The new look reaches the Accounts pages, a recording's page and a channel's page, and the slowest list pages answer much faster. Pages that have not been rebuilt yet keep their old layout in the new colors, and more of them change in later releases.
