@@ -625,16 +625,42 @@ function tzDayKey(date) {
 // (dev/docs/BUGS.md 2026-11-01 @ 12:18:05 AM ET).
 function tzDayLabel(date, opts) {
   if (!date) return '';
+  return tzNamedDay(tzDayKey(date)) || fmtDateTz(date, opts || { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+// The same label for a calendar day already in the display timezone ('YYYY-MM-DD', as a day
+// chip or a bucket key holds it), named from its own fields. Building a Date from the key and
+// formatting it through tzDayLabel reads it as an instant, which lands a day off in a zone
+// twelve or more hours from the one the Date was built in. Here the day is built as noon in the
+// browser's own zone and formatted in that same zone, so no zone is converted through at all
+// (noon survives any daylight-saving shift) and the fields read back are the key's.
+const _dayKeyFormatters = new Map();
+function tzDayKeyLabel(key, opts) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || '');
+  if (!m) return '';
+  const named = tzNamedDay(key);
+  if (named) return named;
+  const shape = opts || { weekday: 'short', month: 'short', day: 'numeric' };
+  const id = JSON.stringify(shape);
+  let f = _dayKeyFormatters.get(id);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', shape);
+    _dayKeyFormatters.set(id, f);
+  }
+  return f.format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
+}
+
+// 'Today' / 'Tomorrow' / 'Yesterday' for a day key in the display timezone, else null.
+function tzNamedDay(key) {
   const today = tzDayKey(new Date());
   const step = (days) => {
     const [y, m, d] = today.split('-').map(Number);
     return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
   };
-  const key = tzDayKey(date);
   if (key === today) return 'Today';
   if (key === step(1)) return 'Tomorrow';
   if (key === step(-1)) return 'Yesterday';
-  return fmtDateTz(date, opts || { weekday: 'short', month: 'short', day: 'numeric' });
+  return null;
 }
 
 // The day words for something that runs from `start` to `stop`: 'Today', or 'Yesterday to

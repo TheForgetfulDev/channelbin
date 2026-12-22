@@ -85,6 +85,18 @@ class NoSecondSafeNameTests(unittest.TestCase):
             self.assertIn(key, params, f'{key} must travel with the preview request')
 
 
+class DayChipLabelTests(unittest.TestCase):
+    def test_a_day_chip_is_labeled_from_the_day_it_holds(self):
+        """The picker's day chips hold calendar days already in the display zone. Labeling one
+        through an instant built at noon UTC put it a day late from UTC+12 on, so today's chip
+        read "Tomorrow" in Auckland or Fiji (dev/docs/BUGS.md 2026-12-22)."""
+        src = _read(DESIGNER_JS)
+        chips = src[src.index('function pickerDaysHtml'):src.index('/* Only the list, the count')]
+        self.assertIn('tzDayKeyLabel(', chips)
+        self.assertNotIn('T12:00:00', chips)
+        self.assertNotIn('fdDayLabel', chips)
+
+
 class OneDropdownComponentTests(unittest.TestCase):
     def test_the_designer_registers_its_dropdowns_rather_than_building_one(self):
         src = _read(DESIGNER_JS)

@@ -65,7 +65,9 @@
      disable its button, and `text` says why, as a warning while there is nothing to do. */
   function teamPicker({ league, here, found = null, bestMatch = false, onChange = () => {} }) {
     const el = document.createElement('div');
-    const many = here ? here.many : 'games';
+    // The league's own word for its events: what ChannelBin holds when it holds the league, else the
+    // lookup's, read from the league's sport on the server (sports_words), never a default of games.
+    const many = (here && here.many) || league.many || 'events';
     const stored = here && here.teams.length ? here.teams : null;
     const names = new Map();
     (stored || []).forEach((t) => names.set(t.id, t.name));
@@ -147,7 +149,7 @@
 
     const listRows = (q) => rows.filter((t) => t.name.toLowerCase().includes(q.trim().toLowerCase()))
       .map((t) => `<label class="check-row"><input type="checkbox" value="${t.id}"${chosen.has(t.id) ? ' checked' : ''}> ${escHtml(t.name)}</label>`).join('')
-      || '<div class="sp-msg">No team by that name in these games.</div>';
+      || `<div class="sp-msg">No team by that name in these ${escHtml(many)}.</div>`;
 
     const chipsHtml = () => (chosen.size
       ? [...chosen].sort((a, b) => nameOf(a).localeCompare(nameOf(b))).map((id) => `<span class="word-chip">${escHtml(nameOf(id))}<button type="button" data-remove="${id}" aria-label="Remove ${escHtml(nameOf(id))}">${icon('close')}</button></span>`).join('')
@@ -165,7 +167,7 @@
       return `<div class="word-chips sp-chosen" id="sp-chips">${chipsHtml()}</div>
         <form class="word-add" id="sp-search"><input class="form-control" name="team" type="text" autocomplete="off" placeholder="Add another team" aria-label="Add another team of ${escHtml(league.name)}"><button class="btn btn-sm" type="submit">Search</button></form>
         <div id="sp-search-msg"></div>
-        <span class="form-hint">${why}, so each team is found with a search on TheSportsDB, one name at a time. Once there are games, Change teams lists every team playing.</span>`;
+        <span class="form-hint">${why}, so each team is found with a search on TheSportsDB, one name at a time. Once there are ${escHtml(many)}, Change teams lists every team playing.</span>`;
     }
 
     function bestMatchNote() {

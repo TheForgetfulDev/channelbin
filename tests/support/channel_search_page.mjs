@@ -200,7 +200,7 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
       // was never actually given synchronously.
       const skippedCounts = href.includes('counts=0');
       payload = Object.assign({}, base,
-        empty ? { rows: [], total: 0, pages: 1, channels_matched: 0 } : {},
+        empty ? { rows: [], total: 0, pages: 1, channels_matched: 0, page: Number(qs.get('page')) || 1 } : {},
         skippedCounts
           ? { total: null, pages: null, standing_hidden: null, channels_matched: null }
           : {},
@@ -208,6 +208,8 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
         // expensive and reports which ones (dev/changelog/676, 681). Rows are untouched.
         declineWhy
           ? { total: null, pages: null, standing_hidden: null, channels_matched: null,
+              // The server echoes the page asked for, so a Next past the last one is seen.
+              page: Number(qs.get('page')) || base.page,
               facets: {},
               facets_counted: [], declined: ['counts', 'facets'],
               declined_reason: declineWhy }
@@ -2812,6 +2814,54 @@ async function uncarriedScenario() {
   return obs;
 }
 
+/* A search whose total was declined still pages: Prev and Next with a plain page number while a
+   full page came back, nothing while everything fits, and an empty page past the end says so. */
+async function uncountedPagerScenario() {
+  const obs = {};
+  const pager = (c) => ({
+    html: c.$('#pager').innerHTML.trim(),
+    label: (c.$('#pager .pg-lbl') || {}).textContent || null,
+    prevOff: !!(c.$('#pager [data-pg="prev"]') || {}).disabled,
+    nextOff: !!(c.$('#pager [data-pg="next"]') || {}).disabled,
+    hasPrev: !!c.$('#pager [data-pg="prev"]'),
+    menu: !!c.$('#pager #pg-size'),
+    menuSizes: c.$('#pager #pg-size') ? Array.from(c.$('#pager #pg-size').options).map((o) => o.value) : [],
+  });
+  let c = boot({ rows: ROWS_PAGED, declineWhy: DECLINE_WHY, url: 'http://localhost:5000/channels?per_page=1' });
+  await c.settle();
+  obs.first = pager(c);
+  obs.count_line = (c.$('#cs-count') || {}).textContent || '';
+  // A missing button is what the test reports, not a crash.
+  const press = async (which) => {
+    const b = c.$(`#pager [data-pg="${which}"]`);
+    if (b) { c.click(b); await c.settle(); }
+  };
+  await press('next');
+  obs.page_sent = (c.params().page || [])[0];
+  obs.second = pager(c);
+  await press('prev');
+  obs.back_sent = (c.params().page || [])[0];
+  obs.errors = c.errors.slice();
+
+  c = boot({ declineWhy: DECLINE_WHY });
+  await c.settle();
+  obs.fits = pager(c);
+  obs.errors.push(...c.errors);
+
+  c = boot({ declineWhy: DECLINE_WHY, url: 'http://localhost:5000/channels?q=zzz-none&page=2&per_page=100' });
+  await c.settle();
+  obs.past_end = pager(c);
+  obs.past_end_text = (c.$('#all-empty') || {}).textContent || '';
+  obs.errors.push(...c.errors);
+
+  // The control: a counted total of 0 on page 2 is an ordinary no-match, not a page past the end.
+  c = boot({ url: 'http://localhost:5000/channels?q=zzz-none&page=2&per_page=100' });
+  await c.settle();
+  obs.counted_empty_text = (c.$('#all-empty') || {}).textContent || '';
+  obs.errors.push(...c.errors);
+  return obs;
+}
+
 async function servedNumbersScenario() {
   /* The same observations with nothing declined, so "the note says X" cannot pass by
      virtue of the note always being there. */
@@ -2870,6 +2920,7 @@ const run = async () => {
     ['day_time', dayTimeScenario],
     ['airing_mobile', airingMobileScenario],
     ['declined_numbers', declinedNumbersScenario],
+    ['uncounted_pager', uncountedPagerScenario],
     ['served_numbers', servedNumbersScenario],
     ['uncarried', uncarriedScenario],
     ['standing_inversion', standingInversionScenario],

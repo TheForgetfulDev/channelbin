@@ -100,18 +100,35 @@ const _arCount = (n, one, many) => `${nf(n)} ${n === 1 ? one : many}`;
 /* A form row on a rule's Settings tab: the same call fieldRow takes in the dialog, drawn as
    a Settings list row (design/standard.md 4.14). */
 function autoRuleSettingRow(o) {
-  return settingRow({ tier: o.tier || 'basic', label: o.label, desc: o.meta, control: o.control });
+  return settingRow({ id: o.id, tier: o.tier || 'basic', label: o.label, desc: o.meta, control: o.control });
 }
 
-/* The About row and Skip game replays (DESIGN-sports-data.md 10, dev/changelog/1490), or '' when
-   the page offers no league list. `leagues` is auto_rules_sports.dialog_leagues(): only leagues
-   already on Sports, with the teams their stored games name. */
+/* The word for one event and several of the league a rule names, as the rule's page says them
+   (auto_rules_sports.rule_words()): the league's own, or a team's once one is named, and game and
+   games for a rule that names nothing. `league` is a dialog_leagues() entry. */
+function autoRuleWords(league, teamId) {
+  if (!league) return { one: 'game', many: 'games' };
+  const team = !!teamId;
+  return { one: (team ? league.team_one : league.one) || 'game', many: (team ? league.team_many : league.many) || 'games' };
+}
+
+/* A word a sentence of the sports rows holds, drawn so a change of league or team can redraw it
+   in place (autoRuleRelabel()). */
+const autoRuleWord = (kind, word) => `<span data-ar-word="${kind}">${escHtml(word)}</span>`;
+
+/* The About row and Skip replays (DESIGN-sports-data.md 10, dev/changelog/1490), or '' when
+   the page offers no league list, worded for the league the rule names. `leagues` is
+   auto_rules_sports.dialog_leagues(): only leagues already on Sports, with the teams their
+   stored games name and the words for their events. */
 function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
   if (!Array.isArray(leagues)) return '';
   const leagueId = rule ? rule.sports_league_id : null;
   const teamId = rule ? rule.sports_team_tsdb_id : null;
   const on = !!leagueId;
   const league = leagues.find((l) => l.id === leagueId);
+  const { one, many } = autoRuleWords(league, teamId);
+  const o = autoRuleWord('one', one);
+  const m = autoRuleWord('many', many);
   // Offered for a league whose events include practice or qualifying, and kept for a rule that has it
   // on whatever its league holds now, so it can always be turned off (dev/changelog/1633).
   const sessions = on && (!!(league && league.sessions) || !!rule.sports_sessions);
@@ -119,8 +136,8 @@ function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
   const none = leagues.length ? '' : ` No league is on ${link} yet; add one there first.`;
   return row({
     label: 'About', stack: true, tier: 'advanced',
-    meta: `Optional: a league, or one team in it, from ${link}. The rule then shows the games it `
-      + 'expects, says when one is not in the guide yet, records each game once, and can skip game '
+    meta: `Optional: a league, or one team in it, from ${link}. The rule then shows the ${m} it `
+      + `expects, says when one is not in the guide yet, records each ${o} once, and can skip ${o} `
       + 'replays. Naming one follows it on Sports for as long as the rule names it. It does '
       + `not change what the search finds.${none}`,
     control: '<div class="ar-about">'
@@ -130,15 +147,15 @@ function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
       + `<select id="ar-team" aria-label="Team"${on ? '' : ' disabled'}>${autoRuleTeamOptions(league, teamId, rule && rule.sports_team_name)}</select>`
       + '</div>',
   }) + row({
-    label: 'Skip game replays', tier: 'advanced',
-    meta: 'Leaves out a listing TheSportsDB matched as a replay while the game\'s first airing is '
+    id: 'ar-replays-row', label: `Skip ${one} replays`, tier: 'advanced',
+    meta: `Leaves out a listing TheSportsDB matched as a replay while the ${o}'s first airing is `
       + 'scheduled or recorded, by this rule or any other way. A listing whose airing is in doubt is '
       + 'never left out, and if the first airing fails, its replay is recorded.',
     control: `<label class="switch"><input type="checkbox" id="ar-sports-replays"${on && rule.sports_skip_replays ? ' checked' : ''}${on ? '' : ' disabled'}>`
       + '<span class="knob"></span></label>',
   }) + row({
     label: 'Record from event channels', tier: 'advanced',
-    meta: 'When the guide has no listing of one of its games at all, records it from a channel whose '
+    meta: `When the guide has no listing of one of its ${m} at all, records it from a channel whose `
       + 'name names it, such as "NFL | 06 - 1pm Browns at Saints". Only a strong match, and only when '
       + 'the name or TheSportsDB gives a start ChannelBin can stand behind. The search\'s account, day '
       + 'and time filters apply to these channels; its text, tag, group, category and length filters do not.',
@@ -155,12 +172,25 @@ function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
   });
 }
 
+/* Redraw the sports rows' words for the league and team the form names now: the Skip replays label
+   and every word autoRuleSportsRows() drew as a data-ar-word span. */
+function autoRuleRelabel(body, leagues) {
+  const leagueSel = body.querySelector('#ar-league');
+  if (!leagueSel) return;
+  const id = leagueSel.value ? Number(leagueSel.value) : null;
+  const teamSel = body.querySelector('#ar-team');
+  const words = autoRuleWords((leagues || []).find((l) => l.id === id), teamSel && teamSel.value ? Number(teamSel.value) : null);
+  body.querySelectorAll('[data-ar-word]').forEach((el) => { el.textContent = words[el.dataset.arWord]; });
+  const name = body.querySelector('[data-frow="ar-replays-row"] .gd-field-lbl, [data-frow="ar-replays-row"] .fl-name');
+  if (name) name.textContent = `Skip ${words.one} replays`;
+}
+
 /* A team the rule names is offered even when no stored game names it any more (off-season,
    retention), so saving another field never quietly widens the rule to the whole league. */
 function autoRuleTeamOptions(league, teamId, teamName) {
   const teams = ((league && league.teams) || []).slice();
   if (teamId && !teams.some((t) => t.id === teamId)) teams.push({ id: teamId, name: teamName || `Team #${teamId}` });
-  return '<option value="">All its games</option>'
+  return `<option value="">All its ${escHtml(autoRuleWords(league, null).many)}</option>`
     + teams.map((t) => `<option value="${t.id}"${t.id === teamId ? ' selected' : ''}>${escHtml(t.name)}</option>`).join('');
 }
 
@@ -332,6 +362,7 @@ function openAutoRuleModal(opts) {
       const id = leagueSel.value ? Number(leagueSel.value) : null;
       const league = (opts.sportsLeagues || []).find((l) => l.id === id);
       $('#ar-team').innerHTML = autoRuleTeamOptions(league, null);
+      autoRuleRelabel(body, opts.sportsLeagues);
       $('#ar-team').disabled = !id;
       $('#ar-sports-replays').disabled = !id;
       $('#ar-sports-channels').disabled = !id;
@@ -340,6 +371,8 @@ function openAutoRuleModal(opts) {
       sessions.disabled = !(league && (league.sessions || kept));
       if (sessions.disabled) sessions.checked = false;
     });
+    // A team is always a side in a game or a match, so naming one can change the word.
+    $('#ar-team').addEventListener('change', () => autoRuleRelabel(body, opts.sportsLeagues));
   }
 
   async function submit() {

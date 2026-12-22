@@ -353,6 +353,48 @@ class AboutRowTests(unittest.TestCase):
         self.assertFalse(run['after']['sessions_disabled'])
         self.assertIs(run['sent'][0]['body']['sports_sessions'], False)
 
+    def test_a_racing_rules_rows_say_race_not_game(self):
+        """The dialog kept the word "game" for a racing series while the rule's own page said race
+        (dev/changelog/2184): the label, the option and the three sentences."""
+        w = self.obs['words_racing']['first']['wording']
+        self.assertEqual(w['skip_label'], 'Skip race replays')
+        self.assertEqual(w['all_option'], 'All its races')
+        self.assertIn('records each race once, and can skip race replays', w['about'])
+        self.assertIn("while the race's first airing is scheduled", w['sentences'])
+        self.assertIn('no listing of one of its races at all', w['sentences'])
+        self.assertNotIn('game', w['skip_label'] + w['all_option'] + w['sentences'].replace('TheSportsDB', ''))
+
+    def test_a_rule_naming_nothing_says_game(self):
+        w = self.obs['words_none']['first']['wording']
+        self.assertEqual((w['skip_label'], w['all_option']), ('Skip game replays', 'All its games'))
+        self.assertIn('records each game once', w['about'])
+
+    def test_picking_another_league_redraws_every_word(self):
+        after = self.obs['words_moved']['after']['wording']
+        self.assertEqual((after['skip_label'], after['all_option']), ('Skip match replays', 'All its matches'))
+        self.assertIn('can skip match replays', after['about'])
+        self.assertIn("while the match's first airing", after['sentences'])
+        self.assertIn('one of its matches at all', after['sentences'])
+        back = self.obs['words_back']['after']['wording']
+        self.assertEqual((back['skip_label'], back['all_option']), ('Skip game replays', 'All its games'))
+
+    def test_naming_a_team_takes_the_team_word_and_clearing_it_gives_the_league_back(self):
+        """A team is always a side in a game or a match, as the rule's page says it."""
+        picked = self.obs['words_team']['after']['wording']
+        self.assertEqual(picked['skip_label'], 'Skip game replays')
+        self.assertEqual(picked['all_option'], 'All its races', 'the option still means the whole league')
+        cleared = self.obs['words_team_off']['after']['wording']
+        self.assertEqual(self.obs['words_team_off']['first']['wording']['skip_label'], 'Skip game replays')
+        self.assertEqual(cleared['skip_label'], 'Skip race replays')
+
+    def test_a_rules_settings_list_relabels_the_skip_row_like_the_dialog(self):
+        """The Settings tab draws the same rows through settingRow, which drops a row's id unless it
+        is handed on, so its Skip replays label stayed "race" after another league was picked (dev/changelog/2184)."""
+        run = self.obs['words_inline']
+        self.assertEqual(run['errors'], [])
+        self.assertEqual((run['first'], run['after']), ('Skip race replays', 'Skip match replays'))
+        self.assertEqual(run['options'][0], 'All its matches')
+
     def test_with_no_league_on_sports_schedules_it_says_where_to_add_one(self):
         run = self.obs['sports_no_leagues']
         self.assertIn('No league is on Sports yet; add one there first.', run['first']['text'])

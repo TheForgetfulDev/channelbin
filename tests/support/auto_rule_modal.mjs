@@ -228,10 +228,17 @@ out.unmatched_refused = await unmatchedScenario(
 
 /* Edit mode on a rule that names a team, with the league list a rule page serves
    (auto_rules_sports.dialog_leagues(), dev/changelog/1490). `act(w)` changes the About row. */
+// `one`/`many` are the league's own word for its events and `team_one`/`team_many` the word once a team
+// is named (dialog_leagues(), dev/docs/BUGS.md 2026-12-22).
+const WORDS_GAME = { one: 'game', many: 'games', team_one: 'game', team_many: 'games' };
 const LEAGUES = [
-  { id: 3, name: 'Pretend Football League', teams: [{ id: 101, name: 'Harborview Gulls' }, { id: 102, name: 'Ironvale Bears' }] },
-  { id: 4, name: 'Pretend Hockey League', teams: [{ id: 201, name: 'Saltmarsh Otters' }] },
-  { id: 5, name: 'Pretend Stock Car Series', teams: [], sessions: true },
+  { id: 3, name: 'Pretend Football League', ...WORDS_GAME, teams: [{ id: 101, name: 'Harborview Gulls' }, { id: 102, name: 'Ironvale Bears' }] },
+  { id: 4, name: 'Pretend Hockey League', ...WORDS_GAME, teams: [{ id: 201, name: 'Saltmarsh Otters' }] },
+  { id: 5, name: 'Pretend Stock Car Series', one: 'race', many: 'races', team_one: 'game', team_many: 'games', teams: [], sessions: true },
+  { id: 6, name: 'Pretend Soccer League', one: 'match', many: 'matches', team_one: 'match', team_many: 'matches',
+    teams: [{ id: 301, name: 'Redfield Rovers' }] },
+  { id: 7, name: 'Pretend Open Series', one: 'race', many: 'races', team_one: 'game', team_many: 'games',
+    teams: [{ id: 401, name: 'Dockside Racing' }] },
 ];
 async function sportsScenario(rule, act, leagues = LEAGUES) {
   const { w, errors } = boot({ success: true, rule: { id: 9 }, evaluation: EV_OK });
@@ -242,7 +249,14 @@ async function sportsScenario(rule, act, leagues = LEAGUES) {
     apiBase: '/api/auto-rules/', profiles: [], defaultCap: 10, phrases: FIX.phrases,
     sportsLeagues: leagues, sportsUrl: '/sports',
   });
+  const wording = () => ({
+    skip_label: ($(w, '[data-frow="ar-replays-row"] .gd-field-lbl') || {}).textContent || null,
+    all_option: ($(w, '#ar-team option') || {}).textContent || null,
+    about: ($(w, '#ar-league') ? $(w, '#ar-league').closest('.gd-field').textContent : '').replace(/\s+/g, ' ').trim(),
+    sentences: $$(w, '.gd-field-meta').map((e) => e.textContent.replace(/\s+/g, ' ').trim()).join(' | '),
+  });
   const first = {
+    wording: wording(),
     league: ($(w, '#ar-league') || {}).value,
     teams: $$(w, '#ar-team option').map((o) => [o.value, o.textContent]),
     team: ($(w, '#ar-team') || {}).value,
@@ -256,6 +270,7 @@ async function sportsScenario(rule, act, leagues = LEAGUES) {
   };
   if (act) act(w);
   const after = {
+    wording: wording(),
     teams: $$(w, '#ar-team option').map((o) => [o.value, o.textContent]),
     team_disabled: ($(w, '#ar-team') || {}).disabled,
     replays_disabled: ($(w, '#ar-sports-replays') || {}).disabled,
@@ -290,6 +305,30 @@ out.sessions_kept_back = await sportsScenario({ sports_league_id: 3, sports_sess
   setValue(w, '#ar-league', '3');
 });
 out.sessions_moved_on = await sportsScenario({ sports_league_id: 3 }, (w) => setValue(w, '#ar-league', '5'));
+// The words follow the league named, and a team named after it (dev/docs/BUGS.md 2026-12-22).
+out.words_racing = await sportsScenario({ sports_league_id: 5 }, null);
+out.words_none = await sportsScenario({ sports_league_id: null }, null);
+out.words_moved = await sportsScenario({ sports_league_id: 5 }, (w) => setValue(w, '#ar-league', '6'));
+out.words_back = await sportsScenario({ sports_league_id: 5 }, (w) => { setValue(w, '#ar-league', '3'); setValue(w, '#ar-league', ''); });
+out.words_team = await sportsScenario({ sports_league_id: 7 }, (w) => setValue(w, '#ar-team', '401'));
+out.words_team_off = await sportsScenario({ sports_league_id: 7, sports_team_tsdb_id: 401 }, (w) => setValue(w, '#ar-team', ''));
+// The same form drawn as a rule's Settings list (host mode): the Skip replays row keeps its id there
+// too, so the label follows the league like the dialog's does.
+out.words_inline = await (async () => {
+  const { w, errors } = boot({ success: true, rule: { id: 9 }, evaluation: EV_OK });
+  const host = w.document.createElement('div');
+  w.document.body.appendChild(host);
+  w.openAutoRuleModal({
+    rule: { id: 9, name: 'Racing', profile_id: null, skip_repeats: true, limit_count: null, limit_window_hours: null,
+            max_upcoming: null, search_lines: [], edit_search_url: '/channels', sports_league_id: 5 },
+    host, apiBase: '/api/auto-rules/', profiles: [], defaultCap: 10, phrases: FIX.phrases,
+    sportsLeagues: LEAGUES, sportsUrl: '/sports',
+  });
+  const label = () => ($(w, '[data-frow="ar-replays-row"] .fl-name') || {}).textContent || null;
+  const first = label();
+  setValue(w, '#ar-league', '6');
+  return { first, after: label(), options: $$(w, '#ar-team option').map((o) => o.textContent), errors };
+})();
 out.sports_no_leagues = await sportsScenario({ sports_league_id: null }, null, []);
 // A team no stored game names any more (retention, off-season) is still offered and kept.
 out.sports_pruned_team = await sportsScenario(

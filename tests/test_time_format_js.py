@@ -1,7 +1,7 @@
 """Tier 0 - the client-side display-time helpers in static/js/util.js.
 
 `displayTz`, `displayHour12`, `tzFormatter`, `fmtTimeTz`, `fmtDateTz`, `tzDayKey`,
-`tzDayLabel` and `utcIsoToDate` are the one home for "render this instant in the user's
+`tzDayLabel`, `tzDayKeyLabel` and `utcIsoToDate` are the one home for "render this instant in the user's
 display timezone and clock format" (dev/changelog/654); `fmtHhmm` is the same for a bare
 clock reading that names no instant (dev/changelog/1187). Before they existed, eleven
 templates injected the timezone and the 12h/24h flag into their own JS config globals and
@@ -31,7 +31,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTIL_JS = os.path.join(REPO, 'static', 'js', 'util.js')
 
 _EXPORTS = ('displayTz, displayHour12, tzFormatter, fmtTimeTz, fmtDateTz, '
-            'tzDayKey, tzDayLabel, tzDaySpanLabel, utcIsoToDate, fmtHhmm')
+            'tzDayKey, tzDayLabel, tzDayKeyLabel, tzDaySpanLabel, utcIsoToDate, fmtHhmm')
 
 # argv: [util.js path, tz meta content or '', hour12 meta content or '', expression]
 # A '' content stands for "the tag is absent", which is what a page outside base.html
@@ -295,6 +295,48 @@ class TzDayLabelTests(_Base, unittest.TestCase):
         bucket against the display timezone rather than the browser's."""
         got = self.evaluate('tzDayLabel(new Date())', tz=LONDON)
         self.assertEqual(got, 'Today')
+
+
+class TzDayKeyLabelTests(_Base, unittest.TestCase):
+    """A day chip holds a calendar day already in the display zone; its label is read from the
+    key's own fields (dev/docs/BUGS.md 2026-12-22). Built as noon UTC and run through tzDayLabel
+    it read a day late from UTC+12 on, so today's chip said "Tomorrow"."""
+
+    TZ = 'Pacific/Auckland'
+    # 2026-12-22 05:00 UTC is 18:00 on the 22nd in Auckland (UTC+13 in summer).
+    NOW = 'Date.UTC(2026, 11, 22, 5, 0)'
+
+    def _label(self, key):
+        return self.evaluate(
+            '(() => { const R = Date; const NOW = ' + self.NOW + '; '
+            'class F extends R { constructor(...a) { if (a.length) super(...a); else super(NOW); } '
+            'static now() { return NOW; } } globalThis.Date = F; '
+            'try { return tzDayKeyLabel(' + json.dumps(key) + '); } finally { globalThis.Date = R; } })()',
+            tz=self.TZ)
+
+    def test_the_neighboring_days_are_named_in_a_zone_far_ahead_of_utc(self):
+        self.assertEqual(self._label('2026-12-22'), 'Today')
+        self.assertEqual(self._label('2026-12-23'), 'Tomorrow')
+        self.assertEqual(self._label('2026-12-21'), 'Yesterday')
+
+    def test_a_distant_day_gets_the_short_date_of_its_own_fields(self):
+        self.assertEqual(self._label('2026-12-25'), 'Fri, Dec 25')
+        self.assertEqual(self._label('2027-01-01'), 'Fri, Jan 1')
+
+    def test_the_old_reading_was_a_day_late_here(self):
+        """Why the helper exists: the chip's old spelling, in this zone, on this day."""
+        old = self.evaluate(
+            '(() => { const R = Date; const NOW = ' + self.NOW + '; '
+            'class F extends R { constructor(...a) { if (a.length) super(...a); else super(NOW); } '
+            'static now() { return NOW; } } globalThis.Date = F; '
+            'try { return tzDayLabel(utcIsoToDate("2026-12-22T12:00:00")); } finally { globalThis.Date = R; } })()',
+            tz=self.TZ)
+        self.assertEqual(old, 'Tomorrow')
+
+    def test_a_missing_or_malformed_key_is_empty(self):
+        for key in ('', None, '2026-12', 'tomorrow'):
+            with self.subTest(key=key):
+                self.assertEqual(self._label(key), '')
 
 
 class TzDaySpanLabelTests(_Base, unittest.TestCase):

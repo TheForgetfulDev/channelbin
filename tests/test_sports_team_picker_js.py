@@ -70,6 +70,17 @@ class TeamPickerTests(unittest.TestCase):
     def setUpClass(cls):
         cls.obs = _observe()
 
+    def test_a_racing_series_never_here_says_races_not_games(self):
+        """The Add dialog took the word for a league's events from a table of the leagues it
+        shipped and fell back to "games" for any other, so a series added by number read "All
+        games in the league" (dev/docs/BUGS.md 2026-12-22). The lookup's league now carries the
+        word for its sport."""
+        r = self.obs['race']
+        self.assertEqual(r['all_label'], 'All races in the league')
+        self.assertEqual(r['effect']['text'], 'ChannelBin will follow all Formula 1 races.')
+        self.assertIn('Once there are races', r['hint'])
+        self.assertNotIn('game', r['modal'].lower())
+
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
