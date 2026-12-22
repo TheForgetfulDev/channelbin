@@ -214,6 +214,28 @@ class FilterTests(_Base, unittest.TestCase):
         self.assertEqual(sorted(self.obs['visibleAfter']), sorted([_IDS['live'], _IDS['done']]))
 
 
+class TileFilterTests(_Base, unittest.TestCase):
+    """No chip row beside + Filter: a big number puts its one Progress filter on the bar,
+    where it shows as a chip and comes off like any other (dev/changelog/2200)."""
+    SCENARIO = 'tile'
+
+    def test_there_is_no_chip_row(self):
+        self.assertFalse(self.obs['chipRow'])
+
+    def test_a_big_number_shows_what_it_counts_as_a_filter_chip(self):
+        self.assertEqual(self.obs['upcoming']['visible'], [_IDS['soon']])
+        self.assertEqual(len(self.obs['upcoming']['chips']), 1)
+        self.assertIn('Upcoming', self.obs['upcoming']['chips'][0])
+
+    def test_clicked_again_it_takes_the_filter_off(self):
+        self.assertEqual(sorted(self.obs['again']['visible']), sorted(self.obs['all']))
+        self.assertEqual(self.obs['again']['chips'], [])
+
+    def test_another_big_number_replaces_it(self):
+        self.assertEqual(self.obs['switched']['visible'], [_IDS['soon']])
+        self.assertEqual(len(self.obs['switched']['chips']), 1)
+
+
 class MenuHoldTests(_Base, unittest.TestCase):
     SCENARIO = 'menu_hold'
 

@@ -213,6 +213,7 @@ LIGHT = {
     'shadow-pop': '0 12px 32px rgba(15,23,42,.16)',
     'shadow-dialog': '0 20px 60px rgba(15,23,42,.24)',
     'shadow-bar': '0 -4px 16px rgba(15,23,42,.08)',
+    'bg-over': '#e0e9fc', 'over-edge': '#7498e4', 'scrim': 'rgba(15,23,42,.45)',
     'purple': '#7c3aed', 'purple-rgb': '124,58,237', 'purple-solid': '#6d28d9',
     'purple-soft': 'rgba(124,58,237,.10)', 'purple-text': '#5b21b6',
 }
@@ -279,9 +280,38 @@ def derive(p):
         T[f'tile-{tone}-fg'] = _reach(mix(B(n), ext, 0.15), _over(T[f'tile-{tone}'], card), 4.5, ext)
     shadows = navy_tokens() if dark else LIGHT
     for k in navy_tokens():
-        if k.startswith('shadow-'):
+        if k.startswith('shadow-') or k == 'scrim':
             T[k] = shadows[k]
+    return lift(T)
+
+
+def lift(T):
+    """The surface and edge of anything that opens over a page, from the theme's own colors.
+    The surface starts from a menu's shade (a dark theme) or a card's (a light one) and steps
+    toward the accent until it is at least `_LIFT_APART` from the page, the cards and a band,
+    so it stands out in every theme rather than in the two drawn by hand; the edge is half way
+    from a control's edge to the accent. Worked out again whenever the accent changes
+    (design/standard.md 2.2 and 8, dev/changelog/2195)."""
+    base = resolve(T, 'bg2' if is_dark(T) else 'bg1')
+    accent = resolve(T, 'accent')
+    grounds = [resolve(T, k) for k in ('bg0', 'bg1', 'bg2')]
+    for i in range(5, 21):
+        c = mix(base, accent, i / 50)
+        if min(_apart(c, g) for g in grounds) >= _LIFT_APART:
+            break
+    T['bg-over'] = c
+    T['over-edge'] = mix(resolve(T, 'border'), accent, 0.5)
     return T
+
+
+# How far apart, as a distance between two colors' red, green and blue, the surface of what
+# opens over a page stays from the page, a card and a band. Navy's first step clears it, so
+# style.css's value is the map's.
+_LIFT_APART = 16
+
+
+def _apart(a, b):
+    return math.dist(_hex2rgb(a), _hex2rgb(b))
 
 
 def synth(c):
@@ -302,7 +332,7 @@ def _with_accent(T, hexc):
     dark = is_dark(T)
     _family(T, 'accent', hexc, 0.15, dark)
     T['accent-hover'] = mix(hexc, '#ffffff' if dark else '#000000', 0.15)
-    return T
+    return lift(T)
 
 
 def own_default():

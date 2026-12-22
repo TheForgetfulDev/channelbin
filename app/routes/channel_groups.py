@@ -1766,6 +1766,11 @@ def _action_bar_state(job, tester_status):
     return BAR_UNKNOWN
 
 
+# The /api/user-prefs key holding the saved filters of a channel group's page, one list for
+# every group. Written into the page so the script posts back to the key the route read.
+GROUP_SAVED_FILTERS_PREF = 'group_saved_filters'
+
+
 def build_group_detail_context(group):
     """Everything the unified detail template renders for one group and its one check.
 
@@ -1900,7 +1905,7 @@ def build_group_detail_context(group):
     sec_pref = db.session.get(UserPref, f'group_detail_sections_{sec_key}')
     col_pref = db.session.get(UserPref, f'group_detail_columns_{col_key}')
     view_pref = db.session.get(UserPref, GROUP_SETTINGS_VIEW_PREF)
-    from .recordings import read_section_pref
+    from .recordings import read_saved_filters, read_section_pref
 
     # Clone-provenance note (dev/changelog/501): a one-time "created from" pointer, not a
     # live pairing. The source may since have been deleted, converted or renamed, so the
@@ -1940,6 +1945,8 @@ def build_group_detail_context(group):
         'group': group,
         'job': job,
         'is_stored': is_stored,
+        # One list of saved filters for every group's page (dev/changelog/2199).
+        'saved_filters': {'key': GROUP_SAVED_FILTERS_PREF, 'list': read_saved_filters(GROUP_SAVED_FILTERS_PREF)},
         'whatson': whatson,
         # For the delete confirm - deleting the group stops these (DESIGN-autoschedule.md §3.2).
         'auto_rules': _rules_by_group().get(group.name, []),

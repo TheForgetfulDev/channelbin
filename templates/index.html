@@ -62,11 +62,6 @@
 <section class="card band-list rec-card">
   <div class="toolbar list-bar">
     <input class="search" id="rec-search" placeholder="Find a recording, channel or group" aria-label="Find a recording, channel or group">
-    <div class="chips" id="rec-quick">
-      {%- for key, label in (('all', 'All'), ('now', 'Now'), ('upcoming', 'Upcoming'), ('done', 'Finished'), ('problem', 'Failed or cancelled')) %}
-      <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ total if key == 'all' else stats.quick[key] }}</span></button>
-      {%- endfor %}
-    </div>
     <div class="chips" id="filter-chips">
       <div class="menu-wrap">
         <button class="chip chip-add" data-menu>{{ icon('add') }} Filter</button>

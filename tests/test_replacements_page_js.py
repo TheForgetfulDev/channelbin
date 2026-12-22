@@ -34,6 +34,7 @@ HARNESS = os.path.join(REPO, 'tests', 'support', 'replacements_page.mjs')
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
 _RESULT = None
+_IDS = {}
 
 
 def _seed():
@@ -85,7 +86,7 @@ def _observe():
     tmp = tempfile.mkdtemp(prefix='replacements_page_js_')
     try:
         with t.app.app_context():
-            _seed()
+            _IDS.update(_seed())
         resp = t.app.test_client().get('/channels/replacements')
         if resp.status_code != 200:
             raise AssertionError(f'/channels/replacements answered {resp.status_code}')
@@ -189,6 +190,50 @@ class ReplacementsTableTests(unittest.TestCase):
         self.assertEqual(len(v['calls']), 1)
         self.assertEqual(len(v['calls'][0]['body']['pairs']), 1)
         self.assertEqual(len(v['after']['rows']), 3)
+
+
+class RemoveFromGroupTests(unittest.TestCase):
+    """A channel nothing replaces can be taken out of its groups from here, through each
+    group's own remove route, so the group's guard still asks (dev/changelog/2201)."""
+
+    def _view(self, name):
+        v = _observe()[name]
+        if 'error' in v:
+            self.fail(v['error'])
+        return v
+
+    def test_the_bulk_bar_offers_it(self):
+        v = self._view('remove_no_match')
+        self.assertEqual(v['label'], 'Remove from group')
+        self.assertIn('1 channel will leave "Sports"', v['dialog'])
+        self.assertIn('Delete missing channels', v['dialog'])
+
+    def test_it_goes_through_the_groups_remove_route(self):
+        v = self._view('remove_no_match')
+        ids = _IDS
+        self.assertEqual(len(v['calls']), 1)
+        self.assertRegex(v['calls'][0]['url'], r'^/api/channel-groups/\d+/members/remove$')
+        self.assertEqual(v['calls'][0]['body'], {'channel_ids': [ids['cnn']]})
+
+    def test_the_channel_leaves_the_list_and_the_menus_count(self):
+        v = self._view('remove_no_match')
+        self.assertNotIn('CNN', [r['old'] for r in v['after']['rows']])
+        self.assertEqual(v['nav'], '3')
+        self.assertIn('Removed 1 channel from 1 group', v['toast'] or '')
+
+    def test_the_groups_guard_asks_first_and_is_answered(self):
+        v = self._view('remove_asks_first')
+        self.assertIn('would have no channel left to record from', v['second'])
+        self.assertIn('2 scheduled recordings are cancelled', v['second'])
+        self.assertEqual([c['body'].get('confirm') for c in v['calls']], [None, True])
+        self.assertNotIn('CNN', [r['old'] for r in v['after']['rows']])
+
+    def test_a_ticked_channel_with_a_match_is_passed_over_and_named(self):
+        v = self._view('remove_passes_over_a_match')
+        self.assertIn('1 other ticked channel is left as it is', v['dialog'])
+        self.assertEqual([c['body'] for c in v['calls']], [{'channel_ids': [_IDS['cnn']]}])
+        self.assertIn('ESPN', [r['old'] for r in v['after']['rows']])
+        self.assertIn('1 other ticked channel left as it was', v['toast'] or '')
 
 
 if __name__ == '__main__':

@@ -327,7 +327,7 @@ class MemberListMarkupTests(unittest.TestCase):
         event-ordering interaction that jsdom cannot reproduce, and it was found in a real
         browser. It guards the selector against being trimmed back, and nothing more."""
         js = _read('static/js/group-detail.js')
-        self.assertIn("closest('a, button, input, label.switch')", js)
+        self.assertIn("closest('a, button, input, label.switch, .pick-cell')", js)
 
     def test_a_full_width_phone_search_needs_its_parent_to_stretch(self):
         """`.card-head-actions .search-wrap { width: 100% }` resolved against a
@@ -769,19 +769,14 @@ class FloatingFormatRenderingTests(unittest.TestCase):
         self.assertIn('!WARN.format_override', fn)
         self.assertIn('WARN.is_source', fn)
 
-    def test_no_red_banner_fires_for_a_floating_reference(self):
-        """§16.2: the banners "clear on their own once the group is set up cleanly", and a
-        group assembled from every FS1 feed a provider carries is already clean - §7 calls
-        that the default shape of a new group. A banner it could never satisfy would be
-        crying wolf. Since dev/changelog/925 the region fires only for a hand-pinned format,
-        and the `unmanaged` branch is gone."""
+    def test_there_is_no_mixed_format_banner(self):
+        """A group of several formats is the default shape of a group (§7), and the override
+        banner already says when the pinned format leaves nothing to record from, so the mixed
+        banner only said what the Format column shows (dev/changelog/2199)."""
         js = _read('static/js/group-detail.js')
-        banners = js[js.index('function renderBanners()'):js.index('function muteWarning(')]
-        mixed = banners[banners.index('let mixed ='):banners.index("set('gd-format-banner'")]
-        self.assertIn('WARN.format_warns && n', mixed)
-        self.assertNotIn('format_spans', mixed)
-        self.assertNotIn('manages_format', mixed)
-        self.assertNotIn('floatingMismatch', mixed)
+        self.assertNotIn('gd-format-banner', js)
+        self.assertNotIn('Mixed video format', js)
+        self.assertNotIn('gd-format-banner', _read('templates/channels/group_detail.html'))
 
     def test_the_chip_states_how_many_members_match(self):
         """The rows dim one at a time and a group this size is scrolled, so without the
@@ -820,21 +815,21 @@ class WarningMuteTests(unittest.TestCase):
         """"Hide this warning" must not be a one-way door - Settings > Warnings is the
         re-entry point, and it posts through this same route."""
         self.assertEqual(self._muted(), [])
-        r = self._post({'format': False})
+        r = self._post({'unmonitored': False})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.get_json()['muted'], ['format'])
-        self.assertEqual(self._muted(), ['format'])
+        self.assertEqual(r.get_json()['muted'], ['unmonitored'])
+        self.assertEqual(self._muted(), ['unmonitored'])
 
-        r = self._post({'format': True})
+        r = self._post({'unmonitored': True})
         self.assertEqual(r.get_json()['muted'], [])
         self.assertEqual(self._muted(), [])
 
     def test_a_kind_not_sent_is_left_alone(self):
         """The banner's own Hide button posts a single-entry map. Treating an absent kind
         as re-armed would let hiding one warning silently un-hide another."""
-        self._post({'format': False, 'epg': False})
+        self._post({'unmonitored': False, 'epg': False})
         self._post({'override': False})
-        self.assertEqual(self._muted(), ['format', 'epg', 'override'])
+        self.assertEqual(self._muted(), ['epg', 'override', 'unmonitored'])
 
     def test_the_value_is_what_the_user_sees_not_what_is_stored(self):
         """The switch reads "shown"; the column stores "muted". The flip happens in the
@@ -853,9 +848,9 @@ class WarningMuteTests(unittest.TestCase):
         silenced it and when. A no-op writes nothing - a switch that did not move is not
         something that happened."""
         from app.database import GROUP_WARNING_MUTED
-        self._post({'format': False})
-        self._post({'format': False})       # no-op
-        self._post({'format': True})
+        self._post({'unmonitored': False})
+        self._post({'unmonitored': False})       # no-op
+        self._post({'unmonitored': True})
         with self.app.app_context():
             evs = (ChannelGroupEvent.query
                    .filter_by(group_id=self.gid, event_type=GROUP_WARNING_MUTED)
@@ -868,7 +863,7 @@ class WarningMuteTests(unittest.TestCase):
         """It is a column, not a UserPref keyed on group id - so teardown is free rather
         than something delete_group has to remember (CLAUDE.md teardown rule)."""
         from app.database import ChannelGroup
-        self._post({'format': False})
+        self._post({'unmonitored': False})
         r = self.client.post(f'/api/channel-groups/{self.gid}/delete')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         with self.app.app_context():
@@ -918,11 +913,27 @@ class StrategyControlMarkupTests(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def test_the_page_carries_all_five_banner_regions(self):
+    def test_the_page_carries_every_banner_region(self):
         html = self.client.get(f'/channel-groups/{self.gid}').get_data(as_text=True)
-        for region in ('gd-banner-explainer', 'gd-format-banner', 'gd-override-banner',
+        for region in ('gd-banner-explainer', 'gd-override-banner',
                        'gd-epg-banner', 'gd-nowinner-banner'):
             self.assertIn(f'id="{region}"', html)
+
+    def test_saved_filters_are_offered_from_the_one_list(self):
+        """A group's page offers the filters saved on any group's page, from one user pref,
+        the way Recordings does (dev/changelog/2199)."""
+        import json
+        from app.database import UserPref
+        with self.app.app_context():
+            db.session.add(UserPref(key='group_saved_filters',
+                                    value=json.dumps([{'name': 'Recording', 'sel': {'rec': ['on']}}])))
+            db.session.commit()
+        html = self.client.get(f'/channel-groups/{self.gid}').get_data(as_text=True)
+        self.assertIn('id="gd-saved-chip"', html)
+        boot = html[html.index('id="gd-saved-filters">') + len('id="gd-saved-filters">'):]
+        boot = json.loads(boot[:boot.index('</script>')])
+        self.assertEqual(boot['key'], 'group_saved_filters')
+        self.assertEqual(boot['list'][0]['name'], 'Recording')
 
     def test_banner_regions_start_empty(self):
         """Server-rendered initial state must equal the "nothing active" state. The gating
@@ -930,7 +941,6 @@ class StrategyControlMarkupTests(unittest.TestCase):
         the moment a switch is clicked."""
         html = self.client.get(f'/channel-groups/{self.gid}').get_data(as_text=True)
         self.assertIn('id="gd-banner-explainer" style="display:none;"></div>', html)
-        self.assertIn('id="gd-format-banner" style="display:none;"></div>', html)
         self.assertIn('id="gd-nowinner-banner" style="display:none;"></div>', html)
 
     def test_the_explainer_sits_above_the_stack_it_explains(self):
@@ -939,7 +949,7 @@ class StrategyControlMarkupTests(unittest.TestCase):
         group-model-rebuild-review finding that it was appended into three banners at
         once (dev/changelog/850)."""
         html = self.client.get(f'/channel-groups/{self.gid}').get_data(as_text=True)
-        self.assertLess(html.index('id="gd-banner-explainer"'), html.index('id="gd-format-banner"'))
+        self.assertLess(html.index('id="gd-banner-explainer"'), html.index('id="gd-override-banner"'))
         js = _read('static/js/group-detail.js')
         fn = js[js.index('function renderBanners()'):js.index('function muteWarning(')]
         self.assertEqual(fn.count('bannerNote()'), 1,
@@ -1044,8 +1054,8 @@ class StrategyControlMarkupTests(unittest.TestCase):
         invisible-UI bugs. `.cg-auto-details` had callers in two shipped JS files and a
         rule in none."""
         css = _read('static/css/style.css')
-        for cls in ('.b-running', '.gd-strategy-help', '.gd-bannote', '.gd-ban-acts',
-                    '.gd-epg-list', '.cg-auto-details'):
+        for cls in ('.b-running', '.gd-strategy-help', '.gd-bannote', '.notice-banner-acts',
+                    '.cg-auto-details'):
             self.assertIn(f'{cls} ', css, f'{cls} is used but has no rule')
 
 
@@ -1261,7 +1271,7 @@ class GroupPageLayoutTests(unittest.TestCase):
 
     def test_the_groups_warnings_sit_under_its_header_and_above_its_tabs(self):
         head = self.tpl.index('{% call m.page_head(')
-        banner = self.tpl.index('id="gd-format-banner"')
+        banner = self.tpl.index('id="gd-override-banner"')
         tabs = self.tpl.index('id="gd-tabs"')
         self.assertLess(head, banner)
         self.assertLess(banner, tabs)
@@ -1363,10 +1373,11 @@ class GroupPageLayoutTests(unittest.TestCase):
         self.assertIn('PICKABLE_FIELDS()', fields)
         self.assertIn('fieldOn(k)', fields)
 
-    def test_leaving_selection_mode_clears_the_selection(self):
-        self.assertIn('if (!on) selected.clear();', self._fn('  function setSelecting(on) {', '\n  }\n'))
-        lead = self._fn('  function leadCell(', '\n  }\n')
-        self.assertIn('selecting &&', lead)
+    def test_there_is_no_select_mode(self):
+        """The tick box is always there on a computer and on a phone; a Select chip that had
+        to be pressed first was one more step to a bulk action (dev/changelog/2199)."""
+        self.assertNotIn('setSelecting', self.js)
+        self.assertNotIn('gd-chip-select', self.card)
 
     def test_the_breakpoint_is_util_jss_one_media_query(self):
         self.assertNotIn('matchMedia(', self.js)
@@ -1384,10 +1395,12 @@ class GroupPageLayoutTests(unittest.TestCase):
         self.assertNotIn('b-concat', badge_fn)
         self.assertIn('streamStatusBadge(st)', self._fn('  function chipsCell(st) {', '\n  }\n'))
 
-    def test_the_quick_chips_filter_the_list(self):
-        """The chips are counted and drawn from QUICK, and the list asks the same one: a chip
-        that lit up and filtered nothing would say a filter is on when none is."""
-        self.assertIn('quickMatch(st) &&', self._fn('  function visibleStreams() {', '\n  }\n'))
+    def test_a_big_number_filters_through_plus_filter(self):
+        """No chip row of its own: a big number puts one filter on + Filter, where it shows
+        as a chip and comes off like any other (dev/changelog/2199)."""
+        self.assertNotIn('quickMatch', self.js)
+        self.assertNotIn('gd-quick', self.card)
+        self.assertIn('filterBar.toggle(', self._fn('  function showFromTile(', '\n  }\n'))
 
 
 class RunProgressCountsTests(unittest.TestCase):

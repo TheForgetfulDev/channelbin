@@ -763,7 +763,7 @@
     const fact = (k, v) => `<div class="pc-only pc-fact"><span class="pc-fact-k">${k}</span>${v}</div>`;
     const open = STATE.open.has(c.channel_id);
     return `<tr data-channel="${c.channel_id}" class="${sel ? 'is-sel' : ''}">
-      <td class="em-ck pc-lead"><input type="checkbox" data-act="sel" data-cid="${c.channel_id}"${sel ? ' checked' : ''} aria-label="Select ${escHtml(c.name || '')}"></td>
+      <td class="em-ck pc-lead pick-cell"><input type="checkbox" autocomplete="off" data-act="sel" data-cid="${c.channel_id}"${sel ? ' checked' : ''} aria-label="Select ${escHtml(c.name || '')}"></td>
       <td class="pc-main"><button type="button" class="em-link" data-act="peek" data-cid="${c.channel_id}" aria-expanded="${open}">${icon(open ? 'expand' : 'forward')} ${escHtml(c.name || '')}</button>
         ${fact('Guide from', from)}${fact('Best here', best)}</td>
       <td>${from}</td>

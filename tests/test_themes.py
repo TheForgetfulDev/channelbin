@@ -138,11 +138,48 @@ class MapTests(unittest.TestCase):
                          ('#2e3440', '#3b4252', '#3f4758', '#81a1c1', 'rgba(163,190,140,0.15)'))
 
     def test_an_accent_replaces_only_the_accent(self):
+        """The accent's shades and the surface worked out from it (lift()) move; nothing else."""
         base = themes.tokens_for(themes.default_choice(), themes.LIGHT_ID)
         accent = themes.tokens_for({**themes.default_choice(), 'accent': '#ec4899'}, themes.LIGHT_ID)
         changed = {k for k in base if base[k] != accent[k]}
         self.assertTrue(changed)
-        self.assertTrue(all(k.startswith('accent') for k in changed), changed)
+        self.assertTrue(all(k.startswith('accent') or k in ('bg-over', 'over-edge') for k in changed), changed)
+
+
+def _every_theme():
+    sets = {'dark': themes.tokens_for(themes.default_choice(), themes.DARK),
+            'light': themes.tokens_for(themes.default_choice(), themes.LIGHT_ID),
+            'own': themes.derive(themes.synth(themes.own_default())),
+            'dark + pink accent': themes.tokens_for({**themes.default_choice(), 'accent': '#ec4899'},
+                                                    themes.DARK)}
+    sets.update({s['id']: themes.derive(s['palette']) for s in themes.shipped_schemes()})
+    return sets
+
+
+class OverSurfaceTests(unittest.TestCase):
+    """What opens over a page (a sheet, a menu, a dialog, a chip's list) stands out from the page
+    under it in every theme, not only the two drawn by hand (dev/changelog/2195)."""
+
+    def test_the_surface_is_apart_from_the_page_a_card_and_a_band_in_every_theme(self):
+        for name, T in _every_theme().items():
+            with self.subTest(theme=name):
+                over = T['bg-over']
+                for ground in ('bg0', 'bg1', 'bg2'):
+                    self.assertGreaterEqual(themes._apart(over, themes.resolve(T, ground)),
+                                            themes._LIFT_APART, f'--bg-over {over} against --{ground}')
+
+    def test_the_hand_drawn_values_are_the_maps(self):
+        """style.css's navy value and ChannelBin Light's are what lift() works out, so a change
+        to the rule cannot leave the default look behind."""
+        for T in (dict(themes.navy_tokens()), dict(themes.LIGHT)):
+            lifted = themes.lift(dict(T))
+            self.assertEqual((T['bg-over'], T['over-edge']), (lifted['bg-over'], lifted['over-edge']))
+
+    def test_an_accent_moves_the_surface_with_it(self):
+        base = themes.tokens_for(themes.default_choice(), themes.DARK)
+        pink = themes.tokens_for({**themes.default_choice(), 'accent': '#ec4899'}, themes.DARK)
+        self.assertNotEqual(base['bg-over'], pink['bg-over'])
+        self.assertEqual(pink['over-edge'], themes.mix(pink['border'], '#ec4899', 0.5))
 
 
 class CssTests(unittest.TestCase):

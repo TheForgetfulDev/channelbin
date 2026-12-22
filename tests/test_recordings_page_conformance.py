@@ -135,10 +135,9 @@ class RecordingsPageTests(unittest.TestCase):
         card = self.html.split('class="card band-list rec-card"', 1)[1]
         bar = card.split('<div class="table-scroll" id="rec-list">', 1)[0]
         self.assertIn('placeholder="Find a recording, channel or group"', bar)
-        chips = re.findall(r'data-quick="(\w+)"[^>]*>([^<]*)<span class="chip-n">(\d+)</span>', bar)
-        self.assertEqual([(k, w.strip(), n) for k, w, n in chips], [
-            ('all', 'All', '6'), ('now', 'Now', '1'), ('upcoming', 'Upcoming', '1'),
-            ('done', 'Finished', '2'), ('problem', 'Failed or cancelled', '2')])
+        # + Filter is the one way to filter: no chip row of its own (dev/changelog/2200).
+        self.assertNotIn('data-quick=', bar)
+        self.assertNotIn('rec-quick', bar)
         self.assertIn('class="chip chip-add" data-menu', bar)
         self.assertIn('id="saved-filters-chip"', bar)
         self.assertIn('id="rec-sort-btn"', bar)

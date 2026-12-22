@@ -381,6 +381,34 @@ class MissingDeletePreviewRouteTests(unittest.TestCase):
         # show up in the preview in any form (not eligible, not blocked).
         self.assertNotIn(outside_ch.id, [c['id'] for c in data['blocked_inuse']])
 
+    def test_see_them_in_search_lists_the_batch_hidden_ones_included(self):
+        """The dialog's See them in Search link is the Channels search for Status Removed in
+        the dialog's scope, with hidden channels shown, since the sweep takes those too: what
+        it counts is what the link lists (dev/changelog/2202)."""
+        from urllib.parse import urlsplit
+        shown = _missing_channel(self.account, 1, name='GoneShown', days_gone=10)
+        hidden = _missing_channel(self.account, 2, name='GoneHidden', days_gone=10, hidden=True)
+        other = seed.make_account(name='Acct B')
+        elsewhere = _missing_channel(other, 3, name='GoneElsewhere', days_gone=10)
+        db.session.commit()
+        data = self.t.client.get(
+            f'/api/channels/missing-delete-preview?account_id={self.account.id}').get_json()
+        url = urlsplit(data['search_url'])
+        self.assertEqual(url.path, '/channels')
+        found = self.t.client.get(f'/api/channels/search?{url.query}').get_json()
+        names = {r['name'] for r in found['rows']}
+        self.assertEqual(names, {shown.name, hidden.name})
+        self.assertNotIn(elsewhere.name, names)
+
+    def test_the_dialog_offers_the_link_and_spaces_its_parts(self):
+        """dev/docs/BUGS.md 2026-12-22: the reset left the count's list flush left and a
+        notice touching the sentence above it."""
+        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'static', 'js', 'missing-modal.js'), encoding='utf-8').read()
+        self.assertIn('<div class="mm-stack">', js)
+        self.assertIn('<ul class="confirm-list">${buckets}</ul>', js)
+        self.assertIn('data.search_url', js)
+
 
 class SearchPageMissingCountTests(unittest.TestCase):
     """dev/docs/BUGS.md 2026-12-06 @ 10:49:05 AM: the Search Channels page shell counted the

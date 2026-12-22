@@ -700,6 +700,92 @@ function hasSelectionIn(el) {
   return false;
 }
 
+/* ── Ticking rows (dev/changelog/2198) ───────────────────────────────────
+   A list whose rows start with a checkbox and then a channel's logo marks the checkbox's cell
+   `.pick-cell`. Then, on every such list at once:
+   - a click anywhere in the cell ticks the row, not only on the small box;
+   - a shift-click ticks (or unticks) every row between the last one ticked and this one, to
+     this one's state. Each box in the range is clicked in turn, so the page's own handler sees
+     every one as if a person had ticked it, and a page that redraws its rows on a tick keeps
+     working: the boxes are found again by their place in the list each time.
+   The list is the cell's closest `[data-pick-list]`, else its table or row container.
+   A tick box drawn by a script carries autocomplete="off": on Back the browser otherwise puts
+   back the ticks it saw by their place in the form, which is another row once the list is drawn
+   again, while pickMemory restores them by channel. */
+let _pickAnchor = null;    // { list, index } of the last box ticked by hand
+let _pickRanging = false;
+function _pickListOf(cell) {
+  return cell.closest('[data-pick-list]') || cell.closest('tbody') || cell.closest('table')
+    || (cell.parentElement && cell.parentElement.parentElement);
+}
+function _pickBoxes(list) {
+  return Array.from(list.querySelectorAll('.pick-cell input[type="checkbox"]'));
+}
+document.addEventListener('click', (e) => {
+  const cell = e.target.closest && e.target.closest('.pick-cell');
+  if (!cell || _pickRanging) return;
+  const box = cell.querySelector('input[type="checkbox"]');
+  if (!box || box.disabled) return;
+  if (e.target !== box) {
+    // A label already ticks its own box; anything else in the cell passes the click on.
+    if (e.target.closest('label, a, button')) return;
+    e.preventDefault();
+    box.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: e.shiftKey }));
+    return;
+  }
+  const list = _pickListOf(cell);
+  const index = _pickBoxes(list).indexOf(box);
+  if (e.shiftKey && _pickAnchor && _pickAnchor.list === list && _pickAnchor.index !== index) {
+    const want = box.checked;
+    const [lo, hi] = _pickAnchor.index < index ? [_pickAnchor.index, index] : [index, _pickAnchor.index];
+    // After this click's own change event: a page that redraws its rows on that change would
+    // otherwise be handed a box the range had already replaced, and lose this row's tick.
+    setTimeout(() => {
+      _pickRanging = true;
+      try {
+        for (let i = lo; i <= hi; i++) {
+          if (i === index) continue;
+          const b = _pickBoxes(list)[i];
+          if (b && !b.disabled && b.checked !== want) b.click();
+        }
+      } finally {
+        _pickRanging = false;
+      }
+    }, 0);
+  }
+  _pickAnchor = { list, index };
+});
+
+/* What a person ticked on a list, kept for this tab while they go to a channel and come Back:
+   the page is built again from the server, so the ticks would otherwise be lost. It is read
+   only on a Back or Forward to the page; any other arrival starts with nothing ticked and
+   forgets what was kept. `name` tells two lists on one page apart. Values must be JSON. */
+function pickMemory(name) {
+  const key = `picks:${location.pathname}:${name}`;
+  const nav = performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+  const back = !!nav && nav.type === 'back_forward';
+  return {
+    restore() {
+      try {
+        if (!back) { sessionStorage.removeItem(key); return null; }
+        return JSON.parse(sessionStorage.getItem(key) || 'null');
+      } catch (err) {
+        // Storage turned off or the value unreadable: nothing is restored.
+        console.warn('pickMemory: could not read the kept selection', err);
+        return null;
+      }
+    },
+    save(value) {
+      try {
+        sessionStorage.setItem(key, JSON.stringify(value));
+      } catch (err) {
+        // Storage full or turned off: the selection just is not kept across Back.
+        console.warn('pickMemory: could not keep the selection', err);
+      }
+    },
+  };
+}
+
 // A row, tile or label that navigates on click is not a link, so the browser gives it none of
 // a link's modifiers: without this, Ctrl/Cmd/Shift-click and middle-click all replaced the
 // current page (dev/changelog/996). `followHref` is the one place a click-driven navigation

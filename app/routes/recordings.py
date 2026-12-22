@@ -1667,20 +1667,21 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
 RECORDINGS_SAVED_FILTERS_PREF = 'recordings_saved_filters'
 
 
-def _saved_filters():
-    """The recordings list's saved filters as stored, or [] - never an exception.
+def read_saved_filters(key):
+    """A list page's saved filters as stored under `key`, or [] - never an exception.
 
     One /api/user-prefs row holds the whole list. It is user-written JSON, so a value that
     is not a list is treated as "nothing saved" rather than allowed to 500 the page it only
-    decorates; filter-bar.js skips any record inside it that is not shaped like one.
+    decorates; filter-bar.js skips any record inside it that is not shaped like one. Read by
+    the Recordings list and a channel group's page (dev/changelog/2199).
     """
     from ..database import UserPref
 
-    pref = db.session.get(UserPref, RECORDINGS_SAVED_FILTERS_PREF)
+    pref = db.session.get(UserPref, key)
     try:
         rows = json.loads(pref.value) if pref and pref.value else []
     except ValueError:
-        log.warning('Saved recordings-list filters are not valid JSON - ignoring them.')
+        log.warning('Saved filters %r are not valid JSON - ignoring them.', key)
         return []
     return rows if isinstance(rows, list) else []
 
@@ -1732,8 +1733,6 @@ def _list_bands(rows, now, tz):
         'done_note': f"{fmt_utils.fmt_bytes(sum(r['final_size'] for r in done))} recorded",
         'trouble': len(trouble),
         'days': LIST_STATS_DAYS,
-        'quick': {k: sum(1 for r in rows if r['quick'] == k)
-                  for k in ('now', 'upcoming', 'done', 'problem')},
     }
     return bands, stats
 
@@ -1784,7 +1783,7 @@ def index():
 
     pref = db.session.get(UserPref, 'recordings_columns')
     col_prefs = json.loads(pref.value) if pref and pref.value else None
-    saved_filters = {'key': RECORDINGS_SAVED_FILTERS_PREF, 'list': _saved_filters()}
+    saved_filters = {'key': RECORDINGS_SAVED_FILTERS_PREF, 'list': read_saved_filters(RECORDINGS_SAVED_FILTERS_PREF)}
     profiles = RecordingProfile.query.order_by(RecordingProfile.name).all()
 
     return render_template('index.html', bands=bands, stats=stats, total=len(rows),

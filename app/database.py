@@ -2968,13 +2968,14 @@ GROUP_FORMAT_STRATEGIES = (
 # chose and no setting asked for - the strategy could not pick a format, and a guide row has
 # nothing left to record from - so hiding either would hide the reason the group is not
 # doing what it looks like it does.
-GROUP_WARNING_FORMAT     = 'format'       # mixed formats, and its unmanaged sibling
+# 'format' was the mixed-formats banner, retired in dev/changelog/2199: a stored mute of it is
+# dropped on read like any kind outside the tuple, and its label stays for old timeline lines.
+GROUP_WARNING_FORMAT     = 'format'
 GROUP_WARNING_EPG        = 'epg'          # members carry different EPG ids (section 8)
 GROUP_WARNING_OVERRIDE   = 'override'     # no member matches the lock, so it is bypassed (15.2)
 GROUP_WARNING_UNMONITORED = 'unmonitored'  # no recurring health check covers these members
 
-GROUP_WARNING_KINDS = (GROUP_WARNING_FORMAT, GROUP_WARNING_EPG, GROUP_WARNING_OVERRIDE,
-                       GROUP_WARNING_UNMONITORED)
+GROUP_WARNING_KINDS = (GROUP_WARNING_EPG, GROUP_WARNING_OVERRIDE, GROUP_WARNING_UNMONITORED)
 
 
 class ChannelGroup(db.Model):

@@ -21,7 +21,7 @@ const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'repla
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
-function boot(group = null) {
+function boot(group = null, { askFirst = false } = {}) {
   const errors = [];
   const calls = [];
   const vc = new VirtualConsole();
@@ -41,6 +41,15 @@ function boot(group = null) {
   w.fetch = async (url, init = {}) => {
     const body = JSON.parse(init.body || '{}');
     calls.push({ url: String(url), body });
+    if (String(url).endsWith('/members/remove')) {
+      // A group's remove route: with askFirst, the group's guard asks before the last
+      // channel it records from leaves, as _invariant_gate does.
+      if (askFirst && !body.confirm) {
+        return reply(409, { error: 'This would leave the group with no member to record from.',
+                            confirm_required: { in_guide: true, scheduled_count: 2, losing: [] } });
+      }
+      return reply(200, { success: true, removed: body.channel_ids });
+    }
     return reply(200, { success: true, replaced: body.pairs.map((p) => ({ old_id: p.old_id, summary: 'done' })), skipped: [] });
   };
   w.matchMedia = (query) => ({ media: query, matches: false, addEventListener() {}, removeEventListener() {},
@@ -158,6 +167,62 @@ await record('group_start', async () => {
   const fox = Object.entries(boots.payload.groups).find(([, name]) => name === 'Fox')[0];
   const ctx = boot(fox);
   return { ...view(ctx), chips: $$(ctx, '#rs-table .active-filter').map(text) };
+});
+
+// Remove from group (dev/changelog/2201): the No match row leaves its group through the
+// group's own remove route, after a confirm.
+const confirmIn = (ctx) => {
+  const btns = $$(ctx, '.modal .modal-foot .btn');
+  return btns[btns.length - 1];
+};
+await record('remove_no_match', async () => {
+  const ctx = boot();
+  pick(ctx, 'state', 'No match');
+  click(ctx, $(ctx, '[data-pt-all]'));
+  click(ctx, $(ctx, '[data-pt-act="remove"]'));
+  await settle();
+  const dialog = text($$(ctx, '.modal .modal-body').pop());
+  const label = text(confirmIn(ctx));
+  click(ctx, confirmIn(ctx));
+  await settle();
+  const nav = $(ctx, '.nav-count-replacements');
+  return { dialog, label, calls: ctx.calls, toast: text($(ctx, '.toast')), nav: nav ? text(nav) : null,
+           after: view(ctx) };
+});
+
+// The group's guard asks first: a second confirm, then the same request with confirm.
+await record('remove_asks_first', async () => {
+  const ctx = boot(null, { askFirst: true });
+  const key = $$(ctx, '#rs-table tbody tr[data-key]').find((tr) => text(tr.querySelector('td.pc-main a')) === 'CNN').dataset.key;
+  const cb = $(ctx, `#rs-table tbody tr[data-key="${key}"] [data-pt-pick]`);
+  cb.checked = true;
+  cb.dispatchEvent(new ctx.w.Event('change', { bubbles: true }));
+  click(ctx, $(ctx, '[data-pt-act="remove"]'));
+  await settle();
+  const first = text($$(ctx, '.modal .modal-body').pop());
+  click(ctx, confirmIn(ctx));
+  await settle();
+  const second = text($$(ctx, '.modal .modal-body').pop());
+  click(ctx, confirmIn(ctx));
+  await settle();
+  return { first, second, calls: ctx.calls, after: view(ctx), toast: text($(ctx, '.toast')) };
+});
+
+// A ticked row with a match is passed over and named, as Accept selected passes over the rest.
+await record('remove_passes_over_a_match', async () => {
+  const ctx = boot();
+  ['CNN', 'ESPN'].forEach((name) => {
+    const key = $$(ctx, '#rs-table tbody tr[data-key]').find((tr) => text(tr.querySelector('td.pc-main a')) === name).dataset.key;
+    const cb = $(ctx, `#rs-table tbody tr[data-key="${key}"] [data-pt-pick]`);
+    cb.checked = true;
+    cb.dispatchEvent(new ctx.w.Event('change', { bubbles: true }));
+  });
+  click(ctx, $(ctx, '[data-pt-act="remove"]'));
+  await settle();
+  const dialog = text($$(ctx, '.modal .modal-body').pop());
+  click(ctx, confirmIn(ctx));
+  await settle();
+  return { dialog, calls: ctx.calls, after: view(ctx), toast: text($(ctx, '.toast')) };
 });
 
 process.stdout.write(JSON.stringify(out));

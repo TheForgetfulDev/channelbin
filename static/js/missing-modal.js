@@ -88,7 +88,7 @@ async function openMissingModal(opts) {
   const lead = n
     ? `<p>This will permanently delete <strong>${nf(n)}</strong> channel${n === 1 ? '' : 's'}${hiddenNote} `
       + `${scope}that ${n === 1 ? 'has' : 'have'} not appeared in a sync in a while:</p>`
-      + `<ul>${buckets}</ul>`
+      + `<ul class="confirm-list">${buckets}</ul>`
     : `<p>${escHtml(opts.emptyText || 'Nothing here can be deleted right now.')}</p>`;
   /* First, before the count: a channel with a replacement waiting loses its place in its
      groups and its health history with it, which Replace would have kept
@@ -112,9 +112,15 @@ async function openMissingModal(opts) {
     first += `<div class="notice notice-warn"><strong>${nf(g)}</strong> channel group ${g === 1 ? 'entry goes' : 'entries go'} with them: `
       + `no other account carries ${g === 1 ? 'that channel' : 'those channels'}.</div>`;
   }
-  body.innerHTML = first + lead + warn
-    + '<p class="text-muted small">Completed/failed/aborted recordings from these channels are kept '
-    + '(name-only); scheduled or in-progress recordings block that channel from this batch entirely.</p>';
+  /* The channels themselves, as rows: the Channels search for Status Removed in this scope
+     (dev/changelog/2202). Not offered for a selection, whose rows the person is looking at. */
+  const see = data.search_url && !(opts.deleteBody && opts.deleteBody.channel_ids) && (n || warn)
+    ? `<p><a href="${escHtml(data.search_url)}" target="_blank" rel="noopener">See them in Search ${icon('forward')}</a></p>` : '';
+  /* The body's parts are spaced as one stack: the page's reset leaves a <p> and a list with
+     no margin, so a notice sat flush under the text above it (dev/docs/BUGS.md 2026-12-22). */
+  body.innerHTML = `<div class="mm-stack">${first}${lead}${see}${warn}`
+    + '<p class="text-muted small">Completed, failed and cancelled recordings from these channels are kept '
+    + '(name only); a scheduled or running recording keeps its channel out of this batch.</p></div>';
   const foot = modal.querySelector('.modal-foot');
   if (!foot || !n) return;
   const del = document.createElement('button');
