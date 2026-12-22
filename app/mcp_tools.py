@@ -15,6 +15,7 @@ from typing import Callable
 
 from .database import WINDOW_OPEN_STATUSES, status_vocabularies
 from .fmt_utils import rec_status_label
+from .json_numbers import MAX_MAGNITUDE
 from .tz_utils import get_display_tz, get_display_tz_name, parse_local_to_utc, to_local
 from .url_utils import mask_account_urls_in_text
 
@@ -365,6 +366,8 @@ def _recording_story(arguments: dict) -> dict:
     rec_id = arguments.get('recording_id')
     if isinstance(rec_id, bool) or not isinstance(rec_id, int):
         raise ToolArgumentError('recording_id must be a whole number')
+    if abs(rec_id) > MAX_MAGNITUDE:
+        raise ToolArgumentError('recording_id is out of range')
     max_events = int_arg(arguments, 'max_events', STORY_EVENTS_DEFAULT, 2, STORY_EVENTS_MAX)
     rec = db.session.get(Recording, rec_id)
     if rec is None:
@@ -1072,6 +1075,8 @@ def _epg_findings(arguments: dict) -> dict:
     channel_id = arguments.get('channel_id')
     if channel_id is not None and (isinstance(channel_id, bool) or not isinstance(channel_id, int)):
         raise ToolArgumentError('channel_id must be a whole number')
+    if channel_id is not None and abs(channel_id) > MAX_MAGNITUDE:
+        raise ToolArgumentError('channel_id is out of range')
     cfg = load_config()
     fmt = _formatter()
     out = {'timezone': get_display_tz_name()}

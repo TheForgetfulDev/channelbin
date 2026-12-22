@@ -1443,8 +1443,10 @@ window.onScheduleSaved = () => window.location.reload();
       verb: 'Cancel recording', danger: true,
       // The row is deleted (it never captured anything), so - like delete - navigate
       // away rather than reload this same now-nonexistent recording's page.
-      run: () => jsonFetch(`/recordings/${RID}/cancel-json`, { method: 'POST' })
-        .then(() => { window.location = '/'; return null; }),  // nav-ok: redirect after deleting the recording
+      run: () => jsonFetch(`/recordings/${RID}/cancel-json`, {
+        method: 'POST',
+        body: JSON.stringify({ expect: statusVocab('REC_STATUS').SCHEDULED }),
+      }).then(() => { window.location = '/'; return null; }),  // nav-ok: redirect after deleting the recording
     },
     delete: {
       title: 'Delete recording',

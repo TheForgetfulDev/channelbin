@@ -889,7 +889,7 @@ class FilePlaybackRouteRefusalTests(_Live):
             (mp4, {'offset': 0}, 409, "browser's own player"),
             (ts, {'offset': -1}, 400, '0 or more'),
             (ts, {'offset': 'soon'}, 400, 'number of seconds'),
-            (ts, {'offset': float('inf')}, 400, '0 or more'),
+            (ts, {'offset': float('inf')}, 400, 'too large'),   # refused before the view (dev/changelog/2178)
             (ts, {'offset': 40}, 400, 'past the end of the recording (40s)'),
             (outside, {'offset': 0}, 403, 'outside the recording folder'),
         ]

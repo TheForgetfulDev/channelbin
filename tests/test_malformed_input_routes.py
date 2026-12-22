@@ -113,6 +113,86 @@ class NonObjectJsonBodyTests(_ClientCase):
         res = self.client.post(MCP_PATH, json=[{'jsonrpc': '2.0', 'method': 'ping', 'id': 1}])
         self.assertNotIn('JSON object', res.get_data(as_text=True))
 
+class OutOfRangeNumberBodyTests(_ClientCase):
+    """A JSON number `int()` or SQLite cannot take is a 400 in words on every route, not an
+    OverflowError and a 500 at the routes that read one (dev/docs/BUGS.md 2026-12-22 @ 10:49:06 AM ET)."""
+
+    BODIES = ('{"x": 1e999}', '{"x": -1e999}', '{"x": Infinity}', '{"x": NaN}',
+              '{"x": [1, {"y": 100000000000000000000}]}', '{"x": -100000000000000000000000000000}')
+    # Routes that read a number from the body: a setting, a recording's cancel, a group's members
+    # and an IPTV output login.
+    URLS = ('/api/settings/field', '/recordings/1/cancel-json',
+            '/api/channel-groups/1/members/remove', '/api/iptv-output/logins')
+
+    def _post(self, url, raw, content_type='application/json'):
+        return self.client.post(url, data=raw, content_type=content_type)
+
+    def test_each_body_is_a_400_that_says_which_problem(self):
+        for url in self.URLS:
+            for raw in self.BODIES:
+                res = self._post(url, raw)
+                self.assertEqual(res.status_code, 400, (url, raw))
+                self.assertIn('too large', res.get_json()['error'])
+
+    def test_a_body_sent_as_plain_text_is_checked_too(self):
+        # channel_tests reads its body with force=True, so the type header does not shield it.
+        res = self._post('/api/channel-tests/on-demand', '{"channel_ids": [1e999]}', 'text/plain')
+        self.assertEqual(res.status_code, 400, res.get_data(as_text=True))
+        self.assertIn('too large', res.get_json()['error'])
+
+    def test_a_plain_text_body_that_is_not_an_object_is_left_to_the_view(self):
+        # The check reads a plain-text body only for its numbers: a view that does not force
+        # its body must see none, as before, and not an array it then calls .get on.
+        for raw in ('[1]', '"s"', '7'):
+            for url in ('/api/readiness/run', '/api/settings/field'):
+                res = self._post(url, raw, 'text/plain')
+                self.assertLess(res.status_code, 500, (url, raw))
+
+    def test_a_view_that_forces_its_body_still_reads_a_plain_text_one(self):
+        from flask import jsonify, request
+
+        @self.t.app.post('/_echo-forced-body')
+        def echo():
+            return jsonify(request.get_json(force=True, silent=True) or {})
+
+        res = self._post('/_echo-forced-body', '{"channel_ids": [4, 5]}', 'text/plain')
+        self.assertEqual(res.get_json(), {'channel_ids': [4, 5]})
+
+    def test_a_body_nested_a_thousand_deep_is_a_400(self):
+        for content_type in ('application/json', 'text/plain'):
+            res = self._post('/api/iptv-output/logins', '[' * 100000, content_type)
+            self.assertEqual(res.status_code, 400, content_type)
+            self.assertIn('nested too deeply', res.get_json()['error'])
+
+    def test_the_limit_is_what_sqlite_stores(self):
+        for ok in ('{"x": 9223372036854775807}', '{"x": -9223372036854775807}', '{"x": 1.5}',
+                   '{"x": [0, -1, 2.5e10]}'):
+            res = self._post('/api/iptv-output/logins', ok)
+            self.assertNotIn('too large', (res.get_json() or {}).get('error', ''), ok)
+        res = self._post('/api/iptv-output/logins', '{"x": 9223372036854775808}')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('too large', res.get_json()['error'])
+
+    def test_every_route_that_changes_something_refuses_it_before_the_view_runs(self):
+        from app.routes.ai_mcp import mcp_bp
+        offenders = []
+        swept = 0
+        for rule in self.t.app.url_map.iter_rules():
+            methods = (rule.methods or set()) & {'POST', 'PUT', 'PATCH', 'DELETE'}
+            if not methods or rule.endpoint.split('.')[0] == mcp_bp.name:
+                continue
+            values = {a: (1 if type(c).__name__ == 'IntegerConverter' else 'x')
+                      for a, c in rule._converters.items()}
+            path = rule.build(values, append_unknown=False)[1]
+            swept += 1
+            res = self.client.open(path, method=sorted(methods)[0], data='{"x": 1e999}',
+                                   content_type='application/json')
+            if res.status_code != 400 or 'too large' not in (res.get_json(silent=True) or {}).get('error', ''):
+                offenders.append(f'{sorted(methods)[0]} {path} -> {res.status_code}')
+        self.assertGreater(swept, 100, 'the sweep reached too few routes to prove anything')
+        self.assertEqual(offenders, [])
+
+
 class WrongTypedFieldTests(_ClientCase):
     """A field of the wrong JSON type is a 400, never a 500 or a silent yes
     (dev/docs/BUGS.md 2026-12-06)."""

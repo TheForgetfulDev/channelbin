@@ -420,6 +420,7 @@
       body: (name) => `"${escHtml(name)}" will be removed.`,
       verb: 'Cancel recording',
       url: (id) => `/recordings/${id}/cancel-json`,
+      payload: () => ({ expect: statusVocab('REC_STATUS').SCHEDULED }),
     },
     delete: {
       title: 'Delete recording',
