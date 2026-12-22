@@ -756,6 +756,7 @@ def _build_channel_timeline(channel_id):
                             CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
                             CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION)
 
+    from ..event_channels import game_words
     from ..output_feed_view import channel_plays
     from ..stream_outcome import SCOPE_SHORT, SCOPE_WORDS
 
@@ -773,9 +774,12 @@ def _build_channel_timeline(channel_id):
         CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION: SOURCE_PLAY_CLEAN,
     }
     entries = []
-    for t in ChannelTest.query.filter_by(channel_id=channel_id).all():
+    tests = ChannelTest.query.filter_by(channel_id=channel_id).all()
+    before_game = game_words(tests)
+    for t in tests:
         entries.append({
             'kind': 'test', 'ts': t.test_started_at, 'obj': t,
+            'before_game': before_game.get(t.id),
             'quality_breakdown': json.loads(t.quality_breakdown) if t.quality_breakdown else None,
             'blend_breakdown': json.loads(t.blend_breakdown) if t.blend_breakdown else None,
             'excluded': (SOURCE_TEST, t.id) in excluded,
@@ -1554,6 +1558,7 @@ def channel_detail(channel_id):
     # How many step-backs are available and what the next one would leave the score at -
     # both promised in the confirm dialogs, so both come from the same replay that will run
     # (app/health_recompute.py). A fixed handful of queries, none of them per row.
+    from ..event_channels import game_words
     from ..health_recompute import excluded_keys, rollback_preview, SOURCE_TEST
     health_rollback = rollback_preview(channel, cfg)
     # Test History marks a rolled-back test the way the Activity Timeline does, or a test
@@ -1633,6 +1638,7 @@ def channel_detail(channel_id):
         final_health_score=final_health_score,
         health_rollback=health_rollback,
         excluded_test_ids=excluded_test_ids,
+        before_game_words=game_words(test_history),
         pace_realtime_default=bool(cfg.get('ffmpeg', {}).get('pace_realtime', False)),
         recording_observations=recording_observations,
         recordings_view=recordings_view,

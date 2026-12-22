@@ -305,10 +305,13 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
     obs: List[Observation] = []
 
     # A test that was never blended (CANCELLED, or still running) carries no quality_score,
-    # which is exactly the "this one never counted" marker - see score_test_quality.
+    # which is exactly the "this one never counted" marker - see score_test_quality. A test
+    # kept out from the start (not_counted, dev/changelog/2203) is no observation either: one
+    # from before that rule still carries the quality it was blended with.
     tests = (ChannelTest.query
              .filter(ChannelTest.channel_id.in_(ids),
-                     ChannelTest.quality_score.isnot(None))
+                     ChannelTest.quality_score.isnot(None),
+                     ChannelTest.not_counted.is_(None))
              .all())
     for t in tests:
         breakdown = _loads(t.blend_breakdown)
@@ -443,7 +446,8 @@ def recompute_failure_streak(channel_id, excluded=None):
         excluded = excluded_keys(channel_id, chain)
     tests = (ChannelTest.query
              .filter(ChannelTest.channel_id.in_([channel_id] + list(cutoffs) + sorted(copies)),
-                     ChannelTest.quality_score.isnot(None))
+                     ChannelTest.quality_score.isnot(None),
+                     ChannelTest.not_counted.is_(None))
              .order_by(ChannelTest.test_started_at.desc(), ChannelTest.id.desc())
              .all())
     streak = 0
@@ -889,6 +893,13 @@ def _replay_and_note(channel, cfg, reason: str) -> bool:
         return False
     _note_recompute(channel, reason, before, score, count, samples_before, dropped)
     return True
+
+
+def replay_and_note(channel, cfg, reason: str) -> bool:
+    """_replay_and_note() for a module that changed which of a channel's observations count
+    without going through this one (event_channels.replay_marked()). Mutates and adds; does NOT
+    commit."""
+    return _replay_and_note(channel, cfg, reason)
 
 
 def _note_recompute(channel, reason, before, score, count, samples_before, dropped=0):

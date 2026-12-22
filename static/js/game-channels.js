@@ -390,7 +390,7 @@ async function openGameCheck(eventId) {
     return `<option value="${v}"${v === st.profile ? ' selected' : ''}>${escHtml(p.name)}</option>`;
   }).join('');
   body.innerHTML =
-    `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not.</div>` +
+    `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not, except an event or team channel that is not on yet before the ${escHtml(one)} starts: that failure is kept on its history and not counted.</div>` +
     (reach.why
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
       : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} ${reach.at_start ? 'that carried' : 'carrying'} it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +

@@ -1158,7 +1158,8 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
             <td class="pc-chips">
               {% if running %}{{ m.status_badge('b-running', 'IN PROGRESS') }}
               {% else %}{{ m.status_badge(t | test_status_badge, t | test_status_label, tip=t.error_detail) }}{% endif %}
-              {% if t.id in excluded_test_ids %}{{ m.not_counted_badge(what='This health check') }}{% endif %}
+              {% if t.not_counted %}{{ m.before_game_badge(before_game_words.get(t.id)) }}
+              {% elif t.id in excluded_test_ids %}{{ m.not_counted_badge(what='This health check') }}{% endif %}
             </td>
             <td>{{ t_res }}</td>
             <td>{% if test_profiles.get(t.id) %}{{ t_profile }}{% else %}<span class="text-muted">--</span>{% endif %}</td>
@@ -1192,7 +1193,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
             </td>
             <td class="num text-muted small">{{ t_score }}</td>
             {#- Another copy's test moved that copy's lifetime score, which is what it recorded. -#}
-            <td class="num text-muted small">{% if copy and t.lifetime_score_after is not none %}<span class="tip-plain" data-tip="That copy's lifetime score.&#10;What {{ copy.account or copy.name }}'s copy scored right after this test. The test is about the stream, so it counted on this copy too.">{{ t_life }}</span>{% else %}{{ t_life }}{% endif %}</td>
+            <td class="num text-muted small">{% if copy and t.lifetime_score_after is not none and not t.not_counted %}<span class="tip-plain" data-tip="That copy's lifetime score.&#10;What {{ copy.account or copy.name }}'s copy scored right after this test. The test is about the stream, so it counted on this copy too.">{{ t_life }}</span>{% else %}{{ t_life }}{% endif %}</td>
             <td class="pc-menu num">
               {#- No delete while the check is still running against this row - the route refuses
                   it too (routes/channels.py::_deletable_test_or_error), nor of another channel's

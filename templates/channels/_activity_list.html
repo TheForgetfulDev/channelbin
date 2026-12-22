@@ -121,7 +121,8 @@
         {% if entry.scope %}<span class="tip" data-tip="{{ entry.scope.long }}.">about {{ entry.scope.short }}</span>{% endif %}
         {#- Rolled back past this observation: the row says so rather than disagree with the
             score in silence (app/health_recompute.py, dev/changelog/895). #}
-        {% if entry.excluded %}{{ am.not_counted_badge('Not counted') }}{% endif %}
+        {% if entry.kind == 'test' and entry.obj.not_counted %}{{ am.before_game_badge(entry.before_game) }}
+        {% elif entry.excluded %}{{ am.not_counted_badge('Not counted') }}{% endif %}
         {% if entry.correction_excluded and not entry.excluded %}{{ am.not_counted_badge('Correction not counted', "This recording's post-process quality correction", false) }}{% endif %}
       </div>
       {% if entry.channel_links %}

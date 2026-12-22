@@ -300,6 +300,14 @@
 {# A health observation the user rolled back by hand (app/health_recompute.py): the row stays,
    and says it no longer counts. `lifetime_note` is for a row that prints the lifetime score
    it produced when it ran, which the channel's score no longer matches. #}
+{#- A test kept out of the score from the start because an event or team channel was not on
+    yet before its game (app/event_channels.py, dev/changelog/2203). Not a rollback, so not
+    not_counted_badge's words. -#}
+{% macro before_game_badge(game=none) -%}
+<span class="badge b-warn tip-plain"
+      data-tip="Not counted: before its game.&#10;An event or team channel is usually dark until its game starts, so this failure before {{ game or 'its listed game' }} does not count toward the health score.">Not counted</span>
+{%- endmacro %}
+
 {% macro not_counted_badge(label='NOT COUNTED', what='This observation', lifetime_note=true) -%}
 <span class="badge b-warn tip-plain"
       data-tip="Rolled back by hand.&#10;{{ what }} no longer counts toward the channel's health score.{% if lifetime_note %} The lifetime figure beside it is what it produced when it ran.{% endif %}">{{ label }}</span>
