@@ -220,7 +220,7 @@
       e.stopPropagation();
       runAction(btn.dataset.act, prog, ch, btn);
     });
-    openSidePanel({ title: prog.title, body, onClose: () => { current = null; } });
+    openSidePanel({ title: prog.title, body, outsideCloses: true, onClose: () => { current = null; } });
     current = { prog, ch };
   }
 

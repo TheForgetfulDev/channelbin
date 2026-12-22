@@ -253,7 +253,7 @@ class SelectionBarTests(_Base):
         first-time user read a highlighted "Group selected" as the way to put a channel in
         the guide. Grouping keeps its place on the bar as an ordinary button."""
         html = self.client.get('/channels?q=fox').get_data(as_text=True)
-        bar = html[html.index('id="sel-bar"'):html.index('id="sel-guide-note"')]
+        bar = html[html.index('id="sel-bar"'):html.index('id="sel-note"')]
         primaries = [line for line in bar.splitlines() if 'btn-primary' in line]
         # The action context's own "+ Add Channels" is a different bar state - it is shown
         # only while adding to a named group and never alongside the selection actions.

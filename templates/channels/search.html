@@ -317,11 +317,8 @@
            channel-search.css (all actions stay real buttons, none behind a second tap)
            still holds for every selection that cannot use this one. #}
         <button class="btn btn-sm btn-danger" id="sel-delete" type="button" style="display:none">Delete missing (0)</button>
-        {# Why the guide action is disabled, when it is. Its own note rather than a
-           data-tip on the button: a disabled button fires no mouse events, so a tooltip
-           there would never open. Empty is the nothing-active state, and an empty
-           .sel-note is display:none, so this costs no gap when there is nothing to say. #}
-        <span class="sel-note" id="sel-guide-note"></span>
+        {# Empty is the nothing-active state, and an empty .sel-note is display:none, so this
+           costs no gap when there is nothing to say. #}
         <span class="sel-note" id="sel-note"></span>
       </div>
 

@@ -371,6 +371,21 @@ class OnePollChainTests(_Base, unittest.TestCase):
         self.assertTrue(self.obs['hasCard'])
 
 
+class StopThenStartTests(_Base, unittest.TestCase):
+    SCENARIO = 'stop_then_start'
+
+    def test_a_turn_was_waiting_when_the_widget_stopped(self):
+        """Without this the next test would pass on a chain that was not between turns."""
+        self.assertEqual(self.obs['waiting'], 1)
+
+    def test_a_stop_and_a_start_inside_the_delay_leave_one_chain(self):
+        """stopHealthCheckWidget() cleared the elapsed timer but not the pending 3-second turn,
+        so a stop and a start inside those 3 seconds ran the old turn beside the new chain
+        until the run ended (dev/changelog/2174). Counted as polls in flight at once."""
+        self.assertEqual(self.obs['chains'], 1)
+        self.assertEqual(self.obs['left'], 0, 'the stop takes its waiting turn with it')
+
+
 class RunChangesTests(_Base, unittest.TestCase):
     SCENARIO = 'run_changes'
 

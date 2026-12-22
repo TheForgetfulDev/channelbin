@@ -51,9 +51,9 @@ BG_KIND_EPG_SCAN = 'epg_scan'
 # twin), read here so the first paint is already the person's arrangement. The order below is
 # each column's own; the big numbers sit across the top.
 HOME_LAYOUT_PREF = 'home_layout'
-HOME_SECTIONS = ('stats', 'watching', 'recordings', 'timeline', 'accounts', 'health', 'chart')
-HOME_COLS = {'stats': 'top', 'watching': 'main', 'recordings': 'main', 'timeline': 'main',
-             'accounts': 'side', 'health': 'side', 'chart': 'side'}
+HOME_SECTIONS = ('stats', 'watching', 'recordings', 'chart', 'health', 'timeline', 'accounts')
+HOME_COLS = {'stats': 'top', 'watching': 'main', 'recordings': 'main', 'chart': 'main',
+             'health': 'main', 'timeline': 'main', 'accounts': 'side'}
 HOME_NAMES = {'stats': 'Big numbers', 'watching': 'Watching now', 'recordings': 'Recordings',
               'timeline': 'Timeline', 'accounts': 'Accounts', 'health': 'Health check',
               'chart': 'The last 14 days'}
@@ -62,8 +62,9 @@ HOME_FEED_SECTION = 'watching'
 
 # The Dashboard's layout before Home (one list for every device, {'order', 'on'}), read only to
 # carry the cards a person had hidden over to Home until they arrange Home themselves. The order
-# is not carried: Home starts on mockup 92's order (dev/changelog/1992). "live" and
-# "upcoming" are Home's one Recordings card, hidden only when both were.
+# is not carried: Home starts on its own default order (dev/changelog/1992, and the main
+# column's order since dev/changelog/2173). "live" and "upcoming" are Home's one Recordings
+# card, hidden only when both were.
 DASHBOARD_SECTIONS_PREF = 'dashboard_sections'
 _CARRIED = {'timeline': ('timeline',), 'watching': ('viewers',), 'accounts': ('accounts',),
             'health': ('health',), 'recordings': ('live', 'upcoming')}
@@ -129,7 +130,7 @@ def current_feed_watching(cfg=None) -> tuple:
 
 
 def _carried_layout():
-    """The layout Home starts on for a person who has not arranged it yet: mockup 92's order,
+    """The layout Home starts on for a person who has not arranged it yet: the default order,
     with the cards they had hidden on the Dashboard hidden (_CARRIED), or None when they never
     arranged the Dashboard either. Stored JSON a person's browser wrote, so a value of any
     other shape counts as never arranged."""

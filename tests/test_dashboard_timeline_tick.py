@@ -26,6 +26,7 @@ really rendered; every assertion lives here.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,13 +50,14 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 # as the code would pass whatever that source said.
 PX_PER_MIN_DESKTOP = 4
 
-_RESULT = None
+_RESULT = {}
 
 
-def _observe():
-    global _RESULT
-    if _RESULT is not None:
-        return _RESULT
+def _observe(zone=None):
+    """The harness's measurements, with the page's display timezone replaced by `zone` when
+    one is given (the server renders it into a meta tag the script reads)."""
+    if zone in _RESULT:
+        return _RESULT[zone]
     t = make_test_app()
     tmp = tempfile.mkdtemp(prefix='dashboard_timeline_js_')
     try:
@@ -72,14 +74,17 @@ def _observe():
                            start_time=far, stop_time=far + timedelta(hours=1))
             db.session.commit()
         html = t.app.test_client().get('/').get_data(as_text=True)
+        if zone:
+            html, n = re.subn(r'(<meta name="display-tz" content=")[^"]*(")', rf'\g<1>{zone}\g<2>', html)
+            assert n == 1, 'the page names its display timezone once'
         with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as f:
             f.write(html)
         proc = subprocess.run(['node', HARNESS, tmp, REPO],
                               capture_output=True, text=True, timeout=120, cwd=REPO)
         if proc.returncode != 0:
             raise AssertionError(f'harness failed:\n{proc.stderr[-4000:]}')
-        _RESULT = json.loads(proc.stdout)
-        return _RESULT
+        _RESULT[zone] = json.loads(proc.stdout)
+        return _RESULT[zone]
     finally:
         t.cleanup()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -198,6 +203,27 @@ class TimelineClockTests(unittest.TestCase):
             self.assertEqual([t.split('\n')[0] for t in after['tips']],
                              [t.split('\n')[0] for t in self.obs['initial']['tips']], key)
             self.assertEqual(after['counts'], self.obs['initial']['counts'], key)
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class TimelineHourTicksFollowTheDisplayZoneTests(unittest.TestCase):
+    """The ticks were cut at the browser's hour and labeled in the configured zone, so a zone a
+    half hour off the browser's read ":30" on every tick (dev/changelog/2174)."""
+
+    def test_every_tick_is_on_the_hour_in_a_half_hour_zone(self):
+        for zone in ('Asia/Kolkata', 'America/St_Johns', 'Asia/Kathmandu'):
+            obs = _observe(zone)
+            self.assertEqual(obs['errors'], [], zone)
+            labels = obs['initial']['tickLabels']
+            self.assertTrue(labels, zone)
+            for label in labels:
+                self.assertRegex(label, r':00(\s|$)', f'{zone}: {label!r}')
+
+    def test_ticks_stay_one_hour_apart(self):
+        lefts = _observe('Asia/Kolkata')['initial']['gridLefts']
+        gaps = {round(b - a, 1) for a, b in zip(lefts, lefts[1:])}
+        self.assertEqual(gaps, {PX_PER_MIN_DESKTOP * 60.0})
 
 
 if __name__ == '__main__':

@@ -90,6 +90,15 @@ class HomePageConformanceTests(unittest.TestCase):
         self.assertIn('id="h-customize"', self.html)
         self.assertIn('data-about-open aria-label="About Home"', self.html)
 
+    def test_the_status_chip_is_hidden_until_the_updates_stop(self):
+        """The Live chip read Live whenever the page was fine, on an app full of live TV. The
+        chip now renders hidden and dashboard.js shows it only after the stream has been down a
+        few seconds (dev/changelog/2173); what the page says about it must match."""
+        tag = re.search(r'<span[^>]*id="sse-status"[^>]*>', self.html).group(0)
+        self.assertIn(' hidden', tag)
+        self.assertNotIn('Live chip', self.html)
+        self.assertIn("Reconnecting chip appears in the page's header", self.html)
+
     def test_the_old_dashboard_is_gone(self):
         """The section heads with one jump-off each, the six-tile strip, the sortable row grid
         and the old Customize modal were the Dashboard's, all replaced by mockup 92's parts."""
@@ -206,7 +215,7 @@ class HomePageConformanceTests(unittest.TestCase):
         self.assertEqual('home_layout', boot['key'])
         main = re.search(r'data-layout-col="main">(.*?)<div class="lg-col" data-layout-col="side">',
                          self.html, re.S).group(1)
-        self.assertEqual(['watching', 'recordings', 'timeline'],
+        self.assertEqual(['watching', 'recordings', 'chart', 'health', 'timeline'],
                          re.findall(r'<section class="card[^"]*" id="h-[a-z]+" data-section="([a-z]+)"', main))
 
     def test_the_timeline_reads_its_own_data(self):
@@ -323,8 +332,8 @@ class CarriedLayoutTests(unittest.TestCase):
         self.assertEqual(['timeline'], layout['phone']['hidden'], 'the phone keeps the carried one')
         self.assertEqual('main', layout['at']['accounts'])
         # A card the stored order lacks goes back at its own place, as util.js puts it.
-        self.assertEqual(['stats', 'watching', 'accounts', 'timeline', 'recordings', 'health',
-                          'chart'], layout['desk']['order'])
+        self.assertEqual(['stats', 'watching', 'accounts', 'chart', 'health', 'timeline',
+                          'recordings'], layout['desk']['order'])
 
     def test_a_hidden_card_is_hidden_in_the_first_paint(self):
         with self.t.app.app_context():
@@ -432,12 +441,16 @@ class ChartCardTests(unittest.TestCase):
         m = re.search(rf'<div class="h-crow" data-row="{key}">.*?(?=<div class="h-crow)', card, re.S)
         return m.group(0) if m else None
 
-    def test_it_sits_in_the_side_column_and_customize_names_it(self):
+    def test_it_sits_in_the_main_column_and_customize_names_it(self):
+        """The last 14 days is in the main column, after Recordings (dev/changelog/2173)."""
         html = self._page()
         side = html.split('<div class="lg-col" data-layout-col="side">', 1)[1]
-        self.assertIn('id="h-chart"', side)
+        self.assertNotIn('id="h-chart"', side)
+        main = html.split('<div class="lg-col" data-layout-col="main">', 1)[1].split(
+            '<div class="lg-col" data-layout-col="side">', 1)[0]
+        self.assertIn('id="h-chart"', main)
         boot = json.loads(re.search(r'id="dash-layout">(.*?)</script>', html, re.S).group(1))
-        self.assertEqual('side', boot['cols']['chart'])
+        self.assertEqual('main', boot['cols']['chart'])
         self.assertEqual('The last 14 days', boot['names']['chart'])
         self.assertIn('js/account-stats.js', html, 'the columns have no tooltip without it')
 

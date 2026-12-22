@@ -1591,9 +1591,11 @@ function actionTilesHtml(items) {
 // page beside it stays live and a second open refills it rather than stacking another. One
 // panel at a time - opening it again runs the previous caller's onClose first. Deliberately
 // not in OVERLAY_SEL: it locks no scroll and holds no page refresh, so a caller whose page
-// re-renders under it keeps its contents current itself.
+// re-renders under it keeps its contents current itself. `outsideCloses` makes a click
+// anywhere outside the panel close it, as a dialog's backdrop does (the program chooser);
+// the default leaves the page beside it as live as ever (Search's rail panel).
 let _sidePanel = null;
-function openSidePanel({ title = '', body = '', onClose = null } = {}) {
+function openSidePanel({ title = '', body = '', onClose = null, outsideCloses = false } = {}) {
   if (_sidePanel) {
     const prev = _sidePanel.onClose;
     _sidePanel = null;
@@ -1619,7 +1621,7 @@ function openSidePanel({ title = '', body = '', onClose = null } = {}) {
   else bodyEl.innerHTML = body;
   bodyEl.scrollTop = 0;
   panel.hidden = false;
-  _sidePanel = { onClose };
+  _sidePanel = { onClose, outsideCloses };
   panel.focus({ preventScroll: true });
   return panel;
 }
@@ -1635,6 +1637,28 @@ function closeSidePanel() {
   }
   if (onClose) onClose();
 }
+
+// A click outside a panel that asked for it closes it. Capture phase, so it runs before the
+// click's own handler: a click on another program closes the panel and that handler then
+// opens it again for the new program, rather than the close landing after the refill. A click
+// inside a dialog open above the panel, or on the toast, is not outside it, and neither is the
+// end of a drag that began inside the panel.
+// Where the last press began: a drag that selects text inside the panel and ends past its edge
+// has the browser aim its click at the two ends' common ancestor, which is outside the panel.
+let _pressInPanel = false;
+document.addEventListener('mousedown', (e) => {
+  const panel = document.getElementById('side-panel');
+  _pressInPanel = Boolean(panel && panel.contains(e.target));
+}, true);
+document.addEventListener('click', (e) => {
+  const pressedInside = _pressInPanel;
+  _pressInPanel = false;
+  if (!_sidePanel || !_sidePanel.outsideCloses) return;
+  const panel = document.getElementById('side-panel');
+  if (!panel || panel.contains(e.target) || pressedInside) return;
+  if (overlayOpen() || e.target.closest('#app-toast')) return;
+  closeSidePanel();
+}, true);
 
 // Escape closes the panel only when nothing is open above it. Capture phase, so the question
 // is asked before any other Escape handler has closed whatever was on top.

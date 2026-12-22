@@ -342,6 +342,41 @@ await record('refill_and_escape', async () => {
   return { errors: c.errors, refilled, afterFirst, afterSecond: { panelOpen: c.panelOpen() } };
 });
 
+// A click outside the panel closes it, as a dialog's backdrop does; one on another program
+// refills it for that program, and a panel that did not ask (Search's rail) stays open.
+await record('outside_click', async () => {
+  const c = boot();
+  const click = (el) => el.dispatchEvent(new c.window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+  c.open(prog(), row([]));
+  await c.settle();
+  click(c.document.querySelector('#side-panel .prog-head'));
+  const afterInside = { panelOpen: c.panelOpen() };
+  // Stands in for a grid cell: its own handler opens the chooser for another program.
+  const cell = c.document.createElement('div');
+  cell.id = 'fake-cell';
+  cell.addEventListener('click', () => c.open(prog({ id: 502, title: 'Late Show' }), row([])));
+  c.document.body.appendChild(cell);
+  click(cell);
+  const afterOtherProgram = { panelOpen: c.panelOpen(), count: c.panelCount(), title: c.panelTitle() };
+  // A drag that selects text in the panel and ends outside it: the press began inside.
+  c.document.querySelector('#side-panel .prog-head').dispatchEvent(
+    new c.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  click(c.document.body);
+  const afterDragOut = { panelOpen: c.panelOpen() };
+  c.window.buildModal({ title: 'Something on top', body: '<p id="in-dialog">x</p>' });
+  click(c.document.getElementById('in-dialog'));
+  const afterClickInDialog = { panelOpen: c.panelOpen() };
+  c.escape(); await c.settle();
+  c.document.body.dispatchEvent(new c.window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  click(c.document.body);
+  const afterBlank = { panelOpen: c.panelOpen() };
+  // A panel opened without outsideCloses is left alone by a click beside it.
+  c.window.openSidePanel({ title: 'Rail', body: 'x' });
+  click(c.document.body);
+  const plainPanel = { panelOpen: c.panelOpen(), title: c.panelTitle() };
+  return { errors: c.errors, afterInside, afterOtherProgram, afterDragOut, afterClickInDialog, afterBlank, plainPanel };
+});
+
 await record('single_channel', async () => {
   const c = boot();
   c.window.eval("GUIDE_CONFIG.embed = 'channel'");

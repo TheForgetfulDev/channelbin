@@ -2718,35 +2718,31 @@
      rows are currently out of view - without it, "Test selected (40)" on a page
      showing three ticks reads as a bug. */
   /* THE GUIDE ACTION IS ONE BUTTON, and which one depends on the selection. `in_guide` is
-     per-channel, so a selection can carry both answers at once; the mixed case DISABLES
-     the action and says why. Two always-visible Add/Remove
-     buttons, and an Add that quietly applied to the not-yet-added half, were both offered
-     and both rejected - a bulk action that silently acts on some of what you selected is
-     the kind of quiet cleverness this app exists not to do. */
+     per-channel, so a selection can carry both answers at once. A selection that is all in
+     the guide removes; any other adds the channels that are not there yet, and the dialog
+     that asks first says how many it leaves alone. The mixed case used to disable the button
+     (dev/changelog/792); a disabled button that cannot say why was the worse answer, and an
+     Add that skipped some in silence was rejected in the same ruling, so the skip is stated
+     at the one moment it can be refused (dev/changelog/2176). */
   const guideActionMode = () => {
     const n = selected.size;
-    const inGuide = selectedInGuideIds().length;
-    if (!n || !inGuide) return 'add';
-    return inGuide === n ? 'remove' : 'mixed';
+    return n && selectedInGuideIds().length === n ? 'remove' : 'add';
   };
 
   function renderGuideAction(n, short) {
     const mode = guideActionMode();
-    const inGuide = selectedInGuideIds().length;
+    // Add counts the channels it will add, as Delete missing counts the ones it can delete: a
+    // number that read the whole selection would promise rows it will leave alone.
+    const toAdd = n - selectedInGuideIds().length;
     // Remove, not Delete: the channel keeps everything except its row in the guide
     // (DESIGN.md 4). The short spelling drops "from guide" rather than reaching for a
     // glyph - the sanctioned set has no minus, and the one it does have reads as dismiss.
     $('#sel-add').textContent = mode === 'remove'
       ? (short ? `Remove (${nf(n)})` : `Remove selected from guide (${nf(n)})`)
-      : (short ? `+ Guide (${nf(n)})` : `+ Add selected to guide (${nf(n)})`);
-    $('#sel-add').disabled = mode === 'mixed';
+      : (short ? `+ Guide (${nf(toAdd)})` : `+ Add selected to guide (${nf(toAdd)})`);
     // The bar's lead action only while it adds and nothing else leads: the group errand's
     // own "+ Add Channels" is what that bar is for (dev/changelog/1290).
     $('#sel-add').classList.toggle('btn-primary', mode === 'add' && state.addToGroup === null);
-    $('#sel-guide-note').textContent = mode === 'mixed'
-      ? `${nf(inGuide)} of the ${nf(n)} selected channels already have their own guide row.`
-        + ' Select channels that are all in, or all out, of your guide.'
-      : '';
   }
 
   function updateSelectionUI() {
@@ -2793,20 +2789,11 @@
 
     const onPage = new Set(pageChannels().map((c) => c.id));
     const away = Array.from(selected.keys()).filter((id) => !onPage.has(id)).length;
-    /* Two facts, and the group one is said whenever group rows are on screen rather than
-       only when something is selected: every button on this bar is a channel action, so a
-       user who selected everything and still sees group rows unticked is owed the reason
-       (DESIGN-group-search-rows.md §5.2 - the action set is subtraction, and subtraction
-       has to say what it took). */
+    /* Why a group row is unticked is said where the person tries to tick it (its row's
+       tooltip), not as a line on the bar (dev/changelog/2176). */
     const notes = [];
     if (away) {
       notes.push(`${nf(away)} selected channel${away === 1 ? '' : 's'} not in the current results`);
-    }
-    // Only while there IS a selection, which is also the only time this bar is up: the
-    // sentence answers "why did selecting everything leave those rows unticked", and it
-    // has nothing to say to someone who has selected nothing.
-    if (n && last.groupTotal && !isAirings()) {
-      notes.push('Group rows are not selectable - every action here is a channel action.');
     }
     $('#sel-note').textContent = notes.join(' · ');
 
@@ -6156,11 +6143,27 @@
     const btn = e.currentTarget;
     const ids = Array.from(selected.keys());
     if (!ids.length) { showToast('Select some channels first.', { type: 'error' }); return; }
-    // The mixed case never reaches here - the button is disabled - but the mode decides
-    // which action this is, so it is read rather than inferred from the label.
-    if (guideActionMode() === 'remove') removeSelectionFromGuide(btn, ids);
-    else addSelectionToGuide(btn, ids);
+    // The mode decides which action this is, so it is read rather than inferred from the label.
+    if (guideActionMode() === 'remove') { removeSelectionFromGuide(btn, ids); return; }
+    askThenAddToGuide(btn, ids);
   });
+
+  /* Add asks first, so trying the button out is not an accident, and says how many of the
+     ticked channels it leaves alone because they already have a guide row. Only the others
+     are posted. "Already have" is what the page last saw of each row (restampSelectionFromRows),
+     the same reading that labels the button; the server's add is a no-op for a row already in. */
+  async function askThenAddToGuide(btn, ids) {
+    const have = new Set(selectedInGuideIds());
+    const todo = ids.filter((id) => !have.has(id));
+    const skipped = ids.length - todo.length;
+    const ok = await confirmModal({
+      title: 'Add to your guide',
+      message: `Add ${counted(todo.length, 'channel')} to your guide.`
+        + (skipped ? ` ${counted(skipped, 'channel')} already in your guide ${skipped === 1 ? 'is' : 'are'} left as ${skipped === 1 ? 'it is' : 'they are'}.` : ''),
+      confirmLabel: 'Add',
+    });
+    if (ok) addSelectionToGuide(btn, todo);
+  }
 
   /* Hide, and un-hide, the selection. One endpoint and one tri-state `override`, so the
      two buttons cannot come to mean subtly different things - un-hide posts null ("follow

@@ -122,9 +122,10 @@
 </div>
 
 {% call page_head('Home', lede='What ChannelBin is doing right now, and anything that needs you.') %}
-  {#- Server-rendered as Connecting: dashboard.js turns it to Live once the activity stream
-      opens and to Reconnecting when it drops. -#}
-  <span class="badge b-abort tip-plain" id="sse-status"
+  {#- Hidden while the page is getting its updates, which is the normal state: dashboard.js
+      shows it as Connecting or Reconnecting only after the activity stream has been down for
+      a few seconds, so a healthy page says nothing. -#}
+  <span class="badge b-abort tip-plain" id="sse-status" hidden
         data-tip="Connecting to the live updates.&#10;This page updates itself as things happen once they start.">Connecting</span>
   {{ customize_btn(id='h-customize', tip='Move a card up or down, to the other column, or hide it. A desktop and a phone each keep their own layout.') }}
   {% call page_about('Home') %}
@@ -136,7 +137,7 @@
       <li><strong>Accounts</strong> shows each account's sync, the connections in use and the health of its tested channels; <strong>Health check</strong> what is checking channels now, or which check runs next.</li>
       <li><strong>The last 14 days</strong> is what was recorded, watched and health checked, and how often a recording stalled, a column a day with every account together.</li>
     </ul>
-    <p>The page keeps itself current: the Live chip turns amber if the updates stop. Customize this page moves, hides and brings back each card, and a desktop and a phone each keep their own layout.</p>
+    <p>The page keeps itself current: a Reconnecting chip appears in the page's header if the updates stop, and goes when they are back. Customize this page moves, hides and brings back each card, and a desktop and a phone each keep their own layout.</p>
   {% endcall %}
 {% endcall %}
 
