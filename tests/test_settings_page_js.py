@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.settings_page import (  # noqa: E402
-    BASIC_SETTINGS, card_paths, declared_setting_paths, page_cards,
+    BASIC_SETTINGS, PREF_SETTINGS, card_paths, declared_setting_paths, page_cards,
 )
 from app.routes.settings import SETTINGS_VIEW_PREF  # noqa: E402
 
@@ -42,6 +42,8 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 EMPTY_IN_BASIC = ('watchdog', 'http', 'logging', 'backups', 'debug')
 
 ALL_SETTINGS = declared_setting_paths()
+# What the page's totals count: every config.yaml row and the two kept for the person.
+SETTING_TOTAL = len(ALL_SETTINGS) + len(PREF_SETTINGS)
 
 _RESULT = None
 
@@ -169,7 +171,7 @@ class NeverChosenOpensInBasicTests(_Base, unittest.TestCase):
 
     def test_the_search_box_counts_every_setting_because_search_reaches_all_of_them(self):
         self.assertEqual(self.obs['placeholder'],
-                         f'Search {len(ALL_SETTINGS)} settings by name, description or key')
+                         f'Search {SETTING_TOTAL} settings by name, description or key')
 
 
 class SearchInBasicTests(_Base, unittest.TestCase):
@@ -191,7 +193,7 @@ class SearchInBasicTests(_Base, unittest.TestCase):
 
     def test_counts_are_matches_and_spelled_right(self):
         during = self.obs['during']
-        self.assertEqual(during['chip'], f'11 of {len(ALL_SETTINGS)} settings')
+        self.assertEqual(during['chip'], f'11 of {SETTING_TOTAL} settings')
         self.assertEqual(during['sections']['watchdog']['head'], '5 matches')
         self.assertIsNone(during['sections']['recording']['more'])
 
@@ -284,7 +286,7 @@ class ChangedChipTests(_Base, unittest.TestCase):
 
     def test_the_counts_say_changed(self):
         on = self.obs['on']
-        self.assertEqual(on['chip'], f'3 of {len(ALL_SETTINGS)} settings')
+        self.assertEqual(on['chip'], f'3 of {SETTING_TOTAL} settings')
         self.assertEqual(on['sections']['recording']['head'], '1 changed')
         self.assertEqual(on['sections']['watchdog']['head'], '1 changed')
         self.assertFalse(on['sections']['watchdog']['collapsed'])
@@ -357,7 +359,7 @@ class NothingChangedReloadTests(_Base, unittest.TestCase):
     def test_the_page_says_nothing_is_changed_and_the_chip_can_still_turn_off(self):
         opened = self.obs['opened']
         self.assertEqual(opened['verdict'],
-                         'No setting on this page is changed from its default. Show all settings')
+                         'No setting in config.yaml is changed from its default. Show all settings')
         self.assertEqual(opened['changedChip']['disabled'], False)
         self.assertCountEqual(self.obs['cleared']['shownPaths'], BASIC_SETTINGS)
         self.assertIsNone(self.obs['cleared']['verdict'] or None)

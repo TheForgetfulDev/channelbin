@@ -114,15 +114,25 @@ GROUPS = (
     )),
 )
 
-# The phone's bottom tab bar, a fixed set until a person can choose their own
-# (design/standard.md §5.3). More is drawn after them by base.html.
-TABBAR = (
-    ('home', 'Home'),
-    ('guide', 'Guide'),
-    ('search', 'Search'),
-    ('sports', 'Sports'),
-    ('accounts', 'Accounts'),
-)
+# The phone's bottom tab bar (design/standard.md §5.3): the pages a person chose, with More
+# among them. TABBAR is what a phone shows until they choose. TAB_PREF is the /api/user-prefs
+# key holding the choice as {"tabs": [link keys in order], "more": More's place among them};
+# tab_choice() is its only reader, and MORE is More's place in the list of slots it returns.
+TAB_PREF = 'phone_tabs'
+TAB_LIMIT = 5
+MORE = 'more'
+TABBAR = ('home', 'guide', 'search', 'sports', 'accounts')
+
+# The name each page goes by on the bar, where six buttons share a phone's width.
+SHORT_LABELS = {
+    'home': 'Home', 'guide': 'Guide', 'search': 'Search', 'recordings': 'Recordings',
+    'groups': 'Groups', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
+    'output': 'Output', 'sports': 'Sports',
+    'accounts': 'Accounts', 'rules': 'Auto-record', 'recprof': 'Profiles', 'hcprof': 'Checks',
+    'aimcp': 'AI MCP',
+    'alerts': 'Alerts', 'ready': 'Readiness', 'jobs': 'Jobs', 'logs': 'Logs', 'maint': 'Upkeep',
+    'settings': 'Settings',
+}
 
 
 def all_links() -> List[Link]:
@@ -141,9 +151,79 @@ def link(key: str) -> Link:
     raise KeyError(key)
 
 
-def tabbar():
-    """[(Link, short label)] for the phone's tab bar."""
-    return [(link(key), label) for key, label in TABBAR]
+def pickable() -> List[Tuple[str, Link]]:
+    """(group name, link) of every page that can be a tab, in the menu's order. A link that
+    comes and goes (Get started, Replacements) is not one: its tab would come and go too."""
+    out = []
+    for group in GROUPS:
+        for item in group.items:
+            for inner in (item.links if isinstance(item, Fold) else (item,)):
+                if inner.when is None:
+                    out.append((group.label, inner))
+    return out
+
+
+def tab_choice(stored) -> List[str]:
+    """The bar's slots in order, MORE among them, from the saved choice. The prefs route
+    stores whatever it is sent, so everything is held to the rules here: a key that names no
+    pickable page is skipped, a page is on the bar once, at most TAB_LIMIT of them, and
+    nothing usable means the default."""
+    if not isinstance(stored, dict):
+        stored = {}
+    saved = stored.get('tabs')
+    allowed = {inner.key for _, inner in pickable()}
+    tabs = []
+    for key in saved if isinstance(saved, list) else ():
+        if isinstance(key, str) and key in allowed and key not in tabs:
+            tabs.append(key)
+    tabs = tabs[:TAB_LIMIT]
+    more = stored.get('more')
+    if not tabs:
+        tabs, more = list(TABBAR), None
+    if not isinstance(more, int) or isinstance(more, bool):
+        more = len(tabs)
+    tabs.insert(max(0, min(more, len(tabs))), MORE)
+    return tabs
+
+
+def longest_word(name: str) -> int:
+    """The length of a label's longest word, which is what its size on the bar has to fit. A
+    word ends at a space or a hyphen, the places a line may break."""
+    return max(len(word) for word in name.replace('-', ' ').split())
+
+
+def slot_names(slots) -> str:
+    """The bar as one line of words, for Settings."""
+    return ', '.join('More' if key == MORE else SHORT_LABELS[key] for key in slots)
+
+
+def tabbar(slots):
+    """The bar to draw for `slots` (tab_choice()'s answer): each a dict with the link (None
+    for More), its short name and the longest word of it."""
+    out = []
+    for key in slots:
+        name = 'More' if key == MORE else SHORT_LABELS[key]
+        out.append({'link': None if key == MORE else link(key), 'name': name,
+                    'word': longest_word(name)})
+    return out
+
+
+def tab_boot(slots, endpoint: str) -> dict:
+    """What static/js/phone-tabs.js needs to draw the bar and the editor: `endpoint` is the
+    page shown, whose link lights its tab. Built inside a request: each page's address is
+    url_for's."""
+    place = _place(endpoint)
+    return {
+        'pref': TAB_PREF,
+        'more': MORE,
+        'lit': place[2].key if place else '',
+        'limit': TAB_LIMIT,
+        'slots': list(slots),
+        'default': tab_choice(None),
+        'pages': [{'key': inner.key, 'label': inner.label, 'short': SHORT_LABELS[inner.key],
+                   'icon': inner.icon, 'group': group, 'href': url_for(inner.endpoint)}
+                  for group, inner in pickable()],
+    }
 
 
 def _place(endpoint: str):

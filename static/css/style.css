@@ -787,7 +787,10 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 /* Log out is a POST (state-changing), so it is a <button> in its own <form>. */
 .nav-logout-form { margin: 0; display: contents; }
 /* The foot: the version, Log out and the fold button. */
-.side-foot { margin-top: auto; padding: 10px 2px 0 10px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-faint); display: flex; align-items: center; gap: 6px; }
+.side-foot { margin-top: auto; padding: 10px 2px 10px 10px; border-top: 1px solid var(--border-soft); font-size: var(--fs-sm); color: var(--text-faint); display: flex; align-items: center; gap: 6px; }
+/* Where the sidebar is taller than the window its links scroll under the foot, which stays:
+   the negative offsets are the sidebar's own bottom padding (design/standard.md §5.1). */
+.side-foot { position: sticky; bottom: -10px; margin-bottom: -10px; z-index: 2; background: var(--bg-side); }
 .side-ver { margin-right: auto; font-variant-numeric: tabular-nums; }
 .side-foot .btn-icon .nav-t { display: none; }
 /* The fold button carries both icons; the folded sidebar's rules below show the one
@@ -819,7 +822,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
   body.nav-min .nav-sec.is-folded .nav-sec-body,
   body.nav-min .nav-sec-body { display: block; margin: 0; border: 0; padding: 0; }
   body.nav-min .nav-sec-body .nav-i { display: block; }
-  body.nav-min .side-foot { flex-direction: column; padding: 10px 0 0; }
+  body.nav-min .side-foot { flex-direction: column; padding: 10px 0; }
   body.nav-min .navcollapse .ncx-fold { display: none; }
   body.nav-min .navcollapse .ncx-open { display: inline-block; }
 }
@@ -943,17 +946,66 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
 .tab-btn.active { color: var(--text); }
 .tab-btn.active .tb-i { background: var(--accent-solid); color: var(--on-solid); }
 
-/* More: the sidebar's groups, two links to a row. */
-.more-sheet .nav-grp:first-of-type { margin-top: 4px; }
-/* minmax(0, 1fr), not 1fr: a bare 1fr track is at least as wide as its longest name, which
-   pushed "Health check profiles" past a 375px screen. The name ends in an ellipsis instead. */
-.more-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 8px; }
-.more-grid .nav-link { min-width: 0; }
-.more-sheet .nav-link { padding: 12px 10px; font-size: var(--fs-base); }
-.more-sheet .nav-link.nav-gs { margin-bottom: 6px; }
-.more-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border-soft); color: var(--text-faint); font-size: var(--fs-sm); }
-.more-foot > span { flex: 1; }
-.more-foot .more-logout, .more-foot .more-theme { width: auto; }
+/* A tab's name is never cut off: it is sized to its button by its longest word (--n,
+   app/nav.py::longest_word), and wraps where a line may break. */
+.tabbar .tab-btn, .tabs-preview .tab-btn { container-type: inline-size; }
+.tab-btn .tb-t { max-width: 100%; text-align: center; line-height: 1.15; overflow-wrap: anywhere; font-size: min(1em, calc(160cqi / var(--n, 8))); }
+
+/* More (design/standard.md §4.35, §4.36): every page as a tile, then a foot that stays on
+   screen while the tiles scroll. --tile-h is what nav-alerts.js grows a tile to when the
+   screen has room to spare. */
+.more-sheet > .modal-head { flex: none; padding: 8px 16px 0; }
+.more-sheet > .modal-body { padding: 0 10px 8px; }
+.more-sheet .nav-grp { margin-top: 4px; }
+.more-sheet .nav-h { padding: 0 4px 3px; }
+.more-sheet .nav-link.nav-gs { padding: 12px 10px; font-size: var(--fs-base); }
+.more-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.more-grid .nav-link { flex-direction: column; justify-content: center; gap: 4px; min-width: 0; min-height: var(--tile-h, 52px); container-type: inline-size; padding: 4px 2px; text-align: center; font-size: var(--fs-xs); line-height: 1.2; background: var(--bg2); color: var(--text); }
+.more-grid .nav-link.active { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-hover); }
+.more-grid .nav-link .nav-t { flex: none; width: 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; font-size: min(1em, calc(160cqi / var(--n, 8))); }
+/* Small and hard in the corner, clear of the icon in the middle of the tile. */
+.more-grid .nav-link .nav-count { position: absolute; top: 1px; right: 2px; min-width: 0; height: 15px; margin: 0; padding: 0 4px; font-size: var(--fs-xs); }
+.more-grid .nav-link.count-long { padding-top: 16px; }
+/* Readiness has two counts: blocked takes the other corner, so neither covers the other. */
+.more-grid .nav-link .nav-count-ready-bad { right: auto; left: 2px; }
+
+/* The foot is not a page to go to, so it has its own color. */
+.more-foot { flex: none; position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: var(--accent-soft); border-top: 2px solid var(--accent-solid); color: var(--text-muted); font-size: var(--fs-sm); }
+.more-foot .nav-link { flex: 1 1 0; width: auto; justify-content: center; gap: 7px; padding: 9px 4px; font-size: var(--fs-md); border: 1px solid var(--border); background: var(--bg1); color: var(--text); white-space: nowrap; }
+.more-foot .nav-link .nav-t { flex: none; }
+.more-foot .nav-link .icon { width: 18px; height: 18px; flex: none; }
+/* The version takes a line of its own, so each button has its share of the width. */
+.more-ver { order: 2; flex: 1 0 100%; text-align: center; font-size: var(--fs-xs); }
+/* "More below", while the tiles go on under the foot. */
+.more-hint { display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 2; white-space: nowrap; box-shadow: var(--shadow-dialog); }
+.more-below .more-hint { display: inline-flex; }
+.more-below > .more-foot::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: 52px; background: linear-gradient(transparent, var(--bg1)); pointer-events: none; }
+
+/* Choose your tabs (design/standard.md §4.37, §4.38; static/js/phone-tabs.js). The preview is
+   the bar as it will look, no wider than a large phone's. */
+.tabs-preview { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); max-width: 440px; min-height: 60px; padding: 4px 0; background: var(--bg-side); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
+.tabs-preview .tab-btn { cursor: default; }
+.tabs-preview .tab-btn:hover { color: var(--text-faint); }
+.tabs-preview .tab-btn.active:hover { color: var(--text); }
+.tabs-head { margin: 16px 0 8px; font-size: var(--fs-md); color: var(--text-muted); }
+.card.tabs-on { margin: 0; }
+.tabs-on > .band-row:first-child { border-top: 0; }
+.band-row.tab-row { grid-template-columns: 24px minmax(0, 1fr) auto; grid-template-areas: "lead main acts"; cursor: default; }
+.band-row.tab-row:hover { background: none; }
+.band-row.tab-row > .row-lead { align-self: center; color: var(--text-muted); }
+.band-row.tab-row > .row-acts { grid-column: 3; align-self: center; gap: 6px; }
+.band-row.tab-row .row-name, .band-row.tab-row .row-sub { white-space: normal; }
+/* Holds the arrows in one column on the row that has no take-off button. */
+.tab-row-gap { width: 34px; }
+.tabs-room { margin: 8px 0 0; font-size: var(--fs-md); color: var(--text-muted); }
+.tab-adds { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.btn.tab-add { justify-content: flex-start; gap: 8px; text-align: left; min-height: 40px; white-space: normal; font-size: var(--fs-md); }
+.tab-add span { flex: 1; min-width: 0; }
+/* On an upright phone the preview spans the sheet, so it is the bar's own width. */
+@media (max-width: 480px) {
+  .tabs-preview { margin: 0 -20px; border-width: 1px 0; border-radius: 0; }
+}
+
 /* A phone held sideways: the two bars take too much of a 390px-tall screen, so they shrink
    and each tab's name goes beside its icon (design/standard.md §3.6). The bars themselves
    show at ≤960 (the phone block below); this only resizes them. */
@@ -963,6 +1015,25 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
   .tab-btn .tb-i { width: auto; height: auto; }
   .tab-btn.active .tb-i { background: none; color: var(--accent-hover); }
   .tab-btn.active { color: var(--accent-hover); }
+  /* A tab's icon sits beside its name here and takes its share of the button. */
+  .tab-btn .tb-t { font-size: min(1em, calc((160cqi - 48px) / var(--n, 8))); }
+  /* More's tiles are one line each, the icon beside the name, and its foot is one line. As
+     many across as fit at a width that holds the icon, the counts and the longest word. */
+  .more-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .more-grid .nav-link { flex-direction: row; justify-content: flex-start; gap: 6px; min-height: 36px; padding: 4px 6px; text-align: left; }
+  .more-grid .nav-link .nav-t { flex: 1; min-width: 0; }
+  /* In a one-line tile a corner is where the icon is: the counts follow the name. */
+  .more-grid .nav-link .nav-count { position: static; flex: none; }
+  .more-grid .nav-link.count-long { padding-top: 4px; }
+  .more-foot { flex-wrap: nowrap; padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .more-ver { order: 0; flex: none; }
+  .more-foot .nav-link { padding-top: 5px; padding-bottom: 5px; }
+}
+/* The narrowest phones: four tiles across clip the longest names. Asked of the sheet, which
+   is the screen's width, under 360px. */
+.more-sheet { container: more-sheet / inline-size; }
+@container more-sheet (max-width: 357px) {
+  .more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* A page stops at --page-max, centered in the room the sidebar leaves; wide mode fills the
@@ -2540,7 +2611,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .topbar { display: none; }
   .topnav { display: flex; }
   .tabbar {
-    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); position: fixed; z-index: 145; left: 0; right: 0; bottom: 0;
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; z-index: 145; left: 0; right: 0; bottom: 0;
     height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
     background: var(--bg-side); border-top: 1px solid var(--border-soft);
   }
@@ -2579,6 +2650,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
      whole component rather than a per-caller variant. */
   .modal { align-items: flex-end; padding: 0; }
   .modal-panel { max-width: none; width: 100%; max-height: 85vh; border-radius: var(--radius) var(--radius) 0 0; }
+  .modal-panel.more-sheet { max-height: calc(100vh - 8px); max-height: calc(100dvh - 8px); }
   .statlist { grid-template-columns: 1fr; }
   .statlist .srow:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
   .statlist .srow:last-child { border-bottom: none; }

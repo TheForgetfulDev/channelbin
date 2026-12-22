@@ -95,8 +95,8 @@
   {# A fold (Setup, System) starts folded on every page load except the one holding the
      page being shown, and nothing is remembered (dev/changelog/1372). While folded, its
      .nav-sum carries copies of any red or amber count inside it, so a folded fold never
-     hides that something is wrong. In the More sheet (`flat`) every link is laid out in a
-     grid, two to a row, with no folds. #}
+     hides that something is wrong. In the More sheet (`flat`) every link is a tile in a
+     grid, with no folds. #}
   {% macro nav_groups(flat=false) %}
     {{ nav_link(NAV.get_started) }}
     {% for g in NAV.groups %}
@@ -156,25 +156,39 @@
     <div class="top-r">{{ top_chips(false) }}</div>
   </nav>
 
-  {# The phone's tab bar (design/standard.md §5.3): a fixed set until a person can choose
-     their own. More is lit on every page none of the five is. It, the More sheet and the
+  {# The phone's tab bar (design/standard.md §5.3): the pages the person chose (app/nav.py),
+     in the first paint. More is lit on every page no tab is. It, the More sheet and the
      chips' list are fixed to the screen, so they come before the page in the document, with
-     the rest of the shell, and the page's own markup runs from <main> to the scripts. #}
-  {%- set tabs = namespace(lit=false) %}
+     the rest of the shell, and the page's own markup runs from <main> to the scripts.
+     phone-tabs.js redraws this bar after a change, in the same markup. A tab here carries
+     data-bar-tab, never data-tab: page scripts answer a click on any [data-tab] as their own
+     page's tab. #}
+  {%- set tabs = NAV.tabbar(nav_tab_slots) %}
+  {%- set lit = namespace(tab=false) %}
+  {%- for tab in tabs if tab.link and tab.link.lit(request.endpoint or '') %}{% set lit.tab = true %}{% endfor %}
   <nav class="tabbar" aria-label="Main">
-    {%- for link, label in NAV.tabbar %}
-    {%- set on = link.lit(request.endpoint or '') %}{% if on %}{% set tabs.lit = true %}{% endif %}
-    <a class="tab-btn{% if on %} active{% endif %}" href="{{ url_for(link.endpoint) }}"><span class="tb-i">{{ icon(link.icon) }}</span><span class="tb-t">{{ label }}</span></a>
+    {%- for tab in tabs %}
+    {%- if tab.link %}
+    <a class="tab-btn{% if tab.link.lit(request.endpoint or '') %} active{% endif %}" href="{{ url_for(tab.link.endpoint) }}" data-bar-tab="{{ tab.link.key }}"><span class="tb-i">{{ icon(tab.link.icon) }}</span><span class="tb-t" style="--n:{{ tab.word }}">{{ tab.name }}</span></a>
+    {%- else %}
+    <button type="button" class="tab-btn tab-more{% if not lit.tab %} active{% endif %}" aria-haspopup="dialog"><span class="tb-i">{{ icon('menu') }}</span><span class="tb-t" style="--n:{{ tab.word }}">{{ tab.name }}</span></button>
+    {%- endif %}
     {%- endfor %}
-    <button type="button" class="tab-btn tab-more{% if not tabs.lit %} active{% endif %}" aria-haspopup="dialog"><span class="tb-i">{{ icon('menu') }}</span><span class="tb-t">More</span></button>
   </nav>
-  {# More: every link in the sidebar's groups, two to a row, then the version and Log out.
-     A <template>, opened as a dialog through util.js::buildModal() by nav-alerts.js, which
-     copies the sidebar's live counts into it as it opens: the sidebar is the one copy the
-     count appliers write. Nothing of it is in the document until it is opened. #}
+  <script type="application/json" id="tabs-boot">{{ NAV.tab_boot(nav_tab_slots, request.endpoint or '') | tojson }}</script>
+  {# More: every link in the sidebar's groups as tiles, then a foot that stays on screen:
+     Edit tabs, Theme, Log out and the version. A <template>, opened as a dialog through
+     util.js::buildModal() by nav-alerts.js, which copies the sidebar's live counts into it
+     as it opens: the sidebar is the one copy the count appliers write. Nothing of it is in
+     the document until it is opened. #}
   <template id="more-nav">
     {{ nav_groups(true) }}
-    <div class="more-foot"><span>ChannelBin v{{ app_version }}</span><button type="button" class="nav-link more-theme" data-theme-open>{{ icon('theme', 'nav-i') }}<span class="nav-t">Theme</span></button>{{ logout_form('nav-link more-logout') }}</div>
+    <div class="more-foot">
+      <button type="button" class="nav-link more-tabs" data-edit-tabs>{{ icon('layout', 'nav-i') }}<span class="nav-t">Edit tabs</span></button>
+      <button type="button" class="nav-link more-theme" data-theme-open>{{ icon('theme', 'nav-i') }}<span class="nav-t">Theme</span></button>
+      {{ logout_form('nav-link more-logout') }}
+      <span class="more-ver">ChannelBin v{{ app_version }}</span>
+    </div>
   </template>
   <div class="pop-panel" role="dialog" hidden></div>
 
@@ -272,6 +286,7 @@
      nav-status poller below. #}
   <script src="{{ url_for('static', filename='js/nav-alerts.js') }}"></script>
   <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/phone-tabs.js') }}"></script>
   <script>
     // The folded sidebar (design/standard.md §5.1). ONE writer for body.nav-min after the
     // first paint: the class is server-rendered from the nav_collapsed pref (or a page's

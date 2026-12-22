@@ -52,6 +52,7 @@ ICONS = {
     'search': 'magnify',
     'save-search': 'bookmark-outline',
     'menu': 'menu',
+    'more-below': 'chevron-double-down',    # More's list goes on under its foot
     'reveal': 'eye-outline',
     'conceal': 'eye-off-outline',
     'delete': 'delete-outline',

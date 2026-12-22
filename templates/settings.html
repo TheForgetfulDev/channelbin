@@ -252,6 +252,17 @@
          'How often the nav bar (system stats, alerts, activity indicators) polls for updates.', dsp.get('nav_poll_interval_seconds', 15), tier='advanced') }}
       {{ field_bool('display.guide_collapse_gaps', 'Collapse guide gaps when filtering',
          'On the TV Guide page, skips stretches of time with no matching programs when a search filter is active, with a jagged divider marking each skip.', dsp.get('guide_collapse_gaps', True), tier='basic') }}
+      {# Two choices kept for the person rather than in config.yaml, each saved by its own
+         dialog (theme.js, phone-tabs.js), so neither waits for this page's saves. #}
+      {% call field_shell('', 'Theme', 'The colors ChannelBin is drawn in. The same on every device.',
+         tier='basic', pref='theme', pref_default=default_theme_name) %}
+      <button type="button" class="btn" data-theme-open>Choose</button>
+      {% endcall %}
+      {% set tabs_description %}Which pages sit on the bottom bar of a phone. The same on every phone. Now: <span data-tabs-now>{{ NAV.slot_names(nav_tab_slots) }}</span>.{% endset %}
+      {% call field_shell('', 'Phone tabs', tabs_description,
+         tier='basic', pref='phone_tabs', pref_default=default_tab_names) %}
+      <button type="button" class="btn" data-edit-tabs>Choose</button>
+      {% endcall %}
     {% endcall %}
 
     {% call section('recording', 'Recording', 'record', 'red') %}

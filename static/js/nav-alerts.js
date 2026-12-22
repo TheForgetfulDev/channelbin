@@ -472,7 +472,8 @@
   // Built fresh from base.html's <template> each time it opens, so no second copy of the
   // menu sits in the document. The sidebar holds the live counts (the appliers write only
   // it); each count in the sheet takes its sidebar twin's number, tip and visibility, and Get
-  // started its link's.
+  // started its link's. The foot goes under the sheet's scrolling body, so it is on screen
+  // however long the list is (design/standard.md §4.36).
   const moreTpl = document.getElementById('more-nav');
   let moreSheet = null;
   function mirrorCounts(root) {
@@ -488,16 +489,68 @@
       el.style.display = twin.style.display;
     });
   }
+  // A count of four or more figures reaches the icon from its corner on a narrow tile, so that
+  // tile's picture and name sit lower.
+  function roomForLongCounts(root) {
+    root.querySelectorAll('.more-grid .nav-count').forEach((el) => {
+      if (el.style.display !== 'none' && el.textContent.trim().length > 3) el.closest('.nav-link').classList.add('count-long');
+    });
+  }
+  const TILE_MIN = 52;   // a tile's smallest height, the CSS's own fallback
+  const TOP_GAP = 8;     // what the sheet leaves of the screen above it
+  // Says when the list goes on under the foot. A few pixels of the body's own padding hide
+  // nothing, and the button would cover a tile for them.
+  function cueMore() {
+    const panelEl = moreSheet.querySelector('.more-sheet');
+    const body = panelEl.querySelector('.modal-body');
+    panelEl.classList.toggle('more-below', body.scrollHeight - body.scrollTop - body.clientHeight > 12);
+  }
+  // Tiles grow into whatever screen the sheet leaves unused, each taking an equal share, never
+  // past its own width. Held sideways they are one line each and do not grow: the stylesheet
+  // sets their height there and never reads --tile-h.
+  function sizeTiles() {
+    const panelEl = moreSheet.querySelector('.more-sheet');
+    panelEl.style.removeProperty('--tile-h');
+    if (!panelEl.offsetHeight) return;
+    const grids = [...panelEl.querySelectorAll('.more-grid')];
+    const tile = grids[0] && grids[0].querySelector('.nav-link');
+    if (!tile || !tile.offsetWidth) return;
+    const cols = getComputedStyle(grids[0]).gridTemplateColumns.split(' ').length;
+    const rows = grids.reduce((n, g) => n
+      + Math.ceil([...g.children].filter((c) => c.style.display !== 'none').length / cols), 0);
+    const spare = window.innerHeight - TOP_GAP - panelEl.offsetHeight;
+    if (spare <= 0 || !rows) return;
+    panelEl.style.setProperty('--tile-h', `${Math.min(tile.offsetWidth, TILE_MIN + Math.floor(spare / rows))}px`);
+  }
+  function fitMore() {
+    if (!moreSheet) return;
+    sizeTiles();
+    cueMore();
+  }
   function openMore() {
     if (!moreTpl || moreSheet) return;
     close();
     const body = moreTpl.content.cloneNode(true);
     mirrorCounts(body);
+    roomForLongCounts(body);
+    body.querySelectorAll('.more-grid .nav-t').forEach((t) => t.style.setProperty('--n', longestWord(t.textContent)));
+    const foot = body.querySelector('.more-foot');
+    foot.insertAdjacentHTML('afterbegin',
+      `<button type="button" class="btn btn-sm more-hint">${icon('more-below')}<span>More below</span></button>`);
     moreSheet = buildModal({ title: 'More', body, panelClass: 'more-sheet', onClose: () => { moreSheet = null; } });
+    const panelEl = moreSheet.querySelector('.more-sheet');
+    const scroller = panelEl.querySelector('.modal-body');
+    panelEl.appendChild(foot);
+    foot.querySelector('.more-hint').addEventListener('click', () => {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
+    });
+    scroller.addEventListener('scroll', () => { if (moreSheet) cueMore(); });
+    fitMore();
   }
   document.addEventListener('click', (e) => {
     if (e.target.closest('.tab-more')) openMore();
   });
+  window.addEventListener('resize', fitMore);
   // Widening past the phone breakpoint leaves no tab bar to close it from.
   MOBILE_MQ.addEventListener('change', (e) => {
     if (!e.matches && moreSheet) moreSheet.closeModal();

@@ -16,7 +16,8 @@ carelessly:
     page shown (dev/changelog/1372), and a stored fold pref is ignored.
   * The top bar is inside the main column and sticky; the trail names where the person is.
   * The chips exist in both bars, carry no ids, and the phone's has no box numbers.
-  * The tab bar has its five links and More, and the More sheet is a <template>.
+  * The tab bar has its five links and More until a person chooses (tests/test_phone_tabs.py),
+    and the More sheet is a <template>.
   * Retired shell markup, rules and script never come back.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
@@ -231,7 +232,7 @@ class NavModelTests(_Page):
     def test_every_key_is_unique_and_the_tab_bar_uses_real_ones(self):
         keys = [link.key for link in nav.all_links()]
         self.assertEqual(len(keys), len(set(keys)))
-        self.assertEqual([link.key for link, _ in nav.tabbar()],
+        self.assertEqual([t['link'].key for t in nav.tabbar(nav.tab_choice(None)) if t['link']],
                          ['home', 'guide', 'search', 'sports', 'accounts'])
 
     def test_no_page_lights_two_links(self):
@@ -307,7 +308,7 @@ class TabBarTests(_Page):
         bar = _slice(self.get(path), '<nav class="tabbar"', '</nav>')
         return re.findall(r'class="tab-btn( tab-more)?( active)?"(?: href="([^"]+)")?', bar)
 
-    def test_five_links_then_more(self):
+    def test_five_links_then_more_until_a_person_chooses(self):
         tabs = self._tabs('/tags')
         self.assertEqual([t[2] for t in tabs], ['/', '/guide', '/channels', '/sports', '/accounts', ''])
         self.assertEqual(tabs[-1][0], ' tab-more')
@@ -374,7 +375,7 @@ class ShellSourceTests(unittest.TestCase):
     def test_the_more_grid_shrinks_its_names_to_fit_a_phone(self):
         """A bare 1fr column is at least its longest name, which pushed "Health check
         profiles" past a 375px screen (the browser check of dev/changelog/1964)."""
-        self.assertIn('grid-template-columns: repeat(2, minmax(0, 1fr))', _slice(self.css, '.more-grid {', '}'))
+        self.assertIn('grid-template-columns: repeat(4, minmax(0, 1fr))', _slice(self.css, '.more-grid {', '}'))
 
     def test_retired_shell_pieces_never_come_back(self):
         for token in ('.setup-flyout', '.activity-dot', '.topnav-menu', '.menu-scrim', '.sys-mini',

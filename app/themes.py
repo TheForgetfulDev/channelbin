@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 PREF_KEY = 'theme'
 
 SYSTEM = 'system'
+SYSTEM_NAME = 'System'      # what the dialog and Settings call it
 DARK = 'channelbin-dark'
 LIGHT_ID = 'channelbin-light'
 OWN = 'own'
@@ -538,7 +539,7 @@ def catalog(choice):
         return {'id': tid, 'name': name, 'by': by, 'author': author,
                 'kind': kind or ('dark' if is_dark(T) else 'light'), 'picture': _picture(T)}
     themes = [
-        {**entry(SYSTEM, 'System', 'ChannelBin'), 'kind': 'system',
+        {**entry(SYSTEM, SYSTEM_NAME, 'ChannelBin'), 'kind': 'system',
          'picture_light': _picture(tokens_for(choice, LIGHT_ID))},
         entry(DARK, 'ChannelBin Dark', 'ChannelBin'),
         entry(LIGHT_ID, 'ChannelBin Light', 'ChannelBin'),

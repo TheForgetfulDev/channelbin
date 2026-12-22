@@ -3,6 +3,14 @@
 // can rely on these. Plain function declarations only: a leftover page-local duplicate
 // `function` re-declaration is tolerated by the engine, a `const` collision would throw.
 
+// The length of a label's longest word, which is what its size on a tab or a tile has to fit.
+// A word ends at a space or a hyphen, the places a line may break.
+// duplicated from app/nav.py::longest_word - the server sizes the bar it draws, a script
+// the labels it draws.
+function longestWord(name) {
+  return Math.max(...String(name).replace(/-/g, ' ').trim().split(/\s+/).map((w) => w.length));
+}
+
 function escHtml(s) {
   return String(s)
     .replace(/&/g, '&amp;')

@@ -1,5 +1,5 @@
 // The theme dialog (design/standard.md 4, the Theme parts; dev/changelog/2011): opened by the
-// theme button at the sidebar's foot and Theme in More's foot. Every color in it comes from
+// theme button at the sidebar's foot, Theme in More's foot and the Theme row in Settings. Every color in it comes from
 // the server: the map from a scheme to the tokens is app/themes.py's alone, so picking asks
 // /api/theme/preview for the page's CSS and every card's picture rather than working them out
 // here. Picking previews on the page; Save keeps it, Cancel puts the saved theme back.
