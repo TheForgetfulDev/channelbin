@@ -699,6 +699,9 @@ def _build_job_list():
         parent = rows_by_rec.get(rec_id)
         if parent is not None:
             parent.setdefault('pending_lines', []).append(f'{line_label} {_fmt_et(run_utc)}')
+            # The same, as data for a script that keeps clear of them (dev/changelog/2204).
+            parent.setdefault('pending_runs', []).append({'kind': kind, 'id': job.id,
+                                                          'next_run_utc': run_utc.isoformat()})
             continue
         rec = recordings.get(rec_id)
         if rec is not None and rec.status not in (

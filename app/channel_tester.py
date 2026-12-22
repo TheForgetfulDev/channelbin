@@ -2391,9 +2391,10 @@ def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict,
         return gc.Turn(cand, gc.OUTCOME_CANCELLED, error or '', test_id)
 
 
-def run_single_channel_test(app, channel_id: int) -> Optional[int]:
+def run_single_channel_test(app, channel_id: int, settings: Optional[dict] = None) -> Optional[int]:
     """Run one channel's test on its own, outside any health check ("Test now" on the
-    channel detail page).
+    channel detail page). `settings` is a health check profile's settings
+    (resolve_health_check_settings()) when the caller named one, else the global ones apply.
 
     Deliberately NOT a one-channel OnDemandTestJob: a job would leave a permanent
     group and job row behind for every click. The result is a normal
@@ -2431,7 +2432,7 @@ def run_single_channel_test(app, channel_id: int) -> Optional[int]:
             _state.current_channel_url = url
 
         _append_log('INFO', f'One-off test: {name}')
-        return run_channel_test(app, channel_id)
+        return run_channel_test(app, channel_id, settings=settings)
     except Exception:
         # Logged, then re-raised - never swallowed. This runs on a bare daemon thread with
         # no excepthook, so an unlogged raise reaches stderr and nothing else, while the
