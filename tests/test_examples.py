@@ -496,7 +496,7 @@ class PageTests(_Case):
                       html)
         for name in examples.GUIDE_CHANNELS + (examples.GROUP_NAME, examples.ACCOUNT_NAME):
             self.assertIn(name, html)
-        self.assertIn('marked as an example', html)
+        self.assertIn('Delete the examples takes all of it out in one step, or keep them.', html)
 
     def test_the_offer_is_gone_once_any_account_exists(self):
         make_account(name='Northwind TV')
@@ -511,7 +511,8 @@ class PageTests(_Case):
         self.assertIn('data-examples-remove', html)
 
     def account_step(self, html):
-        m = re.search(r'<li class="gs-step [^"]*" data-step="account">.*?</li>', html, re.S)
+        m = re.search(r'<div class="band-row gs-step [^"]*" data-step="account">.*?'
+                      r'(?=<div class="band-row gs-step|</section>)', html, re.S)
         self.assertIsNotNone(m, 'no account step on the page')
         return m.group(0)
 
@@ -545,14 +546,15 @@ class PageTests(_Case):
         for name, html in (('offer', offer), ('card', card), ('account page', account)):
             self.assertNotIn('Anything you added yourself stays', html, name)
             self.assertNotIn('leaves anything you added yourself', html, name)
-        for name, html in (('card', card), ('account page', account)):
-            self.assertIn('put in the guide', html, name)
-            self.assertRegex(html, r'[Yy]our\s+recordings\s+stay', name)
+        self.assertRegex(card, r'including\s+any\s+you\s+added\s+to\s+the\s+guide\s+or\s+tested')
+        self.assertRegex(card, r'Your\s+recordings\s+and\s+your\s+own\s+accounts\s+stay')
+        self.assertIn('put in the guide', account)
+        self.assertRegex(account, r'[Yy]our\s+recordings\s+stay')
 
     def test_the_offers_button_comes_before_its_list(self):
         """On a phone the list pushed the button a screen and a half down (dev/changelog/1288)."""
         html = self.get()
-        self.assertLess(html.index('data-examples-load'), html.index('The button adds:'))
+        self.assertLess(html.index('data-examples-load'), html.index('It adds:'))
 
     def running(self, acc, at, done=()):
         """A load in progress on `acc`, with `done` finished and `at` under way."""
@@ -583,7 +585,7 @@ class PageTests(_Case):
         for page in (html, alone):
             self.assertIn('data-running="1"', page)
             self.assertIn("Reading M3UPT&#39;s playlist: 512 of 1,043 entries.", page)
-            self.assertIn('class="spinner gs-run-spin"', page)
+            self.assertIn('<span class="gs-mark"><span class="spinner"></span></span>', page)
             self.assertIn('account did its thing.', page)
         self.assertNotIn('<html', alone)
 
@@ -627,7 +629,7 @@ class PageTests(_Case):
         self.running(acc, examples.STEP_TEST, done=examples.STEPS[:-1])
         html = self.get()
         self.assertRegex(html, r'gs-run-step running" data-run-step="test">\s*<span '
-                               r'class="gs-run-mark"><span class="spinner')
+                               r'class="gs-mark"><span class="spinner')
         self.assertIn('data-waiting="1"', html)
         self.assertNotIn('data-examples-remove', html)
 

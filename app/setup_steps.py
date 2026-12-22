@@ -27,7 +27,7 @@ import threading
 from datetime import datetime
 
 from . import examples, readiness
-from .fmt_utils import first_line, join_labels, lower_first, plural
+from .fmt_utils import first_line, join_labels, plural
 from .tz_utils import ago
 
 log = logging.getLogger(__name__)
@@ -98,15 +98,11 @@ def _account_step(ctx):
     accounts = ctx.accounts
     if not accounts:
         return _step('account', title, TODO, 'No account added yet.',
-                     'Add the server, username and password your provider sent you. '
-                     'ChannelBin fetches the channels and listings from there. No IPTV '
-                     'provider yet? Get started has free example channels to try it with.',
+                     "Add your provider's server, username and password. No provider yet? "
+                     'Get started has free example channels to try it with.',
                      _link('Accounts', 'accounts.accounts_list'),
-                     body='Your provider sent you either a server address with a username and '
-                          'password, or a playlist link. Add it on Accounts with + Add account, '
-                          'and any other accounts you have the same way. ChannelBin then fetches '
-                          "each one's channel list and program listings, which takes a minute or "
-                          'two.')
+                     body="Add your provider's server, username and password, or a playlist "
+                          'link. The first sync takes a minute or two.')
     own = [a for a in accounts if not a.is_example]
     if own:
         synced = [a for a in own if a.last_sync_at is not None]
@@ -121,19 +117,11 @@ def _account_step(ctx):
                      link=_link('Accounts', 'accounts.accounts_list'))
     if not any(a.last_sync_at is not None for a in accounts):
         return _first_sync_step(title, accounts)
-    channels = sum(a.channel_count or 0 for a in accounts)
-    return _step('account', title, TODO,
-                 f'Only the example channels so far, {channels:,} of them from M3UPT. Add your '
-                 'own account on Accounts, or keep the examples if they are all you want.',
+    return _step('account', title, TODO, 'Only the example channels so far.',
                  'Only the example channels so far. Add your own account, or keep the examples '
                  'if they are all you want.',
                  _link('Accounts', 'accounts.accounts_list'),
-                 body='The example channels are a trial, and Delete the examples takes them out '
-                      'again in one step. Add the account your provider sent you on Accounts '
-                      'with + Add account, and this step is done once it has synced. '
-                      'If the example channels are all you want, Keep the examples '
-                      'removes their "example" flag, and Get started counts the account as '
-                      'yours.',
+                 body='Add your own account, or keep the examples if they are all you want.',
                  defer=True, keep_examples=True)
 
 
@@ -150,18 +138,14 @@ def _first_sync_step(title, accounts):
         return _step('account', title, PROBLEM,
                      f"{a.name}'s first sync failed: {first_line(a.last_error, _ERROR_CHARS)}",
                      link=_link(a.name, 'accounts.account_detail', account_id=a.id),
-                     body="Check the server, username and password on the account page, where "
-                          "the provider's own answer is shown too. ChannelBin tries again at "
-                          'the next scheduled sync, or straight away if you use Sync now there.')
+                     body='Check the server, username and password on the account page, then '
+                          'Sync now.')
     running = [a for a in accounts if a.status == ACCOUNT_STATUS_SYNCING]
     if running:
         a = running[0]
-        return _step('account', title, WAITING,
-                     f"{a.name}'s first sync is running now. This moves on by itself when "
-                     'it finishes.',
+        return _step('account', title, WAITING, f'{a.name} is syncing for the first time.',
                      link=_link(a.name, 'accounts.account_detail', account_id=a.id),
-                     body='The sync fetches the channel list and the program listings. Nothing '
-                          'needs doing until it finishes.')
+                     body='Nothing to do. This page moves on by itself.')
     # Never synced and neither failing nor running: added and waiting for its first sync.
     # OK is listed because a status with no sync time is still not a sync that happened.
     pending = [a for a in accounts if a.status in (ACCOUNT_STATUS_UNSYNCED, ACCOUNT_STATUS_OK)]
@@ -172,16 +156,25 @@ def _first_sync_step(title, accounts):
     if when is None:
         state = (f"{a.name} has not synced yet, and its scheduled sync is off. Use Sync now on "
                  'the account page.')
+        short = state
+        body = ('The sync fetches the channel list and the program listings. This page moves on '
+                'by itself when it finishes.')
+    elif when <= datetime.utcnow():
+        # A past time reads "overdue by 3m", which neither "syncs for the first time" nor
+        # "starts" can take.
+        state = f"{a.name}'s first sync is {time_until_filter(when)}."
+        short = state + ' Use Sync now on the account page to start it straight away.'
+        body = 'Use Sync now on the account page to start it straight away.'
     else:
-        state = (f"{a.name}'s first sync starts {time_until_filter(when)}. Nothing to do "
+        state = f'{a.name} syncs for the first time {time_until_filter(when)}.'
+        short = (f"{a.name}'s first sync starts {time_until_filter(when)}. Nothing to do "
                  'until then, or use Sync now on the account page to start it straight away.')
-    return _step('account', title, WAITING, state,
-                 link=_link(a.name, 'accounts.account_detail', account_id=a.id),
-                 body='The sync fetches the channel list and the program listings. This page '
-                      'moves on by itself when it finishes.')
+        body = 'Or use Sync now on the account page to start it straight away.'
+    return _step('account', title, WAITING, state, short,
+                 _link(a.name, 'accounts.account_detail', account_id=a.id), body=body)
 
 
-def _machine_step(rows):
+def _machine_step(ctx, rows):
     title = 'Set up this machine to record'
     counted = [rows[cid] for cid in MACHINE_CHECKS if not rows[cid]['ignored']]
     bad = [r for r in counted if r['status'] in (readiness.PROBLEM, readiness.UNKNOWN)]
@@ -190,13 +183,19 @@ def _machine_step(rows):
         verb = 'Could not check' if first['status'] == readiness.UNKNOWN else 'Problem with'
         more = f' {len(bad) - 1} more on the Readiness check.' if len(bad) > 1 else ''
         link = first['link'] or _link('Readiness check', 'system.readiness_page')
+        if first['status'] == readiness.UNKNOWN:
+            # Nothing was shown to be wrong, so nothing is claimed about recording.
+            body = 'Reload this page to check again.'
+        elif first['id'] == 'storage_dvr':
+            body = 'Every recording would fail right away. Fix the folder, then reload this page.'
+        else:
+            body = f"{first['without']} Fix it, then reload this page."
         return _step('machine', title, PROBLEM,
-                     f"{verb} {first['short']}: {first['found']}.{more}", link=link,
-                     body=f"{first['without']} Reload this page to check {first['short']} again "
-                          "after you've fixed the issue.")
+                     f"{verb} {first['short']}: {first['found']}.{more}", link=link, body=body)
+    # None of these three checks can be silenced, so a done step has passed all of them.
     return _step('machine', title, DONE,
-                 f"ffmpeg {lower_first(rows['ffmpeg']['found'])}. Recording folder: "
-                 f"{rows['storage_dvr']['found']}. Times show in {rows['timezone']['found']}.",
+                 f"ffmpeg {ctx.tools['ffmpeg'].get('version') or 'installed'} · "
+                 f"{ctx.dvr_dir} is writable · times in {rows['timezone']['found']}",
                  link=_link('Settings', 'settings.settings'))
 
 
@@ -208,19 +207,13 @@ def _guide_step(ctx, rows, account_done):
                      link=_link('Search', 'channels.channel_browser'))
     if not account_done:
         return _step('guide', title, BLOCKED,
-                     'Comes after adding an account: there are no channels yet.')
+                     'Needs an account first.')
     channels = sum(a.channel_count or 0 for a in ctx.accounts)
-    return _step('guide', title, TODO,
-                 f'{channels:,} channels came in, none in the guide yet.',
-                 f'{channels:,} channels came in and none are in the guide yet. Find one you '
-                 'watch or want to record in Search and add it.',
+    state = f'{channels:,} channels came in, none in the guide yet.'
+    return _step('guide', title, TODO, state, f'{state} Find one in Search and add it.',
                  _link('Search', 'channels.channel_browser'),
-                 body="ChannelBin does not put every channel in the guide for you. A provider's "
-                      'list is often thousands of channels, most of them nothing you would '
-                      'watch, and each channel in the guide is also health-checked on a '
-                      'schedule. Find a channel you watch or want to record with Search '
-                      'Channels on the Search page and use Add to Guide on it. Add more the same '
-                      'way whenever you like.')
+                 body='Find a channel you watch in Search and press Add to Guide. Channels in the '
+                      'guide are also health-checked on a schedule.')
 
 
 def _record_step(recordings, guide_done):
@@ -231,15 +224,12 @@ def _record_step(recordings, guide_done):
                      'finished.',
                      link=_link('Recordings', 'recordings.index'))
     if not guide_done:
-        return _step('record', title, BLOCKED, 'Comes after the guide has a channel in it.')
+        return _step('record', title, BLOCKED, 'Needs a channel in the guide first.')
     return _step('record', title, TODO, 'Nothing recorded or scheduled yet.',
                  'Open the TV Guide and click a program to record it.',
                  _link('TV Guide', 'guide.guide'),
-                 body='Open the TV Guide and click a program to record it, or find it with '
-                      'Search Programs (EPG) on the Search page, where every showing has a Record '
-                      'button. If the stream drops partway through, ChannelBin reconnects by '
-                      "itself, and the recording's page says what happened and how much was "
-                      'lost.')
+                 body='Click a program in the TV Guide, or find it in Search. If the stream '
+                      'drops, ChannelBin reconnects and tells you what was lost.')
 
 
 # ── The optional steps, on the Get started page only ─────────────────────────────
@@ -255,7 +245,7 @@ def _test_step(latest, latest_example, account_done, now):
                      f'The latest health check was on {name}, {ago(when, now)}.',
                      link=_link('Search', 'channels.channel_browser'))
     if not account_done:
-        return _step('test', title, BLOCKED, 'Comes after adding an account.')
+        return _step('test', title, BLOCKED, 'Needs an account first.')
     if latest_example is not None:
         name, when = latest_example
         state = (f'Only an example channel has been checked so far: {name}, '
@@ -265,12 +255,8 @@ def _test_step(latest, latest_example, account_done, now):
     return _step('test', title, TODO, state,
                  link=_link('Search', 'channels.channel_browser'),
                  more=[_link('Channel Groups', 'channel_groups.groups_page')],
-                 body='A health check opens a channel for a short while and measures what it '
-                      'sends: whether it plays, its resolution and frame rate, and whether it '
-                      'stalls. Channels in your guide get one on a schedule anyway. To check one '
-                      'now, find it with Search Channels, open it, and use Test now at the top of '
-                      'its page. Each channel group carries a health check of its own, and the '
-                      'TV Guide\'s is on the TV Guide page; each has Test now.')
+                 body="A health check plays a channel briefly and measures it. Use Test now on "
+                      "any channel's page.")
 
 
 def _group_step(groups, example_groups, account_done):
@@ -282,7 +268,7 @@ def _group_step(groups, example_groups, account_done):
                      f'{groups} channel {plural(groups, "group")} of your own.',
                      link=_link('Channel Groups', 'channel_groups.groups_page'))
     if not account_done:
-        return _step('group', title, BLOCKED, 'Comes after adding an account.')
+        return _step('group', title, BLOCKED, 'Needs an account first.')
     state = 'No channel group of your own yet.'
     if example_groups:
         names = join_labels(f'"{n}"' for n in example_groups)
@@ -290,12 +276,8 @@ def _group_step(groups, example_groups, account_done):
                   f'{plural(len(example_groups), "shows", "show")} what one is.')
     return _step('group', title, TODO, state,
                  link=_link('Channel Groups', 'channel_groups.groups_page'),
-                 body='Providers often carry the same channel more than once: an HD and an SD '
-                      'feed, a backup feed, or the same channel on a second account. Put those '
-                      'in one channel group and the TV Guide shows them as one row. A recording '
-                      'from the group starts on the channel with the best health score and '
-                      'moves to another channel in the group if that feed dies partway through. '
-                      'Use New group on Channel Groups, then Add channels on the group.')
+                 body='Group copies of one channel. A recording moves to another copy if its '
+                      'stream dies.')
 
 
 def _rule_step(rules, account_done):
@@ -305,14 +287,10 @@ def _rule_step(rules, account_done):
                      f'{rules} auto-record {plural(rules, "rule")}.',
                      link=_link('Auto-record', 'auto_rules.rules_page'))
     if not account_done:
-        return _step('rule', title, BLOCKED, 'Comes after adding an account.')
+        return _step('rule', title, BLOCKED, 'Needs an account first.')
     return _step('rule', title, TODO, 'No auto-record rule yet.',
                  link=_link('Auto-record', 'auto_rules.rules_page'),
-                 body='An auto-record rule is a Search Programs (EPG) search that ChannelBin keeps '
-                      'running for you: every showing it finds is scheduled by itself, including '
-                      'ones that only appear in the listings later. Use + New rule on '
-                      'Auto-record, search for what you want recorded, then Create rule from '
-                      'this search.')
+                 body='Save a program search, and every showing it finds is recorded.')
 
 
 def _notify_step(ctx):
@@ -323,12 +301,10 @@ def _notify_step(ctx):
         return _step('notify', title, DONE,
                      f'{join_labels(names)} {"is" if len(names) == 1 else "are"} enabled.',
                      link=_link('Notifications', 'settings.notifications_settings'))
-    services = list(SERVICE_LABELS.values())
-    return _step('notify', title, TODO, readiness.NO_NOTIFY_ENABLED,
+    return _step('notify', title, TODO, 'No notification services are on.',
                  link=_link('Notifications', 'settings.notifications_settings'),
-                 body='Without one, you find out about a failed recording only by opening '
-                      'ChannelBin and looking. Add a service on Notifications: '
-                      f'{", ".join(services[:-1])} or {services[-1]}.')
+                 body='Without one, you only hear about a failed recording by opening '
+                      'ChannelBin.')
 
 
 # ── Putting it together ─────────────────────────────────────────────────────────
@@ -478,7 +454,7 @@ def _has_channels(ctx):
 def _core(ctx, rows, recordings):
     account = _account_step(ctx)
     guide = _guide_step(ctx, rows, _has_channels(ctx))
-    return [account, _machine_step(rows), guide,
+    return [account, _machine_step(ctx, rows), guide,
             _record_step(recordings, guide['status'] == DONE)]
 
 

@@ -10,6 +10,8 @@ same markup, so the promise is checked here. Invariants:
   (b) A first sync starting re-renders the steps once, and the page then converges.
   (c) A first sync finishing moves the account step to done and leads with the guide,
       the header count and the menu link following, with no reload.
+  (d) With all four done the steps are folded to one line, and a list the person opened
+      stays open through the page's own re-render (dev/mockups/107-get-started.html).
 
 tests/support/get_started_page.mjs replays each scenario against the markup the route
 really rendered; every assertion lives here.
@@ -30,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import db, readiness, setup_steps  # noqa: E402
 from app.database import (  # noqa: E402
     Account, AccountSyncLog, ACCOUNT_STATUS_OK, ACCOUNT_STATUS_SYNCING, ACCOUNT_STATUS_UNSYNCED,
+    REC_STATUS_SCHEDULED,
 )
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
@@ -87,6 +90,17 @@ def _observe():
         db.session.commit()
         snapshot('synced')
 
+        acc = db.session.get(Account, acc_id)
+        channel = seed.make_channel(acc, name='Seed News', in_guide=True)
+        seed.make_recording(name='First', channel_id=channel.id, status=REC_STATUS_SCHEDULED)
+        db.session.commit()
+        channel_id = channel.id
+        snapshot('finished')
+
+        seed.make_recording(name='Second', channel_id=channel_id, status=REC_STATUS_SCHEDULED)
+        db.session.commit()
+        snapshot('recorded_again')
+
         proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO],
                               capture_output=True, text=True, timeout=120, cwd=REPO)
         if proc.returncode != 0:
@@ -121,10 +135,18 @@ class GetStartedLiveTests(unittest.TestCase):
         self.assertEqual(view['pageFetches'], 2)
         self.assertEqual(view['steps'][:4],
                          ['account:done', 'machine:done', 'guide:now', 'record:later'])
-        self.assertEqual(view['sub'], '2 of 4 steps done')
+        self.assertEqual(view['sub'], '2 of 4 steps done.')
         self.assertTrue(view['navLinks'])
         self.assertTrue(all(link == {'shown': True, 'count': '2 left'}
                             for link in view['navLinks']), view['navLinks'])
+
+    def test_an_opened_list_of_finished_steps_stays_open_through_a_re_render(self):
+        r = self.r['fold']
+        self.assertEqual(r['errors'], [])
+        self.assertEqual(r['folded']['fold'], {'line': True, 'rows': False})
+        self.assertEqual(r['opened']['fold'], {'line': False, 'rows': True})
+        self.assertEqual(r['swapped']['pageFetches'], 1, 'the page never re-rendered')
+        self.assertEqual(r['swapped']['fold'], {'line': False, 'rows': True})
 
 
 if __name__ == '__main__':

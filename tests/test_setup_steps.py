@@ -104,9 +104,18 @@ class StepStateTests(_Case):
     def test_the_recording_folder_problem_says_it_cannot_write_and_to_reload(self):
         setup = self.evaluate(storage_dvr=result(readiness.PROBLEM, '/dvr is read-only'))
         self.assertEqual(setup['steps'][1]['body'],
-                         "Any recording that starts now fails immediately because it can't "
-                         "write. Reload this page to check the recording folder again after "
-                         "you've fixed the issue.")
+                         'Every recording would fail right away. Fix the folder, then reload '
+                         'this page.')
+
+    def test_another_machine_problem_does_not_tell_you_to_fix_a_folder(self):
+        setup = self.evaluate(timezone=result(readiness.PROBLEM, 'none'))
+        body = setup['steps'][1]['body']
+        self.assertTrue(body.endswith('Fix it, then reload this page.'), body)
+        self.assertNotIn('folder', body.split('Fix it')[1])
+
+    def test_the_done_machine_step_is_one_short_line(self):
+        state = self.evaluate()['steps'][1]['state']
+        self.assertRegex(state, r'^ffmpeg \S+ · \S.* is writable · times in timezone fine$')
 
     def test_a_machine_problem_leads_a_trial_over_its_deferred_account_step(self):
         """The examples' account step is deferred (dev/changelog/1288): in order, the
@@ -124,6 +133,7 @@ class StepStateTests(_Case):
         machine = setup['steps'][1]
         self.assertEqual(machine['status'], setup_steps.PROBLEM)
         self.assertIn('Could not check', machine['state'])
+        self.assertEqual(machine['body'], 'Reload this page to check again.')
 
     def test_a_silenced_machine_check_does_not_hold_the_step_back(self):
         readiness.set_check_ignored('storage_space', True)
@@ -151,12 +161,21 @@ class StepStateTests(_Case):
         self.assertEqual(lead['status'], setup_steps.WAITING)
         self.assertIn('scheduled sync is off', lead['short'])
 
+    def test_an_overdue_first_sync_still_reads_as_a_sentence(self):
+        self.account(status=ACCOUNT_STATUS_UNSYNCED,
+                     next_sync_at=datetime.utcnow() - timedelta(minutes=3, seconds=30))
+        db.session.commit()
+        lead = self.evaluate()['lead']
+        self.assertEqual(lead['state'], "Northwind TV's first sync is overdue by 3m.")
+        self.assertEqual(lead['short'], "Northwind TV's first sync is overdue by 3m. Use Sync now "
+                                        'on the account page to start it straight away.')
+
     def test_an_account_mid_first_sync_is_in_progress(self):
         self.account(status=ACCOUNT_STATUS_SYNCING)
         db.session.commit()
         lead = self.evaluate()['lead']
         self.assertEqual(lead['status'], setup_steps.WAITING)
-        self.assertIn('running now', lead['short'])
+        self.assertEqual(lead['short'], 'Northwind TV is syncing for the first time.')
 
     def test_a_failed_first_sync_needs_the_user_and_says_why(self):
         self.account(status=ACCOUNT_STATUS_ERROR,
@@ -312,9 +331,8 @@ class OptionalStepTests(_Case):
         db.session.commit()
         steps = self.by_id(self.page())
         self.assertIn('Test now', steps['test']['body'])
-        self.assertIn('New group on Channel Groups', steps['group']['body'])
-        self.assertIn('Create rule from this search', steps['rule']['body'])
         self.assertEqual(steps['group']['link']['url'], '/channel-groups')
+        self.assertEqual(steps['rule']['link']['label'], 'Auto-record')
 
     def test_a_health_check_result_names_its_channel(self):
         acc = self.synced_account()
@@ -421,7 +439,7 @@ class GetStartedPageTests(_Case):
         self.assertEqual(order, sorted(order))
         self.assertLess(order[-1], html.index('id="gs-search"'))
         self.assertLess(html.index('id="gs-search"'), html.index('id="gs-finish"'))
-        self.assertIn('1 of 4 steps done', html)
+        self.assertIn('<p class="page-lede">1 of 4 steps done.</p>', html)
 
     def test_the_search_card_tells_the_two_searches_apart_and_opens_each(self):
         html = self.get()
@@ -436,7 +454,7 @@ class GetStartedPageTests(_Case):
     def test_the_finish_card_quotes_the_blocked_capabilities(self):
         html = self.get()
         finish = html[html.index('id="gs-finish"'):]
-        self.assertIn('"See what is on"', finish)
+        self.assertRegex(finish, r'<span>(Blocked|Need attention): [^<]*See what is on')
         self.assertIn('nav-count-ready-', finish)
 
     def test_a_finished_install_says_so_and_keeps_the_steps(self):
@@ -445,8 +463,8 @@ class GetStartedPageTests(_Case):
         make_recording(status='COMPLETED', channel_id=ch.id)
         db.session.commit()
         html = self.get()
-        self.assertIn('all 4 steps done', html)
-        self.assertIn('ChannelBin is set up.', html)
+        self.assertIn('All 4 steps done.', html)
+        self.assertIn('ChannelBin is set up', html)
         self.assertIn('data-step="record"', html)
 
     def test_a_waiting_step_asks_for_the_minute_tick(self):
