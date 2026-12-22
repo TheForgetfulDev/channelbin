@@ -1236,14 +1236,22 @@ def set_terms(league_id):
     return jsonify({'success': True, 'terms': saved})
 
 
-@sports_bp.route('/api/sports/leagues/<int:league_id>/categories/offer')
-def category_offer(league_id):
-    from ..database import SportsLeague
-    from .. import db
+def _category_answer(league_id, rows_of):
     league = db.session.get(SportsLeague, league_id)
     if league is None:
         return jsonify({'error': 'That league no longer exists.'}), 404
-    return jsonify({'success': True, 'categories': sports_match.category_offer(league)})
+    return jsonify({'success': True, **sports_view.category_dialog(rows_of(league), league)})
+
+
+@sports_bp.route('/api/sports/leagues/<int:league_id>/categories/offer')
+def category_offer(league_id):
+    return _category_answer(league_id, sports_match.category_offer)
+
+
+@sports_bp.route('/api/sports/leagues/<int:league_id>/categories/all')
+def category_catalog(league_id):
+    """Every category on every account, for the search under the offered ones."""
+    return _category_answer(league_id, sports_match.category_catalog)
 
 
 @sports_bp.route('/api/sports/leagues/<int:league_id>/categories', methods=['PUT'])

@@ -12,6 +12,16 @@ const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/league.html`, 'utf8');
 const LISTINGS = JSON.parse(fs.readFileSync(`${DIR}/listings.json`, 'utf8'));
 const JS = ['util.js', 'live-preview.js', 'sports.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const ACCOUNTS = { 1: { id: 1, name: 'First login', color: '#3b82f6', url: '/accounts/1', provider: 'Pretend Provider' },
+                   2: { id: 2, name: 'Second login', color: '#f59e0b', url: '/accounts/2', provider: null } };
+const OFFER = { accounts: ACCOUNTS, suggested: ['NCAAF'], categories: [
+  { name: 'PFL Sunday Ticket', channels: 12, tied: false, other: null, via: null, accounts: [[1, 9], [2, 3]] },
+  { name: '|US| NCAAF', channels: 4, tied: false, other: null, via: 'NCAAF', accounts: [[1, 4]] },
+  { name: 'PFL Package', channels: 3, tied: true, other: null, via: null, accounts: [[1, 3]] }] };
+const CATALOG = { accounts: ACCOUNTS, suggested: [], categories: [
+  ...OFFER.categories,
+  { name: 'Locals', channels: 70, tied: false, other: 'Other League', accounts: [[2, 70]] },
+  ...Array.from({ length: 60 }, (_, i) => ({ name: `Zed ${i}`, channels: 1, tied: false, other: null, accounts: [[1, 1]] }))] };
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
@@ -22,6 +32,7 @@ const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: tru
 const w = dom.window;
 const d = w.document;
 const requests = [];
+let allCalls = 0;
 w.fetch = (url, opts = {}) => {
   const method = (opts.method || 'GET').toUpperCase();
   const path = String(url).replace('http://localhost:5000', '');
@@ -30,8 +41,13 @@ w.fetch = (url, opts = {}) => {
   let payload = { success: true };
   if (method === 'GET' && /\/listings$/.test(path)) payload = LISTINGS;
   if (method === 'GET' && /\/categories\/offer$/.test(path)) {
-    payload = { success: true, categories: [{ name: 'PFL Sunday Ticket', channels: 12, tied: false },
-                                            { name: 'PFL Package', channels: 3, tied: true }] };
+    payload = { success: true, ...OFFER };
+  }
+  if (method === 'GET' && /\/categories\/all$/.test(path)) {
+    allCalls += 1;
+    // The first ask fails, as a dropped connection would.
+    if (allCalls === 1) return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'Could not read your categories.' }), text: () => Promise.resolve('') });
+    payload = { success: true, ...CATALOG };
   }
   if (method === 'PUT' && /\/categories$/.test(path) && body.add) {
     // As the route answers an add: what was tied, and which arrived with Replays only on. The
@@ -156,7 +172,9 @@ await wait(30);
 await click(d.querySelector('[data-act="tie"]'));
 await wait(30);
 out.offer = Array.from(d.querySelectorAll('.modal:not([id]) .sp-offer input')).map((i) => i.value);
-d.querySelector('.modal:not([id]) .sp-offer input').checked = true;
+const firstBox = d.querySelector('.modal:not([id]) .sp-offer input');
+firstBox.checked = true;
+firstBox.dispatchEvent(new w.Event('change', { bubbles: true }));
 await click(Array.from(d.querySelectorAll('.modal:not([id]) .modal-foot button')).find((b) => b.textContent.trim() === 'Add'));
 await wait(30);
 out.category_puts = sent((r) => r.method === 'PUT' && /\/categories$/.test(r.path));
@@ -208,6 +226,83 @@ await click(Array.from(d.querySelectorAll('.modal:not([id]) .modal-foot button')
 await wait(30);
 out.team_puts = sent((r) => r.method === 'PUT' && /\/teams\/\d+\/names$/.test(r.path));
 
+// A group of over a thousand channels draws its first 50 and offers the rest (dev/changelog/2194).
+const sample = LISTINGS.sections[0].groups[0];
+LISTINGS.sections[0].groups.push({ ...sample, title: 'Big group', sub: '',
+  channels: Array.from({ length: 120 }, (_, i) => ({ ...sample.channels[0], name: `Big ${i}`, channel_id: 9000 + i,
+    copies: [{ ...sample.channels[0].copies[0], channel_id: 9000 + i }] })) });
+await click(liveRow.querySelector('[data-menu]'));
+await click(liveRow.querySelector('.menu-item[data-act="listings"]'));
+await wait(30);
+w.closeMenus();
+const bigModal = Array.from(d.querySelectorAll('.modal:not([id])')).pop();
+const bigGroup = Array.from(bigModal.querySelectorAll('.sp-group')).find((g) => g.querySelector('.sp-gtoggle .t').textContent.startsWith('Big group'));
+await click(bigGroup.querySelector('[data-toggle]'));
+const bigNow = () => Array.from(bigModal.querySelectorAll('.sp-group')).find((g) => g.querySelector('.sp-gtoggle .t').textContent.startsWith('Big group'));
+out.big = { first: bigNow().querySelectorAll('.sp-chan').length, more: (bigNow().querySelector('.sp-more') || {}).textContent || null };
+await click(bigNow().querySelector('[data-showall]'));
+out.big.all = bigNow().querySelectorAll('.sp-chan').length;
+out.big.more_after = Boolean(bigNow().querySelector('.sp-more'));
+const removesBefore = w.REMOVES.length;
+await click(bigNow().querySelectorAll('.sp-chan [data-remove]')[100]);
+await wait(30);
+out.big.remove_ids = w.REMOVES.slice(removesBefore).map((r) => r.channelIds);
+await click(Array.from(bigModal.querySelectorAll('.modal-foot button')).find((b) => b.textContent.trim() === 'Close'));
+await wait(30);
+
+// The Add categories dialog again (dev/changelog/2190 to 2193): accounts on each row, the known name
+// offered, and the search over every category.
+await click(d.querySelector('[data-act="tie"]'));
+await wait(30);
+const dlg = () => d.querySelector('.modal:not([id])');
+out.dialog = {
+  notice: (dlg().querySelector('.notice-hint') || {}).textContent || null,
+  rows: Array.from(dlg().querySelectorAll('.sp-offer-row')).map((r) => ({
+    name: r.querySelector('.sp-offer-main').firstChild.textContent,
+    pills: Array.from(r.querySelectorAll('.acct-pill-name')).map((e) => e.textContent),
+    tips: Array.from(r.querySelectorAll('.tip-plain')).map((e) => e.dataset.tip),
+    via: Boolean(r.querySelector('[data-add-name]')) })),
+  search_asked: requests.some((r) => /\/categories\/all$/.test(r.path)),
+};
+const search = dlg().querySelector('.sp-offer-search input');
+search.dispatchEvent(new w.Event('focus'));
+await wait(30);
+out.dialog.search_asked_on_focus = requests.some((r) => /\/categories\/all$/.test(r.path));
+const hitsText = () => (dlg().querySelector('.sp-hits') || {}).textContent || '';
+out.dialog.failed_says = hitsText();
+search.value = 'l';
+search.dispatchEvent(new w.Event('input', { bubbles: true }));
+await wait(30);
+out.dialog.retry_after_failure = allCalls;
+const hitsFor = async (text) => {
+  search.value = text;
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await wait(30);
+  return Array.from(dlg().querySelectorAll('.sp-hits .sp-offer-row')).map((r) => ({
+    name: r.querySelector('.sp-offer-main').firstChild.textContent, disabled: r.querySelector('input').disabled,
+    text: r.querySelector('.sp-offer-sub').textContent }));
+};
+out.search = { locals: await hitsFor('locals'), tied: await hitsFor('package'), many: (await hitsFor('zed')).length,
+               more: (dlg().querySelector('.sp-hits .sp-intro') || {}).textContent || '', none: (await hitsFor('nothing like it')).length };
+out.search.none_text = (dlg().querySelector('.sp-hits .sp-intro') || {}).textContent || '';
+const localsBox = (await hitsFor('locals')) && dlg().querySelector('.sp-hits input');
+localsBox.checked = true;
+localsBox.dispatchEvent(new w.Event('change', { bubbles: true }));
+await hitsFor('zed 1');
+await hitsFor('locals');
+out.search.kept_pick = dlg().querySelector('.sp-hits input').checked;
+// The same category in the offer and in the results is ticked in both.
+await hitsFor('sunday');
+const offerBox = Array.from(dlg().querySelectorAll('.sp-offer-row input')).find((i) => i.value === 'PFL Sunday Ticket' && !i.closest('.sp-hits'));
+const hitBox = dlg().querySelector('.sp-hits input');
+hitBox.checked = true;
+hitBox.dispatchEvent(new w.Event('change', { bubbles: true }));
+out.search.offer_follows_hit = offerBox.checked;
+const nameMark = requests.length;
+await click(dlg().querySelector('.sp-offer-row [data-add-name="NCAAF"]'));
+await wait(40);
+out.add_name = { puts: requests.slice(nameMark).filter((r) => r.method === 'PUT').map((r) => r.body),
+                 reloaded: requests.slice(nameMark).filter((r) => /\/categories\/offer$/.test(r.path)).length };
 console.log(JSON.stringify(out));
 // The page's live refresh keeps a timer running, so node would otherwise wait on it forever.
 process.exit(0);

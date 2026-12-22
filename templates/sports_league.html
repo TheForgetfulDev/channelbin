@@ -369,7 +369,7 @@
       </div>
       <div class="card-body">
         {%- for t in matching.suggested %}
-        <div class="notice notice-info"><div>Guides often call this league <strong>{{ t }}</strong>, and TheSportsDB does not list that name. Add it? <button class="btn btn-sm" data-act="accept-term" data-term="{{ t }}">Add</button></div></div>
+        <div class="notice notice-hint">{{ icon('about') }}<div>Guides often call this league <strong>{{ t }}</strong>, and TheSportsDB does not list that name. Add it?</div><button class="btn btn-sm" data-act="accept-term" data-term="{{ t }}">Add</button></div>
         {%- endfor %}
         <div class="word-chips">
           {%- for t in matching.terms %}<span class="word-chip">{{ t }}<button type="button" data-act="remove-term" data-term="{{ t }}" aria-label="Remove {{ t }}">{{ icon('close') }}</button></span>{% endfor %}

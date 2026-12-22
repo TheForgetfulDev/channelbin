@@ -490,13 +490,15 @@ class NamesAndCategoriesTests(LeaguePageCase):
         league = db.session.get(SportsLeague, league_id)
         league.match_terms = json.dumps(['NASCAR Truck Series'])
         db.session.commit()
-        self.assertIn('Guides often call this league <strong>NASCAR Craftsman Truck Series</strong>', self.page(league_id))
+        html = self.page(league_id)
+        self.assertIn('Guides often call this league <strong>NASCAR Craftsman Truck Series</strong>', html)
+        self.assertIn('class="notice notice-hint"', html)
 
     def test_categories_are_offered_by_name_tied_untied_and_flagged(self):
         league, _, _, _ = seed_league()
         db.session.commit()
         offer = self.client.get(f'/api/sports/leagues/{league.id}/categories/offer').get_json()['categories']
-        self.assertEqual(offer, [{'name': 'PFL Package', 'channels': 2, 'tied': False}])
+        self.assertEqual([(c['name'], c['channels'], c['tied']) for c in offer], [('PFL Package', 2, False)])
         self.client.put(f'/api/sports/leagues/{league.id}/categories', json={'add': ['PFL Package', 'US| PFL REPLAY']})
         cats = {c.category_name: c.is_replay for c in SportsLeagueCategory.query.filter_by(league_id=league.id)}
         self.assertEqual(cats, {'PFL Package': False, 'US| PFL REPLAY': True})
@@ -507,6 +509,51 @@ class NamesAndCategoriesTests(LeaguePageCase):
         db.session.expire_all()
         cats = {c.category_name: c.is_replay for c in SportsLeagueCategory.query.filter_by(league_id=league.id)}
         self.assertEqual(cats, {'PFL Package': True})
+
+    def test_an_offered_category_names_each_account_that_carries_it_with_its_channels(self):
+        """dev/changelog/2190: the same category name on two accounts, and a provider named for one."""
+        league, _, _, _ = seed_league()
+        other = make_account(name='Second login')
+        make_channel(other, name='PFL 1', category_name='PFL Package')
+        db.session.commit()
+        d = self.client.get(f'/api/sports/leagues/{league.id}/categories/offer').get_json()
+        row = d['categories'][0]
+        self.assertEqual((row['name'], row['channels']), ('PFL Package', 3))
+        self.assertEqual([n for _a, n in row['accounts']], [2, 1])
+        self.assertEqual(d['accounts'][str(row['accounts'][1][0])]['name'], 'Second login')
+        self.assertEqual(sports_match.category_counts()['PFL Package'], 3)
+
+    def test_a_category_named_with_a_known_guide_name_is_offered_until_the_name_is_added(self):
+        """dev/changelog/2191: the league was added before NCAAF was a known name."""
+        league = SportsLeague(tsdb_id=4479, name='NCAA Division 1 Football', sport='American Football',
+                              match_terms=json.dumps(['NCAA Division 1 Football', 'College Football']))
+        db.session.add(league)
+        make_channel(make_account(), name='Game 1', category_name='|US| ✪ NCAAF')
+        db.session.commit()
+        d = self.client.get(f'/api/sports/leagues/{league.id}/categories/offer').get_json()
+        self.assertEqual([(c['name'], c['via']) for c in d['categories']], [('|US| ✪ NCAAF', 'NCAAF')])
+        self.assertEqual(d['suggested'], ['NCAAF'])
+        self.client.put(f'/api/sports/leagues/{league.id}/terms',
+                        json={'terms': ['NCAA Division 1 Football', 'College Football', 'NCAAF']})
+        d = self.client.get(f'/api/sports/leagues/{league.id}/categories/offer').get_json()
+        self.assertEqual([(c['name'], c['via']) for c in d['categories']], [('|US| ✪ NCAAF', None)])
+        self.assertEqual(d['suggested'], [])
+
+    def test_the_catalog_lists_every_category_and_says_where_one_is_already_tied(self):
+        """dev/changelog/2192: the search under the offer reaches a category no name of the league holds."""
+        league, _, _, _ = seed_league()
+        elsewhere = SportsLeague(tsdb_id=9002, name='Other League', sport='Pretend Ball', match_terms='["Other"]')
+        db.session.add(elsewhere)
+        db.session.flush()
+        db.session.add(SportsLeagueCategory(league_id=elsewhere.id, category_name='Locals', is_replay=False))
+        db.session.commit()
+        self.client.put(f'/api/sports/leagues/{league.id}/categories', json={'add': ['PFL Package']})
+        d = self.client.get(f'/api/sports/leagues/{league.id}/categories/all').get_json()
+        rows = {c['name']: c for c in d['categories']}
+        self.assertEqual(set(rows), {'PFL Package', 'Locals'})
+        self.assertTrue(rows['PFL Package']['tied'])
+        self.assertEqual((rows['Locals']['tied'], rows['Locals']['other']), (False, 'Other League'))
+        self.assertEqual(self.client.get('/api/sports/leagues/9999/categories/all').status_code, 404)
 
     def test_adding_a_category_answers_what_was_added_and_what_arrived_replays_only(self):
         league, _, _, _ = seed_league()
@@ -735,11 +782,56 @@ class LeaguePageScriptTests(unittest.TestCase):
         self.assertIn("Restore ChannelBin's default words and lengths for this league?", self.obs['restore_confirm'])
 
     def test_categories_flip_untie_and_add_from_the_offer(self):
-        self.assertEqual(self.obs['offer'], ['PFL Sunday Ticket'])
+        self.assertEqual(self.obs['offer'], ['PFL Sunday Ticket', '|US| NCAAF'])
         bodies = [p['body'] for p in self.obs['category_puts']]
         self.assertEqual(bodies[0], {'replay': {'PFL Package': True}})
         self.assertEqual(bodies[1], {'remove': ['PFL Package']})
         self.assertEqual(bodies[2], {'add': ['PFL Sunday Ticket']})
+
+    def test_a_huge_group_draws_its_first_fifty_rows_and_offers_the_rest(self):
+        """dev/changelog/2194: the biggest group of a busy game holds over a thousand channels."""
+        big = self.obs['big']
+        self.assertEqual(big['first'], 50)
+        self.assertIn('Showing the first 50 of 120', big['more'])
+        self.assertEqual(big['all'], 120)
+        self.assertFalse(big['more_after'])
+        self.assertEqual(big['remove_ids'], [[9100]])
+
+    def test_the_add_categories_dialog_shows_accounts_the_known_name_and_a_search_over_every_category(self):
+        """dev/changelog/2190 to 2193."""
+        dlg = self.obs['dialog']
+        self.assertIn('Guides often call this league NCAAF', dlg['notice'])
+        rows = {r['name']: r for r in dlg['rows']}
+        self.assertEqual(set(rows), {'PFL Sunday Ticket', '|US| NCAAF'})
+        self.assertEqual(rows['PFL Sunday Ticket']['pills'], ['First login', 'Second login'])
+        self.assertEqual(rows['PFL Sunday Ticket']['tips'], ['9 channels on First login (Pretend Provider).', '3 channels on Second login.'])
+        self.assertTrue(rows['|US| NCAAF']['via'])
+        self.assertFalse(rows['PFL Sunday Ticket']['via'])
+        self.assertFalse(dlg['search_asked'])
+        self.assertTrue(dlg['search_asked_on_focus'])
+
+    def test_a_failed_category_search_says_so_and_asks_again_on_the_next_key(self):
+        dlg = self.obs['dialog']
+        self.assertIn('Could not read your categories.', dlg['failed_says'])
+        self.assertEqual(dlg['retry_after_failure'], 2)
+
+    def test_the_search_finds_any_category_marks_tied_ones_and_keeps_a_tick_while_filtering(self):
+        s = self.obs['search']
+        self.assertEqual([h['name'] for h in s['locals']], ['Locals'])
+        self.assertIn('Added to Other League', s['locals'][0]['text'])
+        self.assertEqual([(h['name'], h['disabled']) for h in s['tied']], [('PFL Package', True)])
+        self.assertIn('Already added to this league', s['tied'][0]['text'])
+        self.assertEqual(s['many'], 50)
+        self.assertIn('10 more', s['more'])
+        self.assertEqual(s['none'], 0)
+        self.assertIn('No category on your accounts', s['none_text'])
+        self.assertTrue(s['kept_pick'])
+        self.assertTrue(s['offer_follows_hit'])
+
+    def test_add_name_in_the_dialog_saves_the_name_and_reads_the_offer_again(self):
+        self.assertEqual(len(self.obs['add_name']['puts']), 1)
+        self.assertIn('NCAAF', self.obs['add_name']['puts'][0]['terms'])
+        self.assertEqual(self.obs['add_name']['reloaded'], 1)
 
     def test_an_added_category_says_what_it_switched_on_and_is_marked(self):
         """dev/docs/BUGS.md 2026-11-16: a category added with replay in its name arrived with Replays

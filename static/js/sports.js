@@ -565,14 +565,18 @@
   /* One way a listing is worded, aired and started, with its channels behind a toggle. `key` finds
      it for its Remove (its section and its place there), `id` names it across a reload for the
      toggle, since a Remove moves listings between sections. */
-  function groupHtml(grp, key, id, open) {
+  const LISTING_ROWS_FIRST = 50;   // a busy game's biggest group holds over a thousand channels (dev/changelog/2194)
+  function groupHtml(grp, key, id, open, all) {
     const label = grp.sub ? `${grp.title}: ${grp.sub}` : grp.title;
     const act = `<button class="btn btn-sm btn-danger tip-plain" data-remove="group" data-group="${key}" data-tip="${escHtml(REMOVE_TIP)}">Remove&hellip;</button>`;
-    const chans = open ? `<div class="sp-chans">${grp.channels.map((c, ci) => {
+    const cut = open && !all && grp.channels.length > LISTING_ROWS_FIRST ? LISTING_ROWS_FIRST : grp.channels.length;
+    const more = cut < grp.channels.length
+      ? `<div class="sp-more"><span class="sp-faint">Showing the first ${nf(cut)} of ${nf(grp.channels.length)}.</span> <button class="btn btn-sm" data-showall="${escHtml(id)}">Show all ${nf(grp.channels.length)}</button></div>` : '';
+    const chans = open ? `<div class="sp-chans">${grp.channels.slice(0, cut).map((c, ci) => {
       const btn = `<button class="btn btn-sm" data-remove="row" data-row="${key}:${ci}">Remove&hellip;</button>`;
       const also = c.also ? `<span class="sp-also">${escHtml(c.also)}</span>` : '';
       return `<div class="sp-chan"><span class="sp-cname">${channelHtml(c)}<span class="sp-cat">${escHtml(c.category)}</span>${also}</span><span class="sp-cact">${previewButton({ channelId: c.channel_id, name: c.name })}${btn}</span></div>`;
-    }).join('')}</div>` : '';
+    }).join('')}${more}</div>` : '';
     return `<div class="sp-group${open ? ' open' : ''}">
       <div class="sp-ghead">
         <button class="sp-gtoggle" data-toggle="${escHtml(id)}" aria-expanded="${open}"><span class="sp-caret">${icon('expand')}</span><span class="t">${escHtml(label)}</span></button>
@@ -654,6 +658,7 @@
     let changed = false;
     let skippedOpen = false;
     const opened = new Set();
+    const showAll = new Set();
     const modal = buildModal({
       title: namesOnly ? `${name}: event channels naming it` : `${name}: where it is in your guide`,
       panelClass: 'sp-listings-dialog',
@@ -668,7 +673,7 @@
     const idOf = (where, g) => [where, g.start, g.title, g.sub, g.airing].join('|');
     const groupsHtml = (where, list) => list.map((g, gi) => {
       const id = idOf(where, g);
-      return groupHtml(g, `${where}:${gi}`, id, opened.has(id));
+      return groupHtml(g, `${where}:${gi}`, id, opened.has(id), showAll.has(id));
     }).join('');
     // The guide listings taken off it, and the event channels: one Removed section.
     const removedRows = () => data.removed.rows.concat(data.names.filter((n) => n.wrong));
@@ -700,6 +705,8 @@
     body.addEventListener('click', (e) => {
       if (e.target.closest('[data-skipped]')) { skippedOpen = !skippedOpen; draw(); return; }
       if (e.target.closest('[data-channels]')) { openGameChannels(eventId); return; }
+      const all = e.target.closest('[data-showall]');
+      if (all) { showAll.add(all.dataset.showall); draw(); return; }
       const toggle = e.target.closest('[data-toggle]');
       if (toggle) {
         const key = toggle.dataset.toggle;
@@ -851,28 +858,99 @@
       .catch((err) => { showToast(err.message, { type: 'error' }); return refresh(); });
   }
 
+  /* The Add categories dialog (app/sports_match.py::category_offer and category_catalog). The offer
+     is the categories whose name holds one of the league's names, or a known guide name it lacks;
+     the search under it asks for every category on every account the first time it is used. */
+  const catWord = (n) => `${n} ${n === 1 ? 'channel' : 'channels'}`;
+
+  // duplicated from templates/sports_league.html - the known-name notice of the Names card, drawn in a dialog.
+  const hintHtml = (name) => `<div class="notice notice-hint">${icon('about')}<div>Guides often call this league <strong>${escHtml(name)}</strong>, and TheSportsDB does not list that name. Add it?</div><button class="btn btn-sm" data-add-name="${escHtml(name)}">Add</button></div>`;
+
+  function offerRowHtml(c, d, picked) {
+    const pills = c.accounts.map(([id, n]) => {
+      const a = d.accounts[id];
+      if (!a) return '';
+      const tip = `${catWord(n)} on ${a.name}${a.provider ? ` (${a.provider})` : ''}.`;
+      return `<span class="tip-plain" data-tip="${escHtml(tip)}">${accountPill({ ...a, url: null })}</span>`;
+    }).join('');
+    const notes = [];
+    if (c.via) notes.push(`<span>Matches ${escHtml(c.via)}, a name this league does not have yet.</span><button type="button" class="btn btn-sm" data-add-name="${escHtml(c.via)}">Add name</button>`);
+    if (c.tied) notes.push('<span>Already added to this league.</span>');
+    else if (c.other) notes.push(`<span>Added to ${escHtml(c.other)}, so its listings already count as that league's.</span>`);
+    return `<label class="sp-offer-row${c.tied ? ' tied' : ''}"><input type="checkbox" value="${escHtml(c.name)}"${c.tied ? ' disabled checked' : ''}${picked.has(c.name) ? ' checked' : ''}> <span class="sp-offer-main">${escHtml(c.name)}<span class="sp-offer-sub">${pills}${notes.join(' ')}</span></span><span class="sp-cat">${catWord(c.channels)}</span></label>`;
+  }
+
   function openTie() {
+    const picked = new Set();
+    let everything = null;
     const modal = buildModal({
-      title: 'Add a category',
+      title: 'Add categories',
       body: '<div class="sp-dialog-body"><p class="sp-intro">Loading&hellip;</p></div>',
       footer: [{ label: 'Cancel', class: 'btn' }, {
         label: 'Add', class: 'btn btn-primary',
         onClick: (close) => {
-          const names = Array.from(modal.querySelectorAll('.sp-offer input:checked')).map((i) => i.value);
-          if (!names.length) { showToast('Tick at least one category.', { type: 'error' }); return false; }
+          if (!picked.size) { showToast('Tick at least one category.', { type: 'error' }); return false; }
           close();
-          saveCategories({ add: names });
+          saveCategories({ add: Array.from(picked) });
           return false;
         },
       }],
     });
     const body = modal.querySelector('.sp-dialog-body');
-    jsonFetch(`/api/sports/leagues/${leagueId()}/categories/offer`).then((d) => {
-      const offer = d.categories.filter((c) => !c.tied);
-      body.innerHTML = `<p class="sp-intro">Categories on your accounts whose name has one of this league's names in it. A listing on a channel in a category you add counts as this league even when its title does not name it. ${/^[aeiou]/.test(WORDS.teamed) ? 'An' : 'A'} ${escHtml(WORDS.teamed)} still has to name both teams.</p>
-        ${offer.length ? `<div class="sp-offer">${offer.map((c) => `<label class="sp-offer-row"><input type="checkbox" value="${escHtml(c.name)}"> <span>${escHtml(c.name)}</span><span class="sp-cat">${c.channels} ${c.channels === 1 ? 'channel' : 'channels'}</span></label>`).join('')}</div>`
-    : '<p class="sp-intro">None of your categories has one of these names in it. Add a name above first if your provider spells the league differently.</p>'}`;
-    }).catch((err) => { body.innerHTML = `<p class="sp-intro">${escHtml(err.message)}</p>`; });
+
+    function drawHits() {
+      const box = body.querySelector('.sp-hits');
+      const words = body.querySelector('.sp-offer-search input').value.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!everything) { box.innerHTML = ''; return; }
+      if (!words.length) { box.innerHTML = '<p class="sp-intro">Type part of a category\'s name.</p>'; return; }
+      const hits = everything.categories.filter((c) => words.every((w) => c.name.toLowerCase().includes(w)));
+      const shown = hits.slice(0, 50);
+      box.innerHTML = hits.length
+        ? `<div class="sp-offer">${shown.map((c) => offerRowHtml({ ...c, via: null }, everything, picked)).join('')}</div>${hits.length > shown.length ? `<p class="sp-intro">${hits.length - shown.length} more. Type more of the name to narrow it down.</p>` : ''}`
+        : '<p class="sp-intro">No category on your accounts has that in its name.</p>';
+    }
+
+    function load() {
+      jsonFetch(`/api/sports/leagues/${leagueId()}/categories/offer`).then((d) => {
+        const offer = d.categories.filter((c) => !c.tied);
+        body.innerHTML = `${d.suggested.map(hintHtml).join('')}
+          <p class="sp-intro">Categories on your accounts whose name has one of this league's names in it. A listing on a channel in a category you add counts as this league even when its title does not name it. ${/^[aeiou]/.test(WORDS.teamed) ? 'An' : 'A'} ${escHtml(WORDS.teamed)} still has to name both teams.</p>
+          ${offer.length ? `<div class="sp-offer">${offer.map((c) => offerRowHtml(c, d, picked)).join('')}</div>`
+    : '<p class="sp-intro">None of your categories has one of these names in it. Add a name above first if your provider spells the league differently.</p>'}
+          <div class="sp-offer-search"><h3>Not listed? Search every category</h3>
+            <input class="form-control" type="search" placeholder="Search all categories" aria-label="Search every category on your accounts" autocomplete="off">
+            <div class="sp-hits"></div></div>`;
+        const input = body.querySelector('.sp-offer-search input');
+        const hits = body.querySelector('.sp-hits');
+        const ensure = () => {
+          if (everything || input.dataset.asked) return Promise.resolve();
+          input.dataset.asked = '1';
+          hits.innerHTML = '<p class="sp-intro">Loading&hellip;</p>';
+          return jsonFetch(`/api/sports/leagues/${leagueId()}/categories/all`)
+            .then((all) => { everything = all; drawHits(); })
+            .catch((err) => { input.dataset.asked = ''; hits.innerHTML = `<p class="sp-intro">${escHtml(err.message)}</p>`; });
+        };
+        input.addEventListener('focus', ensure);
+        input.addEventListener('input', () => ensure().then(() => { if (everything) drawHits(); }));
+      }).catch((err) => { body.innerHTML = `<p class="sp-intro">${escHtml(err.message)}</p>`; });
+    }
+
+    body.addEventListener('change', (e) => {
+      const box = e.target.closest('.sp-offer input');
+      if (!box || box.disabled) return;
+      if (box.checked) picked.add(box.value); else picked.delete(box.value);
+      // A category can be in the offer and in the search results at once: both rows say the same.
+      body.querySelectorAll('.sp-offer input:not(:disabled)').forEach((i) => { if (i.value === box.value) i.checked = box.checked; });
+    });
+    // The name goes in through the tab's own save; a new name brings categories in, so the offer is read again.
+    body.addEventListener('click', (e) => {
+      const add = e.target.closest('[data-add-name]');
+      if (!add) return;
+      e.preventDefault();
+      add.disabled = true;
+      saveTerms([...termsNow(), add.dataset.addName]).then(() => { everything = null; load(); });
+    });
+    load();
   }
 
   /* ---- The words and lengths that keep a listing out (mockup 59, dev/changelog/1634) ---------
