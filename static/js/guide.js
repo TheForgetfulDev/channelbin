@@ -3803,7 +3803,10 @@ document.addEventListener('DOMContentLoaded', function () {
     }))) return;
     document.getElementById('modal-error').style.display = 'none';
     try {
-      await jsonFetch(GUIDE_CONFIG.editRecordingUrlBase + recId + '/cancel-json', { method: 'POST' });
+      await jsonFetch(GUIDE_CONFIG.editRecordingUrlBase + recId + '/cancel-json', {
+        method: 'POST',
+        body: JSON.stringify({ expect: statusVocab('REC_STATUS').SCHEDULED }),
+      });
       closeModal();
       fetchAndRender();
       if (typeof window.onScheduleSaved === 'function') window.onScheduleSaved();

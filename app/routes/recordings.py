@@ -3102,6 +3102,14 @@ def cancel_recording_json(recording_id):
     if rec.status in (REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED):
         return jsonify({'error': 'Recording is already finished'}), 400
 
+    # A button that promised "removed before it starts" sends the state it saw. A recording
+    # that started while its dialog sat open is then refused, never aborted with its segments
+    # deleted (dev/changelog/2177). No `expect` is the Abort buttons' call and keeps its meaning.
+    expect = (request.get_json(silent=True) or {}).get('expect')
+    if expect is not None and rec.status != expect:
+        return jsonify({'error': 'It has already started. Reload to see where it is now; '
+                                 'Abort is the button that stops it.'}), 409
+
     if rec.status in WINDOW_OPEN_STATUSES:
         _abort_and_delete_files(recording_id)
     elif rec.status == REC_STATUS_CONVERTING:

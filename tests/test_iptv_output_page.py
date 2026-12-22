@@ -254,9 +254,17 @@ class AddressNoticeHideTests(_PageCase):
             self.assertIn("ChannelBin's address is not set.", self.lan_page())
 
     def test_a_stored_value_that_is_not_a_version_shows_it(self):
-        for stored in ('soon', [1], 1e999):   # 1e999 is stored as Infinity, which int() overflows
+        for stored in ('soon', [1]):
             self.hide(stored)
             self.assertIn("ChannelBin's address is not set.", self.lan_page(), repr(stored))
+
+    def test_a_stored_infinity_is_not_a_version_either(self):
+        # Infinity is stored as such, and int() overflows on it. The pref route refuses it now
+        # (dev/changelog/2178), so the row is written as an earlier save left it.
+        from app.database import UserPref
+        db.session.add(UserPref(key=view.ADDRESS_NOTICE_PREF, value='Infinity'))
+        db.session.commit()
+        self.assertIn("ChannelBin's address is not set.", self.lan_page())
 
     def test_a_notice_button_sits_at_the_right_edge(self):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

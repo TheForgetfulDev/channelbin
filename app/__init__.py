@@ -181,8 +181,11 @@ def create_app(config_overrides=None, start_scheduler=True):
     from .routes.ai_mcp import mcp_bp
     csrf.exempt(mcp_bp)
 
+    from .json_numbers import number_problem
+
     # Every route reads its JSON body as an object (`request.get_json(silent=True) or {}`), so
-    # an array, string or number there would raise in the view and answer 500. Refused here,
+    # an array, string or number there would raise in the view and answer 500, and so would a
+    # number too large for `int()` or SQLite (app/json_numbers.py). Refused here,
     # once, after the auth gate and the CSRF check have had their say. It runs BEFORE a
     # blueprint's own before_request (the key gates of routes/ha.py and routes/output_feed.py,
     # both GET-only): a blueprint that gains a JSON write route behind its own gate must
@@ -190,11 +193,30 @@ def create_app(config_overrides=None, start_scheduler=True):
     # body of any shape.
     @app.before_request
     def _refuse_non_object_json():
-        if (request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.is_json
-                and request.blueprint != mcp_bp.name):
-            body = request.get_json(silent=True)
-            if body is not None and not isinstance(body, dict):
-                return jsonify({'error': 'The request body must be a JSON object.'}), 400
+        if request.method not in ('POST', 'PUT', 'PATCH', 'DELETE') or request.blueprint == mcp_bp.name:
+            return None
+        try:
+            if request.is_json:
+                body = request.get_json(silent=True)
+                if body is not None and not isinstance(body, dict):
+                    return jsonify({'error': 'The request body must be a JSON object.'}), 400
+            elif request.mimetype in ('', 'text/plain'):
+                # Some views read their body with force=True, so a body sent as plain text
+                # reaches them as JSON. Only the raw bytes are kept (so those views still read
+                # them) and the parse is not cached, so a view that does not force never sees
+                # one. A form or an upload is never read here.
+                try:
+                    body = json.loads(request.get_data())
+                except ValueError:
+                    body = None
+            else:
+                return None
+        except RecursionError:
+            # `silent` does not cover it: a body nested a thousand deep.
+            return jsonify({'error': 'The request body is nested too deeply.'}), 400
+        problem = number_problem(body)
+        if problem:
+            return jsonify({'error': problem}), 400
         return None
 
     from .auth import wants_json as _wants_json

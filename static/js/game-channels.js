@@ -753,7 +753,10 @@ async function gameCancelRecording(btn, done) {
     danger: true,
   });
   if (!ok) return;
-  jsonFetch(`/recordings/${btn.dataset.rec}/cancel-json`, { method: 'POST' })
+  jsonFetch(`/recordings/${btn.dataset.rec}/cancel-json`, {
+    method: 'POST',
+    body: JSON.stringify({ expect: statusVocab('REC_STATUS').SCHEDULED }),
+  })
     .catch((err) => showToast(err.message, { type: 'error' }))
     .finally(() => { if (done) done(); });
 }

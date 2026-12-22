@@ -740,6 +740,12 @@ class RecordingStoryTests(_RecordingToolApp):
         self.assertTrue(result['isError'])
         self.assertIn('recording_id', result['content'][0]['text'])
 
+    def test_an_id_past_what_the_database_stores_is_a_tool_error(self):
+        for big in (2 ** 63, -10 ** 30):
+            result = self.call('recording_story', {'recording_id': big})
+            self.assertTrue(result['isError'], big)
+            self.assertIn('out of range', result['content'][0]['text'])
+
 
 class SupportSummaryTests(_RecordingToolApp):
     """support_summary: the bundle's pieces through its own sanitizer
@@ -1132,6 +1138,12 @@ class EpgFindingsTests(_GuideToolApp):
         result = self.call('epg_findings', {'channel_id': 999999})
         self.assertTrue(result['isError'])
         self.assertIn('search_guide', result['content'][0]['text'])
+
+    def test_a_channel_id_past_what_the_database_stores_is_a_tool_error(self):
+        for big in (2 ** 63, -10 ** 30):
+            result = self.call('epg_findings', {'channel_id': big})
+            self.assertTrue(result['isError'], big)
+            self.assertIn('out of range', result['content'][0]['text'])
 
 
 class RecentLogTests(_RecordingToolApp):

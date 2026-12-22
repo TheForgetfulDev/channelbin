@@ -95,39 +95,86 @@ def logs_history():
     return jsonify(_parse_lines(lines))
 
 
+def _follow_log(path, sleep=time.sleep, keepalive_every=15):
+    """The SSE frames for what is appended to `path` from now on, one frame per log entry.
+
+    An entry is its header line and every line after it that is not a header (a traceback), as
+    `_parse_lines` reads the history, so a record is held until the next header arrives or the
+    file has nothing more to read: the logger writes an entry in one piece, which makes "nothing
+    more" the end of it. A line read without its newline is still being written and waits for
+    the rest. When the file at `path` is no longer the one open (a rollover renamed it and began
+    another, or it was cut shorter), the new file is followed from its start
+    (dev/changelog/2179)."""
+    # EventSource reports a stream open only once its first byte arrives, so say so at
+    # once rather than at the first log line or keepalive (dev/docs/BUGS.md 2026-06-30
+    # @ 09:00:55 AM, the dashboard's copy of this defect).
+    yield ': connected\n\n'
+    if not path or not os.path.isfile(path):
+        yield ': no log file configured\n\n'
+        return
+    # Bytes, decoded a whole line at a time: a character split across two writes would
+    # otherwise be read as two replacement marks.
+    f = open(path, 'rb')
+    try:
+        f.seek(0, 2)
+        last_keepalive = time.time()
+        pending = None
+        sent = None   # the last entry sent, which a line arriving after it still belongs to
+        unfinished = b''
+        while True:
+            line = f.readline()
+            if line:
+                line = unfinished + line
+                unfinished = b''
+                if not line.endswith(b'\n'):
+                    unfinished = line
+                    continue
+                text = line.decode('utf-8', errors='replace')
+                record = _parse_line(text)
+                if record:
+                    if pending:
+                        yield f'data: {json.dumps(pending)}\n\n'
+                        sent = pending
+                    pending = record
+                elif text.strip():
+                    if pending is None and sent is not None:
+                        # The rest of an entry that was sent before it all arrived: its own
+                        # frame under the same header rather than a line lost.
+                        pending = dict(sent, message='')
+                        sent = None
+                    if pending is not None:
+                        pending['message'] += ('\n' if pending['message'] else '') + _strip_ansi(text.rstrip('\r\n'))
+                continue
+            if pending:
+                yield f'data: {json.dumps(pending)}\n\n'
+                sent, pending = pending, None
+            try:
+                now_on_disk = os.stat(path)
+            except OSError:
+                now_on_disk = None   # between a rollover's rename and the new file
+            if now_on_disk is not None:
+                here = os.fstat(f.fileno())
+                if (now_on_disk.st_ino, now_on_disk.st_dev) != (here.st_ino, here.st_dev) \
+                        or now_on_disk.st_size < f.tell():
+                    f.close()
+                    f = open(path, 'rb')
+                    unfinished, sent = b'', None
+                    continue
+            now = time.time()
+            if now - last_keepalive > keepalive_every:
+                yield ': keepalive\n\n'
+                last_keepalive = now
+            sleep(0.3)
+    except GeneratorExit:
+        pass
+    finally:
+        f.close()
+
+
 @logs_bp.route('/api/logs/stream')
 def logs_stream():
-    path = _log_file_path()
-
-    def generate():
-        # EventSource reports a stream open only once its first byte arrives, so say so at
-        # once rather than at the first log line or keepalive (dev/docs/BUGS.md 2026-06-30
-        # @ 09:00:55 AM, the dashboard's copy of this defect).
-        yield ': connected\n\n'
-        if not path or not os.path.isfile(path):
-            yield ': no log file configured\n\n'
-            return
-        try:
-            with open(path, 'r', errors='replace') as f:
-                f.seek(0, 2)
-                last_keepalive = time.time()
-                while True:
-                    line = f.readline()
-                    if line:
-                        r = _parse_line(line)
-                        if r:
-                            yield f'data: {json.dumps(r)}\n\n'
-                    else:
-                        now = time.time()
-                        if now - last_keepalive > 15:
-                            yield ': keepalive\n\n'
-                            last_keepalive = now
-                        time.sleep(0.3)
-        except GeneratorExit:
-            pass
-
     return Response(
-        stream_with_context(generate()),
+        stream_with_context(_follow_log(_log_file_path())),
         mimetype='text/event-stream',
         headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'},
     )
