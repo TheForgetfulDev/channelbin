@@ -5,6 +5,29 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.65.0 - 2026-12-22
+
+The last pages are in the new look, so the redesign is complete with this release. Get started, the sign-in page and the remaining phone lists are rebuilt, and the bar along the bottom of a phone now holds the pages you pick. There is still work to do to dial things in, and smaller fixes and adjustments across the pages will follow in later releases.
+
+**Added**
+
+- The tabs on a phone's bottom bar can be chosen: up to five pages plus More, which can move too, from Edit tabs in More or the Phone tabs row in Settings. The choice is saved once and used on every phone.
+- Settings' Display section has Theme and Phone tabs rows.
+
+**Changed**
+
+- More shows every page as a tile, with Edit tabs, Theme, Log out and the version pinned below the list.
+- Get started is one column of cards: the four steps as rows with a progress bar, folded away once all are done, then the optional steps and the help cards, all in shorter words. Home's setup banner uses the same words.
+- The sign-in page's notices are easier to read, and the page fits a phone held sideways.
+- On a phone, a rule's Coming up, History and Expected games, AI MCP's "What it can read" and the EPG manager's channel list show as cards.
+
+**Fixed**
+
+- With the sidebar folded, its foot (the theme button and the button that opens it again) sat below the bottom of a short window, with no scrollbar to say it was there.
+- A long account name pushed Get started and Home sideways on a phone.
+- Get started's Readiness card lost its number badges while the sidebar was folded.
+- A rule's page scrolled sideways on a phone when its team and league names were long.
+
 ## 0.64.0 - 2026-12-21
 
 A channel several accounts carry now behaves as one channel when one account's copy is hidden, deleted or drops off its list, deleting a big account no longer gets in the way of recordings, and lineups keep their guides and logos current.
