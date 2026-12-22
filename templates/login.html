@@ -21,16 +21,26 @@
      style.css, matching the page-local-rules convention for a class with one caller. #}
   <style>
     body.login-page { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
-    .login-card { width: 100%; max-width: 360px; }
-    .login-card .card-body { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; padding-bottom: 18px; }
-    .login-brand { display: flex; align-items: center; gap: 10px; justify-content: center; margin: 6px 0 2px; }
+    .login-card { width: 100%; max-width: 360px; margin: 0; }
+    .login-card .card-body { display: flex; flex-direction: column; gap: 14px; padding-top: 18px; padding-bottom: 20px; }
+    .login-brand { display: flex; align-items: center; gap: 10px; justify-content: center; margin: 2px 0; }
     .login-brand img { width: 32px; height: 32px; }
     .login-brand span { font-weight: 700; font-size: var(--fs-xl); }
-    .login-banner { font-size: var(--fs-md); border-radius: var(--radius-sm); padding: 8px 10px; }
-    .login-banner-error { color: var(--bad); background: var(--bad-soft); }
-    .login-banner-warn { color: var(--warn); background: var(--warn-soft); }
+    .login-banner { font-size: var(--fs-md); border-radius: var(--radius-sm); padding: 8px 10px; line-height: 1.5; }
+    .login-banner-error { color: var(--bad-text); background: var(--bad-soft); }
+    .login-banner-warn { color: var(--warn-text); background: var(--warn-soft); }
+    .login-submit { width: 100%; margin-top: 14px; }
     @media (max-width: 480px) {
       .login-card { max-width: 100%; }
+    }
+    /* A phone held sideways: the card fits the height without scrolling. */
+    @media (max-width: 960px) and (max-height: 500px) {
+      body.login-page { padding: 8px 20px; }
+      .login-card .card-body { gap: 8px; padding-top: 10px; padding-bottom: 12px; }
+      .login-brand img { width: 24px; height: 24px; }
+      .login-brand span { font-size: var(--fs-lg); }
+      .login-card .form-group label { margin-bottom: 2px; }
+      .login-submit { margin-top: 6px; }
     }
   </style>
 </head>
@@ -59,7 +69,7 @@
             {{ secret_reveal_btn(local=true) }}
           </div>
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%; margin-top:14px;">Sign in</button>
+        <button type="submit" class="btn btn-primary login-submit">Sign in</button>
       </form>
     </div>
   </div>

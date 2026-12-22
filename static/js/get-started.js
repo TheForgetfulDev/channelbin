@@ -6,6 +6,9 @@
    rendered #gs-live, the dashboard's pattern (static/js/dashboard.js), so a change landing
    between the render and the first poll is caught rather than remembered past.
 
+   The steps fold to one line once all four are done. A person who opened them keeps them open
+   through a swap, which draws the folded server copy again.
+
    The sync signature is what keeps the first-sync step's "moves on by itself" promise; the
    recording signature moves the record step when a recording is scheduled from another tab.
    While a step is waiting (data-waiting), the minute tick also re-renders, so "first sync
@@ -16,22 +19,31 @@
    the whole page every few seconds would re-run every Readiness check. When a load's step
    moves, the steps under it may have too, so #gs-live is refreshed then as well. */
 (() => {
-  const REGIONS = ['#gs-sub', '#gs-live'];
+  const REGIONS = ['#gs-head', '#gs-live'];
   const TICK_MS = 60 * 1000;
   const ACTIVITY_URL = '/get-started/activity';
   const ACTIVITY_MS = 2500;
   let renderedAt = Date.now();
   let swapping = false;
   let activityTimer = null;
+  let unfolded = false;
 
   const live = () => document.getElementById('gs-live');
   const activity = () => document.getElementById('gs-activity');
+
+  function applyFold() {
+    const rows = document.getElementById('gs-step-rows');
+    const fold = document.getElementById('gs-fold');
+    if (!rows || !fold) return;
+    rows.hidden = !unfolded;
+    fold.hidden = unfolded;
+  }
 
   function refresh() {
     if (swapping) return Promise.resolve();
     swapping = true;
     return swapFromServer(REGIONS)
-      .then(() => { renderedAt = Date.now(); })
+      .then(() => { renderedAt = Date.now(); applyFold(); })
       .catch((err) => console.warn('Get started refresh failed; the next poll retries.', err))
       .finally(() => { swapping = false; });
   }
@@ -92,6 +104,12 @@
     refresh();
     scheduleActivity();
   };
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-gs-unfold]')) return;
+    unfolded = true;
+    applyFold();
+  });
 
   window.__applyAccountSync = (sig) => onSignature('syncSig', sig);
   window.__applyRecordingSignature = (sig) => onSignature('recSig', sig);

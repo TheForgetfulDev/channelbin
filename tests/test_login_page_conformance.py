@@ -62,6 +62,14 @@ class LoginPageConformanceTests(unittest.TestCase):
         self.assertNotIn('#fff', page)
         self.assertNotIn('rgb(', page)
 
+    def test_the_notices_use_the_text_tones_and_a_sideways_phone_fits(self):
+        """dev/mockups/107-get-started.html: both notices in the readable text tones, and
+        tighter spacing on a phone held sideways so the card fits without scrolling."""
+        self.assertIn('.login-banner-error { color: var(--bad-text);', self.html)
+        self.assertIn('.login-banner-warn { color: var(--warn-text);', self.html)
+        self.assertIn('@media (max-width: 960px) and (max-height: 500px) {', self.html)
+        self.assertIn('class="btn btn-primary login-submit"', self.html)
+
     def test_wrong_password_shows_generic_error_inline(self):
         import re
         tok = re.search(r'name="csrf_token" value="([^"]+)"', self.html).group(1)

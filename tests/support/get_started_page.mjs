@@ -16,7 +16,7 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 
 const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
-const STATE_NAMES = ['pending', 'syncing', 'synced'];
+const STATE_NAMES = ['pending', 'syncing', 'synced', 'finished', 'recorded_again'];
 const STATES = {};
 for (const s of STATE_NAMES) {
   STATES[s] = { html: read(`${s}.html`), nav: JSON.parse(read(`${s}.json`)) };
@@ -71,16 +71,20 @@ function boot(start) {
   const { document } = window;
   const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
   const view = () => ({
-    sub: (document.getElementById('gs-sub') || { textContent: '' }).textContent.trim(),
+    sub: (document.querySelector('#gs-head .page-lede') || { textContent: '' }).textContent.trim(),
     steps: Array.from(document.querySelectorAll('#gs-live .gs-step'))
-      .map((li) => `${li.dataset.step}:${li.className.replace('gs-step ', '')}`),
+      .map((el) => `${el.dataset.step}:${el.className.replace('band-row gs-step ', '')}`),
+    fold: document.getElementById('gs-fold')
+      ? { line: !document.getElementById('gs-fold').hidden,
+          rows: !document.getElementById('gs-step-rows').hidden }
+      : null,
     pageFetches: sent.filter((p) => p === '/get-started').length,
     navLinks: Array.from(document.querySelectorAll('.nav-link.nav-gs'))
       .map((a) => ({ shown: a.style.display !== 'none',
                      count: a.querySelector('.nav-count-setup').textContent.trim() })),
   });
   return {
-    server, errors, view, settle,
+    window, server, errors, view, settle,
     poll: async () => { window.fetchNavStatus(); await settle(); },
     close: () => window.close(),
   };
@@ -108,6 +112,19 @@ const out = {};
   c.server.state = 'synced';
   await c.poll();
   out.finished = { ...c.view(), errors: c.errors };
+  c.close();
+}
+
+// All four done: folded, and a list the person opened stays open through the page's own swap.
+{
+  const c = boot('finished');
+  await c.settle();
+  const folded = c.view();
+  c.window.document.querySelector('[data-gs-unfold]').click();
+  const opened = c.view();
+  c.server.state = 'recorded_again';
+  await c.poll();
+  out.fold = { folded, opened, swapped: c.view(), errors: c.errors };
   c.close();
 }
 
