@@ -194,5 +194,15 @@ class GameChannelsScriptTests(unittest.TestCase):
                                                   'body': '{"recording_id":77}'}])
 
 
+class LoadingLineNamesNoEventWordTests(unittest.TestCase):
+    def test_the_dialogs_loading_line_does_not_call_every_event_a_game(self):
+        """The dialog opens for a race or a match too, and the line shows before the list says
+        which it is, so it names neither (dev/docs/BUGS.md 2026-12-22)."""
+        with open(os.path.join(REPO, 'static', 'js', 'game-channels.js'), encoding='utf-8') as fh:
+            src = fh.read()
+        self.assertIn('Loading the channels carrying it...', src)
+        self.assertNotIn('Loading the channels carrying this game', src)
+
+
 if __name__ == '__main__':
     unittest.main()

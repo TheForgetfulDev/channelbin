@@ -552,6 +552,13 @@ def rule_words(rule) -> tuple:
     shapes = {bool(home or away) for home, away in db.session.query(
         SportsEvent.home_team_id, SportsEvent.away_team_id).filter(
         SportsEvent.league_id == rule.sports_league_id).distinct().limit(50)}
+    return _league_words(sport, shapes)
+
+
+def _league_words(sport, shapes) -> tuple:
+    """(one, many) for a league's events from the shapes its stored events have (True for one
+    between two sides): by its sport alone while it has none. rule_words() and dialog_leagues() both
+    ask here, so the dialog and the rule's page say the same word."""
     return sports_words.noun(sport, (True in shapes) if shapes else None)
 
 
@@ -608,20 +615,30 @@ def league_has_sessions(league_id) -> bool:
 def dialog_leagues() -> list:
     """What the rule dialog offers: every league on Sports and the teams its stored games
     name, read from the games since lookup_all_teams is unusable on the free key (design 2), and
-    whether its events include sessions (league_has_sessions). Three queries."""
+    whether its events include sessions (league_has_sessions). `one` and `many` are the word for
+    the league's events as rule_words() says it for a rule naming the league alone, `team_one` and
+    `team_many` the word once a team is named (always a side in a game or a match), so the dialog
+    never calls a race a game. Three queries."""
     leagues = SportsLeague.query.order_by(SportsLeague.name).all()
     teams = {}
+    shapes = {}
     for lid, hid, hname, aid, aname in db.session.query(
             SportsEvent.league_id, SportsEvent.home_team_id, SportsEvent.home_name,
             SportsEvent.away_team_id, SportsEvent.away_name).distinct():
+        shapes.setdefault(lid, set()).add(bool(hid or aid))
         for tid, tname in ((hid, hname), (aid, aname)):
             if tid and tname:
                 teams.setdefault(lid, {})[tid] = tname
     with_sessions = {lid for lid, name in _field_names() if is_session_name(name)}
-    return [{'id': lg.id, 'name': lg.name, 'sessions': lg.id in with_sessions,
-             'teams': sorted(({'id': t, 'name': n} for t, n in teams.get(lg.id, {}).items()),
-                             key=lambda t: t['name'].lower())}
-            for lg in leagues]
+    out = []
+    for lg in leagues:
+        one, many = _league_words(lg.sport, shapes.get(lg.id, set()))
+        team_one, team_many = sports_words.noun(lg.sport, True)
+        out.append({'id': lg.id, 'name': lg.name, 'sessions': lg.id in with_sessions,
+                    'one': one, 'many': many, 'team_one': team_one, 'team_many': team_many,
+                    'teams': sorted(({'id': t, 'name': n} for t, n in teams.get(lg.id, {}).items()),
+                                    key=lambda t: t['name'].lower())})
+    return out
 
 
 AIRING_WORDS = {SPORTS_AIRING_FIRST: 'first airing', SPORTS_AIRING_REPLAY: 'replay',

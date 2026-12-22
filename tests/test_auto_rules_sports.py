@@ -1202,6 +1202,29 @@ class SessionRuleTests(_EventCase):
         kw.setdefault('sports_event_channels', True)
         return self.rule('grain=airings&q=PSCS', name='PSCS weekends', **kw)
 
+    def test_the_dialog_words_a_leagues_events_as_the_rules_page_does(self):
+        """The rule dialog said "game" for a racing series or a soccer league while the rule's own
+        page said race or match (dev/changelog/2184). dialog_leagues() gives each league
+        the word rule_words() gives a rule naming it, and the team word once a team is named."""
+        from app.auto_rules_sports import dialog_leagues, rule_words
+        soccer = SportsLeague(tsdb_id=9004, name='Pretend Soccer League', sport='Soccer', match_terms='[]')
+        db.session.add(soccer)
+        db.session.commit()
+        self.event('Harbor Grand Prix', _at(3), 7302)
+        self.game()
+        words = {lg['name']: (lg['one'], lg['many'], lg['team_one'], lg['team_many']) for lg in dialog_leagues()}
+        self.assertEqual(words['Pretend Stock Car Series'], ('race', 'races', 'game', 'games'))
+        self.assertEqual(words['Pretend Soccer League'], ('match', 'matches', 'match', 'matches'))
+        self.assertEqual(words['Pretend Football League'], ('game', 'games', 'game', 'games'))
+        self.assertEqual(words['Pretend Hockey League'], ('game', 'games', 'game', 'games'))
+        # The same answer the rule's page gives for a rule naming the league, and a team in it.
+        rid = self.series_rule()
+        self.assertEqual(rule_words(db.session.get(AutoRule, rid)), ('race', 'races'))
+        self.game(league=soccer, tsdb_id=7303)
+        soccer_rid = self.rule('grain=airings&q=PSCS', name='Soccer', sports_league_id=soccer.id,
+                               sports_team_tsdb_id=GULLS)
+        self.assertEqual(rule_words(db.session.get(AutoRule, soccer_rid)), ('match', 'matches'))
+
     def test_a_session_nothing_lists_raises_no_alert_unless_the_rule_asks_for_sessions(self):
         self.event('Harbor Grand Prix Qualifying', _at(3), 7301)
         off = self.series_rule()

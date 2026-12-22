@@ -35,6 +35,7 @@ let feedStatus = [];
 let nextSid = 1;
 const sessions = {};
 const decodeNotes = {};   // sid -> the decode_note its status carries (dev/changelog/1688)
+let statusFailures = 0;   // how many of the next copy status requests answer 503
 w.fetch = (url, opts = {}) => {
   if (opts.method && opts.method !== 'GET') {
     posted.push([url, typeof opts.body === 'string' ? JSON.parse(opts.body) : null]);
@@ -63,6 +64,7 @@ w.fetch = (url, opts = {}) => {
       playlist_url: `/api/preview/f1/index.m3u8?round=${st.round}`, ...st });
   }
   const m = url.match(/^\/api\/preview\/(s\d+)\/status$/);
+  if (m && statusFailures > 0) { statusFailures -= 1; return respond(503, { error: 'The server is busy.' }); }
   if (m) return respond(200, { success: true, session_id: m[1], state: 'READY', elapsed_seconds: 2,
     decode_note: decodeNotes[m[1]] || '' });
   if (url.endsWith('/stop')) return respond(200, { success: true, stopped: true });
@@ -218,6 +220,35 @@ tick(3000); await settle();
 out.feedRestarting = view();
 tick(1000); await settle();
 out.feedRestarted = { ...view(), url: hlsMade[hlsMade.length - 1].url };
+d.querySelector('.modal .modal-close').click();
+await settle();
+
+// A status request that fails is asked again (dev/docs/BUGS.md 2026-12-22): two dropped requests
+// and the third answers, so the preview still attaches; a failure that goes on is said once the
+// retries are spent, and not before.
+statusFailures = 2;
+let madeAt = hlsMade.length;
+w.openLivePreview({ channelId: 9, channelName: 'PT Sport' });
+await settle();
+out.dropFirst = { ...view(), made: hlsMade.length - madeAt };
+tick(1000); await settle();
+out.dropSecond = { ...view(), made: hlsMade.length - madeAt };
+tick(1000); await settle();
+out.dropRecovered = { ...view(), made: hlsMade.length - madeAt, left: statusFailures };
+d.querySelector('.modal .modal-close').click();
+await settle();
+
+statusFailures = 99;
+w.openLivePreview({ channelId: 9, channelName: 'PT Sport' });
+await settle();                            // failure 1
+tick(1000); await settle();                // failure 2
+tick(1000); await settle();                // failure 3
+out.dropRetrying = view();
+tick(1000); await settle();                // failure 4: the last
+out.dropGaveUp = view();
+const spent = statusFailures;
+tick(5000); await settle();
+out.dropStopped = { asked: 99 - spent, askedAfter: 99 - statusFailures };
 d.querySelector('.modal .modal-close').click();
 
 process.stdout.write(JSON.stringify(out));

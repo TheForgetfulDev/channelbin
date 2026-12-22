@@ -103,6 +103,39 @@ class LivePreviewDecodeFailureTests(unittest.TestCase):
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
 @unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class StatusRetryTests(unittest.TestCase):
+    """One failed status request must not end the poll: the preview would then never see its
+    source change or a stop the server names (dev/docs/BUGS.md 2026-12-22)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.obs = _observe()
+
+    def test_two_dropped_requests_and_the_third_answers(self):
+        self.assertEqual(self.obs['dropFirst']['made'], 0)
+        self.assertEqual(self.obs['dropSecond']['made'], 0)
+        self.assertNotEqual(self.obs['dropFirst']['kind'], 'error')
+        self.assertNotEqual(self.obs['dropSecond']['kind'], 'error')
+        r = self.obs['dropRecovered']
+        self.assertEqual((r['made'], r['left']), (1, 0))
+        self.assertEqual(r['status'], 'Connected - starting playback…')
+
+    def test_a_failure_that_goes_on_is_said_only_once_the_retries_are_spent(self):
+        self.assertNotEqual(self.obs['dropRetrying']['kind'], 'error')
+        gave_up = self.obs['dropGaveUp']
+        self.assertEqual(gave_up['kind'], 'error')
+        self.assertEqual(gave_up['status'], 'The server is busy.')
+
+    def test_it_stops_asking_after_the_last_failure(self):
+        s = self.obs['dropStopped']
+        self.assertEqual((s['asked'], s['askedAfter']), (4, 4))
+
+    def test_no_script_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
 class FeedPreviewRoundTests(unittest.TestCase):
     """A feed preview (dev/changelog/1645): the player attaches to one round at a time, lets go of
     it when the output moves to another source, attaches to the next with its own decoder, and says

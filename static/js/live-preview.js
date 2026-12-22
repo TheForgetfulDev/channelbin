@@ -25,6 +25,8 @@
 
 (() => {
   const HLS_SRC = (document.currentScript && document.currentScript.dataset.hlsJs) || '';
+  // Failed status requests in a row that are asked again before the dialog says contact is lost.
+  const POLL_RETRIES = 3;
 
   function openLivePreview({ channelId, feedId, channelName }) {
     const startUrl = feedId !== undefined && feedId !== null
@@ -43,6 +45,7 @@
     let attachedRound = null;   // a feed preview's round the player is on
     let cpuRestart = false;     // a feed round died decoding on the GPU; the next is on the CPU
     let gen = 0;            // which begin() a response belongs to
+    let pollFailures = 0;   // status requests in a row that failed
 
     // pagehide cannot wait for a fetch and sendBeacon cannot set headers, so the token
     // travels as a form field, which the CSRF check accepts just the same.
@@ -178,6 +181,7 @@
       jsonFetch(session.status_url)
         .then((s) => {
           if (closed || !session || token !== gen) return;
+          pollFailures = 0;
           if (s.state === 'STOPPED') { ended(s); return; }
           session.now_playing = s.now_playing;
           const newNote = s.decode_note && s.decode_note !== session.decode_note;
@@ -211,6 +215,14 @@
         })
         .catch((e) => {
           if (closed || token !== gen) return;
+          // One dropped request must not leave the dialog blind to a source change or a named
+          // stop while the video plays on, so a failed ask is asked again a few times, and only
+          // the last failure in a row is said.
+          pollFailures += 1;
+          if (pollFailures <= POLL_RETRIES) {
+            pollTimer = setTimeout(() => poll(token), attached ? 3000 : 1000);
+            return;
+          }
           setStatus(e.message || 'Lost contact with the preview.', 'error');
         });
     };
@@ -226,6 +238,7 @@
       cpuRestart = false;
       recoveredOnce = false;
       failed = false;
+      pollFailures = 0;
       setStatus(reencode ? 'Starting the re-encode…' : 'Starting…');
       const opts = { method: 'POST' };
       if (reencode) opts.body = JSON.stringify({ reencode: true });

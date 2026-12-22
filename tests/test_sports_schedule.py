@@ -926,6 +926,43 @@ class AddingALeagueTests(SportsCase):
         self.assertEqual(body['league']['name'], 'Pretend League')
         self.assertEqual(SportsLeague.query.count(), 0)
 
+    def test_every_answer_names_a_leagues_events_from_its_sport(self):
+        """The Add dialog said "games" of any league it had no table row for, a racing series
+        added by number included (dev/docs/BUGS.md 2026-12-22). Every league a lookup answers
+        carries the word for one event and several, read from its sport, and the check the route
+        remembers keeps only TheSportsDB's own fields."""
+        self.fake.leagues[4370] = league_row(4370, 'Formula 1', sport='Motorsport')
+        body = self.post(text='4370').get_json()
+        self.assertEqual((body['league']['one'], body['league']['many']), ('race', 'races'))
+        from app.routes import sports as sports_routes
+        remembered = sports_routes._recall(sports_routes._checked_leagues, 4370)
+        self.assertEqual(remembered['sport'], 'Motorsport')
+        self.assertEqual(remembered.keys() & {'one', 'many'}, set())
+        self.clear_pace()
+        self.fake.teams[31] = team_row(31, 'Pretendville FC', league=4328, league_name='Pretend Soccer', sport='Soccer')
+        team = self.post(text='https://www.thesportsdb.com/team/31-pretendville-fc').get_json()
+        self.assertEqual((team['league']['one'], team['league']['many']), ('match', 'matches'))
+        self.clear_pace()
+        plain = self.post(text=str(LEAGUE_ID)).get_json()
+        self.assertEqual((plain['league']['one'], plain['league']['many']), ('game', 'games'))
+
+    def test_every_choice_names_its_leagues_events_from_its_sport(self):
+        self.fake.team_search['rac'] = [
+            team_row(41, 'Racers One', league=4370, league_name='Formula 1', sport='Motorsport'),
+            team_row(42, 'Racers Two', league=4328, league_name='Pretend Soccer', sport='Soccer')]
+        choices = self.post(text='Rac').get_json()['choices']
+        self.assertEqual({c['league']['name']: c['league']['many'] for c in choices},
+                         {'Formula 1': 'races', 'Pretend Soccer': 'matches'})
+
+    def test_a_league_already_here_is_answered_with_its_words_too(self):
+        self.assertEqual(self.client.post('/api/sports/leagues', json={'tsdb_id': LEAGUE_ID}).status_code, 409)
+        self.post(text=str(LEAGUE_ID))
+        self.assertEqual(self.client.post('/api/sports/leagues', json={'tsdb_id': LEAGUE_ID}).status_code, 200)
+        before = len(self.fake.calls)
+        stored = self.post(text=str(LEAGUE_ID)).get_json()
+        self.assertEqual(len(self.fake.calls), before)
+        self.assertEqual((stored['league']['one'], stored['league']['many']), ('game', 'games'))
+
     def test_an_unknown_number_says_so(self):
         r = self.post(text='424242')
         self.assertEqual(r.status_code, 404)

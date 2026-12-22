@@ -495,8 +495,7 @@ function pickerDaysHtml() {
   const days = pickerDays();
   return `<button class="chip${S.pkday === 'all' ? ' active' : ''}" type="button" data-fdpkday="all">All days</button>`
     + days.map((k) => {
-      // Noon on that day, so the label cannot land on the previous one through a DST shift.
-      const label = fdDayLabel(`${k}T12:00:00`);
+      const label = tzDayKeyLabel(k);
       return `<button class="chip${S.pkday === k ? ' active' : ''}" type="button" data-fdpkday="${escHtml(k)}">${escHtml(label)}</button>`;
     }).join('');
 }

@@ -5,7 +5,7 @@ import time
 
 from flask import Blueprint, abort, jsonify, render_template, render_template_string, request, url_for
 
-from .. import channel_avoids, db, sports_data, sports_match, sports_skips, sports_times, sports_view
+from .. import channel_avoids, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
 from ..database import SportsLeague
 from ..fmt_utils import iso_or_none, join_labels
 
@@ -117,11 +117,21 @@ def _stored_payload(league) -> dict:
             'season': league.current_season}
 
 
+def _worded(league: dict) -> dict:
+    """A lookup's league with the word for one of its events (`one`) and several (`many`), read from
+    its sport (app/sports_words.py), so the Add dialog never calls a race a game. Sent to the page
+    only: the remembered check keeps TheSportsDB's own fields."""
+    one, many = sports_words.noun(league.get('sport'))
+    return {**league, 'one': one, 'many': many}
+
+
 def _with_here(body: dict) -> dict:
     """A lookup's answer, with what the person follows now in its league when that league is here,
     so the dialog's picker starts from it (dev/changelog/1641)."""
     stored = _stored_league(body['league']['tsdb_id']) if body.get('league') else None
     body['here'] = sports_view.follow_state(stored) if stored is not None else None
+    if body.get('league'):
+        body['league'] = _worded(body['league'])
     return body
 
 
@@ -194,7 +204,7 @@ def lookup():
         if kind == 'league':
             league = sports_data.lookup_league(int(value))
             _remember(league)
-            return jsonify({'success': True, 'league': league, 'here': None})
+            return jsonify({'success': True, 'league': _worded(league), 'here': None})
         if kind == 'teamlink':
             team = sports_data.lookup_team(value)
             _remember(team['league'], team)
@@ -225,7 +235,8 @@ def lookup():
     choices = []
     for team in teams:
         stored = _stored_league(team['league']['tsdb_id'])
-        choices.append({**team, 'here': sports_view.follow_state(stored) if stored is not None else None})
+        choices.append({**team, 'league': _worded(team['league']),
+                        'here': sports_view.follow_state(stored) if stored is not None else None})
     return jsonify({'success': True, 'choices': choices, 'skipped': skipped})
 
 

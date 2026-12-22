@@ -53,6 +53,8 @@
     d.setUTCDate(d.getUTCDate() + k);
     return d.toISOString().slice(0, 10);
   }
+  // duplicated from static/js/util.js::tzDayKeyLabel - this page names a day against the server's
+  // today (BOOT.today) and spells it 'Sat Dec 26', which the shared label ('Sat, Dec 26') would change.
   function dayLabel(day) {
     if (!day) return '--';
     if (day === TODAY) return 'Today';

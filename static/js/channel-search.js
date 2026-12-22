@@ -2405,6 +2405,11 @@
         /* A request that never answered is not the same fact as a search that matched
            nothing, and the no-match copy would be a claim about data nobody has. */
         ? `<p>The search could not be run.</p><div class="es-hint">${esc(loadFailed)}</div>`
+        /* Past the end, reached by a Next that was offered because the page before was full
+           and the total is not counted: the search matched, just not this far. With a counted
+           total the ordinary no-match text stands, since a total of 0 is a real answer. */
+        : state.page > 1 && last.total === null
+        ? `<p>Nothing on page ${nf(state.page)}.</p><div class="es-hint">The search ends on the page before.</div>`
         : `<p>No ${esc(grainUi().noun)}s match this search.</p><div class="es-hint">${
         state.q ? `Searching ${esc(scope)}. Widen it in ${isMobile()
           ? '<u id="es-scope">Search in</u>.'
@@ -2684,23 +2689,44 @@
     // last.pages is null exactly when fetchCounts() is still out (dev/changelog/598) -
     // "Page 1 of 1" would be a real, wrong claim, not a pending one, so this is checked
     // explicitly rather than left to fall out of the arithmetic below.
-    if (last.total === null) { $('#pager').innerHTML = ''; return; }
+    if (last.total === null) {
+      // A total that is not coming (declined or failed) still leaves the rows past page 1
+      // reachable: the server pages without it, so the turns go by what the page itself
+      // says - a full page may have another after it - and name no count.
+      $('#pager').innerHTML = countsDeclined || countsFailed ? uncountedPagerHtml() : '';
+      return;
+    }
     const pages = Math.max(1, last.pages || 1);
-    const sizes = pageSizeOptions();
     const turns = last.total > state.pageSize
       ? `<button class="btn btn-sm" data-pg="prev"${state.page <= 1 ? ' disabled' : ''}>${icon('back')} Prev</button>
          <span class="pg-lbl">Page ${nf(state.page)} of ${nf(pages)}</span>
          <button class="btn btn-sm" data-pg="next"${state.page >= pages ? ' disabled' : ''}>Next ${icon('forward')}</button>`
       : '';
-    // Shown whenever a smaller size would page, not only when this one does: at 250 with
-    // 180 results there are no page turns, and hiding the size menu with them would leave
-    // no way back to 100.
-    const sizeMenu = last.total > Math.min(...sizes)
-      ? `<select id="pg-size" class="form-control pg-size" aria-label="Rows per page">${sizes.map((n) =>
-           `<option value="${n}"${n === state.pageSize ? ' selected' : ''}>${nf(n)} per page</option>`).join('')}
-         </select>`
+    $('#pager').innerHTML = turns + pageSizeMenu(last.total > Math.min(...pageSizeOptions()));
+  }
+
+  /* The pager of a search whose total was declined or failed. Next is on while this page came
+     back full, since only then can another follow it - a last page of exactly one page's rows
+     leads to an empty one, which says so; Prev is on past page 1. The size menu is there
+     whenever a smaller size would page. */
+  function uncountedPagerHtml() {
+    const full = last.rows.length >= state.pageSize;
+    const turns = full || state.page > 1
+      ? `<button class="btn btn-sm" data-pg="prev"${state.page <= 1 ? ' disabled' : ''}>${icon('back')} Prev</button>
+         <span class="pg-lbl">Page ${nf(state.page)}</span>
+         <button class="btn btn-sm" data-pg="next"${full ? '' : ' disabled'}>Next ${icon('forward')}</button>`
       : '';
-    $('#pager').innerHTML = turns + sizeMenu;
+    return turns + pageSizeMenu(last.rows.length >= Math.min(...pageSizeOptions()) || state.page > 1);
+  }
+
+  /* Shown whenever a smaller size would page, not only when this one does: at 250 with
+     180 results there are no page turns, and hiding the size menu with them would leave
+     no way back to 100. */
+  function pageSizeMenu(show) {
+    if (!show) return '';
+    return `<select id="pg-size" class="form-control pg-size" aria-label="Rows per page">${pageSizeOptions().map((n) =>
+      `<option value="${n}"${n === state.pageSize ? ' selected' : ''}>${nf(n)} per page</option>`).join('')}
+    </select>`;
   }
 
   /* The menu, plus whatever size a URL named that is not on it (`per_page=50` is a valid

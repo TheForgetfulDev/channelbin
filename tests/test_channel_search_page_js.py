@@ -2520,6 +2520,52 @@ class DeclinedNumbersTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['toasts'], [])
 
 
+class UncountedPagerTests(_PageJs, unittest.TestCase):
+    """The pager of a search whose total was declined or failed (dev/docs/BUGS.md 2026-12-22): the
+    server pages without a total, so the rows past page 1 stay reachable by Prev and Next that name
+    no count. Nothing is drawn while the total is merely still coming."""
+
+    SCENARIO = 'uncounted_pager'
+
+    def test_a_full_page_offers_next_and_a_plain_page_number(self):
+        p = self.obs['first']
+        self.assertEqual(p['label'].strip(), 'Page 1')
+        self.assertTrue(p['hasPrev'] and p['prevOff'], 'Prev is there and off on page 1')
+        self.assertFalse(p['nextOff'])
+        self.assertNotIn(' of ', p['label'])
+
+    def test_next_asks_for_the_next_page_and_prev_comes_back(self):
+        self.assertEqual(self.obs['page_sent'], '2')
+        self.assertFalse(self.obs['second']['prevOff'])
+        self.assertEqual(self.obs['back_sent'], '1')
+
+    def test_the_size_menu_is_there_when_a_smaller_size_would_page(self):
+        first = self.obs['first']
+        self.assertTrue(first['menu'])
+        # The size in the address (1) joins the menu's own sizes, so a way back to a larger one stays.
+        self.assertTrue({'1', '100', '250', '500'} <= set(first['menuSizes']), first['menuSizes'])
+
+    def test_a_page_that_is_not_full_has_no_next(self):
+        self.assertEqual(self.obs['fits']['html'], '')
+
+    def test_an_empty_page_past_the_end_says_so_and_keeps_prev(self):
+        self.assertIn('Nothing on page 2', self.obs['past_end_text'])
+        self.assertNotIn('No channels match', self.obs['past_end_text'])
+        p = self.obs['past_end']
+        self.assertTrue(p['hasPrev'] and not p['prevOff'])
+        self.assertTrue(p['nextOff'])
+
+    def test_a_counted_total_of_zero_on_a_later_page_is_an_ordinary_no_match(self):
+        """The past-the-end text is for a total that is not counted; a real 0 keeps the usual
+        words, scope hint and all."""
+        text = self.obs['counted_empty_text']
+        self.assertIn('No channels match this search', text)
+        self.assertNotIn('Nothing on page', text)
+
+    def test_no_script_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+
 class ServedNumbersTests(_PageJs, unittest.TestCase):
     """The control for the class above: neither decline surface may be permanently on."""
 

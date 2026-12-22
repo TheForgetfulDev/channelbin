@@ -22,7 +22,9 @@ vc.on('jsdomError', (e) => { if (!/navigation|reload/i.test(e.message)) errors.p
 let w = null;
 let d = null;
 const requests = [];
-const EPL = { tsdb_id: 4328, name: 'English Premier League', sport: 'Soccer', season: '2026-2027' };
+// A lookup's league carries the word for its events, read from its sport by the route (routes/sports.py _worded).
+const EPL = { tsdb_id: 4328, name: 'English Premier League', sport: 'Soccer', season: '2026-2027', one: 'match', many: 'matches' };
+const F1 = { tsdb_id: 4370, name: 'Formula 1', sport: 'Motorsport', season: '2026', one: 'race', many: 'races' };
 const team = (id, name, league) => ({ team_id: id, team: name, league });
 let lateAsked = 0;
 const lookup = (body) => {
@@ -30,6 +32,7 @@ const lookup = (body) => {
   if (body.text === 'reds') return [200, A.reds];
   if (body.text === 'greys') return [200, { ...A.reds, team: team(13, 'Pretendville Greys', A.nfl.league) }];
   if (body.text === 'arsenal') return [200, { success: true, league: EPL, team: team(101, 'Arsenal', EPL), best_match: true, skipped: [], here: null }];
+  if (body.text === 'f1') return [200, { success: true, league: F1, here: null }];
   if (body.text === 'chelsea') return [200, { success: true, league: EPL, team: team(102, 'Chelsea', EPL), best_match: true, skipped: [], here: null }];
   if (body.text === 'owls') {
     const other = { tsdb_id: 9999, name: 'Other League', sport: 'Pretend Ball', season: null };
@@ -157,6 +160,16 @@ await press(x);
 out.removed = chips();
 await press(footButton('Follow'), 30);
 out.fresh_post = posts().pop() || null;
+await closeAll();
+
+/* A racing series never here: its events are races, whatever the sport's table of leagues holds. */
+await click(d.getElementById('sp-add'));
+await typeAndSearch('f1');
+out.race = {
+  all_label: q('label.sp-radio') ? q('label.sp-radio').textContent.trim() : null,
+  effect: effect(), hint: text('.sp-teams-hint') || Array.from(modal().querySelectorAll('.form-hint')).map((h) => h.textContent).join(' '),
+  modal: modal().textContent,
+};
 await closeAll();
 
 /* Change teams for a league followed by team before its games, on its page: chips, and a search

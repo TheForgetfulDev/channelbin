@@ -636,7 +636,7 @@ function channelNow(el, e) {
 async function openGameChannels(eventId) {
   const region = document.createElement('div');
   region.className = 'sp-dialog-body';
-  region.innerHTML = '<p class="sp-intro">Loading the channels carrying this game...</p>';
+  region.innerHTML = '<p class="sp-intro">Loading the channels carrying it...</p>';
   let list = null;
   let checkBtn = null;
   const overlay = buildModal({
