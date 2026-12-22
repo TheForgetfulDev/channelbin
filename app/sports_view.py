@@ -2621,6 +2621,21 @@ def _record_button(event, c, listings, games, guide_end, one, now, tz) -> dict:
     return {'label': 'Record', 'why': pick_why(why, one, guide_end, now, tz, said)}
 
 
+def category_dialog(rows: list, league) -> dict:
+    """What the Add categories dialog draws: the rows of sports_match.category_offer or
+    category_catalog, the accounts they name once (the dialog's account pills, which link nowhere inside a
+    label, with the provider the account is on for the tooltip), and the known names the league lacks."""
+    from .database import Account, Provider
+    ids = {a for row in rows for a, _n in row['accounts']}
+    accounts = {}
+    if ids:
+        provider_names = dict(db.session.query(Provider.id, Provider.name).all())
+        for acct in Account.query.filter(Account.id.in_(ids)).all():
+            accounts[acct.id] = {'id': acct.id, 'name': acct.name, 'color': acct.color,
+                                 'provider': provider_names.get(acct.provider_id)}
+    return {'categories': rows, 'accounts': accounts, 'suggested': sports_match.suggested_terms(league)}
+
+
 def _matching_context(league, now: datetime, cfg: dict, one: str) -> dict:
     """The Matching your guide card: the league's names, a known name it lacks, its categories with
     how many channels each has now, and the words and lengths that keep a listing out. A category gone

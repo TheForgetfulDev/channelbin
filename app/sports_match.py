@@ -3474,21 +3474,55 @@ def suggested_terms(league) -> list:
     return [t for t in KNOWN_EXTRA_TERMS.get(league.tsdb_id, ()) if t.lower() not in have]
 
 
+def category_accounts() -> dict:
+    """{category name: {account id: channels}} across every account, in one grouped query."""
+    out = defaultdict(dict)
+    for name, account_id, n in (db.session.query(Channel.category_name, Channel.account_id, db.func.count(Channel.id))
+                                .filter(Channel.category_name.isnot(None), Channel.category_name != '')
+                                .group_by(Channel.category_name, Channel.account_id).all()):
+        out[name][account_id] = n
+    return out
+
+
 def category_counts() -> dict:
-    """{category name: channels} across every account, in one grouped query."""
-    return dict(db.session.query(Channel.category_name, db.func.count(Channel.id))
-                .filter(Channel.category_name.isnot(None), Channel.category_name != '')
-                .group_by(Channel.category_name).all())
+    """{category name: channels} across every account."""
+    return {name: sum(by_account.values()) for name, by_account in category_accounts().items()}
+
+
+def category_catalog(league) -> list:
+    """Every category on the user's accounts, for the search in a league's Add categories dialog, as [{name, channels, tied, other, accounts}], most
+    channels first. `other` is the name of another league the category is tied to, since the matcher
+    reads a category tied to another league as that league's (LeagueText.other_categories);
+    `accounts` is [[account id, channels]], most channels first."""
+    tied = {c.category_name for c in SportsLeagueCategory.query.filter_by(league_id=league.id).all()}
+    elsewhere = {}
+    for name, league_name in (db.session.query(SportsLeagueCategory.category_name, SportsLeague.name)
+                              .join(SportsLeague, SportsLeague.id == SportsLeagueCategory.league_id)
+                              .filter(SportsLeagueCategory.league_id != league.id)
+                              .order_by(SportsLeague.name).all()):
+        elsewhere.setdefault(name, league_name)
+    out = [{'name': name, 'channels': sum(by_account.values()), 'tied': name in tied, 'other': elsewhere.get(name),
+            'accounts': sorted(([a, n] for a, n in by_account.items()), key=lambda an: (-an[1], an[0]))}
+           for name, by_account in category_accounts().items()]
+    return sorted(out, key=lambda c: (-c['channels'], c['name']))
 
 
 def category_offer(league) -> list:
-    """Categories on the user's accounts whose name holds one of the league's names, as
-    [{name, channels, tied}], most channels first. Only a person turns one on (design 5.2)."""
+    """Categories on the user's accounts whose name holds one of the league's names, or one of the
+    names guides are known to use for it that it does not have yet (`via` says which, design 5.1),
+    as the rows of category_catalog. Only a person turns one on (design 5.2)."""
     terms = [normalize(t) for t in json.loads(league.match_terms or '[]') if normalize(t)]
-    tied = {c.category_name for c in SportsLeagueCategory.query.filter_by(league_id=league.id).all()}
-    out = [{'name': name, 'channels': n, 'tied': name in tied}
-           for name, n in category_counts().items() if any(_has(normalize(name), t) for t in terms)]
-    return sorted(out, key=lambda c: (-c['channels'], c['name']))
+    known = [(t, normalize(t)) for t in suggested_terms(league) if normalize(t)]
+    out = []
+    for row in category_catalog(league):
+        name = normalize(row['name'])
+        if any(_has(name, t) for t in terms):
+            out.append({**row, 'via': None})
+            continue
+        via = next((t for t, n in known if _has(name, n)), None)
+        if via is not None:
+            out.append({**row, 'via': via})
+    return out
 
 
 @retry_on_locked()
