@@ -3121,12 +3121,14 @@ class GameChannels:
     played as it airs), its name, and the channels it may move to, in the order to try them.
     `group_ids` are the channels that stand for a channel group's showing, which a league's quality
     choice leaves to the group (app/game_quality.py); `group_passed` maps a channel its group's own
-    format setting passes over to (group name, the group's format key)."""
+    format setting passes over to (group name, the group's format key). `why` is {channel id: why
+    it is on the list and in its place}, a sentence for its row (_why_listed())."""
     event: object = None
     game: str = ''
     channels: list = field(default_factory=list)
     group_ids: frozenset = frozenset()
     group_passed: dict = field(default_factory=dict)
+    why: dict = field(default_factory=dict)
 
 
 def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> GameChannels:
@@ -3195,7 +3197,7 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     latest = (latest_tests_by_channel(sorted({m.channel_id for g in groups.values() for m in g.memberships
                                              if m.channel is not None}))
               if groups else {})
-    out, seen, from_group, group_passed = [], set(exclude_ids), set(), {}
+    out, seen, from_group, group_passed, shown_by = [], set(exclude_ids), set(), {}, {}
     for s in showings:
         if s.group_id is None:
             picks = [singles.get(s.channel_id)]
@@ -3218,7 +3220,58 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
             if ch is not None and ch.id not in seen:
                 seen.add(ch.id)
                 out.append(ch)
-    return GameChannels(event, game, out, frozenset(from_group), group_passed)
+                shown_by[ch.id] = s
+    why = _why_listed(out, shown_by, found.pick, groups, group_passed)
+    return GameChannels(event, game, out, frozenset(from_group), group_passed, why)
+
+
+def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
+    """{channel id: why it is on a game's list and in its place} (dev/changelog/2187): the route
+    that brought it in (its own guide's listing, the one Record picks or another, its name, or a
+    channel group and whether its own guide lists the game or only says nothing against it), then
+    what placed it (the league's recording quality, its group's format setting, or a health score
+    tied with the channel after it in the same health check tier, app/seat_moves.py). Read from
+    the order event_failover_channels() built, never a ranking of its own. One query."""
+    from .auto_rules import PICK_EVENT
+    from .channel_groups import effective_score, format_label
+    from .seat_moves import TIER_FAILED, TIER_PASSED, TIER_UNTESTED, health_tiers
+    both = {TIER_PASSED: 'the latest health check of each passed', TIER_UNTESTED: 'neither has been health checked',
+            TIER_FAILED: 'the latest health check of each failed'}
+    tiers = health_tiers([ch.id for ch in channels if shown_by[ch.id].group_id is None]) if channels else {}
+    program = getattr(pick, 'program', None)
+    picked = {id(s) for s in program.showings} if program is not None else set()
+    passed = getattr(program, 'passed', frozenset())
+    out = {}
+    for i, ch in enumerate(channels):
+        s = shown_by[ch.id]
+        if s.group_id is not None:
+            group = groups.get(s.group_id)
+            name = group.name if group is not None else 'a channel group'
+            if s.carriers is not None and ch.id in s.carriers:
+                words = f'In the group "{name}", and its own guide lists it.'
+            else:
+                words = (f'In the group "{name}", which lists it on another of its channels. Its own guide '
+                         'shows nothing else at that time, so it may be carrying it too.')
+            if ch.id in group_passed:
+                words += (f" The group's format setting ({format_label(group_passed[ch.id][1])}) passes it over, "
+                          "so it comes after the group's other channels.")
+        elif pick.kind == PICK_EVENT:
+            words = 'Its name mentions it, and your guide has no listing of it.'
+        else:
+            words = ('Its own guide lists it, on the listing Record picks.' if id(s) in picked
+                     else 'Its own guide lists it, on another listing of it.')
+            if ch.id in passed:
+                words += (f" It measured another format than {program.quality}, the league's recording quality, "
+                          'so it comes after the channels in that format.')
+            nxt = channels[i + 1] if i + 1 < len(channels) else None
+            if (nxt is not None and shown_by[nxt.id].group_id is None and id(shown_by[nxt.id]) in picked
+                    and id(s) in picked and (ch.id in passed) == (nxt.id in passed)
+                    and tiers.get(ch.id) == tiers.get(nxt.id)
+                    and round(effective_score(ch)) == round(effective_score(nxt))):
+                words += (f' It has the same health score ({round(effective_score(ch))}) as the channel after it, '
+                          f'and {both[tiers[ch.id]]}, so the one your guide listed first goes first.')
+        out[ch.id] = words
+    return out
 
 
 #: How far past a recording's program start, or now when that is later, a listing of its game may

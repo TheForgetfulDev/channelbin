@@ -1287,26 +1287,35 @@ def pass_view(event, live: bool) -> dict:
             'error': record.get('error') or ''}
 
 
-def pass_counts(turns) -> dict:
+#: pass_counts()' word for a turn's outcome, best first: a stream reached on several accounts is
+#: counted once, under the best of its copies' outcomes.
+_COUNT_OF = {OUTCOME_PASSED: 'worked', OUTCOME_RECENT: 'worked', OUTCOME_FAILED: 'failed',
+             OUTCOME_REFUSED: 'skipped', OUTCOME_CANCELLED: 'cut_off'}
+_COUNT_RANK = ('worked', 'failed', 'skipped', 'cut_off')
+
+
+def pass_counts(turns, streams=None) -> dict:
     """The check page's bar over a pass's turns: what worked (a check that played, a pass within
     RECENT_PASS, another copy's answer that it worked), what failed, what was skipped for want of
     a connection, what was cut off; how many it reached and how many connections it opened. Every
-    outcome named."""
-    out = {'worked': 0, 'failed': 0, 'skipped': 0, 'cut_off': 0, 'reached': len(turns), 'checks': 0}
-    for t in turns:
+    outcome named. `streams` ({channel id: stream key}, duplicate_streams.stream_keys()) counts a
+    channel several accounts carry once, under its copies' best outcome, as the page's rows do
+    (dev/changelog/2189); a turn of a channel it does not name is a stream of its own."""
+    out = {'worked': 0, 'failed': 0, 'skipped': 0, 'cut_off': 0, 'reached': 0, 'checks': 0}
+    best = {}
+    for i, t in enumerate(turns):
         outcome = t.get('outcome')
-        if outcome in (OUTCOME_PASSED, OUTCOME_RECENT):
-            out['worked'] += 1
-        elif outcome == OUTCOME_FAILED:
-            out['failed'] += 1
-        elif outcome == OUTCOME_REFUSED:
-            out['skipped'] += 1
-        elif outcome == OUTCOME_CANCELLED:
-            out['cut_off'] += 1
-        else:
+        if outcome not in _COUNT_OF:
             raise ValueError(f'a turn outcome pass_counts() does not name: {outcome!r}')
+        word = _COUNT_OF[outcome]
+        key = (streams or {}).get(t.get('channel_id'), ('turn', i))
+        if key not in best or _COUNT_RANK.index(word) < _COUNT_RANK.index(best[key]):
+            best[key] = word
         if not t.get('covered') and outcome in (OUTCOME_PASSED, OUTCOME_FAILED, OUTCOME_CANCELLED):
             out['checks'] += 1
+    for word in best.values():
+        out[word] += 1
+    out['reached'] = len(best)
     return out
 
 
@@ -1378,6 +1387,8 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
             'latest': _test_json(latest.get(c.id)), 'out': r.out,
             'own': rec is not None and c.id == rec.channel_id,
             'passed': _passed_words(c.id, verdicts, found.group_passed),
+            # Why it is on the list and in its place (dev/changelog/2187).
+            'why': found.why.get(c.id, ''),
         })
     return {'game': found.game, 'channels': out,
             'note': ((start_note(one) if walk.at_start else walk_note(found, event, now, one))

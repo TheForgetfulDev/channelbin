@@ -266,10 +266,13 @@ class EventChannelTests(LeaguePageCase):
         for slot in self.slots(2):
             add_name(soon_ev, slot)
         db.session.commit()
+        event_id = soon_ev.id
         text = self.page(league.id)
         self.assertIn('Live on 1 channel', text)
         self.assertIn('<span class="ev-line">Also named by 2 event channels</span>', text)
-        self.assertRegex(text, r'data-names-only="0">Live on 1 channel')
+        # A live count opens Channel it would use (dev/changelog/2188); the listings are in the row's menu.
+        self.assertRegex(text, r'data-act="channel-now" data-event="%d" data-tip="[^"]*">Live on 1 channel' % event_id)
+        self.assertIn('data-names-only="0">Listings on your guide</button>', text)
 
     def test_hidden_gone_and_wrong_event_channels_are_not_counted(self):
         """dev/docs/BUGS.md 2026-11-08 11:47: a channel the user hid is never offered."""
@@ -632,6 +635,13 @@ class LeaguePageScriptTests(unittest.TestCase):
 
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
+
+    def test_a_live_game_s_count_and_row_open_channel_it_would_use(self):
+        """dev/changelog/2188: the Live on count, and a click anywhere on the row but its own
+        controls, open Channel it would use; the menu's trigger does not."""
+        self.assertEqual(self.obs['live_count_act'], 'channel-now')
+        self.assertEqual(len(self.obs['channel_nows']), 2)
+        self.assertEqual(len(set(self.obs['channel_nows'])), 1)
 
     def test_the_dialog_opens_with_every_group_closed(self):
         self.assertIn('where it is in your guide', self.obs['dialog_title'])

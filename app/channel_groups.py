@@ -1088,6 +1088,15 @@ def participation_is_recording(group, memberships=None) -> bool:
     return any(m.recording_enabled for m in rows)
 
 
+def recording_group_ids() -> set:
+    """The ids of the groups that are a recording source: those with a member set to
+    Recording, participation_is_recording()'s answer asked of every group in one query."""
+    from . import db
+    from .database import ChannelGroupMember
+    return {gid for (gid,) in db.session.query(ChannelGroupMember.group_id).filter(
+        ChannelGroupMember.recording_enabled.is_(True)).distinct()}
+
+
 def participating_member_ids(group, memberships):
     """Channel ids of the members currently taking part in what `group` is for, read
     through whichever switch participation_is_recording() names."""

@@ -149,6 +149,7 @@ window.GROUP_DETAIL = {
   dupGroups: [],
   missingChannels: [],
   stranded: {},
+  others: {{ payload.others | tojson }},
   warnings: null,
 };
 {# `const`, not window.X: guide.js reads a bare GUIDE_CONFIG (the record dialog's). #}

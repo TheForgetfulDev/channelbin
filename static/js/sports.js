@@ -1294,7 +1294,17 @@
       return;
     }
     const act = e.target.closest('[data-act]');
-    if (!act) return;
+    if (!act) {
+      // A game the guide carries live opens Channel it would use from anywhere on its row, never
+      // from a link, a button, a menu or selected text of its own (dev/changelog/2188).
+      const row = e.target.closest('.ev-row.ev-opens');
+      if (row && !e.target.closest('a, button, input, select, label, .menu, [data-menu]')
+          && !hasSelectionIn(row)) {
+        const opener = row.querySelector('.ev-on[data-act="channel-now"]');
+        if (opener) channelNow(opener, e);
+      }
+      return;
+    }
     closeMenus();
     const name = act.dataset.act;
     if (name === 'sections') { if (sectionLayout) sectionLayout.open(); return; }

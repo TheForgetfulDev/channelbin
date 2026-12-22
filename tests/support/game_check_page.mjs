@@ -88,7 +88,8 @@ async function run(page, scenarios) {
   const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
   const top = () => Array.from(d.querySelectorAll('.modal-panel')).pop() || null;
   const select = (ids) => ids.forEach((id) => {
-    const box = d.querySelector(`input[data-sel="${id}"]`);
+    // A row is a stream since dev/changelog/2189: its box is data-ssel, a copy's in the drawer data-sel.
+    const box = d.querySelector(`input[data-ssel="${id}"]`) || d.querySelector(`input[data-sel="${id}"]`);
     box.checked = true;
     box.dispatchEvent(new w.Event('change', { bubbles: true }));
   });
@@ -137,7 +138,7 @@ result.done = await run('done', {
     await c.settle();
   },
   remove: async (c, obs) => {
-    c.d.querySelectorAll('input[data-sel]:checked').forEach((b) => { b.checked = false; b.dispatchEvent(new c.w.Event('change', { bubbles: true })); });
+    c.d.querySelectorAll('input[data-sel]:checked, input[data-ssel]:checked').forEach((b) => { b.checked = false; b.dispatchEvent(new c.w.Event('change', { bubbles: true })); });
     c.click(c.d.getElementById('gd-clear-selection'));
     await c.settle();
     const btn = c.d.getElementById('gd-remove-game-selected');
@@ -167,6 +168,22 @@ result.done = await run('done', {
     obs.items = Array.from(c.d.querySelectorAll('.gd-rowmenu [data-rowact]')).map(text);
     c.d.body.click();
     await c.settle();
+  },
+});
+result.folded = await run('folded', {
+  table: async (c, obs) => {
+    obs.order = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row')).map((tr) => Number(tr.dataset.cid));
+    obs.stars = Array.from(c.d.querySelectorAll('#gd-tbody .gd-best')).map((el) => Number(el.closest('tr').dataset.cid));
+    obs.legend = text(c.d.getElementById('gd-sum-legend'));
+  },
+  opened: async (c, obs) => {
+    c.click(c.d.querySelector(`#gd-tbody [data-expand="${A}"]`));
+    await c.settle();
+    const block = c.d.querySelector('.gd-copies');
+    obs.lede = text(block && block.querySelector('.gd-copies-lede'));
+    obs.lines = block ? Array.from(block.querySelectorAll('.gd-copy:not(.gd-copy-h)')).map((el) => ({
+      own: el.dataset.copy ? Number(el.dataset.copy) : null, other: el.dataset.other ? Number(el.dataset.other) : null,
+      text: text(el), switches: el.querySelectorAll('input[type="checkbox"]').length })) : null;
   },
 });
 result.running = await run('running', {

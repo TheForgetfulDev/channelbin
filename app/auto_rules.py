@@ -412,9 +412,16 @@ class _Showing:
 @dataclass
 class _Program:
     """Every showing of one program at one moment (§3.3, §3.7). `showings[0]` is the one a
-    recording is made from; the rest are the channels it was chosen over."""
+    recording is made from; the rest are the channels it was chosen over. For a game,
+    `passed` is the single channels its league's recording quality passes over, which go
+    after every other showing, `quality` that format in words and `measured` what each of them
+    measured (_record_quality_first()). A recording never leaves its listing, so a listing whose
+    every channel is passed over keeps them in their own order."""
     identity: tuple
     showings: list
+    passed: frozenset = frozenset()
+    quality: str = ''
+    measured: dict = field(default_factory=dict)
 
     @property
     def lead(self):
@@ -842,7 +849,8 @@ def _run(trigger, rule_ids):
     ids = [rid for (rid,) in query.order_by(AutoRule.id)]
     outcomes = {}
     if ids:
-        ctx = SearchContext.build(cfg)
+        # A rule records, so it folds only the groups that record (dev/changelog/2185).
+        ctx = SearchContext.build(cfg).for_recording()
         states = []
         for (params,) in db.session.query(AutoRule.search_params).filter(
                 AutoRule.id.in_(ids)):
@@ -928,7 +936,7 @@ def _refresh_context(run):
     """Read the run-wide search context and names again - for when a rename or a delete
     committed since the run read them. Rare by construction, so its cost is never per rule."""
     from .channel_search import SearchContext
-    run.ctx = SearchContext.build(run.cfg)
+    run.ctx = SearchContext.build(run.cfg).for_recording()
     states = []
     for (params,) in db.session.query(AutoRule.search_params).filter(
             AutoRule.enabled.is_(True)):
@@ -1477,6 +1485,11 @@ class _Judge:
         _stand_off_kept_rows([(s, self.game_of[p.identity][0].id) for p in programs
                               if self.game_of[p.identity][0] is not None for s in p.showings])
         self.ranked = ranked_programs(programs, self.game_of)
+        # Each game's recording quality, applied where its channel is chosen, as Record does.
+        league_of = {gid: g.league_id for p in programs
+                     for g in (self.game_of[p.identity][0],) if g is not None for gid in (g.id,)}
+        _record_quality_first([(league_of.get(gid), ranked) for gid, ranked in self.ranked.items()],
+                              self.run.cfg)
         # keepers(): the first of each game's ranked listings.
         keep = {ranked[0].identity for ranked in self.ranked.values()}
         followers = {p.identity for p in programs
@@ -1872,8 +1885,11 @@ def seat_order(program, tiers=None) -> list:
     found = health_tiers([s.channel_id for s in out if s.group_id is None]) if out else {}
     if tiers is not None:
         tiers.update(found)
-    # Stable, so the simulcast order holds inside each tier.
-    out.sort(key=lambda s: TIER_PASSED if s.group_id is not None else found[s.channel_id])
+    # Stable, so the simulcast order holds inside each tier. A channel the league's recording
+    # quality passes over stays after the rest (_record_quality_first()).
+    passed = getattr(program, 'passed', frozenset())
+    out.sort(key=lambda s: (s.group_id is None and s.channel_id in passed,
+                            TIER_PASSED if s.group_id is not None else found[s.channel_id]))
     return [lead] + out
 
 
@@ -2038,16 +2054,82 @@ def game_pick(event_id, now=None, cfg=None):
 
 
 
-def _group_member_ids(showings) -> dict:
-    """{group id: {member channel id}} for the groups among `showings`. One query, and none with
-    no group."""
+def _record_quality_first(games, cfg) -> None:
+    """Apply each game's recording quality where its channel is chosen (dev/changelog/2186):
+    `games` is [(league id, [the game's programs])]. Over every channel the game's programs
+    carry - its single channels and its groups' members, as a play judges them
+    (output_feed._sports_member()) - the league's recording quality lands on a format
+    (game_quality.judge(), the judge the play uses), and the single channels measured in another
+    are moved after every other showing of their program, in place, so its lead is where a
+    recording starts. A group keeps choosing by its own format setting; a channel never checked is
+    never passed over; when every channel measured another format nothing is (the override).
+    A fixed handful of queries, none when no league filters."""
+    from .database import SportsLeague
+    from .game_quality import Choice, judge, load_window
+    from .sports_times import SIDE_RECORD, Rules
+    from .test_lookup import latest_tests_by_channel
+    games = [(lid, programs) for lid, programs in games
+             if lid is not None and sum(len(p.showings) for p in programs) > 1]
+    if not games:
+        return
+    rules = Rules(cfg)
+    tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id).filter(
+        SportsLeague.id.in_(sorted({lid for lid, _p in games}))))
+    choices = {}
+    for lid, _programs in games:
+        rule = rules.of(tsdb.get(lid))
+        choices[lid] = Choice(SIDE_RECORD, rule.quality(SIDE_RECORD), rule.quality_format(SIDE_RECORD))
+    games = [(lid, programs) for lid, programs in games if choices[lid].filters]
+    if not games:
+        return
+    # A group is judged over the members a recording could take for the game: Recording on, and
+    # carrying it where _mark_game_members() said which do. The game's list judges that same set
+    # (game_check._list_verdicts()), so its passed-over words follow this order.
+    members = _group_member_ids([s for _lid, programs in games for p in programs for s in p.showings],
+                                recording_only=True)
+
+    def of(s):
+        found = members.get(s.group_id, set())
+        return found & set(s.members) if s.members is not None else found
+
+    ids = ({s.channel_id for _lid, programs in games for p in programs for s in p.showings
+            if s.group_id is None} | {cid for found in members.values() for cid in found})
+    channels = {}
+    for chunk in chunked(sorted(ids), 500):
+        channels.update({c.id: c for c in Channel.query.filter(Channel.id.in_(chunk))})
+    latest = latest_tests_by_channel(sorted(channels))
+    windows = {}
+    for lid, programs in games:
+        choice = choices[lid]
+        if choice.quality not in windows:
+            windows[choice.quality] = load_window(sorted(channels), choice, cfg)
+        single_ids = [s.channel_id for p in programs for s in p.showings if s.group_id is None]
+        member_ids = {cid for p in programs for s in p.showings if s.group_id is not None for cid in of(s)}
+        everyone = [channels[cid] for cid in dict.fromkeys(single_ids + sorted(member_ids)) if cid in channels]
+        verdict = judge(choice, everyone, latest, frozenset(member_ids), windows[choice.quality])
+        passed = verdict.passed_ids - member_ids
+        if not passed:
+            continue
+        for p in programs:
+            p.showings = ([s for s in p.showings if s.group_id is not None or s.channel_id not in passed]
+                          + [s for s in p.showings if s.group_id is None and s.channel_id in passed])
+            p.passed = frozenset(passed)
+            p.quality = verdict.format_words()
+            p.measured = {cid: verdict.measured_of.get(cid) for cid in passed}
+
+
+def _group_member_ids(showings, recording_only=False) -> dict:
+    """{group id: {member channel id}} for the groups among `showings`, only the members with
+    Recording on when `recording_only`. One query per 500 groups, and none with no group."""
     from .database import ChannelGroupMember
     group_ids = sorted({s.group_id for s in showings if s.group_id is not None})
     members = {}
-    if group_ids:
-        for gid, cid in db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id).filter(
-                ChannelGroupMember.group_id.in_(group_ids),
-                ChannelGroupMember.channel_id.isnot(None)):
+    for chunk in chunked(group_ids, 500):
+        q = db.session.query(ChannelGroupMember.group_id, ChannelGroupMember.channel_id).filter(
+            ChannelGroupMember.group_id.in_(chunk), ChannelGroupMember.channel_id.isnot(None))
+        if recording_only:
+            q = q.filter(ChannelGroupMember.recording_enabled.is_(True))
+        for gid, cid in q:
             members.setdefault(gid, set()).add(cid)
     return members
 
@@ -2087,12 +2169,16 @@ def _mark_game_members(showings, event_id, members):
     (sports_match.members_for_game()). A group of local stations shows each city's own game in a
     regional window, and the search's group collapse keeps the group because one member lists
     this game, so without this a play took the group's healthiest member whatever it showed
-    (dev/changelog/1690). `members` is _group_member_ids()."""
+    (dev/changelog/1690). `members` is _group_member_ids(). One query, and the members' own."""
     from .sports_match import members_for_game
+    recording = _group_member_ids(showings, recording_only=True)
     for s in showings:
         if s.group_id is None:
             continue
-        found = members_for_game(members.get(s.group_id, ()), event_id, s.start, s.title_key)
+        # Judged over the members with Recording on, the ones a recording or a play could take
+        # (dev/changelog/2187).
+        found = members_for_game(members.get(s.group_id, ()), event_id, s.start, s.title_key,
+                                 judged_ids=recording.get(s.group_id, ()))
         s.members, s.carriers, s.other_members = found.keep, found.carry, len(found.other)
 
 @dataclass
@@ -2101,10 +2187,21 @@ class GameSources:
     picked listing's showings first, in the order seat_choice() tries them (seat_order()), then
     the game's other listings in keepers' order, each the same way. A recording never leaves its
     listing; a sports channel's play walks on past it when every showing of it fails. `why` is
-    the PickReason for the first of them."""
+    the PickReason for the first of them.
+
+    `sources` carries the league's recording quality (_record_quality_first()): Record, a rule,
+    the game's channel list, its check and a recording's failover read it. `play_sources` is the
+    same walk before that, for a sports channel's play, which applies the league's IPTV output
+    quality itself (output_feed._sports_member()); the two are one order when no channel is
+    passed over, and `sources` when none is given."""
     pick: GamePick
     sources: list = field(default_factory=list)
     why: 'PickReason' = None
+    play_sources: list = None
+
+    def __post_init__(self):
+        if self.play_sources is None:
+            self.play_sources = self.sources
 
 
 #: PickReason.listing: why this listing of the game, every value named in listing_reason().
@@ -2185,14 +2282,28 @@ def channel_reason(program, used) -> tuple:
                     f'time and {"is" if one else "are"} left out.' if used.other_members else '')
         return CHANNEL_GROUP, (f'Of the {n} channels with that listing, your channel group "{used.group_name}" goes '
                                f'first, since a group can switch channels if one fails.{left_out}'), None, 0
-    tied = sum(1 for s in program.showings if s.group_id is None and s.score == used.score)
+    # The league's recording quality goes before health (_record_quality_first()).
+    passed = getattr(program, 'passed', frozenset())
+    if used.channel_id in passed:
+        # Every channel of the listing measured another format: they keep health order among
+        # themselves, and the quality says nothing about this one's place.
+        passed = frozenset()
+    quality, among = '', f'Of the {n} channels with that listing'
+    if passed:
+        k = sum(1 for s in program.showings if s.group_id is None and s.channel_id in passed)
+        among = (f"Of the {n - k} channels with that listing not measured in another format than "
+                 f"{program.quality}, the league's recording quality")
+        quality = (f" {counted(k, 'other channel')} measured another format and "
+                   f"{'goes' if k == 1 else 'go'} after it.")
+    tied = sum(1 for s in program.showings
+               if s.group_id is None and s.score == used.score and s.channel_id not in passed)
     if tied == 1:
-        return CHANNEL_HEALTH, (f'Of the {n} channels with that listing, this one has the best health score '
-                                f'({used.score}).'), used.score, 1
+        return CHANNEL_HEALTH, (f'{among}, this one has the best health score ({used.score}).{quality}'
+                                ), used.score, 1
     untested = (f' {UNSCORED_NEUTRAL} is what a channel with no health check yet scores, so a health check would '
                 'tell them apart.' if used.score == UNSCORED_NEUTRAL else '')
-    return CHANNEL_TIE, (f'Of the {n} channels with that listing, {tied} share the best health score ({used.score}) '
-                         f'and nothing else tells them apart, so this is the first of them ChannelBin read.{untested}'
+    return CHANNEL_TIE, (f'{among}, {tied} share the best health score ({used.score}) and nothing else tells them '
+                         f'apart, so this is the first of them ChannelBin read.{untested}{quality}'
                          ), used.score, tied
 
 
@@ -2247,6 +2358,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     from .config import load_config
     from .database import SportsEvent
     now = now or datetime.utcnow()
+    cfg = cfg or load_config()
     event = db.session.get(SportsEvent, event_id)
     if event is None:
         return None
@@ -2262,8 +2374,8 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     # its size is how many channels carry the game, never a search too broad to mean anything.
     # A network game on every local station is past a rule's MAX_SHOWINGS (1,722 listings of
     # one Sunday night game, dev/changelog/1691).
-    entries, wins = _search_rule(state, SimpleNamespace(ctx=SearchContext.build(cfg or load_config())),
-                                 capped=False)
+    ctx = SearchContext.build(cfg).for_recording()
+    entries, wins = _search_rule(state, SimpleNamespace(ctx=ctx), capped=False)
     if listings is None:
         entries = [e for e in entries if e.stop is not None and e.stop > now]
     else:
@@ -2291,6 +2403,8 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
             break
         ranked = ranked_programs(mine, games_of, replays=replays).get(game.id)
         if ranked:
+            play_sources = [s for p in ranked for s in seat_order(p)]
+            _record_quality_first([(event.league_id, ranked)], cfg)
             program = ranked[0]
             same = [p for p in mine if (games_of[p.identity][1] == SPORTS_AIRING_REPLAY) == replays]
             widest = max(same, key=lambda p: (len(p.showings), -p.lead.start.timestamp()))
@@ -2299,7 +2413,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
                             airing=games_of[program.identity][1],
                             wider=widest if len(widest.showings) > len(program.showings) else None)
             return GameSources(pick, [s for p in ranked for s in seat_order(p)],
-                               why=pick_reason(game, program, ranked))
+                               why=pick_reason(game, program, ranked), play_sources=play_sources)
     if listings is not None:
         return GameSources(GamePick(PICK_NONE, game=game, why=WHY_UNSURE if game.id in games.listed
                                     else WHY_UNLISTED))
@@ -3411,7 +3525,7 @@ def unmatched_by_search(rule_id: int, search_params: str) -> Unmatched:
     if gone:
         return undetermined(gone)
     # _search_rule reads only the run's search context.
-    run = SimpleNamespace(ctx=SearchContext.build(load_config()))
+    run = SimpleNamespace(ctx=SearchContext.build(load_config()).for_recording())
     try:
         entries, _wins = _search_rule(state, run)
     except SearchStateError as exc:

@@ -3105,7 +3105,7 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
     if key == 'firstonly':
         return EPGEntry.id.in_(_later_showings(row_preds))
     if key == 'grpdedup':
-        return EPGEntry.id.in_(_group_collapse_losers(row_preds))
+        return EPGEntry.id.in_(_group_collapse_losers(row_preds, ctx.fold_group_ids))
     raise SearchStateError(f'unknown standing option {key!r}')
 
 
@@ -3142,7 +3142,7 @@ def _later_showings(row_preds=()):
             .having(func.min(ranked.c.rn) > 1))
 
 
-def _group_ranked_entries(row_preds=(), extra=()):
+def _group_ranked_entries(row_preds=(), extra=(), groups=None):
     """One row per (entry, group it is in), carrying that group's rank `rn`.
 
     Split out from `_group_collapse_losers` so the equivalence test can run a reference
@@ -3153,6 +3153,9 @@ def _group_ranked_entries(row_preds=(), extra=()):
 
     `extra` is labeled columns carried beside each row, for a caller that needs the
     partition or the row's own answers as well as its rank (`_add_back_collapsed`).
+
+    `groups` is the ids of the groups that fold, None for every group
+    (`SearchContext.fold_group_ids`).
     """
     partition = [ChannelGroupMember.group_id, EPGEntry.title,
                  EPGEntry.start_time, EPGEntry.stop_time]
@@ -3174,12 +3177,13 @@ def _group_ranked_entries(row_preds=(), extra=()):
         .join(ChannelGroupMember,
               ChannelGroupMember.provider_channel_id == EPGEntry.provider_channel_id)
         .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
-        .where(*row_preds)
+        .where(*row_preds,
+               *(() if groups is None else (ChannelGroupMember.group_id.in_(sorted(groups)),)))
         .subquery()
     )
 
 
-def _group_collapse_losers(row_preds=()):
+def _group_collapse_losers(row_preds=(), groups=None):
     """Entry ids hidden by "Collapse channel groups" - what guide_search did unconditionally.
 
     Members of a group carry near-identical EPG, so without this one program
@@ -3223,13 +3227,13 @@ def _group_collapse_losers(row_preds=()):
     the data grew into a cost the code had assumed away. Re-measure before quoting a figure
     here, and do not add a fourth investigation (dev/changelog/905).
     """
-    ranked = _group_ranked_entries(row_preds)
+    ranked = _group_ranked_entries(row_preds, groups=groups)
     return (select(ranked.c.id)
             .group_by(ranked.c.id)
             .having(func.min(ranked.c.rn) > 1))
 
 
-def group_wins_by_entry(entries, member_provider_channel_ids, row_preds=()) -> dict:
+def group_wins_by_entry(entries, member_provider_channel_ids, row_preds=(), groups=None) -> dict:
     """{entry id: (group id, ...)} - which groups each of these showings WON.
 
     The other side of `_group_collapse_losers`: the same window, the same ranking rule, asked
@@ -3265,7 +3269,7 @@ def group_wins_by_entry(entries, member_provider_channel_ids, row_preds=()) -> d
     entry_ids = [e.id for e in entries if e.provider_channel_id in members]
     if not entry_ids:
         return {}
-    ranked = _group_ranked_entries(row_preds)
+    ranked = _group_ranked_entries(row_preds, groups=groups)
     rows = db.session.execute(
         select(ranked.c.id, ranked.c.group_id)
         .where(ranked.c.id.in_(entry_ids), ranked.c.rn == 1))
@@ -3316,12 +3320,16 @@ def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
     more row than that number. `catchange` is answered by the groups its history line names
     (catchange_groups), never by a group one of the line's channels happens to be in.
 
+    A context `for_recording()` holds group rows to the groups that record.
+
     The system group is excluded everywhere and permanently. Its membership is computed from
     `in_guide` + `test_enabled` rather than stored, so it has no `channel_group_members` rows
     to be found through, it is not a recording target, and as a row it would fold away every
     channel in the guide.
     """
     preds = [ChannelGroup.is_system.is_(False)]
+    if ctx is not None and ctx.fold_group_ids is not None:
+        preds.append(ChannelGroup.id.in_(sorted(ctx.fold_group_ids)))
     if state is None:
         return preds
     for f in state.filters:
@@ -3677,6 +3685,13 @@ class SearchContext:
     #: The provider channels that are a member of any group: the same memberships as above,
     #: as what a showing names (EPGEntry.provider_channel_id).
     group_member_provider_channel_ids: frozenset = frozenset()
+    #: The groups a search folds channels into - "Collapse channel groups" on the airing grain,
+    #: a group row on the channel grain: None for every group (the Search page), or the groups
+    #: that record, for a search that picks where to RECORD or play from (`for_recording()`).
+    #: A group nobody records from folding a game's listings left its channels nowhere to
+    #: record from (dev/changelog/2185). The two member sets above then name the members of
+    #: these groups only.
+    fold_group_ids: frozenset | None = None
     #: The `monitored` Other value's id set, memoized here once it has been asked for.
     #: `None` means "not asked yet" and `()` is the real answer "nothing is monitored", so
     #: the two cannot be confused into recomputing on every call. See
@@ -3764,6 +3779,24 @@ class SearchContext:
                    now=now, display_tz=tz,
                    day_bounds={WHEN_TODAY: (days[0], days[1]),
                                WHEN_TOMORROW: (days[1], days[2])})
+
+    def for_recording(self) -> 'SearchContext':
+        """This context folding channels only into the groups that record
+        (`channel_groups.recording_group_ids()`): what a search that picks where a recording
+        or a play is taken from runs on - a game's sources, an auto-record rule, an IPTV output
+        category a search fills. A group with no member set to Recording is a health check,
+        and standing in for its channels there names a source that cannot record or play
+        (dev/changelog/2185). Its members are then rows of their own. Two queries."""
+        from .channel_groups import recording_group_ids
+        groups = recording_group_ids()
+        rows = db.session.execute(
+            select(Channel.id, Channel.provider_channel_id).where(
+                Channel.provider_channel_id.in_(
+                    select(ChannelGroupMember.provider_channel_id).where(
+                        ChannelGroupMember.group_id.in_(sorted(groups)))))).all() if groups else []
+        return replace(self, fold_group_ids=frozenset(groups),
+                       group_member_channel_ids=tuple(row[0] for row in rows),
+                       group_member_provider_channel_ids=frozenset(row[1] for row in rows))
 
     def lineup_categories(self) -> dict:
         """{provider channel id: (category, ...)} for every channel a lineup lists
@@ -4634,7 +4667,7 @@ def _search_airings(state: SearchState, ctx: SearchContext,
     if standing_applied(state.standing, 'grpdedup'):
         airing_group_ids = group_wins_by_entry(
             rows, ctx.group_member_provider_channel_ids,
-            _cluster_scope(state, ctx, narrowing))
+            _cluster_scope(state, ctx, narrowing), ctx.fold_group_ids)
 
     return SearchResult(
         rows=rows,
@@ -5661,7 +5694,7 @@ def _collapsed_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext, tex
     gated = (case((or_(*gates), 1), else_=0) if gates else literal(0)).label('gated')
     # The partition's times are only compared, never read, so they come back as the stored text
     # rather than being turned into two datetimes per grouped showing.
-    ranked = _group_ranked_entries(scope, extra=[
+    ranked = _group_ranked_entries(scope, groups=ctx.fold_group_ids, extra=[
         EPGEntry.title.label('p_title'), type_coerce(EPGEntry.start_time, String).label('p_start'),
         type_coerce(EPGEntry.stop_time, String).label('p_stop'),
         EPGEntry.provider_channel_id.label('cid'), gated,

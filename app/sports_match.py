@@ -2800,7 +2800,7 @@ class GameMembers:
     other: dict
 
 
-def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> GameMembers:
+def members_for_game(member_ids, event_id: int, start: datetime, key: str, judged_ids=None) -> GameMembers:
     """The members of a group, `member_ids`, that may carry the game `event_id` for a listing of
     it starting at `start` with title key `key`. A group holds copies of one channel, but a group
     of local stations shows each city's own game in a regional window: of 210 CBS stations, 155
@@ -2812,7 +2812,14 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> Ga
     guide. A member whose guide shows the game goes ahead of one that cannot be told apart
     (`carry`): a station with no guide may be showing the other game. The one answer for a
     sports channel's play (auto_rules.game_sources()) and a group recording of a game
-    (recorder.game_members()). Three queries at most."""
+    (recorder.game_members()). Three queries at most.
+
+    A member with no guide is a guess, not a copy, once the group is plainly regional for this
+    game: when every member in `judged_ids` (default every member; the game's sources pass the
+    members with Recording on, the ones a recording or a play could take) that has a guide shows
+    something else then, and at least one has, the members with no guide are left out too
+    (dev/changelog/2187). A stray guideless member of an NBC group was checked for a hockey game
+    no member with Recording on carried."""
     ids = sorted(set(member_ids))
     if not ids:
         return GameMembers(frozenset(), frozenset(), {})
@@ -2824,6 +2831,7 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> Ga
                        EPGEntry.stop_time > start).all())
     if not entries:
         return GameMembers(frozenset(ids), frozenset(), {})
+    judged = set(ids) if judged_ids is None else set(judged_ids) & set(ids)
     member = db.aliased(Channel)
     matched = {}
     for channel_id, at, matched_event in (_live_matches().with_entities(
@@ -2851,6 +2859,11 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str) -> Ga
         names = {e.id: event_game_name(e) for e in SportsEvent.query.filter(SportsEvent.id.in_(sorted(other_events)))}
         other = {cid: names.get(what, 'another game') if isinstance(what, int) else what
                  for cid, what in other.items()}
+    with_guide = judged & set(by_channel)
+    if with_guide and with_guide <= set(other):
+        for cid in ids:
+            if cid not in by_channel:
+                other[cid] = 'no guide, while every other channel of the group shows something else'
     return GameMembers(frozenset(i for i in ids if i not in other), frozenset(carry), other)
 
 
