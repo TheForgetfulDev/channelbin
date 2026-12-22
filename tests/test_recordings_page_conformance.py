@@ -209,7 +209,7 @@ class RecordingsPageTests(unittest.TestCase):
         self.assertIn('<span class="badge b-sched">Scheduled</span>', self._row('soon'))
         self.assertIn('<span class="badge b-abort">Cancelled</span>', self._row('cancelled'))
         for row in REC_STATUS_DISPLAY.values():
-            label = row[3]
+            label = row[2]
             self.assertEqual(label, label[0] + label[1:].lower(), label)
 
     # ── The clock ──

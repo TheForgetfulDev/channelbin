@@ -1,11 +1,11 @@
 """The Rules list (/rules, templates/rules.html + static/js/rules.js) against the design that
-produced it: mockup 42 and DESIGN-autoschedule.md §8 for what it must say, DESIGN.md 3.1,
-3.6, 3.12, 3.14 and 4 for how (dev/changelog/1189). What is asserted:
+produced it: mockup 42 and DESIGN-autoschedule.md §8 for what it must say,
+design/standard.md and DESIGN.md 3.6, 3.12, 3.14 and 4 for how (dev/changelog/1189). What is asserted:
 
   * It is reached from the nav as "Auto-record", right after Recordings, in both shells, and
     is active there and on a rule's own page.
-  * The list is the recordings list's card-table hybrid (.list-head + .rows .row) inside the
-    named .rl-list container, one row per rule, each opening its rule's page.
+  * The list is band rows in one card (design/standard.md 4.9), one row per rule, each opening
+    its rule's page.
   * Each row says what the rule is doing: one state badge (On, At its cap, Not running,
     Paused, Not checked) with the icon tone, the next recording or why there is none,
     how many recordings it holds scheduled and when it was last checked. A check that ran but

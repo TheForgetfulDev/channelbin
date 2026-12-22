@@ -553,8 +553,10 @@ class PageTests(_Case):
             page = self.t.client.get(f'/rules/{rid}').get_data(as_text=True)
         games = page[page.index('id="rule-games"'):page.index('data-tab-panel="coming"')]
         self.assertIn('Not in your guide yet', games)
-        self.assertEqual(games.count('>ESPN lists it on Fox</span>'), 2)
-        self.assertEqual(games.count('<span class="s">Home: WGN</span>'), 2)
+        # Two games, each said twice: in its own column, and in the phone card's main cell
+        # (design/standard.md 4.10).
+        self.assertEqual(games.count('>ESPN lists it on Fox</span>'), 4)
+        self.assertEqual(games.count('<span class="s">Home: WGN</span>'), 4)
         self.assertIn('Networks from ESPN.', games)
 
     def test_a_scheduled_game_reads_as_scheduled_on_its_row(self):

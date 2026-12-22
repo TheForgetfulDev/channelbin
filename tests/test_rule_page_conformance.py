@@ -235,7 +235,7 @@ class ShellTests(_Ledger):
 
     def test_the_coming_tab_holds_the_ledger_beside_checks_and_the_search(self):
         coming = self.html.split('data-tab-panel="coming"')[1].split('data-tab-panel="history"')[0]
-        self.assertEqual(re.findall(r'<div class="card" id="(rule-\w+)"', coming),
+        self.assertEqual(re.findall(r'<div class="card(?: band-list)?" id="(rule-\w+)"', coming),
                          ['rule-coming', 'rule-checks', 'rule-search'])
 
     def test_the_settings_tab_is_drawn_by_the_form_and_ends_with_the_dates(self):
@@ -334,15 +334,32 @@ class LedgerTests(_Ledger):
                       'to Sun Oct 18, 2:30 PM EDT.</span>', tr)
         self.assertIn('<span class="warned">Scheduled with a warning: the account is full.</span>', tr)
 
-    def test_every_value_cell_carries_its_column_header(self):
-        """DESIGN.md 3.2: the tables are cards below 960px."""
-        for key, labels in (('coming', ['When', 'Program', 'Channel', 'Decision', 'Why']),
-                            ('history', ['Aired', 'Program', 'Channel', 'Outcome', 'Why'])):
+    def test_the_ledgers_are_phone_cards(self):
+        """design/standard.md 4.10: below 960px each row is a phone card, and the columns a
+        card does not draw are said again in its main cell."""
+        for key, columns in (('coming', ['When', 'Program', 'Channel', 'Decision', 'Why']),
+                             ('history', ['Aired', 'Program', 'Channel', 'Outcome', 'Why'])):
             section = _section(self.html, key)
             self.assertIn('<div class="table-scroll">', section)
-            self.assertIn('<table class="tbl tbl-cards rl-tbl">', section)
+            self.assertIn('<table class="tbl pcard rl-tbl">', section)
+            self.assertEqual(re.findall(r'<th>([^<]+)</th>', section), columns)
             for tr in _tbody_rows(section):
-                self.assertEqual(re.findall(r'<td data-label="([^"]+)"', tr), labels)
+                self.assertEqual(re.findall(r'<td class="([^" ]+)', tr),
+                                 ['pc-lead', 'pc-main', 'rl-where', 'pc-chips', 'rl-why'])
+                self.assertEqual(re.findall(r'<span class="pc-fact-k">([^<]+)</span>', tr),
+                                 ['Channel', 'Why'])
+
+
+class LeagueLinkTests(unittest.TestCase):
+
+    def test_the_link_to_the_league_wraps(self):
+        """dev/docs/BUGS.md 2026-12-22: the link names the team and the league, and as one
+        unbreakable line it pushed the rule page sideways on a phone."""
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'static', 'css', 'style.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        self.assertIn('#rule-games .card-head-actions .btn { white-space: normal;', css)
+        self.assertIn('#rule-games .card-head-actions { min-width: 0; max-width: 100%; }', css)
 
 
 class HistoryFilterTests(_Ledger):

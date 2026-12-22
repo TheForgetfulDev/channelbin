@@ -605,9 +605,18 @@ class PlayTests(_Leagues, unittest.TestCase):
         self.assertEqual(r.get_json()['cut'], 1)
         self.assertEqual(s.reason, feed.REASON_TAKEN_OFF)
         self.assertIsNotNone(s.proc.poll(), 'its ffmpeg is gone')
-        self.assertTrue(feed.flush_play_log())
-        line = OutputFeedPlay.query.order_by(OutputFeedPlay.id.desc()).first()
-        self.assertEqual(line.channel_name, feed.PICTURE_NAME)
+        self.assertEqual(self._written_line().channel_name, feed.PICTURE_NAME)
+
+    def _written_line(self):
+        """The newest line of Recent plays. The writer thread may take the queued line half a
+        second after it was queued, so what flush_play_log() wrote here says nothing about
+        whether the line was queued; wait for the row (dev/docs/BUGS.md 2026-12-22)."""
+        def read():
+            feed.flush_play_log()
+            db.session.remove()
+            return OutputFeedPlay.query.order_by(OutputFeedPlay.id.desc()).first()
+        self.assertTrue(_wait(read), 'the play that was cut has a line')
+        return read()
 
     def test_a_changed_picture_is_swapped_in_at_the_re_check(self):
         self.play()

@@ -103,9 +103,9 @@ class AiMcpPageConformanceTests(unittest.TestCase):
     def test_the_reads_table_is_a_card_list_on_a_phone(self):
         tables = re.findall(r'<table class="([^"]+)"', self.body)
         self.assertEqual(len(tables), 1)
-        self.assertIn('tbl-cards', tables[0])
-        for td in re.findall(r'<td[^>]*>', self.body):
-            self.assertIn('data-label=', td)
+        self.assertIn('pcard', tables[0].split())
+        self.assertNotIn('tbl-cards', self.body)
+        self.assertIn('<td class="pc-main', self.body)
 
     def test_the_key_icon_is_in_the_registry(self):
         from app.icons import ICONS

@@ -684,7 +684,7 @@ def dashboard():
         # derivation needs a second column off the row. Built from the rows already
         # loaded - a dict build, no query (tests/test_scaling_pages.py::test_dashboard_page).
         rec_status_text={r.id: rec_status_display(
-            r.status, waiting=bool(r.postprocess_waiting_since))[3] for r in active},
+            r.status, waiting=bool(r.postprocess_waiting_since))[2] for r in active},
         rec_waiting_ids={r.id for r in active
                          if rec_is_waiting(r.status, r.postprocess_waiting_since)},
         layout=home_layout(sections),

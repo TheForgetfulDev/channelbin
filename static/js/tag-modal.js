@@ -1,7 +1,6 @@
 /* Shared create/edit modal for Tags (templates/tags.html), replacing the standalone
    /tags/new + /tags/<id>/edit form pages - the same move dev/changelog/356 made for the two
-   profile types, and for the same reason: those pages were still on the pre-redesign
-   .page-header / .form-card chrome.
+   profile types, and for the same reason: those pages had page chrome of their own.
 
    It deliberately does NOT extend profile-modal.js's spec engine. That engine exists to
    express one idea - "leave blank to inherit the global default" - across a list of scalar

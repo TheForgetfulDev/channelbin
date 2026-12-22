@@ -198,7 +198,7 @@ class DesignerCssIsSharedTests(unittest.TestCase):
         """An undefined var(--x) fails silently and has shipped invisible UI twice."""
         css = _read(STYLE_CSS)
         defined = set(re.findall(r'(--[\w-]+)\s*:', css))
-        block = css[css.index('/* ═══ The filename template designer'):css.index('/* ── Hybrid card-table row')]
+        block = css[css.index('/* ═══ The filename template designer'):css.index('/* A bare section heading')]
         for used in set(re.findall(r'var\((--[\w-]+)\)', block)):
             self.assertIn(used, defined, f'{used} is used by the designer but never defined')
 

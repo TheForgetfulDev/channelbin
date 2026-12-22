@@ -114,7 +114,6 @@
      DESIGN.md 3.9's click-target floor. Settings reads it a second time to keep a section
      heading from scrolling under the bar. */
   --pick-h: 44px;
-  --shadow-row: 0 1px 2px rgba(0,0,0,.25);  /* the old card rows, until each page is rebuilt */
   --shadow-card: 0 1px 2px rgba(0,0,0,.35), 0 8px 24px rgba(0,0,0,.18);  /* a card, a big number */
   --shadow-pop: 0 12px 32px rgba(0,0,0,.45);  /* a menu, a popover, a tooltip, a toast */
   --shadow-dialog: 0 20px 60px rgba(0,0,0,.6);
@@ -122,9 +121,6 @@
      shadow rather than --shadow-pop flipped: the two sticky action bars share it. */
   --shadow-bar: 0 -4px 16px rgba(0,0,0,.35);
   /* density (comfortable) */
-  --row-pad: 14px 18px;
-  --row-gap: 8px;
-  --cell-gap: 20px;
   --toolbar-gap: 12px;
   /* type */
   --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -279,7 +275,6 @@ a.badge:hover { text-decoration: none; filter: brightness(1.12); }
    (DESIGN.md 3.2). */
 
 /* ── Forms ─────────────────────────────────────────────────────────── */
-.form-card { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; max-width: 1200px; }
 .form-group { margin-bottom: 1rem; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 label { display: block; font-size: var(--fs-md); font-weight: 600; margin-bottom: 0.3rem; }
@@ -347,12 +342,6 @@ textarea.form-control { resize: vertical; }
   border-top-color: var(--accent);
   animation: spin .6s linear infinite;
 }
-
-/* ── Event log ─────────────────────────────────────────────────────── */
-.event-log { font-size: var(--fs-sm); font-family: var(--font-mono); max-height: 500px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius); }
-
-/* ── SSE status ────────────────────────────────────────────────────── */
-.sse-status { font-size: var(--fs-sm); padding: 2px 8px; border-radius: 999px; }
 
 
 /* Applied by util.js::syncScrollLock while any overlay is open, so the page behind it
@@ -507,7 +496,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 /* ── Phone breakpoint (≤480px) ─────────────────────────────────────── */
 @media (max-width: 480px) {
   .form-row { grid-template-columns: 1fr; }
-  .form-card { padding: 1rem; }
 }
 
 /* ── Channel health shared styles ─────────────────────────────────── */
@@ -580,7 +568,6 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .dot-tooltip strong { color: var(--text); display: block; margin-bottom: 0.2rem; }
 .tt-name   { color: var(--text); }
 .tt-detail { color: var(--text-muted); font-size: var(--fs-sm); }
-.rec-empty { opacity: 0.55; }
 /* actions */
 .rc-actions { flex-shrink: 0; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 
@@ -1095,8 +1082,6 @@ html.wide { --page-max: none; }
 .modal-about .modal-body p + p, .modal-about .modal-body p + ul, .modal-about .modal-body ul + p { margin-top: 10px; }
 .modal-about .modal-body ul { padding-left: 18px; }
 .modal-about .modal-body li + li { margin-top: 4px; }
-.back { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-md); color: var(--text-muted); margin-bottom: 14px; }
-.back:hover { color: var(--accent-text); text-decoration: none; }
 
 /* ── Toolbar / filter bar (DESIGN.md 3.11) ─────────────────────────── */
 .toolbar { display: flex; align-items: center; gap: var(--toolbar-gap); margin: 16px 0 14px; flex-wrap: wrap; }
@@ -1118,7 +1103,6 @@ html.wide { --page-max: none; }
 .chip.active.tone-warn { background: var(--warn-solid); border-color: var(--warn-solid); color: var(--on-solid); }
 .chip.active.tone-bad { background: var(--bad-solid); border-color: var(--bad-solid); color: var(--on-solid); }
 .chip.active.tone-muted { background: var(--neutral-solid); border-color: var(--neutral-solid); color: var(--on-solid); }
-.toolbar .right { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); color: var(--text-muted); }
 
 /* Control sizing on a bar (DESIGN.md 3.5 + 3.11, promoted from 12.8).
    Height comes from the --ctl-h token, never from vertical padding + font-size: deriving
@@ -1417,66 +1401,16 @@ html.wide { --page-max: none; }
 .pk-empty { padding: 26px 18px; text-align: center; color: var(--text-muted); font-size: var(--fs-md); line-height: 1.5; }
 .pk-count { font-size: var(--fs-sm); color: var(--text-faint); }
 
-/* ── Hybrid card-table row (DESIGN.md 3.1) ─────────────────────────── */
-/* Named containers so the row grid can reflow off the space it actually has, not
-   the raw viewport (dev/changelog/561) - a real narrow phone AND a wider window
-   with the sidebar eating its --sidebar-w both starve the row the same way, and neither is
-   "more correct" to key off. container-type:inline-size was verified empirically
-   (not just per spec) to leave position:fixed popovers (positionMenu() in util.js)
-   viewport-relative - it does NOT establish a containing block for them, unlike
-   plain `contain:layout`/`contain:paint`/`transform`, which do and were avoided for
-   exactly that reason. It DOES break position:sticky for any descendant relative to
-   the document (same as overflow:auto would) - fine here since .acct-head is not sticky; Channels/Browse's .arow-head IS sticky (dev/changelog/557)
-   and is deliberately NOT converted this way - that page needs a different, JS-level
-   fix and is tracked separately in the backlog. A page-specific name, because each
-   list has its own threshold (the rows have different minimum content widths) and
-   a shared name would not fit them all. The Recordings list was the first of these; it is a
-   table now (dev/changelog/1966). */
-.rows { display: flex; flex-direction: column; gap: var(--row-gap); }
-.rows .row {
-  display: grid; grid-template-columns: minmax(240px,2.2fr) 150px 90px 90px 62px 44px;
-  gap: var(--cell-gap); align-items: center; padding: var(--row-pad);
-  background: var(--bg1); border: 1px solid var(--border-soft); border-left: none;
-  border-radius: var(--radius); overflow: hidden;
-  box-shadow: var(--shadow-row); position: relative; cursor: pointer;
-  /* Status colour is a 3px inset bar (::before below), clipped by this row's own
-     overflow:hidden so it follows the rounded corner instead of fading out partway
-     around it - a real border-left of mismatched width does not (measured,
-     dev/changelog/878). padding-left reserves the bar's width (--edge-w) plus the 16px
-     the content always had past the old 1px border, so the grid columns stay where they
-     were. */
-  padding-left: calc(16px + var(--edge-w));
-}
-.rows .row::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--edge-w); background: var(--border-soft); }
-.rows .row:hover { border-top-color: var(--border); border-right-color: var(--border); border-bottom-color: var(--border); background: var(--bg2); }
+/* A bare section heading (the theme dialog's groups). */
 .sec-head {
   display: flex; align-items: center; gap: 10px; margin: 26px 2px 10px;
   font-size: var(--fs-sm); font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted);
 }
 .sec-head .cnt { color: var(--text-faint); font-weight: 600; letter-spacing: 0; }
-.sec-head .line { flex: 1; height: 1px; background: var(--border-soft); }
-/* status left edge (3px inset bar; every status has an explicit class - no fallthrough) */
-.row.st-live::before { background: var(--live); }
-.row.st-done::before { background: var(--ok); }
-.row.st-sched::before { background: var(--accent); }
-.row.st-fail::before { background: var(--bad); }
-.row.st-abort::before { background: var(--text-faint); }
-.row.st-concat::before { background: var(--warn); }
-.row.st-paused::before { background: var(--purple); }
-.row.st-retry::before { background: var(--warn); }
-
-.thumb {
-  flex: 0 0 84px; width: 84px; height: 47px; border-radius: var(--radius-sm); border: 1px solid var(--border-soft);
-  overflow: hidden; display: flex; align-items: center; justify-content: center;
-  background: var(--bg2); color: var(--text-faint); font-size: var(--fs-2xs); font-weight: 800; letter-spacing: .04em;
-}
-.thumb.has-img { cursor: zoom-in; }
-.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.thumb.logo-fallback img { width: auto; height: auto; max-width: 70%; max-height: 70%; object-fit: contain; }
 .meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: var(--fs-sm); color: var(--text-muted); flex-wrap: wrap; }
 /* partial-duration flag sits BEFORE the digits (alignment-safe; DESIGN.md 3.1) */
 .dur-flag { color: var(--warn); font-weight: 700; margin-right: 5px; }
-.row.st-live .dur-flag, .rec-row[data-quick="now"] .dur-flag { color: var(--text-faint); } /* live = expected-partial */
+.rec-row[data-quick="now"] .dur-flag { color: var(--text-faint); } /* live = expected-partial */
 .dur-amber { color: var(--warn); }
 .dur-flag.dur-quiet { color: var(--text-faint); } /* stopped early by the user: short, not trouble */
 .h-mini { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); font-weight: 700; border-radius: 999px; padding: 2px 9px; }
@@ -1501,10 +1435,6 @@ html.wide { --page-max: none; }
 /* A band-colored number as plain text (a table cell, a card line) rather than a pill. */
 .hb-text { color: var(--hb, var(--text)); }
 .c-actions { display: flex; gap: 6px; justify-content: flex-end; position: relative; }
-/* live progress strip inside an in-progress row */
-.prog { grid-column: 1 / -1; height: 4px; background: var(--bg3); border-radius: 999px; overflow: hidden; margin-top: 2px; }
-.prog > div { height: 100%; background: var(--live); border-radius: 999px; }
-.rows .row.st-live { row-gap: 8px; }
 
 /* ── Status badge set (DESIGN.md 3.4; used with .badge base) ───────── */
 /* Each tone is its status's -solid fill under the .badge base's white text. Scheduled and
@@ -1543,7 +1473,7 @@ html.wide { --page-max: none; }
   border: 1px solid var(--border-soft); border-radius: 999px; padding: 1px 9px 1px 4px;
   font-size: var(--fs-sm); cursor: pointer; color: var(--text);
 }
-.ch-pill:hover, .rows .row:hover .ch-pill { background: var(--bg3); text-decoration: none; }
+.ch-pill:hover { background: var(--bg3); text-decoration: none; }
 .ch-pill .acct-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .ch-pill.acct-pill { padding: 1px 9px; }
 /* The name is an element of its own so a pill a page clamps (a max-width and nowrap on the
@@ -1918,8 +1848,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 
 /* ── Table as cards in a narrow desktop column (DESIGN.md 3.2, opt-in) ──
    `.table-scroll` is a named size container, so a table too wide for the column it sits
-   in can take the card form off the room it actually has rather than the viewport - the
-   same move `.acct-list` makes for its rows (dev/changelog/561). Just above the mobile
+   in can take the card form off the room it actually has rather than the viewport
+   (dev/changelog/561). Just above the mobile
    breakpoint the sidebar is back and the content column is about 670px, less room than
    a phone's card layout had, and a contained sideways drag is not an acceptable answer at
    any width (dev/changelog/1345). Opt-in per table with a threshold class, because most
@@ -2628,23 +2558,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .fr-changed { align-self: flex-start; }
   .fr-ctl input[type=text], .fr-ctl input[type=number], .fr-ctl select,
   .fr-ctl textarea { font-size: 16px; padding: 8px 10px; }
-  /* The hybrid list's phone card (DESIGN.md 9.4, mockup 03): one card per row, the name
-     full-width, the time on its own line. The Recordings list it was drawn for is a
-     table with the phone card of design/standard.md 4.10 now (dev/changelog/1966). */
-  .rows .row {
-    /* left pad keeps the status bar's --edge-w reservation (see .rows .row) */
-    display: grid; gap: 7px; padding: 11px 12px 11px calc(13px + var(--edge-w));
-    grid-template-columns: 76px minmax(0,1fr) auto;
-    grid-template-areas: "title title kebab" "time time time" "stats stats stats";
-  }
-  .rows .row.st-live { grid-template-areas: "title title kebab" "time time time" "stats stats stats" "prog prog prog"; }
-  .c-actions { grid-area: kebab; justify-content: flex-start; align-self: start; }
-  [data-col="time"] { grid-area: time; }
-  .prog { grid-area: prog; }
-  /* account/output are off by default (COLUMNS off:true) - if a user enabled them on
-     desktop, give them their own full-width row here rather than squeezing into the
-     76px thumb column via unassigned grid-area auto-placement. */
-  .rows .row [data-col="account"], .rows .row [data-col="output"] { grid-column: 1 / -1; }
   /* Modals are bottom sheets at mobile widths (DESIGN.md 9.6) - confirms and the
      manual-record modal both go through buildModal(), so this is one rule for the
      whole component rather than a per-caller variant. */
@@ -2659,7 +2572,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
      one character per line, so the value takes its own line under the key. */
   .statlist .srow.wide { display: block; }
   .statlist .srow.wide .sv { display: block; text-align: left; margin-top: 3px; }
-  .toolbar .right { display: none; }
   .search { width: 100%; }
   /* A search box wrapped in .search-wrap for its clear button needs the WRAPPER to be
      the flex item that grows: .search-wrap is inline-flex, so it shrinks to the input's
@@ -2712,9 +2624,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    layers on the shared components above (.card, .badge, .notice, .menu,
    .modal-*, .switch, .hero-stat*) rather than restating them.
    ══════════════════════════════════════════════════════════════════════════ */
-
-/* ── Header ────────────────────────────────────────────────────────── */
-.gd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
 
 /* ── Action error ──────────────────────────────────────────────────── */
 .gd-action-error { color: var(--bad); font-size: var(--fs-sm); margin: -0.5rem 0 0.75rem; }
@@ -3170,7 +3079,6 @@ th.gd-c-part { text-align: center; }
 
 /* ── Responsive ────────────────────────────────────────────────────── */
 @media (max-width: 960px) {
-  .gd-head { flex-direction: column; }
   /* The Bar summary stacks: an align-self:stretch rule on a wrapped flex item
      collapses to near-zero height, so the divider becomes a horizontal line. */
   /* The Create-channel-group channel rows fold: name on top, format and flag beneath it,
@@ -3291,17 +3199,6 @@ th.gd-c-part { text-align: center; }
    how each decision was reached, and dev/changelog/445 for the rollout.
    ══════════════════════════════════════════════════════════════════════ */
 
-/* ── Section head (16.2) ─────────────────────────────────────────────
-   .sec-head already exists above as the hybrid list's bare divider row.
-   This is ADDITIVE - a head that carries no <h2> is unchanged by it, which is
-   what keeps that page working. */
-.sec-head h2 {
-  font-size: var(--fs-sm); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--text-muted); margin: 0; display: flex; align-items: center; gap: 8px;
-  /* The title takes the slack, so a long section name shortens rather than pushing
-     its action off the row or wrapping it underneath. */
-  min-width: 0;
-}
 /* The trailing arrow is what separates a navigation button from an action button
    wearing the same pill, so it has to carry at a glance - it is the deliverable,
    not decoration. font-weight alone does NOT work: U+2192 is not in the UI font,
@@ -3778,7 +3675,7 @@ th.gd-c-part { text-align: center; }
 /* ══ Account page (DESIGN.md §17) ═════════════════════════════════════════════
    templates/account_detail.html + static/js/account-detail.js. The page's header,
    banners, action bar and section cards are the group detail page's own components
-   (.gd-head, .notice-*, .card) - only what an account page adds that
+   (.notice-*, .card) - only what an account page adds that
    nothing else has lives here. */
 
 /* A statlist value that is present but empty of meaning (a zero, an "off"). The ok/warn/
@@ -4319,11 +4216,14 @@ th.gd-c-part { text-align: center; }
 .rl-cell .s a { color: var(--accent-text); }
 .rl-cell .badge { white-space: nowrap; }
 .rl-when .was { display: block; color: var(--warn); font-size: var(--fs-xs); margin-top: 2px; cursor: help; }
+/* The link to the league names the team and the league, longer than a phone's card: it wraps
+   rather than pushing the page sideways. */
+#rule-games .card-head-actions { min-width: 0; max-width: 100%; }
+#rule-games .card-head-actions .btn { white-space: normal; text-align: left; }
+/* A badge's sentences each take a line of their own where the cell is the phone card's chips. */
+.rl-tbl td.pc-chips .s { flex-basis: 100%; }
 @media (max-width: 960px) {
-  .rl-when { white-space: normal; }
   .rl-where .via { max-width: none; }
-  .rl-when .day { display: inline; margin-right: 6px; }
-  .rl-when .was { display: inline; margin-left: 6px; }
 }
 
 /* The rule dialog's read-only view of the search it records (static/js/auto-rule-modal.js),
@@ -4335,7 +4235,7 @@ th.gd-c-part { text-align: center; }
 
 /* ── The IPTV Output page (templates/iptv_output.html, mockup 53, dev/changelog/1526) ──
    The league page's shell (.gd-statezone, .gd-sections, .card, .card-note,
-   table.tbl.tbl-cards.rl-tbl, .rl-filter, .switch, .notice, .frow); these are what it adds. */
+   table.tbl.pcard.rl-tbl, .rl-filter, .switch, .notice, .frow); these are what it adds. */
 /* Off or not set up is louder than a badge: the shared .notice-banner, one step larger. */
 .of-banner { padding: 1rem 1.1rem; gap: 1rem; }
 .of-banner .notice-banner-title { font-size: var(--fs-xl); }

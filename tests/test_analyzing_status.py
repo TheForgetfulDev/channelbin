@@ -189,7 +189,7 @@ class AnalyzingIsNamedByEverySurfaceTests(unittest.TestCase):
         from app.fmt_utils import REC_STATUS_DISPLAY
         from app.database import REC_STATUS_ANALYZING
         self.assertIn(REC_STATUS_ANALYZING, REC_STATUS_DISPLAY)
-        section, _st, _badge, label, _pulse = REC_STATUS_DISPLAY[REC_STATUS_ANALYZING]
+        section, _badge, label, _pulse = REC_STATUS_DISPLAY[REC_STATUS_ANALYZING]
         self.assertEqual(section, 'live')
         self.assertEqual(label, 'Analyzing')
 

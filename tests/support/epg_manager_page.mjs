@@ -253,6 +253,10 @@ await record('channels', async (go) => {
   await c.settle();
   const rows = c.$$('.em-ch tbody tr[data-channel]').length;
   const unlabeled = c.unlabeled();
+  // The phone card: which facts each row's main cell says again (design/standard.md 4.10).
+  const cardFacts = c.$$('.em-ch tbody tr[data-channel]').map((tr) => Array.from(tr.querySelectorAll('td.pc-main .pc-fact-k')).map(c.text));
+  const cardCells = c.$$('.em-ch tbody tr[data-channel]:first-child > td').map((td) => td.className);
+  const phoneCards = c.$$('table.em-ch.pcard').length;
   const dataSections = c.$$('#em-root [data-section]').map((el) => el.dataset.section);
   c.click(c.$('[data-act="peek"]'));
   await c.settle();
@@ -267,7 +271,7 @@ await record('channels', async (go) => {
   const modal = c.modal();
   c.confirm();
   await c.settle();
-  return { chips, rows, unlabeled, dataSections, peek, barShown: bar && !bar.hidden, modal, posts: c.posts };
+  return { chips, rows, unlabeled, cardFacts, cardCells, phoneCards, dataSections, peek, barShown: bar && !bar.hidden, modal, posts: c.posts };
 });
 
 await record('similar', async (go) => {

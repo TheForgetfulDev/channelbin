@@ -1077,7 +1077,7 @@ def _recording_soon(marks_by_name, now, tz, h24) -> dict:
     rules = dict(db.session.query(AutoRule.id, AutoRule.name).filter(AutoRule.id.in_(rule_ids))) if rule_ids else {}
     rows = []
     for rec, league_name in found[:SOON_SHOWN]:
-        _section, _edge, badge, label, pulse = rec_status_display(rec.status)
+        _section, badge, label, pulse = rec_status_display(rec.status)
         when = _when_text(day_label(rec.start_time, now, tz), format_local(rec.start_time, 'clock', tz=tz, h24=h24))
         by = f"by the {rules[rec.rule_id]} rule" if rec.rule_id in rules else 'scheduled by hand'
         rows.append({'name': rec.name, 'sub': f'{when} · {by}', 'url': url_for('recordings.recording_detail', recording_id=rec.id),

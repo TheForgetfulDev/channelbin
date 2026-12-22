@@ -56,7 +56,7 @@ class StatusLabelTableTests(unittest.TestCase):
 
     def test_an_unknown_status_is_shown_rather_than_swallowed(self):
         self.assertEqual('SOMETHING_NEW', rec_status_label('SOMETHING_NEW'))
-        section, _st, _badge, label, pulse = rec_status_display('SOMETHING_NEW')
+        section, _badge, label, pulse = rec_status_display('SOMETHING_NEW')
         self.assertEqual('SOMETHING_NEW', label)
         self.assertFalse(pulse)
 
@@ -64,18 +64,18 @@ class StatusLabelTableTests(unittest.TestCase):
         """postprocess_waiting_since is set on ANALYZING and CONVERTING rows only. A join is
         never parked, so a stale column must not turn a live join into WAITING."""
         for status in (REC_STATUS_ANALYZING, REC_STATUS_CONVERTING):
-            self.assertEqual('Waiting', rec_status_display(status, waiting=True)[3])
-            self.assertFalse(rec_status_display(status, waiting=True)[4])
+            self.assertEqual('Waiting', rec_status_display(status, waiting=True)[2])
+            self.assertFalse(rec_status_display(status, waiting=True)[3])
         for status in (REC_STATUS_CONCATENATING, REC_STATUS_IN_PROGRESS):
-            self.assertEqual(REC_STATUS_DISPLAY[status][3],
-                             rec_status_display(status, waiting=True)[3])
+            self.assertEqual(REC_STATUS_DISPLAY[status][2],
+                             rec_status_display(status, waiting=True)[2])
 
     def test_waiting_keeps_the_rows_own_section_and_classes(self):
         """Only the label and the pulse move - a parked row stays in the live section and
-        keeps its edge color, or it would jump between sections as it parks and resumes."""
+        keeps its badge color, or it would jump between sections as it parks and resumes."""
         plain = rec_status_display(REC_STATUS_CONVERTING)
         parked = rec_status_display(REC_STATUS_CONVERTING, waiting=True)
-        self.assertEqual(plain[:3], parked[:3])
+        self.assertEqual(plain[:2], parked[:2])
 
     def test_the_table_has_one_definition(self):
         """A second copy is how the Dashboard drifted in the first place. app/fmt_utils.py

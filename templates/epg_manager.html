@@ -126,7 +126,12 @@
     .em-todo-acts { flex-wrap: wrap; }
     .em-todo-acts .btn { flex: 1 1 auto; justify-content: center; white-space: normal; }
     .em-ch-tools .search-wrap { flex-basis: 100%; }
-    .em-t { width: 7.5em; }
+    /* The channel cards: a ticked card lights whole, and an opened row's listings take the
+       card's full width, past .pcard's two columns. */
+    .em-ch tr.is-sel { background: var(--accent-soft); }
+    .em-ch tr.is-sel td { background: none; }
+    .table-scroll table.pcard.em-ch tbody > tr.em-peek-row { display: block; padding: 0 14px 14px; border-top: none; }
+    .em-t { width: 9em; }
     .em-legend dl { grid-template-columns: 1fr; gap: 0; }
     .em-legend dd { margin-bottom: 6px; }
   }
