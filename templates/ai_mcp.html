@@ -135,18 +135,17 @@
 
 {#- ---- What it can read ------------------------------------------------------------------- -#}
 <div data-tab-panel="reads"{{ ' hidden' if tab != 'reads' }}>
-  <div class="card" id="ai-reads">
-    <div class="card-head"><h2>{{ icon_tile('reveal', 'blue') }}What your AI app can read</h2></div>
-    <div class="card-body">
+  <div class="card band-list" id="ai-reads">
+    <div class="card-head"><h2>{{ icon_tile('reveal', 'blue') }}What your AI app can read</h2>
       <p class="card-note">Only what is on ChannelBin's own pages already, and nothing else. It cannot change anything: no recordings, rules, channels or settings.</p>
-      <div class="table-scroll"><table class="tbl tbl-cards rl-tbl">
-        <thead><tr><th>It can read</th><th>What that is</th></tr></thead>
-        <tbody>
-          {% for t in tools %}<tr><td data-label="It can read" class="rl-prog"><span class="t">{{ t.title }}</span></td><td data-label="What that is">{{ t.summary }}</td></tr>{% endfor %}
-        </tbody></table></div>
-      <p class="card-note of-conn-foot">It never gets your IPTV provider logins or passwords, stream addresses, ChannelBin's own password, or this key.</p>
-      <p class="card-note">If your AI app uses a model in the cloud, like Claude or Gemini, what it reads here goes to that company with your question, like anything else you type into it. A model running on your own computer, in LM Studio for example, keeps it there.</p>
     </div>
+    <div class="table-scroll"><table class="tbl pcard rl-tbl">
+      <thead><tr><th>It can read</th><th>What that is</th></tr></thead>
+      <tbody>
+        {% for t in tools %}<tr><td class="pc-main rl-prog"><span class="t">{{ t.title }}</span><span class="s pc-only">{{ t.summary }}</span></td><td>{{ t.summary }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    <p class="card-note side-note of-conn-foot">It never gets your IPTV provider logins or passwords, stream addresses, ChannelBin's own password, or this key.</p>
+    <p class="card-note side-note">If your AI app uses a model in the cloud, like Claude or Gemini, what it reads here goes to that company with your question, like anything else you type into it. A model running on your own computer, in LM Studio for example, keeps it there.</p>
   </div>
 </div>
 

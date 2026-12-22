@@ -15,9 +15,21 @@
     is drawn by auto-rule-modal.js from the data-dialog on #rule-settings, which travels with
     the swap. #}
 
+{#- The tables are phone cards under 960px (design/standard.md 4.10). A card shows the lead, the
+    main cell and the chips only, so the other columns are said again in the main cell, and each
+    of those is written once, in a macro both cells call. #}
+{% macro ledger_where(e) -%}
+{{ e.where }}{% if e.via %}<span class="via">via {{ e.via }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro ledger_why(e) -%}
+{%- for text, cls in e.detail %}{% if cls %}<span class="{{ cls }}">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}
+{%- if e.fate or e.rec %}<span class="fate">{{ e.fate }}{% if e.rec %} <a href="{{ url_for('recordings.recording_detail', recording_id=e.rec.id) }}">{{ e.rec.name }} {{ icon('forward') }}</a>{% endif %}</span>{% endif -%}
+{%- endmacro %}
+
 {% macro ledger(rows, past) -%}
 <div class="table-scroll">
-  <table class="tbl tbl-cards rl-tbl">
+  <table class="tbl pcard rl-tbl">
     <thead><tr>
       <th>{{ 'Aired' if past else 'When' }}</th><th>Program</th><th>Channel</th>
       <th>{{ 'Outcome' if past else 'Decision' }}</th><th>Why</th>
@@ -25,20 +37,24 @@
     <tbody>
       {% for e in rows %}
       <tr>
-        <td data-label="{{ 'Aired' if past else 'When' }}" class="rl-when"><span class="day">{{ e.day }}</span>{{ e.time }}</td>
-        <td data-label="Program" class="rl-prog"><span class="t">{{ e.title }}</span>{% if e.sub %}<span class="s">{{ e.sub }}</span>{% endif %}
-          {%- if e.game %}<span class="rl-game tip-plain" data-tip="{{ e.game.tip }}">{{ icon('nav-sports') }}<span>{{ e.game.title }}{% if e.game.airing %} <span class="air">{{ e.game.airing }}</span>{% endif %}</span></span>{% endif %}</td>
-        <td data-label="Channel" class="rl-where">{{ e.where }}{% if e.via %}<span class="via">via {{ e.via }}</span>{% endif %}</td>
-        <td data-label="{{ 'Outcome' if past else 'Decision' }}">{{ m.status_badge(e.badge[0], e.badge[1], pulse=e.pulse) }}</td>
-        <td data-label="Why" class="rl-why">
-          {%- for text, cls in e.detail %}{% if cls %}<span class="{{ cls }}">{{ text }}</span>{% else %}{{ text }}{% endif %}{% endfor %}
-          {%- if e.fate or e.rec %}<span class="fate">{{ e.fate }}{% if e.rec %} <a href="{{ url_for('recordings.recording_detail', recording_id=e.rec.id) }}">{{ e.rec.name }} {{ icon('forward') }}</a>{% endif %}</span>{% endif -%}
-        </td>
+        <td class="pc-lead rl-when"><span class="day">{{ e.day }}</span>{{ e.time }}</td>
+        <td class="pc-main rl-prog"><span class="t">{{ e.title }}</span>{% if e.sub %}<span class="s">{{ e.sub }}</span>{% endif %}
+          {%- if e.game %}<span class="rl-game tip-plain" data-tip="{{ e.game.tip }}">{{ icon('nav-sports') }}<span>{{ e.game.title }}{% if e.game.airing %} <span class="air">{{ e.game.airing }}</span>{% endif %}</span></span>{% endif %}
+          <div class="pc-only pc-fact rl-where"><span class="pc-fact-k">Channel</span>{{ ledger_where(e) }}</div>
+          <div class="pc-only pc-fact rl-why"><span class="pc-fact-k">Why</span>{{ ledger_why(e) }}</div></td>
+        <td class="rl-where">{{ ledger_where(e) }}</td>
+        <td class="pc-chips">{{ m.status_badge(e.badge[0], e.badge[1], pulse=e.pulse) }}</td>
+        <td class="rl-why">{{ ledger_why(e) }}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+{%- endmacro %}
+
+{% macro game_where(g) -%}
+<span class="{{ 't' if g.where.open else 'sp-none' }}">{{ g.where.text }}</span>{% if g.where.sub %}<span class="s{{ ' tip-plain' if g.where.sub_tip else '' }}"{% if g.where.sub_tip %} data-tip="{{ g.where.sub_tip }}"{% endif %}>{{ g.where.sub }}</span>{% endif %}{% if g.where.also %}<span class="s{{ ' tip-plain' if g.where.also_tip else '' }}"{% if g.where.also_tip %} data-tip="{{ g.where.also_tip }}"{% endif %}>{{ g.where.also }}</span>{% endif %}
+{%- if g.networks %}<span class="s tip-plain" data-tip="{{ g.networks.tip }}">{{ g.networks.national }}</span>{% for ln in g.networks.local %}<span class="s">{{ ln }}</span>{% endfor %}{% endif %}
 {%- endmacro %}
 
 {% block content %}
@@ -96,7 +112,7 @@
   {% if sports %}
   {# A rule that names a league (dev/changelog/1490, mockup 52): TheSportsDB's games for it, and
      what the rule is doing about each. Read from auto_rules_view._sports_context(). #}
-  <div class="card" id="rule-games">
+  <div class="card band-list" id="rule-games">
     <div class="card-head">
       <h2>Expected {{ sports.many }}{% if sports.rows %} <span class="cnt">{{ sports.rows | length }}</span>{% endif %}</h2>
       {% if sports.league_url %}
@@ -104,39 +120,41 @@
         <a class="btn btn-sm" href="{{ sports.league_url }}">{{ about }} on Sports <span class="arw">{{ icon('forward') }}</span></a>
       </div>
       {% endif %}
-    </div>
-    <div class="card-body">
       {% if sports.rows %}
       <p class="card-note">The {{ sports.many }} of {{ about }} in the next {{ sports.horizon }} days, from TheSportsDB, and
         what this rule is doing about each. {{ sports.a_one | capitalize }} the guide does not list yet is normal days ahead. Times
         are TheSportsDB's. {{ sports.trust }}</p>
-      <div class="table-scroll">
-        <table class="tbl tbl-cards rl-tbl">
-          <thead><tr><th>When</th><th>{{ sports.one | capitalize }}</th><th>Where it&rsquo;s on</th><th>This rule</th></tr></thead>
-          <tbody>
-            {% for g in sports.rows %}
-            <tr>
-              <td data-label="When" class="rl-when"><span class="day">{{ g.when.day }}</span>{{ g.when.time }}{% if g.when.was %}<span class="was tip-plain" data-tip="{{ g.when.was_tip }}">{{ g.when.was }}</span>{% endif %}</td>
-              <td data-label="{{ sports.one | capitalize }}" class="rl-prog"><span class="t">{{ g.title }}</span>{% if g.postponed %}<span class="s text-warning">Postponed</span>{% endif %}{% if g.venue %}<span class="s">{{ g.venue }}</span>{% endif %}</td>
-              <td data-label="Where it&rsquo;s on" class="rl-prog rl-cell"><span class="{{ 't' if g.where.open else 'sp-none' }}">{{ g.where.text }}</span>{% if g.where.sub %}<span class="s{{ ' tip-plain' if g.where.sub_tip else '' }}"{% if g.where.sub_tip %} data-tip="{{ g.where.sub_tip }}"{% endif %}>{{ g.where.sub }}</span>{% endif %}{% if g.where.also %}<span class="s{{ ' tip-plain' if g.where.also_tip else '' }}"{% if g.where.also_tip %} data-tip="{{ g.where.also_tip }}"{% endif %}>{{ g.where.also }}</span>{% endif %}
-                {%- if g.networks %}<span class="s tip-plain" data-tip="{{ g.networks.tip }}">{{ g.networks.national }}</span>{% for ln in g.networks.local %}<span class="s">{{ ln }}</span>{% endfor %}{% endif %}</td>
-              <td data-label="This rule" class="rl-prog rl-cell">{{ m.status_badge(g.rule.badge[0], g.rule.badge[1]) }}
-                {%- for sub in g.rule.subs %}
-                {%- if sub is string %}<span class="s">{{ sub }}</span>
-                {%- elif sub[0] == 'search' %}<span class="s"><a href="{{ sub[1] }}">Open search {{ icon('forward') }}</a></span>
-                {%- else %}<span class="s {{ sub[1] }}">{{ sub[0] }}</span>{% endif %}
-                {%- endfor %}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% else %}
+      {% endif %}
+    </div>
+    {% if sports.rows %}
+    <div class="table-scroll">
+      <table class="tbl pcard rl-tbl">
+        <thead><tr><th>When</th><th>{{ sports.one | capitalize }}</th><th>Where it&rsquo;s on</th><th>This rule</th></tr></thead>
+        <tbody>
+          {% for g in sports.rows %}
+          <tr>
+            <td class="pc-lead rl-when"><span class="day">{{ g.when.day }}</span>{{ g.when.time }}{% if g.when.was %}<span class="was tip-plain" data-tip="{{ g.when.was_tip }}">{{ g.when.was }}</span>{% endif %}</td>
+            <td class="pc-main rl-prog"><span class="t">{{ g.title }}</span>{% if g.postponed %}<span class="s text-warning">Postponed</span>{% endif %}{% if g.venue %}<span class="s">{{ g.venue }}</span>{% endif %}
+              <div class="pc-only pc-fact rl-cell"><span class="pc-fact-k">Where it&rsquo;s on</span>{{ game_where(g) }}</div></td>
+            <td class="rl-prog rl-cell">{{ game_where(g) }}</td>
+            <td class="pc-chips rl-prog rl-cell">{{ m.status_badge(g.rule.badge[0], g.rule.badge[1]) }}
+              {%- for sub in g.rule.subs %}
+              {%- if sub is string %}<span class="s">{{ sub }}</span>
+              {%- elif sub[0] == 'search' %}<span class="s"><a href="{{ sub[1] }}">Open search {{ icon('forward') }}</a></span>
+              {%- else %}<span class="s {{ sub[1] }}">{{ sub[0] }}</span>{% endif %}
+              {%- endfor %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="card-body">
       <p class="card-note">TheSportsDB lists no {{ sports.many }} of {{ about }} in the next {{ sports.horizon }} days, or its
         schedule has not been fetched yet. The Sports page says which.</p>
-      {% endif %}
-      <p class="sp-credit">{{ sports.one | capitalize }} details from TheSportsDB.{% if sports.rows | selectattr('networks') | list %} Networks from ESPN.{% endif %}</p>
     </div>
+    {% endif %}
+    <p class="sp-credit side-note">{{ sports.one | capitalize }} details from TheSportsDB.{% if sports.rows | selectattr('networks') | list %} Networks from ESPN.{% endif %}</p>
   </div>
   {% endif %}
 
@@ -147,15 +165,20 @@
   <p class="card-note" id="rule-action-message">{{ action_message }}</p>
   <div class="lg-cols">
     <div class="lg-col">
-  <div class="card" id="rule-coming">
-    <div class="card-head"><h2>Coming up{% if coming %} <span class="cnt">{{ coming | length }}</span>{% endif %}</h2></div>
-    <div class="card-body">
+  <div class="card band-list" id="rule-coming">
+    <div class="card-head">
+      <h2>Coming up{% if coming %} <span class="cnt">{{ coming | length }}</span>{% endif %}</h2>
       {% if coming %}
       <p class="card-note">Every showing ahead that this rule has judged, and what it decided. A
         recording it scheduled can be opened, edited or cancelled like any other; a cancelled one
         stays cancelled.</p>
-      {{ ledger(coming, false) }}
-      {% elif state == 'new' %}
+      {% endif %}
+    </div>
+    {% if coming %}
+    {{ ledger(coming, false) }}
+    {% else %}
+    <div class="card-body">
+      {% if state == 'new' %}
       <p class="card-note">Nothing yet - the first check has not run.</p>
       {% elif state == 'broken' %}
       <p class="card-note">Nothing new is judged while the rule is not running.</p>
@@ -165,6 +188,7 @@
       <p class="card-note">Nothing it matches is in the guide yet.{% if checks.reach not in ('Nothing listed', '-') %} Your guide reaches {{ checks.reach }}.{% endif %} The guide is checked every hour.</p>
       {% endif %}
     </div>
+    {% endif %}
   </div>
 
     </div>
@@ -219,29 +243,31 @@
 </div>
 
 <div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
-  <div class="card" id="rule-history">
-    <div class="card-head"><h2>History{% if history_total %} <span class="cnt">{{ history_total }}</span>{% endif %}</h2></div>
-    <div class="card-body">
+  <div class="card band-list" id="rule-history">
+    <div class="card-head">
+      <h2>History{% if history_total %} <span class="cnt">{{ history_total }}</span>{% endif %}</h2>
       {% if history_total %}
       <p class="card-note">What this rule did with showings that have aired, newest first.{% if keep_days %} Kept for {{ keep_days }} days.{% endif %}</p>
-      {{ m.history_chips(history_filters) }}
-      {% if history %}
-      {{ ledger(history, true) }}
-      {% else %}
-      <p class="card-note">Nothing here for that filter.</p>
-      {% endif %}
-      {% if history_more %}
-      <div class="rl-more">
-        <a class="btn btn-sm" data-hist-more="1"
-           href="{{ url_for('auto_rules.rule_page', rule_id=rule.id, hist=history_filter, shown=history_shown + history_page, tab='history') }}">
-          {%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}
-        </a>
-      </div>
-      {% endif %}
-      {% else %}
-      <p class="card-note">Nothing has aired since this rule was made.</p>
       {% endif %}
     </div>
+    {% if history_total %}
+    <div class="toolbar list-bar">{{ m.history_chips(history_filters) }}</div>
+    {% if history %}
+    {{ ledger(history, true) }}
+    {% else %}
+    <div class="card-body"><p class="card-note">Nothing here for that filter.</p></div>
+    {% endif %}
+    {% if history_more %}
+    <div class="rl-more">
+      <a class="btn btn-sm" data-hist-more="1"
+         href="{{ url_for('auto_rules.rule_page', rule_id=rule.id, hist=history_filter, shown=history_shown + history_page, tab='history') }}">
+        {%- if history_more > history_page %}Show {{ history_page }} more of {{ history_more }}{% else %}Show {{ history_more }} more{% endif -%}
+      </a>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="card-body"><p class="card-note">Nothing has aired since this rule was made.</p></div>
+    {% endif %}
   </div>
 
 </div>

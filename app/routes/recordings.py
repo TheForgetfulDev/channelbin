@@ -1045,7 +1045,7 @@ def _size_parts(n):
     return (f'{v:.1f}' if i >= 3 else f'{v:.0f}', units[i])
 
 
-# The status -> (section, edge class, badge class, label, pulse) table lives in
+# The status -> (section, badge class, label, pulse) table lives in
 # app/fmt_utils.py: four surfaces render a recording's status as text and two of them used
 # to print the stored enum instead of the label (dev/changelog/961).
 
@@ -1428,7 +1428,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
     is all a list row can read without a query per row."""
     # The WAITING derivation is inside rec_status_display, so this row and the Dashboard's
     # row and chip cannot name the same parked recording three different ways.
-    section, st_class, badge_class, badge_label, pulse = fmt_utils.rec_status_display(
+    section, badge_class, badge_label, pulse = fmt_utils.rec_status_display(
         rec.status, waiting=bool(rec.postprocess_waiting_since))
 
     day, rel = _row_times(rec, now, tz)
@@ -1621,7 +1621,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
 
     return {
         'id': rec.id, 'name': rec.name, 'status': rec.status,
-        'section': section, 'st_class': st_class,
+        'section': section,
         'badge_class': badge_class, 'badge_label': badge_label, 'badge_pulse': pulse,
         'thumb_url': url_for('recordings.live_thumbnail', recording_id=rec.id) if has_thumb else None,
         'tech_line': tech_line, 'tech_source': tech_source,
@@ -4548,7 +4548,7 @@ def rec_status_badge_filter(status):
     """The `.b-*` badge class for a raw Recording.status, from the same table as
     `rec_status_label` - so a page holding only the stored value colors the badge the way
     the Recordings list does (dev/changelog/1212). Pure."""
-    return fmt_utils.rec_status_display(status)[2]
+    return fmt_utils.rec_status_display(status)[1]
 
 
 @recordings_bp.app_template_filter('mask_creds')

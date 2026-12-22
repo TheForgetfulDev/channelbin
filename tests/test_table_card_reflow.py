@@ -169,14 +169,35 @@ class LabelledCellTests(unittest.TestCase):
                 for table in tables:
                     self._assert_labelled(url, table)
 
-    def test_rule_page_labels_every_cell(self):
-        # Seeded: Coming up and History each draw a table only once the rule has judged a
-        # showing on that side of now (dev/changelog/1189).
+    def test_rule_page_draws_phone_cards(self):
+        # Coming up and History left .tbl-cards for the phone card of design/standard.md 4.10
+        # (dev/changelog/2168): a card shows the time, the main cell and the badge, so the
+        # channel and the reason are said again in the main cell. Seeded: each table draws only
+        # once the rule has judged a showing on that side of now (dev/changelog/1189).
         html = self.client.get(f'/rules/{self.rule_id}').get_data(as_text=True)
-        tables = _card_tables(html)
-        self.assertEqual(2, len(tables), 'Coming up and History should render as .tbl-cards')
+        self.assertEqual([], _card_tables(html))
+        tables = re.findall(r'<table class="tbl pcard rl-tbl">(.*?)</table>', html, re.S)
+        self.assertEqual(2, len(tables), 'Coming up and History')
         for table in tables:
-            self._assert_labelled('/rules/<id>', table)
+            for row in _rows(table):
+                for cls in ('pc-lead', 'pc-main', 'pc-chips'):
+                    self.assertIn(f'class="{cls}', row)
+                main = row.split('class="pc-main')[1].split('</td>')[0]
+                for fact in ('Channel', 'Why'):
+                    self.assertIn(f'<span class="pc-fact-k">{fact}</span>', main)
+                self.assertIn('A sentence.', main)
+
+    def test_ai_mcp_reads_draws_phone_cards(self):
+        # What it can read left .tbl-cards the same way: the second column is said again
+        # under the name, or a phone would show the names alone.
+        html = self.client.get('/ai-mcp?tab=reads').get_data(as_text=True)
+        self.assertEqual([], _card_tables(html))
+        table = re.search(r'<table class="tbl pcard rl-tbl">(.*?)</table>', html, re.S).group(1)
+        rows = _rows(table)
+        self.assertGreater(len(rows), 1)
+        for row in rows:
+            summary = re.search(r'<span class="s pc-only">(.*?)</span>', row, re.S).group(1)
+            self.assertIn(f'<td>{summary}</td>', row)
 
     def test_channel_detail_draws_phone_cards(self):
         # The Guide sources, carriers and history tables left .tbl-cards for the phone card
@@ -287,13 +308,10 @@ class OptInTests(unittest.TestCase):
         # The Jobs tab left for the phone card of design/standard.md 4.10 (dev/changelog/1966).
         # A league's page left for it too (dev/changelog/1977), and the IPTV Output page; a
         # channel's page and its two other pages (dev/changelog/2103, 2104).
-        registered = {'templates/rule_detail.html',
-                      # Both its tables; every cell's data-label is checked by
-                      # tests/test_ai_mcp_page_conformance.py.
-                      'templates/ai_mcp.html',
-                      'templates/_account_stats.html',
-                      # The EPG Manager's four tables, drawn in the script; every cell's
-                      # data-label is checked by tests/test_epg_manager_page_js.py.
+        registered = {'templates/_account_stats.html',
+                      # The EPG Manager's three tables of numbers being compared, drawn in the
+                      # script; every cell's data-label is checked by
+                      # tests/test_epg_manager_page_js.py.
                       'static/js/epg-manager-page.js'} | {p for p, _b, _n in REFLOWING_JS}
         # util.js builds no table: its tooltip reads the class to find a card table's hidden
         # header (dev/changelog/1589), so it has no cells to check for a label.

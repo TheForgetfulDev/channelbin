@@ -1,7 +1,7 @@
 /* Shared create/edit modal for the app's profile types (Health Check Profiles now,
    Recording Profiles in the same rollout). Replaces the two standalone
-   `/…/new` + `/…/edit` form pages, which were the last surfaces still on the
-   pre-redesign `.page-header` / `.form-card` chrome.
+   `/…/new` + `/…/edit` form pages, which were the last surfaces still with
+   page chrome of their own.
 
    Both profile types are the same form in different clothes: a name, then a list of
    "leave blank to inherit the global default" overrides. So the modal is spec-driven -

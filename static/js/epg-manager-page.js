@@ -740,6 +740,9 @@
     return a ? a.sources.indexOf(sid) + 1 : sid;
   }
 
+  // A phone draws each row as a card (design/standard.md 4.10): the checkbox, the channel with
+  // its guide and the best source under it, and the match badges. The desktop's two cells for
+  // those are not drawn there, so both are built once and said in both places.
   function chRow(c) {
     const sel = STATE.sel.has(c.channel_id);
     const cur = c.current;
@@ -752,15 +755,19 @@
         return `<div class="em-pair"><span class="text-faint small">${srcNum(v.source_id)} and ${srcNum(v.other_source_id)}</span> ${badge(cls, word, `${srcName(v.source_id)} and ${srcName(v.other_source_id)}: ${word.toLowerCase()}.`)}</div>`;
       }).join('')
       : faint('not compared');
+    const from = `${cur != null ? escHtml(srcName(cur)) : faint('no guide')}${c.pinned ? ` ${badge('b-paused', 'Pinned', 'Its guide always starts with this source, whatever the order says.')}` : ''}${filled}`;
+    const best = `${c.best != null ? (better ? `<strong>${escHtml(srcName(c.best))}</strong>` : escHtml(srcName(c.best))) : '--'}
+        <div class="text-faint small">${escHtml((c.reasons || [])[0] || '')}</div>`;
+    const fact = (k, v) => `<div class="pc-only pc-fact"><span class="pc-fact-k">${k}</span>${v}</div>`;
     const open = STATE.open.has(c.channel_id);
     return `<tr data-channel="${c.channel_id}" class="${sel ? 'is-sel' : ''}">
-      <td class="em-ck" data-label="Select"><input type="checkbox" data-act="sel" data-cid="${c.channel_id}"${sel ? ' checked' : ''} aria-label="Select ${escHtml(c.name || '')}"></td>
-      <td data-label="Channel"><button type="button" class="em-link" data-act="peek" data-cid="${c.channel_id}" aria-expanded="${open}">${icon(open ? 'expand' : 'forward')} ${escHtml(c.name || '')}</button></td>
-      <td data-label="Guide from">${cur != null ? escHtml(srcName(cur)) : faint('no guide')}${c.pinned ? ` ${badge('b-paused', 'Pinned', 'Its guide always starts with this source, whatever the order says.')}` : ''}${filled}</td>
-      <td data-label="Best here">${c.best != null ? (better ? `<strong>${escHtml(srcName(c.best))}</strong>` : escHtml(srcName(c.best))) : '--'}
-        <div class="text-faint small">${escHtml((c.reasons || [])[0] || '')}</div></td>
-      <td data-label="Match">${verdicts}</td>
-    </tr>${open ? `<tr class="em-peek-row"><td colspan="5">${peekHtml(c)}</td></tr>` : ''}`;
+      <td class="em-ck pc-lead"><input type="checkbox" data-act="sel" data-cid="${c.channel_id}"${sel ? ' checked' : ''} aria-label="Select ${escHtml(c.name || '')}"></td>
+      <td class="pc-main"><button type="button" class="em-link" data-act="peek" data-cid="${c.channel_id}" aria-expanded="${open}">${icon(open ? 'expand' : 'forward')} ${escHtml(c.name || '')}</button>
+        ${fact('Guide from', from)}${fact('Best here', best)}</td>
+      <td>${from}</td>
+      <td>${best}</td>
+      <td class="pc-chips">${verdicts}</td>
+    </tr>${open ? `<tr class="em-peek-row"><td colspan="5" class="pc-open">${peekHtml(c)}</td></tr>` : ''}`;
   }
 
   function peekHtml(c) {
@@ -799,7 +806,7 @@
         <button type="button" class="btn btn-sm" data-act="unpin-selected">Clear their pins</button>
         <button type="button" class="btn btn-sm" data-act="sel-none">Clear selection</button>
       </div>`;
-    const table = shown.length ? `<div class="table-scroll"><table class="tbl tbl-cards em-ch">
+    const table = shown.length ? `<div class="table-scroll"><table class="tbl pcard em-ch">
         <thead><tr><th class="em-ck"><input type="checkbox" data-act="sel-page" aria-label="Select every channel shown"></th><th>Channel</th><th>Guide from</th><th>Best here</th><th>${tipSpan('Match', 'How each pair of its sources compare, judged the way the compare-sources page judges them. The numbers are the sources\' places in the order.')}</th></tr></thead>
         <tbody>${shown.map(chRow).join('')}</tbody></table></div>
         ${list.length > shown.length ? `<div class="em-more"><button type="button" class="btn btn-sm" data-act="ch-more">Show ${n(Math.min(PER_PAGE, list.length - shown.length))} more</button> <span class="text-faint small">${n(shown.length)} of ${n(list.length)}</span></div>` : ''}`

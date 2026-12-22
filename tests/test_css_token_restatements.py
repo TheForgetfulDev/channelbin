@@ -129,8 +129,9 @@ class StatusEdgeTokenTests(unittest.TestCase):
         # dev/changelog/2073 rebuilt the Accounts list on them (.acct-rows .arow); three until
         # dev/changelog/2092 drew a recording's live state as a banner (.live-strip); the
         # expanding row (.grp-item) went with Readiness's band rows (dev/changelog/2139), and
-        # an unread alert's band row (.al-row) took its place.
-        self.assertGreaterEqual(len(widths), 2, 'the two status-edge hosts should still be here')
+        # an unread alert's band row (.al-row) took its place; two until dev/changelog/2168 deleted
+        # the card rows no page drew any more (.rows .row).
+        self.assertGreaterEqual(len(widths), 1, 'the status-edge host should still be here')
         self.assertEqual(set(widths), {'var(--edge-w)'}, widths)
 
     def test_no_reservation_hand_sums_the_edge_back_in(self):
@@ -138,7 +139,7 @@ class StatusEdgeTokenTests(unittest.TestCase):
         calc(<room> + var(--edge-w)). A bare left pad on one of these hosts is a copy that
         will stop matching the bar the moment the token moves."""
         text = re.sub(r'/\*.*?\*/', '', _read(STYLE), flags=re.S)
-        hosts = ('.rows .row', '.band-row.al-row.unread')
+        hosts = ('.band-row.al-row.unread',)
         offenders = []
         for m in re.finditer(r'([^{}]+)\{([^{}]*)\}', text):
             prelude, body = m.group(1).strip(), m.group(2)

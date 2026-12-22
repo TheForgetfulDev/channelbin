@@ -69,7 +69,7 @@ class RecordingStatusVocabTests(_PageCase):
         for rid, status in now_ids.items():
             m = re.search(rf'<span class="badge ([\w-]+)" id="badge-{rid}">', body)
             self.assertIsNotNone(m, f'no badge rendered for {status}')
-            self.assertEqual(m.group(1), rec_status_display(status)[2], status)
+            self.assertEqual(m.group(1), rec_status_display(status)[1], status)
 
     def test_the_channel_page_badges_a_recording_by_label_and_shared_class(self):
         """The observations table and the timeline both; the timeline used to print the

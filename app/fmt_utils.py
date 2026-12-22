@@ -12,7 +12,7 @@ from .database import (
 # ── Recording status vocabulary (dev/changelog/961) ─────────────────────────
 # Every Recording.status, explicitly (no fallthrough rendering - an unknown status still
 # renders visibly via rec_status_display's default, never lands in a real state's branch):
-# (section, row edge class, badge class, badge label, pulse).
+# (section, badge class, badge label, pulse).
 #
 # The LABEL is the half that makes this shared rather than a recordings-list detail. A
 # status is stored under one name and shown under another - CONCATENATING is shown as
@@ -28,16 +28,16 @@ from .database import (
 # which was tolerable while it was the only one; next to a second phase that is also
 # processing it says nothing (dev/changelog/867).
 REC_STATUS_DISPLAY = {
-    REC_STATUS_SCHEDULED:     ('sched', 'st-sched',  'b-sched',  'Scheduled',     False),
-    REC_STATUS_IN_PROGRESS:   ('live',  'st-live',   'b-live',   'Recording',     True),
-    REC_STATUS_PAUSED:        ('live',  'st-paused', 'b-paused', 'Paused',        False),
-    REC_STATUS_RETRYING:      ('live',  'st-retry',  'b-retry',  'Retrying',      False),
-    REC_STATUS_CONCATENATING: ('live',  'st-concat', 'b-concat', 'Joining',       True),
-    REC_STATUS_ANALYZING:     ('live',  'st-concat', 'b-concat', 'Analyzing',     True),
-    REC_STATUS_CONVERTING:    ('live',  'st-concat', 'b-concat', 'Converting',    True),
-    REC_STATUS_COMPLETED:     ('done',  'st-done',   'b-done',   'Completed',     False),
-    REC_STATUS_FAILED:        ('done',  'st-fail',   'b-fail',   'Failed',        False),
-    REC_STATUS_ABORTED:       ('done',  'st-abort',  'b-abort',  'Cancelled',     False),
+    REC_STATUS_SCHEDULED:     ('sched', 'b-sched',  'Scheduled',     False),
+    REC_STATUS_IN_PROGRESS:   ('live',  'b-live',   'Recording',     True),
+    REC_STATUS_PAUSED:        ('live',  'b-paused', 'Paused',        False),
+    REC_STATUS_RETRYING:      ('live',  'b-retry',  'Retrying',      False),
+    REC_STATUS_CONCATENATING: ('live',  'b-concat', 'Joining',       True),
+    REC_STATUS_ANALYZING:     ('live',  'b-concat', 'Analyzing',     True),
+    REC_STATUS_CONVERTING:    ('live',  'b-concat', 'Converting',    True),
+    REC_STATUS_COMPLETED:     ('done',  'b-done',   'Completed',     False),
+    REC_STATUS_FAILED:        ('done',  'b-fail',   'Failed',        False),
+    REC_STATUS_ABORTED:       ('done',  'b-abort',  'Cancelled',     False),
 }
 
 # Just the words, for the surfaces that need the vocabulary without the classes - the
@@ -46,13 +46,13 @@ REC_STATUS_DISPLAY = {
 # cannot name one status two ways. Derived here rather than re-typed per consumer: the
 # Dashboard built its own copy of this comprehension and the TV Guide hand-wrote a rival
 # table that called two post-capture phases "Recorded" (dev/changelog/1083).
-REC_STATUS_LABELS = {status: row[3] for status, row in REC_STATUS_DISPLAY.items()}
+REC_STATUS_LABELS = {status: row[2] for status, row in REC_STATUS_DISPLAY.items()}
 
 # The badge class per status, for the same browser consumers: a JS-built badge takes its
 # color from this table rather than gluing the raw status onto a class prefix, which is
 # what pulled a new legacy `.badge-*` rule into style.css for every status added
 # (dev/changelog/1212).
-REC_STATUS_BADGES = {status: row[2] for status, row in REC_STATUS_DISPLAY.items()}
+REC_STATUS_BADGES = {status: row[1] for status, row in REC_STATUS_DISPLAY.items()}
 
 # The two statuses in which a recording can be parked waiting for another one to give up
 # the machine. Narrower than "any post-capture phase" on purpose: a join is never parked.
@@ -67,7 +67,7 @@ def rec_is_waiting(status, waiting):
 
 
 def rec_status_display(status, waiting=False):
-    """(section, edge class, badge class, badge label, pulse) for one Recording.status.
+    """(section, badge class, badge label, pulse) for one Recording.status.
 
     Pure - a dict lookup and a comparison, so it is safe inside a per-row loop and inside a
     Jinja `{% for %}` (CLAUDE.md, no hidden I/O).
@@ -82,10 +82,10 @@ def rec_status_display(status, waiting=False):
     """
     row = REC_STATUS_DISPLAY.get(status)
     if row is None:
-        return ('done', 'st-abort', 'b-abort', status, False)
+        return ('done', 'b-abort', status, False)
     if rec_is_waiting(status, waiting):
-        section, st_class, badge_class, _label, _pulse = row
-        return (section, st_class, badge_class, REC_WAITING_LABEL, False)
+        section, badge_class, _label, _pulse = row
+        return (section, badge_class, REC_WAITING_LABEL, False)
     return row
 
 
@@ -103,7 +103,7 @@ def rec_status_label(status, waiting=False):
     `waiting` is the row's postprocess_waiting_since, as for rec_status_display: a surface
     that holds the row passes it, so a parked recording reads WAITING there too and not
     ANALYZING or CONVERTING on one page alone (dev/changelog/1247)."""
-    return rec_status_display(status, waiting=waiting)[3]
+    return rec_status_display(status, waiting=waiting)[2]
 
 
 # ── Stream quality profile vocabulary (dev/changelog/351) ───────────────────

@@ -369,7 +369,7 @@ class ParkedRowTests(unittest.TestCase):
         finally:
             t.cleanup()
         vocab = json.loads(unescape(re.search(r'<meta name="rec-status-labels" content="([^"]*)"', html).group(1)))
-        self.assertEqual({s: row[3] for s, row in REC_STATUS_DISPLAY.items()}, vocab['labels'])
+        self.assertEqual({s: row[2] for s, row in REC_STATUS_DISPLAY.items()}, vocab['labels'])
         self.assertEqual(REC_WAITING_LABEL, vocab['waiting'])
 
 

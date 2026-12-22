@@ -130,7 +130,7 @@ def ledger_entry(m, rec, names, *, now, tz, h24) -> dict:
     badge, pulse, bucket, fate = None, False, None, ''
     if action == RULE_MATCH_SCHEDULED:
         if rec is not None:
-            _section, _edge, cls, label, pulse = rec_status_display(rec.status)
+            _section, cls, label, pulse = rec_status_display(rec.status)
             badge = (cls, label)
             if rec.status == REC_STATUS_COMPLETED and rec.gave_up_reason:
                 bucket = 'bad'
@@ -159,11 +159,11 @@ def ledger_entry(m, rec, names, *, now, tz, h24) -> dict:
             badge, bucket = ('b-fail', 'Failed'), 'bad'
             fate = 'The recording failed, and was later deleted.'
         elif m.removed_status == REC_STATUS_ABORTED:
-            badge = ('b-abort', rec_status_display(REC_STATUS_ABORTED)[3])
+            badge = ('b-abort', rec_status_display(REC_STATUS_ABORTED)[2])
             bucket = 'gone' if _never_started(m.removed_cancel_reason) else 'bad'
             fate = 'It was cancelled, and its recording was later deleted.'
         elif m.removed_status is not None:
-            badge, bucket = ('b-abort', rec_status_display(m.removed_status)[3]), 'gone'
+            badge, bucket = ('b-abort', rec_status_display(m.removed_status)[2]), 'gone'
             fate = 'Its recording was deleted.'
         else:
             # A pick with no recording and no stamp of what happened to it - not something the
@@ -738,7 +738,7 @@ def _rule_cell(game, rows, games, where, unrecordable, search_url, scope, rule_i
         where = f' on {h.where}' if h.where else ''
         if h.rule_id == rule_id:
             from .fmt_utils import rec_status_display
-            _s, _e, cls, label, _pulse = rec_status_display(h.status)
+            _s, cls, label, _pulse = rec_status_display(h.status)
             return {'badge': (cls, label), 'subs': [f'"{h.title}"{where}.']}
         return {'badge': ('b-abort', 'Has a recording'),
                 'subs': [f'"{h.title}"{where}, made outside this rule.']}

@@ -227,13 +227,6 @@
   {%- endif %}
 {%- endmacro %}
 
-{# The account list row's left edge (§17.2: sync status and nothing else). No trailing else that quietly becomes home for the next status
-   somebody adds (CLAUDE.md, "states are enumerated") - an unknown status gets the neutral
-   "nothing known" edge deliberately. #}
-{% macro account_edge_class(status) -%}
-{% if status == ACCOUNT_STATUS.OK %}st-ok{% elif status == ACCOUNT_STATUS.SYNCING %}st-sync{% elif status == ACCOUNT_STATUS.ERROR %}st-bad{% else %}st-none{% endif %}
-{%- endmacro %}
-
 {% macro account_type_badge(account_type, tip=true) -%}
   {%- if account_type == 'xtream' %}
   <span class="badge b-auto{% if tip %} tip-plain" data-tip="Xtream API.&#10;ChannelBin talks to the provider's player_api.php with a username and password.{% endif %}">Xtream</span>

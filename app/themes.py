@@ -209,7 +209,6 @@ LIGHT = {
     'tile-amber': 'rgba(217,119,6,.13)', 'tile-amber-fg': '#b45309',
     'tile-teal': 'rgba(13,148,136,.12)', 'tile-teal-fg': '#0f766e',
     'tile-rose': 'rgba(219,39,119,.11)', 'tile-rose-fg': '#be185d',
-    'shadow-row': '0 1px 2px rgba(15,23,42,.06)',
     'shadow-card': '0 1px 2px rgba(15,23,42,.06), 0 6px 18px rgba(15,23,42,.06)',
     'shadow-pop': '0 12px 32px rgba(15,23,42,.16)',
     'shadow-dialog': '0 20px 60px rgba(15,23,42,.24)',
