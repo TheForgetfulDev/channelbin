@@ -313,8 +313,10 @@ class ChannelNowButtonTests(_GameCase):
         self.listed(self.channel(80), start=self.now + timedelta(hours=2))
         html = self.page(f'/sports/{self.league_id}')
         found = self.buttons(html)
-        self.assertEqual(len(found), 1, found)
-        self.assertIn('class="menu-item"', found[0])
+        # The menu's entry, and the live count beside the game (dev/changelog/2188).
+        self.assertEqual(len(found), 2, found)
+        self.assertEqual(sum('class="menu-item"' in b for b in found), 1, found)
+        self.assertEqual(sum('class="ev-on' in b for b in found), 1, found)
         checks = self.buttons(html, 'game-check')
         self.assertEqual(len(checks), 2, checks)
         self.assertTrue(all('class="menu-item' in b for b in checks), checks)

@@ -30,7 +30,7 @@ from app import channel_tester  # noqa: E402
 from app.database import OnDemandTestJob, SportsEvent, SportsFollow, SportsLeague, db  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
-                                make_guide_match)
+                                make_guide_match, one_stream)
 
 _OBS = None
 
@@ -83,7 +83,21 @@ def _observe():
         running = {'is_running': True, 'run_kind': 'game_check', 'game_check_event_id': event.id,
                    'current_channel_id': a.id, 'completed_channels': 1, 'total_channels': 3,
                    'current_phase': 'testing', 'logs': [], 'run_started_at': now.isoformat()}
-        for key, status in (('done', idle), ('running', running)):
+        for key, status in (('done', idle), ('running', running), ('folded', idle)):
+            if key == 'folded':
+                # A second account's copy of Alpha East's stream, which a recording takes after it,
+                # and whose turn failed (dev/changelog/2189).
+                d = make_channel(make_account('Account 4'), stream_id=704, name='Alpha East',
+                                 category_name='Sport Networks')
+                d.health_score = 40
+                db.session.flush()
+                one_stream(a, d)
+                check = json.loads(event.channel_check)
+                check['turns'].append({'channel_id': d.id, 'account_id': d.account_id, 'outcome': 'failed',
+                                       'test_id': None, 'covered': False})
+                event.channel_check = json.dumps(check)
+                chs.append(d)
+                db.session.commit()
             with channel_tester._lock:
                 channel_tester._state = channel_tester.RunState(
                     is_running=status['is_running'], run_kind=status['run_kind'],
@@ -193,6 +207,37 @@ class GameCheckPageTests(unittest.TestCase):
         obs = self.obs['done']['row_menu']
         self._ran_clean(obs)
         self.assertEqual(obs['items'], ['Channel details', 'Preview', 'Test this channel now', 'Remove…'])
+
+    def test_each_accounts_copy_of_a_stream_is_in_its_opened_row(self):
+        """dev/docs/BUGS.md 2026-12-22 (the game check page shows each account's copy): a game's row
+        named one account's copy of a stream and said nothing of the others a recording moves to.
+        Its opened row lists every account, as a group's page does, the copy a recording starts on
+        marked used first and the others as backups with no switch; the bar counts a stream once,
+        at the best its copies did, so an older check's turn on another copy is not a fourth
+        channel."""
+        obs = self.obs['folded']['table']
+        self._ran_clean(obs)
+        d = self.meta['folded']['channel_ids'][3]
+        self.assertEqual(obs['order'], [self.A, self.B, self.C], 'the other copy is not a row of its own')
+        self.assertEqual(obs['stars'], [self.A])
+        opened = self.obs['folded']['opened']
+        self._ran_clean(opened)
+        self.assertIn('One channel, on 2 accounts.', opened['lede'])
+        self.assertEqual([(x['own'], x['other']) for x in opened['lines']], [(self.A, None), (None, d)])
+        self.assertIn('used first', opened['lines'][0]['text'])
+        self.assertIn('Account 4', opened['lines'][1]['text'])
+        self.assertIn('backup', opened['lines'][1]['text'])
+        self.assertEqual(opened['lines'][1]['switches'], 0, "a game's copy has no group switch to move")
+
+    def test_the_bar_counts_a_stream_once(self):
+        """dev/docs/BUGS.md 2026-12-22 (the game check page shows each account's copy): a check's
+        turns on two accounts' copies of one stream counted as two channels. The bar counts the
+        stream once, at the best its copies did."""
+        obs = self.obs['folded']['table']
+        self._ran_clean(obs)
+        self.assertIn('Reached 3 / 3', obs['legend'], 'three streams, not four turns')
+        self.assertIn('Worked 1', obs['legend'])
+        self.assertIn('Failed 1', obs['legend'], 'the failed copy does not count against a stream that worked')
 
     def test_stop_posts_to_the_games_own_route(self):
         obs = self.obs['running']['stop']

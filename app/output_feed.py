@@ -2605,7 +2605,7 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         # of that order (dev/changelog/1643).
         play.label = f"{play.label}: {game}, from a channel's name"
         picked = game_sources(found.event.id, now, cfg)
-        sources = picked.sources if picked is not None and picked.pick.kind == PICK_EVENT else []
+        sources = picked.play_sources if picked is not None and picked.pick.kind == PICK_EVENT else []
         if not sources:
             play.why_none = (f"a channel's name mentions {game}, but Record would no longer take it from one: "
                              'a guide may have listed it since, or its time is over')
@@ -2613,7 +2613,7 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
     else:
         play.label = f'{play.label}: {game}'
         picked = game_sources(found.event.id, now, cfg, listings=found.listings)
-        sources = picked.sources if picked is not None else []
+        sources = picked.play_sources if picked is not None else []
         if not sources and not found.ended:
             play.why_none = (f'your guide lists {game} on {counted(len(found.channels), "channel")} now, but '
                              f'none of those listings is one Record would pick for it')
@@ -2630,9 +2630,9 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         # it ended inside the window may still carry it running long, in Record's order over
         # those listings (dev/changelog/1745).
         later = game_sources(found.event.id, now, cfg, listings=found.ended)
-        if later is not None and later.sources:
+        if later is not None and later.play_sources:
             later_report = {}
-            member, later_why, later_source = _sports_member(later.sources, blocked, allowed, exclude_ids,
+            member, later_why, later_source = _sports_member(later.play_sources, blocked, allowed, exclude_ids,
                                                              live=True, viewer_id=viewer_id, quality=quality,
                                                              report=later_report, cfg=cfg,
                                                              event_id=found.event.id)

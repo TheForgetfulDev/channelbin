@@ -774,7 +774,9 @@ def refresh(category_ids=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str
     try:
         from .accounts import last_sync_bounds
         from .channel_search import SearchContext
-        ctx = SearchContext.build()
+        # A category plays what it holds, so it takes in only groups that record
+        # (dev/changelog/2185).
+        ctx = SearchContext.build().for_recording()
         bounds = last_sync_bounds()
         for cid in ids:
             try:

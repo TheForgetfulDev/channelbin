@@ -45,7 +45,7 @@
 {%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
 {%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
 {%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a group.' %}
-<div class="band-row ev-row{{ ' ev-out' if g.folds else '' }}" data-event="{{ g.id }}">
+<div class="band-row ev-row{{ ' ev-out' if g.folds else '' }}{{ ' ev-opens' if g.guide.opens_pick and not cn_why else '' }}" data-event="{{ g.id }}">
   <div class="row-lead ev-when">
     {%- if g.time %}<span class="ev-time">{{ g.time }}</span>{% else %}<span class="ev-notime">Time not listed</span>{% endif %}
     {%- if g.guide_time %}<span class="ev-guide-time tip-plain" data-tip="Your guide lists it at {{ g.guide_time }}, not TheSportsDB's {{ g.time }}.">{{ g.guide_time }} in guide</span>{% endif -%}
@@ -63,7 +63,8 @@
     {{- check_lines(g, one, 'pc-desk') }}
   </div>
   <div class="row-check ev-where">
-    {%- if g.guide.open %}<button type="button" class="ev-on" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>
+    {%- if g.guide.open and g.guide.opens_pick %}<button type="button" class="ev-on tip-plain" data-act="channel-now" data-event="{{ g.id }}" data-tip="Channel it would use.&#10;Which channel a recording, and the IPTV output, would take this {{ one }} from first, and the rest in order. Click anywhere on the row to open it too. Listings on your guide is in the row's menu.">{{ g.guide.text }}</button>
+    {%- elif g.guide.open %}<button type="button" class="ev-on" data-act="listings" data-event="{{ g.id }}" data-name="{{ g.game }}" data-names-only="{{ 1 if g.guide.names_only else 0 }}">{{ g.guide.text }}</button>
     {%- else %}<span class="ev-none">{{ g.guide.text }}</span>{% endif %}
     {%- if g.guide_time %}<span class="ev-line warn">At {{ g.guide_time }} in your guide, not TheSportsDB's {{ g.time }}</span>
     {%- elif g.guide.sub %}<span class="ev-line{{ ' tip-plain' if g.guide.sub_tip else '' }}"{% if g.guide.sub_tip %} data-tip="{{ g.guide.sub_tip }}"{% endif %}>{{ g.guide.sub }}</span>{% endif %}

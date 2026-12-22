@@ -711,7 +711,7 @@ def _recordable(rule, scope, games, cfg, recordable_pick):
         state = auto_rules.parse_search(rule.search_params)
     except SearchStateError:
         return lambda g: event_pick(games, g)[0] is not None
-    ctx = SearchContext.build(cfg)
+    ctx = SearchContext.build(cfg).for_recording()
     return lambda g: recordable_pick(games, g, state, ctx) is not None
 
 

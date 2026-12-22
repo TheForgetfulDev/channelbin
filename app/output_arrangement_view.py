@@ -651,7 +651,8 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     # Two counts: what it finds, and with hidden channels too.
     wide = dynamic_categories.with_hidden(state)
     try:
-        sctx = SearchContext.build()
+        # Counted the way refresh() fills it: a group nobody records from never stands in (dev/changelog/2185).
+        sctx = SearchContext.build().for_recording()
         total = standing_counts(state, sctx)[1]
         everything = standing_counts(wide, sctx)[1]
     except SearchStateError:

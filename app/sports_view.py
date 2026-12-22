@@ -1574,9 +1574,14 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 'sub_tip': '',
                 'also': f'Also named by {named}' if named else '',
                 'also_tip': (f'{counted(others, "other channel")}: {join_labels(_kind_words(c["kinds"]))}. None of '
-                             f'them is one a recording takes. {COUNTED_ONCE} Open the listings for each one.'
+                             f'them is one a recording takes. {COUNTED_ONCE} Listings on your guide, in the '
+                             "row's menu, shows each one."
                              if others else ''),
                 'open': True, 'names_only': False,
+                # The count, and the row around it, open Channel it would use: which channel a
+                # recording or a play takes first (dev/changelog/2188). Every other state opens the
+                # listings, since it has no channel to answer with.
+                'opens_pick': True,
                 # Whether Make a channel group has anything to put in a group (dev/changelog/1839):
                 # read only as yes or no, since the group takes every account's copy and this counts
                 # streams (dev/changelog/1879). Every other state has none to offer.
@@ -2281,34 +2286,57 @@ def record_offer(event_id, cfg=None) -> tuple:
             'channel': {'id': ch.id, 'default_profile_id': profile.id if profile is not None else None}}, 200
 
 
-def _record_quality_note(event, member, sources, cfg) -> str:
-    """Why a recording starting on single channel `member` would not stay there, when the league's
-    recording quality passes it over (app/game_quality.py, dev/changelog/1807): the check before the
-    game moves it to a channel in that format that worked, when its league checks recorded games.
-    '' when the quality keeps it."""
+def _record_quality_note(event, program, member, cfg) -> str:
+    """What the league's recording quality did to where a recording of `program`, the listing it is
+    made from, starts (auto_rules._record_quality_first(), dev/changelog/2186), or '' when it passed
+    nothing over. `member` is the channel it starts on. A recording never leaves its listing, so
+    when every channel of it measured another format it starts on one of them, and the check before
+    the game is what moves it."""
     from . import game_check as gc
     from .channel_groups import format_label
-    from .database import Channel
-    from .game_quality import SIDE_RECORD, choice_for, judge_channels
-    choice = choice_for(event, SIDE_RECORD, cfg)
-    if not choice.filters:
+    passed = [s for s in program.showings if s.group_id is None and s.channel_id in program.passed]
+    if not passed:
         return ''
-    # The game's channels as the check judges them (recorder.event_failover_channels()): its single
-    # channels and the channels with Recording on of each group carrying it, every one judged.
-    from .database import ChannelGroupMember
-    group_ids = {s.group_id for s in sources if s.group_id is not None}
-    in_groups = {cid for (cid,) in db.session.query(ChannelGroupMember.channel_id).filter(
-        ChannelGroupMember.group_id.in_(group_ids), ChannelGroupMember.recording_enabled.is_(True),
-        ChannelGroupMember.channel_id.isnot(None))} if group_ids else set()
-    ids = sorted({s.channel_id for s in sources if s.group_id is None} | {member.id} | in_groups)
-    channels = Channel.query.filter(Channel.id.in_(ids)).all()
-    verdict = judge_channels(choice, channels, frozenset(), cfg)
-    if not verdict.passes(member.id):
+    if member is not None and member.id in program.passed:
+        head = (f"It measured {format_label(program.measured.get(member.id)) or 'another format'}, not the "
+                f"league's {program.quality}")
+        if gc.selects(gc.rule_for(event, cfg), recorded=True, on_output=False):
+            return f'{head}, so the check before the game moves a recording to a channel in that format that worked.'
+        return (f'{head}, and its league does not check recorded games before they start, so a recording stays '
+                'on it.')
+    k = len(passed)
+    return (f"The league's recording quality, {program.quality}, goes first: {counted(k, 'channel')} with this "
+            f"listing measured in another format {'comes' if k == 1 else 'come'} after the rest.")
+
+
+def _sides_differ(event, record, play, cfg) -> str:
+    """Why a recording and the sports channel's play land on different channels, in words for the
+    row the play would take (dev/changelog/2186), or '' when they do not differ. Every cause the
+    two walks can split on is named, the one setting each side has of its own first."""
+    from . import output_feed
+    from .game_quality import SIDE_OUTPUT, SIDE_RECORD, choice_for
+    rec_ch, play_ch = record.get('channel'), play.get('channel')
+    if rec_ch is None or play_ch is None or rec_ch['id'] == play_ch['id']:
         return ''
-    head = f"It measured {format_label(verdict.measured_of[member.id])}, not the league's {verdict.format_words() or 'recording quality'}"
-    if gc.selects(gc.rule_for(event, cfg), recorded=True, on_output=False):
-        return f'{head}, so the check before the game moves a recording to a channel in that format that worked.'
-    return f'{head}, and its league does not check recorded games before they start, so a recording stays on it.'
+    rec_q, out_q = choice_for(event, SIDE_RECORD, cfg), choice_for(event, SIDE_OUTPUT, cfg)
+    if (rec_q.quality, rec_q.fmt) != (out_q.quality, out_q.fmt):
+        return (f"The league's IPTV output quality ({out_q.label}) is not its recording quality "
+                f"({rec_q.label}), so the two can pick different channels.")
+    allowed = output_feed.allowed_account_ids(output_feed.feed_config(cfg))
+    if allowed is not None and rec_ch['account']['id'] not in allowed:
+        return (f"The IPTV output is not allowed to play from {rec_ch['account']['name']}, where a recording "
+                'would start, so it plays the next channel it may use.')
+    if play.get('note'):
+        return play['note']
+    if record.get('moved'):
+        return ('A recording would move off a full account to start; the IPTV output takes the channel '
+                'it reaches first.')
+    if record.get('group') is None and play.get('group') is not None:
+        return 'The IPTV output plays this channel group, which picks its own channel.'
+    if record.get('group') is not None and play.get('group') is None:
+        return 'A recording starts on a channel group, which picks its own channel; the IPTV output plays this one.'
+    return ('The IPTV output walks the same channels with its own blocks and account list, and lands here '
+            'first.')
 
 
 def channel_now(event_id, cfg=None) -> tuple:
@@ -2367,6 +2395,7 @@ def channel_now(event_id, cfg=None) -> tuple:
             notes.append(f'Every live listing of this {one} has ended, so it would record a replay.')
         if choice.moved or choice.refused or choice.kept is not None:
             notes.append(choice.sentence())
+        record['moved'] = bool(choice.moved)
         member, why, _from = output_feed.sports_member_now([showing], blocked, None, event_id=event.id)
         if member is None:
             where = f'the group "{showing.group_name}"' if showing.group_id is not None else f'"{showing.channel_name}"'
@@ -2379,8 +2408,7 @@ def channel_now(event_id, cfg=None) -> tuple:
                                  f'{_record_drop_words(why)}.')
         else:
             record.update(chosen(member.id, showing.group_id, showing.group_name or ''))
-            if showing.group_id is None:
-                notes.append(_record_quality_note(event, member, found.sources, cfg))
+            notes.append(_record_quality_note(event, pick.program, member, cfg))
         record['note'] = ' '.join(n for n in notes if n)
     else:
         raise ValueError(f'a GamePick kind channel_now does not name: {pick.kind!r}')
@@ -2399,10 +2427,10 @@ def channel_now(event_id, cfg=None) -> tuple:
     if play['applies']:
         before, after = output_feed.sports_window(fcfg)
         on = sports_feed.playing_now(served[0], now, event_id=event.id, before=before, after=after)
-        play_pick, sources = pick.kind, found.sources
+        play_pick, sources = pick.kind, found.play_sources
         if on.channels and on.named is None:
             held_by_play = ar.game_sources(event.id, now, cfg, listings=on.listings)
-            sources = held_by_play.sources if held_by_play is not None else []
+            sources = held_by_play.play_sources if held_by_play is not None else []
             play_pick = ar.PICK_LIVE if sources else None
         if play_pick is None:
             play['why'] = (f'Your guide lists {game} on {counted(len(on.channels), "channel")} now, but none of '
@@ -2458,6 +2486,8 @@ def channel_now(event_id, cfg=None) -> tuple:
 
     rec_ch, play_ch = record['channel'], play['channel']
     same = rec_ch is not None and play_ch is not None and rec_ch['id'] == play_ch['id']
+    # When the two land apart, the play's row says why in words (dev/changelog/2186).
+    play['differs'] = _sides_differ(event, record, play, cfg) if play['applies'] else ''
     footnote = ''
     if record['group'] is not None:
         footnote = (f'A recording of a group picks its channel as it starts, so one that starts while an '

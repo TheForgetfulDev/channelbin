@@ -4089,7 +4089,7 @@ th.gd-c-part { text-align: center; }
 /* A game's channel list (static/js/game-channels.js, dev/changelog/1806, mockup 68): the dialog
    behind Channel it would use and the recording page's card. A plain table that restacks per row
    on a phone in both places, rather than .tbl-cards, which the dialog's table opts out of. */
-.gc-dialog { max-width: 880px; }
+.gc-dialog { max-width: 1100px; }
 .gc-tbl { width: 100%; }
 .gc-tbl td { vertical-align: top; }
 .gc-tbl .gc-n { color: var(--text-faint); font-family: var(--font-mono); font-size: var(--fs-sm); width: 2.2rem; }
@@ -4692,6 +4692,9 @@ th.gd-c-part { text-align: center; }
 .ev-list > .ev-day:first-child > .band { border-top: none; }
 .band-row.ev-row { grid-template-columns: 84px minmax(0, 1fr) 300px auto; align-items: start; cursor: default; }
 .band-row.ev-row:hover { background: none; }
+/* A game the guide carries live opens Channel it would use from anywhere on its row (dev/changelog/2188). */
+.band-row.ev-row.ev-opens { cursor: pointer; }
+.band-row.ev-row.ev-opens:hover { background: var(--bg3); }
 .ev-day.folded > .ev-out, .ev-day:not(.folded) > .fold-row { display: none; }
 .ev-when { display: flex; flex-direction: column; gap: 2px; padding-top: 1px; }
 .ev-time { font-size: var(--fs-xs); color: var(--text-faint); font-family: var(--font-mono); font-weight: 700; font-variant-numeric: tabular-nums; }

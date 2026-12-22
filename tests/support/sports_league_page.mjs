@@ -47,6 +47,8 @@ w.eval('window.SWAPS = 0; swapFromServer = function () { SWAPS += 1; return Prom
 w.eval(JS[1]);   // live-preview.js: the dialogs' Preview buttons (dev/changelog/1645)
 // game-channels.js's opener, which the league page loads: the carrying section's Channel list.
 w.eval('window.CHANNEL_LISTS = []; window.openGameChannels = function (id) { CHANNEL_LISTS.push(id); };');
+// game-channels.js's Channel it would use, which a game's Live on count and its row open (dev/changelog/2188).
+w.eval('window.CHANNEL_NOWS = []; window.channelNow = function (el) { CHANNEL_NOWS.push(Number(el.dataset.event)); };');
 // avoid-channel.js's opener, which the league page loads: what Remove... hands the stop-using dialog.
 w.eval('window.REMOVES = []; window.removeFromGame = function (o) { REMOVES.push({ eventId: o.eventId, channelIds: o.channelIds, wording: o.wording }); };');
 w.eval(JS[2]);
@@ -56,7 +58,16 @@ const out = { errors };
 const groups = () => Array.from(d.querySelectorAll('.modal:not([id]) .sp-group'));
 const sent = (fn) => requests.filter(fn).map((r) => ({ method: r.method, path: r.path, body: r.body }));
 
+// A live game's count and its row open Channel it would use; its own controls do not (dev/changelog/2188).
+const liveRow = d.querySelector('.ev-row.ev-opens');
+out.live_count_act = d.querySelector('.ev-on').dataset.act;
 await click(d.querySelector('.ev-on'));
+await click(liveRow.querySelector('.row-name'));
+await click(liveRow.querySelector('[data-menu]'));
+w.closeMenus();
+out.channel_nows = w.CHANNEL_NOWS.slice();
+// The listings are the row menu's Listings on your guide.
+await click(liveRow.querySelector('.menu-item[data-act="listings"]'));
 await wait(30);
 out.dialog_title = d.querySelector('.modal:not([id]) h2').textContent;
 out.groups = groups().length;

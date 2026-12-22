@@ -47,8 +47,9 @@
   // copies of one stream that are members sit behind one row. `OTHERS` is, per stream key,
   // its copies on the accounts that hold no row of it here, which the group falls back to
   // while it records the stream; `BRINGS` is whether this page folds them that way
-  // (a stored group does). A game's page lists every copy on purpose.
-  const FOLD = !isGame;
+  // (a stored group does). A game's page folds them too: one row per stream, the copy a
+  // recording starts on leading, each other account's copy in its opened row (dev/changelog/2189).
+  const FOLD = true;
   let OTHERS = G.others || {};
   let BRINGS = !!G.bringsCopies;
   // Everything section 16's banners are gated and counted on, decided server-side in
@@ -320,7 +321,9 @@
       // Never a row switched off here while another is not (the automatic group's
       // "Disable here"): the lead's facts are the row's.
       const lead = rows.find(r => r.recording_enabled) || rows.find(r => !r.disabled) || rows[0];
-      const others = (FOLD && G.hasChannel && lead.stream != null && OTHERS[String(lead.stream)]) || [];
+      // A game's page lists each stream's rows on other accounts too: the copies a recording
+      // moves to when the account it starts on cannot carry it (dev/changelog/2189).
+      const others = (FOLD && (G.hasChannel || isGame) && lead.stream != null && OTHERS[String(lead.stream)]) || [];
       const named = rows.reduce((a, b) => ((b.position ?? Infinity) < (a.position ?? Infinity) ? b : a));
       return { key, rows, lead, others, named };
     });
@@ -386,7 +389,7 @@
 
   // The other accounts a row's channel is on (its auto backups and the accounts turned
   // off for it): a channel is on an account whichever of its rows the page draws.
-  const otherLinesOf = (r) => (r.stream != null && G.hasChannel && OTHERS[String(r.stream)]) || [];
+  const otherLinesOf = (r) => (r.stream != null && (G.hasChannel || isGame) && OTHERS[String(r.stream)]) || [];
   const accountValues = () => {
     const seen = new Map();
     const note = (id, name) => {
@@ -1080,7 +1083,7 @@
 
   function nameCell(r, stream) {
     const dim = rowDims(r);
-    if (isGame) return gameNameCell(r);
+    if (isGame) return gameNameCell(r, stream);
     const named = stream ? stream.named : r;
     let h = `<div class="gd-namecell"><div class="gd-namewrap">${nameLink(r, named, dim)}`;
     h += bestStar(r);
@@ -1144,11 +1147,26 @@
     return [r.category_name, r.group ? `of the group ${r.group.name}` : ''].filter(Boolean).join(' · ');
   }
 
-  function gameNameCell(r) {
+  // A folded row stars the stream when any of its copies is where a recording starts or the play
+  // plays (dev/changelog/2189); the drawer names the copy.
+  function streamBest(st) {
+    const marks = new Set(st.rows.map(x => x.best).filter(Boolean));
+    if (marks.has('both') || (marks.has('record') && marks.has('play'))) return 'both';
+    return marks.has('record') ? 'record' : (marks.has('play') ? 'play' : null);
+  }
+
+  function gameNameCell(r, st) {
     const sub = gameSubLine(r);
-    return `<div class="gd-namecell"><div class="gd-namewrap">${nameLink(r, r, false)}${gameStar(r)}` +
+    const best = st ? streamBest(st) : r.best;
+    const note = st ? (st.rows.find(x => x.best_note) || {}).best_note : r.best_note;
+    return `<div class="gd-namecell"><div class="gd-namewrap">${nameLink(r, st ? st.named : r, false)}` +
+      `${gameStar({ ...r, best })}` +
       `${sub ? `<div class="gd-sub">${escHtml(sub)}</div>` : ''}` +
-      `<span class="gd-flags">${missingBadge(r)}</span></div></div>`;
+      // Why the IPTV output plays this row and not the recording's, in words (dev/changelog/2186).
+      `${note ? `<div class="gd-sub">${escHtml(note)}</div>` : ''}` +
+      // How it got on the list and why in this place (dev/changelog/2187).
+      `${r.why ? `<div class="gd-sub">${escHtml(r.why)}</div>` : ''}` +
+      `<span class="gd-flags">${missingBadge(r)}</span></div>${st ? nameSubLine(st) : ''}</div>`;
   }
 
   // When the row's latest finished test was taken, whichever check took it.
@@ -1479,11 +1497,19 @@
   // The line a recording of the channel starts on: the row's own, or the best other account
   // when the row's own account is turned off for the channel.
   const usedFirstLine = (st) => {
+    // A game: the copy a recording takes when it comes to this channel, the listed row unless a
+    // better carrier of the stream is where it would start now (`best_copy`, game_check_view.rows()).
+    if (isGame) {
+      if (linesOf(st).length < 2) return null;
+      return (st.lead.best_copy && st.others.find(c => c.channel_id === st.lead.best_copy)) || st.lead;
+    }
     if (!G.hasChannel || linesOf(st).length < 2 || !st.lead.recording_enabled) return null;
     return st.lead.account_off ? (st.others.find(c => !c.off) || null) : st.lead;
   };
   const usedFirstNote = (r, st) => (usedFirstLine(st) === r
-    ? `<span class="gd-note tip-plain" data-tip="Used first.&#10;The first account with Recording on, in health score order. A recording of this channel starts here.">used first</span>`
+    ? `<span class="gd-note tip-plain" data-tip="Used first.&#10;${isGame
+      ? 'When a recording of it comes to this channel, it takes this account\'s copy first.'
+      : 'The first account with Recording on, in health score order. A recording of this channel starts here.'}">used first</span>`
     : '');
 
   // A participation cell's switch without its <td>, for a line that is not a table row.
@@ -1548,7 +1574,23 @@
       `<span class="knob"></span></label></span>`;
   }
 
+  // A game's other copy: no switch (a game has none to give), and what a recording does with it.
+  const GAME_COPY_SAID = 'This account carries the channel too. A recording moves to it when the account it starts on cannot carry it.';
+  const GAME_KEPT_OFF_SAID = 'Kept off this game: you told ChannelBin not to use this account\'s copy for it. It is used only when nothing else can carry the recording.';
+  function gameOtherLine(c, st) {
+    const note = c.off
+      ? `<span class="gd-note tip-plain" data-tip="Kept off.&#10;${escHtml(GAME_KEPT_OFF_SAID)}">kept off</span>`
+      : `<span class="gd-note tip-plain" data-tip="Backup.&#10;${escHtml(GAME_COPY_SAID)}">backup</span>`;
+    return `<div class="gd-copy" data-other="${c.channel_id}">` +
+      `<span class="gd-copy-acct">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}</span>` +
+      `<span class="gd-copy-name"><a href="/channels/${c.channel_id}" class="gd-name-link">${escHtml(c.channel_name)}</a>` +
+      `<span class="gd-flags">${note}</span></span>` +
+      `<span></span><span></span><span></span><span>${scoreCell(c)}</span><span></span><span></span>` +
+      `</div>`;
+  }
+
   function otherLine(c, st) {
+    if (isGame) return gameOtherLine(c, st);
     return `<div class="gd-copy" data-other="${c.channel_id}">` +
       `<span class="gd-copy-acct">${accountPill({ name: c.account_name || 'Account', color: c.account_color })}</span>` +
       `<span class="gd-copy-name"><a href="/channels/${c.channel_id}" class="gd-name-link">${escHtml(c.channel_name)}</a>` +
@@ -1567,7 +1609,10 @@
       `<span>Status</span><span>Score</span><span>Last checked</span><span></span></div>`;
     const n = new Set(linesOf(st).map(x => x.account_id)).size;
     let lede = `One channel, on ${counted(n, 'account')}.`;
-    if (G.hasChannel) {
+    if (isGame) {
+      lede += ' When a recording comes to this channel, it takes it from the account marked used first, and moves to ' +
+        'another account\'s copy when that one cannot carry it. A health check tests the stream once.';
+    } else if (G.hasChannel) {
       lede += partCount(st, 'rec') > 0
         ? ' A recording starts on the account marked used first. When that account cannot carry it, the group moves to ' +
           'another with Recording on.'
@@ -3843,6 +3888,7 @@
         if (isGame) {
           // A game's page: the rows, its pass and the bar, and nothing a group carries.
           G.pass = data.pass;
+          OTHERS = data.others || {};
           COUNTS = data.counts;
           ROW_TOTAL = data.total;
           G.recordingIds = data.recording_ids || G.recordingIds;

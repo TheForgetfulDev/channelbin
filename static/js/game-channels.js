@@ -71,7 +71,7 @@ function gcTable(data, marks, expanded) {
     const allMarks = (marks[c.id] || '') + gcPassed(c);
     return `<tr class="${c.out ? 'gc-out' : ''}${now ? ' gc-now' : ''}">
       <td class="gc-n">${i + 1}</td>
-      <td class="gc-ch"><a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${c.account ? accountPill(c.account) : ''}${sub ? `<span class="s">${escHtml(sub)}</span>` : ''}${c.out ? `<span class="s">${escHtml(c.out)}</span>` : ''}${allMarks ? `<span class="gc-marks">${allMarks}</span>` : ''}</td>
+      <td class="gc-ch"><a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${c.account ? accountPill(c.account) : ''}${sub ? `<span class="s">${escHtml(sub)}</span>` : ''}${c.out ? `<span class="s">${escHtml(c.out)}</span>` : ''}${c.why ? `<span class="s">${escHtml(c.why)}</span>` : ''}${allMarks ? `<span class="gc-marks">${allMarks}</span>` : ''}</td>
       <td class="gc-health">${gcHealth(c.health)}</td>
       <td class="gc-check">${gcCheckCell(c, data.running)}</td>
       <td class="gc-act">${preview}</td></tr>`;
@@ -114,7 +114,7 @@ function gcAboutRows(data, a) {
     else if (record.why) rows.push(['Recording', escHtml(record.why)]);
     if (play.channel) {
       const same = record.channel && play.channel.id === record.channel.id;
-      rows.push(['IPTV output', `${same ? 'Plays the same channel.' : `Plays ${name(play)}.`}${note(play.note)}`]);
+      rows.push(['IPTV output', `${same ? 'Plays the same channel.' : `Plays ${name(play)}.`}${note(same ? play.note : (play.differs || play.note))}`]);
     } else if (play.why || play.note) rows.push(['IPTV output', escHtml(play.why || play.note)]);
     if (a.footnote) rows.push(['Group', escHtml(a.footnote)]);
   }
@@ -161,6 +161,8 @@ function gcMarks(a) {
   const add = (id, html) => { if (id != null) m[id] = (m[id] || '') + html; };
   if (a && a.record.channel) add(a.record.channel.id, `<span class="badge b-sched tip-plain" data-tip="If the ${escHtml(a.one || 'game')} started now, a recording would start on this channel.">A recording would start here</span>`);
   if (a && a.play.channel) add(a.play.channel.id, `<span class="badge b-auto tip-plain" data-tip="If the ${escHtml(a.one || 'game')} started now, its sports channel on your IPTV output would play this channel.">Its sports channel would play this</span>`);
+  // Apart from the recording's channel, the play's row says why in words (dev/changelog/2186).
+  if (a && a.play.channel && a.play.differs) add(a.play.channel.id, `<span class="sp-why">${escHtml(a.play.differs)}</span>`);
   return m;
 }
 
