@@ -2316,13 +2316,27 @@ def test_channel_now(channel_id):
       - the account's connection limit is shared with recordings.
     The limit peek can still lose a race with a recording starting in between, which
     run_channel_test()'s own try_acquire() catches - that is the authority, this is the
-    explanation."""
-    from ..channel_tester import get_status, run_single_channel_test
+    explanation.
+
+    An optional `profile_id` in the body runs the test on that health check profile's
+    settings instead of the global ones (dev/changelog/2204)."""
+    from ..channel_tester import get_status, resolve_health_check_settings, run_single_channel_test
     from .. import connection_limits as connlim
 
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return jsonify({'error': 'Channel not found'}), 404
+
+    settings = None
+    raw_profile = (request.get_json(silent=True) or {}).get('profile_id')
+    if raw_profile not in (None, ''):
+        try:
+            profile = db.session.get(HealthCheckProfile, int(raw_profile))
+        except (TypeError, ValueError):
+            profile = None
+        if profile is None:
+            return jsonify({'error': 'Health check profile not found'}), 400
+        settings = resolve_health_check_settings(load_config().get('channel_testing', {}), profile)
 
     if get_status()['is_running']:
         return jsonify({'error': 'A health check is already running - please wait for it to finish'}), 409
@@ -2336,10 +2350,63 @@ def test_channel_now(channel_id):
                                  f'(a recording or another test is using it)'}), 409
 
     app = current_app._get_current_object()
-    threading.Thread(target=run_single_channel_test, args=(app, channel_id),
+    threading.Thread(target=run_single_channel_test, args=(app, channel_id, settings),
                      daemon=True, name=f'test-now-{channel_id}').start()
     return jsonify({'success': True,
                     'message': f'Testing "{channel.name}" now - this page updates itself when it finishes.'})
+
+
+#: The most tests one read of a channel's tests returns.
+_TESTS_PAGE = 50
+
+
+@channels_bp.route('/api/channels/<int:channel_id>/tests')
+def channel_tests_json(channel_id):
+    """The tests run on this channel row itself, oldest first, at most _TESTS_PAGE of them: the
+    ones with ids above `after`, or with no `after` the newest. For a script that started one
+    with test-now and reads what it measured (dev/changelog/2204): it reads the newest id first,
+    then asks for what came after it. A test still running has `finished` false. Only the
+    row's own tests, never another row's of its stream, so a caller knows which test it caused."""
+    from .channel_tests import _build_test_dict, _test_status_label
+    from ..stream_outcome import stored_outcome
+    if db.session.get(Channel, channel_id) is None:
+        return jsonify({'error': 'Channel not found'}), 404
+    raw_after = request.args.get('after')
+    q = ChannelTest.query.filter(ChannelTest.channel_id == channel_id)
+    if raw_after in (None, ''):
+        rows = q.order_by(ChannelTest.id.desc()).limit(_TESTS_PAGE).all()[::-1]
+    else:
+        try:
+            after = int(raw_after)
+        except ValueError:
+            return jsonify({'error': 'after must be a test id'}), 400
+        rows = q.filter(ChannelTest.id > after).order_by(ChannelTest.id).limit(_TESTS_PAGE).all()
+    tests = []
+    for t in rows:
+        out = _build_test_dict(t)
+        # The global duration, which a test on a profile did not ask for: left out rather than
+        # shown as a number nobody could explain.
+        out.pop('expected_duration_seconds', None)
+        out.update({
+            'channel_id': t.channel_id,
+            'job_id': t.job_id,
+            'game_check_event_id': t.game_check_event_id,
+            'pre_check_recording_id': t.pre_check_recording_id,
+            'finished': t.test_ended_at is not None,
+            'result': _test_status_label(t) if t.test_ended_at is not None else None,
+            'outcome': stored_outcome(t) if t.test_ended_at is not None else None,
+            'ended_at': fmt_utils.iso_or_none(t.test_ended_at),
+            'scope': t.scope,
+            'not_counted': t.not_counted,
+            'not_counted_event_id': t.not_counted_event_id,
+            'carrier_account_id': t.carrier_account_id,
+            'screenshot_url': (url_for('channel_tests.serve_screenshot',
+                                       filename=out['screenshot_filename'])
+                               if out.get('screenshot_filename') and not out.get('screenshot_pruned')
+                               else None),
+        })
+        tests.append(out)
+    return jsonify({'success': True, 'tests': tests})
 
 
 @channels_bp.route('/channels/<int:channel_id>/notes', methods=['POST'])

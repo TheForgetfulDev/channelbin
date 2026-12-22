@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -57,6 +57,13 @@ class RecordingSideJobTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[0].startswith('game check, if it is of a game, '))
         self.assertTrue(lines[1].startswith('pre-recording check '))
+        # The same two as data, each with its own run time (dev/changelog/2204).
+        runs = {r['kind']: r for r in items[f'start_{rec.id}']['pending_runs']}
+        self.assertEqual(set(runs), {'precheck', 'gamecheck'})
+        job = sched.get_scheduler().get_job(f'precheck_{rec.id}')
+        self.assertEqual(runs['precheck']['id'], f'precheck_{rec.id}')
+        self.assertEqual(runs['precheck']['next_run_utc'][:19],
+                         job.next_run_time.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'))
 
     def test_retry_and_resume_are_lines_on_the_active_recordings_row(self):
         from app import scheduler as sched
