@@ -532,6 +532,13 @@ class SearchBoxTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['popover_dims'], visible)
         self.assertNotIn('chan', self.obs['popover_dims'])
 
+    def test_plus_filter_opens_the_side_panel_with_every_visible_dimension(self):
+        """+ Filter opens what Filters opens (dev/changelog/2196), not a popover of its own."""
+        visible = [d['key'] for d in _observations()['catalog_dimensions']]
+        self.assertTrue(self.obs['add_opens_panel'])
+        self.assertFalse(self.obs['add_opens_popover'])
+        self.assertEqual(self.obs['panel_dims'], visible)
+
     def test_the_popover_survives_drilling_in_and_picking_a_value(self):
         """dev/docs/BUGS.md 2026-07-30 05:15 PM - every branch of the panel's handler
         rewrites the panel, which DETACHES the clicked node, so util.js's document closer
@@ -832,6 +839,7 @@ class TableTests(_PageJs, unittest.TestCase):
 
     def test_every_row_is_a_link_to_its_channel(self):
         self.assertGreater(self.obs['open_channel_targets'], 0)
+        self.assertEqual(self.obs['logo_open_targets'], 0)
 
     def test_a_row_in_the_guide_only_through_a_group_says_which_group(self):
         """dev/changelog/759. `in_guide` is "has a row of its own" and nothing else since
@@ -2602,6 +2610,53 @@ class EndedHintTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['errors'], [])
 
 
+class FiltersEntryTests(_PageJs, unittest.TestCase):
+    """One way into the filters (dev/changelog/2196, 2197): + Filter and Filters open the
+    same thing, and the search box menu's Start with a filter choices, which did nothing but
+    close the menu (dev/docs/BUGS.md 2026-12-22), are one Add a filter that opens it."""
+
+    SCENARIO = 'filters_entry'
+
+    def test_the_empty_box_offers_one_way_into_the_filters(self):
+        self.assertEqual([i.lstrip('+ ') for i in self.obs['empty_box_items']], ['Add a filter'])
+        self.assertNotIn('Start with a filter', self.obs['empty_box_groups'])
+
+    def test_add_a_filter_still_shows_filters_after_the_click_that_follows_it(self):
+        self.assertTrue(self.obs['menu_item_opens_panel'])
+        self.assertTrue(self.obs['menu_closed'])
+        self.assertFalse(self.obs['popover_open'])
+
+    def test_plus_filter_and_filters_open_the_same_panel_on_a_desktop(self):
+        self.assertTrue(self.obs['filters_btn_toggles_closed'])
+        self.assertTrue(self.obs['pill_opens_panel'])
+        self.assertFalse(self.obs['pill_opens_popover'])
+        self.assertTrue(self.obs['pill_toggles_closed'])
+        self.assertTrue(self.obs['filters_btn_opens_panel'])
+
+    def test_both_open_the_filters_sheet_on_a_phone(self):
+        self.assertTrue(self.obs['phone_filters_btn_sheet'])
+        self.assertEqual(self.obs['phone_filters_btn_sheet'], self.obs['phone_pill_sheet'])
+
+    def test_no_script_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+
+class StandingHelpTests(unittest.TestCase):
+    """Outside your lineups, and not on your accounts, say what they are about where they are
+    shown: the option's tip and its count's (dev/changelog/2196)."""
+
+    def test_the_lineup_options_carry_their_explanation_to_the_page(self):
+        from app.channel_search import STANDING_OPTIONS
+        helps = {s.key: s.help for s in STANDING_OPTIONS}
+        self.assertIn('none of those lists names', helps['showoutside'])
+        self.assertIn('none of your accounts carries', helps['showuncarried'])
+        with open(os.path.join(REPO, 'app', 'routes', 'channel_search.py'), encoding='utf-8') as fh:
+            self.assertIn("'help': s.help", fh.read())
+        with open(os.path.join(REPO, 'static', 'js', 'channel-search.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertEqual(js.count('${s.help ? `\\n\\n${s.help}` : \'\'}'), 2)
+
+
 class StandingInversionTests(_PageJs, unittest.TestCase):
     """The standing options after the inversion (dev/changelog/778).
 
@@ -2624,13 +2679,24 @@ class StandingInversionTests(_PageJs, unittest.TestCase):
         self.assertEqual(len(set(nouns)), len(nouns), entries)
         self.assertNotIn('hidden', nouns[:len(nouns)] if len(nouns) > 1 else [])
 
-    def test_clicking_a_disclosure_entry_puts_those_rows_back(self):
-        """It ADDS the `show*` key. The pre-inversion spelling deleted the key, which after
-        the rename is a no-op on exactly the state this entry renders in - the click would
-        look live and do nothing at all."""
+    def test_clicking_a_disclosure_entry_opens_filters_at_its_option(self):
+        """It opens the side panel with the option picked out and changes nothing; flipped
+        from the count line, the option was gone with no sign of where to turn it back
+        (dev/changelog/2196). The option's toggle there ADDS the `show*` key: deleting it
+        would be a no-op on exactly the state this entry renders in."""
         key = self.obs['clicked_disclosure_key']
         self.assertNotIn(key, self.obs['standing_before_disclosure_click'])
-        self.assertIn(key, self.obs['standing_after_disclosure_click'])
+        self.assertEqual(self.obs['standing_after_disclosure_click'],
+                         self.obs['standing_before_disclosure_click'])
+        self.assertTrue(self.obs['disclosure_opened_panel'])
+        self.assertEqual(self.obs['disclosure_picked_out'], [key])
+        self.assertIn('see it in Filters', self.obs['disclosure_tip'])
+        self.assertIn(key, self.obs['standing_after_toggle'])
+
+    def test_on_a_phone_the_entry_opens_the_filters_sheet_at_its_option(self):
+        self.assertTrue(self.obs['phone_has_disclosure'])
+        self.assertTrue(self.obs['phone_disclosure_sheet'])
+        self.assertEqual(len(self.obs['phone_disclosure_picked_out']), 1)
 
     def test_the_count_badge_sits_on_the_option_that_is_hiding_not_the_lit_one(self):
         """`state.standing.has(key)` is what lights a toggle; `standingApplied()` is what

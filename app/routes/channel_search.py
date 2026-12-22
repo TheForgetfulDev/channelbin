@@ -842,7 +842,7 @@ def channel_search_catalog_api():
         # (dev/changelog/778).
         'standing_options': [{'key': s.key, 'label': s.label, 'default': s.default,
                               'grain': s.grain, 'noun': s.noun,
-                              'hides_when_on': s.hides_when_on}
+                              'hides_when_on': s.hides_when_on, 'help': s.help}
                              for s in STANDING_OPTIONS if s.key not in not_offered],
         'default_standing': sorted(DEFAULT_STANDING),
         'sorts': sorted(SORTS),

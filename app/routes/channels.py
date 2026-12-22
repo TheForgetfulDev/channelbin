@@ -1943,7 +1943,9 @@ def missing_delete_preview():
         return {pc for pc, cid in db.session.query(Channel.provider_channel_id, Channel.id)
                 .filter(Channel.provider_channel_id.in_(chunk)) if cid not in eligible_ids}
     gone, kept = member_fate([ch.provider_channel_id for ch in eligible], _carried_elsewhere)
+    group = db.session.get(ChannelGroup, group_id) if group_id else None
     return jsonify({
+        'search_url': _missing_search_url(account_id, group.name if group else None),
         'success': True,
         'account_name': account.name if account else None,
         'group_channels_removed': gone,
@@ -1965,6 +1967,27 @@ def missing_delete_preview():
         'not_missing_count': len(not_missing),
         'not_missing': _serialize_not_missing(not_missing),
     })
+
+
+def _missing_search_url(account_id, group_name):
+    """The Channels search for what the Delete missing channels dialog counts: Status
+    Removed (the same missing_channel_expr the sweep reads), in the dialog's account or group,
+    hidden channels and those outside a lineup shown, since the sweep takes them too
+    (dev/changelog/2202). It lists the
+    channels in use the sweep passes over as well; the dialog names those."""
+    from dataclasses import replace
+
+    from ..channel_search import OTHER_REMOVED, SearchState, default_standing_for
+    params = MultiDict([('f.other', OTHER_REMOVED)])
+    if group_name:
+        params.add('f.group', group_name)
+    elif account_id:
+        params.add('f.acct', str(account_id))
+    state = SearchState.from_params(params)
+    # Hidden channels and those outside an account's lineups: the sweep takes both, and a
+    # channel a provider dropped is often out of its lineup too.
+    state = replace(state, standing=default_standing_for(state.grain) | {'showhidden', 'showoutside'})
+    return f"{url_for('channels.channel_browser')}?{urlencode(state.to_params())}"
 
 
 @channels_bp.route('/channels/missing-delete', methods=['POST'])

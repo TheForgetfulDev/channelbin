@@ -415,7 +415,7 @@ async function standingInversionScenario() {
   }
 
   obs.disclosure_entries = c.$$('#cs-count .hid').map((el) => el.textContent.trim());
-  obs.disclosure_keys = c.$$('#cs-count .hid').map((el) => el.dataset.standingOff);
+  obs.disclosure_keys = c.$$('#cs-count .hid').map((el) => el.dataset.standingShow);
   // Lit vs. carrying a count. For a `show*` option these are opposites: it hides while it
   // is unlit, and only a hiding option has anything to count.
   obs.all_toggles = c.$$('#standcard .st-tog').map((el) => el.dataset.standing);
@@ -425,18 +425,37 @@ async function standingInversionScenario() {
   obs.card_title = (c.$('#standcard h4 > span:first-child') || {}).textContent || '';
   obs.card_badge = (c.$('#standcard h4 .scnt') || {}).textContent || '';
 
-  // Clicking a disclosure entry must PUT THOSE ROWS BACK. The entry only ever renders for
-  // an option that is hiding, which for a `show*` key is the state where the key is already
-  // absent - so deleting it is a no-op and the click does nothing at all.
+  // Clicking a disclosure entry opens Filters at that option, picked out, and changes
+  // nothing (dev/changelog/2196); the option's own toggle there puts the rows back. The
+  // entry only ever renders for an option that is hiding, which for a `show*` key is the
+  // state where the key is already absent - so deleting it would be a no-op.
   obs.standing_before_disclosure_click = (c.params().standing || []).slice().sort();
   const entry = c.$('#cs-count .hid');
   if (entry) {
-    obs.clicked_disclosure_key = entry.dataset.standingOff;
+    const key = entry.dataset.standingShow;
+    obs.clicked_disclosure_key = key;
+    obs.disclosure_tip = entry.getAttribute('data-tip') || '';
     c.click(entry);
     await c.settle();
     obs.standing_after_disclosure_click = (c.params().standing || []).slice().sort();
+    obs.disclosure_opened_panel = !!c.$('#side-panel:not([hidden]) #rail');
+    obs.disclosure_picked_out = c.$$('#rail .st-tog.st-picked').map((el) => el.dataset.standing);
+    const tog = c.$(`#rail .st-tog[data-standing="${key}"]`);
+    if (tog) { c.click(tog); await c.settle(); }
+    obs.standing_after_toggle = (c.params().standing || []).slice().sort();
   }
-  obs.errors = c.errors;
+  // At phone width the same click opens the Filters sheet, at the option.
+  const p = boot({ width: 375 });
+  await p.settle();
+  const pentry = p.$('#cs-count .hid');
+  obs.phone_has_disclosure = !!pentry;
+  if (pentry) {
+    p.click(pentry);
+    await p.wait(20);
+    obs.phone_disclosure_sheet = !!p.$('.cs-sheet');
+    obs.phone_disclosure_picked_out = p.$$('.cs-sheet .st-tog.st-picked').map((el) => el.dataset.standing);
+  }
+  obs.errors = c.errors.concat(p.errors);
   return obs;
 }
 
@@ -476,6 +495,60 @@ async function bootScenario() {
     address_bar: c.window.location.search,
     selection_bar_shown: c.$('#sel-bar').classList.contains('show'),
   };
+}
+
+/* ── 2a. One way into the filters (dev/changelog/2196, 2197) ──────────────
+   + Filter and Filters open the same thing: the side panel on a desktop, the Filters sheet on
+   a phone. The search box menu's one Add a filter goes there too. The menu is driven on
+   MOUSEDOWN and hides itself there, so in a browser the click that follows lands outside it,
+   on whatever is under the pointer - the page - and util.js's document closer used to shut
+   the + Filter popover that mousedown had just opened. The click is dispatched on the body
+   here for that reason. */
+async function filtersEntryScenario() {
+  const c = boot();
+  await c.settle();
+  const obs = {};
+  const panelOpen = () => !!c.$('#side-panel:not([hidden]) .side-panel-body > #rail');
+
+  c.focus(c.bar());
+  obs.empty_box_items = c.$$('#sugg [data-si]').map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+  obs.empty_box_groups = c.$$('#sugg .sugg-main .sgroup').map((el) => el.textContent.trim());
+  const item = c.$('#sugg [data-si="0"]');
+  if (item) {
+    item.dispatchEvent(new c.window.MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    c.click(c.document.body);
+    await c.wait(20);
+  }
+  obs.menu_item_opens_panel = panelOpen();
+  obs.menu_closed = !c.$('#sugg').classList.contains('show');
+  obs.popover_open = c.$('#fb-pop').classList.contains('open');
+
+  c.click(c.$('#filters-btn'));
+  await c.wait(20);
+  obs.filters_btn_toggles_closed = !panelOpen();
+  c.click(c.$('#addf2'));
+  await c.wait(20);
+  obs.pill_opens_panel = panelOpen();
+  obs.pill_opens_popover = c.$('#fb-pop').classList.contains('open');
+  c.click(c.$('#addf2'));
+  await c.wait(20);
+  obs.pill_toggles_closed = !panelOpen();
+  c.click(c.$('#filters-btn'));
+  await c.wait(20);
+  obs.filters_btn_opens_panel = panelOpen();
+
+  const p = boot({ width: 375 });
+  await p.settle();
+  p.click(p.$('#filters-btn'));
+  await p.wait(20);
+  obs.phone_filters_btn_sheet = (p.$('.cs-sheet .modal-head h2') || {}).textContent || '';
+  const sheetClose = p.$('.cs-sheet .modal-close');
+  if (sheetClose) { p.click(sheetClose); await p.wait(20); }
+  p.click(p.$('#addf2'));
+  await p.wait(20);
+  obs.phone_pill_sheet = (p.$('.cs-sheet .modal-head h2') || {}).textContent || '';
+  obs.errors = c.errors.concat(p.errors);
+  return obs;
 }
 
 /* ── 2. The search box: chips, scope, suggestions, the + Filter popover ─── */
@@ -521,18 +594,14 @@ async function boxScenario() {
   obs.fields_after_all_off = c.params().in || [];
   obs.toasts_after_all_off = c.toasts.slice();
 
-  // The + Filter popover. Every branch of its handler rewrites the panel, which
-  // detaches the node that was clicked - so without its own stopPropagation the
-  // document closer shuts it on every pick (dev/docs/BUGS.md 2026-07-30 05:15 PM).
+  // + Filter opens what Filters opens: the side panel, every visible dimension in it
+  // (dev/changelog/2196).
   c.click(c.$('#fb-add'));
   await c.wait(30);
-  obs.popover_open_after_open = c.$('#fb-pop').classList.contains('open');
-  obs.popover_dims = c.$$('#fb-pop-body [data-dim]').map((el) => el.dataset.dim);
-  const catDim = c.$('#fb-pop-body [data-dim="cat"]');
-  if (catDim) { c.click(catDim); await c.wait(30); }
-  obs.popover_open_after_drilling_in = c.$('#fb-pop').classList.contains('open');
-  const firstValue = c.$('#fb-pop-body .prow[data-key]');
-  obs.popover_offers_values = !!firstValue;
+  obs.add_opens_panel = !!c.$('#side-panel:not([hidden]) .side-panel-body > #rail');
+  obs.add_opens_popover = c.$('#fb-pop').classList.contains('open');
+  obs.panel_dims = c.$$('#rail [data-fac]').map((el) => el.dataset.fac);
+  const firstValue = c.$('#rail [data-fac="cat"] .prow[data-key]');
   if (firstValue) {
     obs.picked_value = firstValue.dataset.value;
     c.click(firstValue);
@@ -540,6 +609,24 @@ async function boxScenario() {
   }
   obs.filters_after_pick = c.params()['f.cat'] || [];
   obs.well_after_pick = c.$('#wellbody').innerHTML;
+  const panelClose = c.$('#side-panel .modal-close');
+  if (panelClose) { c.click(panelClose); await c.wait(20); }
+
+  // A chip's own value opens the small editor in place. Every branch of its handler rewrites
+  // the panel, which detaches the node that was clicked - so without its own stopPropagation
+  // the document closer shuts it on every pick (dev/docs/BUGS.md 2026-07-30 05:15 PM).
+  const ed = c.$('#wellbody [data-edit="cat"]');
+  if (ed) { c.click(ed); await c.wait(30); }
+  obs.popover_open_after_open = c.$('#fb-pop').classList.contains('open');
+  const back = c.$('#fb-pop-body [data-back]');
+  if (back) { c.click(back); await c.wait(30); }
+  obs.popover_dims = c.$$('#fb-pop-body [data-dim]').map((el) => el.dataset.dim);
+  const catDim = c.$('#fb-pop-body [data-dim="cat"]');
+  if (catDim) { c.click(catDim); await c.wait(30); }
+  obs.popover_open_after_drilling_in = c.$('#fb-pop').classList.contains('open');
+  obs.popover_offers_values = !!c.$('#fb-pop-body .prow[data-key]');
+  c.click(c.document.body);
+  await c.wait(20);
 
   // Removing the chip takes the filter out again.
   const rm = c.$(`#wellbody [data-rm="cat"]`) || c.$('#wellbody .cx');
@@ -625,12 +712,10 @@ async function emptyCategoryScenario() {
   obs.rail_note_folded_with_one_excluded = note('#rail');
   obs.errors = c.errors.slice();
 
-  // The + Filter popover answers the same way.
-  c = boot({ rows: ROWS_CATFACETS, catalog });
+  // The editor a chip's value opens answers the same way.
+  c = boot({ rows: ROWS_CATFACETS, catalog, url: 'http://localhost:5000/channels?f.cat=Docs' });
   await c.settle();
-  clickIf(c.$('#fb-add'));
-  await c.wait(30);
-  clickIf(c.$('#fb-pop-body [data-dim="cat"]'));
+  clickIf(c.$('#wellbody [data-edit="cat"]'));
   await c.wait(30);
   obs.pop_values = listed('#fb-pop-body');
   obs.pop_note = note('#fb-pop-body');
@@ -796,7 +881,10 @@ async function tableScenario() {
     ? firstRow.querySelector('.acell:not(.a-namecell) a[href^="/accounts/"]') : null;
   obs.account_cell_href = acctLink ? acctLink.getAttribute('href') : '';
 
-  obs.open_channel_targets = c.$$('#ch-list [data-act="open-channel"]').length;
+  // A row opens its channel from the row itself (its id), never from the logo, which a
+  // click beside the tick box kept landing on (dev/changelog/2198).
+  obs.open_channel_targets = c.$$('#ch-list .arow:not(.is-group)[data-id]').length;
+  obs.logo_open_targets = c.$$('#ch-list .a-logocell[data-act]').length;
   obs.errors = c.errors;
   return obs;
 }
@@ -2240,29 +2328,33 @@ async function dayTimeScenario() {
   obs.tod_count_after_removed = todCount ? { text: todCount.textContent.trim(),
     uncounted: todCount.classList.contains('uncounted'), zero: todCount.classList.contains('zero') } : null;
 
-  // The + Filter popover can set the fill-ins too, and does not call them empty.
-  c.click(c.$('#fb-add'));
-  await c.wait(20);
-  const popRow = c.$('#fb-pop [data-dim="duration"]');
-  if (popRow) { c.click(popRow); await c.wait(20); }
-  obs.pop_duration_boxes = c.$$('#fb-pop [data-durrange]').map((el) => el.dataset.durrange);
-  obs.pop_duration_says_none = !!c.$('#fb-pop .fac-none');
-  const popMin = c.$('#fb-pop [data-durrange="min"]');
-  if (popMin) { popMin.focus(); c.type(popMin, '4'); await c.settle(); }
-  obs.pop_duration_sent = c.params()['f.duration'] || [];
-  obs.pop_still_open = c.$('#fb-pop').classList.contains('open');
-  obs.errors = c.errors;
+  // The editor a chip's value opens can set the fill-ins too, and does not call them empty:
+  // from a chip, All filters, then Program length.
+  const e = boot({ url: 'http://localhost:5000/channels?grain=airings&f.dow=1' });
+  await e.settle();
+  const dowEdit = e.$('#wellbody [data-edit="dow"]');
+  if (dowEdit) { e.click(dowEdit); await e.wait(20); }
+  const toAll = e.$('#fb-pop [data-back]');
+  if (toAll) { e.click(toAll); await e.wait(20); }
+  const popRow = e.$('#fb-pop [data-dim="duration"]');
+  if (popRow) { e.click(popRow); await e.wait(20); }
+  obs.pop_duration_boxes = e.$$('#fb-pop [data-durrange]').map((el) => el.dataset.durrange);
+  obs.pop_duration_says_none = !!e.$('#fb-pop .fac-none');
+  const popMin = e.$('#fb-pop [data-durrange="min"]');
+  if (popMin) { popMin.focus(); e.type(popMin, '4'); await e.settle(); }
+  obs.pop_duration_sent = e.params()['f.duration'] || [];
+  obs.pop_still_open = e.$('#fb-pop').classList.contains('open');
+  obs.errors = c.errors.concat(e.errors);
 
-  // The popover opened from the WELL's pill, with nothing set yet: the first digit typed
-  // into Program length makes the first chip, and the pill (with the popover inside it)
-  // moves to sit after the chips. That move used to blur the box mid-number.
+  // Filters opened from the WELL's pill, with nothing set yet: the first digit typed into
+  // Program length makes the first chip, and the pill moves to sit after the chips. When the
+  // pill held the + Filter popover that move blurred the box mid-number; the panel is not
+  // inside the pill, and the box must still keep its digits.
   const p = boot({ url: 'http://localhost:5000/channels?grain=airings' });
   await p.settle();
   p.click(p.$('#addf2'));
   await p.wait(20);
-  const pd = p.$('#fb-pop [data-dim="duration"]');
-  if (pd) { p.click(pd); await p.wait(20); }
-  const pmin = p.$('#fb-pop [data-durrange="min"]');
+  const pmin = p.$('#rail [data-durrange="min"]');
   if (pmin) {
     pmin.focus();
     p.type(pmin, '2');
@@ -2900,6 +2992,7 @@ const run = async () => {
   const POOLED = [
     ['boot', bootScenario],
     ['box', boxScenario],
+    ['filters_entry', filtersEntryScenario],
     ['suggestion_facets', suggestionFacetScenario],
     ['empty_category', emptyCategoryScenario],
     ['table', tableScenario],

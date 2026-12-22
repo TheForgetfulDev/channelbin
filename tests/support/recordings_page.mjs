@@ -226,6 +226,23 @@ await record('filter', async (start) => {
            visibleAfter: c.visible(), chipsAfter: c.chips() };
 });
 
+/* ── A big number puts its filter on + Filter (dev/changelog/2200) ────── */
+await record('tile', async (start) => {
+  const c = start('scheduled');
+  await c.settle();
+  const tile = (k) => c.$(`#rec-stats .mtile[data-quick="${k}"]`);
+  const all = c.visible();
+  const chipRow = Boolean(c.$('#rec-quick'));
+  c.click(tile('upcoming'));
+  const upcoming = { visible: c.visible(), chips: c.chips() };
+  c.click(tile('upcoming'));
+  const again = { visible: c.visible(), chips: c.chips() };
+  c.click(tile('done'));
+  c.click(tile('upcoming'));
+  const switched = { visible: c.visible(), chips: c.chips() };
+  return { errors: c.errors, all, chipRow, upcoming, again, switched };
+});
+
 /* ── A default saved filter is on as the page opens (dev/changelog/1156) ── */
 await record('saved_default', async (start) => {
   const c = start('defaulted');

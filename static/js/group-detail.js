@@ -86,10 +86,10 @@
   let sortDir = 1;
   const expanded = new Set();
   const selected = new Set();
-  // Phone only. A checkbox on every card costs a tap target's width on every row for
-  // something most visits never use, so selection is a MODE the Select chip turns on
-  // (mockup 34's M3). The desktop's checkbox column is always there and ignores this.
-  let selecting = false;
+  // The ticks come back after a Back from a channel's page (util.js::pickMemory,
+  // dev/changelog/2198).
+  const picks = pickMemory(`group:${isGame ? 'game' : 'group'}`);
+  (picks.restore() || []).forEach(id => selected.add(Number(id)));
 
   let testerStatus = {};
   let pollTimer = null;
@@ -644,6 +644,13 @@
     tally: (pred) => allStreams().filter(st => st.rows.some(pred)).length,
     note: 'Choices inside one filter are an "or"; different filters are an "and".',
     onChange: () => renderList(),
+    // Saved filters, as on Recordings (dev/changelog/2199); a game's page has none.
+    saved: byId('gd-saved-chip') ? {
+      chipEl: byId('gd-saved-chip'),
+      menuEl: byId('gd-saved-menu'),
+      list: (readBootJson('gd-saved-filters') || {}).list,
+      prefUrl: `/api/user-prefs/${(readBootJson('gd-saved-filters') || {}).key}`,
+    } : null,
   });
 
   // ── Table ─────────────────────────────────────────────────────────────────
@@ -702,7 +709,7 @@
   function visibleStreams() {
     const negated = filterBar.entries().filter(e => e[2] === 'not')
       .map(([k, v]) => ({ dim: FILTER_DIMS.find(d => d.k === k), v })).filter(n => n.dim);
-    const list = allStreams().filter(st => quickMatch(st) && st.rows.some(matches) &&
+    const list = allStreams().filter(st => st.rows.some(matches) &&
       !negated.some(n => st.rows.some(r => n.dim.match(r, n.v))));
     const val = (st) => {
       if (FOLD && sortKey === 'name') return st.named.channel_name.toLowerCase();
@@ -1189,7 +1196,7 @@
     const tip = COL_TIP[which];
     return `<td class="gd-c-part"><span class="gd-part">` +
       `<label class="switch tip-plain" data-tip="${tip}">` +
-      `<input type="checkbox" data-part="${which}" data-cid="${r.channel_id}"${on ? ' checked' : ''}` +
+      `<input type="checkbox" autocomplete="off" data-part="${which}" data-cid="${r.channel_id}"${on ? ' checked' : ''}` +
       ` aria-label="${escHtml(label)} for ${escHtml(r.channel_name)}">` +
       `<span class="knob"></span></label></span></td>`;
   }
@@ -1199,8 +1206,8 @@
     if (PART_COLS[k]) return partCell(r, k);
     switch (k) {
       case 'select':
-        return `<td class="gd-c-select">${r.disabled ? '' :
-          `<input type="checkbox" data-sel="${r.channel_id}"${selected.has(r.channel_id) ? ' checked' : ''} aria-label="Select ${escHtml(r.channel_name)}">`}</td>`;
+        return `<td class="gd-c-select${r.disabled ? '' : ' pick-cell'}">${r.disabled ? '' :
+          `<input type="checkbox" autocomplete="off" data-sel="${r.channel_id}"${selected.has(r.channel_id) ? ' checked' : ''} aria-label="Select ${escHtml(r.channel_name)}">`}</td>`;
       case 'lead': return leadCell(r, r, `data-sel="${r.channel_id}"`, selected.has(r.channel_id));
       case 'name': return `<td class="gd-c-name row-main pc-main">${nameCell(r)}${statLine(r)}</td>`;
       case 'order': return `<td class="num gd-c-order">${r.order || ''}</td>`;
@@ -1388,7 +1395,7 @@
     const label = COL_LABEL[which];
     return `<td class="gd-c-part${state === 'mixed' ? ' has-count' : ''}"><span class="gd-part">` +
       `<label class="switch${state === 'mixed' ? ' mixed' : ''} tip-plain" data-tip="${streamPartTip(st, which)}">` +
-      `<input type="checkbox" data-spart="${which}" data-skey="${st.lead.channel_id}"${state !== 'off' ? ' checked' : ''}` +
+      `<input type="checkbox" autocomplete="off" data-spart="${which}" data-skey="${st.lead.channel_id}"${state !== 'off' ? ' checked' : ''}` +
       ` aria-label="${escHtml(label)} for every copy of ${escHtml(st.named.channel_name)}">` +
       `<span class="knob"></span></label>` +
       (state === 'mixed' ? `<span class="gd-part-count">${on} of ${n}</span>` : '') + `</span></td>`;
@@ -1420,7 +1427,7 @@
         const rows = pickable(st);
         if (!rows.length) return '<td class="gd-c-select"></td>';
         const all = rows.every(x => selected.has(x.channel_id));
-        return `<td class="gd-c-select"><input type="checkbox" data-ssel="${r.channel_id}"${all ? ' checked' : ''}` +
+        return `<td class="gd-c-select pick-cell"><input type="checkbox" autocomplete="off" data-ssel="${r.channel_id}"${all ? ' checked' : ''}` +
           ` aria-label="Select ${escHtml(st.named.channel_name)}"></td>`;
       }
       case 'lead': {
@@ -1451,11 +1458,12 @@
 
   const epgIdsOf = (st) => Array.from(new Set(st.rows.map(x => x.epg_channel_id || '')));
 
-  // The row's lead: the logo, and on a phone in selection mode the checkbox before it (a phone
-  // has no checkbox column, mockup 88).
+  // The row's lead: the logo, and on a phone the checkbox before it (a phone has no checkbox
+  // column). The checkbox shows on every card, with no Select mode to turn it on first
+  // (dev/changelog/2199), in a cell of its own so a click beside the box ticks it.
   function leadCell(r, named, selAttr, picked, unpickable) {
-    const pick = selecting && !unpickable && !r.disabled
-      ? `<input type="checkbox" class="gd-pc-pick" ${selAttr}${picked ? ' checked' : ''} aria-label="Select ${escHtml(named.channel_name)}">` : '';
+    const pick = isPhone() && !unpickable && !r.disabled
+      ? `<span class="pick-cell gd-pc-pickcell"><input type="checkbox" autocomplete="off" class="gd-pc-pick" ${selAttr}${picked ? ' checked' : ''} aria-label="Select ${escHtml(named.channel_name)}"></span>` : '';
     return `<td class="row-lead pc-lead">${pick}${logoHtml(named)}</td>`;
   }
 
@@ -1569,7 +1577,7 @@
   // One account's Recording switch for a channel, on the line of any row of it there.
   function accountSwitch(c, off) {
     return `<span class="gd-part"><label class="switch tip-plain" data-tip="Recording through this account.&#10;${escHtml(ACCOUNT_OFF_SAID)}">` +
-      `<input type="checkbox" data-apart="rec" data-acid="${c.channel_id}"${off ? '' : ' checked'} ` +
+      `<input type="checkbox" autocomplete="off" data-apart="rec" data-acid="${c.channel_id}"${off ? '' : ' checked'} ` +
       `aria-label="Recording ${escHtml(c.channel_name)} through ${escHtml(c.account_name)}">` +
       `<span class="knob"></span></label></span>`;
   }
@@ -1648,7 +1656,7 @@
     // A different filter, search or sort is a different list: start it at the top. A redraw that
     // changes none of them (a switch, a refresh) keeps the page, and a page that no longer exists
     // (rows removed, a bigger size) falls back to the last one.
-    const view = JSON.stringify([filterBar.entries(), searchTerm, quick, sortKey, sortDir]);
+    const view = JSON.stringify([filterBar.entries(), searchTerm, sortKey, sortDir]);
     if (view !== pagedView) page = 1;
     pagedView = view;
     const len = pageLen(matching.length);
@@ -1781,27 +1789,12 @@
   function renderList() {
     renderTable();
     renderCounts(isPhone());
-    renderQuick();
     renderStats();
     renderFormatCard();
     syncSelection();
   }
 
-  // ── A phone's selection mode and Fields ────────────────────────────────────
-  // A checkbox on every card costs a tap target on every row for something most visits never
-  // use, so on a phone selecting is a mode the Select chip turns on (mockup 34's M3, kept in
-  // mockup 88). The desktop's checkbox column is always there and ignores it.
-  function setSelecting(on) {
-    selecting = on;
-    // Leaving the mode clears the selection rather than leaving it armed and invisible.
-    if (!on) selected.clear();
-    const chip = byId('gd-chip-select');
-    if (chip) {
-      chip.textContent = on ? 'Done' : 'Select';
-      chip.classList.toggle('active', on);
-    }
-    renderList();
-  }
+  // ── A phone's Fields ───────────────────────────────────────────────────────
 
   // Fields: which facts each phone card names under its name. The same visibility set as the
   // desktop's Columns, so a field hidden here is hidden there too.
@@ -1839,25 +1832,19 @@
     onChange: ({ k, dir }) => { sortKey = k; sortDir = dir; closeMenus(); renderList(); },
   });
 
-  // ── The quick filters on the list bar (design/standard.md 4.12) ───────────
-  // Beside + Filter, each with its count; they AND with it. Counted in channels, as the list is.
-  let quick = 'all';
-  const QUICK = [
-    ['all', 'All', () => true],
-    ...(G.hasChannel ? [['rec', 'Recording on', (st) => partCount(st, 'rec') > 0]] : []),
-    ['failed', 'Failed', (st) => filterStatus(st.lead) === 'FAIL'],
-    ['unchecked', 'Not checked', (st) => !st.lead.last_test],
-  ];
-  const quickMatch = (st) => (QUICK.find(([k]) => k === quick) || QUICK[0])[2](st);
-  function renderQuick() {
-    const host = byId('gd-quick');
-    if (!host) return;
-    const streams = allStreams();
-    host.innerHTML = QUICK.map(([k, label, test]) => {
-      const n = streams.filter(test).length;
-      return `<button type="button" class="chip${quick === k ? ' active' : ''}" data-quick="${k}" aria-pressed="${quick === k}">` +
-        `${escHtml(label)} <span class="chip-n">${n}</span></button>`;
-    }).join('');
+  // ── What a big number shows ─────────────────────────────────────────────────
+  // A big number opens what it counts as a + Filter chip, where it can be seen and taken off;
+  // the page has no chip row of its own any more (dev/changelog/2199). Clicked again while it
+  // is the only value of its filter, it comes off.
+  const TILE_FILTERS = { rec: ['rec', 'on'], failed: ['status', 'FAIL'] };
+  function showFromTile(which) {
+    const [k, v] = TILE_FILTERS[which] || [];
+    if (!k) return;
+    const on = filterBar.selected(k);
+    const only = on.size === 1 && on.has(v) && filterBar.opOf(k, v) === 'is';
+    on.forEach(x => filterBar.toggle(k, x, filterBar.opOf(k, x)));
+    if (!only) filterBar.toggle(k, v);
+    filterBar.apply();
   }
 
   // ── The big numbers (design/standard.md 4.6) ───────────────────────────────
@@ -2125,10 +2112,6 @@
      'This group fills one guide row from whichever member wins each program, so members ' +
      'carrying unrelated listings paint a row that looks right and is wrong. Turn this off ' +
      'for a group whose members you know are the same channel despite different EPG ids.'],
-    ['format', 'Warn about mixed video formats',
-     'Only for a format you pinned by hand: members with Recording on that report a ' +
-     'different resolution or frame rate are skipped when a recording picks a member. An ' +
-     'automatic strategy never shows this warning, because moving between formats is its job.'],
     ['override', 'Warn when no member matches the group format',
      'ChannelBin records rather than skips when every recording-enabled member is filtered ' +
      'out, so the file exists but is not the format you asked for. Hiding this does not ' +
@@ -2158,6 +2141,14 @@
       'rather not see it.';
   }
 
+  // A banner's inside in the shared notice (design/standard.md 4.17): what is wrong, then its
+  // buttons on the right, as every other notice on the page has them (dev/changelog/2199).
+  function noticeHtml(title, sub, acts) {
+    return `<div class="notice-banner-body"><div class="notice-banner-title">${title}</div>` +
+      `<div class="notice-banner-sub">${sub}</div></div>` +
+      (acts ? `<div class="notice-banner-acts">${acts}</div>` : '');
+  }
+
   function strategyBtn(label) {
     return `<button type="button" class="btn btn-sm" data-act="settings" data-focus="format">` +
       `${escHtml(label)}</button>`;
@@ -2176,26 +2167,8 @@
       if (html) el.innerHTML = html;
     };
 
-    // Both format banners fire only for a format pinned by hand with a recording-enabled
-    // member off it (`format_warns`, decided server-side, dev/changelog/925). Under an
-    // automatic strategy or `unmanaged`, members spanning formats is expected and moving
-    // between them is the point, so neither banner has anything true to say there.
-    let mixed = '';
-    const n = WARN.format_blocked_count;
-    if (WARN.format_warns && n && !muted.has('format')) {
-      mixed = `<strong>${icon('blocking')} Mixed video format in this group</strong><br>` +
-        `Group format is pinned by hand to <strong>${escHtml(fmt)}</strong>, and ` +
-        `${counted(n, 'member')} with Recording on report a different resolution or frame rate. ` +
-        `${n === 1 ? 'It is' : 'They are'} still switched on for recording, and ` +
-        `${n === 1 ? 'is' : 'are'} skipped when a recording picks a member - nothing has been ` +
-        `turned off, and ${n === 1 ? 'it becomes' : 'they become'} eligible again on ` +
-        `${n === 1 ? 'its' : 'their'} own once the formats match.` +
-        `<div class="gd-ban-acts">${strategyBtn('Change the format strategy')} ` +
-        '<button type="button" class="btn btn-sm" data-act="review-members" data-review="format">' +
-        'Review members</button> ' +
-        muteBtn('format', 'For when you already know these members differ.') + '</div>';
-    }
-    set('gd-format-banner', mixed);
+    // A member on another format than the one pinned by hand says so on its own row (the
+    // Format mismatch pill); the page has no banner for it any more (dev/changelog/2199).
 
     // §15.2: every willing member filtered out. The recording is NOT skipped - it runs
     // from the best-ranked enabled member and says so. This banner is one of the two
@@ -2206,14 +2179,13 @@
       const who = WARN.override_member_name || 'the highest-ranked member';
       const at = WARN.override_member_format
         ? ` at ${escHtml(WARN.override_member_format)}` : '';
-      override = `<strong>${icon('blocking')} No member matches the group format</strong><br>` +
+      override = noticeHtml(`${icon('blocking')} No member matches the group format`,
         `All ${counted(WARN.recording_count, 'recording-enabled member')} report a format other ` +
         `than <strong>${escHtml(fmt)}</strong>. ChannelBin will still record rather than skip: ` +
         `the next recording runs from <strong>${escHtml(who)}</strong>${at}, and the recording ` +
-        'itself will say so on its detail page.' +
-        `<div class="gd-ban-acts">${strategyBtn('Change the format strategy')} ` +
-        muteBtn('override', "The recording's own record is unaffected by hiding this.") +
-        '</div>';
+        'itself will say so on its detail page.',
+        `${strategyBtn('Change the format strategy')} ` +
+        muteBtn('override', "The recording's own record is unaffected by hiding this."));
     }
     set('gd-override-banner', override);
 
@@ -2221,26 +2193,13 @@
     // because that is the only state in which two schedules would actually paint one row.
     let epg = '';
     const ids = WARN.epg_ids || [];
+    // The warning and what it means, then the buttons; Review members lists the ids
+    // (dev/changelog/2199).
     if (G.inGuide && ids.length > 1 && !muted.has('epg')) {
-      const shown = ids.slice(0, 6);
-      epg = `<strong>${icon('warning')} These members carry different EPG data</strong><br>` +
+      epg = noticeHtml(`${icon('warning')} These members carry different EPG data`,
         'This group fills one guide row per program from whichever member wins, so ' +
         `${ids.length} different program schedules would paint one row. The listings would ` +
-        'look plausible and be wrong.' +
-        // Each id is its own action, which is what makes the tally answerable rather than
-        // only countable: the button below shows every id at once, and this shows the one
-        // you are looking at. Same inline `<a data-act>` the unmonitored banner uses.
-        '<ul class="gd-epg-list">' + shown.map(e =>
-          `<li><a href="#" data-act="review-epg" data-epg="${escHtml(e.epg_channel_id)}">` +
-          `${escHtml(e.epg_channel_id)}</a> - ${counted(e.count, 'member')}</li>`).join('') +
-        (ids.length > 6 ? `<li>and ${ids.length - 6} more</li>` : '') + '</ul>' +
-        (WARN.epg_missing_count
-          ? `<div class="gd-sub"><a href="#" data-act="review-epg" data-epg="">` +
-            `${counted(WARN.epg_missing_count, 'member')}</a> ` +
-            `${WARN.epg_missing_count === 1 ? 'has' : 'have'} no EPG id at all, which is ` +
-            'unknown rather than mismatched.</div>'
-          : '') +
-        '<div class="gd-ban-acts">' +
+        'look plausible and be wrong.',
         '<button type="button" class="btn btn-sm" data-act="review-members" data-review="epg">' +
         'Review members</button> ' +
         // The What's On card answers what the tally cannot: whether the ids carry different
@@ -2248,8 +2207,7 @@
         (byId('sched-card')
           ? '<button type="button" class="btn btn-sm" data-act="compare-schedules">Compare schedules</button> '
           : '') +
-        muteBtn('epg', 'For when you know these feeds are the same channel even though their EPG ids differ.') +
-        '</div>';
+        muteBtn('epg', 'For when you know these feeds are the same channel even though their EPG ids differ.'));
     }
     set('gd-epg-banner', epg);
     // Shown once above the whole stack whenever any of the three banners above needs it,
@@ -2257,7 +2215,7 @@
     // unmonitored banner is mutable too but stays off this gate on purpose: the note
     // describes an invalid recording configuration, and missing health-check coverage is
     // not one (dev/changelog/1048).
-    set('gd-banner-explainer', (mixed || override || epg) ? bannerNote() : '');
+    set('gd-banner-explainer', (override || epg) ? bannerNote() : '');
 
     // The no-winner state, shown while it is TRUE rather than only in the one
     // GROUP_FORMAT_STRATEGY_BLOCKED event written on the way into it. Right after a
@@ -2286,15 +2244,13 @@
     // its settings say, which §16.2 keeps out of the hide-able set.
     let broken = '';
     if (WARN.guide_broken) {
-      broken = `<strong>${icon('blocking')} In the TV Guide with nothing to record from</strong><br>` +
+      broken = noticeHtml(`${icon('blocking')} In the TV Guide with nothing to record from`,
         'No member of this group is switched on for recording, so its guide row cannot ' +
         'produce a file. The row is still here on purpose - pulling it without asking is ' +
         'not something ChannelBin does - but a recording started from it now has no ' +
-        'member to use.' +
-        '<div class="gd-ban-acts">' +
+        'member to use.',
         '<button type="button" class="btn btn-sm btn-primary" data-act="walkthrough">Set up recording</button> ' +
-        '<button type="button" class="btn btn-sm" data-act="guide-toggle">Remove from the TV Guide</button>' +
-        '</div>';
+        '<button type="button" class="btn btn-sm" data-act="guide-toggle">Remove from the TV Guide</button>');
     }
     set('gd-broken-banner', broken);
 
@@ -2305,12 +2261,11 @@
     let unmon = '';
     const un = WARN.unmonitored_count || 0;
     if (un && !muted.has('unmonitored')) {
-      unmon = `<strong>${icon('warning')} ${counted(un, 'channel')} not monitored</strong><br>` +
+      unmon = noticeHtml(`${icon('warning')} ${counted(un, 'channel')} not monitored`,
         `No active recurring health check covers ${un === 1 ? 'it' : 'them'}, so a ` +
         'provider-side resolution or frame-rate change will not be re-checked automatically.' +
-        ' <a href="#" data-act="schedule">Schedule this group\'s health check</a>.' +
-        `<div class="gd-ban-acts">${muteBtn('unmonitored',
-          'For a group you check by hand, or whose extra members are only spares.')}</div>`;
+        ' <a href="#" data-act="schedule">Schedule this group\'s health check</a>.',
+        muteBtn('unmonitored', 'For a group you check by hand, or whose extra members are only spares.'));
     }
     set('gd-unmonitored-banner', unmon);
   }
@@ -2341,7 +2296,7 @@
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  function reviewMembers(target, epgId) {
+  function reviewMembers(target) {
     // Replaces whatever was filtered rather than adding to it: the banner is naming one
     // specific set, so the list has to end up showing that set and not an intersection
     // with something left on from earlier. The chip it leaves behind is what says so.
@@ -2355,23 +2310,16 @@
     }
     let revealed = false;
     if (target === 'epg') {
-      // With no id named: every id the banner listed, never a subset. Its list is ordered
-      // by count, so "all but the most common" would read as the mismatch - but it would
-      // also hide members the banner just counted, and a filter that quietly drops rows the
-      // warning included is the thing this button exists to stop doing. Narrowing from here
-      // is a chip away, and each id in the banner's list is its own link for going straight
-      // to one. `epgId` is the empty string for the no-id bucket, which is a real answer and
-      // not the absent one.
-      const vals = epgId === undefined
-        ? epgValues().filter(o => o.v !== EPG_NONE).map(o => o.v)
-        : [epgId ? epgKey(epgId) : EPG_NONE];
-      vals.forEach(v => filterBar.toggle('epg', v));
+      // Every id the banner counted, never a subset: "all but the most common" would read as
+      // the mismatch, but it would also hide members the banner just counted. Narrowing from
+      // here is a chip away; the banner no longer lists the ids one by one
+      // (dev/changelog/2199).
+      epgValues().filter(o => o.v !== EPG_NONE).forEach(o => filterBar.toggle('epg', o.v));
       if (!fieldOn('epg')) { toggleField('epg', true); revealed = true; }
     }
     searchTerm = '';
     const box = byId('gd-search');
     if (box) box.value = '';
-    quick = 'all';
     // apply() redraws the chips and the list from the one state; the column it turned on put
     // its own checkbox back in agreement through the picker.
     filterBar.apply();
@@ -2633,7 +2581,7 @@
       previewUrl: `${G.missingPreviewUrl}?group_id=${G.groupId}&channel_ids=${ids.join(',')}`,
       deleteUrl: G.missingDeleteUrl,
       deleteBody: { group_id: G.groupId, channel_ids: ids },
-      onDone: () => { setSelecting(false); refreshRows(); },
+      onDone: () => { selected.clear(); refreshRows(); },
     });
   }
 
@@ -2678,7 +2626,7 @@
     return fmtEdit.plan ? fmtEdit.plan.rank_measured : null;
   }
 
-  const switchHtml = (attrs, on) => `<label class="switch"><input type="checkbox" ${attrs}${on ? ' checked' : ''}>` +
+  const switchHtml = (attrs, on) => `<label class="switch"><input type="checkbox" autocomplete="off" ${attrs}${on ? ' checked' : ''}>` +
     '<span class="knob"></span></label>';
   const setBlock = (key, title, tier, rows) => `<div class="set-block" data-set-block="${key}" data-tier="${tier}">` +
     `<div class="band"><span class="band-name">${escHtml(title)}</span><span class="band-n"></span></div>${rows}</div>`;
@@ -3340,10 +3288,6 @@
         return;
       case 'mute': muteWarning(el.dataset.mute); return;
       case 'review-members': reviewMembers(el && el.dataset.review); return;
-      // The EPG banner's per-id links. Same function, told which id - `dataset.epg` is the
-      // empty string on the "no EPG id at all" link, which is a bucket and not a missing
-      // argument, so it must not be collapsed into the no-id-named case above.
-      case 'review-epg': reviewMembers('epg', el.dataset.epg); return;
       case 'compare-schedules': showScheduleCard(); return;
       case 'schedule': openSettings('check'); return;
       case 'sections':
@@ -3850,9 +3794,9 @@
   function syncSelection() {
     const n = selectedCount();
     const hidden = hiddenSelectedCount();
-    // The bulk bar is there while anything is ticked (design/standard.md 4.13), and on a phone
-    // while the Select chip has the mode on, so Select all is reachable before the first tick.
-    byId('gd-bulk').hidden = !(n || hidden || selecting);
+    // The bulk bar is there while anything is ticked (design/standard.md 4.13).
+    byId('gd-bulk').hidden = !(n || hidden);
+    picks.save(Array.from(selected));
     byId('gd-sel-count').textContent = `${counted(n, 'channel')} selected` + (hidden ? ` (${hidden} more not shown)` : '');
     const missing = byId('gd-delete-missing-selected');
     if (missing) missing.hidden = !selectedMissingIds().length;
@@ -4112,15 +4056,8 @@
     const sortTh = e.target.closest('th[data-sort]');
     if (sortTh) { sortMenu.set(sortTh.dataset.sort); return; }
 
-    const quickChip = e.target.closest('[data-quick]');
-    if (quickChip) {
-      e.preventDefault();
-      quick = quickChip.dataset.quick === quick && quick !== 'all' ? 'all' : quickChip.dataset.quick;
-      renderList();
-      return;
-    }
-
-    if (e.target.closest('#gd-chip-select')) { e.preventDefault(); setSelecting(!selecting); return; }
+    const tileShow = e.target.closest('.mtile[data-quick]');
+    if (tileShow) { e.preventDefault(); showFromTile(tileShow.dataset.quick); return; }
 
     const fieldPick = e.target.closest('[data-fieldpick]');
     if (fieldPick) {
@@ -4172,7 +4109,7 @@
     // the tbody before the label's forwarded activation could reach the live input: the
     // row expanded, the switch sprang back, and nothing was ever posted.
     const row = e.target.closest('.gd-row');
-    if (row && !e.target.closest('a, button, input, label.switch')) {
+    if (row && !e.target.closest('a, button, input, label.switch, .pick-cell')) {
       const id = Number(row.dataset.cid);
       if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
       renderList();
@@ -4323,12 +4260,8 @@
   }
   if (settingsFocus) openSettings(settingsFocus);
 
-  // Crossing the breakpoint redraws what branches on it: selection is a phone's mode and does
-  // not survive leaving it.
-  const onBreakpointChange = () => {
-    if (!isPhone() && selecting) setSelecting(false);
-    renderList();
-  };
+  // Crossing the breakpoint redraws what branches on it: the phone's checkbox is in its lead.
+  const onBreakpointChange = () => renderList();
   if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', onBreakpointChange);
   else if (MOBILE_MQ.addListener) MOBILE_MQ.addListener(onBreakpointChange);
 })();

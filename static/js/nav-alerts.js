@@ -21,6 +21,7 @@
   'use strict';
 
   const panel = document.querySelector('.pop-panel');
+  const scrim = document.querySelector('.pop-scrim');
   let alerts = null;
   let activity = null;
   let stats = null;
@@ -225,6 +226,7 @@
       c.setAttribute('aria-expanded', 'false');
     });
     panel.hidden = true;
+    if (scrim) scrim.hidden = true;
     panel.innerHTML = '';
     panel.className = 'pop-panel';
     openKind = null;
@@ -249,6 +251,7 @@
     panel.innerHTML = html;
     shownHtml = html;
     panel.hidden = false;
+    if (scrim) scrim.hidden = false;
     chipEl.classList.add('on');
     chipEl.setAttribute('aria-expanded', 'true');
     place();

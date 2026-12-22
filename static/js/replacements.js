@@ -12,7 +12,7 @@
    through setRows(), which keeps the search, the filters, the order and what is ticked.
 
    util.js supplies escHtml, nf, counted, joinLabels, icon, accountPill, healthBandCss,
-   fmtDateTz, tzDayLabel, jsonFetch, buildModal, showToast, hideToast, readBootJson;
+   fmtDateTz, tzDayLabel, jsonFetch, buildModal, confirmModal, showToast, hideToast, readBootJson;
    filter-bar.js, sort-menu.js and plain-table.js the table. */
 (() => {
   'use strict';
@@ -264,6 +264,95 @@
   }
   const rowOf = (cid) => rows.find((r) => r.old_id === cid);
 
+  // ── Remove from group (dev/changelog/2201) ─────────────────────────────
+  /* For a channel nothing replaces (No match): it leaves every group it is in, through each
+     group's own remove route, so the group's guard asks here as it does on the group's page (the last
+     channel a guide group records from is confirmed, a running recording refuses). Out of
+     every group, the channel no longer waits here, and Search's Delete missing channels,
+     which passes over a channel in a group, can take it. Like Accept selected it acts on the
+     ticked rows it fits, here the No match ones, and says how many it passed over: a channel
+     with a match is accepted rather than taken out. */
+  async function removeSelected(picked) {
+    const noMatch = picked.filter((r) => rowState(r) === 'none');
+    const inGroups = noMatch.filter((r) => r.groups.length);
+    const passedOver = picked.length - inGroups.length;
+    if (!inGroups.length) {
+      showToast(noMatch.length
+        ? 'None of the ticked No match channels is in a group; each is its own TV Guide row.'
+        : 'Remove from group is for the No match channels; the ticked ones have a replacement to accept or choose.',
+      { type: 'warning' });
+      return;
+    }
+    const byGroup = new Map();
+    inGroups.forEach((r) => r.groups.forEach((g) => {
+      if (!byGroup.has(g)) byGroup.set(g, []);
+      byGroup.get(g).push(r.old_id);
+    }));
+    const ok = await confirmModal({
+      title: 'Remove from group',
+      message: `${counted(inGroups.length, 'channel')} will leave ${byGroup.size === 1 ? `"${groupName([...byGroup.keys()][0])}"` : counted(byGroup.size, 'group')}.`,
+      consequence: 'Each stays in your channel list; once it is in no group, Delete missing channels on Search can delete it.'
+        + (passedOver ? ` ${counted(passedOver, 'other ticked channel')} ${passedOver === 1 ? 'is' : 'are'} left as ${passedOver === 1 ? 'it is' : 'they are'}.` : ''),
+      confirmLabel: 'Remove from group',
+    });
+    if (!ok) return;
+    if (byGroup.size > 1) showToast(`Removing from ${counted(byGroup.size, 'group')}...`, { durationMs: 600000 });
+    const left = new Map();      // old id -> groups it is still in
+    const refused = [];
+    for (const [gid, ids] of byGroup) {
+      const url = `/api/channel-groups/${gid}/members/remove`;
+      let done = false;
+      try {
+        await jsonFetch(url, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) });
+        done = true;
+      } catch (e) {
+        const ask = e.status === 409 && e.data && e.data.confirm_required;
+        if (ask) {
+          hideToast();
+          const sure = await confirmModal({
+            title: 'Remove the last channel it records from?',
+            message: `"${groupName(gid)}" would have no channel left to record from.`,
+            consequence: ask.in_guide
+              ? `It leaves the TV Guide${ask.scheduled_count ? ` and ${counted(ask.scheduled_count, 'scheduled recording')} ${ask.scheduled_count === 1 ? 'is' : 'are'} cancelled` : ''}.`
+              : '',
+            confirmLabel: 'Remove from group',
+            danger: true,
+          });
+          if (sure) {
+            try {
+              await jsonFetch(url, { method: 'POST', body: JSON.stringify({ channel_ids: ids, confirm: true }) });
+              done = true;
+            } catch (e2) {
+              refused.push(`${groupName(gid)}: ${e2.message}`);
+            }
+          } else {
+            refused.push(`${groupName(gid)}: left as it was`);
+          }
+        } else {
+          refused.push(`${groupName(gid)}: ${e.message}`);
+        }
+      }
+      if (!done) ids.forEach((id) => left.set(id, [...(left.get(id) || []), gid]));
+    }
+    hideToast();
+    const gone = new Set(inGroups.filter((r) => !left.has(r.old_id)).map((r) => r.old_id));
+    rows = rows.filter((r) => !gone.has(r.old_id));
+    rows.forEach((r) => { if (left.has(r.old_id)) r.groups = left.get(r.old_id); });
+    document.querySelectorAll('.nav-count-replacements').forEach((el) => {
+      el.textContent = rows.length;
+      el.style.display = rows.length ? '' : 'none';
+    });
+    table.clearSelection();
+    redraw();
+    const also = passedOver ? `; ${counted(passedOver, 'other ticked channel')} left as ${passedOver === 1 ? 'it was' : 'they were'}` : '';
+    if (refused.length) {
+      showToast(`Removed ${counted(gone.size, 'channel')}${also}. Not done: ${refused.join('; ')}.`, { type: 'warning', durationMs: 15000 });
+    } else {
+      showToast(`Removed ${counted(gone.size, 'channel')} from ${counted(byGroup.size, 'group')}${also}.`,
+        { type: passedOver ? 'warning' : 'success', durationMs: passedOver ? 12000 : 5000 });
+    }
+  }
+
   // ── Pick a channel by hand: the channel search, one query per keystroke pause ──────
   function openPicker(cid) {
     const old = ch(cid);
@@ -352,8 +441,12 @@
     tableClass: 'acts-under', sort: { k: 'acct', dir: 1 }, cols: COLS, dims: DIMS,
     filters: boot.group && rows.some((r) => r.groups.includes(boot.group)) ? [['group', String(boot.group)]] : [],
     search: { hint: 'Find a channel', text: (r) => `${ch(r.old_id).name} ${proposed(r) || ''}` },
-    select: { noun: 'channel', acts: [{ act: 'accept', label: 'Accept selected', cls: 'btn-primary' }] },
-    onAct: (act, picked) => { if (act === 'accept') acceptSelected(picked); },
+    select: { noun: 'channel', acts: [{ act: 'accept', label: 'Accept selected', cls: 'btn-primary' },
+      { act: 'remove', label: 'Remove from group' }] },
+    onAct: (act, picked) => {
+      if (act === 'accept') acceptSelected(picked);
+      else if (act === 'remove') removeSelected(picked);
+    },
     onPaint: paintStats,
   });
 })();

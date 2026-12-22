@@ -157,7 +157,9 @@ class AudioFilterTests(unittest.TestCase):
         block = tpl[tpl.index('id="gd-filter-chips"'):
                     tpl.index('<div class="list-bar-r">')]
         self.assertNotIn('<select', block)
-        self.assertEqual(block.count('data-menu'), 1)
+        # + Filter, and the Saved menu beside it (dev/changelog/2199).
+        self.assertEqual(block.count('data-menu'), 2)
+        self.assertIn('id="gd-saved-chip"', block)
 
     def test_the_filter_tooltip_names_audio(self):
         """UI text describing behavior is part of the change surface."""

@@ -401,32 +401,39 @@ class OneRowPerChannelTests(unittest.TestCase):
         """A phone draws the table's rows as cards (.pcard, design/standard.md 4.10,
         dev/changelog/1968): the same names in the same order, the check's word and Records as
         the card's chips, the facts on one line under the name, and the opened row carrying the
-        two switches, Test, Preview and Channel page. Selecting is a mode that puts a checkbox
-        before each logo and shows the bulk bar."""
+        two switches, Test, Preview and Channel page. Every card has its checkbox before the
+        logo, with no Select mode to turn on first (dev/changelog/2199), and a tap in the
+        checkbox's cell ticks the row and shows the bulk bar without opening it
+        (dev/changelog/2198)."""
         o = self.phone['cards']
         self.assertNotIn('threw', o)
         self.assertEqual(o['names'], ['Apex Solo', 'FOX 1 HD', 'News', 'Zed TV'])
         self.assertEqual(o['count'], '4')
         self.assertEqual(o['sort_btn'], 'Name, A to Z')
-        self.assertEqual(o['select_chip'], 'Select')
+        self.assertFalse(o['select_chip'])
         self.assertIn('Records', o['fox']['chips'])
         self.assertTrue(o['fox']['line'], 'a phone card names its facts under the name')
         self.assertEqual(o['open_parts'], ['Recording', 'Health check'])
         self.assertEqual(o['open_acts'], ['Test', 'Preview', 'Channel page'])
         self.assertEqual([c['account'] for c in o['copies']], ['Attic', 'Basement', 'Cellar'])
         self.assertEqual(o['picks'], 4)
+        self.assertIs(o['bulk_before'], False)
+        self.assertEqual(o['ticked'], 1)
         self.assertIs(o['bulk_shown'], True)
+        self.assertEqual(o['drawers_after_tick'], o['drawers_before_tick'])
 
-    def test_a_quick_chip_filters_the_list_it_counts(self):
-        """The list bar's quick chips (design/standard.md 4.12, dev/changelog/1968) narrow the
-        list to what their count says: a chip lit over an unchanged list says a filter is on
-        when none is."""
+    def test_a_big_number_filters_through_plus_filter(self):
+        """No chip row beside + Filter (dev/changelog/2199): a big number's click puts its
+        filter on + Filter as a chip, so the list is never narrowed by something the page does
+        not show, and a second click takes it off."""
         o = self.phone['quick']
         self.assertNotIn('threw', o)
-        counts = {c.rsplit(' ', 1)[0]: int(c.rsplit(' ', 1)[1]) for c in o['chips']}
-        self.assertEqual(len(o['unchecked']), counts['Not checked'])
-        self.assertTrue(o['active'].startswith('Not checked'))
-        self.assertEqual(len(o['rec']), counts['Recording on'])
+        self.assertFalse(o['quick_row'])
+        self.assertEqual(len(o['rec']), int(o['rec_tile'].split()[0]))
+        self.assertEqual(len(o['chips']), 1)
+        self.assertIn('Recording', o['chips'][0])
+        self.assertEqual(len(o['after_again']), 4)
+        self.assertEqual(o['chips_after_again'], [])
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')
@@ -542,7 +549,7 @@ class SettingsTabTests(unittest.TestCase):
         self.assertEqual(o['view'], 'basic')
         # When is the schedule's own row, there while a schedule is set.
         self.assertEqual(o['basic_rows'], ['Format strategy', 'Schedule', 'When', 'Default recording profile'])
-        self.assertEqual(o['note'], 'The most common settings people change. 7 more are in Advanced.')
+        self.assertEqual(o['note'], 'The most common settings people change. 6 more are in Advanced.')
         blocks = {b[0]: b for b in o['blocks']}
         self.assertEqual(list(blocks), ['format', 'check', 'recording', 'guide', 'warnings', 'delete'])
         self.assertEqual(blocks['check'][3], '1 of 2')
@@ -556,12 +563,11 @@ class SettingsTabTests(unittest.TestCase):
         self.assertEqual(o['view_after'], 'advanced')
         self.assertEqual(o['advanced_rows'], [
             'Format strategy', 'Schedule', 'When', 'Test profile', 'Default recording profile',
-            'Guide listings from', 'Warn about mismatched EPG data', 'Warn about mixed video formats',
+            'Guide listings from', 'Warn about mismatched EPG data',
             'Warn when no member matches the group format', 'Warn about members no health check covers',
             'Delete this group on a date'])
         self.assertEqual(o['note_after'], 'All related settings.')
         self.assertEqual(o['tags'], ['Test profile', 'Guide listings from', 'Warn about mismatched EPG data',
-                                     'Warn about mixed video formats',
                                      'Warn when no member matches the group format',
                                      'Warn about members no health check covers',
                                      'Delete this group on a date', 'Delete on'])

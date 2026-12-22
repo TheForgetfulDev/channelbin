@@ -812,6 +812,9 @@ class StandingOption:
     #: typed search, for a fact nobody is surprised by, so no number is given at all. The page
     #: says so where it matters, on an empty result (dev/changelog/1439).
     reported: bool = True
+    #: What the option is about, in plain words, for one whose label alone does not say it.
+    #: Shown on the option and on its count under the search box (dev/changelog/2196).
+    help: str = ''
 
 
 STANDING_OPTIONS = (
@@ -834,9 +837,16 @@ STANDING_OPTIONS = (
     # out while no owner has an enabled lineup, and `active_standing()` then leaves them out
     # of the search altogether. Their labels are the provider's settings' own.
     StandingOption('showoutside', _SWITCH_LABELS[_SHOW_OUTSIDE], False,
-                   noun='outside your lineups', hides_when_on=False),
+                   noun='outside your lineups', hides_when_on=False,
+                   help='A lineup is a list of channels your provider picked out for you. A '
+                        'channel outside your lineups is one your account carries that none of '
+                        'those lists names. It plays and records like any other channel; '
+                        'searches leave it out unless this is on.'),
     StandingOption('showuncarried', _SWITCH_LABELS[_SHOW_UNCARRIED], False,
-                   noun='not on your accounts', hides_when_on=False),
+                   noun='not on your accounts', hides_when_on=False,
+                   help='A channel one of your provider\'s lineups names that none of your '
+                        'accounts carries. It cannot be watched or recorded until an account '
+                        'does; searches leave it out unless this is on.'),
     StandingOption('shownoepg', 'Show channels with no EPG data', True,
                    noun='no EPG', hides_when_on=False),
     StandingOption('showuntested', 'Show never-tested channels', True,

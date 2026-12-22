@@ -14,7 +14,7 @@
        recording.
 
    Everything the person chose lives outside the swapped markup - sort, search text, the
-   quick view, filter chips, columns, the list's sideways scroll - and is re-applied after each
+   filter chips, columns, the list's sideways scroll - and is re-applied after each
    swap. Handlers are delegated to the document for the same reason: a listener bound to a row
    goes with the row.
 
@@ -190,11 +190,9 @@
     if (h) sorter.set(h.dataset.sort);
   });
 
-  // ── Search, the quick view and the filter chips ──
+  // ── Search and the filter chips ──
   const searchInput = document.getElementById('rec-search');
-  const quickWrap = document.getElementById('rec-quick');
   const noResults = document.getElementById('rec-no-results');
-  let quick = 'all';
 
   // The dimension registry for the shared filter bar (static/js/filter-bar.js,
   // DESIGN.md 3.11). Values inside one dimension OR together (Channel: FS1 or FS2) while
@@ -203,7 +201,15 @@
   // nothing.
   const rowValues = (attr, label = (v) => v) => [...new Set(allRows().map((r) => r.dataset[attr]).filter(Boolean))]
     .sort().map((v) => ({ v, label: label(v) }));
+  // Where a recording is in its life, the four big numbers' split. A filter, not a chip row
+  // of its own beside + Filter, so there is one way to narrow the list (dev/changelog/2200).
+  const PROGRESS = [['now', 'Recording now'], ['upcoming', 'Upcoming'], ['done', 'Finished'],
+    ['problem', 'Failed or cancelled']];
   const FILTER_DIMS = [
+    { k: 'progress', label: 'Progress',
+      values: () => PROGRESS.filter(([v]) => allRows().some((r) => r.dataset.quick === v))
+        .map(([v, label]) => ({ v, label })),
+      match: (row, v) => row.dataset.quick === v },
     { k: 'status', label: 'Status', values: () => rowValues('status', (v) => recStatusLabel(v) || v),
       match: (row, v) => row.dataset.status === v },
     { k: 'channel', label: 'Channel', values: () => rowValues('channel'),
@@ -219,7 +225,7 @@
     allRows().forEach((row) => {
       const searchMatch = !q || row.dataset.name.includes(q) || (row.dataset.channel || '').toLowerCase().includes(q)
         || (row.dataset.member || '').toLowerCase().includes(q);
-      const show = searchMatch && (quick === 'all' || row.dataset.quick === quick) && filterBar.matches(row);
+      const show = searchMatch && filterBar.matches(row);
       row.hidden = !show;
       if (show) visible++;
     });
@@ -235,33 +241,25 @@
     noResults.hidden = visible !== 0;
   }
 
-  /* The quick view's counts are the whole list's, so a chip says what it would show before
-     it is picked; recounted after every swap. */
-  const countQuick = () => {
-    const rows = allRows();
-    quickWrap.querySelectorAll('[data-quick]').forEach((c) => {
-      const k = c.dataset.quick;
-      c.querySelector('.chip-n').textContent = k === 'all' ? rows.length
-        : rows.filter((r) => r.dataset.quick === k).length;
-    });
-  };
-  const setQuick = (k) => {
-    quick = k;
-    quickWrap.querySelectorAll('[data-quick]').forEach((c) => {
-      const on = c.dataset.quick === k;
-      c.classList.toggle('active', on);
-      c.setAttribute('aria-pressed', String(on));
-    });
-    applyFilter();
-  };
-  quickWrap.addEventListener('click', (e) => {
-    const c = e.target.closest('[data-quick]');
-    if (c) setQuick(c.dataset.quick);
-  });
-  // A big number opens what it counts (design/standard.md 4.6).
+  /* A big number opens what it counts (design/standard.md 4.6): it puts its one Progress
+     filter on + Filter, where it shows as a chip and comes off like any other; clicked again
+     while it is the only Progress filter, it takes it off. Duplicated in shape from
+     group-detail.js's showFromTile - each page owns its own filter bar. */
   document.addEventListener('click', (e) => {
     const tile = e.target.closest('#rec-stats .mtile[data-quick]');
-    if (tile) setQuick(tile.dataset.quick);
+    if (!tile) return;
+    const v = tile.dataset.quick;
+    // A filter on a value no row carries would be dropped as soon as it is applied, so a
+    // number at nought says so instead of doing nothing.
+    if (!allRows().some((r) => r.dataset.quick === v)) {
+      showToast(`No ${tile.querySelector('.m-k').textContent.trim().toLowerCase()} in the list right now.`);
+      return;
+    }
+    const on = filterBar.selected('progress');
+    const only = on.size === 1 && on.has(v) && filterBar.opOf('progress', v) === 'is';
+    on.forEach((x) => filterBar.toggle('progress', x, filterBar.opOf('progress', x)));
+    if (!only) filterBar.toggle('progress', v);
+    filterBar.apply();
   });
   searchInput.addEventListener('input', applyFilter);
 
@@ -328,7 +326,6 @@
         recList().scrollLeft = scrollX;
         applyColumns();
         applySort();
-        countQuick();
         // Re-offers the values the new rows carry and drops a chosen value no row carries
         // any more (DESIGN.md 3.11), then filters the new rows.
         filterBar.apply();

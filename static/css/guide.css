@@ -210,8 +210,8 @@
   max-height: 70vh;
   overflow: auto;
   padding: 12px;
-  background: var(--bg2);
-  border: 1px solid var(--border);
+  background: var(--bg-over);
+  border: 1px solid var(--over-edge);
   border-radius: var(--radius);
   box-shadow: var(--shadow-pop);
 }
@@ -352,8 +352,8 @@
   left: 0;
   right: 0;
   z-index: 20;
-  background: var(--bg2);
-  border: 1px solid var(--border);
+  background: var(--bg-over);
+  border: 1px solid var(--over-edge);
   border-radius: var(--radius);
   max-height: 60vh;
   overflow-y: auto;

@@ -371,7 +371,7 @@ result.fold_phone = await run('fold', {
     obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
     obs.count = text(c.d.getElementById('gd-chan-count'));
     obs.sort_btn = text(c.d.getElementById('gd-sort-btn'));
-    obs.select_chip = text(c.d.getElementById('gd-chip-select'));
+    obs.select_chip = !!c.d.getElementById('gd-chip-select');
     const fox = tableRow(c, F.fox_a);
     obs.fox = { chips: Array.from(fox.querySelectorAll('td.pc-chips .badge')).map(text),
       line: text(fox.querySelector('.gd-c-name .row-sub.pc-only')),
@@ -382,20 +382,29 @@ result.fold_phone = await run('fold', {
     obs.open_parts = Array.from(opened.querySelectorAll('.gd-open-parts .gd-open-part > span:last-child')).map(text);
     obs.open_acts = Array.from(opened.querySelectorAll('.gd-open-acts .btn')).map(text);
     obs.copies = lines(c).map((ln) => ({ account: ln.account, name: ln.name }));
-    c.click(c.d.getElementById('gd-chip-select'));
-    await c.settle();
-    obs.picks = c.d.querySelectorAll('#gd-tbody td.pc-lead input.gd-pc-pick').length;
+    // Every card carries its checkbox, with no Select mode first (dev/changelog/2199), in a
+    // cell of its own: a tap beside the box ticks the row (dev/changelog/2198).
+    obs.picks = c.d.querySelectorAll('#gd-tbody td.pc-lead .pick-cell input.gd-pc-pick').length;
+    obs.bulk_before = !c.d.getElementById('gd-bulk').hidden;
+    obs.drawers_before_tick = c.d.querySelectorAll('#gd-tbody tr.gd-drawer-row').length;
+    const cell = c.d.querySelector('#gd-tbody td.pc-lead .pick-cell');
+    if (cell) { c.click(cell); await c.settle(); }
+    obs.ticked = c.d.querySelectorAll('#gd-tbody input.gd-pc-pick:checked').length;
     obs.bulk_shown = !c.d.getElementById('gd-bulk').hidden;
+    obs.drawers_after_tick = c.d.querySelectorAll('#gd-tbody tr.gd-drawer-row').length;
   },
   quick: async (c, obs) => {
-    obs.chips = Array.from(c.d.querySelectorAll('#gd-quick .chip')).map(text);
-    c.click(c.d.querySelector('#gd-quick [data-quick="unchecked"]'));
-    await c.settle();
-    obs.unchecked = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
-    obs.active = text(c.d.querySelector('#gd-quick .chip.active'));
-    c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
-    await c.settle();
+    // No chip row: a big number puts its filter on + Filter, where it can be seen and taken
+    // off (dev/changelog/2199).
+    obs.quick_row = !!c.d.getElementById('gd-quick');
+    const tile = () => c.d.querySelector('#gd-stats .mtile[data-quick="rec"]');
+    obs.rec_tile = tile() ? text(tile().querySelector('.m-v')) : '';
+    if (tile()) { c.click(tile()); await c.settle(); }
     obs.rec = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
+    obs.chips = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
+    if (tile()) { c.click(tile()); await c.settle(); }
+    obs.after_again = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);
+    obs.chips_after_again = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
   },
 }, true);
 // The Settings tab: a change is saved as it is made (dev/changelog/1928, 1969). A schedule
@@ -507,12 +516,13 @@ const customize = async (c, obs) => {
   obs.bar = bar ? text(bar.querySelector('.cb-t b')) : null;
   obs.buttons = bar ? Array.from(bar.querySelectorAll('.cb-acts .btn')).map(text) : [];
   obs.tools = Array.from(c.d.querySelectorAll('[data-section] > .sec-tools b')).map(text);
-  // A quick chip redraws the list and the big numbers whole; their strip has to come back.
-  c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
+  // A big number's filter redraws the list and the big numbers whole; their strip has to come
+  // back.
+  c.click(c.d.querySelector('#gd-stats .mtile[data-quick="rec"]'));
   await c.settle();
   await new Promise((r) => setTimeout(r, 60));
   obs.tools_after_redraw = Array.from(c.d.querySelectorAll('[data-section] > .sec-tools b')).map(text);
-  c.click(c.d.querySelector('#gd-quick [data-quick="rec"]'));
+  c.click(c.d.querySelector('#gd-stats .mtile[data-quick="rec"]'));
   await c.settle();
   c.click(c.d.querySelector('[data-section="format"] [data-sechide]'));
   await c.settle();

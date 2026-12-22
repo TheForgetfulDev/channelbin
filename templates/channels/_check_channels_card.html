@@ -23,26 +23,32 @@
   </div>
   <div class="toolbar list-bar">
     <input class="search" id="gd-search" type="search" placeholder="Find a channel" aria-label="Find a channel">
-    {#- The quick filters, each with its count, then + Filter: ONE registry in group-detail.js
-        drives both, read by the shared static/js/filter-bar.js (DESIGN.md 3.11). Recording and
-        Health check are two dimensions so they keep ANDing (dev/changelog/755). #}
-    <div class="chips" id="gd-quick"></div>
+    {#- + Filter, the one way to filter, from ONE registry in group-detail.js read by the shared
+        static/js/filter-bar.js (DESIGN.md 3.11); no chip row beside it (dev/changelog/2199).
+        Recording and Health check are two dimensions so they keep ANDing (dev/changelog/755). #}
     <div class="chips" id="gd-filter-chips">
       <div class="menu-wrap">
         <button class="chip chip-add" id="gd-filter-add" type="button" data-menu
                 data-tip="Filter.&#10;Narrow the list by {{ 'status, format, FPS, audio, account, EPG id, tag or when each was last checked' if is_game else 'Recording, Health check, status, format, FPS, audio, account, EPG id, tag or test age' }}. Each filter you add becomes a chip: click it to change it, or its x to remove it.">{{ icon('add') }} Filter</button>
         <div class="menu pop-left" id="gd-filter-menu"></div>
       </div>
+      {%- if saved_filters %}
+      {#- Saved filters (dev/changelog/1156, 2199): one list for every group's page;
+          filter-bar.js writes the label. #}
+      <div class="menu-wrap">
+        <button class="chip" id="gd-saved-chip" type="button" data-menu>Saved {{ icon('dropdown') }}</button>
+        <div class="menu pop-left" id="gd-saved-menu"></div>
+      </div>
+      <script type="application/json" id="gd-saved-filters">{{ saved_filters | tojson }}</script>
+      {%- endif %}
     </div>
     <div class="list-bar-r">
       <div class="menu-wrap">
         <button type="button" class="btn btn-sm sort-btn" id="gd-sort-btn" data-menu>Sort</button>
         <div class="menu" id="gd-sort-menu"></div>
       </div>
-      {#- A phone has no checkbox column: selecting is a mode, and the facts under each name are
-          picked with Fields (mockup 88). #}
-      <button type="button" class="chip pc-only-ctl" id="gd-chip-select"
-              data-tip="Select.&#10;Turn on the checkboxes so an action can be applied to several channels at once.">Select</button>
+      {#- A phone has no checkbox column (its checkbox is in each card's lead), and the facts
+          under each name are picked with Fields (mockup 88). #}
       <div class="menu-wrap pc-only-ctl">
         <button type="button" class="chip" data-menu id="gd-fields-btn">Fields {{ icon('dropdown') }}</button>
         <div class="menu" id="gd-fields-menu"></div>

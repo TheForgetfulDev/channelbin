@@ -297,6 +297,15 @@
      the one action that reads this map (dev/changelog/1157). Cleared when the grain is
      left, since no channel-grain row can show which of a channel's showings were ticked. */
   const selectedAirings = new Map();
+  /* What was ticked comes back after a Back from a channel's page (util.js::pickMemory,
+     dev/changelog/2198): the two maps are plain data, so they are kept whole. */
+  const picks = pickMemory('search');
+  (() => {
+    const kept = picks.restore();
+    if (!kept) return;
+    (kept.channels || []).forEach(([id, v]) => selected.set(id, v));
+    (kept.airings || []).forEach(([id, v]) => selectedAirings.set(id, v));
+  })();
 
   /* ── One row, two shapes ─────────────────────────────────────────────
      THE CHANNEL ACTIONS ALWAYS ACT ON A SET OF CHANNELS, on both grains: test, add to
@@ -1738,8 +1747,10 @@
 
   function rowHtml(row) {
     const cells = [
-      `<div><input type="checkbox" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}></div>`,
-      `<div><span class="a-logo" data-act="open-channel" data-id="${row.id}">${rowLogo(row)}</span></div>`,
+      `<div class="pick-cell"><input type="checkbox" autocomplete="off" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}></div>`,
+      // The logo does not open the channel: it sits beside the tick and took the clicks that
+      // missed it. The name does (dev/changelog/2198).
+      `<div class="a-logocell"><span class="a-logo">${rowLogo(row)}</span></div>`,
       `<div class="acell a-namecell">
          <a href="${CFG.channelUrlBase}${row.id}" class="a-name" data-tip="${tipAttr(row.name)}">${highlight(row.name)}</a>
          ${badgeMarks(channelBadges(row))}
@@ -1774,9 +1785,9 @@
       .join('');
     return `<div class="ccard${row.in_guide ? ' in-guide' : ''}${
         row.lifecycle === 'missing' ? ' is-removed' : ''}" data-id="${row.id}">
-      <div><input type="checkbox" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}
+      <div class="pick-cell"><input type="checkbox" autocomplete="off" data-id="${row.id}"${selected.has(row.id) ? ' checked' : ''}
         aria-label="Select ${esc(row.name)}"></div>
-      <div class="cc-logo" data-act="open-channel" data-id="${row.id}">${rowLogo(row)}</div>
+      <div class="cc-logo">${rowLogo(row)}</div>
       <div class="cc-body">
         <div class="cc-name" data-act="open-channel" data-id="${row.id}">${highlight(row.name)}</div>
         ${cardBadges(row)}
@@ -2208,15 +2219,13 @@
   function airingRowHtml(row) {
     const ch = row.channel;
     const cells = [
-      `<div><input type="checkbox" data-air="${row.id}" data-id="${ch.id}"${selectedAirings.has(row.id) ? ' checked' : ''}
+      `<div class="pick-cell"><input type="checkbox" autocomplete="off" data-air="${row.id}" data-id="${ch.id}"${selectedAirings.has(row.id) ? ' checked' : ''}
          data-tip="${AIRING_TICK_TIP}"></div>`,
       // The 30px track is the channel LOGO on this grain too, not a state glyph
       // (mockup 25 round 8). One writer for both grains would be nice, but the channel
       // row's copy carries a tooltip about the channel and this one has to say which
       // channel a SHOWING is on - the same markup answering two different questions.
-      `<div><span class="a-logo${row.group ? ' is-grouplogo' : ''}"
-         data-act="${row.group ? 'open-group' : 'open-channel'}"
-         data-id="${row.group ? row.group.id : ch.id}"
+      `<div class="a-logocell"><span class="a-logo${row.group ? ' is-grouplogo' : ''}"
          data-tip="${tipAttr(row.group
            ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
            : `${ch.name}\nThe channel this showing is on.`)}"
@@ -2271,12 +2280,10 @@
        switching it off separately would leave a list of identical rows. */
     return `<div class="ccard acard${row.on_now ? ' is-onnow' : ''}${row.ended ? ' is-past' : ''}${
         ch.lifecycle === 'missing' ? ' is-removed' : ''}${row.group ? ' is-group' : ''}" data-air="${row.id}" data-id="${ch.id}">
-      <div><input type="checkbox" data-air="${row.id}" data-id="${ch.id}"${selectedAirings.has(row.id) ? ' checked' : ''}
+      <div class="pick-cell"><input type="checkbox" autocomplete="off" data-air="${row.id}" data-id="${ch.id}"${selectedAirings.has(row.id) ? ' checked' : ''}
         data-tip="${AIRING_TICK_TIP}"
         aria-label="Select ${esc(row.title || ch.name)}"></div>
       <div class="cc-logo${row.group ? ' is-grouplogo' : ''}"
-        data-act="${row.group ? 'open-group' : 'open-channel'}"
-        data-id="${row.group ? row.group.id : ch.id}"
         data-tip="${tipAttr(row.group
           ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
           : `${ch.name}\nThe channel this showing is on.`)}"
@@ -2772,6 +2779,7 @@
   }
 
   function updateSelectionUI() {
+    picks.save({ channels: Array.from(selected.entries()), airings: Array.from(selectedAirings.entries()) });
     const n = selected.size;
     const ctx = state.addToGroup !== null;
     // The action context keeps the bar up at zero selected, exactly as today's
@@ -3122,9 +3130,11 @@
       if (resultsPending || countsMissing) return;
       const n = (last.standingHidden || {})[s.key];
       if (!n) return;
-      parts.push(`<span class="sep">&middot;</span> <span class="hid" data-standing-off="${s.key}" data-tip="${tipAttr(
+      /* A click opens Filters at the option, picked out, rather than flipping it: flipped from
+         here, it was gone with no sign of where to turn it back (dev/changelog/2196). */
+      parts.push(`<span class="sep">&middot;</span> <span class="hid" data-standing-show="${s.key}" data-tip="${tipAttr(
         `${nf(n)} ${grainUi().noun}${n === 1 ? '' : 's'} left out of this search by the `
-        + `standing option "${s.label}".\n\nClick to put them back.`)}">${nf(n)} ${esc(s.noun || 'hidden')}</span>`);
+        + `standing option "${s.label}".${s.help ? `\n\n${s.help}` : ''}\n\nClick to see it in Filters.`)}">${nf(n)} ${esc(s.noun || 'hidden')}</span>`);
     });
 
     // What states the scope once the box loses focus - Search in lives inside
@@ -4490,7 +4500,7 @@
       const hiding = standingApplied(s);
       const n = (last.standingHidden || {})[s.key] || 0;
       return `<button class="st-tog${on ? ' on' : ''}" data-standing="${s.key}" data-tip="${tipAttr(
-        `${s.label}${hiding && n ? `\n\nLeaving ${nf(n)} ${grainUi().noun}${n === 1 ? '' : 's'} out of this search right now.` : ''}` +
+        `${s.label}${s.help ? `\n\n${s.help}` : ''}${hiding && n ? `\n\nLeaving ${nf(n)} ${grainUi().noun}${n === 1 ? '' : 's'} out of this search right now.` : ''}` +
         '\n\nThis is a STANDING option, not a filter - it stays set across searches, and it lives in the URL.')}">
         <span class="st-dot"></span><span>${esc(s.label)}</span>
         ${hiding && n ? `<span class="st-n">${nf(n)}</span>` : ''}</button>`;
@@ -4539,6 +4549,43 @@
     });
     railPanelOpen = true;
     syncFiltersBtn();
+  }
+
+  /* ── + Filter and Filters open the same thing (dev/changelog/2196) ─────
+     The side panel on a desktop, the Filters sheet on a phone: two buttons that guide in two
+     ways, one place they lead. The search box menu's Add a filter goes there too, and so does
+     a count under the box (`standing`), which opens it at that standing option, scrolled to
+     and picked out, so the option is turned back on where it lives rather than off from a
+     line that then disappears. A chip's own value still opens the small editor in place: that
+     edits the filter it is, it does not add one. */
+  function openFilters({ dim = null, standing = null, toggle = false } = {}) {
+    closeSugg();
+    if (isMobile()) {
+      $('#cs-q').blur();
+      openFiltersSheet(dim);
+      if (standing) pickOut(sheetBody(), standing);
+      return;
+    }
+    if (railPanelOpen && toggle && !dim && !standing) { closeRailPanel(); return; }
+    if (!railPanelOpen) openRailPanel();
+    if (dim) {
+      railOpen.add(dim);
+      renderRail();
+      const card = railEl.querySelector(`[data-fac="${dim}"]`);
+      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'start' });
+    }
+    if (standing) pickOut(railEl, standing);
+  }
+
+  /* The option a count under the box named, scrolled to and outlined for a few seconds. The
+     class is on the rendered button, so a redraw in that time drops it, which is fine: it is
+     a pointer, not a state. */
+  function pickOut(root, key) {
+    const btn = root && root.querySelector(`[data-standing="${key}"]`);
+    if (!btn) return;
+    if (btn.scrollIntoView) btn.scrollIntoView({ block: 'center' });
+    btn.classList.add('st-picked');
+    setTimeout(() => btn.classList.remove('st-picked'), 4000);
   }
 
   /* ── Rewriting a region that holds a box someone is typing in ─────────
@@ -5256,11 +5303,10 @@
     if (!CAT) return [];
     const visible = dimsFor().filter((d) => !d.hidden);
     const out = [];
+    /* One way into the filters, not a short list of them: it opens what + Filter and Filters
+       open (dev/changelog/2197). */
     if (!raw.trim()) {
-      out.push({ group: 'Start with a filter', kind: 'dim', label: 'Browse all filters',
-                 dim: null, ico: '&#43;' });
-      visible.slice(0, 4).forEach((d) =>
-        out.push({ kind: 'dim', label: d.label, dim: d.key, ico: dimIcon(d.key) }));
+      out.push({ group: 'Filters', kind: 'dim', label: 'Add a filter', dim: null, ico: '&#43;' });
       return out;
     }
     /* The count is the last finished search's, so it is shown only when that search was
@@ -5391,13 +5437,11 @@
       toggleValue(s.dim, s.val, !!asEx);      // applies and re-renders
       return;
     } else if (s.kind === 'dim') {
-      // The suggestion menu outranks the popover it is about to open, so it closes FIRST -
-      // otherwise + Filter opens behind it (mockup 23 round 3).
-      closeSugg();
-      // At phone width the same tap lands on the Filters SHEET, at the same level: a tap on
-      // "Account" opens accounts, not the list of dimensions.
-      if (isMobile()) { box.blur(); openFiltersSheet(s.dim); }
-      else openFilterPop($('#addfpw'), s.dim);
+      // Not the + Filter popover, which this menu opened on the mousedown and the click that
+      // followed it closed again: the menu hides on the mousedown, so the click lands outside
+      // it and util.js shuts every open menu (dev/docs/BUGS.md 2026-12-22). The side panel
+      // and the sheet are not menus.
+      openFilters({ dim: s.dim });
       return;
     }
     closeSugg();
@@ -5593,11 +5637,10 @@
     setField(sw.dataset.field, sw.checked);
   });
 
-  /* ONE popover, TWO triggers. util.js resolves a [data-menu] click to the `.menu` inside
-     that button's own .menu-wrap, and only #addfpw holds one - so the panel is moved to
-     whichever trigger was clicked, on the CAPTURE phase, before util.js's bubble-phase
-     handler looks for it. A second panel is not the alternative: it would mean two popovers
-     holding the same pending dimension.
+  /* The toolbar's [data-menu] triggers, caught on the CAPTURE phase, before util.js's
+     bubble-phase handler opens a `.menu` for them: + Filter (both of its buttons) opens
+     Filters instead of a menu, and Columns opens a sheet on a phone. The + Filter popover
+     is reached only from a chip's value now (openFilterPop, dev/changelog/2196).
 
      The same listener closes the suggestion menu. #sugg is not a .menu, so util.js's closer
      never sees it, and an overlay opening in front of a menu that stays up behind it is
@@ -5617,23 +5660,19 @@
          content is what a tap at those coordinates reaches, so a toggle branch here could
          never fire. The sheet closes by its close button and by its scrim, which is what it has
          always done for both of these. */
-      const sheetFor = { 'cols-btn': openFieldsSheet, addf2: () => openFiltersSheet(null) }[trigger.id];
-      if (sheetFor) { e.preventDefault(); e.stopPropagation(); sheetFor(); return; }
+      if (trigger.id === 'cols-btn') { e.preventDefault(); e.stopPropagation(); openFieldsSheet(); return; }
+    }
+    // + Filter is not a menu of its own any more: it opens what Filters opens, so util.js
+    // never sees the click (dev/changelog/2196).
+    if (trigger.id === 'fb-add' || trigger.id === 'addf2') {
+      e.preventDefault();
+      e.stopPropagation();
+      openFilters({ toggle: true });
+      return;
     }
     // Rendered before util.js opens it, so the panel is never shown holding the
     // list as it was the last time it was up.
-    if (trigger.id === 'sf-btn') { sfName = loadedSaved || ''; sfError = ''; renderSavedPop(); return; }
-    if (trigger.id !== 'fb-add' && trigger.id !== 'addf2') return;
-    const wrap = trigger.closest('.menu-wrap');
-    const menu = $('#fb-pop');
-    // Clicking the OTHER trigger while it is open re-anchors it there rather than closing
-    // it: util.js reads "was it already open" to decide, and without this the panel would
-    // shut while sitting under a button that was just asked to show it.
-    if (menu.parentNode !== wrap && menu.classList.contains('open')) closeMenus();
-    moveFilterPop(wrap);
-    // Opening always starts at the dimension list; a stale pending dimension from the last
-    // time it was open would answer a question nobody asked.
-    if (!menu.classList.contains('open')) { popDim = null; popQ = ''; renderFilterPop(); }
+    if (trigger.id === 'sf-btn') { sfName = loadedSaved || ''; sfError = ''; renderSavedPop(); }
   }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSugg(); });
 
@@ -5918,8 +5957,10 @@
     // being selected out of it (util.js::hasSelectionIn).
     const row = e.target.closest('.arow');
     // Interactive things only: a cell that merely carries a tooltip is inert
-    // text, and excluding those would make most of the row dead.
-    if (!row || e.target.closest('a, button, input, label')) return null;
+    // text, and excluding those would make most of the row dead. The tick's cell and the
+    // logo's are not the row's either: a click there that missed the box opened the channel
+    // (dev/changelog/2198).
+    if (!row || e.target.closest('a, button, input, label, .pick-cell, .a-logocell')) return null;
     if (hasSelectionIn(row)) return null;
     // A group row opens its group; everything else opens its channel.
     return row.dataset.group
@@ -6544,7 +6585,7 @@
   });
 
   $('#well-lbl-slot').addEventListener('click', (e) => {
-    if (e.target.closest('#filters-btn')) openRailPanel();
+    if (e.target.closest('#filters-btn')) openFilters({ toggle: true });
   });
 
   $('#rail').addEventListener('input', (e) => {
@@ -6584,12 +6625,8 @@
   });
 
   $('#cs-count').addEventListener('click', (e) => {
-    const off = e.target.closest('[data-standing-off]');
-    // toggleStanding, not `delete`: this entry only renders for an option that is REMOVING
-    // rows, and for a `show*` key that is the state where the key is already absent, so
-    // deleting it is a no-op and the click does nothing (dev/changelog/778). Flipping
-    // membership stops the hiding whichever way the key reads.
-    if (off) { toggleStanding(off.dataset.standingOff); return; }
+    const show = e.target.closest('[data-standing-show]');
+    if (show) { openFilters({ standing: show.dataset.standingShow }); return; }
     if (e.target.closest('#cs-scope')) {
       if (isMobile()) openScopeSheet(); else $('#cs-q').focus();
       return;

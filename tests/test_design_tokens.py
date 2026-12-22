@@ -24,7 +24,8 @@ NAVY = {
     '--bg3': '#1b2a4b', '--border-soft': '#22304f', '--border': '#2c3d63', '--text': '#e8eef9',
     '--text-muted': '#9aa8c3', '--text-faint': '#6f7f9f', '--logo-tile': '#e9eef7',
     '--on-logo-tile': '#23304a',
-    '--tooltip-bg': '#050a14',
+    '--tooltip-bg': '#050a14', '--bg-over': '#1b2d52', '--over-edge': '#3460ad',
+    '--scrim': 'rgba(0,0,0,.65)',
     '--accent': '#3b82f6', '--accent-hover': '#5194ff', '--accent-solid': '#2563eb',
     '--accent-text': '#93c5fd', '--on-solid': '#ffffff',
     '--ok': '#22c55e', '--ok-solid': '#15803d', '--ok-text': '#86efac',
@@ -121,6 +122,51 @@ class FirstPaintTests(unittest.TestCase):
                                                   _read(os.path.join(js, name))):
                 offenders.append(name)
         self.assertEqual(offenders, [])
+
+
+
+def _rule(path, selector):
+    """The first rule whose selector list is exactly `selector`, comments stripped."""
+    css = re.sub(r'/\*.*?\*/', '', _read(path), flags=re.S)
+    m = re.search(r'(?:^|\})\s*' + re.escape(selector) + r'\s*\{([^}]*)\}', css, re.S)
+    return m.group(1) if m else ''
+
+
+class OverSurfaceTests(unittest.TestCase):
+    """Everything that opens over a page draws itself on --bg-over with an --over-edge, and a
+    sheet or a chip's list on a phone has a scrim behind it (dev/changelog/2195): drawn in the
+    page's own card color, the Background jobs sheet over the Accounts page and Search's box
+    menu and selection bar went unnoticed."""
+
+    SURFACES = (
+        ('style.css', '.modal-panel'), ('style.css', '.pop-panel'), ('style.css', '.menu'),
+        ('style.css', '.side-panel'), ('channel-search.css', '.sugg'),
+        ('channel-search.css', '.sel-float-bar'), ('guide.css', '.guide-pop'),
+        ('guide.css', '.saved-search-dropdown'),
+    )
+
+    def test_each_surface_is_drawn_on_the_over_color(self):
+        for sheet, sel in self.SURFACES:
+            with self.subTest(surface=sel):
+                body = _rule(os.path.join(REPO, 'static', 'css', sheet), sel)
+                self.assertIn('background: var(--bg-over)', body)
+                self.assertIn('var(--over-edge)', body)
+
+    def test_inside_each_surface_the_card_shade_is_the_surface(self):
+        css = re.sub(r'/\*.*?\*/', '', _read(STYLE), flags=re.S)
+        m = re.search(r'([^{}]*)\{\s*--bg1: var\(--bg-over\);', css)
+        self.assertTrue(m, 'no rule sets --bg1 to the over color')
+        listed = {s.strip() for s in m.group(1).split(',')}
+        self.assertEqual(listed, {sel for _, sel in self.SURFACES})
+
+    def test_a_dialog_and_a_chips_list_on_a_phone_have_a_scrim(self):
+        self.assertIn('background: var(--scrim)', _rule(STYLE, '.modal-backdrop'))
+        css = _read(STYLE)
+        self.assertRegex(css, r'\.pop-scrim:not\(\[hidden\]\) \{[^}]*background: var\(--scrim\)')
+        self.assertIn('<div class="pop-scrim" hidden></div>', _read(os.path.join(REPO, 'templates', 'base.html')))
+        js = _read(os.path.join(REPO, 'static', 'js', 'nav-alerts.js'))
+        self.assertIn('scrim.hidden = false', js)
+        self.assertIn('scrim.hidden = true', js)
 
 
 if __name__ == '__main__':

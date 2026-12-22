@@ -306,7 +306,7 @@ class EpgManagerPageTests(unittest.TestCase):
         # A phone draws each channel as a card (design/standard.md 4.10): the checkbox, the
         # channel with its guide and best source said again under it, and the match badges.
         self.assertEqual(c['phoneCards'], 1)
-        self.assertEqual(c['cardCells'], ['em-ck pc-lead', 'pc-main', '', '', 'pc-chips'])
+        self.assertEqual(c['cardCells'], ['em-ck pc-lead pick-cell', 'pc-main', '', '', 'pc-chips'])
         self.assertEqual(c['cardFacts'], [['Guide from', 'Best here']] * 2)
         # style.css hides [data-section="channels"] .table-scroll on a phone for the group
         # page; the manager's cards carried that attribute, so its table never showed there

@@ -9,7 +9,9 @@
      what the list is about, 4.12), and + Filter (filter-bar.js) for a pick of rows by a value.
    - Rows a person ticks: the bulk bar appears once one is ticked and goes when none is (4.13).
      Select all takes every row the search and filters let through, not only the rows drawn,
-     and a ticked row stays ticked while a search or a filter hides it.
+     and a ticked row stays ticked while a search or a filter hides it. The tick's cell is a
+     `.pick-cell` (a click anywhere in it ticks, a shift-click ticks a range) and the ticks
+     come back after a Back to the page (util.js, dev/changelog/2198).
    - Show more in place of pages: `per` rows, then that many more at a time.
 
    createPlainTable({
@@ -52,6 +54,9 @@ function createPlainTable(o) {
     shown: per,
   };
   let rows = o.rows || [];
+  // Ticks come back after a Back from a row's page (util.js::pickMemory, dev/changelog/2198).
+  const picks = sel ? pickMemory(`table:${el.id || 'list'}`) : null;
+  if (picks) (picks.restore() || []).forEach((k) => st.picked.add(String(k)));
 
   el.classList.add('ptable');
   el.innerHTML = plainTableHtml(o, sortable);
@@ -84,7 +89,7 @@ function createPlainTable(o) {
     // Rows a chip has not loaded yet still count, so the foot and the empty state tell the truth.
     const total = rows.length + (o.toggles || []).reduce((n, t) => n + (t.held ? t.held() : 0), 0);
     $('tbody').innerHTML = drawn.map((r) => `<tr data-key="${escHtml(keyOf(r))}"${o.rowCls && o.rowCls(r) ? ` class="${escHtml(o.rowCls(r))}"` : ''}>` +
-      (sel ? `<td class="pt-sel pc-lead"><input type="checkbox" data-pt-pick${picked(r) ? ' checked' : ''} aria-label="Select"></td>` : '') +
+      (sel ? `<td class="pt-sel pc-lead pick-cell"><input type="checkbox" autocomplete="off" data-pt-pick${picked(r) ? ' checked' : ''} aria-label="Select"></td>` : '') +
       o.cols.map((c) => `<td class="${c.cls || ''}">${c.cell(r)}</td>`).join('') + '</tr>').join('')
       || `<tr><td colspan="${span}">${total ? '<div class="empty-state"><b>Nothing matches</b><span>Clear the search, a chip or a filter.</span></div>'
         : (o.empty || '')}</td></tr>`;
@@ -110,6 +115,7 @@ function createPlainTable(o) {
       const live = new Set(rows.map(keyOf));
       st.picked.forEach((k) => { if (!live.has(k)) st.picked.delete(k); });
       const n = st.picked.size;
+      picks.save(Array.from(st.picked));
       $('[data-pt-bulk]').hidden = !n;
       // A ticked row a search or a filter hides is still acted on, so the bar says so.
       const shownKeys = new Set(list.map(keyOf));

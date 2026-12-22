@@ -176,7 +176,9 @@ class FilterRegistryTests(unittest.TestCase):
         block = tpl[tpl.index('id="gd-filter-chips"'):
                     tpl.index('<div class="list-bar-r">')]
         self.assertNotIn('<select', block)
-        self.assertEqual(block.count('data-menu'), 1)
+        # + Filter, and the Saved menu beside it (dev/changelog/2199).
+        self.assertEqual(block.count('data-menu'), 2)
+        self.assertIn('id="gd-saved-chip"', block)
 
     def test_the_filter_tooltip_names_what_the_list_can_now_be_narrowed_by(self):
         """UI text describing behavior is part of the change surface - a tooltip listing
@@ -382,7 +384,8 @@ class ReviewMembersTargetTests(unittest.TestCase):
     def test_the_button_carries_which_banner_asked(self):
         js = _read('static/js/group-detail.js')
         banners = js[js.index('function renderBanners()'):js.index('function reviewMembers(')]
-        self.assertIn('data-act="review-members" data-review="format"', banners)
+        # The format banner is gone (dev/changelog/2199); the EPG one still asks.
+        self.assertNotIn('data-review="format"', banners)
         self.assertIn('data-act="review-members" data-review="epg"', banners)
         self.assertIn("reviewMembers(el && el.dataset.review)", js)
 
@@ -398,23 +401,15 @@ class ReviewMembersTargetTests(unittest.TestCase):
         would read as the mismatch - and would also hide members the banner just counted,
         which is the behavior this button exists to stop."""
         fn = self._fn()
-        self.assertIn("epgValues().filter(o => o.v !== EPG_NONE).map(o => o.v)", fn)
+        self.assertIn("epgValues().filter(o => o.v !== EPG_NONE).forEach(o => filterBar.toggle('epg', o.v))", fn)
 
-    def test_a_named_id_narrows_to_that_one_and_an_empty_string_is_the_no_id_bucket(self):
-        """The per-id links are the "filter to a specific EPG id" half. `dataset.epg` is ''
-        on the no-id link, which is an answer and not an absent argument - collapsing the
-        two would send that link to the all-ids case."""
-        js = _read('static/js/group-detail.js')
-        fn = self._fn()
-        self.assertIn('epgId === undefined', fn)
-        self.assertIn('[epgId ? epgKey(epgId) : EPG_NONE]', fn)
-        self.assertIn("case 'review-epg': reviewMembers('epg', el.dataset.epg)", js)
-
-    def test_every_id_in_the_banner_is_its_own_link(self):
+    def test_the_banner_no_longer_lists_every_id(self):
+        """The notice says how many members disagree and offers Review members; the ids are
+        in the EPG id column it turns on, not a list in the notice (dev/changelog/2199)."""
         js = _read('static/js/group-detail.js')
         banners = js[js.index('function renderBanners()'):js.index('function reviewMembers(')]
-        self.assertIn('data-act="review-epg" data-epg="${escHtml(e.epg_channel_id)}"', banners)
-        self.assertIn('data-act="review-epg" data-epg=""', banners)
+        self.assertNotIn('review-epg', js)
+        self.assertNotIn('gd-epg-list', banners)
 
     def test_the_epg_target_reveals_the_column_it_filtered_on(self):
         """A chip reading "EPG id: x" over a table with no EPG id column names the answer

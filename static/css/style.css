@@ -29,8 +29,8 @@
   /* surfaces */
   --bg0: #0a1120;          /* the page background */
   --bg-side: #0d1628;      /* the sidebar, the phone's bars and sheets */
-  --bg1: #121c31;          /* a card, a dialog, a popover */
-  --bg2: #172340;          /* a band, a field, a tile or row inside a card, a menu */
+  --bg1: #121c31;          /* a card */
+  --bg2: #172340;          /* a band, a field, a tile or row inside a card */
   --bg3: #1b2a4b;          /* hover on a row or a button */
   --border: #2c3d63;       /* a control's edge, a band's top edge */
   --border-soft: #22304f;  /* a card's edge, a row's divider */
@@ -40,6 +40,13 @@
   --logo-tile: #e9eef7;    /* the light tile under a channel or league logo */
   --on-logo-tile: #23304a; /* a sport's icon on that tile, in a league mark with no badge */
   --tooltip-bg: #050a14;   /* a tooltip and a toast */
+  /* Anything that opens over a page - a dialog or phone sheet, a menu, a popover, a top bar
+     chip's list, Search's box menu and floating selection bar, the side panel - is drawn on
+     its own surface and edge, so it never reads as one more card of the page under it. Every
+     theme works both out from its own colors (app/themes.py::lift(), dev/changelog/2195). */
+  --bg-over: #1b2d52;
+  --over-edge: #3460ad;
+  --scrim: rgba(0,0,0,.65); /* behind a dialog, a phone sheet, a chip's list on a phone */
   /* Dark or light: what a date or time field's native picker is drawn as. Every theme sets it
      (app/themes.py); it is not the page's own color-scheme, so navy's scrollbars and menus stay
      as they are. */
@@ -351,6 +358,21 @@ textarea.form-control { resize: vertical; }
    nothing else may write them (dev/changelog/352). */
 body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: hidden; }
 
+/* ── What opens over a page (dev/changelog/2195) ──────────────────────
+   Each of these draws itself on --bg-over with an --over-edge (its own rule says so). Inside
+   one, the card shade is the surface itself and the band and hover shades step up from it, so a
+   field, a band or a hovered row reads against the surface as it reads against a card. Search
+   and the guide's popovers (channel-search.css, guide.css) are in the list because they open
+   over the page the same way. */
+.modal-panel, .side-panel, .pop-panel, .menu, .sugg, .sel-float-bar, .guide-pop, .saved-search-dropdown {
+  --bg1: var(--bg-over);
+  --bg2: color-mix(in srgb, var(--bg-over), var(--text) 6%);
+  --bg3: color-mix(in srgb, var(--bg-over), var(--text) 11%);
+}
+/* A chip's list has no dialog behind it, so on a phone, where it is a sheet, it brings its own
+   scrim (static/js/nav-alerts.js shows it with the list); a tap on it closes the list. */
+.pop-scrim { display: none; }
+
 /* ── Modal (base rules; mobile override below reuses these) ─────────── */
 .modal {
   position: fixed;
@@ -365,7 +387,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.65);
+  background: var(--scrim);
 }
 
 /* ── Remove-Duplicates modal (shared; built by static/js/dup-modal.js) ─ */
@@ -428,6 +450,9 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
 .notice-banner-body { flex: 1; min-width: 200px; }
 .notice-banner-title { font-weight: 600; }
 .notice-banner-sub { font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px; }
+/* A notice's buttons, more than one: on the right, beside the words, wrapping under them on a
+   narrow card and staying on the right there too (dev/changelog/2199). */
+.notice-banner-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .notice-banner-warn {
   border-color: rgba(var(--warn-rgb), .45);
   background: var(--warn-soft);
@@ -869,7 +894,7 @@ body.scroll-locked { position: fixed; left: 0; right: 0; width: 100%; overflow: 
    sheet from the bottom on a phone. One element, filled by static/js/nav-alerts.js. */
 .pop-panel {
   position: fixed; z-index: 190; width: min(420px, calc(100vw - 16px)); max-height: calc(100vh - var(--topbar-h) - 24px);
-  overflow-y: auto; background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius);
+  overflow-y: auto; background: var(--bg-over); border: 1px solid var(--over-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-pop);
 }
 .pop-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px 10px; }
@@ -1131,7 +1156,7 @@ html.wide { --page-max: none; }
 .menu-wrap { position: relative; }
 .menu {
   position: absolute; top: calc(100% + 5px); right: 0; min-width: 190px; padding: 6px;
-  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-over); border: 1px solid var(--over-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-pop); display: none; z-index: 160; text-align: left;
   /* A kebab sits in a table's last cell, which is often `.tbl .num` (monospace, tabular
      figures); the menu inherits from it unless it says otherwise (dev/docs/BUGS.md 2026-11-27). */
@@ -1143,7 +1168,7 @@ html.wide { --page-max: none; }
   font: inherit; font-size: var(--fs-lg); cursor: pointer; background: none; border: none; text-align: left;
   white-space: nowrap;
 }
-.menu a:hover, .menu button.menu-item:hover { background: var(--bg3); text-decoration: none; }
+.menu a:hover, .menu button.menu-item:hover { background: var(--accent-soft); text-decoration: none; }
 /* Greyed but still clickable - e.g. "Run now" on a job run_job_now() doesn't support yet
    (dev/changelog/613). Muted rather than a true disabled attribute, so a click can still
    explain why instead of doing nothing. */
@@ -1552,16 +1577,16 @@ details.notice-fold > summary > strong { flex: 1; min-width: 0; }
 .nf-more .icon { transition: transform .15s; }
 details.notice-fold[open] .nf-more .icon { transform: rotate(180deg); }
 details.notice-fold > .nf-body { margin-top: 6px; }
+/* The Delete missing channels dialog's body (missing-modal.js): one gap between its parts,
+   since the reset leaves a paragraph, a list and a notice touching (dev/changelog/2202). */
+.mm-stack { display: flex; flex-direction: column; gap: 12px; }
+.mm-stack > .notice, .mm-stack > .confirm-list { margin: 0; }
+.mm-stack > .confirm-list { padding-left: 1.2rem; margin-left: 0; }
 .rec-block-list { margin: 0.4rem 0 0 1.1rem; font-size: var(--fs-md); }
 .rec-block-list li { margin-bottom: 2px; }
-/* The explainer above the warning-banner stack (DESIGN-channel-groups-model.md §16), and
-   the row of buttons under a banner's body. Shown once for the whole stack, never per
-   banner - #gd-banner-explainer is its only caller. */
+/* The explainer above the warning-banner stack (DESIGN-channel-groups-model.md §16). Shown
+   once for the whole stack, never per banner - #gd-banner-explainer is its only caller. */
 .gd-bannote { margin-bottom: 10px; opacity: .85; }
-.gd-ban-acts { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
-/* The EPG-id breakdown inside the mismatched-EPG banner. */
-.gd-epg-list { margin: 6px 0 0; padding-left: 1.1rem; font-size: var(--fs-sm); }
-.gd-epg-list li { margin-top: 2px; }
 /* The EPG id in a member row. Clamped on the span rather than on the <td>, because a
    sortable column's <th> carries `sortable` instead of a `gd-c-*` class and a width put on
    one end only is the coupled-value defect the CSS rules already name. The full id is on
@@ -2262,7 +2287,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 /* ── Modal anatomy (DESIGN.md 3.12; built by util.js buildModal) ───── */
 .modal-panel {
   position: relative; z-index: 1; width: 100%; max-width: 820px; max-height: 90vh;
-  background: var(--bg1); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-over); border: 1px solid var(--over-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-dialog); display: flex; flex-direction: column;
 }
 /* The one narrower width (design/standard.md 4.3): a confirm (util.js::confirmModal) or
@@ -2561,6 +2586,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   /* A chip's list is a sheet from the bottom, over the tab bar. */
   .pop-panel { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 80vh;
     border-radius: var(--radius) var(--radius) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .pop-scrim:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 189; background: var(--scrim); }
 
   /* Field row (DESIGN.md 15.5 item 2): the row stacks and the control goes LAST -
      a control above its own description reads as belonging to the row above it.
@@ -2685,6 +2711,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .gd-open-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 12px; }
 .gd-open-parts { gap: 18px; margin: 2px 0 12px; }
 .gd-open-part { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
+.gd-pc-pickcell { display: inline-block; padding: 6px 4px 6px 0; }
 .gd-pc-pick { display: none; margin: 0 10px 0 0; width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
 /* ── The card's foot (design/standard.md 4.7): a line of text or a button, and a link to more. ── */
 .card-foot {
@@ -2695,6 +2722,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .gd-pager .gd-pg-size { width: auto; }
 .gd-pg-lbl { font-size: var(--fs-sm); color: var(--text-muted); }
 .card-foot-link { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--accent-hover); font-weight: 500; }
+
+/* A list's tick cell (util.js, dev/changelog/2198): a click anywhere in it ticks the row and a
+   shift-click ticks a range, so it reads as one target and a shift-click selects no text. */
+.pick-cell { cursor: pointer; user-select: none; -webkit-user-select: none; }
 
 /* ── The bulk bar (design/standard.md 4.13): what is ticked and what can be done to all of it,
    in the accent's tint with an accent edge, above the list in its card. It floats at the top of
@@ -2908,7 +2939,7 @@ th.gd-c-part { text-align: center; }
 .gd-name-link:hover { color: var(--accent-text); }
 .gd-best { font-size: var(--fs-base); line-height: 1; color: var(--warn); }
 .gd-flags { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
-.gd-flags .badge { font-size: var(--fs-2xs); padding: 1px 7px; }
+.gd-flags .badge { font-size: var(--fs-2xs); padding: 3px 7px 2px; line-height: 1.1; }
 .gd-note { font-size: var(--fs-2xs); color: var(--text-faint); }
 .gd-shot { width: 52px; height: 30px; border-radius: var(--radius-sm); border: 1px solid var(--border); object-fit: cover; display: inline-block; cursor: zoom-in; }
 .gd-shot-none {
@@ -3854,7 +3885,7 @@ th.gd-c-part { text-align: center; }
 .side-panel {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 150; width: 360px;
   display: flex; flex-direction: column;
-  background: var(--bg1); border-left: 1px solid var(--border); box-shadow: var(--shadow-pop);
+  background: var(--bg-over); border-left: 1px solid var(--over-edge); box-shadow: var(--shadow-pop);
 }
 .side-panel[hidden] { display: none; }
 .side-panel:focus { outline: none; }

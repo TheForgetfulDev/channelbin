@@ -99,13 +99,16 @@
 /* At least the box's width, and wider than the box when there is room: with the rail and
    the sidebar both open the box measured 456px at 1280, which left the suggestions pane
    148px - the typed text drew as "e.." and every channel name drew as nothing
-   (dev/changelog/1290). 640px is what gives that pane room for a name and its hint.
+   (dev/changelog/1290). 640px is what gives that pane room for a name and its hint, and
+   Search in, the menu's main job, takes 420px of it beside them (dev/changelog/2197).
    sizeSugg() caps it at the viewport, so the extra width never pushes past the window. */
 .sugg { display: none; position: absolute; z-index: 320; top: calc(100% + 5px); left: 0;
-  min-width: 100%; width: 640px; box-sizing: border-box;
-  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius);
+  min-width: 100%; width: 780px; box-sizing: border-box;
+  background: var(--bg-over); border: 1px solid var(--over-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-pop); padding: 6px; max-height: 400px; overflow-y: auto; }
 .sugg.show { display: block; }
+/* The logo's cell opens nothing (the name does), so it does not wear the row's pointer. */
+.a-logocell { cursor: default; }
 .sugg .sgroup { font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint);
   padding: 7px 8px 4px; font-weight: 600; }
 .sitem { display: flex; align-items: center; gap: 9px; padding: 6px 9px; border-radius: var(--radius-sm);
@@ -133,11 +136,11 @@
 /* Two PANES, not a scope section stacked over the suggestions: two panes make
    the menu as tall as the taller one instead of as tall as both put together
    (dev/changelog/389). The syntax footer stays outside the grid, full width. */
-.sugg-2col { display: grid; grid-template-columns: 268px 1fr; gap: 0 26px; }
+.sugg-2col { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 0 22px; }
 .sugg-main { min-width: 0; }
 /* `align-self: start` is what makes `sticky` mean anything here - a stretched
    grid item is already the full row height and has nowhere to stick to. */
-.sugg-scope { position: sticky; top: -6px; align-self: start; z-index: 1; background: var(--bg2);
+.sugg-scope { position: sticky; top: -6px; align-self: start; z-index: 1; background: var(--bg1);
   border-right: 1px solid var(--border); padding: 2px 20px 4px 3px; }
 .sugg-scope .sgroup { padding: 1px 0 4px; display: flex; align-items: center; gap: 6px; }
 .sugg-scope .scnt {
@@ -155,7 +158,7 @@
 /* Padding, not margin: .prow:hover paints a background that must run the full
    width of the pane. */
 .sugg-scope .prow { padding: 2px 2px 2px 14px; font-size: var(--fs-md); min-width: 0; }
-.sugg-scope .prow .pv { min-width: 0; }
+.sugg-scope .prow .pv { min-width: 0; white-space: nowrap; }
 /* The gutter between a field name and its example, plus the derived EXAMPLE
    column title, are what stop the example reading as a value you are enabling
    (dev/changelog/391). .pv is flex:1 so a long name ellipsises INTO the gutter
@@ -398,6 +401,8 @@
 /* How many rows this option is hiding right now, on the control itself. */
 .st-tog .st-n { margin-left: auto; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-faint); }
 .st-tog.on .st-n { color: var(--accent-text); }
+/* The option a count under the search box opened Filters at (dev/changelog/2196). */
+.st-tog.st-picked { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--accent-soft); }
 .rail .rcard.st-card { margin-top: 2px; }
 .rail .rcard.st-card h4 .scnt { margin-left: 6px; }
 
@@ -504,6 +509,9 @@
   overflow-x: hidden;
 }
 .arow { border-bottom: 1px solid var(--border-soft); cursor: pointer; }
+/* The tick cell runs the row's whole height, so a click above or below the box ticks rather
+   than opening the channel (dev/changelog/2198). */
+.arow > .pick-cell { align-self: stretch; display: flex; align-items: center; }
 .arow:hover { background: var(--bg3); }
 .arow.in-guide { background: rgba(var(--ok-rgb),.06); }
 .arow.in-guide:hover { background: rgba(var(--ok-rgb),.12); }
@@ -583,7 +591,7 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
 .sel-float-bar {
   display: none; gap: .5rem; flex-wrap: wrap; align-items: center;
   position: sticky; bottom: 16px; z-index: 130;
-  background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-over); border: 1px solid var(--over-edge); border-radius: var(--radius);
   box-shadow: var(--shadow-pop); padding: 10px 14px; margin: 10px 0;
 }
 .sel-float-bar.show { display: flex; }

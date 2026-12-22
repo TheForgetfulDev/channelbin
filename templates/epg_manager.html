@@ -152,7 +152,9 @@
 {% endcall %}
 
 <div id="em-main" data-running="{{ '1' if running else '0' }}">
-  <div id="em-root"><p class="text-faint">Loading...</p></div>
+  {#- data-pick-list: the page redraws everything under it on a tick, so a shift-click range
+      (util.js) is anchored here rather than on a table that is replaced (dev/changelog/2198). #}
+  <div id="em-root" data-pick-list><p class="text-faint">Loading...</p></div>
 </div>
 <script type="application/json" id="em-boot">{{ boot | tojson }}</script>
 {% endblock %}
