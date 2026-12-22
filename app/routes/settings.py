@@ -13,7 +13,7 @@ from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from flask import (Blueprint, render_template, request, redirect, url_for, flash,
                    jsonify, send_file, current_app, session)
 
-from .. import db, health_bands, output_feed, public_listener
+from .. import db, health_bands, nav, output_feed, public_listener, themes
 from ..config import (load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
                       _load_config_file, config_write_lock, load_for_edit, changed_from_default,
@@ -313,6 +313,9 @@ def _render_settings(yaml_text=None, yaml_problems=None):
         page_size_options=[(n, str(n)) for n in PAGE_SIZE_OPTIONS],
         page_size_value=configured_page_size(unmasked_cfg),
         timezone_options=timezone_options,
+        # The Default: lines of Display's two rows that are no config.yaml setting.
+        default_theme_name=themes.SYSTEM_NAME,
+        default_tab_names=nav.slot_names(nav.tab_choice(None)),
         feed_has_login=output_feed.has_login(),
         feed_held_seats_lines=[f'{a}: {n}' for a, n in sorted(
             output_feed.held_seats_map(

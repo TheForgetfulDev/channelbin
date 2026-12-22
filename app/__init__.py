@@ -463,7 +463,7 @@ def create_app(config_overrides=None, start_scheduler=True):
     from . import nav as _nav
     app.jinja_env.globals['NAV'] = SimpleNamespace(
         groups=_nav.GROUPS, get_started=_nav.GET_STARTED, home=_nav.HOME,
-        tabbar=_nav.tabbar(), trail=_nav.trail,
+        tabbar=_nav.tabbar, tab_boot=_nav.tab_boot, slot_names=_nav.slot_names, trail=_nav.trail,
         WHEN_SETUP_LEFT=_nav.WHEN_SETUP_LEFT, WHEN_REPLACEMENTS=_nav.WHEN_REPLACEMENTS)
 
     from . import seat_moves as _seat_moves
@@ -526,17 +526,22 @@ def create_app(config_overrides=None, start_scheduler=True):
         # nav_collapsed is three states: None (never chosen) lets base.html fold the sidebar
         # under 1280 wide by itself (design/standard.md §5.1); True or False is the person's
         # own choice and wins at every width.
-        def _bool_pref(key):
+        def _json_pref(key):
             row = db.session.get(UserPref, key)
             try:
-                value = json.loads(row.value) if row and row.value else None
+                return json.loads(row.value) if row and row.value else None
             except ValueError:
                 logging.getLogger(__name__).warning(
                     'User pref %r is not valid JSON - treated as never set.', key)
                 return None
+
+        def _bool_pref(key):
+            value = _json_pref(key)
             return bool(value) if value is not None else None
         nav_collapsed = _bool_pref('nav_collapsed')
         wide_mode = bool(_bool_pref('wide_mode'))
+        # The phone's tab bar, server-side for the same reason: a script never swaps it in.
+        nav_tab_slots = _nav.tab_choice(_json_pref(_nav.TAB_PREF))
         # The person's theme, written into <head> right after style.css so the first paint is
         # already in its colors (app/themes.py). One primary-key read; the CSS is cached.
         from . import themes as _themes
@@ -563,6 +568,7 @@ def create_app(config_overrides=None, start_scheduler=True):
             'nav_stats': nav_stats,
             'nav_collapsed': nav_collapsed,
             'wide_mode': wide_mode,
+            'nav_tab_slots': nav_tab_slots,
             'theme_css': theme_css,
             # From current_app.config, not a DB query - no per-request I/O added.
             'auth_enabled': bool((current_app.config.get('AUTH') or {}).get('enabled')),

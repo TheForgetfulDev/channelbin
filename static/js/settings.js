@@ -24,6 +24,9 @@
   // Every row, control and section head is rendered once and never replaced, so each is
   // looked up here once: applyFilters() runs on every keystroke and save, and a
   // document-wide lookup per row per run is what it used to cost.
+  // A row that is a setting: one in config.yaml, or a choice kept for the person (data-pref).
+  const SETTING = '.frow[data-path], .frow[data-pref]';
+  const BASIC_SETTING = '.frow[data-path]:not([data-tier="advanced"]), .frow[data-pref]:not([data-tier="advanced"])';
   const SECTIONS = $$('.sec-card').map((el) => ({
     id: el.dataset.sec,
     title: el.dataset.secTitle,
@@ -37,8 +40,8 @@
     rows: $$('.frow', el),
     cnt: $('[data-cnt]', el),
     more: $('[data-more]', el),
-    total: $$('.frow[data-path]', el).length,
-    basic: $$('.frow[data-path]:not([data-tier="advanced"])', el).length,
+    total: $$(SETTING, el).length,
+    basic: $$(BASIC_SETTING, el).length,
   }));
   // Every field, whatever the view: search reaches all of them, so the search box and
   // the hit chip count all of them.
@@ -566,11 +569,12 @@
         row.classList.toggle('off', !on);
         row.classList.toggle('hit', filtering && on);
         if (on) visible++;
-        if (on && row.dataset.path) {
+        const setting = row.matches(SETTING);
+        if (on && setting) {
           hits++;
           if (filtering && !inView(row)) crossTier++;
         }
-        if (!on && !filtering && row.dataset.path) hiddenByView++;
+        if (!on && !filtering && setting) hiddenByView++;
       });
       // The password and API-key forms filter as units, never by the query. They hold no
       // value a default could describe, so the changed filter hides them.
@@ -662,7 +666,8 @@
     // disagreeing.
     let verdict = '';
     if (filtering && total === 0 && surfaces.length === 0) {
-      const what = !q ? 'No setting on this page is changed from its default.'
+      // Theme and Phone tabs carry no changed mark, so the sentence speaks for config.yaml.
+      const what = !q ? 'No setting in config.yaml is changed from its default.'
         : onlyChanged ? `Nothing changed from its default matches "${escHtml(state.q)}".`
           : `Nothing matches "${escHtml(state.q)}".`;
       const hint = !q ? '' : onlyChanged ? 'Try fewer words, or turn off Changed from default.'

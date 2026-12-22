@@ -100,6 +100,11 @@ class _CardParser(HTMLParser):
             self._group[1] += data.strip()
 
 
+# The rows kept for the person rather than in config.yaml (data-pref): they have no path, and
+# count as settings in every "N of M".
+PREF_SETTINGS = ('theme', 'phone_tabs')
+
+
 def page_cards(html):
     """The Settings page as {card id: [[group id, heading, [row paths]]]}."""
     parser = _CardParser()
