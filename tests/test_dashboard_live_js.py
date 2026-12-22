@@ -84,6 +84,12 @@ def _scenarios(ids):
         'stale_swap': {'watch': [live], 'servePage': True, 'gapMs': 20, 'frames': [
             _frame(live, CAPTURE_COMPLETE, {'status': REC_STATUS_CONCATENATING})
             for _ in range(4)]},
+        # The status chip beside Home's title: hidden while updates flow, shown only once they
+        # have been down a while (the harness shortens the page's timers to a few ms).
+        'chip_healthy': {'steps': ['open', 'wait']},
+        'chip_never_opens': {'steps': ['wait']},
+        'chip_drops_and_returns': {'steps': ['open', 'error', 'wait', 'open']},
+        'chip_drops_then_first_opens_late': {'steps': ['error', 'wait']},
         'stats_repeat': {'watch': [live], 'frames': [
             _frame(live, 'STATS_SNAPSHOT', {'status': REC_STATUS_IN_PROGRESS,
                                             'elapsed_seconds': 10, 'remaining_seconds': 50,
@@ -226,6 +232,47 @@ class StaleSwapTests(_Base, unittest.TestCase):
 
     def test_the_badge_still_says_what_sse_said(self):
         self.assertEqual(self.row('live')['text'], 'Joining')
+
+
+class StatusChipTests(_Base, unittest.TestCase):
+    """Home's chip in the page header said Live whenever the page was fine, on an app full of live
+    TV. It now stays hidden while updates flow and appears only after they have been down a few
+    seconds (dev/changelog/2173)."""
+    SCENARIO = 'chip_healthy'
+
+    def test_the_chip_is_hidden_in_the_server_render(self):
+        self.assertTrue(self.obs['chip'][0]['hidden'])
+
+    def test_a_page_whose_stream_opens_never_shows_the_chip(self):
+        self.assertTrue(all(c['hidden'] for c in self.obs['chip']), self.obs['chip'])
+
+
+class StatusChipNeverOpensTests(_Base, unittest.TestCase):
+    SCENARIO = 'chip_never_opens'
+
+    def test_a_stream_that_never_opens_says_connecting_after_the_delay(self):
+        self.assertTrue(self.obs['chip'][0]['hidden'], 'nothing is said while it is still opening')
+        self.assertFalse(self.obs['chip'][-1]['hidden'])
+        self.assertEqual(self.obs['chip'][-1]['text'], 'Connecting')
+
+
+class StatusChipDropTests(_Base, unittest.TestCase):
+    SCENARIO = 'chip_drops_and_returns'
+
+    def test_a_dropped_stream_shows_reconnecting_after_the_delay_and_hides_when_it_returns(self):
+        chip = self.obs['chip']          # start, open, error, wait, open
+        self.assertTrue(chip[2]['hidden'], 'a drop is not said at once')
+        self.assertFalse(chip[3]['hidden'])
+        self.assertEqual(chip[3]['text'], 'Reconnecting')
+        self.assertIn('b-warn', chip[3]['cls'])
+        self.assertTrue(chip[4]['hidden'], 'the chip goes the moment the stream is back')
+
+
+class StatusChipErrorBeforeFirstOpenTests(_Base, unittest.TestCase):
+    SCENARIO = 'chip_drops_then_first_opens_late'
+
+    def test_a_failure_before_the_first_open_replaces_the_pending_connecting(self):
+        self.assertEqual(self.obs['chip'][-1]['text'], 'Reconnecting')
 
 
 class StatsRepeatTests(_Base, unittest.TestCase):

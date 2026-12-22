@@ -1376,10 +1376,11 @@ async function ruleErrandScenario() {
 
 /* ── 5b. The one bulk guide action, and the three answers a selection can give ──
    `in_guide` is per-channel, so a selection can hold both answers at once. The action is
-   one button that becomes Add or Remove, and DISABLES on a mixed selection while saying
-   why (dev/changelog/792). Nothing about that is reachable from Python: the label, the
-   disabled flag and the note are all written by updateSelectionUI over a Map that lives
-   only in the page. */
+   one button that becomes Add or Remove. On a mixed selection it adds the channels that are
+   not in the guide, behind a dialog that says how many it leaves alone (dev/changelog/2176;
+   it disabled itself there before, dev/changelog/792). Nothing about that is reachable from
+   Python: the label, the disabled flag and the dialog are all written by the page over a Map
+   that lives only in the page. */
 async function guideActionScenario() {
   const c = boot();
   await c.settle();
@@ -1397,7 +1398,8 @@ async function guideActionScenario() {
   const read = () => ({
     label: c.$('#sel-add').textContent.trim(),
     disabled: !!c.$('#sel-add').disabled,
-    note: c.$('#sel-guide-note').textContent.trim(),
+    note_element: !!c.$('#sel-guide-note'),
+    bar_note: c.$('#sel-note').textContent.trim(),
     // Which of the bar's own buttons are drawn as the lead (dev/changelog/1290).
     primaries: c.$$('#sel-bar > button.btn-primary').map((b) => b.id),
   });
@@ -1427,6 +1429,29 @@ async function guideActionScenario() {
   obs.toasts_after_remove = c.toasts.slice();
   // Kept, not cleared - undoing an accidental bulk remove has to be one click.
   obs.selection_survives_remove = c.$('#sel-bar').classList.contains('show');
+  // The rows were redrawn by the remove, so the out-of-guide box is found again and ticked to
+  // make the selection mixed once more. The action on it asks first and names what it leaves alone; Cancel adds
+  // nothing, Add posts only the channel that is not in the guide.
+  await tick(boxFor((v) => !v), true);
+  const dialog = () => c.$$('.modal').find((m) => (m.querySelector('.modal-head h2') || {}).textContent === 'Add to your guide') || null;
+  const addPosts = () => c.posts().filter((p) => /\/add(\?|$)/.test(p.url));
+  const before = addPosts().length;
+  c.click(c.$('#sel-add'));
+  await c.wait(30);
+  const asked = dialog();
+  obs.mixed_dialog = {
+    shown: !!asked,
+    text: asked ? asked.querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim() : '',
+    confirm: asked ? asked.querySelector('.modal-foot .btn-primary').textContent.trim() : '',
+    posts_before_answer: addPosts().length - before,
+  };
+  if (asked) { c.click(asked.querySelector('.modal-foot .btn:not(.btn-primary)')); await c.wait(30); }
+  obs.mixed_after_cancel = addPosts().length - before;
+  c.click(c.$('#sel-add'));
+  await c.wait(30);
+  const again = dialog();
+  if (again) { c.click(again.querySelector('.modal-foot .btn-primary')); await c.wait(60); }
+  obs.mixed_after_add = addPosts().length - before;
 
   /* NO ROW CARRIES A GUIDE CONTROL at this width any more (dev/changelog/860) - not a
      channel row, and not a group row either. The checkbox plus this bar is the one path,

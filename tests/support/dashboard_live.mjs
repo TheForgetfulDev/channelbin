@@ -16,7 +16,9 @@
    argv: <fixture dir> <repo root>. The fixture dir holds page.html and scenarios.json:
    {name: {frames: [{recording_id, event, data}], watch: [recording ids],
            servePage?: answer the re-render with page.html itself instead of nothing,
-           gapMs?: settle this long after each frame}}. */
+           gapMs?: settle this long after each frame,
+           steps?: ['open' | 'error' | 'wait', ...] played on the newest stream after the
+                   frames; the status chip beside the title is read after each one}}. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
@@ -25,7 +27,7 @@ const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const SCENARIOS = JSON.parse(fs.readFileSync(`${DIR}/scenarios.json`, 'utf8'));
 const JS = ['util.js', 'dashboard.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-async function run({ frames, watch, servePage = false, gapMs = 0 }) {
+async function run({ frames = [], watch = [], servePage = false, gapMs = 0, steps = [] }) {
   const errors = [];
   let reloads = 0;
   let refreshes = 0;
@@ -55,11 +57,14 @@ async function run({ frames, watch, servePage = false, gapMs = 0 }) {
       };
       w.EventSource = class {
         constructor(url) { this.url = url; sources.push(this); }
-        close() {}
+        close() { this.closed = true; }
       };
       w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
       const realSetTimeout = w.setTimeout.bind(w);
-      w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, Math.min(ms || 0, 2), ...args);
+      // Any 3000 ms timer keeps a visible gap, so a scenario can read the status chip before its
+      // delay (dashboard.js's STATUS_DELAY_MS) and after it. The health poll's 3-second turn is
+      // the other one, and it now runs every 80 ms instead of every 2; every other timer runs at once.
+      w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 3000 ? 80 : Math.min(ms || 0, 2), ...args);
     },
   });
   const { window } = dom;
@@ -72,13 +77,31 @@ async function run({ frames, watch, servePage = false, gapMs = 0 }) {
     el.textContent = src;
     document.body.appendChild(el);
   });
-  document.dispatchEvent(new window.Event('DOMContentLoaded'));
+  // jsdom fires DOMContentLoaded itself once the markup is parsed; waiting for it runs
+  // initDashboard() once, as a browser does (a manual dispatch as well ran it twice).
+  await new Promise((r) => window.setTimeout(r, 0));
 
   const stream = sources.find((s) => s.url === '/api/stream');
   if (!stream) throw new Error(`dashboard.js opened no /api/stream EventSource (${errors.join(' | ')})`);
   for (const f of frames) {
     stream.onmessage({ data: JSON.stringify(f) });
     if (gapMs) await new Promise((r) => setTimeout(r, gapMs));
+  }
+  // The chip is read right after each step, and 'wait' lets the page's shortened timers run.
+  const chip = [];
+  const readChip = () => {
+    const el = document.getElementById('sse-status');
+    return { hidden: el.hidden, text: el.textContent.trim(), cls: el.className };
+  };
+  chip.push(readChip());
+  for (const step of steps) {
+    // A step reaches every /api/stream source the page holds open (one, since the page now
+    // initializes once); a stream that errored is closed and not asked again.
+    const live = sources.filter((x) => x.url === '/api/stream' && !x.closed);
+    if (step === 'open') live.forEach((x) => x.onopen());
+    else if (step === 'error') live.forEach((x) => { x.closed = true; x.onerror(); });
+    else await new Promise((r) => setTimeout(r, 200));
+    chip.push(readChip());
   }
   await new Promise((r) => setTimeout(r, 60));
 
@@ -95,7 +118,7 @@ async function run({ frames, watch, servePage = false, gapMs = 0 }) {
   // Counted rather than flagged, so a re-render asked for on every repeated frame shows up
   // as more than one. Unless a scenario sets servePage, the stubbed page matches no region,
   // so a swap changes nothing and every badge read below is what SSE wrote.
-  return { errors, reloads, refreshes, rows };
+  return { errors, reloads, refreshes, rows, chip };
 }
 
 const out = {};

@@ -105,6 +105,14 @@ class PageChromeTests(_Base):
         self.assertIn('<div class="page-head">', self.html)
         self.assertNotIn('class="page-header"', self.html)
 
+    def test_the_title_carries_no_line_describing_what_tags_are(self):
+        """The line under the title called a tag a name for the markers providers put in
+        titles, which is not what tags are for; the About says it correctly (dev/docs/BUGS.md
+        2026-12-22)."""
+        head = self.html.split('<h1>Tags</h1>')[1].split('</div>')[0]
+        self.assertNotIn('page-lede', head)
+        self.assertNotIn('Names for the markers', self.html)
+
     def test_page_has_exactly_one_h1_and_the_count_is_on_the_card(self):
         h1s = re.findall(r'<h1[^>]*>(.*?)</h1>', self.html, re.S)
         self.assertEqual(h1s, ['Tags'])

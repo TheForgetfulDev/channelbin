@@ -296,6 +296,35 @@ class RefillAndEscapeTests(_Base, unittest.TestCase):
         self.assertFalse(self.obs['afterSecond']['panelOpen'])
 
 
+class OutsideClickTests(_Base, unittest.TestCase):
+    """A click in an empty place left the chooser's panel open, where a dialog closes on its
+    backdrop. The panel is still live beside the page (DESIGN.md 3.19), so a click on another
+    program refills it (dev/changelog/2175)."""
+    SCENARIO = 'outside_click'
+
+    def test_a_click_inside_the_panel_keeps_it_open(self):
+        self.assertTrue(self.obs['afterInside']['panelOpen'])
+
+    def test_a_click_on_another_program_refills_the_one_panel(self):
+        self.assertEqual(self.obs['afterOtherProgram'],
+                         {'panelOpen': True, 'count': 1, 'title': 'Late Show'})
+
+    def test_the_end_of_a_drag_that_began_inside_the_panel_does_not_close_it(self):
+        """Selecting text to copy and letting go past the panel's edge aims the click at the
+        common ancestor of the two ends, which is outside the panel."""
+        self.assertTrue(self.obs['afterDragOut']['panelOpen'])
+
+    def test_a_click_inside_a_dialog_over_the_panel_does_not_close_it(self):
+        self.assertTrue(self.obs['afterClickInDialog']['panelOpen'])
+
+    def test_a_click_in_an_empty_place_closes_it(self):
+        self.assertFalse(self.obs['afterBlank']['panelOpen'])
+
+    def test_a_panel_that_did_not_ask_stays_open(self):
+        """Search's rail panel keeps the page beside it live."""
+        self.assertEqual(self.obs['plainPanel'], {'panelOpen': True, 'title': 'Rail'})
+
+
 class SingleChannelTests(_Base, unittest.TestCase):
     """The channel page's What's on card is already that channel's page."""
     SCENARIO = 'single_channel'

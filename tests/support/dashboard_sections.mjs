@@ -308,6 +308,36 @@ await record('one_poll_chain', async (start) => {
   };
 });
 
+/* ── A stop and a start inside the poll's own delay never leave two chains ─ */
+// The poll asks again 3 seconds after each answer. This holds those turns instead of squashing
+// them, so the scenario can stop and start the widget while one is waiting and then let every
+// held turn run, which is exactly the overlap a real 3 seconds allows.
+await record('stop_then_start', async (start) => {
+  const c = start('checking');
+  await c.settle(40);
+  const realClear = c.window.clearTimeout.bind(c.window);
+  const realSet = c.window.setTimeout;
+  const held = new Map();
+  let n = 0;
+  c.window.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 3000) return realSet(fn, ms, ...args);
+    n += 1;
+    held.set(-n, fn);
+    return -n;
+  };
+  c.window.clearTimeout = (id) => { if (held.has(id)) held.delete(id); else realClear(id); };
+  await c.settle(30);                       // the running chain parks its next turn in `held`
+  const waiting = held.size;
+  c.run.inFlight = 0; c.run.peak = 0; c.run.hold = true;
+  c.window.stopHealthCheckWidget();
+  c.window.startHealthCheckWidget();        // asks at once and parks that request
+  const left = [...held.values()];
+  held.clear();
+  left.forEach((fn) => fn());               // every turn the stop did not take with it
+  await c.settle(30);
+  return { errors: c.errors, waiting, chains: c.run.peak, left: left.length };
+});
+
 /* ── A second run starts before the poll noticed the first ended ─────── */
 await record('run_changes', async (start) => {
   const c = start('checking');

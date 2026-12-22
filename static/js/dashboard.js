@@ -111,18 +111,36 @@ function handleStatus(rid, d) {
   requestRefresh('recordings');
 }
 
+// How long the updates have to be down before the status chip in the page header says so. A healthy page, and
+// a page still opening its first stream, show nothing.
+const STATUS_DELAY_MS = 3000;
+
 function connect() {
   const statusEl = document.getElementById('sse-status');
+  let downTimer = null;
   const setStatus = (cls, html, tip) => {
     if (!statusEl) return;
     statusEl.className = `badge tip-plain ${cls}`;
     statusEl.innerHTML = html;
     statusEl.setAttribute('data-tip', tip);
   };
+  // The chip appears once the stream has been down STATUS_DELAY_MS, and goes the moment it opens.
+  // A later failure replaces a pending "Connecting" with what is true now.
+  const showDownSoon = (cls, html, tip) => {
+    if (!statusEl) return;
+    if (downTimer !== null) clearTimeout(downTimer);
+    downTimer = setTimeout(() => {
+      downTimer = null;
+      setStatus(cls, html, tip);
+      statusEl.hidden = false;
+    }, STATUS_DELAY_MS);
+  };
+  const connectingTip = 'Connecting to the live updates.\nThis page updates itself as things happen once they start.';
+  showDownSoon('b-abort', 'Connecting', connectingTip);
   connectSSE('/api/stream', {
     onOpen() {
-      setStatus('b-done', '<span class="pulse"></span>Live',
-        'This page updates itself as things happen.');
+      if (downTimer !== null) { clearTimeout(downTimer); downTimer = null; }
+      if (statusEl) statusEl.hidden = true;
     },
     onMessage(e) {
       let msg;
@@ -144,7 +162,7 @@ function connect() {
       handleStatus(rid, d);
     },
     onError() {
-      setStatus('b-warn', 'Reconnecting',
+      showDownSoon('b-warn', 'Reconnecting',
         'The live updates stopped.\nNumbers on this page may be out of date until they come back.');
     },
   });
@@ -166,9 +184,18 @@ function connect() {
 let _hcRunStartedAt = null;
 let _hcPolling = false;
 let _hcElapsedTimer = null;
+let _hcPollTimer = null;
+
+// The only way the poll asks again, so a stop can take the waiting turn with it: a turn left
+// behind would, after a stop and a start inside its delay, run beside the new chain.
+function scheduleHealthPoll(ms) {
+  if (_hcPollTimer !== null) clearTimeout(_hcPollTimer);
+  _hcPollTimer = setTimeout(() => { _hcPollTimer = null; pollHealthCheck(); }, ms);
+}
 
 function stopHealthCheckWidget() {
   _hcPolling = false;
+  if (_hcPollTimer !== null) { clearTimeout(_hcPollTimer); _hcPollTimer = null; }
   if (_hcElapsedTimer !== null) { clearInterval(_hcElapsedTimer); _hcElapsedTimer = null; }
   _hcRunStartedAt = null;
 }
@@ -216,9 +243,9 @@ function pollHealthCheck() {
       setEl('hc-eta', data.eta_seconds != null ? `~${fmtDur(data.eta_seconds, false)} left` : '');
       _hcRunStartedAt = data.run_started_at;
 
-      setTimeout(pollHealthCheck, 3000);
+      scheduleHealthPoll(3000);
     })
-    .catch(() => setTimeout(pollHealthCheck, 5000));
+    .catch(() => scheduleHealthPoll(5000));
 }
 
 function startHealthCheckWidget() {
@@ -503,9 +530,13 @@ function renderTimeline() {
   const ticks = [];
   const grid = [];
   const nowPx = tlPx(now);
-  const first = new Date(TL.start);
-  first.setMinutes(0, 0, 0);
-  for (let t = first.getTime() + HOUR; t < TL.end; t += HOUR) {
+  // The hour is the display zone's, never the browser's: cut at the browser's hour, a zone a
+  // half hour off it would read ":30" on every tick.
+  const clock = {};
+  tzFormatter({ minute: '2-digit', second: '2-digit' }).formatToParts(new Date(TL.start))
+    .forEach(({ type, value }) => { clock[type] = value; });
+  const first = TL.start - ((+clock.minute * 60 + +clock.second) * 1000 + (TL.start % 1000));
+  for (let t = first + HOUR; t < TL.end; t += HOUR) {
     const px = tlPx(t);
     grid.push(`<i style="left:${px.toFixed(1)}px"></i>`);
     if (Math.abs(px - nowPx) < 30) continue;

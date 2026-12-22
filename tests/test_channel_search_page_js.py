@@ -1138,9 +1138,10 @@ class BulkGuideActionTests(_PageJs, unittest.TestCase):
 
     It used to read "+ Add selected to guide" for every selection, including one made
     entirely of channels that already had their own guide row - an offer to do nothing.
-    The shipped shape: ONE action that becomes Add or Remove, and disables on a
-    mixed selection while saying why. Two always-visible buttons and an Add that quietly
-    applied to only half the selection were both rejected.
+    The shipped shape: ONE action that becomes Add or Remove. On a mixed selection it adds
+    the channels not yet in the guide behind a dialog that says how many it leaves alone
+    (dev/changelog/2176; it disabled itself there until then). Two always-visible buttons
+    were rejected.
     """
 
     SCENARIO = 'guide_action'
@@ -1154,27 +1155,46 @@ class BulkGuideActionTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['only_not_in_guide']['label'],
                          '+ Add selected to guide (1)')
         self.assertFalse(self.obs['only_not_in_guide']['disabled'])
-        self.assertEqual(self.obs['only_not_in_guide']['note'], '')
 
     def test_a_selection_already_in_the_guide_offers_remove(self):
         """Remove, not Delete: the channel keeps everything except its guide row."""
         self.assertEqual(self.obs['only_in_guide']['label'],
                          'Remove selected from guide (1)')
         self.assertFalse(self.obs['only_in_guide']['disabled'])
-        self.assertEqual(self.obs['only_in_guide']['note'], '')
 
-    def test_a_mixed_selection_disables_the_action_and_says_why(self):
-        """Going inert with no explanation was rejected in the same ruling - a disabled
-        control that does not say why is a dead end."""
-        self.assertTrue(self.obs['mixed']['disabled'])
-        note = self.obs['mixed']['note']
-        self.assertIn('already have their own guide row', note)
-        self.assertIn('all in, or all out', note)
+    def test_a_mixed_selection_still_offers_add_and_counts_what_it_will_add(self):
+        """It used to disable itself with no reason on the button (dev/changelog/792); now it
+        adds the channels not yet in the guide, so the count is theirs and not the whole
+        selection's (dev/changelog/2176)."""
+        self.assertFalse(self.obs['mixed']['disabled'])
+        self.assertEqual(self.obs['mixed']['label'], '+ Add selected to guide (1)')
 
-    def test_the_note_is_empty_in_every_state_that_is_not_mixed(self):
-        """Server-rendered initial state must equal the "nothing active" state: the note
-        is empty markup and JS only ever fills it in."""
-        self.assertEqual(self.obs['nothing_selected']['note'], '')
+    def test_adding_asks_first_and_says_how_many_it_leaves_alone(self):
+        """Add or Cancel (dev/changelog/2176), so nobody adds by accident while learning."""
+        d = self.obs['mixed_dialog']
+        self.assertTrue(d['shown'])
+        self.assertEqual(d['confirm'], 'Add')
+        self.assertIn('Add 1 channel to your guide.', d['text'])
+        self.assertIn('1 channel already in your guide is left as it is', d['text'])
+        self.assertEqual(d['posts_before_answer'], 0, 'nothing is added until Add is pressed')
+
+    def test_cancel_adds_nothing_and_add_posts_only_the_channel_not_in_the_guide(self):
+        self.assertEqual(self.obs['mixed_after_cancel'], 0)
+        self.assertEqual(self.obs['mixed_after_add'], 1)
+
+    def test_no_note_element_is_left_on_the_bar_for_the_old_mixed_message(self):
+        self.assertFalse(self.obs['mixed']['note_element'])
+
+    def test_the_bar_does_not_say_group_rows_are_not_selectable(self):
+        """Off the bar (dev/changelog/2176); a group row's own tooltip still says it. The
+        selection is made with group rows on screen, so the old sentence would be there."""
+        self.assertGreater(self.obs['group_rows_on_screen'], 0)
+        self.assertEqual(self.obs['mixed']['bar_note'], '')
+        self.assertEqual(self.obs['only_not_in_guide']['bar_note'], '')
+
+    def test_the_note_is_empty_in_every_state(self):
+        """Server-rendered initial state must equal the "nothing active" state."""
+        self.assertEqual(self.obs['nothing_selected']['bar_note'], '')
         self.assertFalse(self.obs['nothing_selected']['disabled'])
 
     def test_removing_posts_the_whole_selection_in_one_request(self):
@@ -1198,10 +1218,11 @@ class BulkGuideActionTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['bar_button_order'][0], 'sel-add')
         self.assertEqual(self.obs['only_not_in_guide']['primaries'], ['sel-add'])
 
-    def test_remove_and_the_mixed_case_are_not_drawn_as_the_lead(self):
-        """Primary styling says "this is what you came for", which a removal is not."""
+    def test_remove_is_not_drawn_as_the_lead_and_a_mixed_add_is(self):
+        """Primary styling says "this is what you came for", which a removal is not; a mixed
+        selection adds, so it leads like any other add."""
         self.assertEqual(self.obs['only_in_guide']['primaries'], [])
-        self.assertEqual(self.obs['mixed']['primaries'], [])
+        self.assertEqual(self.obs['mixed']['primaries'], ['sel-add'])
 
     def test_no_row_carries_a_guide_control_at_this_width(self):
         """dev/changelog/860: the checkbox plus this bar is the ONE path to the guide from

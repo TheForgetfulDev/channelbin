@@ -171,7 +171,10 @@ function saveLayout() {
   jsonFetch(`/api/user-prefs/${key}`, {
     method: 'POST',
     body: JSON.stringify({ value: LAYOUT }),
-  }).catch(() => {});
+  }).catch((err) => {
+    showToast(`The layout was not saved: ${(err && err.message) || 'try again'}. The next time the page loads it goes back to the one that was.`,
+      { type: 'error' });
+  });
 }
 
 // Sort is Layout state now, so the two are written together rather than the sort control
@@ -565,6 +568,9 @@ document.addEventListener('guide:shown', () => {
   updateReadout();
 });
 
+// True from the first failed grid fetch until the next good one (see the .catch below).
+let _gridFailing = false;
+
 function fetchAndRender() {
   // No-op on pages that embed only the search/record modals, not the guide grid
   // (recording detail) - their GUIDE_CONFIG has no epgUrl and initWindow() never ran.
@@ -587,6 +593,7 @@ function fetchAndRender() {
     })
     .then(data => {
       if (request !== _gridRequest) return;
+      _gridFailing = false;
       // The schedules card keeps the whole payload and shows the rows its own controls pick;
       // channelData is always exactly what is on screen, so every consumer below agrees.
       channelData = EMBED === 'schedules' ? schedLoad(data) : (data.channels || []);
@@ -604,6 +611,14 @@ function fetchAndRender() {
     })
     .catch(err => {
       console.error('EPG fetch failed:', err);
+      // Said once per run of failures, so a server that stays down does not toast every five
+      // minutes; the next good load ends the run (_gridFailing in the .then above).
+      if (request !== _gridRequest || _gridFailing) return;
+      _gridFailing = true;
+      showToast(isInitial
+        ? 'The program listings could not be loaded. They are tried again in a few minutes; reload the page to try now.'
+        : 'The program listings could not be refreshed, so what is shown may be out of date. They are tried again in a few minutes.',
+        { type: 'error', durationMs: 10000 });
     });
 }
 
@@ -3461,7 +3476,9 @@ function saveSearch(query, saveBtn, onSaved) {
       }
       if (onSaved) onSaved();
     })
-    .catch(() => {});
+    .catch((err) => {
+      showToast(`That search was not saved: ${(err && err.message) || 'try again'}.`, { type: 'error' });
+    });
 }
 
 function deleteSavedSearch(id, onDeleted) {
@@ -3470,7 +3487,9 @@ function deleteSavedSearch(id, onDeleted) {
       savedSearches = savedSearches.filter(s => s.id !== id);
       if (onDeleted) onDeleted();
     })
-    .catch(() => {});
+    .catch((err) => {
+      showToast(`That saved search was not deleted: ${(err && err.message) || 'try again'}.`, { type: 'error' });
+    });
 }
 
 function updateSaveButtonVisibility(inputEl, saveBtn) {
