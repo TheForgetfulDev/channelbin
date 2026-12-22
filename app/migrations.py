@@ -207,6 +207,10 @@ _BF_SPORTS_MATCH_CHANNELS = 'm183.sports_match_channels'
 #: Which accounts are really curated lists: found once, at the upgrade, by
 #: app/lineup_conversion.py::find_at_upgrade(), which registers a conversion for each.
 _BF_LIST_ACCOUNTS = 'm187.list_accounts'
+#: Discharged by event_channels.backfill_before_game() from create_app(): which tests already
+#: on record were failures of an event or team channel before its game is asked of models that
+#: do not exist here (dev/changelog/2203).
+_BF_BEFORE_GAME_TESTS = 'm194.before_game_tests'
 #: The matches as migration 183 found them, keyed on a channel row, kept until that backfill
 #: has read them.
 SPORTS_MATCHES_BEFORE_183 = 'sports_matches_m183'
@@ -6378,6 +6382,22 @@ _M193_REPAIRS = (
 )
 
 
+def _m194_tests_not_counted(conn, cur):
+    """channel_tests.not_counted + not_counted_event_id: a test kept out of the health score
+    from the start, and the game it came before (dev/changelog/2203). Which tests on record
+    were such failures is asked of models that do not exist here, so the step registers that
+    question as an obligation, first, and event_channels.backfill_before_game() answers it
+    once, from create_app(). Guarded, so the step re-runs from the top."""
+    if not cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_tests'").fetchone():
+        return
+    _register_backfill(conn, cur, _BF_BEFORE_GAME_TESTS)
+    for name, ddl in (('not_counted', 'VARCHAR(16)'), ('not_counted_event_id', 'INTEGER')):
+        if not _has_column(cur, 'channel_tests', name):
+            cur.execute(f'ALTER TABLE channel_tests ADD COLUMN {name} {ddl}')
+    conn.commit()
+
+
 def _m193_rows_naming_gone_channels(conn, cur):
     """History rows that still name a channels.id no channel has (dev/changelog/2147). A
     channel's delete has cleared its id from these columns since dev/changelog/1569 and
@@ -6987,6 +7007,8 @@ SCHEMA_MIGRATIONS = [
           'archive of past programs', _m192_channel_catchup),
     (193, 'history rows naming a channel id no channel has lose the id',
      _m193_rows_naming_gone_channels),
+    (194, 'channel_tests.not_counted + not_counted_event_id: a failure of an event or team '
+          'channel before its game is kept out of the health score', _m194_tests_not_counted),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -947,10 +947,13 @@ def _build_group_timeline(group):
                            if src else None),
         })
 
+    from ..event_channels import game_words
+    before_game = game_words(tests)
     for t in tests:
         src = names.get(t.channel_id) or ge_names.get(t.channel_id)
         entries.append({
             'kind': 'test', 'ts': t.test_started_at, 'obj': t,
+            'before_game': before_game.get(t.id),
             'source': src,
             'source_url': (url_for('channels.channel_detail', channel_id=t.channel_id)
                            if src else None),

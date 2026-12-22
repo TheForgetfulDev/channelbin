@@ -1080,6 +1080,14 @@ SCOPE_ACCOUNT     = 'account'
 SCOPE_UNCONFIRMED = 'unconfirmed'
 SCOPE_STATUSES = (SCOPE_STREAM, SCOPE_ACCOUNT, SCOPE_UNCONFIRMED)
 
+# ChannelTest.not_counted: why a finished test was kept out of the health score from the start,
+# decided when it finished and stored, never re-derived (dev/changelog/2203). NULL is a test
+# that counts as any other. BEFORE_GAME is an event or team channel that was not on yet before
+# its listed game (app/event_channels.py). A different thing from a person's rollback, which is
+# a ChannelHealthExclusion row.
+TEST_NOT_COUNTED_BEFORE_GAME = 'before_game'
+TEST_NOT_COUNTED_REASONS = (TEST_NOT_COUNTED_BEFORE_GAME,)
+
 # What one check of a listed host found (app/host_checks.py, dev/changelog/1674). A full check
 # looks the name up, connects to the stream port and sends one plain request with no login in
 # it; a lookup-only check (the scheduled default) does the first step only. RESOLVES is a
@@ -3686,6 +3694,12 @@ class ChannelTest(db.Model):
     login_name           = db.Column(db.String(100))
     host                 = db.Column(db.String(255))
     counted_on_lineup_id = db.Column(db.Integer)
+    # A TEST_NOT_COUNTED_* reason when the test was kept out of the score, and for
+    # BEFORE_GAME the game it came before (a sports_events id, no foreign key: the game is
+    # pruned before the test). Read by health_recompute's ledger and streak, so a replay keeps
+    # it out too (dev/changelog/2203).
+    not_counted          = db.Column(db.String(16))
+    not_counted_event_id = db.Column(db.Integer)
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time
     lifetime_score_after = db.Column(db.Integer)  # snapshot of Channel.health_score immediately after this test was folded in
     quality_breakdown    = db.Column(db.Text)      # JSON: per-penalty math behind quality_score

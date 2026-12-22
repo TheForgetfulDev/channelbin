@@ -370,44 +370,68 @@ def apply_test_health_observation(app, test_id: int, signals=None):
         from . import db
         from .config import load_config
         from .database import ChannelTest, Channel, TEST_STATUS_FAILED, TEST_STATUS_COMPLETED
-
-        test = db.session.get(ChannelTest, test_id)
-        if test is None:
-            return
-        cfg = load_config()
-        result = score_test_quality(test, cfg)
-        if result is None:
-            return
-        quality, quality_breakdown = result
-
-        channel = db.session.get(Channel, test.channel_id)
-        if channel is None:
-            return
+        from .event_channels import game_before, leave_out
         from .stream_outcome import classify, scope_of, stored_outcome
-        scope = scope_of(classify(test, signals) if signals is not None else stored_outcome(test))
-        copies = stream_copies(channel, scope)
+        cfg = load_config()
 
-        # Consecutive-failure streak (dev/changelog/478) - a signal distinct from the
-        # score blended below, see channel_groups.is_streaking / channel_failing_reason.
-        # CANCELLED already returned above (score_test_quality excludes it), so this only
-        # ever sees FAILED (increment) or COMPLETED (reset) - the streak is neither
-        # extended nor broken by a test that wasn't the channel's fault.
-        # The streak follows the scope: `copies` is empty unless this is the stream's fact.
-        for row in [channel] + copies:
-            if test.status == TEST_STATUS_FAILED:
-                row.consecutive_test_failures = (row.consecutive_test_failures or 0) + 1
-            elif test.status == TEST_STATUS_COMPLETED:
-                row.consecutive_test_failures = 0
+        # The whole read-modify-write is one retried unit, re-reading the rows inside it
+        # (CLAUDE.md commit discipline): nothing in it has a side effect outside the database.
+        @retry_on_locked()
+        def _observe_and_commit():
+            test = db.session.get(ChannelTest, test_id)
+            if test is None:
+                return None
+            result = score_test_quality(test, cfg)
+            if result is None:
+                return None
+            quality, quality_breakdown = result
 
-        weight = observation_weight(test.duration_seconds, cfg)
-        new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
-            channel, quality, test.test_started_at, weight, cfg, scope, copies=copies)
-        test.scope = scope
-        test.quality_score = quality
-        test.lifetime_score_after = round(new_score)
-        test.quality_breakdown = json.dumps(quality_breakdown)
-        test.blend_breakdown = json.dumps(blend_breakdown)
-        db.session.commit()
+            channel = db.session.get(Channel, test.channel_id)
+            if channel is None:
+                return None
+            outcome = classify(test, signals) if signals is not None else stored_outcome(test)
+            scope = scope_of(outcome)
+
+            # An event or team channel that was not on yet before its game: the test stays on
+            # its history, says why, and moves neither the score nor the streak
+            # (dev/changelog/2203).
+            event_id = game_before(test, channel, outcome)
+            if event_id is not None:
+                leave_out(test, event_id)
+                test.scope = scope
+                db.session.commit()
+                return channel.id, event_id
+
+            copies = stream_copies(channel, scope)
+
+            # Consecutive-failure streak (dev/changelog/478) - a signal distinct from the
+            # score blended below, see channel_groups.is_streaking / channel_failing_reason.
+            # CANCELLED already returned above (score_test_quality excludes it), so this only
+            # ever sees FAILED (increment) or COMPLETED (reset) - the streak is neither
+            # extended nor broken by a test that wasn't the channel's fault.
+            # The streak follows the scope: `copies` is empty unless this is the stream's fact.
+            for row in [channel] + copies:
+                if test.status == TEST_STATUS_FAILED:
+                    row.consecutive_test_failures = (row.consecutive_test_failures or 0) + 1
+                elif test.status == TEST_STATUS_COMPLETED:
+                    row.consecutive_test_failures = 0
+
+            weight = observation_weight(test.duration_seconds, cfg)
+            new_score, new_count, new_updated_at, blend_breakdown = blend_observation(
+                channel, quality, test.test_started_at, weight, cfg, scope, copies=copies)
+            test.scope = scope
+            test.quality_score = quality
+            test.lifetime_score_after = round(new_score)
+            test.quality_breakdown = json.dumps(quality_breakdown)
+            test.blend_breakdown = json.dumps(blend_breakdown)
+            db.session.commit()
+            return None
+
+        left_out = _observe_and_commit()
+        if left_out is not None:
+            log.info('Health score: channel %d\'s failed test %d came before its game (event %d) '
+                     'on an event or team channel and does not count', left_out[0], test_id,
+                     left_out[1])
 
 
 class FailoverObservation(NamedTuple):
