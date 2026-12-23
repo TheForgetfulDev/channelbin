@@ -14,9 +14,10 @@ committed. They are listed in a section of their own; a link whose target is gon
 import logging
 import os
 import re
+import socket
 from datetime import datetime
 
-from flask import Blueprint, abort, render_template_string, send_from_directory
+from flask import Blueprint, Response, abort, render_template_string, request, send_from_directory
 
 from ..config import resolve_app_path
 
@@ -200,8 +201,36 @@ def _in_progress():
     return found
 
 
+# The nav strip's empty LAN_HOST, filled in with this box's own address when it is served.
+_LAN_HOST_LINE = "const LAN_HOST = '';"
+
+
+def _own_lan_address():
+    """This box's address on the network the request came from: the source address of the
+    route back to the requester (a datagram connect() sends nothing). None for a request from
+    this box itself, or when there is no such route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((request.remote_addr, 9))
+            address = sock.getsockname()[0]
+    except (OSError, TypeError, ValueError) as exc:
+        log.warning('Mockups: no address of this box for the nav strip (%s): %s', request.remote_addr, exc)
+        return None
+    return None if address.startswith('127.') else address
+
+
 @mockups_bp.route('/mockups/<path:filename>')
 def file(filename):
+    if filename == _DEVNAV:
+        try:
+            with open(os.path.join(MOCKUPS_DIR, _DEVNAV), encoding='utf-8') as fh:
+                text = fh.read()
+        except FileNotFoundError:
+            abort(404)
+        address = _own_lan_address()
+        if address:
+            text = text.replace(_LAN_HOST_LINE, f"const LAN_HOST = '{address}';")
+        return Response(text, mimetype='text/javascript', headers={'Cache-Control': 'no-cache'})
     # send_from_directory rejects path traversal, so the <path:> converter is safe and
     # still resolves the relative assets the mockups reference (logo png, mock*.js).
     return send_from_directory(MOCKUPS_DIR, filename)
