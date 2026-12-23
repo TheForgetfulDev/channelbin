@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}{{ collection.name }} - Channel collections - ChannelBin{% endblock %}
+{% block trail_name %}{{ collection.name }}{% endblock %}
+
+{#  One channel collection (mockup 111, DESIGN-collections.md D11, D17, dev/changelog/2260): its
+    head with what is done to the collection itself, then three tabs. Channels is the table
+    alone, History has a tab of its own, and Settings holds What fills it and its Health check.
+    Every value comes from channel_collections_view.detail_context(); the Channels table, which
+    is the phone's cards too (.pcard), is drawn by static/js/channel-collection.js from the boot
+    block. A change saves, then the regions with ids are swapped for the server's render. #}
+
+{% block content %}
+{% set c = collection %}
+{% set tab = request.args.get('tab') if request.args.get('tab') in ('history', 'settings') else 'channels' %}
+{% set mark %}{{ m.icon_tile('collection', 'violet' if c.by_search else 'blue') }}{% endset %}
+{% call m.page_head(c.name, back=(url_for('channel_collections.collections_page'), 'Channel collections'), id='cl-head', mark=mark, lede=lead) %}
+  {% if check and check.state == 'running' %}
+  <button class="btn" data-act="check-stop">{{ icon('stop') }} Stop</button>
+  {% elif check and check.state == 'stuck' %}
+  <button class="btn" data-act="check-force-cancel">Force cancel</button>
+  {% elif check %}
+  <button class="btn{{ '' if check.estimate.count else ' disabled' }}" data-act="check-start"{% if not check.estimate.count %} aria-disabled="true" data-why="There is no channel for it to check: it holds none with health checks switched on."{% endif %}>{{ icon('test') }} Test now</button>
+  {% endif %}
+  <a class="btn" href="{{ fills.add_url }}">{{ icon('add') }} Add channels</a>
+  <span class="menu-wrap"><button class="btn btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      <button class="menu-item" data-act="rename">Rename</button>
+      <button class="menu-item" data-act="add-group">Add a channel group...</button>
+      <button class="menu-item" data-act="delete-date">{{ 'Change its delete date' if c.delete_at else 'Set a delete date' }}</button>
+      <div class="sep"></div>
+      <button class="menu-item danger" data-act="delete">Delete channel collection</button>
+    </div></span>
+  {% call m.page_about('Channel collection') %}
+  <p>A channel collection is a set of channels you want to act on together. They do not have to be the same channel.</p>
+  <ul>
+    <li>Channels lists every channel it holds, then the ones you left out and the ones its search no longer finds. A channel's menu leaves it out or puts it back. One that no longer matches keeps its row, so it comes back by itself if it matches again.</li>
+    <li>A channel's Health check switch says whether this collection's health check tests it. Off, the channel stays in the collection and the check skips it. Another health check that holds the channel still tests it.</li>
+    <li>What a row says about a channel's score, picture and last check comes from its latest check, whichever health check ran it. A channel several of your accounts carry is tested once.</li>
+    <li>History lists every run of the search that changed something, and every change you made by hand. A count opens Search Channels on exactly those channels.</li>
+    <li>Settings says what fills it and when its health check runs. ChannelBin runs the search again after every account sync and guide import, and every hour.</li>
+  </ul>
+  {% endcall %}
+{% endcall %}
+
+{#- The state the collection is in, under its head and above its tabs (design/standard.md 3.1). #}
+<div class="oc-notes" id="cl-bar">
+  {% if fills.error %}
+  <div class="notice notice-warn"><div><strong>Its search could not be run, so nothing joined or left.</strong> {{ fills.error }}. Every channel stays where it was. Use Edit search on the Settings tab to save a search that works.</div></div>
+  {% elif fills.by_search and fills.lines is none %}
+  <div class="notice notice-warn"><div><strong>Its saved search can no longer be read.</strong> Every channel stays where it was. Use Edit search on the Settings tab to save a new one.</div></div>
+  {% endif %}
+  {% if fills.missing %}
+  <div class="notice notice-warn"><div><strong>{{ fills.missing }}</strong> A name that is gone finds nothing, so channels it was the reason for have left the channel collection.</div></div>
+  {% endif %}
+  {% if fills.waiting %}
+  <div class="notice notice-info"><div><strong>Waiting to refresh: {{ fills.waiting }} is running.</strong> The channel collection is brought up to date by itself when that finishes. Until then it holds what it held.</div></div>
+  {% endif %}
+  {% if c.delete_at %}
+  <div class="notice notice-info"><div><strong>Deletes {{ c.delete_at }}.</strong> This channel collection and its health check are deleted then. Its channels stay in ChannelBin.<div class="notice-btns"><button class="btn btn-sm" data-act="delete-date">Change</button><button class="btn btn-sm" data-act="delete-date-clear">Keep it</button></div></div></div>
+  {% endif %}
+</div>
+
+<nav class="tabs" id="cl-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'channels' }}" data-tab="channels" role="tab">Channels <span class="count">{{ counts.held }}</span></button>
+  <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab">History{% if history.total %} <span class="count">{{ history.total }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
+
+<div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
+  {% if has_items %}
+  <section class="card band-list" id="cl-card">
+    <div class="card-head">
+      <h2>{{ m.icon_tile('channel', 'blue') }}Channels <span class="cnt" id="cl-count">{{ boot['items'] | length }}</span></h2>
+      <div class="card-head-actions list-bar-cols">
+        <span class="menu-wrap">
+          <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
+          <div class="menu" id="cl-colmenu">
+            <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
+            <div class="pop-note">Saved to the server - follows you across browsers. The same for every channel collection.</div>
+          </div>
+        </span>
+      </div>
+      <p class="card-note" id="cl-note">{{ counts.held }} in it
+        {%- if counts.left_out %}, {{ counts.left_out }} left out by you{% endif %}
+        {%- if counts.no_match %}, {{ counts.no_match }} its search no longer finds{% endif %}.
+        {%- if counts.check_off %} {{ counts.check_off }} {{ 'has' if counts.check_off == 1 else 'have' }} the Health check switch off.{% endif %}</p>
+    </div>
+    <div class="toolbar list-bar">
+      <input class="search" id="cl-q" type="search" placeholder="Find a channel" aria-label="Find a channel">
+      <div class="chips" id="cl-chips">
+        <div class="menu-wrap">
+          <button class="chip chip-add" id="cl-filter-add" type="button" data-menu data-tip="Filter.&#10;Narrow the list by status, what it is or how it got here. Each filter you add becomes a chip: click it to change it, or its x to remove it.">{{ icon('add') }} Filter</button>
+          <div class="menu pop-left" id="cl-fmenu"></div>
+        </div>
+      </div>
+      <div class="list-bar-r">
+        <div class="menu-wrap">
+          <button type="button" class="btn btn-sm sort-btn" id="cl-sort-btn" data-menu>Sort</button>
+          <div class="menu" id="cl-sort-menu"></div>
+        </div>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table class="tbl pcard cards-under-900 gd-table" id="cl-table"><thead id="cl-thead"></thead><tbody id="cl-tbody"></tbody></table>
+    </div>
+    <div id="cl-more"></div>
+    <div class="card-foot" id="cl-foot" hidden><span id="cl-shown"></span></div>
+  </section>
+  {% else %}
+  <section class="card">
+    <div class="card-head"><h2>{{ m.icon_tile('channel', 'blue') }}Channels</h2></div>
+    <div class="empty-state">{{ m.icon_tile('collection', 'violet') }}<strong>Nothing is in it yet</strong>
+      <span>{% if fills.by_search %}Its search has not found a channel yet. Channels join by themselves when it does.{% else %}Open Search to fill it: save a whole search to keep it filled, or tick channels to add only those.{% endif %}</span>
+      <a class="btn btn-primary" href="{{ fills.add_url }}">Search {{ icon('forward') }}</a></div>
+  </section>
+  {% endif %}
+</div>
+
+<div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
+  <section class="card band-list" id="cl-history">
+    <div class="card-head"><h2>{{ m.icon_tile('time', 'teal') }}History <span class="cnt">{{ history.total }}</span></h2>
+      <p class="card-note">What joined and left, and why. Newest first, kept for {{ history.keep_days }} days.</p></div>
+    {% if history.lines %}
+    <ul class="act-list">
+      {% for ln in history.lines %}
+      <li class="act-row hist-row" data-change="{{ ln.id }}">
+        <div class="row-main">
+          <div class="row-name">{% for n in ln.counts %}{% if not loop.first %} · {% endif %}<a href="{{ n.url }}">{{ n.text }}</a>{% endfor %}</div>
+          {% if ln.why %}<div class="row-sub">{{ ln.why }}</div>{% endif %}
+          <div class="hist-rows" data-hist-rows hidden></div>
+        </div>
+        <span class="act-when">{{ ln.when }}</span>
+        <button type="button" class="btn btn-sm btn-icon hist-btn" data-act="hist-open" aria-expanded="false" aria-label="Show the channels of this change">{{ icon('expand') }}</button>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if history.total > history.lines | length %}<div class="card-foot"><span>The newest {{ history.lines | length }} of {{ history.total }} are shown.</span></div>{% endif %}
+    {% else %}
+    <div class="empty-state">{{ m.icon_tile('time', 'teal') }}<strong>Nothing has joined or left yet</strong>
+      <span>Every time something joins or leaves, a line here says what, with a link to those channels.</span></div>
+    {% endif %}
+  </section>
+</div>
+
+<div data-tab-panel="settings"{{ ' hidden' if tab != 'settings' }}>
+  <div class="gd-sections gd-grid oc-grid">
+    <section class="card oc-small" id="cl-fills">
+      <div class="card-head"><h2>{{ m.icon_tile('search', 'violet') }}What fills it</h2></div>
+      <div class="card-body">
+        <div class="statlist rl-search-lines">
+          {% if fills.by_search %}
+          {% if fills.lines is not none %}
+          {% for ln in fills.lines %}
+          <div class="srow"><span class="sk">{{ ln.label }}</span><span class="sv">
+            {%- if ln.neg %}not {% endif -%}
+            {%- for v in ln['values'] %}{% if not loop.first %} or {% endif %}{{ v.text }}{% if v.gone %} <span class="gone">(no longer exists)</span>{% endif %}{% endfor -%}
+          </span></div>
+          {% endfor %}
+          <div class="srow"><span class="sk">Channel groups</span><span class="sv">
+            {%- if fills.shows_members %}<span class="tip-plain" data-tip="Its search has &quot;Show group members as their own rows&quot; on, so a channel in a group is listed by itself.">Only the ones you add</span>
+            {%- else %}<span class="tip-plain" data-tip="A channel in a group that has no TV Guide row of its own is listed as its group, and checked through the channel the group would play from. Its search has &quot;Show group members as their own rows&quot; off.">Listed as one channel each</span>{% endif -%}
+          </span></div>
+          {% else %}
+          <div class="srow"><span class="sk">Search</span><span class="sv"><span class="gone">Its search can no longer be read</span></span></div>
+          {% endif %}
+          {% else %}
+          <div class="srow"><span class="sk">Search</span><span class="sv">None. It holds only what you add by hand.</span></div>
+          {% endif %}
+          <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if counts.by_hand %}{{ counts.by_hand }}. {% else %}None. {% endif %}A channel or a channel group you add stays whatever the search finds.</span></div>
+          <div class="srow"><span class="sk">Left out by hand</span><span class="sv">{% if counts.left_out %}{{ counts.left_out }}. {% else %}None. {% endif %}Leave one out from its row's menu and it stays out.</span></div>
+        </div>
+        <p class="card-note">
+          {%- if fills.found is not none %}The search finds {{ fills.found }} channel{{ '' if fills.found == 1 else 's' }} right now.
+          {%- if fills.hidden %} <a href="{{ fills.hidden_url }}">{{ fills.hidden }} more {{ 'is a hidden channel' if fills.hidden == 1 else 'are hidden channels' }}</a>, which a search never brings in.{% endif %}
+          {% endif %}
+          {%- if not fills.by_search %}Nothing fills it by itself. A channel leaves only when you take it out or it leaves every one of your accounts.{% endif %}
+          {%- if fills.refreshed %} Last brought up to date {{ fills.refreshed }}{{ ', ' ~ fills.trigger if fills.trigger else '' }}.{% endif %}</p>
+      </div>
+      <div class="card-foot">
+        {% if fills.by_search %}
+        <button class="btn btn-sm" data-act="refresh">{{ icon('refresh') }} Run the search now</button>
+        <a class="btn btn-sm" href="{{ fills.edit_url }}">Edit search</a>
+        <button class="btn btn-sm" data-act="search-clear">Stop filling it by a search</button>
+        <a class="card-foot-link" href="{{ fills.open_url }}">Open search {{ icon('forward') }}</a>
+        {% else %}
+        <a class="btn btn-sm" href="{{ fills.add_url }}">Add channels</a>
+        <a class="btn btn-sm" href="{{ fills.add_url }}">Let a search fill it</a>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="card oc-small" id="cl-check"{% if check and check.state == 'running' %} data-running="1"{% endif %}>
+      <div class="card-head"><h2>{{ m.icon_tile('health-check', 'green') }}Health check</h2></div>
+      <div class="card-body">
+        {% if check %}
+        {{ m.check_waiting(check.waiting) }}
+        {% set st = check.state %}
+        {% set s = check.schedule %}
+        {% set e = check.estimate %}
+        <div class="statlist rl-search-lines">
+          <div class="srow"><span class="sk">Schedule</span><span class="sv">{{ s.label }}{% if s.next_run_et %}, next run {{ s.next_run_et }}{% endif %}</span></div>
+          <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
+          {% if st == 'running' and check.progress %}
+          <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.channel %}, on {{ check.progress.channel }}{% endif %}</span></div>
+          {% elif st == 'stuck' %}
+          <div class="srow"><span class="sk">Running now</span><span class="sv">Marked as running, but nothing is running it. Force cancel lets it run again.</span></div>
+          {% endif %}
+          <div class="srow"><span class="sk">Last run</span><span class="sv">{% if check.last_run %}{{ check.last_run }}{% else %}It has not run yet{% endif %}{% if check.last_full and check.last_full != check.last_run %}. Last full pass in the maintenance window {{ check.last_full }}{% endif %}</span></div>
+        </div>
+        <p class="card-note">
+          {%- if s.mode == 'manual' %}It has no schedule, so it runs only when you press Test now.
+          {%- elif e.window %}It runs in the maintenance window ({{ e.window.label }}), after every channel group's check, and takes what the night has left.
+            {%- if e.window.others %} The window's other checks take {{ e.window.others }} on their busiest night{% if e.window.left %}, which leaves {{ e.window.left }}{% endif %}.{% endif %}
+            {%- if e.window.nights is none %} Those checks fill the window, so this one does not get a turn: widen the window in Settings, or give this check a time of its own.
+            {%- elif e.window.nights > 1 %} A full pass takes about {{ e.window.nights }} nights. Each night starts with the channels checked longest ago, so none is skipped.
+            {%- elif e.count %} A full pass fits in one night.{% endif %}
+          {%- endif %}
+          {%- if counts.never %} {{ counts.never }} of its channels {{ 'has' if counts.never == 1 else 'have' }} never been checked.{% endif %}
+          {%- if counts.check_off %} It skips {{ counts.check_off }} whose Health check switch is off.{% endif %}</p>
+        {% else %}
+        <p class="card-note">This channel collection has no health check, which should not happen.</p>
+        {% endif %}
+      </div>
+      {% if check %}
+      <div class="card-foot">
+        {% if st == 'running' %}
+        <button class="btn btn-sm" data-act="check-stop">{{ icon('stop') }} Stop</button>
+        {% elif st == 'stuck' %}
+        <button class="btn btn-sm" data-act="check-force-cancel">Force cancel</button>
+        {% elif st in ('scheduled_once', 'scheduled_recurring', 'queued', 'completed', 'cancelled') %}
+        <button class="btn btn-sm{{ '' if check.estimate.count else ' disabled' }}" data-act="check-start"{% if not check.estimate.count %} aria-disabled="true" data-why="There is no channel for it to check: it holds none with health checks switched on."{% endif %}>{{ icon('test') }} Test now</button>
+        {% else %}
+        <span class="badge b-abort">Unknown state</span>
+        {% endif %}
+        <button class="btn btn-sm" data-act="check-schedule">Edit schedule</button>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if check %}
+<template id="cl-schedule-fields">
+  {{ m.recur_schedule_fields('clsched', 'Start Time', window_label) }}
+</template>
+{% endif %}
+<script type="application/json" id="cl-boot">{{ boot | tojson }}</script>
+<script src="{{ url_for('static', filename='js/live-preview.js') }}"
+        data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
+{% if check %}<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/channel-collection.js') }}"></script>
+{% endblock %}

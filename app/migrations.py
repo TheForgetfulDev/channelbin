@@ -4458,7 +4458,8 @@ def _m167_output_dynamic_categories(conn, cur):
         );
         CREATE TABLE IF NOT EXISTS output_dynamic_members (
             id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            category_id INTEGER REFERENCES output_categories (id),
+            collection_id INTEGER REFERENCES channel_collections (id),
             provider_channel_id INTEGER,
             group_id INTEGER,
             state VARCHAR(16) NOT NULL,
@@ -4469,14 +4470,18 @@ def _m167_output_dynamic_categories(conn, cur):
             left_out_at DATETIME,
             sent BOOLEAN NOT NULL DEFAULT 0,
             added_at DATETIME,
+            check_off_at DATETIME,
             CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
-            CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id)
+            CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id),
+            CONSTRAINT uq_collection_member_provider_channel UNIQUE (collection_id, provider_channel_id),
+            CONSTRAINT uq_collection_member_group UNIQUE (collection_id, group_id)
         );
         CREATE INDEX IF NOT EXISTS ix_output_dynamic_members_provider_channel
             ON output_dynamic_members (provider_channel_id);
         CREATE TABLE IF NOT EXISTS output_category_changes (
             id INTEGER NOT NULL PRIMARY KEY,
-            category_id INTEGER NOT NULL REFERENCES output_categories (id),
+            category_id INTEGER REFERENCES output_categories (id),
+            collection_id INTEGER REFERENCES channel_collections (id),
             at DATETIME NOT NULL,
             "trigger" VARCHAR(16) NOT NULL,
             trigger_label VARCHAR(255),
@@ -4487,6 +4492,8 @@ def _m167_output_dynamic_categories(conn, cur):
         );
         CREATE INDEX IF NOT EXISTS ix_output_category_changes_category_at
             ON output_category_changes (category_id, at);
+        CREATE INDEX IF NOT EXISTS ix_output_category_changes_collection_at
+            ON output_category_changes (collection_id, at);
         CREATE TABLE IF NOT EXISTS output_category_change_rows (
             id INTEGER NOT NULL PRIMARY KEY,
             change_id INTEGER NOT NULL REFERENCES output_category_changes (id),
@@ -4924,7 +4931,8 @@ def _m178_recording_targets(conn, cur):
 _DYNAMIC_MEMBERS_179_DDL = """
     CREATE TABLE output_dynamic_members (
         id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
-        category_id INTEGER NOT NULL REFERENCES output_categories (id),
+        category_id INTEGER REFERENCES output_categories (id),
+        collection_id INTEGER REFERENCES channel_collections (id),
         provider_channel_id INTEGER,
         group_id INTEGER,
         state VARCHAR(16) NOT NULL,
@@ -4935,8 +4943,11 @@ _DYNAMIC_MEMBERS_179_DDL = """
         left_out_at DATETIME,
         sent BOOLEAN NOT NULL DEFAULT 0,
         added_at DATETIME,
+        check_off_at DATETIME,
         CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
-        CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id)
+        CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id),
+        CONSTRAINT uq_collection_member_provider_channel UNIQUE (collection_id, provider_channel_id),
+        CONSTRAINT uq_collection_member_group UNIQUE (collection_id, group_id)
     )"""
 
 
@@ -6365,6 +6376,109 @@ def _m198_subscription_end_dates(conn, cur):
     conn.commit()
 
 
+#: output_dynamic_members and output_category_changes with an owner that is a dynamic category
+#: or a channel collection. Each body is the model's, so a migrated database and a fresh one
+#: agree (tests/test_migration_parity.py).
+_COLLECTION_TABLES_200 = {
+    'output_dynamic_members': ("""
+        CREATE TABLE output_dynamic_members (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER REFERENCES output_categories (id),
+            collection_id INTEGER REFERENCES channel_collections (id),
+            provider_channel_id INTEGER,
+            group_id INTEGER,
+            state VARCHAR(16) NOT NULL,
+            reason VARCHAR(255),
+            state_since DATETIME NOT NULL,
+            first_matched_at DATETIME NOT NULL,
+            last_matched_at DATETIME,
+            left_out_at DATETIME,
+            sent BOOLEAN NOT NULL DEFAULT 0,
+            added_at DATETIME,
+            check_off_at DATETIME,
+            CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
+            CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id),
+            CONSTRAINT uq_collection_member_provider_channel UNIQUE (collection_id, provider_channel_id),
+            CONSTRAINT uq_collection_member_group UNIQUE (collection_id, group_id)
+        )""", ('id', 'category_id', 'provider_channel_id', 'group_id', 'state', 'reason', 'state_since',
+               'first_matched_at', 'last_matched_at', 'left_out_at', 'sent', 'added_at'),
+        (('ix_output_dynamic_members_provider_channel', 'provider_channel_id'),)),
+    'output_category_changes': ("""
+        CREATE TABLE output_category_changes (
+            id INTEGER NOT NULL PRIMARY KEY,
+            category_id INTEGER REFERENCES output_categories (id),
+            collection_id INTEGER REFERENCES channel_collections (id),
+            at DATETIME NOT NULL,
+            "trigger" VARCHAR(16) NOT NULL,
+            trigger_label VARCHAR(255),
+            joined INTEGER NOT NULL DEFAULT 0,
+            "left" INTEGER NOT NULL DEFAULT 0,
+            new_waiting INTEGER NOT NULL DEFAULT 0,
+            no_longer_match INTEGER NOT NULL DEFAULT 0
+        )""", ('id', 'category_id', 'at', '"trigger"', 'trigger_label', 'joined', '"left"', 'new_waiting',
+               'no_longer_match'),
+        (('ix_output_category_changes_category_at', 'category_id, at'),
+         ('ix_output_category_changes_collection_at', 'collection_id, at'))),
+}
+
+
+def _m200_channel_collections(conn, cur):
+    """Channel collections (DESIGN-collections.md 5, dev/changelog/2260): a member row and a
+    history line belong to a dynamic category or to a channel collection, so `category_id`
+    stops being NOT NULL on both tables and `collection_id` joins it; a member gains
+    `check_off_at`; a health check gains `collection_id`, one job per collection. The
+    channel_collections table itself is new and comes from create_all().
+
+    SQLite cannot drop a NOT NULL, so the two tables are rebuilt. Every row is copied with its
+    id, and output_dynamic_members keeps its AUTOINCREMENT high-water mark: a member's id is a
+    feed id an IPTV player caches, so none changes and none is ever issued twice. No row's
+    content changes, so there is nothing to backfill and no obligation to register
+    (dev/changelog/686): each rebuild is one transaction, guarded on the new column, and the
+    step is re-runnable from the top."""
+    for table, (ddl, columns, indexes) in _COLLECTION_TABLES_200.items():
+        cols = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if not cols or 'collection_id' in cols:
+            continue
+        tmp = f'{table}_m200'
+        names = ', '.join(columns)
+        if not conn.in_transaction:
+            cur.execute('BEGIN')
+        high = cur.execute('SELECT seq FROM sqlite_sequence WHERE name = ?', (table,)).fetchone() \
+            if 'AUTOINCREMENT' in ddl else None
+        before = cur.execute(f'SELECT COUNT(*), MAX(id) FROM {table}').fetchone()
+        # The new table is built under a temporary name and renamed into place (SQLite's
+        # documented order). Renaming the live table away instead would rewrite every other
+        # table's reference to it, and output_category_change_rows would be left pointing at
+        # a table this step then drops.
+        cur.execute(f'DROP TABLE IF EXISTS {tmp}')
+        cur.execute(ddl.replace(f'CREATE TABLE {table} (', f'CREATE TABLE {tmp} (', 1))
+        cur.execute(f'INSERT INTO {tmp} ({names}) SELECT {names} FROM {table}')
+        copied = cur.rowcount
+        after = cur.execute(f'SELECT COUNT(*), MAX(id) FROM {tmp}').fetchone()
+        if tuple(before) != tuple(after):
+            conn.rollback()
+            raise RuntimeError(f'Migration 200: {table} did not copy whole ({before} before, {after} '
+                               'after); nothing was changed')
+        cur.execute(f'DROP TABLE {table}')
+        cur.execute(f'ALTER TABLE {tmp} RENAME TO {table}')
+        if high is not None and high[0] is not None:
+            cur.execute('DELETE FROM sqlite_sequence WHERE name IN (?, ?)', (table, tmp))
+            cur.execute('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', (table, high[0]))
+        for index, on in indexes:
+            cur.execute(f'CREATE INDEX IF NOT EXISTS {index} ON {table} ({on})')
+        conn.commit()
+        log.info('Migration 200: %s rebuilt with an owner that is a category or a channel collection; '
+                 '%d row(s) copied, every id kept', table, copied)
+    job_cols = {r[1] for r in cur.execute('PRAGMA table_info(on_demand_test_jobs)').fetchall()}
+    if job_cols and 'collection_id' not in job_cols:
+        cur.execute('ALTER TABLE on_demand_test_jobs ADD COLUMN collection_id INTEGER '
+                    'REFERENCES channel_collections (id)')
+    if job_cols:
+        cur.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_on_demand_test_jobs_collection '
+                    'ON on_demand_test_jobs (collection_id)')
+    conn.commit()
+
+
 def _m189_sports_sources(conn, cur):
     """An outside source's copy of a followed league's games beside TheSportsDB's (ESPN first,
     DESIGN-sports-data.md 19, dev/changelog/2066): its games, its teams, its own queue and its own
@@ -7159,6 +7273,9 @@ SCHEMA_MIGRATIONS = [
           'end date set by hand, and a typed login\'s own', _m198_subscription_end_dates),
     (199, 'the TV Guide health check belongs to the TV Guide: its memberless channel group and '
           'channel_groups.is_system are gone', _m199_guide_check_owns_itself),
+    (200, 'channel collections: output_dynamic_members and output_category_changes belong to a '
+          'category or a collection, output_dynamic_members.check_off_at, '
+          'on_demand_test_jobs.collection_id', _m200_channel_collections),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

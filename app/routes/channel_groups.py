@@ -9,7 +9,7 @@ from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, url_for, abort
 from sqlalchemy.orm import selectinload
 
-from .. import (db, health_bands, channel_hiding, check_line, duplicate_streams, dynamic_categories, history_filter,
+from .. import (db, health_bands, channel_hiding, check_line, duplicate_streams, channel_collections, history_filter,
                 output_feed, pip_channels)
 from ..database import (
     Channel, ChannelGroup, ChannelGroupMember, ChannelEvent, ChannelTest, Tag, LINEUP_PLACE_NONE,
@@ -2761,7 +2761,7 @@ def rename_group(group_id):
     from ..auto_rules import rename_in_rules
     rename_in_rules('group', group.name, name)
     # And an IPTV output category whose search names it (DESIGN-output-feed.md 17.3).
-    from ..dynamic_categories import rename_in_searches
+    from ..channel_collections import rename_in_searches
     rename_in_searches('group', group.name, name)
     group.name = name
     db.session.commit()
@@ -3281,7 +3281,7 @@ def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved')
         # list go with it (dev/changelog/1797).
         forget_items(feed_ids=[output_feed.feed_id_for_group(group_id)])
         # And its place in every category a search fills (DESIGN-output-feed.md 17.12).
-        dynamic_categories.forget_groups([group_id])
+        channel_collections.forget_groups([group_id])
         db.session.delete(g)  # membership rows go via the delete-orphan cascade
         # After the group delete, not before it: the memberships that protect these
         # channels only stop existing when that cascade flushes, and a recompute run one

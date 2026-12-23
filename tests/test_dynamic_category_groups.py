@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import channel_collections as cc  # noqa: E402
+
 from tests.support.seed import make_channel, make_channel_test, make_group  # noqa: E402
 from tests.test_dynamic_categories import _Case, MOVIES, PASS, USER  # noqa: E402
 
@@ -71,7 +73,7 @@ class SearchMatchTests(_GroupCase):
         cat_id = self.make(params=MOVIES)
         held = {(m.channel_id, m.group_id) for m in OutputDynamicMember.query.filter_by(category_id=cat_id)}
         self.assertEqual(held, {(self.ids['Drama'], None), (self.ids['Cinema'], None), (self.ids['Action'], None)})
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertIsNone(self.group_member(cat_id, self.hbo_id))
         html = self.client.get(f'/iptv-output/arrange/{cat_id}').get_data(as_text=True)
         self.assertIn('>Only the ones you add<', html)
@@ -79,7 +81,7 @@ class SearchMatchTests(_GroupCase):
         self.assertIn('is listed as its group',
                       self.client.get(f'/iptv-output/arrange/{folded}').get_data(as_text=True))
         # By hand it still comes in, beside its channels.
-        dc.add_group(cat_id, self.hbo_id)
+        cc.add_group(cc.of_category(cat_id), self.hbo_id)
         self.assertEqual(self.group_member(cat_id, self.hbo_id).state, DYNAMIC_IN)
         films = db.session.get(OutputCategory, cat_id).id
         mine = sorted(s['name'] for s in self.streams() if s['category_id'] == str(films))
@@ -122,16 +124,16 @@ class SearchMatchTests(_GroupCase):
         for name in ('Cinema', 'Action'):
             db.session.get(Channel, self.ids[name]).category_name = 'Series'
         db.session.commit()
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.group_member(cat_id, self.hbo_id)
         self.assertEqual((member.state, member.reason, member.sent),
-                         (DYNAMIC_NO_MATCH, dc.REASON_GROUP_NO_MATCH, False))
+                         (DYNAMIC_NO_MATCH, cc.REASON_GROUP_NO_MATCH, False))
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]),
-                         [(DYNAMIC_CHANGE_LEFT, 'HBO', dc.REASON_GROUP_NO_MATCH)])
+                         [(DYNAMIC_CHANGE_LEFT, 'HBO', cc.REASON_GROUP_NO_MATCH)])
         self.assertNotIn('HBO', self.names())
         db.session.get(Channel, self.ids['Cinema']).category_name = 'Movies'
         db.session.commit()
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertEqual(self.group_feed_id(cat_id, self.hbo_id), fid)
         self.assertEqual(self.group_member(cat_id, self.hbo_id).state, DYNAMIC_IN)
 
@@ -189,7 +191,7 @@ class SearchMatchTests(_GroupCase):
         value = f'{self.lines(cat_id)[0].id}.joined'
         line_at = self.lines(cat_id)[0].at
         old = db.session.get(ChannelGroup, self.hbo_id)
-        dc.forget_groups([old.id])
+        cc.forget_groups([old.id])
         db.session.delete(old)
         db.session.commit()
         again = ChannelGroup(id=self.hbo_id, name='Not HBO', created_at=line_at + timedelta(minutes=5))
@@ -203,13 +205,13 @@ class SearchMatchTests(_GroupCase):
 class ByHandTests(_GroupCase):
     def test_a_group_added_by_hand_is_in_whatever_the_search_says(self):
         cat_id = self.make()
-        done = dc.add_group(cat_id, self.locals_id)
+        done = cc.add_group(cc.of_category(cat_id), self.locals_id)
         self.assertEqual((done['group'], done['refresh']['joined']), ('Locals', 1))
         member = self.group_member(cat_id, self.locals_id)
         self.assertEqual((member.state, member.sent), (DYNAMIC_IN, True))
         self.assertIsNotNone(member.added_at)
         added = member.added_at
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.group_member(cat_id, self.locals_id)
         # The refresh keeps it and never writes the owner's column.
         self.assertEqual((member.state, member.added_at), (DYNAMIC_IN, added))
@@ -218,25 +220,25 @@ class ByHandTests(_GroupCase):
 
     def test_adding_it_twice_and_a_missing_group_are_refused(self):
         cat_id = self.make()
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         with self.assertRaises(output_arrangement.Refused) as again:
-            dc.add_group(cat_id, self.locals_id)
+            cc.add_group(cc.of_category(cat_id), self.locals_id)
         self.assertEqual(again.exception.status, 409)
         with self.assertRaises(output_arrangement.Refused) as missing:
-            dc.add_group(cat_id, 999_999)
+            cc.add_group(cc.of_category(cat_id), 999_999)
         self.assertEqual(missing.exception.status, 404)
 
     def test_taking_it_out_leaves_the_row_and_adding_it_again_gives_the_same_feed_id(self):
         cat_id = self.make()
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         member_id = self.group_member(cat_id, self.locals_id).id
-        done = dc.remove_group(member_id)
+        done = cc.remove_group(member_id)
         self.assertIs(done['stays'], False)
         member = self.group_member(cat_id, self.locals_id)
         self.assertEqual((member.id, member.state, member.added_at, member.reason),
-                         (member_id, DYNAMIC_NO_MATCH, None, dc.REASON_GROUP_NO_MATCH))
+                         (member_id, DYNAMIC_NO_MATCH, None, cc.REASON_GROUP_NO_MATCH))
         self.assertNotIn('Locals', self.names())
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         self.assertEqual(self.group_member(cat_id, self.locals_id).id, member_id)
         self.assertIn('Locals', self.names())
 
@@ -244,22 +246,22 @@ class ByHandTests(_GroupCase):
         cat_id = self.make()
         member_id = self.group_member(cat_id, self.hbo_id).id
         with self.assertRaises(output_arrangement.Refused):
-            dc.remove_group(member_id)          # the search put it there
-        dc.add_group(cat_id, self.hbo_id)
+            cc.remove_group(member_id)          # the search put it there
+        cc.add_group(cc.of_category(cat_id), self.hbo_id)
         self.assertIsNotNone(self.group_member(cat_id, self.hbo_id).added_at)
-        done = dc.remove_group(member_id)
+        done = cc.remove_group(member_id)
         self.assertTrue(done['stays'])
         self.assertEqual(self.group_member(cat_id, self.hbo_id).state, DYNAMIC_IN)
 
     def test_taking_one_out_while_the_refresh_is_held_back_does_not_say_whether_it_stays(self):
         from app import admission
         cat_id = self.make()
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         member_id = self.group_member(cat_id, self.locals_id).id
         ticket = admission.try_start(admission.KIND_SYNC, 'a sync')
         self.assertTrue(ticket.granted)
         try:
-            done = dc.remove_group(member_id)
+            done = cc.remove_group(member_id)
         finally:
             admission.release(ticket)
         self.assertTrue(done['refresh']['queued'])
@@ -269,16 +271,16 @@ class ByHandTests(_GroupCase):
     def test_adding_a_group_that_was_left_out_puts_it_back(self):
         cat_id = self.make()
         member_id = self.group_member(cat_id, self.hbo_id).id
-        dc.set_left_out(member_id, True)
+        cc.set_left_out(member_id, True)
         self.assertNotIn('HBO', self.names())
-        dc.add_group(cat_id, self.hbo_id)
+        cc.add_group(cc.of_category(cat_id), self.hbo_id)
         self.assertIsNone(self.group_member(cat_id, self.hbo_id).left_out_at)
         self.assertIn('HBO', self.names())
 
     def test_a_channel_member_cannot_be_taken_out_as_a_group(self):
         cat_id = self.make()
         with self.assertRaises(output_arrangement.Refused) as refused:
-            dc.remove_group(self.member(cat_id, 'Drama').id)
+            cc.remove_group(self.member(cat_id, 'Drama').id)
         self.assertEqual(refused.exception.status, 404)
 
 
@@ -326,7 +328,7 @@ class PlayTests(_GroupCase):
     def test_a_group_left_out_is_refused_once_the_player_has_a_list_without_it(self):
         self.streams()
         self.assertEqual(feed.head_status(self.fid, None, self.login), 200)
-        dc.set_left_out(self.group_member(self.cat_id, self.hbo_id).id, True)
+        cc.set_left_out(self.group_member(self.cat_id, self.hbo_id).id, True)
         db.session.remove()
         self.assertEqual(feed.head_status(self.fid, None, self.login), 200)
         self.streams()
@@ -357,7 +359,7 @@ class BarAndCheckTests(_GroupCase):
         cat_id = self.make()
         self.seed_check('Cinema', TEST_STATUS_FAILED)
         self.seed_check('Action', TEST_STATUS_COMPLETED)
-        serving_id = dc.serving_channels([self.hbo_id])[self.hbo_id].id
+        serving_id = cc.serving_channels([self.hbo_id])[self.hbo_id].id
         dc.set_bar(cat_id, True, None, None)
         member = self.group_member(cat_id, self.hbo_id)
         last = {self.ids['Cinema']: TEST_STATUS_FAILED, self.ids['Action']: TEST_STATUS_COMPLETED}[serving_id]
@@ -367,7 +369,7 @@ class BarAndCheckTests(_GroupCase):
         cat_id = self.make()
         self.seed_check('Cinema', TEST_STATUS_COMPLETED)
         self.seed_check('Action', TEST_STATUS_COMPLETED)
-        self.assertEqual(dc.serving_channels([self.hbo_id])[self.hbo_id].id, self.ids['Cinema'])
+        self.assertEqual(cc.serving_channels([self.hbo_id])[self.hbo_id].id, self.ids['Cinema'])
         dc.set_bar(cat_id, False, 95, None)
         member = self.group_member(cat_id, self.hbo_id)
         self.assertEqual(member.state, DYNAMIC_UNDER_BAR)
@@ -377,61 +379,61 @@ class BarAndCheckTests(_GroupCase):
 
     def test_a_group_never_checked_or_with_nothing_to_play_waits(self):
         cat_id = self.make()
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         dc.set_bar(cat_id, True, None, None)
         member = self.group_member(cat_id, self.locals_id)
         self.assertEqual((member.state, member.reason), (DYNAMIC_WAITING, dc.REASON_NEVER_CHECKED))
         ChannelGroupMember.query.filter_by(group_id=self.locals_id).update({'recording_enabled': False})
         db.session.commit()
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.group_member(cat_id, self.locals_id)
         self.assertEqual((member.state, member.reason), (DYNAMIC_WAITING, dc.REASON_GROUP_NOTHING))
 
     def test_a_held_back_group_added_by_hand_is_a_waiting_line_not_a_joined_one(self):
         cat_id = self.make()
         dc.set_bar(cat_id, True, None, None)
-        done = dc.add_group(cat_id, self.locals_id)
+        done = cc.add_group(cc.of_category(cat_id), self.locals_id)
         self.assertEqual((done['refresh']['joined'], done['refresh']['waiting']), (0, 1))
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]),
                          [(DYNAMIC_CHANGE_WAITING, 'Locals', dc.REASON_NEVER_CHECKED)])
 
     def test_the_categorys_check_tests_the_channel_the_group_would_play_from(self):
         cat_id = self.make()
-        dc.add_group(cat_id, self.locals_id)
+        cc.add_group(cc.of_category(cat_id), self.locals_id)
         db.session.remove()
-        channels, skipped = dc.check_targets(cat_id)
-        serving = {gid: ch.id for gid, ch in dc.serving_channels([self.hbo_id, self.locals_id]).items()}
+        channels, skipped = cc.check_targets(cc.of_category(cat_id))
+        serving = {gid: ch.id for gid, ch in cc.serving_channels([self.hbo_id, self.locals_id]).items()}
         self.assertEqual({ch.id for ch in channels}, {self.ids['Drama'], serving[self.hbo_id], serving[self.locals_id]})
         self.assertEqual(skipped, set())
-        self.assertEqual(dc.check_target_count(cat_id), 3)
-        self.assertEqual(set(dc.check_target_ids(cat_id)), {ch.id for ch in channels})
+        self.assertEqual(cc.check_target_count(cc.of_category(cat_id)), 3)
+        self.assertEqual(set(cc.check_target_ids(cc.of_category(cat_id))), {ch.id for ch in channels})
         job = dc.check_job(cat_id)
         playing = db.session.get(Channel, serving[self.hbo_id])
         other = db.session.get(Channel, self.ids['Action' if playing.id == self.ids['Cinema'] else 'Cinema'])
-        self.assertEqual([j.id for j in dc.check_jobs_for_channel(playing)], [job.id])
-        self.assertEqual(dc.check_jobs_for_channel(other), [])
+        self.assertEqual([j.id for j in cc.check_jobs_for_channel(playing)], [job.id])
+        self.assertEqual(cc.check_jobs_for_channel(other), [])
 
     def test_the_groups_own_health_check_switch_is_kept_to(self):
         cat_id = self.make()
         self.seed_check('Cinema', TEST_STATUS_COMPLETED)
         self.seed_check('Action', TEST_STATUS_COMPLETED)
-        serving_id = dc.serving_channels([self.hbo_id])[self.hbo_id].id
+        serving_id = cc.serving_channels([self.hbo_id])[self.hbo_id].id
         ChannelGroupMember.query.filter_by(group_id=self.hbo_id, channel_id=serving_id).update({'test_enabled': False})
         db.session.commit()
-        channels, skipped = dc.check_targets(cat_id)
+        channels, skipped = cc.check_targets(cc.of_category(cat_id))
         self.assertIn(serving_id, {ch.id for ch in channels})
         self.assertIn(serving_id, skipped)
-        self.assertEqual(dc.check_target_count(cat_id), 1)
-        self.assertEqual(dc.check_jobs_for_channel(db.session.get(Channel, serving_id)), [])
+        self.assertEqual(cc.check_target_count(cc.of_category(cat_id)), 1)
+        self.assertEqual(cc.check_jobs_for_channel(db.session.get(Channel, serving_id)), [])
         dc.set_bar(cat_id, True, None, None)
         member = self.group_member(cat_id, self.hbo_id)
         self.assertEqual((member.state, member.reason), (DYNAMIC_WAITING, dc.REASON_CHECKS_OFF))
 
     def test_a_group_left_out_is_not_checked(self):
         cat_id = self.make()
-        dc.set_left_out(self.group_member(cat_id, self.hbo_id).id, True)
+        cc.set_left_out(self.group_member(cat_id, self.hbo_id).id, True)
         db.session.remove()
-        self.assertEqual({ch.id for ch in dc.check_targets(cat_id)[0]}, {self.ids['Drama']})
+        self.assertEqual({ch.id for ch in cc.check_targets(cc.of_category(cat_id))[0]}, {self.ids['Drama']})
 
 
 class TeardownTests(_GroupCase):
@@ -447,7 +449,7 @@ class TeardownTests(_GroupCase):
         self.assertIsNone(self.group_member(cat_id, self.hbo_id))
         line = self.lines(cat_id)[-1]
         self.assertEqual((line.trigger, line.left), (DYNAMIC_TRIGGER_DELETED, 1))
-        self.assertEqual(self.rows_of(line), [(DYNAMIC_CHANGE_LEFT, 'HBO', dc.REASON_DELETED)])
+        self.assertEqual(self.rows_of(line), [(DYNAMIC_CHANGE_LEFT, 'HBO', cc.REASON_DELETED)])
         self.assertIsNone(db.session.get(OutputFeedLogin, self.login_id).lineup_except)
         self.assertIsNone(feed.resolve_play(fid))
         self.assertNotIn('HBO', self.names())
@@ -457,7 +459,7 @@ class TeardownTests(_GroupCase):
         ChannelGroupMember.query.filter_by(group_id=self.hbo_id).delete()
         ChannelGroup.query.filter_by(id=self.hbo_id).delete()
         db.session.commit()
-        with self.assertLogs('app.dynamic_categories', level='WARNING') as logged:
+        with self.assertLogs('app.channel_collections', level='WARNING') as logged:
             output_arrangement.reconcile()
         self.assertIn(f'group {self.hbo_id}', ' '.join(logged.output))
         self.assertIsNone(self.group_member(cat_id, self.hbo_id))

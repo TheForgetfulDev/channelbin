@@ -1174,8 +1174,8 @@ def hidden_category_of(feed_id: int, login_id=None) -> str:
     keys = [(OUTPUT_ITEM_FEED, of.lineup_key(feed_id))]
     kind, row_id = of.decode_feed_id(feed_id)
     if kind in of.DYNAMIC_KINDS:
-        from .database import OutputDynamicMember
-        member = db.session.get(OutputDynamicMember, row_id)
+        from .dynamic_categories import output_member
+        member = output_member(row_id)
         if member is None:
             return ''
         keys = [(OUTPUT_ITEM_DYNAMIC, member.category_id)]
@@ -1444,7 +1444,7 @@ def reconcile(now: datetime = None) -> int:
                 cat.changed_at = placer.now
         for key, source_name, sender in _arrivals(placer.items):
             placer.item(key, source_name, sender)
-        from .dynamic_categories import sweep_gone
+        from .channel_collections import sweep_gone
         written = placer.added + len(gone) + sweep_gone()
         if written:
             db.session.commit()

@@ -1,0 +1,143 @@
+"""A channel collection's page (static/js/channel-collection.js with filter-bar.js,
+column-picker.js, sort-menu.js and schedule-fields.js), driven in jsdom over the page as the app
+rendered it (tests/support/channel_collection_page.mjs), per mockup 111 and
+dev/docs/DESIGN-collections.md D11, D17 (dev/changelog/2260). Throwaway temp SQLite DB - never
+the live dvr.db. No dev/docs/BUGS.md entry: a feature.
+
+  python3 -m unittest tests.test_channel_collection_js
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from tests.support.app import make_test_app  # noqa: E402
+from tests.support.seed import make_account, make_channel  # noqa: E402
+
+from app import channel_collections as cc, db, output_arrangement  # noqa: E402
+from app.database import DYNAMIC_TRIGGER_SYNC, Channel, OutputDynamicMember  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HARNESS = os.path.join(REPO, 'tests', 'support', 'channel_collection_page.mjs')
+JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
+_OBSERVED = {}
+
+
+@unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
+class CollectionScriptTests(unittest.TestCase):
+    """Films, filled by a search of the Movies category: Cinema is in it, Action was left out,
+    Drama no longer matches, and News was added by hand."""
+
+    def setUp(self):
+        if _OBSERVED:
+            self.obs = _OBSERVED
+            return
+        t = make_test_app(csrf=False)
+        try:
+            account = make_account('Acct')
+            ids = {name: make_channel(account, name=name, category_name=cat).id
+                   for name, cat in (('Cinema', 'Movies'), ('Action', 'Movies'), ('Drama', 'Movies'), ('News', 'News'))}
+            db.session.commit()
+            output_arrangement.reconcile()
+            coll_id = cc.make_collection('Films', 'f.cat=Movies', [ids['News']])['id']
+            by_channel = {m.channel_id: m.id for m in OutputDynamicMember.query.filter_by(collection_id=coll_id)}
+            cc.set_left_out(by_channel[ids['Action']], True, cc.OF_COLLECTION)
+            db.session.get(Channel, ids['Drama']).category_name = 'Elsewhere'
+            db.session.commit()
+            cc.refresh([cc.of_collection(coll_id)], DYNAMIC_TRIGGER_SYNC)
+            db.session.remove()
+            url = f'/channel-collections/{coll_id}'
+            page = t.client.get(url)
+            self.assertEqual(page.status_code, 200)
+            with tempfile.TemporaryDirectory() as tmp:
+                with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:
+                    fh.write(page.get_data(as_text=True))
+                with open(os.path.join(tmp, 'url.txt'), 'w', encoding='utf-8') as fh:
+                    fh.write(url)
+                proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO], capture_output=True,
+                                      text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+            _OBSERVED.update(json.loads(proc.stdout))
+            _OBSERVED.update(coll_id=coll_id, members=by_channel, ids=ids)
+        finally:
+            t.cleanup()
+        self.obs = _OBSERVED
+
+    def member(self, name):
+        return self.obs['members'][self.obs['ids'][name]]
+
+    def test_the_page_draws_with_no_script_error(self):
+        # Rename reloads the page and Delete goes to the list, neither of which jsdom can do.
+        self.assertEqual([e for e in self.obs['errors'] if 'navigation to another Document' not in e], [])
+
+    def test_the_table_has_a_column_per_fact_with_health_check_among_them(self):
+        self.assertEqual(self.obs['heads'], ['Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',
+                                             'Account', 'Since', ''])
+
+    def test_the_channels_in_it_come_first_and_the_rest_are_dimmed_never_hidden(self):
+        self.assertEqual(self.obs['names'], ['Cinema', 'News', 'Action', 'Drama'])
+        self.assertEqual(self.obs['statuses'], {'Cinema': 'In it', 'News': 'In it', 'Action': 'Left out',
+                                                'Drama': 'No longer matches'})
+        self.assertEqual(self.obs['dimmed'], ['Action', 'Drama'])
+        self.assertEqual(self.obs['count'], '4')
+        self.assertEqual(self.obs['by_hand'], ['News'])
+
+    def test_a_channel_not_in_it_keeps_its_switch_and_cannot_move_it(self):
+        self.assertEqual(self.obs['switches'], {'Cinema': 'on', 'News': 'on', 'Action': 'on, locked',
+                                                'Drama': 'on, locked'})
+
+    def test_the_switch_posts_to_the_members_own_route_and_says_it_stays(self):
+        self.assertEqual(self.obs['switch_off'], [{'method': 'POST', 'body': {'on': False},
+                                                  'path': f"/api/channel-collections/members/{self.member('Cinema')}/health-check"}])
+        self.assertIn('stays in Films, and its health check skips it', self.obs['switch_off_toast'])
+
+    def test_a_rows_menu_leaves_out_or_puts_back(self):
+        self.assertEqual(self.obs['menu_in'], ['Preview', 'Turn its health check off here', 'Leave out'])
+        self.assertEqual(self.obs['menu_left_out'], ['Preview', 'Put back'])
+        self.assertEqual(self.obs['leave_out'], [{'method': 'POST', 'body': {'left_out': True},
+                                                 'path': f"/api/channel-collections/members/{self.member('Cinema')}/left-out"}])
+        self.assertIn('It stays out until you put it back', self.obs['leave_out_toast'])
+        self.assertEqual(self.obs['put_back'], [{'method': 'POST', 'body': {'left_out': False},
+                                                'path': f"/api/channel-collections/members/{self.member('Action')}/left-out"}])
+        self.assertEqual(self.obs['preview'], [{'method': 'PREVIEW', 'body': None,
+                                               'path': f"channel:{self.obs['ids']['Cinema']}"}])
+
+    def test_find_and_sort_are_a_view_of_the_rows(self):
+        self.assertEqual(self.obs['found'], ['Drama'])
+        self.assertEqual(self.obs['found_count'], '1 of 4')
+        self.assertEqual(self.obs['by_name'], ['Action', 'Cinema', 'Drama', 'News'])
+        self.assertEqual(self.obs['by_name_reversed'], ['News', 'Drama', 'Cinema', 'Action'])
+
+    def test_three_tabs_and_one_panel_at_a_time(self):
+        self.assertEqual(self.obs['tabs'], ['Channels 2', 'History 3', 'Settings'])
+        self.assertEqual(self.obs['panels_shown'], ['channels'])
+        self.assertEqual(self.obs['panels_after_tab'], ['settings'])
+
+    def test_settings_runs_the_search_and_the_check_through_their_own_routes(self):
+        api = f"/api/channel-collections/{self.obs['coll_id']}"
+        self.assertEqual(self.obs['run_now'], [{'method': 'POST', 'path': f'{api}/refresh', 'body': {}}])
+        self.assertIn('2 joined, 1 left', self.obs['run_now_toast'])
+        self.assertIn('2 channels', self.obs['check_card'])
+        self.assertEqual(len(self.obs['check_started']), 1)
+        self.assertRegex(self.obs['check_started'][0]['path'], r'^/api/channel-tests/on-demand/\d+/start$')
+        self.assertEqual(self.obs['schedule_modes'], ['None', 'One time', 'Recurring*'])
+        self.assertTrue(any(p['path'].endswith('/schedule') or 'schedule' in p['path'] for p in self.obs['unscheduled']),
+                        self.obs['unscheduled'])
+
+    def test_rename_stop_filling_and_delete_each_ask_first(self):
+        api = f"/api/channel-collections/{self.obs['coll_id']}"
+        self.assertIn('Its health check is renamed with it', self.obs['rename_dialog'])
+        self.assertEqual(self.obs['renamed'], [{'method': 'POST', 'path': api, 'body': {'name': 'Movies'}}])
+        self.assertIn('keeps the channels you added by hand', self.obs['clear_text'])
+        self.assertEqual(self.obs['clear_cancelled'], [])
+        self.assertIn('its search, its health check and its history are deleted', self.obs['delete_text'])
+        self.assertEqual(self.obs['deleted'], [{'method': 'DELETE', 'path': api, 'body': {}}])
+
+
+if __name__ == '__main__':
+    unittest.main()

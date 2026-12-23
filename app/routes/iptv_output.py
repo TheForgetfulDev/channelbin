@@ -366,7 +366,7 @@ def arrange_category_refresh(category_id):
     """Run a category's search again now (17.6). When other work holds it back, the answer says
     what it waits for and a run is queued. Everyone's alone: the search is run for every login
     at once."""
-    from .. import dynamic_categories
+    from .. import channel_collections, dynamic_categories
     from ..output_arrangement import Refused
     bad = _everyone_only(request.get_json(silent=True) or {})
     if bad:
@@ -375,22 +375,22 @@ def arrange_category_refresh(category_id):
         dynamic_categories.settings(category_id)
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
-    return jsonify({'success': True, **dynamic_categories.refresh_now(category_id, 'asked for by you')})
+    return jsonify({'success': True, **channel_collections.refresh_now(channel_collections.of_category(category_id), 'asked for by you')})
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/changes/<int:change_id>')
 def arrange_change_rows(change_id):
     """The channels one line of a dynamic category's history names, with each one's reason
     (17.11): what the line shows when it is opened."""
-    from .. import dynamic_categories
-    found = dynamic_categories.change_rows(change_id)
-    if found is None:
+    from .. import channel_collections
+    found = channel_collections.change_rows(change_id)
+    if found is None or channel_collections.owner_of(found[0]).kind != channel_collections.OF_CATEGORY:
         return jsonify({'error': 'That line of the history is no longer kept'}), 404
     _line, rows, total = found
     return jsonify({'success': True, 'total': total,
                     'rows': [{'name': r.name, 'kind': r.kind, 'reason': r.reason or '',
                               'group': r.group_id is not None,
-                              'label': dynamic_categories.CHANGE_WORDS.get(r.kind, r.kind)} for r in rows]})
+                              'label': channel_collections.CHANGE_WORDS.get(r.kind, r.kind)} for r in rows]})
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/members/<int:member_id>/left-out', methods=['POST'])
@@ -398,14 +398,14 @@ def arrange_member_left_out(member_id):
     """Leave one channel out of the category a search fills, or put it back (17.2). Everyone's
     alone: leaving a channel out for one login is Choose channels on the IPTV Output page. A play
     of it is never cut (17.6)."""
-    from .. import dynamic_categories
+    from .. import channel_collections
     data = request.get_json(silent=True) or {}
     bad = _everyone_only(data)
     if bad:
         return bad
     if not isinstance(data.get('left_out'), bool):
         return jsonify({'error': 'Say whether the channel is left out'}), 400
-    return _arranged(dynamic_categories.set_left_out, member_id, data['left_out'],
+    return _arranged(channel_collections.set_left_out, member_id, data['left_out'], channel_collections.OF_CATEGORY,
                      what=f'member {member_id} of category ' + '{category_id}: left out is {left_out}')
 
 
@@ -414,7 +414,7 @@ def arrange_category_add_group(category_id):
     """Put a channel group in a category a search fills, by hand (DESIGN-output-feed.md 17.13):
     it plays as one channel with failover, and stays whatever the search finds until it is taken
     out. Everyone's alone."""
-    from .. import dynamic_categories
+    from .. import channel_collections
     data = request.get_json(silent=True) or {}
     bad = _everyone_only(data)
     if bad:
@@ -422,7 +422,7 @@ def arrange_category_add_group(category_id):
     group_id = data.get('group_id')
     if not isinstance(group_id, int) or isinstance(group_id, bool):
         return jsonify({'error': 'Say which channel group to add'}), 400
-    return _arranged(dynamic_categories.add_group, category_id, group_id,
+    return _arranged(channel_collections.add_group, channel_collections.of_category(category_id), group_id,
                      what='the channel group "{group}" was added to the category "{name}"')
 
 
@@ -431,11 +431,11 @@ def arrange_member_taken_out(member_id):
     """Take a channel group the owner added by hand out of its category (17.13). It stays when
     the category's search finds it too, which the answer says (`stays`). Everyone's alone. A
     play of it is never cut (17.6)."""
-    from .. import dynamic_categories
+    from .. import channel_collections
     bad = _everyone_only(request.get_json(silent=True) or {})
     if bad:
         return bad
-    return _arranged(dynamic_categories.remove_group, member_id,
+    return _arranged(channel_collections.remove_group, member_id, channel_collections.OF_CATEGORY,
                      what='the channel group "{group}" was taken out of category {category_id}')
 
 

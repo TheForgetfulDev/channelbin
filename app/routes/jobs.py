@@ -92,14 +92,16 @@ RECURRING_META = {
                               'and arms one that does not.'),
     'auto_rule_sweep': ('Auto-record Rules', '/rules',
                         'Schedules what your auto-record rules match.'),
-    'output_categories_hourly': ('IPTV Output Categories', '/iptv-output/arrange',
-                                 'Runs the search of each IPTV output category that a search '
-                                 'fills, so channels join and leave it.'),
+    'output_categories_hourly': ('Collections and Output Categories', '/channel-collections',
+                                 'Runs the saved search of each channel collection and each IPTV '
+                                 'output category that a search fills, so channels join and '
+                                 'leave it.'),
     # The one-shot a sync or a guide import (or a refused run) queues
     # (app/scheduler.py::queue_output_categories_refresh).
-    'output_categories_refresh': ('IPTV Output Categories refresh', '/iptv-output/arrange',
-                                  'Runs the search of each IPTV output category that a search '
-                                  'fills, after a sync or a guide import.'),
+    'output_categories_refresh': ('Collections and Output Categories refresh', '/channel-collections',
+                                  'Runs the saved search of each channel collection and each IPTV '
+                                  'output category that a search fills, after a sync or a guide '
+                                  'import.'),
     'sports_worker': ('Sports schedules', '/sports',
                       'Keeps the schedules of the leagues you follow up to date, one call at a '
                       'time. Only here while something is followed.'),

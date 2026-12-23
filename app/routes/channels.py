@@ -360,7 +360,7 @@ def _saved_searches():
 
 
 #: Not part of a saved search: the page it was saved on and the errand it was opened for.
-_SAVED_SEARCH_SKIP = frozenset({'page', 'add_to_group', 'replace_rec', 'rule', 'outcat'})
+_SAVED_SEARCH_SKIP = frozenset({'page', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'})
 
 
 def _default_saved_search_params():
@@ -486,6 +486,31 @@ def _outcat_context():
             'url': url_for('iptv_output.arrange_category_page', category_id=cat.id)}
 
 
+def _coll_name_max() -> int:
+    from ..channel_collections import NAME_MAX
+    return NAME_MAX
+
+
+def _coll_context():
+    """The channel collection errand a `coll=` visit came on (DESIGN-collections.md D18,
+    dev/changelog/2260), resolved as `_outcat_context()` resolves a category: the collection's
+    id, name, addresses, whether a search fills it already and whether it holds anything, or
+    None for a collection that is gone."""
+    from ..database import ChannelCollection, OutputDynamicMember
+    value = request.args.get('coll', type=int)
+    if not value:
+        return None
+    coll = db.session.get(ChannelCollection, value)
+    if coll is None:
+        log.info('coll=%s is not a channel collection any more - opening the search without that '
+                 'context.', value)
+        return None
+    held = (db.session.query(OutputDynamicMember.id)
+            .filter(OutputDynamicMember.collection_id == coll.id).first() is not None)
+    return {'id': coll.id, 'name': coll.name or '', 'has_search': bool(coll.search_params), 'empty': not held,
+            'url': url_for('channel_collections.collection_page', collection_id=coll.id)}
+
+
 def _catchange_labels():
     """{`f.catchange` value: {'name', 'gone'}} for this visit's URL: what the chip of a dynamic
     IPTV output category's history link says, from the database and never the URL
@@ -498,7 +523,7 @@ def _catchange_labels():
     from ..database import (Channel, ChannelGroup, OutputCategory, OutputCategoryChange,
                             OutputCategoryChangeRow)
     from ..tz_utils import format_local
-    from ..dynamic_categories import CHANGE_WORDS
+    from ..channel_collections import CHANGE_WORDS
     out = {}
     for value in sorted({v for k in ('f.catchange', 'x.catchange') for v in request.args.getlist(k)}):
         parts = catchange_parts(value)
@@ -642,6 +667,8 @@ def _channel_search_page_context():
         'rule_ctx': _rule_context(),
         'outcat_ctx': _outcat_context(),
         'outcat_name_max': _outcat_name_max(),
+        'coll_ctx': _coll_context(),
+        'coll_name_max': _coll_name_max(),
         'catchange_labels': _catchange_labels(),
         'event_labels': _event_labels(),
         # "Create rule from this search..." (static/js/auto-rule-modal.js): the cap a rule
@@ -874,7 +901,7 @@ def _health_checks_for_channel(channel):
     disabled-member rule matches channel_groups.check_run_channels(): a run tests a
     member when both its membership's test_enabled and the channel-wide one are on. A
     dynamic IPTV output category's check is one more query
-    (dynamic_categories.check_jobs_for_channel())."""
+    (channel_collections.check_jobs_for_channel())."""
     membership_by_group = {m.group_id: m for m in channel.group_memberships}
     jobs = OnDemandTestJob.query.filter(OnDemandTestJob.group_id.isnot(None)).all()
     enrolled = []
@@ -891,7 +918,7 @@ def _health_checks_for_channel(channel):
         if not membership.test_enabled:
             continue
         enrolled.append(job)
-    from ..dynamic_categories import check_jobs_for_channel
+    from ..channel_collections import check_jobs_for_channel
     enrolled += check_jobs_for_channel(channel)
     enrolled.sort(key=lambda j: j.id, reverse=True)
     return enrolled

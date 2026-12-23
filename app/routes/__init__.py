@@ -13,6 +13,7 @@ from .alerts import alerts_bp
 from .profiles import profiles_bp
 from .health_check_profiles import health_check_profiles_bp
 from .tags import tags_bp
+from .channel_collections import channel_collections_bp
 from .channel_groups import channel_groups_bp
 from .channel_search import channel_search_bp
 from .channel_hide_rules import channel_hide_rules_bp
@@ -49,6 +50,7 @@ def register_blueprints(app):
     app.register_blueprint(profiles_bp)
     app.register_blueprint(health_check_profiles_bp)
     app.register_blueprint(tags_bp)
+    app.register_blueprint(channel_collections_bp)
     app.register_blueprint(auto_rules_bp)
     app.register_blueprint(sports_bp)
     app.register_blueprint(channel_groups_bp)

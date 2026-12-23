@@ -1086,6 +1086,10 @@ class SearchState:
     #: search"). Same rules as the other three, and never part of a category's stored
     #: spelling (app/dynamic_categories.py, dev/changelog/1869).
     outcat: str | None = None
+    #: The fifth action context: a channel collection's id ("you came here to fill that
+    #: collection, or to change its search"). Same rules as the other four, and never part of a
+    #: collection's stored spelling (app/channel_collections.py, dev/changelog/2260).
+    coll: int | None = None
 
     def __post_init__(self):
         # object.__setattr__ because the value is frozen - the alternative is every caller
@@ -1212,6 +1216,7 @@ class SearchState:
             replace_rec=_optional_int(one('replace_rec')),
             rule=rule_context_value(one('rule')),
             outcat=rule_context_value(one('outcat')),
+            coll=_optional_int(one('coll')),
         )
 
     def to_params(self, explicit: bool = False) -> list:
@@ -1262,6 +1267,8 @@ class SearchState:
             out.append(('rule', self.rule))
         if self.outcat is not None:
             out.append(('outcat', self.outcat))
+        if self.coll is not None:
+            out.append(('coll', str(self.coll)))
         return out
 
 

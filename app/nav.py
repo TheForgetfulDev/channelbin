@@ -72,6 +72,8 @@ GROUPS = (
         Link('groups', 'Channel groups', 'channel_groups.groups_page', 'group',
              lights=('channel_groups.group_detail', 'channels.channels_health_checks',
                      'channels.channels_health_checks_guide', 'channels.health_check_detail')),
+        Link('collections', 'Channel collections', 'channel_collections.collections_page', 'collection',
+             lights=('channel_collections.collection_page',)),
         Link('replacements', 'Replacements', 'replacements.review_page', 'replace',
              when=WHEN_REPLACEMENTS),
         Link('hide', 'Hide channels', 'channel_hide_rules.hide_rules_page', 'nav-hide-rules'),
@@ -126,7 +128,7 @@ TABBAR = ('home', 'guide', 'search', 'sports', 'accounts')
 # The name each page goes by on the bar, where six buttons share a phone's width.
 SHORT_LABELS = {
     'home': 'Home', 'guide': 'Guide', 'search': 'Search', 'recordings': 'Recordings',
-    'groups': 'Groups', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
+    'groups': 'Groups', 'collections': 'Collections', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
     'output': 'Output', 'sports': 'Sports',
     'accounts': 'Accounts', 'rules': 'Auto-record', 'recprof': 'Profiles', 'hcprof': 'Checks',
     'aimcp': 'AI MCP',

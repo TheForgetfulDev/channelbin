@@ -493,7 +493,7 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
 
 def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
     """One channel group of a dynamic category (17.13), in _member_item()'s shape. `serving` is
-    the channel it would play from now (dynamic_categories.serving_channels()), None when it
+    the channel it would play from now (channel_collections.serving_channels()), None when it
     has none: what its score, picture and last check are read from, since that is what the bar
     judges it by. `by_hand` says the owner added it, so its menu takes it out again."""
     view = ctx['facts'][row.feed_id] if row is not None else None
@@ -568,7 +568,8 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     rest by name. One query for the channels, two per 900 of them for their latest checks, and a
     fixed number more when the category holds a group."""
     from .database import ChannelGroup
-    from .dynamic_categories import bar_of, check_time_words, serving_channels, unchecked_in_groups
+    from .channel_collections import serving_channels, unchecked_in_groups
+    from .dynamic_categories import bar_of, check_time_words
     from .test_lookup import latest_finished_tests_by_channel
     by_feed = {r.feed_id: r for r in rows}
     # A channel member is a provider channel, shown as its lead carrier.
@@ -625,7 +626,7 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     with a link to each, and how its last refresh went. A fixed number of queries."""
     from urllib.parse import urlencode
     from dataclasses import replace
-    from . import auto_rules, dynamic_categories
+    from . import auto_rules, channel_collections
     from .auto_rules_view import _searches
     from .channel_search import SearchContext, SearchStateError, standing_counts
     base = url_for('channels.channel_browser')
@@ -637,7 +638,7 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
            'refreshed': format_local(dyn.refreshed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
            'trigger': _TRIGGER_WORDS.get(dyn.refresh_trigger, '')}
     try:
-        state = dynamic_categories.parse_search(dyn.search_params)
+        state = channel_collections.parse_search(dyn.search_params)
     except SearchStateError:
         return out
     out['edit_url'] = f'{base}?{urlencode(replace(state, outcat=str(cat.id)).to_params(explicit=True))}'
@@ -649,7 +650,7 @@ def _dynamic_page(cat, dyn, ctx: dict) -> dict:
     # stands in for its channels (17.13).
     out['shows_members'] = 'showmembers' in state.standing
     # Two counts: what it finds, and with hidden channels too.
-    wide = dynamic_categories.with_hidden(state)
+    wide = channel_collections.with_hidden(state)
     try:
         # Counted the way refresh() fills it: a group nobody records from never stands in (dev/changelog/2185).
         sctx = SearchContext.build().for_recording()
@@ -708,16 +709,16 @@ def _check_estimate(job, ct_cfg: dict, count: int) -> dict:
     return out
 
 
-def _check_view(cat, dyn, cfg: dict, ctx: dict) -> dict:
-    """The Health check card of a dynamic category (17.8, 17.14): its schedule, its estimate,
-    how its last run went and what it can be asked to do now. None when the category has no
-    check, which the card says. A fixed number of queries."""
-    from . import check_line, check_owner, dynamic_categories
+def check_view(job, cfg: dict, ctx: dict) -> dict:
+    """The Health check card of a dynamic category or a channel collection (17.8, 17.14), for
+    its one check `job`: its schedule, its estimate, how its last run went and what it can be
+    asked to do now. None when it has no check, which the card says. A fixed number of
+    queries."""
+    from . import check_line, check_owner
     from .channel_tester import get_status, health_check_profile_payload
     from .check_window import format_window_label
     from .database import HealthCheckProfile
     from .routes.channel_groups import _action_bar_state, _schedule_ctx
-    job = dynamic_categories.check_job(cat.id)
     if job is None:
         return None
     ct_cfg = cfg.get('channel_testing', {})
@@ -742,18 +743,18 @@ def _check_view(cat, dyn, cfg: dict, ctx: dict) -> dict:
     }
 
 
-def _history_view(cat, ctx: dict) -> dict:
-    """A dynamic category's history for its page (17.11): one line per refresh that changed
-    anything, newest first, each count a link to a search of exactly those channels. Three
-    queries; a line's channels are fetched when it is opened."""
+def history_view(owner, ctx: dict) -> dict:
+    """The history of a dynamic category or a channel collection for its page (17.11): one
+    line per refresh that changed anything, newest first, each count a link to a search of
+    exactly those channels. Three queries; a line's channels are fetched when it is opened."""
     from urllib.parse import urlencode
-    from . import dynamic_categories
+    from . import channel_collections
     from .channel_search import catchange_url_params
     from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
                            DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING)
     base = url_for('channels.channel_browser')
-    lines, total = dynamic_categories.history(cat.id)
-    under = dynamic_categories.under_counts([line.id for line in lines])
+    lines, total = channel_collections.history(owner)
+    under = channel_collections.under_counts([line.id for line in lines])
     out = []
     for line in lines:
         counts = []
@@ -774,7 +775,7 @@ def _history_view(cat, ctx: dict) -> dict:
                 else f'{why}: {line.trigger_label}' if why else line.trigger_label
         out.append({'id': line.id, 'when': format_local(line.at, 'datetime', tz=ctx['tz'], h24=ctx['h24']),
                     'why': why, 'counts': counts})
-    return {'lines': out, 'total': total, 'keep_days': dynamic_categories.HISTORY_KEEP_DAYS}
+    return {'lines': out, 'total': total, 'keep_days': channel_collections.HISTORY_KEEP_DAYS}
 
 
 def _logins_summary(arr_login_id) -> list:
@@ -887,6 +888,7 @@ def _build(cfg: dict, login_id=None) -> dict:
     for cat_id, state, left_out, n in (
             db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.state,
                              OutputDynamicMember.left_out_at.isnot(None), db.func.count(OutputDynamicMember.id))
+            .filter(OutputDynamicMember.category_id.isnot(None))
             .group_by(OutputDynamicMember.category_id, OutputDynamicMember.state,
                       OutputDynamicMember.left_out_at.isnot(None))):
         dyn_counts.setdefault(cat_id, {})[(state, bool(left_out))] = n
@@ -1046,14 +1048,14 @@ def category_context(cfg: dict, category_id: int, login_id=None):
 def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> dict:
     """category_context() for a category a search fills (17.14): every channel its search has
     matched, what fills it, and the order players get its channels in."""
-    from . import dynamic_categories
+    from . import channel_collections
     ctx = build['ctx']
     dyn = OutputDynamicCategory.query.filter_by(category_id=cat.id).first()
     if dyn is None:
         return None
     items = _member_items(cat, dyn, ctx['dyn_rows'].get(cat.id, []), ctx)
     bar = _bar_view(dyn, items)
-    check = _check_view(cat, dyn, cfg, ctx)
+    check = check_view(channel_collections.check_job(channel_collections.of_category(cat.id)), cfg, ctx)
     view = dict(view, items=items)
     sort = dyn.sort if dyn.sort in DYNAMIC_SORTS else OUTPUT_SORT_NAME
     item_sort = _sort_view({k: ITEM_SORT_WORDS[k] for k in DYNAMIC_SORTS}, sort, -1 if dyn.sort_dir < 0 else 1)
@@ -1087,11 +1089,11 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
             'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()},
             'bar': bar,
             # The channel groups the owner can add by hand (17.13).
-            'groups': [{'id': gid, 'name': name} for gid, name in dynamic_categories.addable_groups(cat.id)],
+            'groups': [{'id': gid, 'name': name} for gid, name in channel_collections.addable_groups(channel_collections.of_category(cat.id))],
             'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles',
                                              'check_profiles')} if check else None)}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, fills=fills,
-                history=_history_view(cat, ctx), bar=bar, check=check,
+                history=history_view(channel_collections.of_category(cat.id), ctx), bar=bar, check=check,
                 window_label=check['window_label'] if check else '', sent_everyone=build['sent_everyone'])
 
 

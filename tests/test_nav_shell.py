@@ -41,7 +41,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # redesign (dev/changelog/1964). Get started heads it while setup is undone.
 EXPECTED = [
     ('Watch', ['Home', 'TV Guide', 'Search', 'Recordings']),
-    ('Library', ['Channel groups', 'Hide channels', 'Tags', 'EPG manager']),
+    ('Library', ['Channel groups', 'Channel collections', 'Hide channels', 'Tags', 'EPG manager']),
     ('Output', ['IPTV Output', 'Sports']),
     ('Admin', [('Setup', ['Accounts', 'Auto-record', 'Recording profiles', 'Health check profiles', 'AI MCP']),
                ('System', ['Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'])]),

@@ -176,6 +176,7 @@
     rule: null,
     // The IPTV output category errand: `new`, a category id as a string, or null.
     outcat: null,
+    coll: null,
     // Set by setGrain() when the sort could not come with you, cleared the moment you
     // pick one yourself. Shown in the count line, because a list that silently
     // reordered itself is exactly the hidden behavior this project forbids.
@@ -435,6 +436,9 @@
     // And the IPTV output category errand, resolved the same way.
     const outcat = p.get('outcat');
     state.outcat = (outcat && CFG.outCatCtx && CFG.outCatCtx.value === outcat) ? outcat : null;
+    // And the channel collection errand: a collection deleted since the link was made is dropped.
+    const coll = p.get('coll');
+    state.coll = (coll && CFG.collCtx && String(CFG.collCtx.id) === coll) ? coll : null;
   }
 
   /* ── Writing it back ─────────────────────────────────────────────────
@@ -476,6 +480,7 @@
     if (from.replaceRec !== null) p.append('replace_rec', String(from.replaceRec));
     if (from.rule !== null) p.append('rule', from.rule);
     if (from.outcat != null) p.append('outcat', from.outcat);
+    if (from.coll != null) p.append('coll', from.coll);
     if (facetDims) facetDims.forEach((k) => p.append('facets', k));
     else if (facetDims !== undefined) p.append('facets', '');   // count none
     // Absent means "compute it inline" (every caller before this parameter existed, and
@@ -2637,6 +2642,7 @@
       mk.classList.toggle('disabled', oneEvent());
     }
     renderOutcatBar();
+    renderCollBar();
   }
 
   /* ── The IPTV output category bar ─────────────────────────────────────────
@@ -2672,6 +2678,40 @@
     if (mk) {
       mk.style.display = !isAirings() && mode !== 'edit' ? '' : 'none';
       mk.classList.toggle('btn-primary', mode === 'new');
+    }
+  }
+
+  /* ── The channel collection bar ───────────────────────────────────────────
+     The fifth action context (dev/docs/DESIGN-collections.md D18), on the same rules as the
+     category bar: it narrows nothing and is dismissable. It names the collection Search was
+     opened to fill, so Make a channel collection fills that one with no second name asked and
+     Add to a channel collection starts on it. A collection a search fills already offers
+     Save to channel collection, which replaces that search. */
+  const collCtx = () => (state.coll == null || !CFG.collCtx ? null : CFG.collCtx);
+  // What a collection's search always has off, whatever the page shows (app/channel_collections.py).
+  const COLL_ALWAYS = 'A search never brings in a hidden channel or a channel none of your accounts lists, whatever this search shows.';
+
+  function renderCollBar() {
+    const ctx = collCtx();
+    const bar = $('#coll-bar');
+    if (bar) {
+      bar.style.display = ctx ? '' : 'none';
+      if (ctx && ctx.has_search) {
+        $('#coll-lbl').innerHTML = `Editing the search that fills channel collection <b>${esc(ctx.name)}</b>. `
+          + 'What this search finds joins it once you save, and what you added by hand stays.';
+        $('#coll-x').dataset.tip = 'Stop editing the channel collection\'s search. It keeps the search it has.';
+      } else if (ctx) {
+        $('#coll-lbl').innerHTML = `Filling channel collection <b>${esc(ctx.name)}</b>. Search for the channels you want in it, then use `
+          + '<b>Make a channel collection</b> to fill it with the whole search, or tick channels and use <b>Add to a channel collection</b>.';
+        $('#coll-x').dataset.tip = `Not now. ${ctx.empty ? 'The channel collection stays empty' : 'The channel collection stays as it is'}, and the search is unchanged.`;
+      }
+      $('#coll-save').style.display = ctx && ctx.has_search ? '' : 'none';
+      $('#coll-save').disabled = isAirings();
+    }
+    const mk = $('#sel-mkcoll');
+    if (mk) {
+      mk.style.display = !isAirings() && !(ctx && ctx.has_search) ? '' : 'none';
+      mk.classList.toggle('btn-primary', !!ctx && !ctx.has_search);
     }
   }
 
@@ -2795,6 +2835,7 @@
        what did not fit, not the actions. */
     const short = isMobile();
     $('#sel-group').textContent = short ? `+ Group (${nf(n)})` : `+ Group selected (${nf(n)})`;
+    $('#sel-coll').textContent = short ? `+ Collection (${nf(n)})` : `Add to a channel collection (${nf(n)})`;
     // Only on the grain whose rows ARE showings, and only once one is ticked: a channel
     // carried over from the other grain names no showing to schedule.
     const nAir = isAirings() ? selectedAirings.size : 0;
@@ -3363,9 +3404,11 @@
     const context = state.addToGroup;
     const ruleCtx = state.rule;
     const outcatCtx = state.outcat;
+    const collCtx = state.coll;
     const replaceCtx = state.replaceRec;
     parseState(params);
     state.outcat = outcatCtx;
+    state.coll = collCtx;
     state.replaceRec = replaceCtx;
     state.addToGroup = context;
     // Loading a saved search is a natural way to build a rule's search, so the rule errand
@@ -3649,8 +3692,8 @@
   /* What makes two searches "the same one". Paging through a saved search, or
      asking for different counts, must not make it read as edited - and the action
      context is an errand rather than part of the search. */
-  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat'];
-  const SAVED_SKIP = ['page', 'add_to_group', 'replace_rec', 'rule', 'outcat'];
+  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'];
+  const SAVED_SKIP = ['page', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'];
   function paramsKey(params) {
     const p = new URLSearchParams(params || '');
     IDENTITY_SKIP.forEach((k) => p.delete(k));
@@ -6422,6 +6465,143 @@
   }
 
   $('#sel-mkcat').addEventListener('click', () => openCategoryFromSearch());
+
+  /* "Make a channel collection..." (dev/docs/DESIGN-collections.md D3, D18): the search on
+     screen, in the snapshot() spelling, becomes the collection's. On a `coll=` visit it fills
+     the collection Search was opened for, with no second name asked. The server drops the
+     page-only parts and refuses what a collection cannot use with a sentence the dialog shows.
+     Saved, the errand ends on the collection's own page. */
+  const collSaid = (name, r, verb) => (r.queued
+    ? `${name} ${verb}. Its search runs when ${r.waiting_for} finishes.`
+    : `${name} ${verb} with ${r.joined || 0} channel${r.joined === 1 ? '' : 's'}.`);
+  const collFail = (e) => showToast(e.message || 'The channel collection could not be saved.', { type: 'error' });
+  function openCollectionFromSearch() {
+    if (isAirings()) return;
+    const params = snapshot();
+    const ctx = collCtx();
+    const keeps = 'ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave it by themselves.';
+    if (ctx) {
+      buildModal({
+        title: `Fill ${ctx.name} with this search`,
+        body: `<p class="card-note">This search fills <strong>${esc(ctx.name)}</strong> and keeps it filled. ${keeps} ${COLL_ALWAYS}</p>
+<p class="card-note">${esc(describeSaved(params))}</p>`,
+        footer: [
+          { label: 'Cancel', class: 'btn' },
+          { label: 'Fill it', class: 'btn btn-primary', onClick: () => {
+            jsonFetch(`${CFG.coll.api}/${ctx.id}/search`, { method: 'POST', body: JSON.stringify({ search: params }) })
+              .then((res) => {
+                showToastAfterLoad(collSaid(ctx.name, res.refresh || {}, 'is filled by this search'), { durationMs: 8000 });
+                location.href = ctx.url;  // nav-ok: the errand ends on the collection's own page
+              }).catch(collFail);
+            return false;
+          } },
+        ],
+      });
+      return;
+    }
+    const body = `<p class="card-note">A channel collection that this search keeps filled, with a health check of its own. ${keeps} ${COLL_ALWAYS}</p>
+<p class="card-note">${esc(describeSaved(params))}</p>
+<input class="form-control" id="mkcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name" value="${esc(state.q || '')}">`;
+    const modal = buildModal({ title: 'Make a channel collection', body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Make it', class: 'btn btn-primary', onClick: () => {
+        const name = modal.querySelector('#mkcoll-name').value.trim();
+        if (!name) { showToast('Type a name.', { type: 'error' }); return false; }
+        jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, search: params }) })
+          .then((res) => {
+            showToastAfterLoad(collSaid(res.name, res.refresh || {}, 'was made'), { durationMs: 8000 });
+            location.href = res.url;  // nav-ok: the errand ends on the collection's own page
+          }).catch(collFail);
+        return false;
+      } },
+    ] });
+    modal.querySelector('#mkcoll-name').focus();
+  }
+  $('#sel-mkcoll').addEventListener('click', () => openCollectionFromSearch());
+
+  $('#coll-save').addEventListener('click', async () => {
+    const ctx = collCtx();
+    if (!ctx || !ctx.has_search || isAirings()) return;
+    const btn = $('#coll-save');
+    btn.disabled = true;
+    try {
+      const res = await jsonFetch(`${CFG.coll.api}/${ctx.id}/search`, {
+        method: 'POST', body: JSON.stringify({ search: snapshot() }),
+      });
+      const r = res.refresh || {};
+      showToastAfterLoad(r.queued
+        ? `Saved the new search to "${ctx.name}". It runs when ${r.waiting_for} finishes.`
+        : `Saved the new search to "${ctx.name}": ${r.joined || 0} joined, ${r.left || 0} left.`, { durationMs: 8000 });
+      location.href = ctx.url;  // nav-ok: the errand ends on the collection's own page
+    } catch (e) {
+      btn.disabled = false;
+      collFail(e);
+    }
+  });
+
+  $('#coll-x').addEventListener('click', () => {
+    const ctx = collCtx();
+    state.coll = null;
+    renderCollBar();
+    applyNow(false);
+    showToast(ctx && ctx.has_search
+      ? 'Stopped editing the channel collection\'s search. It keeps the search it has, and this search is unchanged.'
+      : `Not now: ${ctx ? ctx.name : 'the channel collection'} is left as it is. The search itself is unchanged.`);
+  });
+
+  /* "Add to a channel collection" (D3, D18): the ticked channels, added by hand to a new
+     collection or to one there already. On a `coll=` visit the choice starts on that one. The
+     rows stay ticked, as they do after grouping. */
+  $('#sel-coll').addEventListener('click', async () => {
+    const ids = selectedChannels().map((c) => Number(c.channel_id)).filter((id) => Number.isInteger(id) && id > 0);
+    if (!ids.length) { showToast('Select some channels first.', { type: 'error' }); return; }
+    let list;
+    try {
+      list = (await jsonFetch(CFG.coll.api)).collections;
+    } catch (e) {
+      collFail(e);
+      return;
+    }
+    const ctx = collCtx();
+    const many = `${nf(ids.length)} channel${ids.length === 1 ? '' : 's'}`;
+    const label = (c) => `${c.name} (${nf(c.channels)} channel${c.channels === 1 ? '' : 's'}${c.by_search ? ', filled by a search' : ''})`;
+    const opts = list.map((c) => `<option value="${c.id}"${ctx && ctx.id === c.id ? ' selected' : ''}>${esc(label(c))}</option>`).join('');
+    const startOld = !!ctx && list.some((c) => c.id === ctx.id);
+    const body = `<p class="card-note">The ${many} you ticked ${ids.length === 1 ? 'is' : 'are'} added by hand. ${ids.length === 1 ? 'It stays' : 'They stay'} in the collection until you leave ${ids.length === 1 ? 'it' : 'them'} out, whatever a search of its own finds.</p>
+<div class="form-group"><label><input type="radio" name="addcoll-how" value="new"${startOld ? '' : ' checked'}> A new channel collection</label>
+<input class="form-control" id="addcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name"></div>
+${list.length ? `<div class="form-group"><label><input type="radio" name="addcoll-how" value="old"${startOld ? ' checked' : ''}> One you have</label>
+<select class="form-control" id="addcoll-pick" aria-label="Channel collection">${opts}</select></div>` : ''}`;
+    const modal = buildModal({ title: `Add ${many} to a channel collection`, body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
+        const isNew = modal.querySelector('input[name="addcoll-how"]:checked').value === 'new';
+        const name = modal.querySelector('#addcoll-name').value.trim();
+        if (isNew && !name) { showToast('Type a name.', { type: 'error' }); return false; }
+        const req = isNew
+          ? jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids }) })
+            .then((res) => ({ name: res.name, url: res.url, added: res.added || {} }))
+          : jsonFetch(`${CFG.coll.api}/${modal.querySelector('#addcoll-pick').value}/channels`, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
+            .then((res) => ({ name: res.name, url: list.find((c) => String(c.id) === modal.querySelector('#addcoll-pick').value).url, added: res }));
+        req.then((done) => {
+          close();
+          const a = done.added;
+          const n = a.added || 0;
+          const bits = [`${nf(n)} channel${n === 1 ? ' was' : 's were'} added to ${done.name}${isNew ? ', a new channel collection with a health check of its own' : ''}.`];
+          if (a.already) bits.push(`${nf(a.already)} ${a.already === 1 ? 'was' : 'were'} in it already.`);
+          if (a.skipped) bits.push(`${nf(a.skipped)} could not be added yet: ChannelBin has not finished reading ${a.skipped === 1 ? 'it' : 'them'} in. Try again after the next account sync.`);
+          showToast(`${esc(bits.join(' '))}${done.url ? ` <a href="${esc(done.url)}">Open ${esc(done.name)}</a>` : ''}`, { html: true, durationMs: 9000 });
+        }).catch(collFail);
+        return false;
+      } },
+    ] });
+    // Typing a name, or picking one, chooses that way of adding.
+    const pick = (v) => { const el = modal.querySelector(`input[name="addcoll-how"][value="${v}"]`); if (el) el.checked = true; };
+    modal.querySelector('#addcoll-name').addEventListener('input', () => pick('new'));
+    const sel = modal.querySelector('#addcoll-pick');
+    if (sel) sel.addEventListener('change', () => pick('old'));
+    if (!startOld) modal.querySelector('#addcoll-name').focus();
+  });
 
   $('#outcat-save').addEventListener('click', async () => {
     if (outcatMode() !== 'edit' || isAirings()) return;

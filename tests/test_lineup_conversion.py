@@ -28,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+
 from app import account_stats, db, duplicate_streams, migrations  # noqa: E402
 from app import account_links as links  # noqa: E402
 from app import lineup_conversion as lc  # noqa: E402
@@ -507,7 +508,7 @@ class PhaseTests(_Case):
 
     def test_what_follows_the_last_commit_raises_no_standing_alert(self):
         lc.start(self.curated.id)
-        with mock.patch('app.dynamic_categories.queue_refresh_guarded',
+        with mock.patch('app.channel_collections.queue_refresh_guarded',
                         side_effect=RuntimeError('no')), \
                 self.assertLogs('app.lineup_conversion', 'ERROR'):
             self.run_it()

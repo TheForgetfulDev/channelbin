@@ -270,7 +270,7 @@ class MoreSheetTests(_Base):
         self.assertEqual(o['folds'], 0)
         self.assertEqual(o['links'], [
             '/get-started', '/', '/guide', '/channels', '/recordings',
-            '/channel-groups', '/channels/hide-rules', '/tags', '/epg-manager',
+            '/channel-groups', '/channel-collections', '/channels/hide-rules', '/tags', '/epg-manager',
             '/iptv-output', '/sports',
             '/accounts', '/rules', '/profiles', '/health-check-profiles', '/ai-mcp',
             '/alerts', '/readiness', '/jobs', '/logs', '/maintenance', '/settings'])

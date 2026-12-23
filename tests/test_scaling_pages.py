@@ -27,6 +27,8 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import channel_collections as cc  # noqa: E402
+
 import app.config as config_mod  # noqa: E402
 import app.channel_search_rows as rows_mod  # noqa: E402
 import app.scheduler as scheduler_mod  # noqa: E402
@@ -473,17 +475,56 @@ def _seed_dynamic(n):
     db.session.commit()
     made = dynamic_categories.make('Films by search', 'f.cat=Scaling+Films')
     members = OutputDynamicMember.query.filter_by(category_id=made['id']).order_by(OutputDynamicMember.id).all()
-    dynamic_categories.set_left_out(members[0].id, True)
+    cc.set_left_out(members[0].id, True)
     stray = db.session.get(Channel, members[1].channel_id)
     stray.category_name = 'Elsewhere'
     db.session.commit()
-    dynamic_categories.refresh([made['id']], 'sync')
+    cc.refresh([cc.of_category(made['id'])], 'sync')
     db.session.remove()
 
 
 def _dynamic_category_url():
     from app.database import OUTPUT_CATEGORY_DYNAMIC, OutputCategory
     return f"/iptv-output/arrange/{OutputCategory.query.filter_by(origin=OUTPUT_CATEGORY_DYNAMIC).one().id}"
+
+
+def _seed_collections(n):
+    """n channel collections, half filled by a search and half by hand, each holding two
+    channels (the Channel collections list, dev/changelog/2260)."""
+    account = seed.make_account('Collections')
+    ids = [ch.id for ch in seed.make_channels(account, [f'Set {i:04d}' for i in range(2)], category_name='Scaling Sets')]
+    db.session.commit()
+    for i in range(n):
+        if i % 2:
+            cc.make_collection(f'By search {i:04d}', 'f.cat=Scaling+Sets')
+        else:
+            cc.make_collection(f'By hand {i:04d}', None, ids)
+    db.session.remove()
+
+
+def _seed_collection(n):
+    """One channel collection a search fills with n channels: one left out, one with its Health
+    check switch off, one the search no longer finds and one added by hand, so its page draws
+    every status from one read (dev/changelog/2260)."""
+    from app.database import OutputDynamicMember
+    account = seed.make_account('Collection')
+    seed.make_channels(account, [f'Show {i:04d}' for i in range(n)], category_name='Scaling Shows')
+    extra = seed.make_channels(account, ['By hand'], category_name='Elsewhere')[0].id
+    db.session.commit()
+    made = cc.make_collection('Shows by search', 'f.cat=Scaling+Shows', [extra])
+    members = OutputDynamicMember.query.filter_by(collection_id=made['id']).order_by(OutputDynamicMember.id).all()
+    cc.set_left_out(members[0].id, True)
+    cc.set_check_off(members[1].id, True)
+    stray = db.session.get(Channel, members[2].channel_id)
+    stray.category_name = 'Elsewhere'
+    db.session.commit()
+    cc.refresh([cc.of_collection(made['id'])], 'sync')
+    db.session.remove()
+
+
+def _collection_url():
+    from app.database import ChannelCollection
+    return f'/channel-collections/{ChannelCollection.query.one().id}'
 
 
 #: The login _seed_arrange_login() arranges, at a fixed id so the page's address is fixed.
@@ -1969,6 +2010,15 @@ class PageScalingTests(unittest.TestCase):
     def test_tags_page(self):
         self._assert_row_independent(_seed_tags, '/tags')
 
+    def test_channel_collections_page(self):
+        self._assert_row_independent(_seed_collections, '/channel-collections')
+
+    def test_channel_collection_page(self):
+        self._assert_row_independent(_seed_collection, _collection_url)
+
+    def test_channel_collection_settings_tab(self):
+        self._assert_row_independent(_seed_collection, lambda: f'{_collection_url()}?tab=settings')
+
     def test_replacements_page(self):
         self._assert_row_independent(_seed_replacements, '/channels/replacements')
 
@@ -2437,6 +2487,8 @@ COVERED = {
     'alerts.alert_center': 'test_alerts_page',
     'alerts.ignored_alerts': 'test_ignored_alerts_page',
     'tags.tags_list': 'test_tags_page',
+    'channel_collections.collections_page': 'test_channel_collections_page',
+    'channel_collections.collection_page': 'test_channel_collection_page',
     'replacements.review_page': 'test_replacements_page',
     'channel_hide_rules.hide_rules_page': 'test_hide_rules_page',
     'auto_rules.rules_page': 'test_rules_page',

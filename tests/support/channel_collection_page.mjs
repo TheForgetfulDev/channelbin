@@ -1,0 +1,154 @@
+/* Drives the REAL page of a channel collection (static/js/channel-collection.js with
+   filter-bar.js, column-picker.js, sort-menu.js and schedule-fields.js over the markup the app
+   rendered) in jsdom and prints what it observed as JSON. Called by
+   tests/test_channel_collection_js.py, which owns every assertion - this file only reports.
+   Faked: fetch (every request recorded; a GET of the page answers the same render) and layout
+   (jsdom_layout.mjs). */
+import fs from 'fs';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { fakeLayout } from './jsdom_layout.mjs';
+
+const [, , DIR, REPO] = process.argv;
+const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
+const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'schedule-fields.js', 'channel-collection.js']
+  .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+
+// duplicated from tests/support/iptv_output_dynamic_page.mjs - that harness runs its own
+// scenario top to bottom, so its page opener cannot be imported without running it
+function open() {
+  const errors = [];
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', (e) => { errors.push(e.message); });
+  const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: true,
+                                url: `http://localhost:5000${URL_}`, virtualConsole: vc });
+  const w = dom.window;
+  fakeLayout(w);
+  w.scrollTo = () => {};
+  w.matchMedia = () => ({ matches: false, media: '(max-width: 960px)', addEventListener() {}, removeEventListener() {} });
+  const requests = [];
+  const state = { answer: {} };
+  w.fetch = (url, opts = {}) => {
+    const method = (opts.method || 'GET').toUpperCase();
+    const path = String(url).replace('http://localhost:5000', '');
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    requests.push({ method, path, body });
+    return Promise.resolve({ ok: true, status: 200, statusText: 'x',
+      json: () => Promise.resolve({ success: true, ...state.answer }),
+      text: () => Promise.resolve(HTML) });
+  };
+  w.previewFrom = (el) => { requests.push({ method: 'PREVIEW', path: `channel:${el.dataset.channel}`, body: null }); };
+  JS.forEach((src) => w.eval(src));
+  return { w, d: w.document, errors, requests, state };
+}
+
+const out = {};
+const { w, d, errors, requests, state } = open();
+out.errors = errors;
+const click = async (el) => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await wait(40); };
+const tr = (name) => Array.from(d.querySelectorAll('#cl-tbody tr')).find((r) => r.querySelector('.gd-c-name').textContent.includes(name));
+const posts = (n) => requests.slice(n).filter((r) => r.method !== 'GET').map((r) => ({ method: r.method, path: r.path, body: r.body }));
+const toast = () => (d.getElementById('app-toast') || { textContent: '' }).textContent.trim();
+const menu = (name) => Array.from(tr(name).querySelectorAll('.menu .menu-item')).map((b) => b.textContent.trim());
+const foot = (label) => Array.from(d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === label);
+const modalText = () => (d.querySelector('.modal') ? d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim() : '');
+const names = () => Array.from(d.querySelectorAll('#cl-tbody tr .gd-c-name a')).map((a) => a.textContent.trim());
+
+out.heads = Array.from(d.querySelectorAll('#cl-thead th')).map((th) => th.textContent.trim());
+out.names = names();
+out.statuses = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody tr')).map((r) =>
+  [r.querySelector('.gd-c-name a').textContent.trim(), r.querySelector('td:nth-child(2) .badge').textContent.trim()]));
+out.dimmed = Array.from(d.querySelectorAll('#cl-tbody tr.row-off .gd-c-name a')).map((a) => a.textContent.trim());
+out.switches = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody [data-act="member-hc"]')).map((b) =>
+  [b.closest('tr').querySelector('.gd-c-name a').textContent.trim(), `${b.checked ? 'on' : 'off'}${b.disabled ? ', locked' : ''}`]));
+out.by_hand = Array.from(d.querySelectorAll('#cl-tbody tr')).filter((r) => r.querySelector('.gd-flags')).map((r) => r.querySelector('.gd-c-name a').textContent.trim());
+out.count = d.getElementById('cl-count').textContent.trim();
+out.menu_in = menu('Cinema');
+out.menu_left_out = menu('Action');
+out.tabs = Array.from(d.querySelectorAll('#cl-tabs .tab')).map((t) => t.textContent.replace(/\s+/g, ' ').trim());
+out.panels_shown = Array.from(d.querySelectorAll('[data-tab-panel]')).filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
+
+// The Health check switch (D11): one post to the member's own route.
+let n = requests.length;
+const box = tr('Cinema').querySelector('[data-act="member-hc"]');
+box.checked = false;
+box.dispatchEvent(new w.Event('change', { bubbles: true }));
+await wait(40);
+out.switch_off = posts(n);
+out.switch_off_toast = toast();
+
+n = requests.length;
+await click(tr('Cinema').querySelector('[data-act="member-out"]'));
+out.leave_out = posts(n);
+out.leave_out_toast = toast();
+
+n = requests.length;
+await click(tr('Action').querySelector('[data-act="member-in"]'));
+out.put_back = posts(n);
+
+n = requests.length;
+await click(tr('Cinema').querySelector('[data-act="preview"]'));
+out.preview = posts(n);
+
+// Find, then Sort by name the other way.
+const q = d.getElementById('cl-q');
+q.value = 'dra';
+q.dispatchEvent(new w.Event('input', { bubbles: true }));
+out.found = names();
+out.found_count = d.getElementById('cl-count').textContent.trim();
+q.value = '';
+q.dispatchEvent(new w.Event('input', { bubbles: true }));
+await click(d.querySelector('#cl-thead th[data-k="name"]'));
+out.by_name = names();
+await click(d.querySelector('#cl-thead th[data-k="name"]'));
+out.by_name_reversed = names();
+
+// A tab is chosen in place.
+await click(d.querySelector('#cl-tabs .tab[data-tab="settings"]'));
+out.panels_after_tab = Array.from(d.querySelectorAll('[data-tab-panel]')).filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
+
+n = requests.length;
+state.answer = { queued: false, joined: 2, left: 1, no_longer_match: 0, error: '' };
+await click(d.querySelector('[data-act="refresh"]'));
+out.run_now = posts(n);
+out.run_now_toast = toast();
+
+// The health check: Test now, then its schedule set to None.
+out.check_card = d.getElementById('cl-check').textContent.replace(/\s+/g, ' ').trim();
+n = requests.length;
+state.answer = {};
+await click(d.querySelector('#cl-check [data-act="check-start"]'));
+out.check_started = posts(n);
+n = requests.length;
+await click(d.querySelector('[data-act="check-schedule"]'));
+out.schedule_modes = Array.from(d.querySelectorAll('#clsched-mode option')).map((o) => `${o.textContent}${o.selected ? '*' : ''}`);
+d.getElementById('clsched-mode').value = 'manual';
+await click(foot('Save'));
+out.unscheduled = posts(n);
+
+// Rename asks in a dialog and posts the name.
+n = requests.length;
+state.answer = { name: 'Movies' };
+await click(d.querySelector('#cl-head [data-act="rename"]'));
+out.rename_dialog = modalText();
+d.getElementById('cl-rename').value = 'Movies';
+await click(foot('Save'));
+out.renamed = posts(n);
+if (d.querySelector('.modal')) await click(foot('Cancel'));
+
+n = requests.length;
+await click(d.querySelector('[data-act="search-clear"]'));
+out.clear_text = modalText();
+await click(foot('Cancel'));
+out.clear_cancelled = posts(n);
+
+n = requests.length;
+state.answer = { name: 'Films' };
+await click(d.querySelector('#cl-head [data-act="delete"]'));
+out.delete_text = modalText();
+const confirm = foot('Delete');
+if (confirm) await click(confirm);
+out.deleted = posts(n);
+
+process.stdout.write(JSON.stringify(out));

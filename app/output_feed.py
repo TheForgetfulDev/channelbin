@@ -543,7 +543,7 @@ def members_by_category(category_ids) -> dict:
     from . import db
     from .database import OutputDynamicMember
     q = db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.id,
-                         OutputDynamicMember.group_id)
+                         OutputDynamicMember.group_id).filter(OutputDynamicMember.category_id.isnot(None))
     if category_ids is not None:
         ids = sorted(set(category_ids))
         if not ids:
@@ -760,7 +760,7 @@ def forget_provider_channels(provider_channel_ids) -> set:
     """Provider channels have no row left, or are gone: take down what the output holds for
     each. Its arranged item and its id in every login's channel list
     (output_arrangement.forget_items()), its row in every dynamic category
-    (dynamic_categories.forget_provider_channels()) and every picture-in-picture picture of it
+    (channel_collections.forget_provider_channels()) and every picture-in-picture picture of it
     (pip_channels.detach_refs()). Mutates without committing, inside the caller's unit.
     Returns the picture-in-picture rows it unlinked, for pip_channels.refresh_detached() after
     the caller's commit."""
@@ -768,7 +768,7 @@ def forget_provider_channels(provider_channel_ids) -> set:
     if not ids:
         return set()
     from .database import PIP_SOURCE_CHANNEL
-    from .dynamic_categories import forget_provider_channels as forget_members
+    from .channel_collections import forget_provider_channels as forget_members
     from .output_arrangement import forget_items
     from .pip_channels import detach_refs
     forget_items(feed_ids=[feed_id_for_channel(i) for i in ids])
@@ -798,7 +798,7 @@ def provider_channels_changed(merges: dict, removed) -> None:
     or removed some (`removed`): the output's pointers follow. A merged channel's arranged
     item, its place in every login's list, its dynamic members and its pictures move to the
     channel it became, by the rules a replaced channel's do (carry_item(), swap_lineup_id(),
-    dynamic_categories.carry_member(), pip_channels.repoint_refs()); the switch of the channel
+    channel_collections.carry_member(), pip_channels.repoint_refs()); the switch of the channel
     that absorbed it stands. A removed channel's are taken down
     (forget_provider_channels()), the net behind the delete paths' own call. Called by
     duplicate_streams.recompute() in its transaction; no commit. A play that is running is
@@ -807,7 +807,7 @@ def provider_channels_changed(merges: dict, removed) -> None:
     A provider join can merge thousands of channels at once, so what the output points at is
     read first, in a fixed handful of queries (pointed_provider_channels()), and only a merged
     or removed channel among those costs anything."""
-    from .dynamic_categories import repoint_merged
+    from .channel_collections import repoint_merged
     from .output_arrangement import carry_item
     from .pip_channels import repoint_refs
     if not merges and not removed:
@@ -1746,17 +1746,19 @@ def logo_channel(channel_id: int):
     100k-channel catalog."""
     from . import db
     from .database import Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember
+    from .dynamic_categories import on_output
     channel = db.session.get(Channel, channel_id)
     if channel is None:
         return None
     if channel.in_guide:  # guide-flag-read-ok: the same own-row test catalog() makes
         return channel
     if channel.provider_channel_id is not None and db.session.query(OutputDynamicMember.id).filter(
+            on_output(),
             OutputDynamicMember.provider_channel_id == channel.provider_channel_id).first() is not None:
         return channel
     # A member of a group that is in the guide, or that a dynamic category holds (17.13).
     in_category = (db.session.query(OutputDynamicMember.id)
-                   .filter(OutputDynamicMember.group_id == ChannelGroupMember.group_id).exists())
+                   .filter(on_output(), OutputDynamicMember.group_id == ChannelGroupMember.group_id).exists())
     in_served_group = (db.session.query(ChannelGroupMember.id)
                        .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
                        .filter(ChannelGroupMember.provider_channel_id == channel.provider_channel_id,
@@ -1775,6 +1777,7 @@ def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
         return True
     from . import db
     from .database import Channel, ChannelGroupMember, OutputDynamicMember
+    from .dynamic_categories import on_output
     pc = db.session.query(Channel.provider_channel_id).filter(Channel.id == channel_id).scalar()
     if pc is None:
         return False
@@ -1782,7 +1785,7 @@ def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
         return True
     if any(login.offers(feed_id_for_dynamic(mid)) for (mid,) in
            OutputDynamicMember.query.with_entities(OutputDynamicMember.id).filter(
-               OutputDynamicMember.provider_channel_id == pc)):
+               on_output(), OutputDynamicMember.provider_channel_id == pc)):
         return True
     group_ids = [gid for (gid,) in ChannelGroupMember.query.with_entities(ChannelGroupMember.group_id)
                  .filter(ChannelGroupMember.provider_channel_id == pc)]
@@ -1792,7 +1795,7 @@ def logo_in_lineup(login: FeedLogin, channel_id: int) -> bool:
         return False
     return any(login.offers(feed_id_for_dynamic(mid, group=True)) for (mid,) in
                OutputDynamicMember.query.with_entities(OutputDynamicMember.id)
-               .filter(OutputDynamicMember.group_id.in_(group_ids)))
+               .filter(on_output(), OutputDynamicMember.group_id.in_(group_ids)))
 
 
 def _group_lead(group, members, latest_by_channel, blocked):
@@ -2977,7 +2980,8 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     play's seat as its account being full, since the tune-in ends it to take the seat
     (_take_over). A picture-in-picture channel's pictures are plays of their own and are not
     told."""
-    from .database import Channel, ChannelGroup, OutputDynamicMember
+    from .database import Channel, ChannelGroup
+    from .dynamic_categories import output_member
     from . import db
 
     if cfg is None:
@@ -2992,7 +2996,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         # its own (17.10). Whether the category still sends it is asked at the tune-in
         # (_left_dynamic), never here, so a play that is running or failing over is not cut by
         # a leave (17.6).
-        member = db.session.get(OutputDynamicMember, row_id)
+        member = output_member(row_id)
         # Its provider channel's lead carrier; None while no account carries the stream.
         ch = db.session.get(Channel, member.channel_id) if member is not None and member.channel_id else None
         if ch is None:
@@ -3004,7 +3008,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         # serving_member() picks, and fails over through this same call (17.13). The group's
         # own place in the TV Guide and its On the output switch belong to its guide row and
         # are not asked: its place in the category is its own (17.10).
-        member = db.session.get(OutputDynamicMember, row_id)
+        member = output_member(row_id)
         group = db.session.get(ChannelGroup, member.group_id) if member is not None and member.group_id else None
         if group is None:
             return None
