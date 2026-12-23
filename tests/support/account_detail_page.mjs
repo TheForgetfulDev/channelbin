@@ -521,6 +521,7 @@ await record('settings', async (start) => {
   const stayed = { asked: asked2, open: Boolean(dialog()), shown: shown(), search: c.window.location.search,
     posts: c.posts.length };
   // Save sends the whole tab, with the stored address for the one left masked.
+  type('as-ends', '2027-01-31');
   c.click(c.$('#acct-set-save'));
   await c.settle();
   await c.settle();

@@ -56,6 +56,9 @@ function accountPayload(values) {
     max_connections: values.max_connections,
     sync_enabled: !!values.sync_enabled,
     xtream_debug_override: !!values.xtream_debug_override,
+    // Only a form that has the field sends it: the server leaves the end date alone when
+    // the key is absent, and Add account has no such field (dev/changelog/2247).
+    ...(values.exp_date_override === undefined ? {} : { exp_date_override: values.exp_date_override }),
   };
 }
 

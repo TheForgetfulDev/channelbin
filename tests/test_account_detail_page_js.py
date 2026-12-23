@@ -511,6 +511,12 @@ class SettingsTabTests(_Base, unittest.TestCase):
         self.assertIn('tok3n', body['m3u_url'])
         self.assertEqual(body['password'], '', 'a blank password keeps the stored one')
 
+    def test_save_sends_the_end_date_set_by_hand(self):
+        """dev/docs/BUGS.md 2026-12-23 10:05: the tab read the field and the shared payload
+        builder dropped it, so Save answered "Settings saved." and stored nothing."""
+        saved = [p for p in self.obs['saved'] if p['path'] == f'/api/accounts/{self.obs["id"]}']
+        self.assertEqual(saved[0]['body'].get('exp_date_override'), '2027-01-31')
+
 
 class SourceExpiryDialogTests(_Base, unittest.TestCase):
     """dev/changelog/1724: the Edit source dialog shows the expiration date the server holds in
