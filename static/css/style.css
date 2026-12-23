@@ -108,6 +108,9 @@
      a desktop. A bar fixed to the bottom of a page sits on it, and a page that reserves room
      for such a bar adds it. */
   --shell-bottom: 0px;
+  /* The room a detail page's phone button bar (.page-actbar) takes above the tab bar, so the
+     page's foot and the Back to the top button both clear it. */
+  --actbar-room: 76px;
   --sidebar-w: 236px;
   --page-max: 1680px;
   --side-col: 360px;       /* a page's side column (design/standard.md 3.4); 420px from 2000px wide */
@@ -2069,7 +2072,25 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .page-head .ph-acts .ph-act { display: none; }
 }
 @media (max-width: 960px) and (min-height: 501px) {
-  .main:has(.page-actbar) { padding-bottom: calc(76px + var(--shell-bottom)); }
+  .main:has(.page-actbar) { padding-bottom: calc(var(--actbar-room) + var(--shell-bottom)); }
+}
+
+/* Back to the top (design/standard.md §5.3; util.js::initBackToTop()): a phone only, a round
+   button 16px above the tab bar once the page has scrolled about a screen. It waits above a
+   detail page's button bar, and goes while a dialog holds the scroll lock or a toast shows,
+   since the toast sits in the same strip of the screen. */
+.to-top { display: none; }
+@media (max-width: 960px) {
+  .to-top:not([hidden]) {
+    display: grid; place-items: center; position: fixed; z-index: 120; right: 16px; bottom: calc(16px + var(--shell-bottom));
+    width: 44px; height: 44px; padding: 0; border-radius: 999px; border: 1px solid var(--border); background: var(--bg2);
+    color: var(--text); box-shadow: var(--shadow-pop); cursor: pointer;
+  }
+  .to-top .icon { width: 22px; height: 22px; }
+  body.scroll-locked .to-top, body:has(.toast.toast-show) .to-top { display: none; }
+}
+@media (max-width: 960px) and (min-height: 501px) {
+  body:has(.page-actbar) .to-top:not([hidden]) { bottom: calc(var(--actbar-room) + var(--shell-bottom)); }
 }
 @media (max-width: 960px) and (max-height: 500px) {
   .page-actbar { display: none; }
@@ -2653,6 +2674,23 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .pk-list { max-height: 52vh; }
   .pk-days { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
   .pk-days .chip { white-space: nowrap; flex: none; }
+}
+
+/* A bottom sheet on a phone held sideways (dev/changelog/2253): 85vh of a 390px screen is a
+   331px sheet that shows a row's menu to about its fifth item, the rest behind a scroll inside
+   it. Held sideways every sheet may take the screen's height, as the More sheet always does. */
+@media (max-width: 960px) and (max-height: 500px) {
+  .modal-panel { max-height: calc(100vh - 8px); max-height: calc(100dvh - 8px); }
+}
+
+/* The Play sheet on a phone held sideways (dev/changelog/2254): 85vh of a 390px screen left
+   its body about 217px under the 16:9 picture, so the picture and its status line needed a
+   scroll inside the sheet. Its sheet takes the screen's height (the sheet rule above), and the
+   picture is held to what the sheet's head, foot and status line leave; the stage keeps its
+   16:9 from that height and is centered.
+   The live preview and a recording's player share the stage. */
+@media (max-width: 960px) and (max-height: 500px) {
+  .player-modal .player-stage { max-height: calc(100vh - 190px); max-height: calc(100dvh - 190px); margin: 0 auto; }
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -3693,6 +3731,10 @@ th.gd-c-part { text-align: center; }
 /* A label can be wider than its column. text-align centers only what fits, so a flex box
    does it: the label spills evenly to both sides and stays under its column. */
 .acst-axis span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; font-size: var(--fs-2xs); color: var(--text-muted); white-space: nowrap; }
+/* A portrait phone shows every other label (account_stats_view.columns(), dev/changelog/2255):
+   eight dates under a 300px chart ran into each other. Hidden, not removed, so each label that
+   stays keeps its place under its column. */
+@media (max-width: 480px) { .acst-axis .ax-wide { visibility: hidden; } }
 .acst-empty {
   height: 136px; display: flex; align-items: center; justify-content: center; text-align: center;
   color: var(--text-muted); font-size: var(--fs-md); border: 1px dashed var(--border-soft);

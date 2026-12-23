@@ -23,12 +23,16 @@ function block(anchor) {
   return rendered.slice(open + '<script>'.length, end);
 }
 
+// A disk's level is the server's judgment (routes/system.py::disk_level(), dev/changelog/2257),
+// sent beside its numbers; these stand in for it at the default 80 / 90.
+const LEVEL = (used) => (used >= 90 ? 'bad' : used >= 80 ? 'warn' : 'ok');
 const STATS = (cpu, mem, used, second) => ({
   cpu_percent: cpu,
   memory: { percent: mem, used_gb: 6.5, total_gb: 16 },
-  disk_dvr: { path: '/dvr', free_gb: 1200, percent_used: used },
+  disk_dvr: { path: '/dvr', free_gb: 1200, percent_used: used, level: LEVEL(used) },
   same_drive: !second,
-  disk_complete: second ? { path: '/mnt/archive', free_gb: 300, percent_used: 91 } : null,
+  disk_complete: second ? { path: '/mnt/archive', free_gb: 300, percent_used: 91, level: LEVEL(91) } : null,
+  disk_limits_text: 'Amber at 80% used, red at 90%.',
 });
 
 async function main() {

@@ -119,7 +119,7 @@
     </div>{% endfor -%}
   </div>
   {%- if c.axis %}
-  <div class="acst-axis">{% for label in c.axis %}<span>{{ label }}</span>{% endfor %}</div>
+  <div class="acst-axis">{% for label in c.axis %}<span{% if loop.index0 in (c.axis_wide_only or []) %} class="ax-wide"{% endif %}>{{ label }}</span>{% endfor %}</div>
   {%- endif %}
 </div>
 {%- endif %}

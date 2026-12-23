@@ -1313,6 +1313,52 @@ function stickyBarBottom() {
   return 0;
 }
 
+// The top edge of the phone's tab bar on screen (design/standard.md §5.3), or the window's
+// bottom where no tab bar shows: the lowest point a menu may reach, since the tab bar covers
+// what is under it. Measured like stickyBarBottom(), so a bar that changes height (held
+// sideways, the safe-area inset) is followed; CSS says the same thing as var(--shell-bottom).
+// The window's bottom while a dialog is open, since a dialog sits over the tab bar.
+function shellBottomEdge() {
+  // An open dialog draws over the tab bar, so a menu inside it may use the whole window.
+  if (Array.from(document.querySelectorAll('.modal')).some(el => el.getClientRects().length > 0)) {
+    return window.innerHeight;
+  }
+  const bar = document.querySelector('.tabbar');
+  if (bar && getComputedStyle(bar).display !== 'none') {
+    const top = bar.getBoundingClientRect().top;
+    if (top > 0) return Math.min(window.innerHeight, top);
+  }
+  return window.innerHeight;
+}
+
+// Back to the top (design/standard.md §5.3): on a phone, once the page has scrolled about a
+// screen down, one round button above the tab bar takes it back up, and goes at the top. Every
+// page gets it from this file's DOMContentLoaded call and none draws its own; `.to-top` in style.css places it and
+// keeps it out from under a modal, a toast and a detail page's button bar. A page whose list
+// scrolls inside a box of its own leaves the window still, so the button never shows there.
+function initBackToTop() {
+  if (!document.body || document.querySelector('.to-top')) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'to-top';
+  b.hidden = true;
+  b.setAttribute('aria-label', 'Back to the top');
+  b.title = 'Back to the top';
+  b.innerHTML = icon('to-top');
+  b.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  document.body.appendChild(b);
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    // A scroll lock pins the body and puts scrollY at 0; the CSS hides the button under one.
+    if (document.body.classList.contains('scroll-locked')) return;
+    b.hidden = !isPhone() || window.scrollY < window.innerHeight * 0.8;
+  };
+  window.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(update); }, { passive: true });
+  if (MOBILE_MQ.addEventListener) MOBILE_MQ.addEventListener('change', update);
+  update();
+}
+
 // Sticky-header-aware top clamp (DESIGN.md 9.6/10.4): a tooltip must never render
 // under the sticky top bar. Shared by the tooltip and menu positioners below.
 function minVisibleTop() {
@@ -1352,10 +1398,12 @@ function positionMenu(menu, trigger) {
   let left = preferLeft ? r.left : r.right - mw;
   left = Math.max(margin, Math.min(left, window.innerWidth - mw - margin));
   const minTop = minVisibleTop();
+  // The phone's tab bar covers the bottom of the window, so its top edge is the floor.
+  const floor = shellBottomEdge();
   let top = preferUp ? r.top - mh - 5 : r.bottom + 5;
-  if (!preferUp && top + mh > window.innerHeight - margin) top = r.top - mh - 5;   // flip up
-  else if (preferUp && top < minTop) top = r.bottom + 5;                            // flip down
-  top = Math.max(minTop, Math.min(top, window.innerHeight - mh - margin));
+  if (!preferUp && top + mh > floor - margin) top = r.top - mh - 5;   // flip up
+  else if (preferUp && top < minTop) top = r.bottom + 5;              // flip down
+  top = Math.max(minTop, Math.min(top, floor - mh - margin));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   // Baseline for the scroll listener below: a fixed-positioned menu doesn't travel
@@ -2642,7 +2690,7 @@ function initLocalReveal(root = document) {
       });
     });
 }
-document.addEventListener('DOMContentLoaded', () => { initSecretReveal(); initLocalReveal(); });
+document.addEventListener('DOMContentLoaded', () => { initSecretReveal(); initLocalReveal(); initBackToTop(); });
 
 // A strip of tabs (design/standard.md 4.5). Always: the strip keeps its place - choosing a tab
 // never jumps it back to its start, the chosen tab is scrolled into view when the page opens

@@ -883,6 +883,10 @@ _DEFAULTS = {
         'time_format': '12h',            # '12h' (AM/PM) or '24h'
         'nav_poll_interval_seconds': 15, # how often the nav bar (stats/alerts/activity) polls
         'guide_collapse_gaps': True,     # TV Guide: collapse non-matching time gaps when a search filter is active
+        # The percent used at which every disk readout turns amber, then red
+        # (routes/system.py::disk_limits(), dev/changelog/2257).
+        'disk_amber_percent': 80,
+        'disk_red_percent': 90,
     },
     'debug': {
         'xtream_debug_mode': False,  # shows Fetch & Dump / Sync from Dump buttons in UI
@@ -1825,6 +1829,34 @@ def _cfg_m011_drop_dead_stream_retry_cap(cfg: dict) -> dict:
     return cfg
 
 
+def _cfg_m013_drop_null_numbers(cfg: dict) -> dict:
+    """An emptied number box on Settings was stored as `key: null` (dev/docs/BUGS.md
+    2026-12-23, dev/changelog/2256), and a null in the file overrides the default for every
+    reader. Each such leaf whose default is a number is removed, so the default applies again,
+    and named in the log."""
+    dropped = []
+
+    def walk(node, prefix):
+        if not isinstance(node, dict):
+            return
+        for key in list(node.keys()):
+            path = prefix + (key,)
+            value = node[key]
+            if isinstance(value, dict):
+                walk(value, path)
+                continue
+            default = _DEFAULT_LEAVES.get('.'.join(map(str, path)), None)
+            if value is None and isinstance(default, (int, float)) and not isinstance(default, bool):
+                dropped.append('.'.join(map(str, path)))
+
+    walk(cfg, ())
+    for dotted in dropped:
+        _pop_config_path(cfg, tuple(dotted.split('.')))
+        log.warning('config migration: %s was stored empty and is dropped - its default, %s, '
+                    'applies again', dotted, _DEFAULT_LEAVES[dotted])
+    return cfg
+
+
 #: integrations.output_feed's public-port keys and where migration 12 moves each.
 _M012_MOVES = (('public_port', 'port'), ('public_host', 'host'),
                ('public_behind_proxy', 'behind_proxy'), ('public_url', 'url'))
@@ -1921,6 +1953,8 @@ CONFIG_MIGRATIONS = [
          'the window ends', _cfg_m011_drop_dead_stream_retry_cap),
     (12, 'the IPTV output\'s public port -> one public port, each service switched public on '
          'its own', _cfg_m012_one_public_port),
+    (13, 'a number setting stored empty is dropped so its default applies',
+     _cfg_m013_drop_null_numbers),
 ]
 
 CURRENT_CONFIG_VERSION = CONFIG_MIGRATIONS[-1][0]

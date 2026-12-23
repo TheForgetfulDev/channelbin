@@ -240,9 +240,11 @@ def _big_numbers(live, finishing, coming, now, attention):
     """Home's four big numbers (design/standard.md 4.6, mockup 92), each one the app produces:
     what is recording, the next recording, what needs attention and the recordings' disk."""
     from ..fmt_utils import fmt_bytes
-    from .system import DVR_DIR_ROLE, _disk_bytes, disk_level, disk_used_pct
+    from .system import DVR_DIR_ROLE, _disk_bytes, disk_level, disk_limits, disk_limits_text, disk_used_pct
 
-    dvr_dir = load_config()['recording']['dvr_output_dir']
+    cfg = load_config()
+    dvr_dir = cfg['recording']['dvr_output_dir']
+    limits = disk_limits(cfg)
     disk_total, disk_free = _disk_bytes(dvr_dir, DVR_DIR_ROLE)
     used_pct = disk_used_pct(disk_total, disk_free)
     nxt = coming[0] if coming else None
@@ -270,8 +272,8 @@ def _big_numbers(live, finishing, coming, now, attention):
         {'key': 'disk', 'icon': 'disk', 'tone': 'teal', 'label': 'Disk free',
          'value': fmt_bytes(disk_free) if disk_free is not None else '-',
          'sub': f'{used_pct}% used on {dvr_dir}' if used_pct is not None else f'{dvr_dir} is not mounted',
-         'cls': disk_level(used_pct) or '',
-         'tip': 'Where recordings are written.\nAmber at 80% used, red at 90%.',
+         'cls': disk_level(used_pct, limits) or '',
+         'tip': f'Where recordings are written.\n{disk_limits_text(limits)}',
          'href': url_for('system.maintenance') + '#m-storage'},
     ]
 

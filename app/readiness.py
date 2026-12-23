@@ -557,11 +557,11 @@ def _check_storage_space(ctx):
     if ctx.disk_total is None:
         return Result(UNKNOWN, tested,
                       'The filesystem that holds it did not respond')
-    from .routes.system import disk_level, disk_used_pct
+    from .routes.system import disk_level, disk_limits, disk_used_pct
     used_pct = disk_used_pct(ctx.disk_total, ctx.disk_free)
     found = f'{fmt_bytes(ctx.disk_free)} free, {used_pct}% used'
     # The same two thresholds the dashboard tile and the Maintenance meter color by.
-    level = disk_level(used_pct)
+    level = disk_level(used_pct, disk_limits(ctx.cfg))
     if level == 'bad':
         return Result(PROBLEM, tested, found)
     if level == 'warn':

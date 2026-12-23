@@ -123,7 +123,10 @@
   });
 
   // ── Saving one field ────────────────────────────────────────────────────
-  const saveSetting = (path, value) =>
+  // `undo` puts the control back to what is stored when the server refuses the value, so a
+  // refused save never leaves the box or the switch showing what was not saved
+  // (dev/changelog/2256).
+  const saveSetting = (path, value, undo) =>
     jsonFetch('/api/settings/field', {
       method: 'POST',
       body: JSON.stringify({ path, value }),
@@ -139,7 +142,12 @@
         markChanged(path, d.changed_from_default);
         if (d.restart_required && typeof checkRestartStatus === 'function') checkRestartStatus();
       })
-      .catch((e) => toast(`Error: ${e.message || 'Save failed'}`, true));
+      .catch((e) => {
+        // Only a server's refusal is known not to be stored; a dropped connection may have
+        // saved, so the control is left showing what was sent.
+        if (undo && e && e.status) undo();
+        toast(`Error: ${e.message || 'Save failed'}`, true);
+      });
 
   $$('[data-setting-path]').forEach((el) => {
     const path = el.dataset.settingPath;
@@ -150,13 +158,21 @@
     if (path === 'auth.enabled') return;
 
     if (el.type === 'checkbox') {
-      el.addEventListener('change', () => saveSetting(path, el.checked));
+      el.addEventListener('change', () => {
+        const was = !el.checked;
+        saveSetting(path, el.checked, () => { el.checked = was; applyFilters(); });
+      });
       return;
     }
     if (el.tagName === 'SELECT') {
+      let stored = el.value;
       el.addEventListener('change', () => {
         const v = el.value;
-        saveSetting(path, !isNaN(v) && v !== '' ? Number(v) : v);
+        const was = stored;
+        stored = v;
+        // A newer choice made while this one was in flight is left alone.
+        saveSetting(path, !isNaN(v) && v !== '' ? Number(v) : v,
+          () => { if (stored !== v) return; el.value = was; stored = was; applyFilters(); });
       });
       return;
     }
@@ -167,8 +183,11 @@
     if (el.dataset.settingType === 'list') {
       el.addEventListener('blur', () => {
         if (el.value === baseline) return;
+        const was = baseline;
         baseline = el.value;
-        saveSetting(path, el.value.split('\n').map((l) => l.trim()).filter(Boolean));
+        const sent = el.value;
+        saveSetting(path, el.value.split('\n').map((l) => l.trim()).filter(Boolean),
+          () => { if (baseline !== sent) return; el.value = was; baseline = was; });
       });
       return;
     }
@@ -176,9 +195,13 @@
     el.addEventListener('blur', () => {
       const v = el.value.trim();
       if (v === baseline) return;
+      const was = baseline;
       baseline = v;
-      if (el.type === 'number') saveSetting(path, v === '' ? null : parseFloat(v));
-      else saveSetting(path, nullable && v === '' ? null : v);
+      const undo = () => { if (baseline !== v) return; el.value = was; baseline = was; };
+      // An emptied number box goes to the server as null, which refuses it for a number
+      // setting; the undo then puts the stored number back.
+      if (el.type === 'number') saveSetting(path, v === '' ? null : parseFloat(v), undo);
+      else saveSetting(path, nullable && v === '' ? null : v, undo);
     });
   });
 

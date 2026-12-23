@@ -161,7 +161,7 @@ class UnreadableDiskPayloadTests(unittest.TestCase):
         cfg = {'recording': {'dvr_output_dir': '/dvr',
                              'move_on_complete': {'enabled': move, 'destination': '/mnt/archive'}}}
 
-        def disk_info(path, role=None):
+        def disk_info(path, role=None, limits=None):
             if path in unreadable:
                 return None
             return {'path': path, 'free_gb': 10.0, 'used_gb': 5.0, 'total_gb': 15.0, 'percent_used': 33.3}

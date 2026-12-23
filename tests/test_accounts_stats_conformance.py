@@ -410,6 +410,46 @@ class ViewHelperTests(unittest.TestCase):
         self.assertTrue(c['cols'][0]['zero'], 'a bucket with nothing is drawn as a stub')
         self.assertEqual(c['peak'], '2.0 h')
 
+    def _axis(self, n):
+        trend = self._trend(n)
+        return account_stats_view.columns(
+            trend, [{'name': 'A', 'color': '#fff', 'values': [1] * n}],
+            account_stats_view.fmt_hours, 'empty')
+
+    def test_no_label_sits_closer_to_the_last_than_a_step(self):
+        """dev/docs/BUGS.md 2026-12-23 "The Usage trend charts' dates overlap on a phone": 20
+        weeks labeled every third column and the last, so columns 18 and 19 both carried a
+        date and ran into each other at any width."""
+        for n in range(9, 40):
+            labelled = [i for i, label in enumerate(self._axis(n)['axis']) if label]
+            step = labelled[1] - labelled[0]
+            gaps = [b - a for a, b in zip(labelled, labelled[1:])]
+            self.assertEqual(labelled[-1], n - 1, n)
+            self.assertGreaterEqual(min(gaps), step, f'{n} columns: {labelled}')
+
+    def test_a_portrait_phone_keeps_every_other_label_and_the_last(self):
+        for n in (5, 8, 13, 20, 30):
+            c = self._axis(n)
+            labelled = [i for i, label in enumerate(c['axis']) if label]
+            hidden = c['axis_wide_only']
+            self.assertNotIn(n - 1, hidden)
+            self.assertEqual(hidden, labelled[-2::-2][::-1], n)
+
+    def test_the_axis_marks_the_labels_a_phone_hides(self):
+        from flask import render_template_string
+        c = self._axis(8)
+        t = make_test_app()
+        try:
+            with t.app.test_request_context():
+                html = render_template_string(
+                    "{% import '_account_stats.html' as s %}{{ s.chart(c) }}", c=c)
+        finally:
+            t.cleanup()
+        self.assertEqual(html.count('class="ax-wide"'), len(c['axis_wide_only']))
+        with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        self.assertIn('.acst-axis .ax-wide { visibility: hidden; }', css)
+
     def test_a_short_weekly_chart_labels_each_week_as_its_range(self):
         """dev/changelog/1272 (first-time-user finding 15): a lone weekly bar labeled
         "Oct 18" read as a wrong date, not as the week starting then. A chart with room for

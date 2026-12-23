@@ -63,6 +63,7 @@ ICONS = {
     'theme': 'palette-outline',             # the theme button and its dialog (dev/changelog/2011)
     'stats': 'chart-bar',
     'bottom': 'arrow-collapse-down',
+    'to-top': 'arrow-collapse-up',          # Back to the top, on a phone (design/standard.md 5.3)
     'replace': 'swap-horizontal',
     'about': 'information-outline',
 
