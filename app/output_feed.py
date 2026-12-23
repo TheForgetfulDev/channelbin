@@ -1905,10 +1905,14 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
     allowed = play_accounts(fcfg, accounts)
     carried_by = carrier_accounts(
         db.session.query(OutputDynamicMember.provider_channel_id).filter(sent_filter())) if found else {}
-    # A channel member is listed under the name and logo a lineup gives it; the order its
-    # category sorts by stays the lead row's own name.
+    # A channel member is listed, and sorted, under the name a lineup gives it.
     from . import provider_lineups
     lineup_names = provider_lineups.named(ch.provider_channel_id for _member, ch in found)
+
+    def listed_name(pair):
+        if pair[0].group_id is not None:
+            return pair[1].name
+        return provider_lineups.shown_name(lineup_names, pair[1])
     groups, latest, blocked = {}, {}, frozenset()
     if group_members:
         from .channel_groups import (blocked_account_ids_now, guide_listings_member, member_eager_options,
@@ -1935,7 +1939,7 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
         held = by_cat.get(cat.id, [])
         if dyn.sort == OUTPUT_SORT_NAME:
             def key_of(pair):
-                return name_key(pair[1].name)
+                return name_key(listed_name(pair))
         elif dyn.sort == OUTPUT_SORT_ADDED:
             def key_of(pair):
                 return pair[0].first_matched_at
@@ -1949,9 +1953,9 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
                         'knows, so its channels are in name order', dyn.sort, cat.id)
 
             def key_of(pair):
-                return name_key(pair[1].name)
+                return name_key(listed_name(pair))
         # A channel with no key (never scored) goes last either way; ties keep name order.
-        held.sort(key=lambda pair: (name_key(pair[1].name), pair[0].id))
+        held.sort(key=lambda pair: (name_key(listed_name(pair)), pair[0].id))
         have = [pair for pair in held if key_of(pair) is not None]
         none = [pair for pair in held if key_of(pair) is None]
         have.sort(key=key_of, reverse=dyn.sort_dir < 0)

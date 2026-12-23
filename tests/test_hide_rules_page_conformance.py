@@ -84,9 +84,9 @@ class HideRulesPageTests(unittest.TestCase):
         m = re.search(r'window\.HIDE_RULES_CONFIG = (\{.*?\});', self.html, re.S)
         self.assertIsNotNone(m, 'HIDE_RULES_CONFIG blob not found in the page')
         # A JS object literal (bare keys, trailing comma before `}`), not strict JSON - quote
-        # the four known keys and drop the trailing comma so json.loads can parse it. Each
+        # the five known keys and drop the trailing comma so json.loads can parse it. Each
         # VALUE is still real `| tojson` output, so this only reshapes the wrapper.
-        raw = re.sub(r'(rules|accounts|targetLabels|totals):', r'"\1":', m.group(1))
+        raw = re.sub(r'(rules|accounts|targetLabels|totals|prefill):', r'"\1":', m.group(1))
         raw = re.sub(r',(\s*\})', r'\1', raw)
         return json.loads(raw)
 

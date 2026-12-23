@@ -256,7 +256,7 @@ def _big_numbers(live, finishing, coming, now, attention):
          'scroll': 'h-recordings'},
         {'key': 'next', 'icon': 'time', 'tone': 'red', 'label': 'Next recording',
          'value': relative(nxt.start_time, style='compact', now=now).removeprefix('in ') if nxt else '-',
-         'sub': f'On {nxt.group.name if nxt.group else nxt.channel.name if nxt.channel else nxt.name}'
+         'sub': f'On {nxt.group.name if nxt.group else nxt.channel.shown_name if nxt.channel else nxt.name}'
                 if nxt else 'Nothing scheduled',
          'tip': nxt.name if nxt else None,
          'href': url_for('recordings.recording_detail', recording_id=nxt.id) if nxt else None},
@@ -317,7 +317,7 @@ def _timeline_payload(recordings, accounts, now, checks=None, cfg=None):
             'name': r.name,
             'status': r.status,
             # What the row under the card names: the group a recording records, else its channel.
-            'channel': r.group.name if r.group else r.channel.name if r.channel else None,
+            'channel': r.group.name if r.group else r.channel.shown_name if r.channel else None,
             'color': account_color.get(r.channel.account_id) if r.channel else None,
             'start': _ms(r.start_time),
             'end': _ms(r.stop_time),
@@ -655,8 +655,9 @@ def dashboard():
                                'url': url_for('channel_groups.group_detail', group_id=r.group.id),
                                'account': ''}
         elif r.channel is not None:
-            rec_where[r.id] = {'name': r.channel.name, 'logo': resolve_logo_url(r.channel),
-                               'initials': initials(r.channel.name),
+            rec_where[r.id] = {'name': r.channel.shown_name,
+                               'logo': resolve_logo_url(r.channel),
+                               'initials': initials(r.channel.shown_name),
                                'url': url_for('channels.channel_detail', channel_id=r.channel.id),
                                'account': acct_name.get(r.channel.account_id, '')}
         else:
@@ -871,7 +872,7 @@ def _activity_status_dict():
         # channel and group are joined loads on Recording, so this reads no row.
         if r.group is not None:
             return r.group.name
-        return r.channel.name if r.channel is not None else ''
+        return r.channel.shown_name if r.channel is not None else ''
 
     def _logo(r):
         # The logo tile beside a row (design/standard.md 4.22), for the name _channel() gives

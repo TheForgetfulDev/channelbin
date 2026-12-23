@@ -4,15 +4,18 @@ Covers app/logo_cache.py: resolve_logo_url() (pure passthrough-vs-local-route sw
 the eligibility rule (TV Guide or any group membership only - never the whole catalog),
 the change-detection rule (refetch only when logo_url itself changes, never on an
 unchanged URL, and never repeatedly on a URL that already failed), the serving route,
-and account-delete teardown of cached files.
+account-delete teardown of cached files, and the logos a route fetches and keeps by
+address while the cache is on, a lineup's among them (KeptLogoTests, dev/changelog/2232).
 
 Runs against a throwaway temp SQLite DB and a throwaway temp directory - never the live
 dvr.db or a real network call (requests.get is always patched).
     python3 -m unittest tests.test_logo_cache
 """
 import os
+import time
 import sys
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -21,7 +24,7 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.fakes import fake_http_response  # noqa: E402
 from app import db  # noqa: E402
-from app.database import Channel  # noqa: E402
+from app.database import Channel, LogoFile, ProviderChannel  # noqa: E402
 from app.logo_cache import (  # noqa: E402
     resolve_logo_url, run_logo_cache_batch, delete_cached_logos, get_logo_cache_dir,
 )
@@ -317,7 +320,7 @@ class ServingRouteTests(unittest.TestCase):
         self.assertEqual(resp.headers.get('Cache-Control'), 'max-age=86400')
         self.assertEqual(get_mock.call_args.args[0], 'http://provider.test/a.png')
         db.session.refresh(ch)
-        self.assertIsNone(ch.logo_cache_path)  # kept by the browser, not stored here
+        self.assertIsNone(ch.logo_cache_path)  # the job's column; the route keeps by address
 
     def test_a_missing_cached_file_falls_back_to_a_fetch(self):
         acct = seed.make_account()
@@ -357,6 +360,269 @@ class ServingRouteTests(unittest.TestCase):
         resp, get_mock = self._get(999999)
         self.assertEqual(resp.status_code, 404)
         get_mock.assert_not_called()
+
+
+class KeptLogoTests(unittest.TestCase):
+    """While the logo cache is on, a logo a route fetches is kept, one file per address:
+    a channel's own that the job does not keep, and the one a lineup gives a channel
+    (dev/changelog/2232)."""
+
+    URL = 'http://provider.test/a.png'
+
+    def setUp(self):
+        self.t = make_test_app()
+        self.addCleanup(self.t.cleanup)
+        self.cache_dir = os.path.join(self.t._tmpdir, 'images', 'logos')
+        self.cfg = {'recording': {'images_dir': os.path.dirname(self.cache_dir),
+                                  'logo_cache': {'enabled': True}}}
+        self.acct = seed.make_account()
+
+    def channel(self, **kw):
+        ch = seed.make_channel(self.acct, **kw)
+        db.session.commit()
+        return ch
+
+    def _get(self, path, response=None):
+        with mock.patch('app.routes.channels.load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod.requests, 'get',
+                               return_value=response or fake_http_response()) as get_mock:
+            resp = self.t.client.get(path)
+        return resp, get_mock
+
+    def kept_files(self):
+        if not os.path.isdir(self.cache_dir):
+            return []
+        return sorted(os.listdir(self.cache_dir))
+
+    def test_a_fetched_logo_is_kept_and_the_next_view_fetches_nothing(self):
+        ch = self.channel(logo_url=self.URL)
+        first, get_mock = self._get(f'/api/channels/{ch.id}/logo',
+                                    fake_http_response(body=b'png-one'))
+        self.assertEqual((first.status_code, first.data), (200, b'png-one'))
+        get_mock.assert_called_once()
+        row = LogoFile.query.one()
+        self.assertEqual(row.url, self.URL)
+        self.assertRegex(row.file_name, r'^a-[0-9a-f]{20}\.png$')
+        self.assertEqual(self.kept_files(), [row.file_name])
+        second, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual((second.status_code, second.data), (200, b'png-one'))
+        self.assertEqual(second.headers.get('X-Content-Type-Options'), 'nosniff')
+        get_mock.assert_not_called()
+
+    def test_two_channels_with_one_address_share_one_file(self):
+        one, two = self.channel(logo_url=self.URL), self.channel(logo_url=self.URL)
+        self._get(f'/api/channels/{one.id}/logo')
+        resp, get_mock = self._get(f'/api/channels/{two.id}/logo')
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_not_called()
+        self.assertEqual(len(self.kept_files()), 1)
+
+    def test_with_the_cache_off_nothing_is_kept(self):
+        self.cfg['recording']['logo_cache']['enabled'] = False
+        ch = self.channel(logo_url=self.URL)
+        for _ in range(2):
+            resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+            self.assertEqual(resp.status_code, 200)
+            get_mock.assert_called_once()
+        self.assertEqual(LogoFile.query.count(), 0)
+        self.assertFalse(os.path.exists(self.cache_dir), 'no cache folder while it is off')
+
+    def test_a_failed_fetch_is_not_asked_again_for_a_day(self):
+        ch = self.channel(logo_url=self.URL)
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo', fake_http_response(status=500))
+        self.assertEqual(resp.status_code, 404)
+        get_mock.assert_called_once()
+        self.assertIsNone(LogoFile.query.one().file_name)
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual(resp.status_code, 404)
+        get_mock.assert_not_called()
+        row = LogoFile.query.one()
+        row.tried_at = datetime.utcnow() - logo_cache_mod.RETRY_FAILED_AFTER - timedelta(minutes=1)
+        db.session.commit()
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_called_once()
+        self.assertIsNotNone(LogoFile.query.one().file_name)
+
+    def test_a_folder_that_cannot_be_written_still_serves_and_remembers_nothing(self):
+        """Not being able to keep a logo is not a failed fetch: it must not be held off for
+        a day as one."""
+        ch = self.channel(logo_url=self.URL)
+        with mock.patch.object(logo_cache_mod, '_write_kept', return_value=None):
+            resp, get_mock = self._get(f'/api/channels/{ch.id}/logo',
+                                       fake_http_response(body=b'png-one'))
+            self.assertEqual((resp.status_code, resp.data), (200, b'png-one'))
+            self.assertEqual(LogoFile.query.count(), 0)
+            resp, get_mock = self._get(f'/api/channels/{ch.id}/logo',
+                                       fake_http_response(body=b'png-one'))
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_called_once()
+
+    def test_a_request_that_waited_its_turn_is_answered_from_the_file_fetched_ahead(self):
+        """A page asks for every logo it shows together and many channels share an address:
+        one request fetches, the ones behind it find its file and fetch nothing."""
+        ch = self.channel(logo_url=self.URL)
+        test = self
+
+        class TurnTakenAhead:
+            """The wait for the address's turn, during which the request ahead kept it."""
+
+            def __init__(self, url):
+                test.assertEqual(url, test.URL)
+
+            def __enter__(self):
+                name = logo_cache_mod._write_kept(test.cache_dir, test.URL, b'png-ahead',
+                                                  'image/png')
+                logo_cache_mod._record_kept(test.URL, name)
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.object(logo_cache_mod, '_one_fetch', TurnTakenAhead):
+            resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual((resp.status_code, resp.data), (200, b'png-ahead'))
+        get_mock.assert_not_called()
+        self.assertEqual(LogoFile.query.count(), 1)
+
+    def test_one_address_has_one_turn_at_a_time_and_another_address_does_not_wait(self):
+        import threading
+        inside = threading.Event()
+        release = threading.Event()
+        order = []
+
+        def first():
+            with logo_cache_mod._one_fetch(self.URL):
+                inside.set()
+                release.wait(timeout=5)
+                order.append('first')
+
+        def second():
+            with logo_cache_mod._one_fetch(self.URL):
+                order.append('second')
+
+        a = threading.Thread(target=first)
+        a.start()
+        self.assertTrue(inside.wait(timeout=5))
+        b = threading.Thread(target=second)
+        b.start()
+        with logo_cache_mod._one_fetch('http://provider.test/other.png'):
+            order.append('other')
+        release.set()
+        a.join(timeout=5)
+        b.join(timeout=5)
+        self.assertEqual(order, ['other', 'first', 'second'])
+        self.assertEqual(logo_cache_mod._fetching, {})
+
+    def test_stamping_an_address_twice_keeps_one_row(self):
+        logo_cache_mod._record_kept(self.URL, None)
+        logo_cache_mod._record_kept(self.URL, 'a-1.png')
+        self.assertEqual([(r.url, r.file_name) for r in LogoFile.query.all()],
+                         [(self.URL, 'a-1.png')])
+
+    def test_the_sweep_takes_a_half_written_file_only_once_it_is_old(self):
+        os.makedirs(self.cache_dir)
+        old = os.path.join(self.cache_dir, 'a-dead.png.1.2.part')
+        new = os.path.join(self.cache_dir, 'a-live.png.1.3.part')
+        for path in (old, new):
+            with open(path, 'wb') as f:
+                f.write(b'x')
+        aged = time.time() - logo_cache_mod.PART_FILE_MAX_AGE_SECONDS - 60
+        os.utime(old, (aged, aged))
+        logo_cache_mod.forget_unused(self.cfg)
+        self.assertEqual(self.kept_files(), ['a-live.png.1.3.part'])
+
+    def test_a_sweep_that_fails_is_tried_again_within_the_hour_and_the_job_goes_on(self):
+        logo_cache_mod._next_sweep_at = None
+        with mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+                mock.patch.object(logo_cache_mod, 'forget_unused',
+                                  side_effect=RuntimeError('boom')), \
+                self.assertLogs('app.logo_cache', level='ERROR'):
+            self.assertEqual(logo_cache_mod.run_logo_cache_batch(), 0)
+        self.assertLess(logo_cache_mod._next_sweep_at - time.monotonic(),
+                        logo_cache_mod.SWEEP_RETRY_SECONDS + 1)
+
+    def test_a_kept_file_that_is_gone_is_fetched_again(self):
+        ch = self.channel(logo_url=self.URL)
+        self._get(f'/api/channels/{ch.id}/logo')
+        os.remove(os.path.join(self.cache_dir, self.kept_files()[0]))
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_called_once()
+        self.assertEqual(len(self.kept_files()), 1)
+
+    def test_a_lineups_logo_is_kept_and_comes_before_the_channels_own(self):
+        ch = self.channel(logo_url='http://provider.test/own.png')
+        ch.lineup_logo_url = 'http://curator.test/lineup.png'
+        db.session.commit()
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo',
+                                   fake_http_response(body=b'lineup-png'))
+        self.assertEqual(resp.data, b'lineup-png')
+        self.assertEqual(get_mock.call_args.args[0], 'http://curator.test/lineup.png')
+        resp, get_mock = self._get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual(resp.data, b'lineup-png')
+        get_mock.assert_not_called()
+
+    def test_a_lineup_logo_that_cannot_be_fetched_gives_way_to_the_channels_own(self):
+        ch = self.channel(logo_url='http://provider.test/own.png')
+        ch.lineup_logo_url = 'http://curator.test/dead.png'
+        db.session.commit()
+
+        def fetch(url, **_kw):
+            return fake_http_response(status=500) if 'dead' in url else fake_http_response(
+                body=b'own-png')
+        with mock.patch('app.routes.channels.load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod.requests, 'get', side_effect=fetch):
+            resp = self.t.client.get(f'/api/channels/{ch.id}/logo')
+        self.assertEqual((resp.status_code, resp.data), (200, b'own-png'))
+        self.assertEqual({r.url: bool(r.file_name) for r in LogoFile.query},
+                         {'http://curator.test/dead.png': False,
+                          'http://provider.test/own.png': True})
+
+    def test_the_logo_of_a_channel_with_no_row_is_kept(self):
+        # The route reads the provider channel alone, so one that has a row stands in.
+        pc = db.session.get(ProviderChannel, self.channel(logo_url=None).provider_channel_id)
+        pc.logo_url = 'http://curator.test/norow.png'
+        db.session.commit()
+        path = f'/api/channels/provider/{pc.id}/logo'
+        self.assertEqual(self._get(path)[0].status_code, 200)
+        resp, get_mock = self._get(path)
+        self.assertEqual(resp.status_code, 200)
+        get_mock.assert_not_called()
+
+    def test_the_sweep_takes_only_what_nothing_gives_any_more(self):
+        used, dropped = self.channel(logo_url=self.URL), self.channel(
+            logo_url='http://provider.test/old.png')
+        lineup = self.channel(logo_url=None)
+        lineup.lineup_logo_url = 'http://curator.test/lineup.png'
+        db.session.get(ProviderChannel, lineup.provider_channel_id).logo_url = (
+            'http://curator.test/lineup.png')
+        db.session.commit()
+        for ch in (used, dropped, lineup):
+            self._get(f'/api/channels/{ch.id}/logo')
+        dropped.logo_url = 'http://provider.test/new.png'
+        db.session.commit()
+        for name in ('a-0000000000000000dead.png', '123.png'):
+            with open(os.path.join(self.cache_dir, name), 'wb') as f:
+                f.write(b'x')
+        self.assertEqual(logo_cache_mod.forget_unused(self.cfg), 1)
+        self.assertEqual(sorted(r.url for r in LogoFile.query),
+                         ['http://curator.test/lineup.png', self.URL])
+        files = self.kept_files()
+        self.assertIn('123.png', files, 'the job\'s own file is not the sweep\'s to take')
+        self.assertNotIn('a-0000000000000000dead.png', files)
+        self.assertEqual(len(files), 3)
+
+    def test_the_job_sweeps_once_a_day(self):
+        with mock.patch.object(logo_cache_mod, 'load_config', return_value=self.cfg), \
+             mock.patch.object(logo_cache_mod, 'forget_unused') as sweep:
+            run_logo_cache_batch(limit=5)
+            run_logo_cache_batch(limit=5)
+            self.assertEqual(sweep.call_count, 1)
+            logo_cache_mod._next_sweep_at -= logo_cache_mod.SWEEP_EVERY_SECONDS + 1
+            run_logo_cache_batch(limit=5)
+            self.assertEqual(sweep.call_count, 2)
 
 
 class PagesNeverLoadAProviderLogoTests(unittest.TestCase):

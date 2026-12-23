@@ -165,10 +165,69 @@ class SearchRowTests(_Rowless):
         seed.make_group(name='Zebra group', members=[self.row(self.live)])
         db.session.commit()
         for desc in (False, True):
-            rows = self.rows(sort='category', sort_desc=desc)
+            rows = self.rows(sort='account', sort_desc=desc)
             self.assertEqual([(r['kind'], r['name']) for r in rows],
                              [('group', 'Zebra group'), (UNCARRIED_ROW, 'Kids Central'),
                               (UNCARRIED_ROW, 'Movie Vault'), ('channel', 'Sports One')])
+
+    def test_under_the_category_sort_they_go_by_their_lineup_s_category(self):
+        """Its listings give it a category, so it sorts among the rows by it, the groups
+        still first (dev/changelog/2230)."""
+        seed.make_group(name='Zebra group', members=[self.row(self.live)])
+        self.channel(self.solo, 300, 'Solo Lane', category='Lanes')
+        self.fold()
+        # Kids, Lanes, Movies, Sports.
+        ordered = [(UNCARRIED_ROW, 'Kids Central'), ('channel', 'Solo Lane'),
+                   (UNCARRIED_ROW, 'Movie Vault'), ('channel', 'Sports One')]
+        for desc in (False, True):
+            rows = self.rows(sort='category', sort_desc=desc)
+            self.assertEqual([(r['kind'], r['name']) for r in rows],
+                             [('group', 'Zebra group')] + (ordered[::-1] if desc else ordered),
+                             desc)
+            paged = []
+            for page in (1, 2, 3):
+                paged += [(r['kind'], r['name']) for r in self.rows(
+                    sort='category', sort_desc=desc, page=page, page_size=2)]
+            self.assertEqual(paged, [(r['kind'], r['name']) for r in rows], desc)
+
+    def test_one_listed_only_on_hidden_lines_is_a_row_when_the_search_shows_hidden(self):
+        """Hidden lines name nothing, so it is counted as hidden until the search shows
+        hidden channels, and then drawn under its first hidden line (dev/changelog/2230)."""
+        for entry in lu_entries(self.curated)[2:]:
+            pl.set_entry_hidden_override(entry, True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        state = SearchState(standing=SHOWN)
+        ctx = SearchContext.build()
+        result = search(state, ctx)
+        self.assertEqual(sorted(r['name'] for r in build_rows(result, state, ctx)),
+                         ['Kids Central', 'Sports One'])
+        self.assertEqual(result.standing_hidden.get('showhidden'), 1)
+        hidden, total, _pages, _groups, _matched = search_counts(state, ctx)
+        self.assertEqual((hidden, total), (result.standing_hidden, result.total))
+
+        rows = {r['name']: r for r in self.rows(standing=SHOWN | {'showhidden'})}
+        self.assertEqual(sorted(rows), ['Kids Central', 'Movie Vault', 'Sports One'])
+        vault = rows['Movie Vault']
+        self.assertEqual(vault['kind'], UNCARRIED_ROW)
+        self.assertIs(vault['hidden_in_lineups'], True)
+        self.assertIs(rows['Kids Central']['hidden_in_lineups'], False)
+        self.assertEqual([a['name'] for a in vault['stream']['also']], ['Film Vault'])
+        self.assertEqual(vault['logo_url'], '')
+
+        found = self.rows(standing=SHOWN | {'showhidden'}, q='film vault')
+        self.assertEqual([r['name'] for r in found], ['Movie Vault'])
+        self.assertEqual(self.rows(q='film vault'), [])
+        in_cat = self.rows(standing=SHOWN | {'showhidden'},
+                           filters=(DimensionFilter('cat', ('Classics',), ()),))
+        self.assertEqual([r['name'] for r in in_cat], ['Movie Vault'])
+
+        # It sorts under the category it is drawn with, in both directions.
+        for desc in (False, True):
+            got = self.rows(standing=SHOWN | {'showhidden'}, sort='category', sort_desc=desc)
+            drawn = [(r['category'], r['name']) for r in got]
+            self.assertEqual(drawn, sorted(drawn, reverse=desc), desc)
 
     def test_one_request_reads_them_once(self):
         from app.channel_search import uncarried_channels
@@ -227,9 +286,10 @@ class SearchRowTests(_Rowless):
         for n in range(12):
             self.channel(self.solo, 200 + n, f'Lane {n:02d}')
         self.fold()
-        # 'Sports One' is sorted by its account's own name for it, 'Alpha Ten'.
-        names = (['Sports One', 'Kids Central'] + [f'Lane {n:02d}' for n in range(12)]
-                 + ['Movie Vault'])
+        # 'Sports One' is sorted by the name it is shown under, never its account's own
+        # name for it, 'Alpha Ten' (dev/changelog/2228).
+        names = (['Kids Central'] + [f'Lane {n:02d}' for n in range(12)]
+                 + ['Movie Vault', 'Sports One'])
         for sort in ('name', 'health', 'category'):
             for desc in (False, True):
                 seen = []
@@ -358,6 +418,19 @@ class PageTests(_Rowless):
         for opener in ('data-act="test"', 'data-act="preview"', 'data-act="record"',
                        'Capture screenshot'):
             self.assertNotIn(opener, html)
+
+    def test_one_listed_only_on_hidden_lines_is_named_by_them_and_says_so(self):
+        vault = self.rowless('Movie Vault')
+        for entry in lu_entries(self.curated)[2:]:
+            pl.set_entry_hidden_override(entry, True)
+        pl.place(self.owner)
+        db.session.commit()
+        html = self.page(vault.id).get_data(as_text=True)
+        self.assertRegex(html, r'<h1>Movie Vault</h1>')
+        self.assertIn('Hidden in its lineups', html)
+        self.assertIn('lists it only on hidden lines', html)
+        self.assertIn('Film Vault', html)
+        self.assertNotIn('No enabled lineup names it any more', html)
 
     def test_it_shows_the_guide_it_holds(self):
         kids = self.rowless('Kids Central')

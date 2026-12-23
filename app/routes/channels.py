@@ -1287,7 +1287,10 @@ def provider_channel_detail(pc_id):
     now = datetime.utcnow()
     listed = provider_lineups.shown([pc.id]).get(pc.id)
     named = listed if listed and listed['name'] else None
-    name = named['name'] if named else provider_lineups.UNNAMED_CHANNEL
+    # Listed only on hidden lines: no lineup names it, and the first such line is what the
+    # search's "Show hidden channels" draws it under.
+    hidden_as = None if named else provider_lineups.hidden_only([pc.id]).get(pc.id)
+    name = (named or hidden_as or {}).get('name') or provider_lineups.UNNAMED_CHANNEL
     source_names = dict(db.session.query(EpgSource.id, EpgSource.name).all())
     guide_ids = [{'source': source_names.get(sid) or 'a source that is gone', 'guide_id': gid}
                  for sid, gid in provider_lineups.guide_keys([pc.id]).get(pc.id, ())]
@@ -1310,10 +1313,11 @@ def provider_channel_detail(pc_id):
              .distinct().order_by(AutoRule.name, AutoRule.id).all())
     return render_template(
         'channels/provider_detail.html',
-        pc=pc, name=name, named=named, initials=fmt_utils.initials(name),
+        pc=pc, name=name, named=named, hidden_as=hidden_as,
+        initials=fmt_utils.initials(name),
         logo_url=provider_channel_logo_url(pc.id, pc.logo_url if named else None),
         provider=db.session.get(Provider, pc.provider_id) if pc.provider_id else None,
-        listings=(listed or {}).get('listings', []),
+        listings=(hidden_as or listed or {}).get('listings', []),
         guide_ids=guide_ids,
         guide_source=source_names.get(pc.epg_source_id),
         upcoming=upcoming,

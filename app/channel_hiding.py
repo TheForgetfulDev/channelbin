@@ -667,6 +667,10 @@ def preview(target: str, pattern: str, account_id=None, sample_limit=20) -> dict
             select(Channel.category_name).where(matched, Channel.category_name.isnot(None))
             .distinct().order_by(Channel.category_name).limit(sample_limit)).all()
         out['categories'] = [r[0] for r in cats]
+    # A rule hides lineup lines too (provider_lineups.apply_hide_rules()), which are not
+    # channel rows: a category only a lineup has would preview as "0 matched" without this.
+    from . import provider_lineups
+    out['lineups'] = provider_lineups.rule_preview(target, pattern, account_id)
     return out
 
 

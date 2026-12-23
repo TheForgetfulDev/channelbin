@@ -28,15 +28,16 @@ const JS = ['util.js', 'sort-menu.js', 'filter-bar.js', 'plain-table.js', 'hide-
 
 const text = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : null);
 
-function boot(phone = false) {
+function boot(phone = false, opts = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
   vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
-  const dom = new JSDOM(PAGE, { runScripts: 'outside-only', pretendToBeVisual: true,
-                                url: 'http://localhost:5000/channels/hide-rules', virtualConsole: vc });
+  const dom = new JSDOM(opts.page || PAGE, { runScripts: 'outside-only', pretendToBeVisual: true,
+                                             url: opts.url || 'http://localhost:5000/channels/hide-rules',
+                                             virtualConsole: vc });
   const w = dom.window;
-  w.fetch = () => Promise.reject(new Error('no request expected'));
+  w.fetch = opts.fetch || (() => Promise.reject(new Error('no request expected')));
   w.scrollTo = () => {};   // the filter's popover scrolls to its trigger; jsdom has no layout
   w.matchMedia = (query) => ({ media: query, matches: phone && query.includes('max-width: 960px'),
                                addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
@@ -242,6 +243,37 @@ async function toggleHidesEverything(answer) {
 }
 out.toggle_confirmed = await toggleHidesEverything('confirm');
 out.toggle_cancelled = await toggleHidesEverything('cancel');
+
+// Opened from another page's "Hide this category..." (dev/changelog/2233): the page the app
+// rendered for that address opens the new-rule form filled in, asks the server what the rule
+// would hide, and takes the parameters off its address so the reload after a save does not
+// open it again.
+async function prefilled() {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method, body: JSON.parse(init.body || '{}') });
+    return { ok: true, status: 200, statusText: '', headers: { get: () => null },
+             json: async () => ({ success: true, matched: 1, deferred: 0, scope_total: 5,
+                                  hides_everything: false, sample: [{ name: 'BBC' }],
+                                  categories: ['UK| News'],
+                                  lineups: { lines: 3, channels: 2, lineups: ['Curated'] } }) };
+  };
+  const ctx = boot(false, { page: fs.readFileSync(`${DIR}/prefill.html`, 'utf8'), fetch,
+                            url: 'http://localhost:5000/channels/hide-rules?new=category_exact&pattern=UK%7C%20News' });
+  await new Promise((r) => setTimeout(r, 20));
+  const modal = ctx.w.document.querySelector('.modal');
+  return {
+    title: modal ? text(modal.querySelector('.modal-head h2')) : null,
+    pattern: modal ? modal.querySelector('#rf-pattern').value : null,
+    account: modal ? modal.querySelector('#rf-account').value : null,
+    label: modal ? text(modal.querySelector('.rule-form-row label:nth-child(2) .fl-label')) : null,
+    headline: modal ? text(modal.querySelector('.preview-headline')) : null,
+    lineups: modal ? text(modal.querySelector('.preview-lineups')) : null,
+    save_disabled: modal ? modal.querySelector('.modal-foot .btn-primary').disabled : null,
+    search: ctx.w.location.search, calls, errors: ctx.errors,
+  };
+}
+out.prefilled = await prefilled();
 
 out.ids = IDS;
 process.stdout.write(JSON.stringify(out));

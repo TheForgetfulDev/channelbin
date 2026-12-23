@@ -18,6 +18,9 @@
   {% if named %}
   <span class="badge b-neutral tip-plain"
         data-tip="Named by a lineup.&#10;The lineup &quot;{{ named.lineup }}&quot; lists this channel as &quot;{{ named.name }}&quot;.">Lineup: {{ named.lineup }}</span>
+  {% elif hidden_as %}
+  <span class="badge b-abort tip-plain"
+        data-tip="Hidden in its lineups.&#10;Every line a lineup lists this channel on is hidden, so no search, picker or count offers it unless a search has Show hidden channels turned on. A line is shown again on its lineup, or by changing the hide rule.">Hidden in its lineups</span>
   {% endif %}
   {% if provider %}
   <span class="badge b-neutral tip-plain" data-tip="Provider.&#10;The IPTV provider this channel belongs to.">{{ provider.name }}</span>
@@ -36,7 +39,7 @@
   <div class="notice-banner-body">
     <div class="notice-banner-title">None of your accounts lists this channel right now</div>
     <div class="banner-parts">
-      <span>{% if named %}The lineup "{{ named.lineup }}" names it, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream{% else %}No enabled lineup names it any more; it is kept because something below still points at it{% endif %}</span>
+      <span>{% if named %}The lineup "{{ named.lineup }}" names it, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream{% elif hidden_as %}The lineup "{{ hidden_as.lineup }}" lists it only on hidden lines, and no account{% if provider %} on {{ provider.name }}{% endif %} lists its stream{% else %}No enabled lineup names it any more; it is kept because something below still points at it{% endif %}</span>
       <span>nothing opens a stream none of them lists, so there is no Test, Preview or Record here: a recording of it waits, and a health check or an IPTV output play is skipped and says so</span>
       <span>everything set up on it is kept, and it works again by itself when a sync lists it</span>
     </div>
@@ -46,7 +49,9 @@
 <section class="card band-list" id="pcd-listed">
   <div class="card-head">
     <h2>{{ m.icon_tile('lineup', 'blue') }}Where it is listed{% if listings %} <span class="cnt">{{ listings | length }}</span>{% endif %}</h2>
-    {% if listings %}
+    {% if listings and hidden_as %}
+    <p class="card-note">Every line below is hidden, by a hide rule or by hand. Searching any of these names or categories finds this channel only while a search shows hidden channels and channels not on your accounts.</p>
+    {% elif listings %}
     <p class="card-note">Searching any of these names or categories finds this channel while a search shows channels not on your accounts.</p>
     {% else %}
     <p class="card-note">No enabled lineup lists this channel on a line that is shown.</p>

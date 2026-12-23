@@ -2620,6 +2620,24 @@ LINEUP_CONVERSION_BY_UPGRADE = 'upgrade'
 LINEUP_CONVERSION_BY_PERSON  = 'person'
 
 
+class LogoFile(db.Model):
+    """One logo address ChannelBin fetched for a page or an IPTV player and kept
+    (dev/changelog/2232): a lineup's logo for a channel, or a channel's own that the logo
+    cache job does not keep. One row and one file per address, however many channels share
+    it. Written only by app/logo_cache.py, and only while `recording.logo_cache.enabled`.
+
+    `file_name` is the file in the logos folder, NULL when the last fetch failed: the
+    address is then not asked again until `tried_at` is a day old, so a dead logo host is
+    not asked on every view. A row goes when no channel and no lineup gives the address
+    any more (logo_cache.forget_unused())."""
+    __tablename__ = 'logo_files'
+
+    id        = db.Column(db.Integer, primary_key=True)
+    url       = db.Column(db.String(2048), nullable=False, unique=True)
+    file_name = db.Column(db.String(64))
+    tried_at  = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 class LineupConversion(db.Model):
     """An account that is really a curated list becoming a lineup (DESIGN-provider-lineups.md
     9, dev/changelog/2053): the obligation, the phase reached and the report. Written only by
@@ -3209,6 +3227,35 @@ class Channel(db.Model):
                                      server_default=db.text('0'))
     stream_carried       = db.Column(db.Boolean, nullable=False, default=True,
                                      server_default=db.text('1'))
+    # The name and first category a lineup shows the row's channel under, copied here so a
+    # list can sort on what it draws without reading provider_channels per row
+    # (dev/changelog/2228). Both NULL unless `lineup_place` is LINEUP_PLACE_NAMED and the
+    # lineup's name is not empty; `lineup_category` is then '' for a channel its listings
+    # put in no category. Written only by provider_lineups.place(). The name a list sorts
+    # and draws is coalesce(lineup_name, name), spelled once in
+    # channel_search.shown_name_expr() and, for a loaded row, in `shown_name` below.
+    lineup_name          = db.Column(db.String(512))
+    lineup_category      = db.Column(db.String(255))
+    # The logo the lineup gives the channel (ProviderChannel.logo_url), copied the same way
+    # so logo_cache.resolve_logo_url() gives any page the lineup's logo from the row it
+    # already holds (dev/changelog/2231). NULL unless a lineup names the channel and gives
+    # it a logo. Written only by provider_lineups.place().
+    lineup_logo_url      = db.Column(db.String(2048))
+
+    @property
+    def shown_name(self) -> str:
+        """The name a page draws this row under: its lineup's when one names its channel,
+        else its own account's. A pure function of loaded columns, so a per-row loop may
+        read it (dev/changelog/2231)."""
+        return self.lineup_name or self.name
+
+    @property
+    def shown_category(self) -> str:
+        """The category a page draws beside `shown_name`: the first its lineup lists it in
+        when a lineup names it ('' when its listings give none), else its own account's.
+        The loaded row's reading of channel_search.shown_category_expr()."""
+        return (self.category_name if self.lineup_category is None
+                else self.lineup_category) or ''
 
     @hybrid_property
     def is_duplicate_stream(self):
@@ -3262,7 +3309,7 @@ class Channel(db.Model):
     # predicate here asks for the COMMON value - hidden = 0, "the channels you are offered" -
     # which no index can answer usefully, and filtering hidden rows was measured free without
     # one. An index costs a write on all 137,144 rows per upsert and per materialize, and on
-    # simpler query shapes the planner will prefer it over ix_channels_lower_name and lose
+    # simpler query shapes the planner will prefer it over ix_channels_lower_shown_name and lose
     # the ORDER BY (dev/changelog/781).
     hidden           = db.Column(db.Boolean, nullable=False, default=False,
                                  server_default=db.text('0'))
@@ -3464,15 +3511,17 @@ class Channel(db.Model):
         db.Index('ix_channels_provider_stream_id', 'provider_stream_id'),
         # The channel grain's DEFAULT sort key, so the landing page can walk this index and
         # stop at LIMIT 100 instead of pouring every surviving row into a temp B-tree:
-        # measured 105.5ms -> 9.0ms on 138k channels (dev/changelog/699). The expression must
-        # stay spelled `lower(name)`, character for character, to match what
-        # channel_search.py::SORTS orders by - SQLite matches an expression index by the text
-        # of the expression, and `name COLLATE NOCASE` would silently not match at all.
+        # measured 105.5ms -> 9.0ms on 138k channels (dev/changelog/699). The name sorted on
+        # is the one a row is drawn under, its lineup's when one names it
+        # (dev/changelog/2228). The expression must stay spelled as
+        # channel_search.shown_name_expr() spells it - SQLite matches an expression index by
+        # the expression, and `name COLLATE NOCASE` would silently not match at all.
         #
         # The write side is why this is affordable: `last_seen_at`, the one column every sync
         # stamps on every row, is not in it, so a steady-state re-sync does no index
         # maintenance here (0.63s vs 0.64s over 57,173 rows).
-        db.Index('ix_channels_lower_name', db.func.lower(name), 'id'),
+        db.Index('ix_channels_lower_shown_name',
+                 db.func.lower(db.func.coalesce(lineup_name, name)), 'id'),
         # A key's donor lookup (epg_sources._key_donor()) finds the channels a provider gave
         # an id, case-folded: 23 ms a lookup over 137,000 channels without this, 0.1 ms with
         # it, which made accepting thousands of name matches take minutes rather than

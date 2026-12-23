@@ -134,8 +134,10 @@ recording:
     # Keep channel logos on disk instead of fetching each from the provider when a page
     # first shows it (pages always load logos through ChannelBin, never from the provider).
     # Off by default so an install that does not need it gets no background job and no
-    # growing cache directory. Only logos for channels in the TV Guide or in a group are
-    # ever fetched, never the whole catalog. Cached logos go to images_dir's logos subfolder.
+    # growing cache directory. The job fetches ahead only for channels in the TV Guide or in
+    # a group, never the whole catalog; any other logo, and a lineup's, is kept the first
+    # time a page or an IPTV player asks for it. Cached logos go to images_dir's logos
+    # subfolder, and one no channel uses any more is removed within a day.
     enabled: false
   gather_health_data: true
   serialize_concat: false

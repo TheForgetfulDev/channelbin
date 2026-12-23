@@ -2649,7 +2649,7 @@
      programs start and end. */
   const outcatMode = () => (state.outcat == null || !CFG.outCatCtx ? null : CFG.outCatCtx.mode);
   // What a category's search always has off, whatever the page shows (app/dynamic_categories.py).
-  const OUTCAT_ALWAYS = 'A category never holds a hidden channel, whatever Show hidden channels says here.';
+  const OUTCAT_ALWAYS = 'A category never holds a hidden channel or a channel none of your accounts lists, whatever this search shows.';
 
   function renderOutcatBar() {
     const mode = outcatMode();

@@ -34,7 +34,12 @@
       {%- endif %}
       <span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for {{ cname }}">{{ icon('more') }}</button>
         <div class="menu pop-left">
-          {#- The hide rules page cannot be opened with a rule filled in, so this is a link to it. #}
+          {#- Opens the hide rules page with this category's rule filled in: it says what the
+              rule would hide and waits for Save. A provider's lineup reads only a rule for
+              every account; an account's own lineup gets a rule for that account. #}
+          {%- if c.name %}
+          <a class="menu-item" href="{{ url_for('channel_hide_rules.hide_rules_page', new='category_exact', pattern=c.name, account=lineup.owner_account_id) }}">Hide this category...</a>
+          {%- endif %}
           <a class="menu-item" href="{{ url_for('channel_hide_rules.hide_rules_page') }}">Hide rules {{ icon('forward') }}</a>
         </div></span>
     </div>

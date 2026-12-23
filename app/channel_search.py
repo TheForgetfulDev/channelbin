@@ -83,6 +83,7 @@ from .fmt_utils import lower_first
 from .provider_lineups import (NO_LIST_RULES as _NO_LIST_RULES, SWITCH_LABELS as _SWITCH_LABELS,
                               SWITCH_SHOW_OUTSIDE as _SHOW_OUTSIDE,
                               SWITCH_SHOW_UNCARRIED as _SHOW_UNCARRIED,
+                              hidden_listings as _hidden_lineup_listings,
                               listings as _lineup_listings)
 from .search_index import (AIRING_PROBE_MAX_ROWS, SEARCH_INDEX_CHANNELS, SEARCH_INDEX_NAMES,
                            SEARCH_INDEX_PROGRAMS, TRIGRAM_MIN_CHARS,
@@ -939,18 +940,32 @@ def standing_applied(standing, key: str) -> bool:
 #             (accounts.channel_lifecycle_state), not a column
 #   groups / tags - multi-valued; "first group name" is not a well-defined order
 # Adding any of them is real work with a measurement attached, not a registry entry.
+def shown_name_expr():
+    """The name a row is drawn under, lowercased: its lineup's when one names the channel,
+    else its own account's. Spelled as the index ix_channels_lower_shown_name is, which is
+    what lets the default sort walk it; `Channel.lineup_name` is the copy the placement
+    keeps on every row (dev/changelog/2228)."""
+    return func.lower(func.coalesce(Channel.lineup_name, Channel.name))
+
+
+def shown_category_expr():
+    """The category a row leads with: the first its lineup lists it in when a lineup names
+    it ('' when its listings give none), else its own account's."""
+    return func.coalesce(Channel.lineup_category, Channel.category_name)
+
+
 SORTS = {
-    'name': lambda: [func.lower(Channel.name)],
-    'category': lambda: [Channel.category_name, func.lower(Channel.name)],
+    'name': lambda: [shown_name_expr()],
+    'category': lambda: [shown_category_expr(), shown_name_expr()],
     'health': lambda: [effective_health()],
-    'account': lambda: [Channel.account_id, func.lower(Channel.name)],
+    'account': lambda: [Channel.account_id, shown_name_expr()],
     'sid': lambda: [Channel.stream_id],
     'tvg': lambda: [Channel.epg_channel_id],
     'url': lambda: [Channel.stream_url],
 }
 # Channel name, because that is what a person browsing their channels is looking for - and
 # it is the pinned first column, so the default order is the one the eye is already reading
-# down. Backed by ix_channels_lower_name, whose whole reason to exist is that this sort is
+# down. Backed by ix_channels_lower_shown_name, whose whole reason to exist is that this sort is
 # now the landing page: unindexed it cost 105.5ms per first paint against 9.0ms with it
 # (dev/changelog/699). Changing this key means checking that the new one has an index that
 # matches its expression, or the default page goes back to sorting 138k rows per request.
@@ -969,10 +984,10 @@ DEFAULT_SORT = 'name'
 SORTS_AIRINGS = {
     'title': lambda: [func.lower(EPGEntry.title)],
     'when': lambda: [EPGEntry.start_time],
-    'channel': lambda: [func.lower(Channel.name), EPGEntry.start_time],
+    'channel': lambda: [shown_name_expr(), EPGEntry.start_time],
     'health': lambda: [effective_health(), EPGEntry.start_time],
     'account': lambda: [Channel.account_id, EPGEntry.start_time],
-    'category': lambda: [Channel.category_name, EPGEntry.start_time],
+    'category': lambda: [shown_category_expr(), EPGEntry.start_time],
     'sid': lambda: [Channel.stream_id, EPGEntry.start_time],
     'tvg': lambda: [Channel.epg_channel_id, EPGEntry.start_time],
     'url': lambda: [Channel.stream_url, EPGEntry.start_time],
@@ -1529,7 +1544,8 @@ _LINEUP_COLUMNS = {'name': ProviderLineupEntry.name, 'cat': ProviderLineupEntry.
 LINEUP_MATCH_IDS_MAX = 2000
 
 
-def _lineup_matches(term: Term, columns: list, ctx: 'SearchContext' = None):
+def _lineup_matches(term: Term, columns: list, ctx: 'SearchContext' = None,
+                    hidden: bool = False):
     """The provider channels a lineup lists under a name or category matching `term` on
     `columns` (`_LINEUP_COLUMNS` fields): for `.in_()`, a tuple of ids resolved once per
     request, or the subquery itself with no context or past `LINEUP_MATCH_IDS_MAX`.
@@ -1538,12 +1554,16 @@ def _lineup_matches(term: Term, columns: list, ctx: 'SearchContext' = None):
     holds nothing of them (dev/changelog/2047). It costs about 4 ms on prod's 33,067
     listings, and as a subquery it was paid in every statement of a request and once per
     word: about 12 times for a two-word search, which took `breaking bad` from 19 ms to 55
-    (dev/changelog/2056). Same technique as `now_program_channel_ids()`."""
-    listed = _lineup_listings(ProviderLineupEntry.provider_channel_id).where(
+    (dev/changelog/2056). Same technique as `now_program_channel_ids()`.
+
+    `hidden` reads the hidden lines in place of the shown ones, for the channels a search
+    that shows hidden channels lists under them."""
+    source = _hidden_lineup_listings if hidden else _lineup_listings
+    listed = source(ProviderLineupEntry.provider_channel_id).where(
         or_(*[_column_like(f, term) for f in columns]))
     if ctx is None:
         return listed
-    key = (term.text, tuple(sorted(f.key for f in columns)))
+    key = (term.text, tuple(sorted(f.key for f in columns)), hidden)
     if key not in ctx.lineup_match_cache:
         found = db.session.execute(
             listed.distinct().limit(LINEUP_MATCH_IDS_MAX + 1)).scalars().all()
@@ -2717,14 +2737,12 @@ def _value_predicate(dim_key: str, value: str, ctx: 'SearchContext', grain: str 
         # A channel a lineup lists is in the categories its listings put it in and in no
         # other: the subscriptions' own lists never add one, or every curated channel would
         # also sit in its provider's category (DESIGN-provider-lineups.md 5.2).
-        # The own-category half is forced to FALSE where the row has none (every channel a
-        # lineup lists): NULL here made "is not <category>" drop every such channel
+        # Asked as a set of row ids, never as a test of the row's own columns OR'd with a
+        # subquery: that shape gave the planner no index to start from, so a category
+        # filter read every showing (dev/changelog/2229). A set also has no NULL answer,
+        # so "is not <category>" keeps the channels with no own category
         # (dev/docs/BUGS.md 2026-12-16).
-        own = _own_category(ctx)
-        return or_(and_(own.isnot(None), own == value),
-                   Channel.provider_channel_id.in_(
-                       _lineup_listings(ProviderLineupEntry.provider_channel_id)
-                       .where(ProviderLineupEntry.category == value)))
+        return Channel.id.in_(_category_row_ids(value))
     if dim_key == 'other':
         if value == OTHER_REMOVED:
             return _missing_predicate(ctx)
@@ -2862,6 +2880,22 @@ def _any_carrier_passes(keyed: list, state: SearchState, ctx: 'SearchContext') -
             out.append((first, _on_any_carrier(*preds)))
             placed = True
     return out
+
+
+def _category_row_ids(value: str):
+    """The ids of the rows in the category `value` while a lineup exists, as one SELECT that
+    reads no outer row: the rows of a channel no lineup lists whose own account files them
+    under it, and every row of a channel a lineup's listing puts in it. Each half walks an
+    index (`ix_channels_category_name`, the provider channel's), and a statement holding
+    the result starts from these rows."""
+    own = Channel.__table__.alias('cat_own')
+    listed = Channel.__table__.alias('cat_listed')
+    return union(
+        select(own.c.id).where(own.c.category_name == value,
+                               own.c.lineup_place == LINEUP_PLACE_NONE),
+        select(listed.c.id).where(listed.c.provider_channel_id.in_(
+            _lineup_listings(ProviderLineupEntry.provider_channel_id)
+            .where(ProviderLineupEntry.category == value))))
 
 
 def _any_value_predicate(dim_key: str, values, ctx: 'SearchContext', grain: str,
@@ -3314,6 +3348,10 @@ def group_wins_by_entry(entries, member_provider_channel_ids, row_preds=(), grou
 #: inferred). First rather than last because there are tens of them against six figures of
 #: channels, and a row nobody will ever page to is the same as no row.
 GROUP_SORTS = frozenset({'name', 'health'})
+#: The sorts a channel no account has a row for can answer: a group's two, and `category`,
+#: since its lineup's listings give it one. Under `account`, `sid`, `tvg` and `url` it lands
+#: ahead of the rows, after the groups.
+UNCARRIED_SORTS = GROUP_SORTS | {'category'}
 
 
 def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
@@ -3548,18 +3586,23 @@ def channel_sort_key(channel, sort: str):
     ahead of it. Adding a name tiebreak to the health key here (which reads more naturally)
     would reorder equal-health channels against the order the database just returned them in.
 
-    Under the five sorts a group cannot answer, every group sorts ahead of every channel and
-    the channel's own value is never consulted - the window arrives in SQL order and a stable
-    sort keeps it.
+    Spelled for the sorts some other row kind can answer (`UNCARRIED_SORTS`). Under the
+    rest every other kind sorts ahead of every channel and the channel's own value is never
+    consulted - the window arrives in SQL order and a stable sort keeps it.
     """
-    if sort not in GROUP_SORTS:
+    if sort not in UNCARRIED_SORTS:
         return (1,)
     if sort == 'health':
         score = None
         if channel.health_score is not None:
             score = channel.health_score + (channel.manual_health_adjustment or 0)
         return (1, _null_key(score), _TIE_CHANNEL, channel.id)
-    return (1, _sqlite_lower(channel.name or ''), _TIE_CHANNEL, channel.id)
+    name = _sqlite_lower(channel.lineup_name or channel.name or '')
+    if sort == 'category':
+        category = (channel.lineup_category if channel.lineup_category is not None
+                    else channel.category_name)
+        return (1, _null_key(category), name, _TIE_CHANNEL, channel.id)
+    return (1, name, _TIE_CHANNEL, channel.id)
 
 
 #: The standing options a provider's lineups bring, and the ListRules field each reads.
@@ -3817,6 +3860,22 @@ class SearchContext:
             self._lineup_categories = (categories_by_channel()
                                        if self.list_rules.any_lineup else {})
         return self._lineup_categories
+
+    def categories_of(self, uncarried) -> dict:
+        """`lineup_categories()` for a list of channels with no row, with the categories of
+        the hidden lines for the ones lineups list only there: the category such a row is
+        drawn with (`build_uncarried_rows()`), so it sorts and counts under it. One more
+        query when the list holds one, none otherwise."""
+        categories = self.lineup_categories()
+        hidden = [c.id for c in uncarried if c.hidden_in_lineups]
+        if not hidden:
+            return categories
+        from .provider_lineups import hidden_only
+        categories = dict(categories)
+        for pc_id, place in hidden_only(hidden).items():
+            categories[pc_id] = tuple(dict.fromkeys(
+                listing['category'] for listing in place['listings'] if listing['category']))
+        return categories
 
     def monitored_channel_ids(self) -> tuple:
         """Channel ids a health check re-checks on a schedule, memoized for the request.
@@ -4310,12 +4369,16 @@ class UncarriedChannel:
     logo_url: str | None
     notes: str | None
     provider_id: int | None
+    #: Its lineups list it only on hidden lines: `name` is the first such line's, and it
+    #: is here because the search shows hidden channels.
+    hidden_in_lineups: bool = False
 
 
-def _uncarried_text(state: SearchState, ctx: 'SearchContext') -> list | None:
-    """What was typed, as predicates on ProviderChannel over its listings, or None when
-    the typed text can match no channel with no row (a field is searched that only a row
-    or a showing has, and no listing field is)."""
+def _uncarried_text(state: SearchState, ctx: 'SearchContext',
+                    hidden: bool = False) -> list | None:
+    """What was typed, as predicates on ProviderChannel over its listings (its hidden lines
+    with `hidden`), or None when the typed text can match no channel with no row (a field is
+    searched that only a row or a showing has, and no listing field is)."""
     terms = parse_terms(state.q)
     if not terms:
         return []
@@ -4326,7 +4389,7 @@ def _uncarried_text(state: SearchState, ctx: 'SearchContext') -> list | None:
     def one(term):
         if not columns:
             return db.false()
-        return ProviderChannel.id.in_(_lineup_matches(term, columns, ctx))
+        return ProviderChannel.id.in_(_lineup_matches(term, columns, ctx, hidden=hidden))
 
     include = [t for t in terms if not t.exclude]
     out = []
@@ -4359,7 +4422,9 @@ def uncarried_channels(state: SearchState, ctx: 'SearchContext',
     leaves out}).
 
     Found: a channel an enabled lineup names, with no row, that the typed text finds by a
-    listing's name or category and the category filter passes. A filter on anything else
+    listing's name or category and the category filter passes; and one lineups list only on
+    hidden lines, found on those lines the same way, which "Show hidden channels" lists
+    (marked "Hidden in its lineups", as a row is) and which is counted as hidden without it. A filter on anything else
     reads a row, so such a search finds none. `skip_dimension` leaves one filter out, for
     that dimension's facet.
 
@@ -4370,8 +4435,10 @@ def uncarried_channels(state: SearchState, ctx: 'SearchContext',
     "no EPG data" for one with no listing still to air, then "never tested", which is all
     of them.
 
-    One query, none while no lineup is enabled; memoized on the context, since the rows,
-    the counts and the category facet of one request all ask.
+    Two queries, and two more while some are listed only on hidden lines; none while no
+    lineup is enabled.
+    Memoized on the context, since the rows, the counts and the category facet of one
+    request all ask.
     """
     if state.grain != GRAIN_CHANNELS or not ctx.list_rules.any_lineup:
         return [], {}
@@ -4386,39 +4453,36 @@ def uncarried_channels(state: SearchState, ctx: 'SearchContext',
 
 
 def _uncarried_channels(state: SearchState, ctx: 'SearchContext', skip_dimension: str) -> tuple:
-    from .provider_channels import no_row_expr
-    text = _uncarried_text(state, ctx)
-    if text is None:
-        return [], {}
-    pc = ProviderChannel
-    where = [no_row_expr(), pc.named_by_lineup_id.isnot(None), *text]
-    cats = state.filter_for('cat') if skip_dimension != 'cat' else None
-    if cats is not None:
-        in_category = lambda names: pc.id.in_(  # noqa: E731
-            _lineup_listings(ProviderLineupEntry.provider_channel_id)
-            .where(ProviderLineupEntry.category.in_(list(names))))
-        if cats.values:
-            where.append(in_category(cats.values))
-        if cats.ex:
-            where.append(not_(in_category(cats.ex)))
-    no_epg = standing_applied(state.standing, 'shownoepg')
-    airs = (select(EPGEntry.id)
-            .where(EPGEntry.provider_channel_id == pc.id, EPGEntry.stop_time > ctx.now)
-            .correlate(pc).exists() if no_epg else literal(True))
-    rows = db.session.execute(
-        select(pc.id, pc.name, pc.logo_url, pc.notes, pc.provider_id, airs.label('airs'))
-        .where(*where)).all()
+    named = _uncarried_rows(state, ctx, skip_dimension, hidden=False)
+    only_hidden = _uncarried_rows(state, ctx, skip_dimension, hidden=True)
+    left_out = {}
+    if only_hidden and standing_applied(state.standing, 'showhidden'):
+        # The first option in registry order, so it is the one they are counted under.
+        left_out['showhidden'] = len(only_hidden)
+        only_hidden = []
+    drawn = {}
+    if only_hidden:
+        from . import provider_lineups
+        drawn = provider_lineups.hidden_only(row.id for row in only_hidden)
     hiding = (ctx.list_rules.uncarried_provider_ids
               if standing_applied(state.standing, 'showuncarried') else frozenset())
+    no_epg = standing_applied(state.standing, 'shownoepg')
     untested = standing_applied(state.standing, 'showuntested')
-    shown, left_out = [], {}
-    for row in rows:
+    shown = []
+    for row, hidden in [(r, False) for r in named] + [(r, True) for r in only_hidden]:
         if row.provider_id in hiding:
             key = 'showuncarried'
         elif no_epg and not row.airs:
             key = 'shownoepg'
         elif untested:
             key = 'showuntested'
+        elif hidden:
+            line = drawn.get(row.id) or {}
+            # No logo: the logo route serves the one the placement stored, and a channel
+            # no lineup names has none.
+            shown.append(UncarriedChannel(row.id, line.get('name') or '', None, row.notes,
+                                          row.provider_id, hidden_in_lineups=True))
+            continue
         else:
             shown.append(UncarriedChannel(*row[:5]))
             continue
@@ -4426,26 +4490,84 @@ def _uncarried_channels(state: SearchState, ctx: 'SearchContext', skip_dimension
     return shown, left_out
 
 
-def uncarried_sort_key(channel: UncarriedChannel, sort: str):
+#: `SearchContext.uncarried_memo`'s key for the channels with no row that lineups list only
+#: on hidden lines.
+_HIDDEN_ONLY_MEMO = 'hidden-only'
+
+
+def _uncarried_rows(state: SearchState, ctx: 'SearchContext', skip_dimension: str,
+                    hidden: bool) -> list:
+    """The channels with no row the typed text and the category filter find, before any
+    standing option: the ones a lineup names, read on their listings, or with `hidden` the
+    ones lineups list only on hidden lines, read on those. One query, and one more a
+    request for which channels the hidden kind holds."""
+    from .provider_channels import no_row_expr
+    pc = ProviderChannel
+    among = []
+    if hidden:
+        # Asked first and once a request: there are usually none, and then the typed text
+        # is never read against the hidden lines at all.
+        if _HIDDEN_ONLY_MEMO not in ctx.uncarried_memo:
+            ctx.uncarried_memo[_HIDDEN_ONLY_MEMO] = tuple(db.session.execute(
+                select(pc.id).where(no_row_expr(), pc.listed,
+                                    pc.named_by_lineup_id.is_(None))).scalars())
+        if not ctx.uncarried_memo[_HIDDEN_ONLY_MEMO]:
+            return []
+        among = [pc.id.in_(ctx.uncarried_memo[_HIDDEN_ONLY_MEMO])]
+    text = _uncarried_text(state, ctx, hidden=hidden)
+    if text is None:
+        return []
+    source = _hidden_lineup_listings if hidden else _lineup_listings
+    named = pc.named_by_lineup_id.is_(None) if hidden else pc.named_by_lineup_id.isnot(None)
+    where = [no_row_expr(), pc.listed, named, *among, *text]
+    cats = state.filter_for('cat') if skip_dimension != 'cat' else None
+    if cats is not None:
+        in_category = lambda names: pc.id.in_(  # noqa: E731
+            source(ProviderLineupEntry.provider_channel_id)
+            .where(ProviderLineupEntry.category.in_(list(names))))
+        if cats.values:
+            where.append(in_category(cats.values))
+        if cats.ex:
+            where.append(not_(in_category(cats.ex)))
+    airs = (select(EPGEntry.id)
+            .where(EPGEntry.provider_channel_id == pc.id, EPGEntry.stop_time > ctx.now)
+            .correlate(pc).exists() if standing_applied(state.standing, 'shownoepg')
+            else literal(True))
+    return db.session.execute(
+        select(pc.id, pc.name, pc.logo_url, pc.notes, pc.provider_id, airs.label('airs'))
+        .where(*where)).all()
+
+
+def uncarried_sort_key(channel: UncarriedChannel, sort: str, categories: dict | None = None):
     """Where a channel with no row falls under `sort`, comparable with `group_sort_key()`
-    and `channel_sort_key()`. It has a name and no other value a sort reads: under `name`
-    it interleaves, under `health` it sorts as a channel with no score, and under a sort
-    only a row can answer it lands ahead of the rows, after the groups (the tie rung is
-    ahead of the name there, so every group comes first)."""
+    and `channel_sort_key()`. Under `name` it interleaves, under `category` it goes by the
+    first category its listings give it (`categories` is `SearchContext.categories_of()`,
+    '' for one with none, as its row shows), under `health` it sorts as a channel with no
+    score, and under a sort only a row can answer it lands ahead of the rows, after the
+    groups (the tie rung is ahead of the name there, so every group comes first)."""
     name = _sqlite_lower(channel.name or '')
-    if sort not in GROUP_SORTS:
+    if sort not in UNCARRIED_SORTS:
         return (0, _TIE_UNCARRIED, name, channel.id)
     if sort == 'health':
         return (1, _null_key(None), _TIE_UNCARRIED, channel.id)
+    if sort == 'category':
+        category = next(iter((categories or {}).get(channel.id, ())), '')
+        return (1, _null_key(category), name, _TIE_UNCARRIED, channel.id)
     return (1, name, _TIE_UNCARRIED, channel.id)
 
 
-def _extra_sort_key(row, sort: str):
-    """The merge's key for a row that is not from the channel query. Under a sort neither
-    kind can answer the kind leads the key, so the groups come first and then the channels
+def _answers_sort(row, sort: str) -> bool:
+    """Can this row that is not from the channel query be placed among the channels under
+    `sort`, or does it land ahead of them."""
+    return sort in (UNCARRIED_SORTS if isinstance(row, UncarriedChannel) else GROUP_SORTS)
+
+
+def _extra_sort_key(row, sort: str, categories: dict | None = None):
+    """The merge's key for a row that is not from the channel query. Under a sort its kind
+    cannot answer the kind leads the key, so the groups come first and then the channels
     with no row, each in name order."""
     if isinstance(row, UncarriedChannel):
-        return uncarried_sort_key(row, sort)
+        return uncarried_sort_key(row, sort, categories)
     key = group_sort_key(row, sort)
     return key if sort in GROUP_SORTS else (0, _TIE_GROUP, key[1], row.id)
 
@@ -4472,8 +4594,10 @@ def _breakdown_and_pages(state: SearchState, ctx: SearchContext, narrowing: list
     return hidden, total, pages, matched
 
 
-def _merge_group_page(page, state: SearchState, groups: list) -> list:
-    """One page of the merged channel + group list, in `state.sort` order.
+def _merge_group_page(page, state: SearchState, extras: list,
+                      categories: dict | None = None) -> list:
+    """One page of the merged list of channels and `extras` (the groups and the channels no
+    account has a row for), in `state.sort` order.
 
     THE WHOLE POINT IS THAT THE CHANNEL QUERY IS UNCHANGED. Groups arrive as a separate,
     already-fetched list of at most tens of rows (§5.2's first rule), and the channels no
@@ -4481,70 +4605,77 @@ def _merge_group_page(page, state: SearchState, groups: list) -> list:
     the channels the paging subquery returned and never widens that subquery. `page(offset,
     limit)` fetches a window of channels in SQL order.
 
-    Under a sort a group cannot answer, groups land first and the merge is arithmetic. Under
-    `name` or `health` they interleave, and the window is the page shifted back by the number
-    of groups and widened by the same amount - exactly enough, because a merged position `p`
-    can only be held by a channel of rank between `p - G` and `p`. It costs one extra channel
-    row per group, not one query per group.
+    A row whose kind cannot answer the sort lands first and its part of the merge is
+    arithmetic: every group under anything but `name` and `health`, and a channel with no
+    row under anything but those and `category` (`_answers_sort()`). The rest interleave,
+    and the window is the page shifted back by their number and widened by the same amount -
+    exactly enough, because a merged position `p` can only be held by a channel of rank
+    between `p - G` and `p`. It costs one extra channel row per such row, not one query.
     """
     size = state.page_size
     offset = (state.page - 1) * size
-    count = len(groups)
-    items = []
 
-    if state.sort not in GROUP_SORTS:
-        # Groups first, in NAME order, whichever direction the sort runs: the direction
-        # applies to a value a group does not have, so reversing it would move rows for a
-        # reason the UI cannot explain. The channels keep their own direction.
-        ranked = sorted(groups, key=lambda g: _extra_sort_key(g, state.sort))
-        items = [(index, g) for index, g in enumerate(ranked)
-                 if offset <= index < offset + size]
-        lo = max(0, offset - count)
-        hi = offset + size - count
-        if hi > lo:
-            for i, channel in enumerate(page(lo, hi - lo)):
-                items.append((lo + i + count, channel))
-        items.sort(key=lambda pair: pair[0])
+    def key_of(row):
+        return _extra_sort_key(row, state.sort, categories)
+
+    # First, in NAME order, whichever direction the sort runs: the direction applies to a
+    # value these rows do not have, so reversing it would move rows for a reason the UI
+    # cannot explain. The channels, and the rows placed among them, keep the sort's.
+    leading = sorted((e for e in extras if not _answers_sort(e, state.sort)), key=key_of)
+    among = [e for e in extras if _answers_sort(e, state.sort)]
+    lead = len(leading)
+    items = [(index, row) for index, row in enumerate(leading) if offset <= index < offset + size]
+    # What is left of the page once the leading rows are placed, as positions in the merge
+    # of `among` and the channels.
+    start = max(0, offset - lead)
+    end = offset + size - lead
+    if end <= start:
+        return [row for _position, row in items]
+    count = len(among)
+
+    if not among:
+        for i, channel in enumerate(page(start, end - start)):
+            items.append((lead + start + i, channel))
         return [row for _position, row in items]
 
-    from bisect import bisect_left
+    from bisect import bisect_left, bisect_right
 
-    ranked = sorted(groups, key=lambda g: _extra_sort_key(g, state.sort),
-                    reverse=state.sort_desc)
-    keys = [_extra_sort_key(g, state.sort) for g in ranked]
+    ranked = sorted(among, key=key_of, reverse=state.sort_desc)
+    keys = [key_of(g) for g in ranked]
     # bisect needs an ascending list. A descending order is the same order read backwards, so
     # the reversed keys are it, and the index mirrors back. No key can tie a channel's - the
     # kind rung inside both keys sees to that - so bisect_left and bisect_right agree here.
     ascending = keys[::-1] if state.sort_desc else keys
 
-    def groups_before(key):
+    def extras_before(key):
         if state.sort_desc:
             return count - bisect_left(ascending, key)
         return bisect_left(ascending, key)
 
-    lo = max(0, offset - count)
-    window = page(lo, offset + size - lo)
+    lo = max(0, start - count)
+    window = page(lo, end - lo)
     channel_keys = [channel_sort_key(c, state.sort) for c in window]
+    merged = []
     for i, channel in enumerate(window):
-        items.append((lo + i + groups_before(channel_keys[i]), channel))
-    # A group's position is its own index among the groups plus the number of channels before
+        merged.append((lo + i + extras_before(channel_keys[i]), channel))
+    # An extra row's position is its own index among them plus the number of channels before
     # it. Inside the window that is exact. Outside it the count is wrong by however many
     # channels the window skipped - and the result still lands off the page in the same
     # direction, so the row is dropped either way and no page can gain or lose one.
     # The window arrived in SQL order, which channel_sort_key() spells exactly, so its keys
     # are sorted and the channels before a row are found by bisection: a thousand rows with
     # no account row against a window of a thousand is a million comparisons otherwise.
-    from bisect import bisect_right
     window_asc = channel_keys[::-1] if state.sort_desc else channel_keys
-    for index, group in enumerate(ranked):
+    for index, row in enumerate(ranked):
         if state.sort_desc:
             before = len(window_asc) - bisect_right(window_asc, keys[index])
         else:
             before = bisect_left(window_asc, keys[index])
-        items.append((index + lo + before, group))
+        merged.append((index + lo + before, row))
 
-    items.sort(key=lambda pair: pair[0])
-    return [row for position, row in items if offset <= position < offset + size]
+    merged.sort(key=lambda pair: pair[0])
+    items += [(lead + position, row) for position, row in merged if start <= position < end]
+    return [row for _position, row in items]
 
 
 def _search_channels(state: SearchState, ctx: SearchContext,
@@ -4583,7 +4714,10 @@ def _search_channels(state: SearchState, ctx: SearchContext,
                           offset=offset, limit=limit)
 
     extras = list(groups) + list(uncarried)
-    rows = _merge_group_page(page, state, extras) if extras else page(None, None)
+    # A channel with no row is placed by its lineup's category under that sort alone.
+    categories = (ctx.categories_of(uncarried)
+                  if uncarried and state.sort == 'category' else None)
+    rows = _merge_group_page(page, state, extras, categories) if extras else page(None, None)
 
     return SearchResult(
         rows=rows,
@@ -5212,10 +5346,16 @@ def _carrier_facet_scan(dim_keys: tuple, state: SearchState, ctx: SearchContext,
     exprs = [c for _key, _value, c in columns]
     listed_in = ctx.lineup_categories() if 'cat' in dim_keys else {}
     carrier_dims = dimension_predicates(state, ctx, skip=skip, by_key=True, on_carrier=True)
+    # The options a lineup brings are deferred past the tally here, though they are not
+    # `_SPLIT_SAFE_STANDING`: this scan's joined shape joins every carrier of every showing,
+    # so it loses to the tally however many rows the options take out (1,499 ms joined
+    # against 471 ms split on a copy of the production database, where the combined scan,
+    # which joins the lead alone, is 716 ms joined against 795 ms split;
+    # dev/changelog/2229).
     splittable = (not text_preds
                   and all(_DIMENSION_SIDE.get(key) == _SIDE_EPG for key, _p in carrier_dims)
                   and all(_STANDING_SIDE.get(key) == _SIDE_EPG or key in _SPLIT_SAFE_STANDING
-                          for key, _p in standing))
+                          or key in LINEUP_STANDING for key, _p in standing))
     if splittable:
         tally = (db.session.query(EPGEntry.provider_channel_id.label('pcid'),
                                   func.count(EPGEntry.id).label('n'))
@@ -5562,7 +5702,7 @@ def _facet_counts(dim: Dimension, state: SearchState, ctx: SearchContext,
                 counts[name] = counts.get(name, 0) + n
             # And the channels no account has a row for, which the scans above cannot see.
             bare, _left_out = uncarried_channels(state, ctx, skip_dimension='cat')
-            listed_in = ctx.lineup_categories() if bare else {}
+            listed_in = ctx.categories_of(bare) if bare else {}
             for channel in bare:
                 for name in listed_in.get(channel.id, ()):
                     counts[name] = counts.get(name, 0) + 1

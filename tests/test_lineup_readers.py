@@ -7,6 +7,12 @@
     switch or the search's own option shows it, and only where an owner has a lineup.
   - NamedRowTests: a row is found and drawn under what the lineups call its channel.
   - CategoryTests: a channel a lineup lists is in the lineup's categories and no other.
+  - ShownCopyTests, ShownSortTests: every row holds the name and first category its lineup
+    shows it under, and the name and category sorts order rows by them (dev/changelog/2228).
+  - ShownEverywhereTests: recordings, the Dashboard, the top bar, a group's rows and health
+    check results draw a channel under its lineup's name and logo (dev/changelog/2231).
+  - LineupPlanTests: the Programs facets and the category filter keep the query shapes that
+    stay fast once a lineup exists, with the same answers (dev/changelog/2229).
   - NotCarriedListTests: a channel no subscription lists, in a search.
   - NotCarriedOpenerTests: nothing opens one, and each surface says so.
   - SportsNameTests: a lineup's name for a channel is a name sports matching reads.
@@ -334,6 +340,268 @@ class CategoryTests(_Case):
     def test_the_facet_s_vocabulary_holds_the_lineup_s_categories(self):
         body = self.client.get('/api/channels/search/catalog').get_json()
         self.assertTrue({'Sports', 'Backups', 'Alpha Sports'} <= set(body['categories']))
+
+
+class ShownCopyTests(_Case):
+    """Channel.lineup_name / .lineup_category: the placement's copy of what a row is drawn
+    under (dev/changelog/2228)."""
+
+    def shown(self, *channels):
+        return [(self.row(c).lineup_name, self.row(c).lineup_category) for c in channels]
+
+    def test_every_row_of_a_named_channel_holds_its_shown_name_and_first_category(self):
+        a, b = self.channel(self.alpha, 10), self.channel(self.bravo, 10)
+        bare, other, divider = (self.channel(self.alpha, 11), self.channel(self.alpha, 12),
+                                self.channel(self.alpha, 13))
+        self.fold()
+        lu = self.lineup([line(10, 'Sports One', ''), line(10, 'Sports One (Backup)', 'Backups'),
+                          line(10, 'Sports One (Third)', 'Third'), line(11, 'No Category', ''),
+                          line(13, '##### DIVIDER #####', 'Dividers')])
+        pl.set_entry_hidden_override(lu_entries(lu)[4], True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.shown(a, b, bare, other, divider),
+                         [('Sports One', 'Backups'), ('Sports One', 'Backups'),
+                          ('No Category', ''), (None, None), (None, None)])
+
+    def test_the_copy_follows_a_refresh_a_hidden_entry_and_a_deleted_lineup(self):
+        a = self.channel(self.alpha, 10)
+        self.fold()
+        lu = self.lineup([line(10, 'Sports One', 'Sports', logo='http://l.example/1.png'),
+                          line(10, 'Second Name', 'Second')])
+        self.assertEqual(self.shown(a), [('Sports One', 'Sports')])
+        self.assertEqual(self.row(a).lineup_logo_url, 'http://l.example/1.png')
+        pl.set_entry_hidden_override(lu_entries(lu)[0], True)
+        pl.place(self.owner)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.shown(a), [('Second Name', 'Second')])
+        self.assertIsNone(self.row(a).lineup_logo_url)
+        pl.store_lines(db.session.get(ProviderLineup, lu.id), [line(10, 'Renamed', 'Moved')],
+                       force=True)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.shown(a), [('Renamed', 'Moved')])
+        pl.delete_lineup(db.session.get(ProviderLineup, lu.id))
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual(self.shown(a), [(None, None)])
+
+    def test_a_row_that_joins_a_named_channel_takes_the_copy(self):
+        self.channel(self.alpha, 10)
+        self.fold()
+        self.lineup([line(10, 'Sports One', 'Sports')])
+        late = self.channel(self.bravo, 10)
+        self.fold()
+        self.assertEqual(self.shown(late), [('Sports One', 'Sports')])
+
+    def test_a_second_placement_writes_nothing(self):
+        self.channel(self.alpha, 10)
+        self.fold()
+        self.lineup([line(10, 'Sports One', 'Sports')])
+        self.assertEqual(pl._copy_place_to_rows(), 0)
+
+
+class ShownSortTests(_Case):
+    """The name and category sorts order rows by what is on screen (dev/changelog/2228)."""
+
+    def setUp(self):
+        super().setUp()
+        # Own names and categories in one order, the lineup's in the other.
+        self.channel(self.alpha, 10, 'aaa own', category='Aaa own')
+        self.channel(self.alpha, 11, 'mmm own', category='Mmm own')
+        self.channel(self.alpha, 12, 'zzz own', category='Zzz own')
+        self.fold()
+        self.lineup([line(10, 'Zulu Shown', 'Zulu'), line(12, 'alpha shown', 'Alpha')])
+        pl.set_switch(self.owner, pl.SWITCH_SHOW_OUTSIDE, True)
+        db.session.commit()
+        db.session.expire_all()
+
+    def ordered(self, **kw):
+        kw.setdefault('standing', SHOW_ALL)
+        state = SearchState(**kw)
+        ctx = SearchContext.build()
+        return [(r['name'], r['category']) for r in build_rows(search(state, ctx), state, ctx)]
+
+    def test_the_name_sort_follows_the_shown_names(self):
+        self.assertEqual([n for n, _c in self.ordered(sort='name')],
+                         ['alpha shown', 'mmm own', 'Zulu Shown'])
+        self.assertEqual([n for n, _c in self.ordered(sort='name', sort_desc=True)],
+                         ['Zulu Shown', 'mmm own', 'alpha shown'])
+
+    def test_the_category_sort_follows_the_shown_categories(self):
+        self.assertEqual(self.ordered(sort='category'),
+                         [('alpha shown', 'Alpha'), ('mmm own', 'Mmm own'),
+                          ('Zulu Shown', 'Zulu')])
+
+    def test_the_python_twin_of_the_name_sort_agrees(self):
+        from app.channel_search import channel_sort_key
+        rows = Channel.query.all()
+        self.assertEqual([r.lineup_name or r.name
+                          for r in sorted(rows, key=lambda r: channel_sort_key(r, 'name'))],
+                         ['alpha shown', 'mmm own', 'Zulu Shown'])
+
+    def test_a_channel_with_no_row_lands_among_the_shown_names(self):
+        """The merge places it by channel_sort_key(), the sort's Python twin."""
+        lu = ProviderLineup.query.one()
+        pl.store_lines(lu, [line(10, 'Zulu Shown', 'Zulu'), line(12, 'alpha shown', 'Alpha'),
+                            line(13, 'nnn nobody', 'Nobody')], force=True)
+        pl.set_switch(self.owner, pl.SWITCH_SHOW_UNCARRIED, True)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertEqual([n for n, _c in self.ordered(sort='name')],
+                         ['alpha shown', 'mmm own', 'nnn nobody', 'Zulu Shown'])
+
+    def test_the_airing_grain_s_channel_sort_follows_the_shown_names(self):
+        from app.channel_search import GRAIN_AIRINGS, SORTS_AIRINGS, shown_name_expr
+        self.assertEqual(str(SORTS_AIRINGS['channel']()[0]), str(shown_name_expr()))
+        self.assertEqual(SearchState(grain=GRAIN_AIRINGS, sort='channel').sort, 'channel')
+
+
+class ShownEverywhereTests(_Case):
+    """A page that draws a channel row draws it under its lineup's name and logo, read from
+    the row (dev/changelog/2231)."""
+
+    OWN = 'US| ALPHA 10 HD'
+    LOGO = 'http://l.example/sports-one.png'
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.channel(self.alpha, 10, self.OWN)
+        self.fold()
+        self.lineup([line(10, 'Sports One', 'Sports', logo=self.LOGO)])
+        self.a = self.row(self.a)
+
+    def logo_address(self):
+        import zlib
+        return f'/api/channels/{self.a.id}/logo?v={zlib.crc32(self.LOGO.encode()):08x}'
+
+    def test_the_row_gives_its_shown_name_and_the_lineups_logo_address(self):
+        from app.logo_cache import resolve_logo_url
+        self.assertEqual(self.a.shown_name, 'Sports One')
+        self.assertIsNone(self.a.logo_url)
+        self.assertEqual(resolve_logo_url(self.a), self.logo_address())
+        plain = self.row(self.channel(self.solo, 11, 'Solo Eleven'))
+        self.assertEqual(plain.shown_name, 'Solo Eleven')
+        self.assertEqual(resolve_logo_url(plain), '')
+
+    def test_a_replaced_lineup_logo_changes_the_address(self):
+        from app.logo_cache import resolve_logo_url
+        before = resolve_logo_url(self.a)
+        pl.store_lines(ProviderLineup.query.one(),
+                       [line(10, 'Sports One', 'Sports', logo='http://l.example/new.png')],
+                       force=True)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertNotEqual(resolve_logo_url(self.row(self.a)), before)
+
+    def test_the_recordings_list_and_page(self):
+        rec = seed.make_recording(name='The Game', channel_id=self.a.id,
+                                  start_time=self.now + timedelta(hours=1),
+                                  stop_time=self.now + timedelta(hours=2))
+        db.session.commit()
+        for path in ('/recordings', f'/recordings/{rec.id}'):
+            html = self.client.get(path).get_data(as_text=True)
+            self.assertIn('Sports One', html, path)
+            self.assertNotIn(self.OWN, html, path)
+            self.assertIn(self.logo_address().replace('&', '&amp;'), html, path)
+
+    def test_the_dashboard_and_the_top_bar(self):
+        seed.make_recording(name='The Game', channel_id=self.a.id,
+                            start_time=self.now + timedelta(hours=1),
+                            stop_time=self.now + timedelta(hours=2))
+        seed.make_recording(status=REC_STATUS_IN_PROGRESS, name='On Now', channel_id=self.a.id,
+                            start_time=self.now - timedelta(minutes=5),
+                            stop_time=self.now + timedelta(hours=1))
+        db.session.commit()
+        html = self.client.get('/').get_data(as_text=True)
+        self.assertIn('Sports One', html)
+        self.assertNotIn(self.OWN, html)
+        nav = self.client.get('/api/nav-status').get_data(as_text=True)
+        self.assertIn('Sports One', nav)
+        self.assertNotIn(self.OWN, nav)
+        self.assertIn(self.logo_address(), nav)
+
+    def test_a_groups_rows_and_health_check_results(self):
+        from app.routes.channel_groups import _member_ctx
+        from app.routes.channel_tests import _channel_result_row
+        with self.t.app.test_request_context('/'):
+            member = _member_ctx(self.a, {}, None, False)
+            result = _channel_result_row(self.a, None, 10)
+        self.assertEqual((member['name'], member['logo_url'], member['initials']),
+                         ('Sports One', self.logo_address(), 'SPO'))
+        self.assertEqual((result['channel_name'], result['logo_url']),
+                         ('Sports One', self.logo_address()))
+        # The category beside the lineup's name is the lineup's too, as search shows it.
+        self.assertEqual(result['category_name'], self.a.lineup_category)
+        self.assertNotEqual(self.a.lineup_category, self.a.category_name)
+
+
+class LineupPlanTests(_Case):
+    """The query shapes a lineup must not cost (dev/changelog/2229). A seeded database is
+    too small to time, so these hold the shape and the answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.inside = self.channel(self.alpha, 10, 'Alpha Ten', category='Alpha Sports')
+        self.outside = self.channel(self.alpha, 11, 'Alpha Eleven', category='Alpha Sports')
+        self.elsewhere = self.channel(self.solo, 12, 'Solo Twelve', category='Alpha Sports')
+        self.fold()
+        self.lineup([line(10, 'Sports One', 'Sports')])
+        for ch, shows in ((self.inside, 2), (self.outside, 3), (self.elsewhere, 4)):
+            for i in range(shows):
+                seed.make_epg_entry(self.row(ch), title=f'Show {i}', offset_minutes=60 * i + 5)
+        db.session.commit()
+
+    def statements(self, fn):
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+        seen = []
+
+        def note(_conn, _cur, statement, *_rest):
+            seen.append(' '.join(statement.split()))
+        event.listen(Engine, 'before_cursor_execute', note)
+        try:
+            result = fn()
+        finally:
+            event.remove(Engine, 'before_cursor_execute', note)
+        return result, seen
+
+    def test_the_programs_facets_tally_showings_before_joining_the_carriers(self):
+        """With the lineup's options taking rows out, the carrier scan still tallies per
+        channel first: joined to every carrier it read every showing once per carrier."""
+        from app.channel_search import GRAIN_AIRINGS, _carrier_facet_scan, text_predicates
+        state = SearchState(grain=GRAIN_AIRINGS, standing=SHOW_ALL)
+        ctx = SearchContext.build()
+        self.assertIn('showoutside', [s.key for s in active_standing(state, ctx)])
+        counts, seen = self.statements(lambda: _carrier_facet_scan(
+            ('acct', 'cat'), state, ctx, text_predicates(state, ctx)))
+        scans = [s for s in seen if 'FROM epg_entries' in s]
+        self.assertEqual(len(scans), 1, scans)
+        self.assertRegex(scans[0], r'FROM \(SELECT epg_entries\.provider_channel_id AS pcid, '
+                                   r'count\(epg_entries\.id\) AS n FROM epg_entries')
+        # The stream outside the lineup is left out, on the tally as in the list.
+        self.assertEqual(counts['acct'], {str(self.alpha.id): 2, str(self.solo.id): 4})
+        self.assertEqual(counts['cat'], {'Sports': 2, 'Alpha Sports': 4})
+
+    def test_a_category_filter_is_a_set_of_rows_never_an_or_over_the_row(self):
+        from app.channel_search import _value_predicate
+        ctx = SearchContext.build()
+        text = ' '.join(str(_value_predicate('cat', 'Sports', ctx)).split())
+        self.assertTrue(text.startswith('channels.id IN (SELECT cat_own.id'), text)
+        self.assertIn('UNION', text)
+        self.assertNotIn(' OR ', text)
+
+    def test_the_category_filter_s_answers(self):
+        cat = lambda value, **kw: self.names(  # noqa: E731
+            filters=(DimensionFilter('cat', (value,), ()),), **kw)
+        self.assertEqual(cat('Sports'), ['Sports One'])
+        self.assertEqual(cat('Alpha Sports'), ['Solo Twelve'])
+        self.assertEqual(cat('Alpha Sports', standing=SHOW_ALL | {'showoutside'}),
+                         ['Alpha Eleven', 'Solo Twelve'])
+        self.assertEqual(self.names(filters=(DimensionFilter('cat', (), ('Alpha Sports',)),)),
+                         ['Sports One'])
 
 
 class NotCarriedListTests(_Case):

@@ -53,6 +53,7 @@ from ..account_blocks import recording_blocks, set_recording_blocks, rearm_waiti
 from ..accounts import normalize_url, normalize_url_loose
 from ..config import load_config, resolve_ffmpeg_path
 from ..logo_cache import resolve_logo_url
+from .. import provider_lineups
 from ..screenshot import capture_screenshot
 from ..storage_dirs import THUMBNAILS, image_dir
 from ..url_utils import mask_creds as _mask_creds_str
@@ -1412,7 +1413,6 @@ def _without_row(recordings) -> dict:
     """provider_lineups.without_row() for the single-channel recordings whose channel no
     account has a row for: what _index_row() names such a recording's channel from. One
     query for the list, none when every recording has its row."""
-    from .. import provider_lineups
     return provider_lineups.without_row(
         r.provider_channel_id for r in recordings
         if r.channel is None and r.group_id is None and r.provider_channel_id is not None)
@@ -1577,22 +1577,22 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
             else:
                 member_tip = f'The member of "{group.name}" this recording ended on.'
             member_pill = {
-                'label': rec.channel.name,
+                'label': rec.channel.shown_name,
                 'url': url_for('channels.channel_detail', channel_id=rec.channel.id),
                 'logo_url': resolve_logo_url(rec.channel),
-                'initials': fmt_utils.initials(rec.channel.name),
+                'initials': fmt_utils.initials(rec.channel.shown_name),
                 'acct_color': rec.channel.account.color if rec.channel.account else None,
                 'tip': member_tip}
     elif rec.channel is not None:
-        pill = {'label': rec.channel.name,
+        # Under the name and logo its lineup gives it, as the search and the guide draw it.
+        pill = {'label': rec.channel.shown_name,
                 'url': url_for('channels.channel_detail', channel_id=rec.channel.id),
                 'logo_url': resolve_logo_url(rec.channel),
-                'initials': fmt_utils.initials(rec.channel.name),
+                'initials': fmt_utils.initials(rec.channel.shown_name),
                 'acct_color': rec.channel.account.color if rec.channel.account else None}
     elif rec.provider_channel_id in (without_row or {}):
         # Its channel is one no account has a row for: named as its lineup names it, and
         # linked to the page that says why nothing opens it (dev/changelog/2048).
-        from .. import provider_lineups
         from ..logo_cache import provider_channel_logo_url
         label, logo = without_row[rec.provider_channel_id]
         label = label or provider_lineups.UNNAMED_CHANNEL

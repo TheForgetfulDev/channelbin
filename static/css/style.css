@@ -3610,7 +3610,16 @@ th.gd-c-part { text-align: center; }
 .lu-row .row-note.bad, .lu-row .row-note.warn { display: block; }
 .lu-catrow .row-chips .stackbar.sm { width: 140px; }
 .lu-chname { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* The text beside the logo may shrink, so a long name or tag is cut at the card's edge. */
+.lu-chname > div { min-width: 0; }
 .lu-ch.lu-off > td:not(.row-menu) { opacity: .55; }
+/* A line's tags, as its file wrote them: one to a line, a long value cut at the cell's width
+   so it never widens the table (the whole value is in its tip). */
+.lu-tags { max-width: 340px; }
+.lu-tag { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--text-muted); }
+.lu-tag b { color: var(--text); font-weight: 600; }
+.pc-fact.lu-tags { max-width: none; }
+.pc-fact.lu-tags .lu-tag { margin-top: 2px; }
 .lu-addr { display: flex; gap: 8px; align-items: center; }
 .lu-addr .form-control { flex: 1; min-width: 0; }
 /* The Usage tab's section (dev/changelog/2073): its first card sits right under the tabs. */
