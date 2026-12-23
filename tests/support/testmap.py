@@ -37,6 +37,16 @@ _SKIP_PREFIXES = ('node_modules/', '.git/', 'dev/samples/', 'dev/test-logs/', 'd
 _LIST_EVENTS = frozenset({'os.listdir', 'os.scandir'})
 
 
+def _import_system_listing():
+    """True when the import system is the one listing a folder: its finder re-lists a
+    package folder whenever the folder changed since it last looked, so the first import into
+    tests/ after anything wrote there credited a listing of tests/ to whichever module was
+    importing. 30 modules that list nothing were owed by every changed test module
+    (dev/changelog/2211). Nothing a test asserts is learned from that listing."""
+    caller = sys._getframe(2)
+    return caller.f_code.co_name == '_fill_cache' and 'importlib' in caller.f_code.co_filename
+
+
 class ModuleMap:
     """Records, per test module, what it read. One per worker process."""
 
@@ -98,7 +108,7 @@ class ModuleMap:
                 self._add_file(path)
         elif event in _LIST_EVENTS:
             path = args[0] if args else '.'
-            if isinstance(path, (str, bytes)):
+            if isinstance(path, (str, bytes)) and not _import_system_listing():
                 self._add_dir(path)
         elif event == 'glob.glob':
             pattern, recursive = args[0], args[1] if len(args) > 1 else False

@@ -1072,6 +1072,18 @@ class TestMapRecorderTests(unittest.TestCase):
         self.audit('glob.glob', os.path.join(timing._REPO, 'static', '*.css'), False)
         self.assertEqual(self.m.dirs['tests.test_x'], {'app/**', 'static'})
 
+    def test_the_import_systems_own_folder_listing_is_not_the_modules(self):
+        """dev/changelog/2211: importlib's finder re-lists a package folder after anything
+        wrote to it, and that listing of tests/ was credited to 30 modules that list nothing,
+        all owed by every changed test module. The hook sees it as os.listdir called from
+        `_fill_cache` in importlib's own file."""
+        scope = {'hook': self.m._on_audit, 'path': os.path.join(timing._REPO, 'tests')}
+        exec(compile('def _fill_cache():\n    hook("os.listdir", (path,))\n_fill_cache()\n',
+                     '<frozen importlib._bootstrap_external>', 'exec'), scope)
+        self.assertEqual(self.m.dirs['tests.test_x'], set())
+        self.audit('os.listdir', os.path.join(timing._REPO, 'tests'))
+        self.assertEqual(self.m.dirs['tests.test_x'], {'tests'}, 'a test listing it still counts')
+
     def test_nothing_is_recorded_outside_a_module_window(self):
         self.m.current = None
         self.audit('open', os.path.join(timing._REPO, 'README.md'), 'r', 0)
