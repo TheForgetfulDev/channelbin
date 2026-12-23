@@ -490,8 +490,13 @@
   // The group page's pager (design/standard.md 4.8): Prev, Page x of y, Next, and how many a
   // page holds; the table and the foot are redrawn, never the search box, so it keeps focus.
   const PAGE_SIZES = [50, 100, 250, 500, 'all'];
-  const COLUMNS = ['accounts', 'sid', 'guide'];
-  const COL_LABELS = { accounts: 'On accounts', sid: 'Stream id', guide: 'Guide id' };
+  const COLUMNS = ['accounts', 'sid', 'guide', 'tags'];
+  const COL_LABELS = { accounts: 'On accounts', sid: 'Stream id', guide: 'Guide id', tags: 'Tags' };
+  // A line's tags are whatever its file wrote on it, key and value, shown as written: no key
+  // means anything here. A long value is cut by the cell's width and said whole in its tip.
+  const tagsHtml = (e) => (e.tags || []).map(([k, v]) =>
+    `<span class="lu-tag tip-plain" data-tip="${escHtml(k)}.&#10;${escHtml(v || 'No value.')}"><b>${escHtml(k)}</b>${v ? ` ${escHtml(v)}` : ''}</span>`).join('');
+  const tagsText = (e) => (e.tags || []).map(([k, v]) => `${k} ${v}`).join(' ');
   const chView = { q: '', chip: 'all', page: 1, size: 100 };
   let boot = null;
   let picker = null;
@@ -536,11 +541,15 @@
       accounts: `<td class="pc-chips" data-col="accounts">${carriersHtml(e, boot.accounts || {}, boot.owner_accounts || 0, owner)}</td>`,
       sid: `<td data-col="sid" data-label="Stream id"><code>${escHtml(e.sid || '-')}</code></td>`,
       guide: `<td data-col="guide" data-label="Guide id">${e.guide_id ? `<code>${escHtml(e.guide_id)}</code>` : '<span class="text-faint">-</span>'}</td>`,
+      tags: `<td class="lu-tags" data-col="tags" data-label="Tags">${tagsHtml(e) || '<span class="text-faint">-</span>'}</td>`,
     };
+    // The phone card has no Tags cell, so a line's tags are said again under its name.
+    const tagsFact = picker.isOn('tags') && (e.tags || []).length
+      ? `<div class="pc-fact pc-only lu-tags"><span class="pc-fact-k">Tags</span>${tagsHtml(e)}</div>` : '';
     const name = e.url && e.state !== ENTRY().NO_ID ? `<a class="name-link" href="${escHtml(e.url)}">${escHtml(e.name)}</a>` : escHtml(e.name);
     return `<tr class="lu-ch${isHidden(e) ? ' lu-off' : ''}" data-entry-id="${e.id}" data-state="${e.state}">` +
       `<td class="pc-lead num">${place || '-'}</td>` +
-      `<td class="pc-main row-main"><div class="lu-chname">${logoTile(e.logo, initials(e.name), 'sm')}<div><div class="row-name">${name} ${hideChip}${setChip}</div>${sub}</div></div></td>` +
+      `<td class="pc-main row-main"><div class="lu-chname">${logoTile(e.logo, initials(e.name), 'sm')}<div><div class="row-name">${name} ${hideChip}${setChip}</div>${sub}${tagsFact}</div></div></td>` +
       picker.shown().map((k) => cells[k]).join('') +
       `<td class="row-menu pc-menu">${items ? `<span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for ${escHtml(e.name)}">${icon('more')}</button><div class="menu pop-left">${items}</div></span>` : ''}</td></tr>`;
   }
@@ -554,7 +563,7 @@
     let place = 0;
     const numbered = entries.map((e) => [e, e.state === ENTRY().NO_ID ? 0 : ++place]);
     const q = chView.q.trim().toLowerCase();
-    const picked = numbered.filter(([e]) => wanted(e) && (!q || `${e.name} ${e.sid} ${e.guide_id}`.toLowerCase().includes(q)));
+    const picked = numbered.filter(([e]) => wanted(e) && (!q || `${e.name} ${e.sid} ${e.guide_id} ${tagsText(e)}`.toLowerCase().includes(q)));
     const total = entries.filter((e) => e.state !== ENTRY().NO_ID).length;
     const size = chView.size === 'all' ? Math.max(1, picked.length) : chView.size;
     const pages = Math.max(1, Math.ceil(picked.length / size));
@@ -611,7 +620,7 @@
     const stored = picker ? { order: picker.order(), hidden: picker.order().filter((k) => !picker.isOn(k)) }
       : readBootJson('lu-col-prefs', null);
     picker = createColumnPicker({
-      menuEl: $('#lu-col-menu'), columns: COLUMNS, labels: COL_LABELS, off: ['sid', 'guide'],
+      menuEl: $('#lu-col-menu'), columns: COLUMNS, labels: COL_LABELS, off: ['sid', 'guide', 'tags'],
       stored, prefKey: 'lineup_category_columns', onChange: drawChannels,
     });
     const q = $('#lu-q');
@@ -679,8 +688,25 @@
     }, BUSY_POLL_MS);
   }
 
+  // A link that names a chip opens the lineup with it on: the lineups list's "N not" count
+  // lands on the channels that are not on the accounts, by category.
+  function chipFromAddress() {
+    const want = new URLSearchParams(window.location.search).get('show');
+    const chip = want && $$('#lu-cat-chips [data-lu-chip]').find((c) => c.dataset.luChip === want);
+    if (!chip) return;
+    if (chip.disabled) {
+      // The lineups list counts hidden channels too; the chip lists the shown ones.
+      if (want === 'uncarried') showToast('Every channel here that is not on your accounts is hidden. Pick Hidden to see them.', { durationMs: 7000 });
+      return;
+    }
+    catView.chip = want;
+    $$('[data-lu-chip]').forEach((c) => c.classList.toggle('active', c === chip));
+    applyCats();
+  }
+
   initLineupTabs();
   drawSettings();
   initCategory();
+  chipFromAddress();
   watchBusy();
 })();

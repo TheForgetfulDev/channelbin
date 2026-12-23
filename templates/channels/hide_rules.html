@@ -101,6 +101,9 @@
 .preview-hint { color: var(--text-muted); font-size: var(--fs-md); }
 .preview-headline { font-size: var(--fs-lg); font-weight: 600; }
 .preview-headline .n { font-family: var(--font-mono); }
+/* What the rule would hide in the lineups, under the channel count it sits beside. */
+.preview-lineups { margin-top: 4px; font-weight: 600; }
+.preview-lineups .n { font-family: var(--font-mono); }
 .preview-spin { display: inline-block; width: 13px; height: 13px; border-radius: 50%;
   border: 2px solid var(--border); border-top-color: var(--accent); animation: hr-rot .6s linear infinite;
   vertical-align: -2px; margin-right: 6px; }
@@ -177,6 +180,7 @@ window.HIDE_RULES_CONFIG = {
   accounts: {{ accounts_json | tojson }},
   targetLabels: {{ target_labels | tojson }},
   totals: {{ totals_json | tojson }},
+  prefill: {{ prefill | tojson }},
 };
 </script>
 {# The rules' plain table, and the category picker's Grouped view Sort button (design/standard.md

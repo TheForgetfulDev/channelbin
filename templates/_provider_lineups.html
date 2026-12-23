@@ -49,9 +49,10 @@
 </span>
 {%- endmacro %}
 
-{#- How many the bar counts, in words. #}
-{% macro bar_words(c, card) -%}
-{%- if c.uncarried %}{{ '{:,}'.format(c.carried) }} on {{ on_who(card) }} · <b class="text-warning">{{ '{:,}'.format(c.uncarried) }} not</b>
+{#- How many the bar counts, in words. With `href`, the lineup's own page, the ones that are
+    not carried link to its categories with that chip on. #}
+{% macro bar_words(c, card, href=none) -%}
+{%- if c.uncarried %}{{ '{:,}'.format(c.carried) }} on {{ on_who(card) }} · {% if href %}<a class="text-warning tip-plain" href="{{ href }}?show=uncarried" data-tip="Not on {{ on_who(card) }}.&#10;Open the lineup on these channels, by category."><b>{{ '{:,}'.format(c.uncarried) }} not</b></a>{% else %}<b class="text-warning">{{ '{:,}'.format(c.uncarried) }} not</b>{% endif %}
 {%- else %}all {{ '{:,}'.format(c.carried) }} on {{ on_who(card) }}{% endif -%}
 {%- endmacro %}
 
@@ -88,10 +89,10 @@
     {%- if r.state in (LINEUP_STATE.NEW, LINEUP_STATE.WAITING) and not r.channels %}<span class="text-faint">Counts once it is fetched</span>
     {%- else %}
     <div class="row-check-line">{{ bar(r, card, '{:,}'.format(r.channels) ~ (' channel' if r.channels == 1 else ' channels') ~ ' in ' ~ r.categories ~ (' category.' if r.categories == 1 else ' categories.')) }}</div>
-    <div class="row-check-when"><span class="row-check-n">{{ bar_words(r, card) }}</span></div>
+    <div class="row-check-when"><span class="row-check-n">{{ bar_words(r, card, href) }}</span></div>
     {%- endif %}
   </div>
-  <div class="row-chips pc-only">{% if r.channels %}<span class="row-chip-n">{{ bar_words(r, card) }}</span>{% endif %}</div>
+  <div class="row-chips pc-only">{% if r.channels %}<span class="row-chip-n">{{ bar_words(r, card, href) }}</span>{% endif %}</div>
   <div class="row-acts">
     {{ state_chip(r) }}
     <label class="switch tip-plain" data-tip="Use {{ r.name }}.&#10;{{ 'Turn on to use its names, logos and categories again.' if not r.enabled else 'Turn off and its channels take their names from the next lineup that lists them, or their accounts. It keeps refreshing.' }}"><input type="checkbox" data-act="lu-use" aria-label="Use {{ r.name }}"{{ ' checked' if r.enabled else '' }}><span class="knob"></span></label>

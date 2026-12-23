@@ -88,6 +88,10 @@ def _observe():
             f.write(resp.get_data(as_text=True))
         with open(os.path.join(tmp, 'ids.json'), 'w', encoding='utf-8') as f:
             json.dump(ids, f)
+        resp = t.app.test_client().get(
+            '/channels/hide-rules?new=category_exact&pattern=UK%7C%20News')
+        with open(os.path.join(tmp, 'prefill.html'), 'w', encoding='utf-8') as f:
+            f.write(resp.get_data(as_text=True))
         proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO],
                               capture_output=True, text=True, timeout=120, cwd=REPO)
         if proc.returncode != 0:
@@ -253,6 +257,30 @@ class AccountFilterTests(unittest.TestCase):
         # The column starts most first; the second click reverses it.
         self.assertEqual(v['first'], ['AR|*', 'UK| News', 'US| *'])
         self.assertEqual(v['second'], ['US| *', 'UK| News', 'AR|*'])
+
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class OpenedWithARuleTests(unittest.TestCase):
+    """Another page's "Hide this category..." opens the page with the rule filled in
+    (dev/changelog/2233)."""
+
+    def test_the_form_opens_filled_in_and_says_what_it_would_hide(self):
+        got = _observe()['prefilled']
+        self.assertEqual(got['errors'], [])
+        self.assertEqual(got['title'], 'Add rule - a whole category')
+        self.assertEqual((got['pattern'], got['account'], got['label']),
+                         ('UK| News', '', 'Category'))
+        self.assertEqual(got['calls'], [{
+            'url': '/api/channel-hide-rules/preview', 'method': 'POST',
+            'body': {'target': 'category_exact', 'account_id': None, 'pattern': 'UK| News'}}])
+        self.assertIn('1 matched in all accounts', got['headline'])
+        self.assertEqual(got['lineups'], '3 lineup lines (2 channels) in Curated')
+        self.assertIs(got['save_disabled'], False)
+
+    def test_the_address_loses_the_rule_so_a_reload_does_not_open_it_again(self):
+        self.assertEqual(_observe()['prefilled']['search'], '')
 
 
 if __name__ == '__main__':

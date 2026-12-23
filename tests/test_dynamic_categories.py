@@ -314,6 +314,17 @@ class ServedTests(_Case):
         dc.set_sort(cat_id, OUTPUT_SORT_ADDED, -1)
         self.assertEqual(self.names()[1], 'Drama')
 
+    def test_the_name_sort_goes_by_the_name_a_lineup_gives_a_channel(self):
+        """A member is listed under its lineup's name, so that is the name it sorts by
+        (dev/changelog/2228)."""
+        from app.database import ProviderChannel
+        cat_id = self.make()
+        named = db.session.get(ProviderChannel, self.pc('Action'))
+        named.name, named.named_by_lineup_id = 'Zed Feature', 1
+        db.session.commit()
+        dc.set_sort(cat_id, 'name', 1)
+        self.assertEqual(self.names()[1:], ['Cinema', 'Drama', 'Zed Feature'])
+
     def test_the_playlist_and_the_guide_carry_the_members_under_their_feed_ids(self):
         cat_id = self.make()
         now = datetime.utcnow()

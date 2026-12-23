@@ -383,6 +383,7 @@ def reset_module_globals():
     """
     import app.account_links as account_links
     import app.provider_stalls as provider_stalls
+    import app.logo_cache as logo_cache
     import app.account_stats as account_stats
     import app.accounts as accounts
     import app.connection_limits as connection_limits
@@ -482,6 +483,8 @@ def reset_module_globals():
     import app.host_checks as host_checks
     host_checks.reset_for_tests()
     provider_stalls._recent.clear()
+    logo_cache._next_sweep_at = None
+    logo_cache._fetching.clear()
     # What one module's recording learned about its stream's copies would be handed to the
     # next module's recording with the same id.
     import app.recorder as recorder

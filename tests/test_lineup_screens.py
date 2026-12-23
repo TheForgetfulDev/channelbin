@@ -10,6 +10,7 @@
 Runs against a throwaway app - never the live dvr.db. No network.
   python3 -m unittest tests.test_lineup_screens
 """
+import json
 import os
 import sqlite3
 import sys
@@ -109,6 +110,20 @@ class ViewTests(LineupCase):
         self.assertTrue(by_name['Sports Three']['url'].startswith('/channels/provider/'))
         self.assertTrue(by_name['Sports Two']['url'].startswith('/channels/'))
         self.assertIsNone(view.category_page(lu, 'Movies'))
+
+    def test_a_line_carries_its_tags_as_written(self):
+        self.assertEqual(view.line_tags(None), [])
+        self.assertEqual(view.line_tags('not json'), [])
+        self.assertEqual(view.line_tags('["a"]'), [])
+        self.assertEqual(view.line_tags('{"b": "2", "a": "", "c": null}'),
+                         [['a', ''], ['b', '2'], ['c', '']])
+        lu = self.seeded()
+        entry = ProviderLineupEntry.query.filter_by(lineup_id=lu.id, name='Sports Two').one()
+        entry.tags = '{"dsx-slot": "epl-7"}'
+        db.session.commit()
+        by_name = {e['name']: e for e in view.category_page(lu, 'Sports')['entries']}
+        self.assertEqual(by_name['Sports Two']['tags'], [['dsx-slot', 'epl-7']])
+        self.assertEqual(by_name['Sports Three']['tags'], [])
 
     def test_every_state_draws_its_own_chip(self):
         """A state the chip macro has no branch for would draw nothing, in silence."""
@@ -216,6 +231,69 @@ class PageTests(LineupCase):
         self.assertIn('data-act="lu-settings"', html)
         self.assertIn('data-act="lu-use"', html)
         self.assertNotIn('secret-token', html)
+
+    def test_a_lineups_count_of_channels_not_carried_opens_it_on_them(self):
+        """The row's "N not" links to the lineup's page with its Not-on chip on
+        (dev/changelog/2230); a lineup every channel of which is carried has no link."""
+        lu = self.seeded()
+        html = self.client.get('/accounts').get_data(as_text=True)
+        self.assertIn(f'href="/accounts/lineups/{lu.id}?show=uncarried"', html)
+        page = self.client.get(f'/accounts/lineups/{lu.id}?show=uncarried')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('data-lu-chip="uncarried"', page.get_data(as_text=True))
+        pl.store_lines(lu, [line(10, 'News One', 'News')], force=True)
+        db.session.commit()
+        db.session.expire_all()
+        self.assertNotIn('?show=uncarried', self.client.get('/accounts').get_data(as_text=True))
+
+    def test_a_category_offers_to_hide_it_in_one_step(self):
+        """"Hide this category..." opens the hide rules page with the rule filled in, for
+        every account on a provider's lineup and for the account on its own
+        (dev/changelog/2233)."""
+        lu = self.seeded()
+        html = self.client.get(f'/accounts/lineups/{lu.id}/category?name=Sports').get_data(
+            as_text=True)
+        self.assertIn('Hide this category...', html)
+        self.assertIn('href="/channels/hide-rules?new=category_exact&amp;pattern=Sports"', html)
+        own = self.lineup('Own list', owner=pl.account_owner(self.solo.id))
+        self.store(own, [line(20, 'Solo Twenty', 'A & B')])
+        html = self.client.get(f'/accounts/lineups/{own.id}/category?name=A+%26+B').get_data(
+            as_text=True)
+        self.assertIn('href="/channels/hide-rules?new=category_exact&amp;pattern=A+%26+B'
+                      f'&amp;account={self.solo.id}"', html)
+
+    def test_the_hide_rules_page_takes_a_rule_in_its_address(self):
+        self.seeded()
+
+        def prefill(query):
+            html = self.client.get('/channels/hide-rules' + query).get_data(as_text=True)
+            return html.split('prefill: ', 1)[1].split(',\n', 1)[0]
+        self.assertEqual(json.loads(prefill('?new=category_exact&pattern=A+%26+B')),
+                         {'target': 'category_exact', 'pattern': 'A & B', 'account_id': None})
+        self.assertEqual(
+            json.loads(prefill(f'?new=name_glob&pattern=*x*&account={self.solo.id}')),
+            {'target': 'name_glob', 'pattern': '*x*', 'account_id': self.solo.id})
+        for query in ('', '?new=nonsense&pattern=x', '?new=category_exact',
+                      '?new=category_exact&pattern=x&account=999999',
+                      '?new=category_exact&pattern=x&account=abc',
+                      '?new=category_exact&pattern=x&account='):
+            self.assertEqual(prefill(query), 'null', query)
+
+    def test_a_rules_preview_counts_the_lineup_lines_it_would_hide(self):
+        """A category only a lineup has matches no channel row and still hides its lines."""
+        from app import channel_hiding
+        self.seeded()
+        whole = channel_hiding.preview('category_exact', 'Sports', None)
+        self.assertEqual(whole['matched'], 0)
+        self.assertEqual(whole['lineups'], {'lines': 3, 'channels': 3, 'lineups': ['Curated']})
+        self.assertEqual(channel_hiding.preview('category_glob', 'Sp*', None)['lineups']['lines'], 3)
+        self.assertEqual(channel_hiding.preview('name_glob', 'News One*', None)['lineups'],
+                         {'lines': 2, 'channels': 1, 'lineups': ['Curated']})
+        # A rule for one account reads no provider's lineup, and a line hidden already (Kids,
+        # by hand) is not counted again.
+        self.assertEqual(channel_hiding.preview('category_exact', 'Sports', self.alpha.id)['lineups'],
+                         {'lines': 0, 'channels': 0, 'lineups': []})
+        self.assertEqual(channel_hiding.preview('category_exact', 'Kids', None)['lineups']['lines'], 0)
 
     def test_a_provider_left_with_one_account_keeps_its_card(self):
         """The card is the only place a provider's lineups and settings are."""

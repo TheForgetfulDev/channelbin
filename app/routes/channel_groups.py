@@ -327,10 +327,11 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
     t = latest_by_channel.get(ch.id)
     return {
         'id': ch.id,
-        'name': ch.name,
+        # Under the name and logo its lineup gives it, both read from the row.
+        'name': ch.shown_name,
         'url': url_for('channels.channel_detail', channel_id=ch.id),
         'logo_url': resolve_logo_url(ch) or None,
-        'initials': initials(ch.name),
+        'initials': initials(ch.shown_name),
         'account_id': ch.account_id,
         'account_name': ch.account.name,
         'account_color': ch.account.color,

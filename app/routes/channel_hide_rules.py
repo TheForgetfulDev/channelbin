@@ -151,6 +151,20 @@ def hide_rules_page():
 
     rules = ChannelHideRule.query.order_by(ChannelHideRule.id).all()
     accounts = Account.query.order_by(Account.name).all()
+    # ?new=<target>&pattern=<text>[&account=<id>] opens the new-rule form filled in, so
+    # another page can offer "Hide this category..." in one step (dev/changelog/2233).
+    # Nothing is saved by the address: the form shows what the rule would hide and waits
+    # for Save. A target or account the page does not know opens no form.
+    prefill = None
+    target = request.args.get('new')
+    if target in HIDE_TARGETS and request.args.get('pattern'):
+        account = request.args.get('account', type=int)
+        # An account that is given has to be one of them: text that is not an id opens no
+        # form, it never widens the rule to every account.
+        if ((account is None and 'account' not in request.args)
+                or any(a.id == account for a in accounts)):
+            prefill = {'target': target, 'pattern': request.args['pattern'],
+                       'account_id': account}
     by_account = _channel_counts_by_account()
     total_channels = sum(c['channels'] for c in by_account.values())
     hidden_count = sum(c['hidden'] for c in by_account.values())
@@ -172,6 +186,7 @@ def hide_rules_page():
                      'deferred': deferred_count},
         enabled_rules=enabled_rules,
         pending_materialize=pending_hide_materialize(),
+        prefill=prefill,
     )
 
 

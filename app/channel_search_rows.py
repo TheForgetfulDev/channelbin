@@ -482,14 +482,16 @@ UNCARRIED_NO_VALUE = {
 def build_uncarried_rows(channels, state, ctx) -> list:
     """The payloads of the channels no account has a row for (channel_search.
     uncarried_channels()): the name, logo and categories its lineups give it, its other
-    listed names, and the groups it is a member of. Four queries for the page, none for no
-    channels."""
+    listed names, and the groups it is a member of; for one listed only on hidden lines,
+    those lines' own. Four queries for the page and a fifth with a hidden one on it, none
+    for no channels."""
     if not channels:
         return []
     from . import provider_lineups
     from .database import Provider
     ids = [c.id for c in channels]
     listed = provider_lineups.shown(ids)
+    hidden = provider_lineups.hidden_only(c.id for c in channels if c.hidden_in_lineups)
     providers = dict(db.session.query(Provider.id, Provider.name).filter(
         Provider.id.in_(sorted({c.provider_id for c in channels if c.provider_id}))).all())
     groups = {}
@@ -503,7 +505,8 @@ def build_uncarried_rows(channels, state, ctx) -> list:
     matched = _listing_names_matched(ids, state)
     out = []
     for c in channels:
-        place = listed.get(c.id) or {'listings': [], 'lineup': None}
+        place = (hidden.get(c.id) if c.hidden_in_lineups else listed.get(c.id)) \
+            or {'listings': [], 'lineup': None}
         name = c.name or ''
         also, seen = [], {name.casefold()}
         categories = {}
@@ -521,6 +524,7 @@ def build_uncarried_rows(channels, state, ctx) -> list:
             'logo_url': provider_channel_logo_url(c.id, c.logo_url),
             'initials': initials(name),
             'notes': c.notes or '',
+            'hidden_in_lineups': c.hidden_in_lineups,
             'category': next(iter(categories), ''),
             'provider': ({'id': c.provider_id, 'name': providers.get(c.provider_id) or ''}
                          if c.provider_id else None),

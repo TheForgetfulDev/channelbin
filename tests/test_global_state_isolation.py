@@ -59,6 +59,7 @@ RESET = {
     'app/game_auto_check.py': {'_looks'},
     'app/account_links.py': {'_last_roll_attempt', '_last_login_roll_attempt'},
     'app/provider_lineups.py': {'_refreshing'},
+    'app/logo_cache.py': {'_next_sweep_at', '_fetching'},
     'app/lineup_conversion.py': {'_retry_at'},
     'app/host_checks.py': {'_triggers', '_current', '_next_at', '_next_at_utc',
                            '_worker', '_finished', '_spacing_seen'},

@@ -37,6 +37,12 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 _RESULT = None
 
 
+#: The tags two of Cat's lines carry: a value with markup in it, one far too long for a cell,
+#: and a key with no value.
+_TAGS = {3: {'dsx-slot': 'epl-7', 'note': '<i>bold</i> & "quoted"'},
+         4: {'dsx-provider-title': 'Long ' * 60, 'dsx-event-id': ''}}
+
+
 def _seed():
     """'Cat' holds Channel 0-149 (carried, the first ten also in 'Cat 2'), a divider,
     Elsewhere 0-59 (no account carries them; 0-19 hidden by hand) and four more dividers."""
@@ -53,7 +59,7 @@ def _seed():
     db.session.commit()
     lineup = pl.add(pl.provider_owner(provider.id), 'Curated', 'https://lists.example/c/secret')
     db.session.commit()
-    lines = [line(i, f'Channel {i}', 'Cat') for i in range(150)]
+    lines = [line(i, f'Channel {i}', 'Cat', tags=_TAGS.get(i)) for i in range(150)]
     lines += [line(None, '--- Elsewhere ---', 'Cat')]
     lines += [line(5000 + i, f'Elsewhere {i}', 'Cat') for i in range(60)]
     lines += [line(None, f'--- {i} ---', 'Cat') for i in range(4)]
@@ -124,6 +130,26 @@ class CategoryPageTests(_Base, unittest.TestCase):
         # Stream id and Guide id are off until a person turns them on.
         self.assertEqual(start['heads'], ['#', 'Channel', 'On accounts', ''])
 
+    def test_tags_is_a_column_a_person_turns_on(self):
+        tags = self.obs['tags']
+        self.assertEqual(tags['offered'], ['On accounts', 'Stream id', 'Guide id', 'Tags'])
+        self.assertEqual(tags['cells_before'], 0)
+        self.assertEqual(tags['heads'], ['#', 'Channel', 'On accounts', 'Tags', ''])
+        # Key and value as the file wrote them, in key order; a line with none shows a dash.
+        self.assertEqual(tags['row3'], ['dsx-slot epl-7', 'note <i>bold</i> & "quoted"'])
+        self.assertEqual(tags['row4'][0], 'dsx-event-id')
+        self.assertEqual(tags['row0'], '-')
+        # The phone card says them again under the name, since it has no Tags cell.
+        self.assertEqual(tags['fact3'], 2)
+        self.assertEqual(tags['fact0'], 0)
+
+    def test_a_tags_markup_is_text_never_html(self):
+        self.assertEqual(self.obs['tags']['markup'], 0)
+
+    def test_the_search_reads_a_lines_tags(self):
+        self.assertEqual(self.obs['tags']['by_value'], ['Channel 3'])
+        self.assertEqual(self.obs['tags']['by_key'], ['Channel 4'])
+
     def test_the_chips_count_channels_never_dividers(self):
         self.assertEqual(dict(self.obs['start']['chips']),
                          {'all': '190', 'uncarried': '40', 'hidden': '20', 'set': '20',
@@ -159,7 +185,7 @@ class CategoryPageTests(_Base, unittest.TestCase):
 
     def test_columns_still_work_after_a_redraw(self):
         """The swap brings a new Columns menu; the picker must draw into it."""
-        self.assertEqual(self.obs['after']['columns'], 3)
+        self.assertEqual(self.obs['after']['columns'], 4)
 
 
 class CategoryPhoneTests(_Base, unittest.TestCase):

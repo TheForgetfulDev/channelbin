@@ -4,8 +4,11 @@ dev/changelog/699 did two things that only make sense together:
 
   - `channel_search.py::DEFAULT_SORT` moved from `category` to `name`, so `/channels` lands
     sorted by channel name.
-  - `ix_channels_lower_name` on `(lower(name), id)` was added, so that sort walks an index
-    and stops at LIMIT 100 instead of pouring every surviving row into a temp B-tree.
+  - an index on `(lower(name), id)` was added, so that sort walks an index and stops at
+    LIMIT 100 instead of pouring every surviving row into a temp B-tree. Since
+    dev/changelog/2228 the name sorted on is the one a row is drawn under, its lineup's when
+    one names it, and the index is `ix_channels_lower_shown_name` on
+    `(lower(coalesce(lineup_name, name)), id)`.
 
 Shipping either one alone is a defect. Without the index the new default page sorts the
 whole table on every request (measured 105.5ms against 9.0ms on the live 138,415-channel
@@ -43,7 +46,9 @@ from app.channel_search import (  # noqa: E402
     SearchContext, SearchState, search,
 )
 
-INDEX_NAME = 'ix_channels_lower_name'
+INDEX_NAME = 'ix_channels_lower_shown_name'
+OLD_INDEX_NAME = 'ix_channels_lower_name'
+SHOWN = r'lower\s*\(\s*coalesce\s*\(\s*lineup_name\s*,\s*name\s*\)\s*\)'
 
 
 def _flat(sql):
@@ -136,64 +141,111 @@ class LowerNameIndexTests(unittest.TestCase):
         """`name COLLATE NOCASE` or a plain `(name, id)` would both be perfectly good indexes
         that the planner would never choose for `ORDER BY lower(name), id`."""
         sql = self._index_sql() or ''
-        self.assertRegex(sql.lower(), r'lower\s*\(\s*name\s*\)',
-                         f'{INDEX_NAME} must index lower(name), not a bare or collated name')
+        self.assertRegex(sql.lower(), SHOWN,
+                         f'{INDEX_NAME} must index the lowercased shown name, not a bare or '
+                         'collated name')
 
     def test_the_index_carries_the_id_tiebreak(self):
         """`_search_channels` always appends Channel.id as a stable tiebreak, so an index
         without it stops driving the sort at the first duplicated name."""
-        self.assertRegex((self._index_sql() or '').lower(), r'lower\s*\(\s*name\s*\)\s*,\s*id')
+        self.assertRegex((self._index_sql() or '').lower(), SHOWN + r'\s*,\s*id')
 
     def test_the_sort_expression_and_the_index_expression_are_spelled_the_same(self):
         """The two halves are in different files and only SQLite notices when they drift."""
         rendered = _flat(str(SORTS['name']()[0].compile(
             compile_kwargs={'literal_binds': True}))).lower()
-        # The ORDER BY renders table-qualified (`lower(channels.name)`) and index DDL does
-        # not (`lower(name)`); what has to match is the FUNCTION applied to that column.
-        self.assertIn('lower(', rendered)
-        self.assertTrue(rendered.endswith('.name)') or rendered.endswith('(name)'),
-                        f'the name sort no longer orders by lower(name): {rendered}')
-        self.assertRegex((self._index_sql() or '').lower(), r'lower\s*\(\s*name\s*\)')
+        # The ORDER BY renders table-qualified (`channels.name`) and index DDL does not;
+        # what has to match is the expression applied to the two columns.
+        self.assertEqual(rendered.replace('channels.', ''), 'lower(coalesce(lineup_name, name))',
+                         f'the name sort no longer orders by the shown name: {rendered}')
+        self.assertRegex((self._index_sql() or '').lower(), SHOWN)
 
 
 class MigrationParityTests(unittest.TestCase):
     """A migrated database gets the same index a fresh one is built with."""
 
-    def test_the_migration_step_is_registered(self):
-        from app.migrations import (CURRENT_SCHEMA_VERSION, SCHEMA_MIGRATIONS,
-                                    _m040_channel_lower_name_index)
-        versions = {v: fn for v, _, fn in SCHEMA_MIGRATIONS}
-        self.assertIn(40, versions)
-        self.assertIs(versions[40], _m040_channel_lower_name_index)
-        self.assertGreaterEqual(CURRENT_SCHEMA_VERSION, 40)
+    TABLE = ('CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT, '
+             'provider_channel_id INTEGER, lineup_place INTEGER NOT NULL DEFAULT 0)')
 
-    def test_the_step_creates_the_index_on_a_database_without_it(self):
+    def _old(self):
         import sqlite3
         from app.migrations import _m040_channel_lower_name_index
-
         conn = sqlite3.connect(':memory:')
         cur = conn.cursor()
-        cur.execute('CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT)')
+        cur.execute(self.TABLE)
         _m040_channel_lower_name_index(conn, cur)
-        names = [r[0] for r in cur.execute(
-            "SELECT name FROM sqlite_master WHERE type='index'").fetchall()]
-        self.assertIn(INDEX_NAME, names)
+        return conn, cur
+
+    def _indexes(self, cur):
+        return {r[0]: _flat(r[1] or '') for r in cur.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='index'").fetchall()}
+
+    def test_the_migration_steps_are_registered(self):
+        from app.migrations import (CURRENT_SCHEMA_VERSION, SCHEMA_MIGRATIONS,
+                                    _m040_channel_lower_name_index, _m196_channel_shown_names)
+        versions = {v: fn for v, _, fn in SCHEMA_MIGRATIONS}
+        self.assertIs(versions[40], _m040_channel_lower_name_index)
+        self.assertIs(versions[196], _m196_channel_shown_names)
+        self.assertGreaterEqual(CURRENT_SCHEMA_VERSION, 196)
+
+    def test_the_step_moves_the_index_onto_the_shown_name(self):
+        from app.migrations import _m196_channel_shown_names
+        conn, cur = self._old()
+        self.assertIn(OLD_INDEX_NAME, self._indexes(cur))
+        _m196_channel_shown_names(conn, cur)
+        indexes = self._indexes(cur)
+        self.assertNotIn(OLD_INDEX_NAME, indexes)
+        self.assertRegex(indexes[INDEX_NAME].lower(), SHOWN + r'\s*,\s*id')
+        columns = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+        self.assertLessEqual({'lineup_name', 'lineup_category', 'lineup_logo_url'}, columns)
 
     def test_the_step_is_re_runnable(self):
         """Completion is stamped in a different commit from the work, so a crash in that gap
-        re-runs the step (dev/changelog/686). CREATE INDEX IF NOT EXISTS has to tolerate it."""
-        import sqlite3
-        from app.migrations import _m040_channel_lower_name_index
+        re-runs the step (dev/changelog/686)."""
+        from app.migrations import _m196_channel_shown_names
+        conn, cur = self._old()
+        _m196_channel_shown_names(conn, cur)
+        _m196_channel_shown_names(conn, cur)  # must not raise
+        self.assertEqual(sorted(self._indexes(cur)), [INDEX_NAME])
 
-        conn = sqlite3.connect(':memory:')
-        cur = conn.cursor()
-        cur.execute('CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT)')
-        _m040_channel_lower_name_index(conn, cur)
-        _m040_channel_lower_name_index(conn, cur)  # must not raise
-        count = cur.execute(
-            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?",
-            (INDEX_NAME,)).fetchone()[0]
-        self.assertEqual(count, 1)
+    def test_the_step_fills_the_copies_from_the_placement(self):
+        """A named channel's rows get its lineup's name and first category in listing order
+        then file order; a lineup's empty name, a hidden entry and a row that holds no
+        place give none."""
+        from app.migrations import _m196_channel_shown_names
+        conn, cur = self._old()
+        cur.executescript("""
+            CREATE TABLE provider_channels (id INTEGER PRIMARY KEY, name TEXT, listed BOOLEAN,
+                                            named_by_lineup_id INTEGER, logo_url TEXT);
+            CREATE TABLE provider_lineups (id INTEGER PRIMARY KEY, enabled BOOLEAN);
+            CREATE TABLE provider_listing_order (lineup_id INTEGER, position INTEGER);
+            CREATE TABLE provider_lineup_entries (
+                id INTEGER PRIMARY KEY, lineup_id INTEGER, position INTEGER,
+                provider_channel_id INTEGER, category TEXT, hidden BOOLEAN NOT NULL DEFAULT 0);
+            INSERT INTO provider_lineups VALUES (1, 1), (2, 1), (3, 0);
+            INSERT INTO provider_listing_order VALUES (2, 0), (1, 1), (3, 2);
+            INSERT INTO provider_channels VALUES
+                (10, 'Shown Ten', 1, 1, 'http://l.example/ten.png'),
+                (11, 'No Category', 1, 1, ''), (12, '', 1, 1, NULL),
+                (13, NULL, 1, NULL, NULL), (14, NULL, 0, NULL, NULL);
+            INSERT INTO provider_lineup_entries
+                (lineup_id, position, provider_channel_id, category, hidden) VALUES
+                (1, 0, 10, 'Later Lineup', 0), (2, 5, 10, 'Hidden First', 1),
+                (2, 6, 10, '', 0), (2, 7, 10, 'First', 0), (2, 8, 10, 'Second', 0),
+                (3, 0, 10, 'Disabled', 0), (1, 1, 11, '', 0), (1, 2, 12, 'Unnamed', 0);
+            INSERT INTO channels (id, name, provider_channel_id, lineup_place) VALUES
+                (1, 'own a', 10, 1), (2, 'own b', 10, 1), (3, 'own c', 11, 1),
+                (4, 'own d', 12, 1), (5, 'own e', 13, 2), (6, 'own f', 14, 0),
+                (7, 'own g', NULL, 0);
+        """)
+        _m196_channel_shown_names(conn, cur)
+        self.assertEqual(
+            cur.execute('SELECT id, lineup_name, lineup_category, lineup_logo_url '
+                        'FROM channels ORDER BY id').fetchall(),
+            [(1, 'Shown Ten', 'First', 'http://l.example/ten.png'),
+             (2, 'Shown Ten', 'First', 'http://l.example/ten.png'),
+             (3, 'No Category', '', None), (4, None, None, None), (5, None, None, None),
+             (6, None, None, None), (7, None, None, None)])
 
 
 class QueryPlanTests(unittest.TestCase):
@@ -219,7 +271,7 @@ class QueryPlanTests(unittest.TestCase):
     def test_the_default_sort_uses_the_index_and_not_a_temp_btree(self):
         plan = [r[3] for r in db.session.execute(db.text(
             'EXPLAIN QUERY PLAN SELECT id FROM channels '
-            'ORDER BY lower(name), id LIMIT 100')).fetchall()]
+            'ORDER BY lower(coalesce(lineup_name, name)), id LIMIT 100')).fetchall()]
         joined = ' | '.join(plan)
         self.assertIn(INDEX_NAME, joined,
                       f'the default sort no longer drives {INDEX_NAME}: {joined}')

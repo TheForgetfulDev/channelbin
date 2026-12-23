@@ -1153,7 +1153,7 @@
             {% if seg.started_at %}<span class="mono pc-desk seg-at tip-plain" data-tip="{{ seg.started_at | local_time_sec }}">{{ seg.started_at | local_clock_sec }}</span>{% else %}<span class="muted pc-desk">-</span>{% endif %}
             <div class="row-sub pc-only">{{ seg.started_at | local_time_sec if seg.started_at else '-' }} · {{ seg_len }} · {{ seg_size }}</div>
             {% if seg.stall_count %}<div class="pc-only pc-fact"><span class="pc-fact-k">Stalls</span>{{ seg.stall_count }}</div>{% endif %}
-            {% if seg_ch %}<div class="pc-only pc-fact"><span class="pc-fact-k">Channel</span>{{ seg_ch.name }}</div>{% endif %}
+            {% if seg_ch %}<div class="pc-only pc-fact"><span class="pc-fact-k">Channel</span>{{ seg_ch.shown_name }}</div>{% endif %}
           </td>
           <td class="mono">{% if seg.ended_at %}<span class="seg-at tip-plain" data-tip="{{ seg.ended_at | local_time_sec }}">{{ seg.ended_at | local_clock_sec }}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
           <td class="num">{{ seg_len }}</td>
@@ -1218,7 +1218,7 @@
             {% endif %}
           </td>
           <td>
-            {% if seg_ch %}<a href="{{ url_for('channels.channel_detail', channel_id=seg_ch.id) }}">{{ seg_ch.name }}</a>
+            {% if seg_ch %}<a href="{{ url_for('channels.channel_detail', channel_id=seg_ch.id) }}">{{ seg_ch.shown_name }}</a>
             {%- if seg.counted_on_lineup_id is none and seg_ch.account %} (<a href="{{ url_for('accounts.account_detail', account_id=seg_ch.account.id) }}">{{ seg_ch.account.name }}</a>){% endif %}
             {% else %}<span class="muted">-</span>{% endif %}
             {#- Who carried the segment (dev/changelog/2028): the account its stream was opened
@@ -1336,7 +1336,7 @@
         {% set links = event_channel_links.get(evt.id) %}
         <div class="row-note">
           {% if evt.segment_number is not none %}<span>Segment {{ evt.segment_number + seg_offset }}</span>{% endif %}
-          {% for l in links or [] %}<span><a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}</span>{% endfor %}
+          {% for l in links or [] %}<span><a href="{{ url_for('channels.channel_detail', channel_id=l.channel.id) }}">{{ l.channel.shown_name }}</a>{% if l.account %} · <a href="{{ url_for('accounts.account_detail', account_id=l.account.id) }}">{{ l.account.name }}</a>{% endif %}</span>{% endfor %}
           <span class="ev-code">{{ evt.event_type }}</span>
         </div>
         {% set diag = evt.extra_data | diag_view %}

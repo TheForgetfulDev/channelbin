@@ -193,8 +193,10 @@ def _channel_result_row(ch, t, test_duration_seconds, coverage=None, **extra):
     row = {
         'covered': (coverage or {}).get(ch.id),
         'channel_id': ch.id,
-        'channel_name': ch.name,
-        'category_name': ch.category_name or '',
+        # Under the name its lineup gives it, read from the row; the logo below is the
+        # lineup's too when it gives one (resolve_logo_url()).
+        'channel_name': ch.shown_name,
+        'category_name': ch.shown_category,
         'logo_url': resolve_logo_url(ch),
         'account_id': ch.account_id,
         'account_color': ch.account.color,

@@ -10,6 +10,7 @@ The words are mockup 101's: a lineup counts channels (distinct streams, as the s
 do), never lines; a line with no stream id is a divider, not a channel; "on your accounts" is
 a channel a sync lists, which is what plays.
 """
+import json
 import logging
 
 from sqlalchemy import case, func, or_, select
@@ -460,6 +461,18 @@ def _entry_view(r, carriers: dict) -> dict:
             'accounts': accounts if state == pl.ENTRY_CARRIED else [], 'url': url}
 
 
+def line_tags(raw) -> list:
+    """A line's tags as [key, value] pairs in key order, as its file wrote them: the
+    attributes of the line that have no column of their own. No key means anything here."""
+    try:
+        tags = json.loads(raw) if raw else {}
+    except ValueError:
+        return []
+    if not isinstance(tags, dict):
+        return []
+    return [[str(k), '' if v is None else str(v)] for k, v in sorted(tags.items())]
+
+
 def category_page(lineup: ProviderLineup, name: str) -> dict | None:
     """One category's lines in the lineup's order, for its page; None when the lineup has no
     such category. Each line carries what the page's chips, its search and its menu read;
@@ -468,7 +481,8 @@ def category_page(lineup: ProviderLineup, name: str) -> dict | None:
     cat = func.coalesce(e.category, '')
     rows = db.session.execute(
         select(e.id, e.position, e.name, e.category, e.logo_url, e.stream_key, e.guide_id,
-               e.provider_channel_id, e.carried, e.hidden, e.hidden_reason, e.hidden_override)
+               e.provider_channel_id, e.carried, e.hidden, e.hidden_reason, e.hidden_override,
+               e.tags)
         .where(e.lineup_id == lineup.id, cat == name).order_by(e.position, e.id)).all()
     if not rows:
         return None
@@ -486,6 +500,7 @@ def category_page(lineup: ProviderLineup, name: str) -> dict | None:
     for r in rows:
         v = _entry_view(r, carriers)
         v['guide_id'] = r.guide_id or ''
+        v['tags'] = line_tags(r.tags)
         v['also'] = also.get(r.stream_key, []) if r.stream_key else []
         entries.append(v)
     channels = [x for x in entries if x['state'] != pl.ENTRY_NO_ID]

@@ -98,10 +98,32 @@ await record('category', 'category', async (c) => {
   c.type(c.$('#lu-q'), 'Elsewhere 3');
   o.search = { names: rows().map((tr) => tr.querySelector('.row-name').firstChild.textContent.trim()), page: label() };
   c.type(c.$('#lu-q'), '');
+  // Tags: off until its box under Columns is ticked.
+  const names = () => rows().map((tr) => tr.querySelector('.row-name').firstChild.textContent.trim());
+  const tagBox = () => c.$$('#lu-col-menu .col-item').find((el) => el.dataset.key === 'tags').querySelector('input');
+  const tick = (on) => { const b = tagBox(); b.checked = on; b.dispatchEvent(new b.ownerDocument.defaultView.Event('change', { bubbles: true })); };
+  const t = { offered: c.$$('#lu-col-menu .col-item').map((el) => el.textContent.trim()),
+    cells_before: c.$$('#lu-chbody td[data-col="tags"]').length };
+  tick(true);
+  const cell = (i) => rows()[i].querySelector('td[data-col="tags"]');
+  t.heads = c.$$('#lu-chhead th').map((th) => th.textContent);
+  t.row3 = [...cell(3).querySelectorAll('.lu-tag')].map((el) => el.textContent);
+  t.row4 = [...cell(4).querySelectorAll('.lu-tag')].map((el) => el.textContent);
+  t.row0 = cell(0).textContent;
+  t.fact3 = rows()[3].querySelectorAll('.pc-main .pc-only .lu-tag').length;
+  t.fact0 = rows()[0].querySelectorAll('.pc-main .pc-only .lu-tag').length;
+  t.markup = rows()[3].querySelectorAll('.lu-tag i').length;
+  c.type(c.$('#lu-q'), 'EPL-7');
+  t.by_value = names();
+  c.type(c.$('#lu-q'), 'dsx-provider-title');
+  t.by_key = names();
+  c.type(c.$('#lu-q'), '');
+  tick(false);
+  o.tags = t;
   const first = rows()[0];
   c.click(first.querySelector('[data-act="lu-hide"][data-value="true"]'));
   await c.settle();
-  const post = c.sent.find((s) => s.method === 'POST');
+  const post = c.sent.find((s) => s.method === 'POST' && s.path.endsWith('/hidden'));
   o.hide = post ? { path: post.path, body: JSON.parse(post.body), entry: first.dataset.entryId } : null;
   o.swapped = c.sent.filter((s) => s.method === 'GET' && !s.path.startsWith('/api/')).length;
   o.after = { rows: rows().length, columns: c.$$('#lu-col-menu .col-item').length };

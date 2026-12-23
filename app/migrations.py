@@ -6266,6 +6266,79 @@ def _m185_channel_list_copies(conn, cur):
     conn.commit()
 
 
+def _m196_channel_shown_names(conn, cur):
+    """channels.lineup_name, .lineup_category and .lineup_logo_url: a copy, on every
+    account's row, of the name, first category and logo a lineup shows its provider channel
+    under, and the name index moved onto the shown name, so the search's name and category
+    sorts order rows by what is on screen, the default sort still walks an index, and a
+    page draws the lineup's name and logo from the row it holds (dev/changelog/2228, 2231).
+
+    The index's expression and channel_search.shown_name_expr() are load-bearingly the
+    same expression, as migration 40's were. ix_channels_lower_name indexed the row's own
+    name alone and nothing orders by that any more.
+
+    The copies are derived from provider_channels and the lineups' entries in the one
+    statement below, which changes only a row whose copy is wrong, so the step is
+    re-runnable from the top and needs no obligation of its own. 0 and 1 are
+    LINEUP_PLACE_NONE and LINEUP_PLACE_NAMED as they were at this version. Their writer
+    afterward is provider_lineups.place()."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(channels)').fetchall()}
+    if not have:
+        return
+    for name, ddl in (('lineup_name', 'VARCHAR(512)'), ('lineup_category', 'VARCHAR(255)'),
+                      ('lineup_logo_url', 'VARCHAR(2048)')):
+        if name not in have:
+            cur.execute(f'ALTER TABLE channels ADD COLUMN {name} {ddl}')
+    tables = {r[0] for r in cur.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    pc_cols = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if ({'provider_channel_id', 'lineup_place'} <= have
+            and {'listed', 'named_by_lineup_id'} <= pc_cols
+            and {'provider_lineup_entries', 'provider_lineups',
+                 'provider_listing_order'} <= tables):
+        cur.execute("""
+            UPDATE channels SET lineup_name = shown.name, lineup_category = shown.category,
+                                lineup_logo_url = shown.logo
+            FROM (SELECT pc.id AS pc_id, nullif(pc.name, '') AS name,
+                         CASE WHEN nullif(pc.name, '') IS NULL THEN NULL
+                              ELSE coalesce((
+                                  SELECT e.category FROM provider_lineup_entries AS e
+                                  JOIN provider_lineups AS l ON l.id = e.lineup_id
+                                  LEFT JOIN provider_listing_order AS o ON o.lineup_id = l.id
+                                  WHERE e.provider_channel_id = pc.id AND l.enabled
+                                    AND e.hidden = 0 AND e.category IS NOT NULL
+                                    AND e.category != ''
+                                  ORDER BY o.position, e.position, e.id LIMIT 1), '')
+                         END AS category,
+                         nullif(pc.logo_url, '') AS logo
+                  FROM provider_channels AS pc
+                  WHERE pc.listed AND pc.named_by_lineup_id IS NOT NULL) AS shown
+            WHERE channels.lineup_place != 0 AND channels.lineup_place = 1
+              AND channels.provider_channel_id = shown.pc_id
+              AND (channels.lineup_name IS NOT shown.name
+                   OR channels.lineup_category IS NOT shown.category
+                   OR channels.lineup_logo_url IS NOT shown.logo)""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_channels_lower_shown_name '
+                'ON channels (lower(coalesce(lineup_name, name)), id)')
+    cur.execute('DROP INDEX IF EXISTS ix_channels_lower_name')
+    conn.commit()
+
+
+def _m197_logo_files(conn, cur):
+    """logo_files: the logos the logo routes fetched and kept, one row per address
+    (app/logo_cache.py, dev/changelog/2232). CREATE TABLE IF NOT EXISTS, so the step is
+    re-runnable from the top; the UNIQUE on `url` is its only index."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS logo_files (
+            id INTEGER NOT NULL PRIMARY KEY,
+            url VARCHAR(2048) NOT NULL,
+            file_name VARCHAR(64),
+            tried_at DATETIME NOT NULL,
+            UNIQUE (url)
+        )""")
+    conn.commit()
+
+
 def _m189_sports_sources(conn, cur):
     """An outside source's copy of a followed league's games beside TheSportsDB's (ESPN first,
     DESIGN-sports-data.md 19, dev/changelog/2066): its games, its teams, its own queue and its own
@@ -7021,6 +7094,10 @@ SCHEMA_MIGRATIONS = [
     (194, 'channel_tests.not_counted + not_counted_event_id: a failure of an event or team '
           'channel before its game is kept out of the health score', _m194_tests_not_counted),
     (195, 'sports_source_games.bowl: the bowl a source names for a game', _m195_source_game_bowl),
+    (196, 'channels.lineup_name + lineup_category + lineup_logo_url and the name index on the '
+          'shown name: a row holds what its lineup shows it under', _m196_channel_shown_names),
+    (197, 'logo_files: the logos the logo routes fetched and kept, one row per address',
+     _m197_logo_files),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

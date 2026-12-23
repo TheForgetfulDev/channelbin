@@ -210,6 +210,41 @@ def listings(*columns):
                    ProviderLineupEntry.provider_channel_id.isnot(None)))
 
 
+def hidden_listings(*columns):
+    """A SELECT of `columns` over the entries of enabled lineups that are hidden and name a
+    channel: what listings() leaves out. For a reader that shows hidden channels."""
+    return (select(*columns).select_from(ProviderLineupEntry)
+            .join(ProviderLineup, ProviderLineup.id == ProviderLineupEntry.lineup_id)
+            .where(ProviderLineup.enabled, ProviderLineupEntry.hidden.is_(True),
+                   ProviderLineupEntry.provider_channel_id.isnot(None)))
+
+
+def hidden_only(pc_ids) -> dict:
+    """{provider channel id: {name, lineup, listings}} for the channels among `pc_ids`
+    that lineups list only on hidden lines, so no lineup names them: the first such line's
+    name, in listing order then file order, its lineup's name, and every such line as
+    [{name, category, lineup_id, lineup}]. What a page that shows hidden channels draws one
+    under. One query per 900 ids, none for no ids."""
+    out = {}
+    for chunk in chunked(sorted({p for p in pc_ids if p is not None}), 900):
+        for pc_id, name, category, lineup_id, lineup in db.session.execute(
+                hidden_listings(ProviderLineupEntry.provider_channel_id,
+                                ProviderLineupEntry.name, ProviderLineupEntry.category,
+                                ProviderLineup.id, ProviderLineup.name)
+                .join(ProviderChannel,
+                      ProviderChannel.id == ProviderLineupEntry.provider_channel_id)
+                .outerjoin(ProviderListingOrder,
+                           ProviderListingOrder.lineup_id == ProviderLineup.id)
+                .where(ProviderLineupEntry.provider_channel_id.in_(chunk),
+                       ProviderChannel.listed, ProviderChannel.named_by_lineup_id.is_(None))
+                .order_by(ProviderListingOrder.position, ProviderLineupEntry.position,
+                          ProviderLineupEntry.id)):
+            have = out.setdefault(pc_id, {'name': name, 'lineup': lineup, 'listings': []})
+            have['listings'].append({'name': name, 'category': category or '',
+                                     'lineup_id': lineup_id, 'lineup': lineup or ''})
+    return out
+
+
 def categories_by_channel() -> dict:
     """{provider channel id: (category, ...)} for every channel a lineup lists, in listing
     order then file order, each category once. One query over every listing: for a reader
@@ -833,13 +868,50 @@ def apply_hide_rules(account_id=None) -> int:
     return moved
 
 
+def _entry_term(target: str, pattern: str):
+    """A hide rule's test of one lineup entry, or None for a target no entry reads."""
+    from .channel_hiding import (HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
+                                 HIDE_TARGET_NAME_GLOB)
+    entry = ProviderLineupEntry
+    # duplicated from app/channel_hiding.py::match_predicate - the same three targets
+    # over an entry's columns, which are not `channels` columns
+    if target == HIDE_TARGET_NAME_GLOB:
+        return entry.name.op('GLOB')(pattern)
+    if target == HIDE_TARGET_CATEGORY_GLOB:
+        return entry.category.op('GLOB')(pattern)
+    if target == HIDE_TARGET_CATEGORY_EXACT:
+        return entry.category == pattern
+    return None
+
+
+def rule_preview(target: str, pattern: str, account_id=None) -> dict:
+    """What an unsaved hide rule would hide in the lineups, for the rule form's preview:
+    {'lines', 'channels', 'lineups'}, the lines of enabled lineups it matches that are not
+    hidden already and that no person set to always show, the channels those lines name,
+    and the lineups' names. A rule for every account reads every lineup and a rule for one
+    account the lineups that account owns, as apply_hide_rules() applies them. One query."""
+    term = _entry_term(target, pattern)
+    if term is None:
+        return {'lines': 0, 'channels': 0, 'lineups': []}
+    entry = ProviderLineupEntry
+    where = [ProviderLineup.enabled, entry.hidden.is_(False), entry.stream_key.isnot(None),
+             entry.hidden_override.isnot(False), term]
+    if account_id is not None:
+        where.append(ProviderLineup.owner_account_id == int(account_id))
+    rows = db.session.execute(
+        select(ProviderLineup.name, func.count(entry.id),
+               func.count(func.distinct(entry.stream_key)))
+        .join(ProviderLineup, ProviderLineup.id == entry.lineup_id)
+        .where(*where).group_by(ProviderLineup.id).order_by(ProviderLineup.name)).all()
+    return {'lines': sum(r[1] for r in rows), 'channels': sum(r[2] for r in rows),
+            'lineups': [r[0] for r in rows]}
+
+
 def _hide_entries(lineup: ProviderLineup, rules=None, as_owner=None) -> int:
     """One lineup's entries against the enabled hide rules (`rules`, read here when the
     caller has not). `as_owner` reads them as that account's own list would."""
     from .channel_hiding import (HIDE_REASON_CATEGORY_EXACT, HIDE_REASON_CATEGORY_GLOB,
-                                 HIDE_REASON_MANUAL, HIDE_REASON_NAME_GLOB,
-                                 HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
-                                 HIDE_TARGET_NAME_GLOB, load_rules)
+                                 HIDE_REASON_MANUAL, HIDE_REASON_NAME_GLOB, load_rules)
     if rules is None:
         rules = load_rules()
     entry = ProviderLineupEntry
@@ -848,17 +920,12 @@ def _hide_entries(lineup: ProviderLineup, rules=None, as_owner=None) -> int:
     for rule in rules:
         if rule.account_id is not None and rule.account_id != (as_owner or lineup.owner_account_id):
             continue
-        # duplicated from app/channel_hiding.py::match_predicate - the same three targets
-        # over an entry's columns, which are not `channels` columns
-        if rule.target == HIDE_TARGET_NAME_GLOB:
-            terms[HIDE_REASON_NAME_GLOB].append(entry.name.op('GLOB')(rule.pattern))
-        elif rule.target == HIDE_TARGET_CATEGORY_GLOB:
-            terms[HIDE_REASON_CATEGORY_GLOB].append(entry.category.op('GLOB')(rule.pattern))
-        elif rule.target == HIDE_TARGET_CATEGORY_EXACT:
-            terms[HIDE_REASON_CATEGORY_EXACT].append(entry.category == rule.pattern)
-        else:
+        term = _entry_term(rule.target, rule.pattern)
+        if term is None:
             log.warning('Hide rule %s has an unknown target %r; no lineup entry reads it',
                         rule.id, rule.target)
+        else:
+            terms[rule.target].append(term)
     whens = [(entry.hidden_override.is_(True), HIDE_REASON_MANUAL),
              (entry.hidden_override.is_(False), null())]
     whens += [(or_(*found), reason) for reason, found in terms.items() if found]
@@ -1065,22 +1132,63 @@ def _write_channels(owner: Owner, lineup_ids, listed: set, named: dict) -> int:
     return len(changes)
 
 
+#: The first category a named channel's listings put it in, in listing order then file
+#: order ('' when they give none): what shown() leads a row's categories with.
+_FIRST_CATEGORY_SQL = """coalesce((
+    SELECT e.category FROM provider_lineup_entries AS e
+    JOIN provider_lineups AS l ON l.id = e.lineup_id
+    LEFT JOIN provider_listing_order AS o ON o.lineup_id = l.id
+    WHERE e.provider_channel_id = pc.id AND l.enabled AND e.hidden = 0
+      AND e.category IS NOT NULL AND e.category != ''
+    ORDER BY o.position, e.position, e.id LIMIT 1), '')"""
+
+#: Channel.lineup_name, .lineup_category and .lineup_logo_url brought in line with the
+#: placement, for the rows holding LINEUP_PLACE_NAMED; only a row whose copy is wrong is
+#: written. The rows are found as the partial index ix_channels_lineup_place spells them.
+#: A lineup's empty name names nothing: the row keeps its own name and category.
+_COPY_SHOWN_SQL = f"""
+    UPDATE channels SET lineup_name = shown.name, lineup_category = shown.category,
+                        lineup_logo_url = shown.logo
+    FROM (SELECT pc.id AS pc_id, nullif(pc.name, '') AS name,
+                 CASE WHEN nullif(pc.name, '') IS NULL THEN NULL
+                      ELSE {_FIRST_CATEGORY_SQL} END AS category,
+                 nullif(pc.logo_url, '') AS logo
+          FROM provider_channels AS pc
+          WHERE pc.listed AND pc.named_by_lineup_id IS NOT NULL) AS shown
+    WHERE channels.lineup_place != {LINEUP_PLACE_NONE}
+      AND channels.lineup_place = {LINEUP_PLACE_NAMED}
+      AND channels.provider_channel_id = shown.pc_id
+      AND (channels.lineup_name IS NOT shown.name
+           OR channels.lineup_category IS NOT shown.category
+           OR channels.lineup_logo_url IS NOT shown.logo)"""
+
+
 def _copy_place_to_rows() -> int:
     """Channel.lineup_place, the copy every row of a channel holds of what the placement
-    wrote on it, so a list can leave a row out on it (dev/changelog/2047). Whole table,
+    wrote on it, so a list can leave a row out on it (dev/changelog/2047), and with it
+    Channel.lineup_name, .lineup_category and .lineup_logo_url, the name, first category
+    and logo the lineup shows the channel under, so a list can sort on them and a page can
+    draw them from the row (dev/changelog/2228, 2231). Whole table,
     whoever's placement this is: a row that left its owner (an account that left a provider)
     is no longer among the owner's. Only a row whose copy is wrong is written, found from
-    the listed channels and from the rows holding a place."""
+    the listed channels and from the rows holding a place. A row that leaves
+    LINEUP_PLACE_NAMED gives up all three in the statement that moves it."""
     pc = ProviderChannel
     options = {'synchronize_session': False}
     named = select(pc.id).where(pc.listed, pc.named_by_lineup_id.isnot(None))
     only_hidden = select(pc.id).where(pc.listed, pc.named_by_lineup_id.is_(None))
-    wrote = 0
-    for place_word, channels in ((LINEUP_PLACE_NAMED, named), (LINEUP_PLACE_HIDDEN, only_hidden)):
-        wrote += db.session.execute(
-            update(Channel)
-            .where(Channel.lineup_place != place_word, Channel.provider_channel_id.in_(channels))
-            .values(lineup_place=place_word), execution_options=options).rowcount
+    wrote = db.session.execute(
+        update(Channel)
+        .where(Channel.lineup_place != LINEUP_PLACE_NAMED,
+               Channel.provider_channel_id.in_(named))
+        .values(lineup_place=LINEUP_PLACE_NAMED), execution_options=options).rowcount
+    wrote += db.session.execute(
+        update(Channel)
+        .where(Channel.lineup_place != LINEUP_PLACE_HIDDEN,
+               Channel.provider_channel_id.in_(only_hidden))
+        .values(lineup_place=LINEUP_PLACE_HIDDEN, lineup_name=None, lineup_category=None,
+                lineup_logo_url=None),
+        execution_options=options).rowcount
     wrote += db.session.execute(
         update(Channel)
         # Spelled as the partial index ix_channels_lineup_place is (a bound value would
@@ -1088,7 +1196,10 @@ def _copy_place_to_rows() -> int:
         .where(text(f'channels.lineup_place != {LINEUP_PLACE_NONE}'),
                or_(Channel.provider_channel_id.is_(None),
                    Channel.provider_channel_id.notin_(select(pc.id).where(pc.listed))))
-        .values(lineup_place=LINEUP_PLACE_NONE), execution_options=options).rowcount
+        .values(lineup_place=LINEUP_PLACE_NONE, lineup_name=None, lineup_category=None,
+                lineup_logo_url=None),
+        execution_options=options).rowcount
+    wrote += db.session.execute(text(_COPY_SHOWN_SQL)).rowcount
     return wrote
 
 

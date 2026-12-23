@@ -342,15 +342,18 @@ let previewSeq = 0;     // ignore a stale preview response overtaken by a newer 
 function patternFormBodyHtml() {
   const accOpts = [`<option value="">All accounts</option>`]
     .concat(CFG.accounts.map(a => `<option value="${a.id}" ${formState.account_id === a.id ? 'selected' : ''}>${escHtml(a.name)}</option>`));
-  const kindLabel = formState.target === 'name_glob' ? 'Channel name pattern' : 'Category pattern';
-  const placeholder = formState.target === 'name_glob' ? 'e.g. 24/7* or *TEST*' : 'e.g. *Sports* or *Movies*';
+  const exact = formState.target === 'category_exact';
+  const kindLabel = formState.target === 'name_glob' ? 'Channel name pattern'
+    : (exact ? 'A whole category, by its exact name' : 'Category pattern');
+  const placeholder = formState.target === 'name_glob' ? 'e.g. 24/7* or *TEST*'
+    : (exact ? 'The category\'s name, exactly as it is listed' : 'e.g. *Sports* or *Movies*');
   return `
     <div class="preview-section-t" style="margin:0 0 10px;">${escHtml(kindLabel)}</div>
     <div class="rule-form-row">
       <label><span class="fl-label">Account</span>
         <select id="rf-account">${accOpts.join('')}</select>
       </label>
-      <label><span class="fl-label">Pattern</span>
+      <label><span class="fl-label">${formState.target === 'category_exact' ? 'Category' : 'Pattern'}</span>
         <input type="text" id="rf-pattern" class="mono" autocomplete="off" spellcheck="false"
           placeholder="${placeholder}" value="${escHtml(formState.pattern)}">
       </label>
@@ -431,7 +434,13 @@ function renderPreviewResult(p, onConfirmChange) {
   if (duplicateRuleExists()) {
     dupHtml = `<div class="dup-box">A rule for this exact pattern already exists for ${escHtml(scopeName)}. Edit or delete it from the Rules list instead of adding it again.</div>`;
   }
-  el.innerHTML = `<div class="preview-headline"><span class="n">${nf(p.matched)}</span> matched in ${escHtml(scopeName)} <span style="color:var(--text-faint);font-weight:400;">(${nf(p.scope_total)} channels)</span>${deferredHtml}</div>${dupHtml}${tablesHtml}${warnHtml}`;
+  // What it would hide in the lineups, which are not channel rows: a category only a lineup
+  // has matches no channel above and still hides every line of it.
+  const lu = p.lineups || { lines: 0 };
+  const lineupHtml = lu.lines
+    ? `<div class="preview-lineups"><span class="n">${nf(lu.lines)}</span> lineup ${lu.lines === 1 ? 'line' : 'lines'} (${nf(lu.channels)} ${lu.channels === 1 ? 'channel' : 'channels'}) in ${escHtml(joinLabels(lu.lineups))}</div>`
+    : '';
+  el.innerHTML = `<div class="preview-headline"><span class="n">${nf(p.matched)}</span> matched in ${escHtml(scopeName)} <span style="color:var(--text-faint);font-weight:400;">(${nf(p.scope_total)} channels)</span>${deferredHtml}</div>${lineupHtml}${dupHtml}${tablesHtml}${warnHtml}`;
   const confirmBox = document.getElementById('rf-confirm');
   if (confirmBox) confirmBox.addEventListener('change', (e) => { formState.confirmed = e.target.checked; onConfirmChange(p); });
   onConfirmChange(p);
@@ -457,7 +466,8 @@ function openPatternForm(existingRule, opts) {
   footer.push({ label: isEdit ? 'Save' : 'Save rule', class: 'btn btn-primary', onClick: (close) => trySaveForm(close) });
 
   const modal = buildModal({
-    title: isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern' : 'Add rule - category pattern'),
+    title: isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern'
+      : (formState.target === 'category_exact' ? 'Add rule - a whole category' : 'Add rule - category pattern')),
     body: patternFormBodyHtml(),
     onClose: () => { activeWizardOverlay = null; },
     footer,
@@ -473,6 +483,14 @@ function openPatternForm(existingRule, opts) {
   renderPreview(updateSaveState);
 }
 
+// What a saved rule reaches, for its toast: channels, and the lineup lines when it hides any.
+function savedReach(preview) {
+  const p = preview || {};
+  const lines = p.lineups ? p.lineups.lines : 0;
+  const channels = `${nf(p.matched || 0)} channel${p.matched === 1 ? '' : 's'}`;
+  return lines ? `${channels} and ${nf(lines)} lineup line${lines === 1 ? '' : 's'}` : channels;
+}
+
 // Always returns false: closing is this function's own job (only on a successful save),
 // never buildModal's automatic one, so a failed save leaves the form open to fix and retry.
 function trySaveForm(closeFn) {
@@ -486,7 +504,7 @@ function trySaveForm(closeFn) {
   jsonFetch(url, { method: isEdit ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
     .then((data) => {
       closeFn();
-      afterSave(data, isEdit ? 'Rule updated.' : `Rule saved. Re-applying to ${nf(data.preview ? data.preview.matched : 0)} channels...`);
+      afterSave(data, isEdit ? 'Rule updated.' : `Rule saved. Re-applying to ${savedReach(data.preview)}...`);
     })
     .catch((err) => showToast(err.message || 'Could not save that rule.', { type: 'error' }));
   return false;
@@ -903,3 +921,13 @@ holder.addEventListener('click', (e) => {
     onAct: (act, copy) => runRuleAct(act, parseInt(copy.dataset.id, 10)),
   });
 }, true);
+
+// A link from another page can open the new-rule form filled in (hide_rules_page()'s
+// `prefill`): "Hide this category..." on a lineup category's page. The form shows what the
+// rule would hide and waits for Save. The address loses its parameters at once, so the
+// reload every save ends in does not open the form again.
+if (CFG.prefill) {
+  history.replaceState(null, '', window.location.pathname);
+  openPatternForm(null, { target: CFG.prefill.target, pattern: CFG.prefill.pattern,
+    account_id: CFG.prefill.account_id });
+}
