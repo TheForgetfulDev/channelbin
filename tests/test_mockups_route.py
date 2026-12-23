@@ -128,5 +128,34 @@ class MockupsRouteTests(unittest.TestCase):
         self.assertNotIn('<h2>Committed</h2>', body)
 
 
+class DevNavHostTests(unittest.TestCase):
+    """The nav strip's links to the dev tools behind the reverse proxy go to the box serving
+    the page, never a fixed address: with two dev boxes the proxy points at one of them, and the
+    other's address was a dead link (dev/changelog/2261)."""
+
+    def setUp(self):
+        self.t = make_test_app(extra_overrides={'flask': {'serve_mockups': True}})
+        self.addCleanup(self.t.cleanup)
+        with open(os.path.join(self.t._tmpdir, 'devnav.js'), 'w') as fh:
+            fh.write(f"const X = 1;\n{mockups_mod._LAN_HOST_LINE}\n")
+
+    def _get(self, address):
+        with mock.patch.object(mockups_mod, 'MOCKUPS_DIR', self.t._tmpdir), \
+                mock.patch.object(mockups_mod, '_own_lan_address', return_value=address):
+            return self.t.app.test_client().get('/mockups/devnav.js')
+
+    def test_the_serving_boxs_address_is_filled_in(self):
+        resp = self._get('192.168.1.102')
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("const LAN_HOST = '192.168.1.102';", resp.get_data(as_text=True))
+
+    def test_no_address_leaves_the_page_to_use_its_own_host(self):
+        self.assertIn(mockups_mod._LAN_HOST_LINE, self._get(None).get_data(as_text=True))
+
+    def test_a_request_from_this_box_has_no_lan_address(self):
+        with self.t.app.test_request_context('/', environ_base={'REMOTE_ADDR': '127.0.0.1'}):
+            self.assertIsNone(mockups_mod._own_lan_address())
+
+
 if __name__ == '__main__':
     unittest.main()
