@@ -1323,6 +1323,15 @@ class PageTests(SportsCase):
         db.session.commit()
         self.assertIn('Moved from', self.league_html(league_id))
 
+    def test_a_game_espn_calls_off_says_so_on_the_league_page(self):
+        """dev/changelog/2226: ESPN's word showed on a recording and nowhere on the league's page."""
+        league_id = self.seed()
+        self.assertNotIn('ESPN says it is canceled', self.league_html(league_id))
+        event = SportsEvent.query.filter_by(tsdb_id=1).first()
+        event.espn_called_off, event.espn_called_off_at = 'canceled', self.real_now
+        db.session.commit()
+        self.assertIn('ESPN says it is canceled', self.league_html(league_id))
+
     def test_keep_days_in_the_copy_follows_the_setting(self):
         league_id = self.seed()
         self.t.sandbox_config({'sports_data': {'history_keep_days': 9}, 'display': {'timezone': self.display, 'time_format': '12h'}})

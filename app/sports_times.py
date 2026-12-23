@@ -5,7 +5,8 @@ The answer is a person's, per league with a default for every league, and this m
 reader and writer. Three answers, every one named wherever it is read:
 
   GO_TSDB   a listing of the game near its start starts at TheSportsDB's time; its end moves by the
-            same amount and never comes earlier than listed.
+            same amount and never comes earlier than listed. A block of a game between two teams
+            that only opened early for the pregame keeps its own end (FULL_AIRING).
   GO_GUIDE  every listing is as listed.
   GO_BOTH   from the earlier start to the later end, in one window when the two starts are within the
             limit or the two windows touch, else the listing and TheSportsDB's time as two windows.
@@ -339,17 +340,37 @@ def name_late(event, start) -> timedelta:
     return late if AGREE < late <= MAX_DELAY else timedelta(0)
 
 
-def windows(start, stop, listed, tsdb, rule: Rule, now: datetime, late: timedelta = timedelta(0)) -> list:
+def windows(start, stop, listed, tsdb, rule: Rule, now: datetime, late: timedelta = timedelta(0),
+            matchup: bool = True) -> list:
     """[(start, stop)] for one listing of a game, by the rule (module docstring). One window, or two
     under GO_BOTH when the starts are further apart than the limit and the windows do not touch.
     `late` (running_late) goes on the end of each window of a listing near the game's start under
-    GO_TSDB and GO_BOTH; a replay and GO_GUIDE never take it."""
+    GO_TSDB and GO_BOTH; a replay and GO_GUIDE never take it. `matchup` is whether the game is
+    between two teams: only such a game's early block keeps its own end (FULL_AIRING)."""
     if start is None or stop is None or not acts(listed, tsdb, rule, now) or abs(start - listed) > OFF_LIMIT:
         return [(start, stop)]
-    return [(begin, end + late) for begin, end in _windows(start, stop, tsdb, rule)]
+    return [(begin, end + late) for begin, end in _windows(start, stop, tsdb, rule, matchup)]
 
 
-def _windows(start, stop, tsdb, rule: Rule) -> list:
+#: A listing still running this long after TheSportsDB's start is not the game listed at the wrong
+#: time, it is a block that opened early for the pregame and runs through the game, so its end is its
+#: own and does not move with its start. Chiefs at Rams' 7:00 PM to 12:15 AM block, against
+#: TheSportsDB's 8:15 PM, would otherwise have run to 1:30 AM (dev/changelog/2223). Four hours on
+#: purpose: a listing of the whole game an hour early has two to three hours left at the real start
+#: and still moves, since cutting a game short costs more than recording long. Only for a game
+#: between two teams: a race, a tournament day or a round of golf can run longer than four hours
+#: itself, so its listing an hour early is as likely the whole event, and its end moves as before.
+FULL_AIRING = timedelta(hours=4)
+
+
+def _moved_stop(stop, tsdb, gap, matchup: bool):
+    """Where a listing's end goes when its start moves by `gap` to TheSportsDB's time."""
+    if matchup and gap > timedelta(0) and stop - tsdb >= FULL_AIRING:
+        return stop
+    return stop + gap
+
+
+def _windows(start, stop, tsdb, rule: Rule, matchup: bool = True) -> list:
     gap = tsdb - start
     # Past WINDOW the listing is not this game's at TheSportsDB's time: TheSportsDB postponed it, and
     # the matcher has not run since to say where the guide has it now. airing_now's query reach
@@ -357,9 +378,9 @@ def _windows(start, stop, tsdb, rule: Rule) -> list:
     if abs(gap) <= AGREE or abs(gap) > WINDOW:
         return [(start, stop)]
     if rule.go_by == GO_TSDB:
-        return [(tsdb, max(stop, stop + gap))]
+        return [(tsdb, max(stop, _moved_stop(stop, tsdb, gap, matchup)))]
     if rule.go_by == GO_BOTH:
-        shifted_stop = stop + gap
+        shifted_stop = _moved_stop(stop, tsdb, gap, matchup)
         touch = tsdb <= stop and start <= shifted_stop
         if abs(gap) <= rule.limit or touch:
             return [(min(start, tsdb), max(stop, shifted_stop))]
@@ -387,6 +408,22 @@ def called_off(event) -> str | None:
     return getattr(event, 'espn_called_off', None) or None
 
 
+def not_checked_why(event) -> str | None:
+    """Why a game's channels are not health checked ahead of it, or None: TheSportsDB marks it
+    postponed, ESPN says it is postponed or canceled, or TheSportsDB's latest answer no longer lists
+    it (its way of canceling a game is deleting it, dev/changelog/2226). A check is work for a game
+    that is going to be played, so each of these skips it; none of them cancels a recording or takes
+    the game off a sports channel, which have their own rules."""
+    if event.postponed:
+        return 'TheSportsDB marks it postponed'
+    off = called_off(event)
+    if off:
+        return f'ESPN says it is {off}'
+    if getattr(event, 'missing_since', None) is not None:
+        return "TheSportsDB's latest schedule no longer lists it"
+    return None
+
+
 def _the_game_s(start, event) -> bool:
     """A listing that starts with the game, near the start its own listings are told apart by, and
     not a later airing: only those are held on while the game is."""
@@ -398,7 +435,8 @@ def event_windows(start, stop, event, rule: Rule, now: datetime) -> list:
     """windows() for a listing of `event`, a listing that starts with the game held on while ESPN says
     it is under way (kept_on()). Under Cover both's two windows, the one ESPN saw the game being played
     in is held (espn_on_seen_at inside it), else the later."""
-    wins = windows(start, stop, listed_start(event), tsdb_start(event), rule, now, running_late(event))
+    wins = windows(start, stop, listed_start(event), tsdb_start(event), rule, now, running_late(event),
+                   matchup=event_shape_is_matchup(event))
     if getattr(event, 'espn_on_until', None) is None or stop is None or not _the_game_s(start, event):
         return wins
     seen = getattr(event, 'espn_on_seen_at', None)

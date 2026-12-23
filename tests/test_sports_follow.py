@@ -294,6 +294,28 @@ class CoverBothTests(Case):
         self.follow()
         self.assertEqual(len(self.seconds(rid)), 1)
 
+    def test_each_window_has_its_own_later_end(self):
+        """The game's other listings carry each window's end, and each recording names its own
+        (dev/changelog/2224): the first recording holds the first window, the second the last."""
+        from app.config import load_config
+        rid = self.recording()
+        other = make_channel(self.acc, name='Other')
+        db.session.add(SportsMatch(
+            event_id=self.event.id, provider_channel_id=_pc_of(other), kind='guide', program_start_time=self.listed,
+            program_stop_time=self.stop + timedelta(minutes=30), title_key=title_key(TITLE),
+            episode_key=title_key(SUB), program_title=TITLE, program_sub_title=SUB, strength='strong',
+            airing='first', reason='x'))
+        db.session.commit()
+        ctx = sports_follow._Context.read([rid], self.now)
+        rec = ctx.primaries[0]
+        game = ctx.games[ctx.game_of[rid]]
+        raw = sports_follow.game_windows(rec, game, sports_times.Rules(load_config()), self.now, ctx.listings_of(game))
+        later = timedelta(minutes=30)
+        self.assertEqual(list(raw), [(self.listed, self.stop + later), (self.tsdb, self.stop - self.early + later)])
+        self.assertEqual(raw.own, [(self.listed, self.stop), (self.tsdb, self.stop - self.early)])
+        self.assertEqual(sports_follow._later_of(raw, 0), (self.stop + later, 1))
+        self.assertEqual(sports_follow._later_of(raw, -1), (self.stop - self.early + later, 1))
+
     def test_the_second_is_removed_when_the_gap_closes(self):
         rid = self.recording()
         self.follow()
@@ -1104,9 +1126,6 @@ class EspnHeldOnTests(Case):
         self.assertIsNone(sports_feed.game_windows([ev], self.now)[ev.id])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 
 class EditRepadTests(Case):
     """Editing a recording's profile on the record dialog (app/edit_window.py, dev/changelog/1652): a
@@ -1283,3 +1302,107 @@ class CoverBothRepadTests(Case):
         self.edit(rid, self.listed - timedelta(minutes=12), self.stop + timedelta(minutes=60), self.wide_id)
         self.assertEqual(self.window(s.id), before)
         self.assertEqual(self.events(s.id, RECORDING_SPORTS_RETIMED), [])
+
+
+class LaterEndTests(Case):
+    """A recording ends no earlier than the game's other live listings (dev/changelog/2224): Adelaide's
+    Race 37 was made from a listing that left the guide and stopped on its end, while 15 channels
+    listed the race for up to 45 minutes more."""
+
+    early = timedelta(0)
+
+    def lists(self, n, extra_minutes, start=None, **fields):
+        """`n` more channels listing the game, ending `extra_minutes` after the recording's listing."""
+        start = start or self.listed
+        for _ in range(n):
+            ch = make_channel(self.acc, name='Other')
+            row = dict(event_id=self.event.id, provider_channel_id=_pc_of(ch), kind='guide',
+                       program_start_time=start, program_stop_time=self.stop + timedelta(minutes=extra_minutes),
+                       title_key=title_key(TITLE), episode_key=title_key(SUB), program_title=TITLE,
+                       program_sub_title=SUB, strength='strong', airing='first', reason='x')
+            row.update(fields)
+            db.session.add(SportsMatch(**row))
+        db.session.commit()
+
+    def test_a_scheduled_recording_ends_at_the_latest_of_the_game_s_live_listings(self):
+        rid = self.recording()
+        self.lists(8, 15)
+        self.lists(2, 45)
+        self.assertEqual(self.follow()['moved'], 1)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + timedelta(minutes=45) + POST))
+        (ev,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+        self.assertIn("other live listings run later than the one this recording was made from (2 channels until",
+                      ev.detail)
+        extra = json.loads(ev.extra_data)
+        self.assertEqual(extra['later_listing_channels'], 2)
+        self.assertEqual(self.follow()['moved'], 0, 'a second pass writes nothing')
+
+    def test_the_listing_it_was_made_from_leaving_the_guide_changes_nothing(self):
+        rid = self.recording()
+        self.lists(1, 45)
+        own = SportsMatch.query.filter_by(provider_channel_id=_pc_of(self.ch)).one()
+        own.gone_since = self.now
+        db.session.commit()
+        self.assertEqual(self.follow()['moved'], 1)
+        self.assertEqual(self.window(rid)[1], self.stop + timedelta(minutes=45) + POST)
+
+    def test_a_replay_a_weak_match_a_gone_listing_and_a_rejected_one_never_move_the_end(self):
+        rid = self.recording()
+        self.lists(1, 45, airing='replay')
+        self.lists(1, 45, strength='weak')
+        self.lists(1, 45, gone_since=self.now)
+        self.lists(1, 45, rejected_at=self.now)
+        self.lists(1, 45, start=self.listed + timedelta(hours=4))
+        self.assertEqual(self.follow()['moved'], 0)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + POST))
+
+    def test_a_block_ending_hours_later_is_not_the_game_s_end(self):
+        rid = self.recording()
+        self.lists(3, 30)
+        self.lists(1, 121)
+        self.follow()
+        self.assertEqual(self.window(rid)[1], self.stop + timedelta(minutes=30) + POST)
+
+    def test_its_own_listing_joined_to_the_piece_after_it_is_recorded_whole(self):
+        """A race a guide split in two (dev/changelog/2225): the recording was made from the short
+        first piece, and the match on its own stream carries the end of the second, however far."""
+        rid = self.recording()
+        own = SportsMatch.query.filter_by(provider_channel_id=_pc_of(self.ch)).one()
+        own.program_stop_time = self.stop + timedelta(hours=3)
+        db.session.commit()
+        self.assertEqual(self.follow()['moved'], 1)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + timedelta(hours=3) + POST))
+
+    def test_an_earlier_end_elsewhere_never_shortens_it(self):
+        rid = self.recording()
+        self.lists(5, -30)
+        self.assertEqual(self.follow()['moved'], 0)
+        self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + POST))
+
+    def test_times_a_person_set_are_kept_and_the_later_end_is_said(self):
+        rid = self.recording(window=(self.listed, self.stop), owned=False)
+        self.lists(2, 45)
+        self.assertEqual(self.follow()['kept'], 1)
+        self.assertEqual(self.window(rid), (self.listed, self.stop))
+        (ev,) = self.events(rid, RECORDING_SPORTS_TIME_KEPT)
+        self.assertIn('other live listings run later', ev.detail)
+
+    def test_a_recording_under_way_ends_later_too(self):
+        with mock.patch('app.scheduler.reschedule_recording_stop') as rearm:
+            self.listed = self.now - timedelta(minutes=30)
+            ev = db.session.get(SportsEvent, self.event.id)
+            ev.start_at = ev.guide_start = self.listed
+            own = SportsMatch.query.filter_by(provider_channel_id=_pc_of(self.ch)).one()
+            own.program_start_time, own.program_stop_time = self.listed, self.stop
+            db.session.commit()
+            rid = self.recording(status='IN_PROGRESS')
+            self.lists(2, 45)
+            self.assertEqual(self.follow()['extended'], 1)
+            self.assertEqual(self.window(rid), (self.listed - PRE, self.stop + timedelta(minutes=45) + POST))
+            rearm.assert_called_once_with(rid, self.stop + timedelta(minutes=45) + POST)
+            (said,) = self.events(rid, RECORDING_SPORTS_RETIMED)
+            self.assertIn('other live listings run later', said.detail)
+
+
+if __name__ == '__main__':
+    unittest.main()

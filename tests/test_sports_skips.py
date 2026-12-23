@@ -39,6 +39,10 @@ TITLES = (
 )
 
 
+#: What a game's list skips beyond the patterns it replaced (dev/changelog/2219).
+ADDED_TO_A_GAME = re.compile(r'\b(hlts|pre ?match|post ?match)\b')
+
+
 class HowAWordIsReadTests(unittest.TestCase):
 
     def test_whole_words_and_a_space_also_matches_none(self):
@@ -54,9 +58,19 @@ class HowAWordIsReadTests(unittest.TestCase):
         for title in TITLES:
             text = normalize(title)
             with self.subTest(title=title):
-                self.assertEqual(s.says(sk.KIND_GAME, text), bool(OLD_NOT_A_GAME.search(text)))
+                self.assertEqual(s.says(sk.KIND_GAME, text),
+                                 bool(OLD_NOT_A_GAME.search(text) or ADDED_TO_A_GAME.search(text)))
                 self.assertEqual(s.says(sk.KIND_RACE, text),
                                  bool(OLD_NOT_A_RACE.search(text) or OLD_PLACEHOLDER.search(text)))
+
+    def test_a_game_s_list_skips_hlts_and_the_shows_around_a_match(self):
+        """Highlights and pre-match shows that name a game's teams or league (dev/changelog/2219)."""
+        s = sk.BUILTIN.of(1)
+        for title in ('BBL Brisbane.H v Sydney.S Hlts', 'Soccer Saturday Pre-Match', 'Premier League Post Match',
+                      'Arsenal v Chelsea Postmatch'):
+            self.assertTrue(s.says(sk.KIND_GAME, normalize(title)), title)
+        for title in ('Arsenal v Chelsea', 'Match of the Day', 'Premier League Match'):
+            self.assertFalse(s.says(sk.KIND_GAME, normalize(title)), title)
 
     def test_a_space_also_matching_none_is_wider_than_the_old_patterns_in_two_places(self):
         """Deliberate: the old patterns let only some spaces go. `Bestof` and `Driverdata` now read as

@@ -5308,6 +5308,10 @@ class SportsSourceGame(db.Model):
     # JSON [{name, kind, market}], kind TV / Streaming / Radio, market National / Home / Away.
     networks        = db.Column(db.Text, nullable=False, default='[]', server_default=db.text("'[]'"))
     season_kind     = db.Column(db.String(16))
+    # A bowl game's bowl, as the source names it (`Union Home Mortgage Gasparilla Bowl`): the one
+    # thing read out of the source's note, and only when the note is a bowl's name and nothing
+    # more (sports_espn.bowl_name(), DESIGN-sports-data.md 19.7).
+    bowl            = db.Column(db.String(255))
     first_seen      = db.Column(db.DateTime, nullable=False)
     last_seen       = db.Column(db.DateTime, nullable=False)
     # The queue row (its target) whose answer last listed this game. Only that row's next good

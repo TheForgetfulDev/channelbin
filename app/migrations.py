@@ -6382,6 +6382,17 @@ _M193_REPAIRS = (
 )
 
 
+def _m195_source_game_bowl(conn, cur):
+    """sports_source_games.bowl: the bowl a source names for a game (dev/changelog/2221). Empty
+    until the source's next answer for the game's day fills it. Guarded, so the step re-runs."""
+    if not cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sports_source_games'").fetchone():
+        return
+    if not _has_column(cur, 'sports_source_games', 'bowl'):
+        cur.execute('ALTER TABLE sports_source_games ADD COLUMN bowl VARCHAR(255)')
+    conn.commit()
+
+
 def _m194_tests_not_counted(conn, cur):
     """channel_tests.not_counted + not_counted_event_id: a test kept out of the health score
     from the start, and the game it came before (dev/changelog/2203). Which tests on record
@@ -7009,6 +7020,7 @@ SCHEMA_MIGRATIONS = [
      _m193_rows_naming_gone_channels),
     (194, 'channel_tests.not_counted + not_counted_event_id: a failure of an event or team '
           'channel before its game is kept out of the health score', _m194_tests_not_counted),
+    (195, 'sports_source_games.bowl: the bowl a source names for a game', _m195_source_game_bowl),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

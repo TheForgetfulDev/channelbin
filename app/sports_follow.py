@@ -140,11 +140,80 @@ def padded(wins, pre, post) -> list:
     return [(start - pre, stop + post) for start, stop in wins]
 
 
-def game_windows(rec, game: _Game, rules, now) -> list:
-    """The unpadded windows the league's answer gives the listing `rec` was made from."""
-    from .sports_times import event_windows
-    return event_windows(rec.program_start_time, rec.program_stop_time, game.event,
-                         rules.of(game.league.tsdb_id), now)
+#: How far past the end of the listing a recording was made from another listing of the game may
+#: carry its end. On prod's guide of 2026-12-22, of 586 games with two or more live listings the
+#: latest end was within an hour of the middle one for 558 and within two for 582; the other four had
+#: one listing ending 5 to 16 hours later, which is a block and not the game (dev/changelog/2224).
+LATER_END_LIMIT = timedelta(hours=2)
+
+
+class _Windows(list):
+    """game_windows()'s answer: the windows, with what moved an end later. `own` is the windows the
+    listing the recording was made from gets by itself; `later` is {window index: (end, streams)}
+    for each window the game's other live listings run past."""
+    own: list = None
+    later: dict = None
+
+
+def game_windows(rec, game: _Game, rules, now, listings=None) -> list:
+    """The unpadded windows the league's answer gives the listing `rec` was made from, each ending no
+    earlier than the latest end the game's other live, first-airing listings near its start get
+    (`listings`, _Context.listings), up to LATER_END_LIMIT past its own. The listing a recording was
+    made from can leave the guide, or end before the game's other listings do: Adelaide's Race 37
+    stopped on a vanished listing's end while 15 channels listed the race for up to 45 minutes more
+    (dev/changelog/2224). Never earlier than the listing's own answer."""
+    from .sports_times import _the_game_s, event_windows
+    rule = rules.of(game.league.tsdb_id)
+    # The listing itself, when the matcher joined it to the piece after it (a race a guide split in
+    # two, sports_match._join_split()): the match on its own stream at its own start carries the
+    # whole listing's end, whatever LATER_END_LIMIT says of other channels' listings.
+    mine = {getattr(rec, 'source_provider_channel_id', None), getattr(rec, 'provider_channel_id', None)} - {None}
+    own_stop = max([stop for start, stop, stream in listings or ()
+                    if start == rec.program_start_time and stream in mine] + [rec.program_stop_time])
+    out = _Windows(event_windows(rec.program_start_time, own_stop, game.event, rule, now))
+    out.own = list(out)
+    out.later = {}
+    if not listings or not _the_game_s(rec.program_start_time, game.event):
+        return out
+    ends = {}
+    for start, stop, stream in listings:
+        if (start, stop) == (rec.program_start_time, own_stop) or not _the_game_s(start, game.event):
+            continue
+        theirs = event_windows(start, stop, game.event, rule, now)
+        if len(theirs) != len(out):
+            continue
+        for i, (_begin, end) in enumerate(theirs):
+            if out.own[i][1] < end <= out.own[i][1] + LATER_END_LIMIT:
+                ends.setdefault(i, {}).setdefault(end, set()).add(stream)
+    for i, by_end in ends.items():
+        end = max(by_end)
+        out[i] = (out[i][0], end)
+        out.later[i] = (end, len(by_end[end]))
+    return out
+
+
+def _later_of(raw, index: int):
+    """(end, streams) for window `index` of game_windows()'s answer, or None: the first recording
+    holds window 0, and Cover both's second the last."""
+    return (getattr(raw, 'later', None) or {}).get(index if index >= 0 else len(raw) - 1)
+
+
+def _later_extra(raw, index: int = 0) -> dict:
+    """The later end for an event's extra data: the unpadded end taken and how many channels list it."""
+    later = _later_of(raw, index)
+    if later is None:
+        return {}
+    return {'later_listing_end': iso_seconds_or_none(later[0]), 'later_listing_channels': later[1]}
+
+
+def _later_sentence(raw, game, run, index: int = 0) -> str:
+    """What to add to a reason when the game's other listings moved window `index`'s end later, or ''."""
+    later = _later_of(raw, index)
+    if later is None:
+        return ''
+    end, streams = later
+    return (f" The {game.one}'s other live listings run later than the one this recording was made from "
+            f'({counted(streams, "channel")} until {run.clock(end)}), so it records until the latest of them.')
 
 
 def record_window(sports_record_tsdb_id, entry, profile_id, now=None, rules=None):
@@ -180,7 +249,8 @@ def edit_window(recording_id, now=None):
     if rec is None:
         return None
     kind, owned = _owner(rec, ctx)
-    return kind, owned, game_windows(rec, ctx.games[ctx.game_of[rec.id]], Rules(load_config()), now)[0]
+    game = ctx.games[ctx.game_of[rec.id]]
+    return kind, owned, game_windows(rec, game, Rules(load_config()), now, ctx.listings_of(game))[0]
 
 
 def second_moves(recording_id, window, pad, now=None) -> tuple:
@@ -195,7 +265,8 @@ def second_moves(recording_id, window, pad, now=None) -> tuple:
     rec = next((r for r in ctx.primaries if r.id == recording_id), None)
     out = []
     if rec is not None:
-        raw = game_windows(rec, ctx.games[ctx.game_of[rec.id]], Rules(load_config()), now)
+        game = ctx.games[ctx.game_of[rec.id]]
+        raw = game_windows(rec, game, Rules(load_config()), now, ctx.listings_of(game))
         if len(raw) == 2:
             apart_from = apart(window, padded(raw, *pad)[1])
             for s in ctx.seconds.get(rec.id) or []:
@@ -421,7 +492,24 @@ class _Context:
         alive = {i for (i,) in db.session.query(Recording.id).filter(
             Recording.id.in_({s.sports_cover_for_id for s in pending}))} if pending else set()
         self.orphans = [_snap(s) for s in pending if s.sports_cover_for_id not in alive]
+        # Every followed game's live, first-airing listings still in the guide, for the end a
+        # recording of it takes (game_windows()). One query.
+        self.listings = {}
+        event_ids = {g.event.id: tsdb for tsdb, g in games.items()}
+        if followed and event_ids:
+            from .database import SPORTS_AIRING_FIRST, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SportsMatch
+            for event_id, start, stop, stream in db.session.query(
+                    SportsMatch.event_id, SportsMatch.program_start_time, SportsMatch.program_stop_time,
+                    SportsMatch.provider_channel_id).filter(
+                    SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
+                    SportsMatch.strength == SPORTS_MATCH_STRONG, SportsMatch.airing == SPORTS_AIRING_FIRST,
+                    SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None),
+                    SportsMatch.program_start_time.isnot(None), SportsMatch.program_stop_time.isnot(None)):
+                self.listings.setdefault(event_ids[event_id], []).append((start, stop, stream))
         return self
+
+    def listings_of(self, game) -> list:
+        return self.listings.get(game.event.tsdb_id) or []
 
 
 def _stored_padding(ids) -> dict:
@@ -471,7 +559,7 @@ def _follow_one(rec, ctx, run, counts):
     game = ctx.games[ctx.game_of[rec.id]]
     if _note_called_off(rec.id, game, run):
         counts['kept'] += 1
-    raw = game_windows(rec, game, run.rules, run.now)
+    raw = game_windows(rec, game, run.rules, run.now, ctx.listings_of(game))
     kind, owned = _owner(rec, ctx)
     pad = padding(rec, kind, ctx.profiles, ctx.stored)
     wins = padded(raw, *pad)
@@ -556,7 +644,7 @@ def _follow_running(rec, ctx, run, counts):
     game = ctx.games[ctx.game_of[rec.id]]
     if rec.stop_time <= run.now:
         return
-    raw = game_windows(rec, game, run.rules, run.now)
+    raw = game_windows(rec, game, run.rules, run.now, ctx.listings_of(game))
     kind = _running_kind(rec)
     pad = padding(rec, kind, ctx.profiles, ctx.stored)
     wins = padded(raw, *pad)
@@ -567,7 +655,8 @@ def _follow_running(rec, ctx, run, counts):
         if not _owned_running(rec, ctx):
             if _kept_new(rec.id, (start, stop)):
                 _note_kept(rec.id, kind, game, run, raw, (start, stop),
-                           why=_late_why(game, run, raw, _listing_of(rec)))
+                           why=_late_why(game, run, raw, _listing_of(rec))
+                           + _later_sentence(raw, game, run, -1 if kind == KIND_SECOND else 0))
                 counts['kept'] += 1
             return
         if _extend(rec.id, kind, start, rec.stop_time, stop, pad, game, run, raw):
@@ -691,7 +780,7 @@ def _why(game, run, raw, listing) -> str:
     if not acts(listed, tsdb, rule, run.now):
         return (f"TheSportsDB's time is used only from {rule.wait_hours} hours before the {game.one}, so it records "
                 "the listing's times until then.")
-    if raw == [listing]:
+    if getattr(raw, 'own', raw) == [listing]:
         if abs(tsdb - listing[0]) <= AGREE:
             return f"TheSportsDB and your guide agree on {clock(tsdb)}, so it records the listing's times."
         return (f"TheSportsDB has the {game.one} at {clock(tsdb)}, too far from the listing's {clock(listing[0])} to be "
@@ -766,7 +855,7 @@ def _move(rec_id, kind, old, new, pad, game, run, raw) -> bool:
     db.session.rollback()
     if listing is None:
         return False
-    why = _why(game, run, raw, listing)
+    why = _why(game, run, raw, listing) + _later_sentence(raw, game, run)
     bump = _collision(rec_id, *new, exclude=rec_id)
     clock = run.clock
 
@@ -796,7 +885,7 @@ def _move(rec_id, kind, old, new, pad, game, run, raw) -> bool:
         if kind == KIND_RECORD:
             rec.sports_window_start, rec.sports_window_stop = new
         add_recording_event(rec_id, RECORDING_SPORTS_RETIMED, detail=f'{why} {sentence}{bump}',
-                            extra=_extra(old, new, pad, game, run, RETIMED_MOVED))
+                            extra={**_extra(old, new, pad, game, run, RETIMED_MOVED), **_later_extra(raw)})
         db.session.commit()
         return True
 
@@ -880,7 +969,7 @@ def _note_kept(rec_id, kind, game, run, raw, want, why=None, whose=None, reason=
     db.session.rollback()
     if listing is None:
         return
-    why = why or _why(game, run, raw, listing)
+    why = why or _why(game, run, raw, listing) + _later_sentence(raw, game, run)
     # A Record recording with no window of ChannelBin's was saved at other times, changed since, or
     # made before ChannelBin kept the window it gave one; the sentence names all three, since a row
     # cannot tell which.
@@ -912,7 +1001,8 @@ def _late_why(game, run, raw, listing) -> str:
     if on is not None and listing[0] is not None and listing[1] is not None:
         # The end the league's answer gives the listing without ESPN: only past it is the end ESPN's.
         base = max(e for _b, e in windows(listing[0], listing[1], listed_start(ev), tsdb_start(ev),
-                                          run.rules.of(game.league.tsdb_id), run.now, late))
+                                          run.rules.of(game.league.tsdb_id), run.now, late,
+                                          matchup=bool(ev.home_team_id or ev.away_team_id)))
         if on > base:
             return _held_on_why(game, run, base)
     if late:
@@ -984,7 +1074,8 @@ def _extend(rec_id, kind, start, old_stop, new_stop, pad, game, run, raw, why=No
     db.session.rollback()
     if listing is None:
         return False
-    why = why or _late_why(game, run, raw, listing)
+    held = -1 if kind == KIND_SECOND else 0
+    why = why or _late_why(game, run, raw, listing) + _later_sentence(raw, game, run, held)
     bump = _collision(rec_id, start, new_stop, exclude=rec_id) + _handoff_ahead(rec_id, new_stop, run)
     clock = run.clock
 
@@ -1015,7 +1106,8 @@ def _extend(rec_id, kind, start, old_stop, new_stop, pad, game, run, raw, why=No
         if kind != KIND_RULE:
             rec.sports_window_stop = new_stop
         add_recording_event(rec_id, RECORDING_SPORTS_RETIMED, detail=f'{why} {sentence}{bump}',
-                            extra=_extra((start, old_stop), (start, new_stop), pad, game, run, RETIMED_EXTENDED))
+                            extra={**_extra((start, old_stop), (start, new_stop), pad, game, run, RETIMED_EXTENDED),
+                                   **_later_extra(raw, held)})
         db.session.commit()
         return True
 

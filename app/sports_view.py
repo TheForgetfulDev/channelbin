@@ -175,6 +175,10 @@ def _game_row(event, rule, now, tz, h24) -> dict:
     notes = []
     if event.postponed:
         notes.append('Postponed')
+    from .sports_times import called_off
+    off = called_off(event)
+    if off:
+        notes.append(f'ESPN says it is {off}')
     # A field event's old start may have been the 00:00 placeholder, which is no time to have moved from.
     if matchup and event.previous_start is not None and event.start_at is not None:
         was_day, was_clock = day_label(event.previous_start, now, tz), format_local(

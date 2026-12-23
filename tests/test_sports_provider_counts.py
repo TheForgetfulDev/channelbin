@@ -113,6 +113,16 @@ class ProviderCountsTests(_Case):
                                           (sports_match.LINE_UNLISTED, '', 1, 1)])
         self.assertEqual(lines['Empty'], [])
 
+    def test_a_match_on_a_listing_split_in_two_is_counted_under_its_source(self):
+        """A joined match ends with the second piece, later than the listing at its start
+        (dev/changelog/2225): it is still a listing in the guide, not an unlisted one."""
+        m = SportsMatch.query.filter_by(event_id=self.events[2].id, rejected_at=None).one()
+        m.program_stop_time += timedelta(minutes=60)
+        db.session.commit()
+        got = {p['name']: [(ln['key'], ln['events']) for ln in p['lines']]
+               for p in sports_match.provider_counts([self.events[2].id])}
+        self.assertEqual(got['Dream'], [(self.shared.id, 1)])
+
     def test_only_the_games_asked_about(self):
         got = {p['name']: p['events'] for p in sports_match.provider_counts([self.events[2].id])}
         self.assertEqual(got, {'Dream': 1, 'Empty': 0, 'Strong': 0})
@@ -160,7 +170,9 @@ class SourcePlanTests(_Case):
             plan = ' | '.join(str(r[-1]) for r in raw.cursor().execute('EXPLAIN QUERY PLAN ' + seen[0][0], seen[0][1]))
         finally:
             raw.close()
-        self.assertIn('ix_epg_entries_provider_channel_stop (provider_channel_id=? AND stop_time=?)', plan)
+        # A range inside the match's own times: a match on a listing a guide split in two ends with
+        # the second piece (dev/changelog/2225).
+        self.assertIn('ix_epg_entries_provider_channel_stop (provider_channel_id=? AND stop_time>? AND stop_time<?)', plan)
         self.assertNotIn('start_stop', plan)
 
 

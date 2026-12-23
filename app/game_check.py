@@ -1569,7 +1569,8 @@ def game_start(event) -> Optional[datetime]:
 def due_events(cfg: dict, now: datetime) -> list:
     """The games whose channels the automatic check should look at now, soonest first: followed
     (a person's or a rule's follow, a team follow narrowing it), starting within
-    channel_testing.game_check.lead_minutes and more than SWEEP_TOO_LATE away, not postponed, not
+    channel_testing.game_check.lead_minutes and more than SWEEP_TOO_LATE away, not called off or dropped
+    by its sources (sports_times.not_checked_why()), not
     checked since its lead began, with no scheduled or running recording (a recorded game is its
     recording's own check, run_game_check), and selected by its league's check_games answer as a
     game nobody records. Empty when checks before a game are off. A fixed handful of queries."""
@@ -1587,7 +1588,8 @@ def due_events(cfg: dict, now: datetime) -> list:
     events = SportsEvent.query.filter(
         or_(SportsEvent.guide_start.between(lo, hi),
             SportsEvent.guide_start.is_(None) & SportsEvent.start_at.between(lo, hi))).all()
-    events = [e for e in events if not e.postponed and (s := game_start(e)) is not None and lo <= s <= hi
+    from .sports_times import not_checked_why
+    events = [e for e in events if not_checked_why(e) is None and (s := game_start(e)) is not None and lo <= s <= hi
               and (e.channel_check_at is None or e.channel_check_at < s - lead)]
     if not events:
         return []
@@ -1639,6 +1641,10 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
     if not opts['enabled']:
         return (f'Checks before a {one} are off in Settings, under Health checks, so nothing checks '
                 f'these channels on its own. Run a health check to check them now.')
+    from .sports_times import not_checked_why
+    off = not_checked_why(event)
+    if off is not None:
+        return (f'Nothing checks these channels on its own: {off}. Run a health check to check them now.')
     rule = rule_for(event, cfg)
     if rule == CHECK_OFF:
         return f'Its league {check_phrase(rule, one, many)} before they start. Run a health check to check them now.'

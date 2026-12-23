@@ -18,7 +18,8 @@ M = timedelta(minutes=1)
 H = timedelta(hours=1)
 SEVEN = datetime(2099, 11, 20, 0, 0)          # 7:00 PM ET, the listing
 TSDB = SEVEN + 75 * M                         # 8:15 PM ET, TheSportsDB
-STOP = SEVEN + 5 * H + 15 * M                 # 12:15 AM ET
+STOP = SEVEN + 3 * H + 15 * M                 # 10:15 PM ET: a listing of the whole game, at the wrong time
+BLOCK_STOP = SEVEN + 5 * H + 15 * M           # 12:15 AM ET: a block that opened early and runs through the game
 NEAR = SEVEN - 9 * H                          # within the 24-hour wait
 
 
@@ -41,8 +42,34 @@ class WindowsTests(unittest.TestCase):
         return st.windows(start, stop, listed, tsdb, rule(go_by, **kw), now)
 
     def test_go_by_thesportsdb_moves_the_listing_and_its_end(self):
-        """Texans at Colts on Nov 18: listed 7:00 PM-12:15 AM, TheSportsDB 8:15 PM."""
+        """A listing of the whole game 75 minutes early: listed 7:00 PM-10:15 PM, TheSportsDB 8:15 PM."""
         self.assertEqual(self.w(st.GO_TSDB), [(TSDB, STOP + 75 * M)])
+
+    def test_a_block_that_opened_early_keeps_its_own_end(self):
+        """Chiefs at Rams: a 7:00 PM-12:15 AM block against TheSportsDB's 8:15 PM ran to 1:30 AM,
+        75 minutes past its own end (dev/docs/BUGS.md 2026-12-23, dev/changelog/2223)."""
+        self.assertEqual(self.w(st.GO_TSDB, stop=BLOCK_STOP), [(TSDB, BLOCK_STOP)])
+        self.assertEqual(self.w(st.GO_BOTH, stop=BLOCK_STOP), [(SEVEN, BLOCK_STOP)])
+        self.assertEqual(self.w(st.GO_GUIDE, stop=BLOCK_STOP), [(SEVEN, BLOCK_STOP)])
+
+    def test_a_race_s_block_still_moves_its_end(self):
+        """A race or a tournament day can run past four hours itself, so its listing an hour early
+        is as likely the whole event: only a game between two teams keeps a block's end."""
+        got = st.windows(SEVEN, BLOCK_STOP, SEVEN, TSDB, rule(st.GO_TSDB), NEAR, matchup=False)
+        self.assertEqual(got, [(TSDB, BLOCK_STOP + 75 * M)])
+        race = event(matchup=False)
+        self.assertEqual(st.event_windows(SEVEN, BLOCK_STOP, race, rule(st.GO_TSDB), NEAR), [(TSDB, BLOCK_STOP + 75 * M)])
+        self.assertEqual(st.event_windows(SEVEN, BLOCK_STOP, event(), rule(st.GO_TSDB), NEAR), [(TSDB, BLOCK_STOP)])
+
+    def test_the_bar_is_four_hours_left_at_thesportsdbs_start(self):
+        just, short = TSDB + st.FULL_AIRING, TSDB + st.FULL_AIRING - M
+        self.assertEqual(self.w(st.GO_TSDB, stop=just), [(TSDB, just)])
+        self.assertEqual(self.w(st.GO_TSDB, stop=short), [(TSDB, short + 75 * M)])
+
+    def test_past_the_limit_cover_both_gives_a_block_one_window_to_its_own_end(self):
+        tsdb = SEVEN + 91 * M
+        got = st.windows(SEVEN, SEVEN + 6 * H, SEVEN, tsdb, rule(st.GO_BOTH), NEAR)
+        self.assertEqual(got, [(SEVEN, SEVEN + 6 * H)])
 
     def test_moved_earlier_the_end_stays_where_it_is_listed(self):
         late = SEVEN + 95 * M
@@ -508,6 +535,18 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(st.Rules().of(4387).go_by, st.GO_GUIDE)
         self.assertEqual(self.client.delete(f'/api/sports/leagues/{self.nba.id}').status_code, 200)
         self.assertTrue(st.Rules().of(4387).uses_default)
+
+
+
+class NotCheckedTests(unittest.TestCase):
+    """Why a game's channels are not health checked ahead of it (dev/changelog/2226)."""
+
+    def test_each_reason_is_named_and_a_game_still_on_has_none(self):
+        self.assertIsNone(st.not_checked_why(event(missing_since=None)))
+        self.assertEqual(st.not_checked_why(event(postponed=True)), 'TheSportsDB marks it postponed')
+        self.assertEqual(st.not_checked_why(event(espn_called_off='canceled')), 'ESPN says it is canceled')
+        self.assertEqual(st.not_checked_why(event(missing_since=SEVEN)),
+                         "TheSportsDB's latest schedule no longer lists it")
 
 
 if __name__ == '__main__':

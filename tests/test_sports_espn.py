@@ -200,7 +200,7 @@ class NoScoreTests(EspnCase):
 
     STORED = {'id', 'source', 'source_id', 'league_id', 'session', 'start_at', 'name', 'home_team_id',
               'away_team_id', 'home_name', 'away_name', 'venue', 'city', 'state', 'state_seen_at', 'raw_status',
-              'networks', 'season_kind', 'first_seen', 'last_seen', 'listed_by', 'missing_since', 'tsdb_event_id', 'tie_kind',
+              'networks', 'season_kind', 'bowl', 'first_seen', 'last_seen', 'listed_by', 'missing_since', 'tsdb_event_id', 'tie_kind',
               'tie_reason', 'on_first_seen', 'on_last_seen'}
 
     def test_the_stored_row_is_the_list_and_carries_no_score(self):
@@ -216,6 +216,36 @@ class NoScoreTests(EspnCase):
         for word in SCORE_WORDS:
             self.assertNotIn(word, row)
         self.assertEqual(json.loads(game.networks), [{'name': 'TSN', 'kind': 'TV', 'market': 'National'}])
+
+
+class BowlNameTests(EspnCase):
+    """The one thing read out of a note: a bowl's name, when the note is nothing else
+    (dev/changelog/2221). Shapes from ESPN's college football answer for 2026-12-26."""
+
+    def note(self, *headlines):
+        return {'notes': [{'type': 'event', 'headline': h} for h in headlines]}
+
+    def test_a_note_that_is_a_bowl_s_name_is_kept(self):
+        for name in ('Bad Boy Mowers Pinstripe Bowl', "Duke's Mayo Bowl", '68 Ventures Bowl', 'Cactus Bowl',
+                     'Sheraton Hawaiʻi Bowl'):
+            self.assertEqual(sports_espn.bowl_name(self.note(name)), name)
+
+    def test_a_note_that_says_anything_more_is_dropped_whole(self):
+        for headline in ('Game 4, series tied 2-2', 'East 1st Round - Game 3 (Series tied 1-1)',
+                         'Pretend Bowl - Series tied 1-1', 'Pretend Bowl (Gulls lead 2-1)',
+                         'CFP Quarterfinal at the Pretend Bowl Game', 'Bowl', '', 'x' * 90 + ' Bowl'):
+            self.assertIsNone(sports_espn.bowl_name(self.note(headline)), headline)
+        for odd in ({}, {'notes': 'Pretend Bowl'}, {'notes': [None, 3, {'headline': 7}]}):
+            self.assertIsNone(sports_espn.bowl_name(odd))
+
+    def test_the_bowl_is_stored_and_a_series_note_never_is(self):
+        self.follow()
+        bowl = matchup(1, KINGS, JETS, '2099-03-03T00:00Z')
+        bowl['competitions'][0]['notes'] = [{'type': 'event', 'headline': 'Pretend Mortgage Harbor Bowl'}]
+        self.answer('20990302', [bowl, matchup(2, JETS, KINGS, '2099-03-03T03:00Z')])
+        self.espn_turns()
+        self.assertEqual(self.game(1).bowl, 'Pretend Mortgage Harbor Bowl')
+        self.assertIsNone(self.game(2).bowl)
 
 
 class QueueTests(EspnCase):
