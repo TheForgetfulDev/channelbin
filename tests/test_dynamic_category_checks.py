@@ -16,6 +16,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import channel_collections as cc  # noqa: E402
+
 from tests.support.seed import make_channel, make_channel_test, make_test_job  # noqa: E402
 from tests.test_dynamic_categories import _Case, USER, PASS  # noqa: E402,F401
 
@@ -135,7 +137,7 @@ class RefreshWithABarTests(_BarCase):
         dc.set_bar(cat_id, True, None, None)
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_UNDER_BAR)
         self.check('Action', ago_minutes=1)
-        out = dc.refresh([cat_id], DYNAMIC_TRIGGER_CHECK)[cat_id]
+        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[cc.of_category(cat_id)]
         self.assertEqual((out.joined, out.left), (1, 0))
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_IN)
         self.assertIn('Action', self.names())
@@ -153,7 +155,7 @@ class RefreshWithABarTests(_BarCase):
         ch = db.session.get(Channel, self.ids['Drama'])
         make_channel_test(ch, status=TEST_STATUS_FAILED, test_ended_at=None)
         db.session.commit()
-        out = dc.refresh([cat_id], DYNAMIC_TRIGGER_CHECK)[cat_id]
+        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[cc.of_category(cat_id)]
         self.assertFalse(out.changed)
         self.assertEqual(set(self.states(cat_id).values()), {DYNAMIC_IN})
         self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
@@ -167,7 +169,7 @@ class RefreshWithABarTests(_BarCase):
         db.session.commit()
         self.ids['Western'], self.ids['Noir'] = new.id, failed.id
         self.check('Noir', TEST_STATUS_FAILED)
-        out = dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)[cat_id]
+        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[cc.of_category(cat_id)]
         self.assertEqual((out.joined, out.waiting, out.under_bar), (0, 1, 1))
         lines = self.lines(cat_id)
         self.assertEqual(len(lines), before + 1)
@@ -198,7 +200,7 @@ class RefreshWithABarTests(_BarCase):
         before = len(self.lines(cat_id))
         since = self.member(cat_id, 'Cinema').state_since
         self.score('Cinema', 39)
-        out = dc.refresh([cat_id])[cat_id]
+        out = cc.refresh([cc.of_category(cat_id)])[cc.of_category(cat_id)]
         self.assertFalse(out.changed)
         member = self.member(cat_id, 'Cinema')
         self.assertEqual((member.reason, member.state_since), ('Score 39, the bar is 60', since))
@@ -214,7 +216,7 @@ class RefreshWithABarTests(_BarCase):
 
     def test_a_left_out_channel_is_judged_and_stays_unsent(self):
         cat_id = self.make()
-        dc.set_left_out(self.member(cat_id, 'Cinema').id, True)
+        cc.set_left_out(self.member(cat_id, 'Cinema').id, True)
         self.check('Cinema')
         dc.set_bar(cat_id, True, None, None)
         member = self.member(cat_id, 'Cinema')
@@ -314,7 +316,7 @@ class CheckJobTests(_BarCase):
         self.check('Cinema', TEST_STATUS_CANCELLED, ago_minutes=1)
         self.assertEqual([c.name for c in check_owner.run_channels(job)], ['Drama', 'Action', 'Cinema'])
         # Left out by the owner: not a target. Checks switched off: listed, and skipped.
-        dc.set_left_out(self.member(cat_id, 'Action').id, True)
+        cc.set_left_out(self.member(cat_id, 'Action').id, True)
         db.session.get(Channel, self.ids['Drama']).test_enabled = False
         db.session.commit()
         job = self.job(cat_id)
@@ -331,7 +333,7 @@ class CheckJobTests(_BarCase):
         dc.set_bar(cat_id, True, None, None)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        dc.refresh([cat_id], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         names = sorted(c.name for c in check_owner.run_channels(self.job(cat_id)))
         self.assertEqual(names, ['Action', 'Cinema'])
 

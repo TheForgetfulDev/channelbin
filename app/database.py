@@ -1996,8 +1996,8 @@ def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> 
     last_rows_of = losing_last_carrier(ids, going)
     forget_items(feed_ids=[feed_id_for_channel(pc) for pc in sorted(last_rows_of)])
     # And its row in every dynamic category, whose id is a feed id of its own
-    # (dynamic_categories.forget_channels(), DESIGN-output-feed.md 17.12).
-    from .dynamic_categories import forget_channels
+    # (channel_collections.forget_channels(), DESIGN-output-feed.md 17.12).
+    from .channel_collections import forget_channels
     forget_channels(ids, last_rows_of=last_rows_of)
     # A sports match is of the provider channel too: a game keeps its matches while another
     # account carries the stream (dev/changelog/2044).
@@ -4042,6 +4042,11 @@ class OnDemandTestJob(db.Model):
     # app/dynamic_categories.py. No reader branches on the owner columns itself:
     # app/check_owner.py answers whose a job is and what it tests.
     output_category_id   = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
+    # The channel collection this check belongs to, in place of a group or a category
+    # (DESIGN-collections.md 8, dev/changelog/2260): one job per collection, enforced by
+    # uq_on_demand_test_jobs_collection below, minted and deleted with the collection by
+    # app/channel_collections.py.
+    collection_id        = db.Column(db.Integer, db.ForeignKey('channel_collections.id'))
     scheduler_job_id     = db.Column(db.String(255))            # APScheduler job ID if SCHEDULED
     profile_id           = db.Column(db.Integer, db.ForeignKey('health_check_profiles.id'))  # None = use global channel_testing.* config
 
@@ -4058,6 +4063,7 @@ class OnDemandTestJob(db.Model):
     __table_args__ = (
         db.Index('uq_on_demand_test_jobs_group', 'group_id', unique=True),
         db.Index('uq_on_demand_test_jobs_output_category', 'output_category_id', unique=True),
+        db.Index('uq_on_demand_test_jobs_collection', 'collection_id', unique=True),
     )
 
 
@@ -5103,7 +5109,7 @@ class OutputLoginItem(db.Model):
 
 
 #: Where a channel a dynamic category's search has matched stands (OutputDynamicMember.state,
-#: DESIGN-output-feed.md 17.2). Written only by dynamic_categories.refresh(); a branch that reads
+#: DESIGN-output-feed.md 17.2). Written only by channel_collections.refresh(); a branch that reads
 #: it names all four.
 DYNAMIC_IN = 'in'                  # matches the search and clears the bar
 DYNAMIC_UNDER_BAR = 'under_bar'    # matches, and its latest measurement is under the bar
@@ -5132,6 +5138,34 @@ DYNAMIC_CHANGE_WAITING = 'waiting'
 DYNAMIC_CHANGE_NO_MATCH = 'no_match'
 DYNAMIC_CHANGE_KINDS = (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,
                         DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH)
+
+
+class ChannelCollection(db.Model):
+    """A channel collection: a named set of channels a person keeps, filled by a saved channel
+    search, by channels and channel groups added by hand, or both, with one health check of its
+    own (DESIGN-collections.md 5, dev/changelog/2260). Its members are output_dynamic_members rows
+    with `collection_id` set. It is never a guide row, has no format and no failover, and
+    nothing records from it. Written only by app/channel_collections.py."""
+    __tablename__ = 'channel_collections'
+    __table_args__ = ({'sqlite_autoincrement': True},)
+    id              = db.Column(db.Integer, primary_key=True)
+    name            = db.Column(db.String(255), nullable=False)
+    # SearchState.to_params(explicit=True) at the channel grain, as a dynamic category stores
+    # its own; NULL for a collection filled only by hand.
+    search_params   = db.Column(db.Text)
+    refreshed_at    = db.Column(db.DateTime)
+    refresh_trigger = db.Column(db.String(16))
+    # Why the last refresh asked for is waiting (admission's words); NULL when none is.
+    refresh_waiting = db.Column(db.String(255))
+    # Why the stored search could not be run at the last refresh; NULL when it ran.
+    refresh_error   = db.Column(db.String(255))
+    created_at      = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # When the channels it holds last changed.
+    changed_at      = db.Column(db.DateTime)
+    # When the collection and its health check are to be deleted, naive UTC; NULL is never. A
+    # person's answer, as ChannelGroup.delete_at is: written only by
+    # channel_collections.set_delete_at().
+    delete_at       = db.Column(db.DateTime)
 
 
 class OutputDynamicCategory(db.Model):
@@ -5170,17 +5204,25 @@ class OutputDynamicMember(db.Model):
     expression (below the class) that is NULL while no account carries the stream. "Is this a
     channel member" is asked of `provider_channel_id`, never of `channel_id`. `state`,
     `reason`, `state_since` and the two matched times are written only by
-    dynamic_categories.refresh(); `left_out_at` and `added_at` are the owner's answers and the
-    refresh never writes them. Deleted only with the last row of its channel, its group or its
-    category."""
+    channel_collections.refresh(); `left_out_at`, `added_at` and `check_off_at` are the owner's
+    answers and the refresh never writes them. The row belongs to a dynamic category or to a
+    channel collection (DESIGN-collections.md 5.1), and is deleted only with the last row of
+    its channel, its group or its owner."""
     __tablename__ = 'output_dynamic_members'
     __table_args__ = (db.UniqueConstraint('category_id', 'provider_channel_id',
                                           name='uq_output_dynamic_member_provider_channel'),
                       db.UniqueConstraint('category_id', 'group_id', name='uq_output_dynamic_member_group'),
+                      db.UniqueConstraint('collection_id', 'provider_channel_id',
+                                          name='uq_collection_member_provider_channel'),
+                      db.UniqueConstraint('collection_id', 'group_id', name='uq_collection_member_group'),
                       db.Index('ix_output_dynamic_members_provider_channel', 'provider_channel_id'),
                       {'sqlite_autoincrement': True})
     id               = db.Column(db.Integer, primary_key=True)
-    category_id      = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    # Whose member this is: a dynamic category's or a channel collection's, exactly one of the
+    # two (DESIGN-collections.md 5.1). Read through channel_collections.owner_of(), never from
+    # the two columns.
+    category_id      = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
+    collection_id    = db.Column(db.Integer, db.ForeignKey('channel_collections.id'))
     provider_channel_id = db.Column(db.Integer)
     group_id         = db.Column(db.Integer)
     state            = db.Column(db.String(16), nullable=False)
@@ -5194,8 +5236,12 @@ class OutputDynamicMember(db.Model):
     # for, so a joined or left line is written once however the change came about. Never read
     # to decide what a player gets, which is `state` and `left_out_at`.
     sent             = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
-    # When the owner added this group by hand; NULL for one the search matched.
+    # When the owner added this channel or group by hand; NULL for one the search matched.
     added_at         = db.Column(db.DateTime)
+    # When the owner switched this member's health check off in its collection; NULL while it
+    # is on. The collection's check lists it and skips it, and it stays a member
+    # (DESIGN-collections.md D11). The owner's answer: the refresh never writes it.
+    check_off_at     = db.Column(db.DateTime)
 
     def __init__(self, **kw):
         # `channel_id` is a read-only view of the provider channel's lead carrier; SQLAlchemy
@@ -5219,9 +5265,12 @@ class OutputCategoryChange(db.Model):
     The counts are what happened then; the rows name each channel. Written only by
     app/dynamic_categories.py."""
     __tablename__ = 'output_category_changes'
-    __table_args__ = (db.Index('ix_output_category_changes_category_at', 'category_id', 'at'),)
+    __table_args__ = (db.Index('ix_output_category_changes_category_at', 'category_id', 'at'),
+                      db.Index('ix_output_category_changes_collection_at', 'collection_id', 'at'))
     id              = db.Column(db.Integer, primary_key=True)
-    category_id     = db.Column(db.Integer, db.ForeignKey('output_categories.id'), nullable=False)
+    # Whose history line this is, as a member row says whose member it is: exactly one is set.
+    category_id     = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
+    collection_id   = db.Column(db.Integer, db.ForeignKey('channel_collections.id'))
     at              = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     trigger         = db.Column(db.String(16), nullable=False)
     trigger_label   = db.Column(db.String(255))

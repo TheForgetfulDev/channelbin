@@ -77,7 +77,7 @@ KIND_LABELS = {
     KIND_EPG_SCAN: 'an EPG similarity scan',
     KIND_SPORTS_MATCH: 'matching sports schedules to the guide',
     KIND_EPG_CHECK: 'comparing EPG sources',
-    KIND_OUTPUT_CATEGORIES: 'refreshing the IPTV output\'s dynamic categories',
+    KIND_OUTPUT_CATEGORIES: 'refreshing channel collections and the IPTV output\'s categories',
     KIND_CHANNEL_DELETE: 'a channel delete',
     KIND_EPG_CHANGE: 'an EPG source change',
 }
@@ -138,7 +138,7 @@ KIND_LABELS = {
 #   work, an encode of about 14 s for four pages at a low priority, and a few reads, so it yields
 #   only to itself: the next run is five minutes away, and two at once would make one clip twice.
 #   Nothing yields to it.
-# - **Output categories** - refreshing the IPTV output's dynamic categories
+# - **Output categories** - refreshing channel collections and the IPTV output's dynamic categories
 #   (app/dynamic_categories.py, DESIGN-output-feed.md 17.6): one channel search per category and
 #   a few writes. It yields to what an auto-record rule check yields to, for the same reasons -
 #   sync (it reads the channel list a sync is rewriting), a rebuild (the index is half-filled),

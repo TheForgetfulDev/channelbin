@@ -618,7 +618,7 @@ def _rewrite_searches(account: Account) -> list:
     Does not commit."""
     from .auto_rules import parse_search as parse_rule
     from .channel_search import DimensionFilter, SearchState, SearchStateError
-    from .dynamic_categories import parse_search as parse_category
+    from .channel_collections import parse_search as parse_category
     others = [str(aid) for (aid,) in db.session.query(Account.id).filter(
         Account.provider_id == account.provider_id, Account.id != account.id).order_by(Account.id)]
     me, said = str(account.id), []
@@ -700,7 +700,7 @@ def _what_searches_find(cfg) -> dict:
     report compares with what they find afterward."""
     from .auto_rules import channels_found
     from .channel_search import SearchContext, SearchStateError, matching_channels
-    from .dynamic_categories import parse_search
+    from .channel_collections import parse_search
     out = {'categories': {}, 'rules': {}}
     ctx = None
     for category_id, params in db.session.query(OutputDynamicCategory.category_id,
@@ -878,7 +878,8 @@ class RowsHandedOn:
             Channel.account_id == account.id, ChannelAvoid.reach == REACH_ONE)]
         names = _category_names()
         said['members_gone'] = [
-            f'{name} ({names.get(cat, "a category")})' for pc, name, cat in db.session.query(
+            f'{name} ({names.get(cat, "a category") if cat is not None else "a channel collection"})'
+            for pc, name, cat in db.session.query(
                 OutputDynamicMember.provider_channel_id, Channel.name,
                 OutputDynamicMember.category_id).join(
                 Channel, Channel.provider_channel_id == OutputDynamicMember.provider_channel_id)
@@ -942,7 +943,7 @@ def _finish(app, conversion_id: int) -> None:
     from .alerts import create_alert
     from .config import load_config
     from .database import DYNAMIC_TRIGGER_SYNC, Alert
-    from .dynamic_categories import queue_refresh_guarded
+    from .channel_collections import queue_refresh_guarded
     from .health_recompute import settle_stream_changes
     from .scheduler import schedule_provider_lineup_refresh
     from .search_index import rebuild_search_indexes

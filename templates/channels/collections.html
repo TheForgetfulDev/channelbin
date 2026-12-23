@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Channel collections - ChannelBin{% endblock %}
+
+{% from "_macros.html" import page_head, page_about, icon_tile %}
+
+{#  The Channel collections list (design/standard.md 3.3, mockup 111, DESIGN-collections.md D10,
+    D18, dev/changelog/2260): one card, a row a collection. Every value comes from
+    channel_collections_view.list_context(); static/js/channel-collections.js finds, filters and
+    sorts the rows that are here and never draws one. #}
+
+{% block content %}
+{% call page_head('Channel collections', lede='Sets of channels to check together.') %}
+  <button class="btn btn-primary" id="coll-new">{{ icon('add') }} New channel collection</button>
+  {% call page_about('Channel collections') %}
+  <p>A channel collection is a set of channels you want to act on together. They do not have to
+    be the same channel.</p>
+  <ul>
+    <li>Every channel collection has a health check, which tests its channels on a schedule or
+      when you press Test. A channel's Health check switch on the collection's page leaves it out
+      of that check without taking it out of the collection.</li>
+    <li>A saved search can keep one filled: channels join and leave as the search finds them.
+      Channels you add by hand stay, and channels you leave out stay out.</li>
+    <li>You fill one from Search: Make a channel collection saves the whole search, and Add to a
+      channel collection adds only the channels you ticked.</li>
+    <li>Nothing records from a channel collection, and it is not a row in the TV Guide. To record
+      from several copies of one channel as one, make a channel group.</li>
+  </ul>
+  {% endcall %}
+{% endcall %}
+
+{% if rows %}
+<div class="stat-row row-4" id="coll-stats">
+  <div class="mtile" data-quick="all" data-tip="Every channel collection you have made.&#10;Click to show them all.">{{ icon_tile('collection', 'violet') }}<div class="m-k">Channel collections</div><div class="m-v">{{ stats.collections }}</div><div class="m-s">{{ stats.by_search }} filled by a search</div></div>
+  <div class="mtile" data-tip="The channels your collections hold right now.&#10;A channel in two channel collections is counted in each.">{{ icon_tile('channel', 'green') }}<div class="m-k">Channels they hold</div><div class="m-v">{{ stats.channels }}</div><div class="m-s">A channel in two is counted in each</div></div>
+  <div class="mtile{% if stats.failed %} warn{% endif %}" data-quick="attn" data-tip="Channels whose latest health check failed, whichever check ran it.&#10;Click to show the channel collections that hold one.">{{ icon_tile('failed', 'amber') }}<div class="m-k">Failed their last check</div><div class="m-v">{{ stats.failed }}</div><div class="m-s">In {{ stats.failing }} channel collection{{ '' if stats.failing == 1 else 's' }}</div></div>
+</div>
+
+<section class="card band-list" id="coll-card">
+  <div class="card-head"><h2>{{ icon_tile('collection', 'violet') }}Channel collections <span class="cnt" id="coll-count">{{ rows | length }}</span></h2></div>
+  <div class="toolbar list-bar">
+    <span class="search-wrap">
+      <input class="search" id="coll-q" type="search" placeholder="Find a channel collection" aria-label="Find a channel collection">
+    </span>
+    <div class="chips" id="coll-quick">
+      {%- for key, label, n in (('all', 'All', stats.collections), ('search', 'Filled by a search', stats.by_search), ('attn', 'Needs attention', stats.failing)) %}
+      <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ n }}</span></button>
+      {%- endfor %}
+    </div>
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="coll-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="coll-sort-menu"></div>
+      </div>
+    </div>
+  </div>
+  <div id="coll-list">
+    {% for c in rows %}
+    {% set checked = c.passed + c.failed %}
+    <div class="band-row" data-coll="{{ c.id }}" data-href="{{ c.url }}" data-name="{{ c.name | lower }}"
+         data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}"
+         data-label="{{ c.name }}"{% if c.job_id %} data-job="{{ c.job_id }}"{% endif %}>
+      <div class="row-lead tip-plain" data-tip="{% if c.by_search %}A channel collection a search fills.&#10;Channels join and leave it as the search finds them.{% else %}A channel collection you fill by hand.{% endif %}">{{ icon_tile('collection', 'violet' if c.by_search else 'blue') }}</div>
+      <div class="row-main">
+        <div class="row-name">{{ c.name }}</div>
+        <div class="row-sub"><span>{{ c.count if c.n else 'No channels yet' }}</span> · <span>{{ 'Filled by a search' if c.by_search else 'Added by hand' }}</span>
+          {%- if c.delete_at %} · <span class="tip-plain" data-tip="Deletes {{ c.delete_at }}.&#10;This channel collection and its health check are deleted then. Its channels stay in ChannelBin.">{{ icon('time') }} Deletes {{ c.delete_at }}</span>{% endif %}</div>
+      </div>
+      <div class="row-check pc-desk">
+        <div class="row-check-line tip-plain" data-tip="Their latest health check.&#10;{{ c.passed }} worked, {{ c.failed }} failed, {{ c.unchecked }} never checked, whichever health check tested each.">
+          {%- if checked %}
+          <span class="stackbar sm">{% if c.passed %}<span class="stackbar-seg pass" style="flex: {{ c.passed }}"></span>{% endif %}{% if c.failed %}<span class="stackbar-seg fail" style="flex: {{ c.failed }}"></span>{% endif %}{% if c.unchecked %}<span class="stackbar-seg untested" style="flex: {{ c.unchecked }}"></span>{% endif %}</span>
+          <span class="row-check-n">{{ c.passed }} work{% if c.failed %} · <b class="text-danger">{{ c.failed }} failed</b>{% endif %}</span>
+          {%- else %}
+          <span class="row-check-n text-muted">Not checked yet</span>
+          {%- endif %}
+        </div>
+        <div class="row-check-when"><span class="grp-when tip-plain" data-check-state="{{ c.check.k }}" data-tip="{{ c.check.word }}.&#10;{{ c.check.tip }}">{{ icon('time') }}<span>{{ c.check.word }}</span></span></div>
+      </div>
+      <div class="row-chips pc-only">
+        <span class="row-chip-n">{{ icon('time') }} {{ c.check.word }}</span>
+        {%- if checked %}<span class="row-chip-n">{{ c.passed }} work{% if c.failed %}, <b class="text-danger">{{ c.failed }} failed</b>{% endif %}</span>{% endif -%}
+      </div>
+      <div class="row-acts">
+        {%- if c.job_id %}
+        <button type="button" class="btn btn-sm pc-desk" data-act="test" aria-label="Test {{ c.name }} now">{{ icon('test') }} Test</button>
+        {%- endif %}
+        <span class="row-menu">
+          <button class="btn btn-sm btn-icon" data-menu aria-label="More for {{ c.name }}">{{ icon('more') }}</button>
+          <div class="menu">
+            <a href="{{ c.url }}">Open</a>
+            <button class="menu-item" data-act="rename">Rename</button>
+            <div class="sep"></div>
+            <a href="{{ c.url }}?tab=settings">Schedule health check</a>
+            {% if c.job_id %}<button class="menu-item" data-act="test">Test now</button>{% endif %}
+            <div class="sep"></div>
+            <button class="menu-item danger" data-act="delete">Delete channel collection</button>
+          </div>
+        </span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="empty-state" id="coll-none" hidden>{{ icon_tile('collection', 'violet') }}<strong>No channel collection matches</strong>
+    <span>Clear the search or the filter to see them all.</span></div>
+</section>
+{% else %}
+<section class="card">
+  <div class="empty-state">{{ icon_tile('collection', 'violet') }}<strong>No channel collections yet</strong>
+    <span>A channel collection is a set of channels you want to act on together, with a health check of its own. Fill one from Search, by saving a whole search or by ticking channels.</span>
+    <a class="btn btn-primary" href="{{ search_url }}">Search {{ icon('forward') }}</a></div>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="coll-boot">{{ {'name_max': name_max, 'api': url_for('channel_collections.collections_list_api')} | tojson }}</script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
+<script src="{{ url_for('static', filename='js/channel-collections.js') }}"></script>
+{% endblock %}

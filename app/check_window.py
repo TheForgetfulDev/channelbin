@@ -153,10 +153,16 @@ def _day_matches(job, day_num: int) -> bool:
 
 
 def _after_groups(job) -> int:
-    """0 for the TV Guide's check and a group's, 1 for a dynamic category's, which the window
-    runs last."""
+    """0 for the TV Guide's check and a group's, 1 for a dynamic category's and a channel
+    collection's, which the window runs last: either can hold thousands of channels, and the
+    checks recordings lean on go first."""
     from . import check_owner
-    return 1 if check_owner.kind(job) == check_owner.OWNER_CATEGORY else 0
+    owner = check_owner.kind(job)
+    if owner in (check_owner.OWNER_CATEGORY, check_owner.OWNER_COLLECTION):
+        return 1
+    if owner in (check_owner.OWNER_GUIDE, check_owner.OWNER_GROUP, check_owner.OWNER_NONE):
+        return 0
+    raise ValueError(f'unknown check owner {owner!r}')
 
 
 def _window_eligible_for_day(occurrence_start_utc: datetime, statuses):

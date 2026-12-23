@@ -810,7 +810,7 @@ def monitored_channel_ids(system_targets=None):
         (channel_groups.check_run_channels - the memberships whose test_enabled is on,
         minus any whose channel-wide Channel.test_enabled is off).
       - a dynamic IPTV output category's job: the channels its search matches that are not
-        left out and have checks switched on (dynamic_categories.check_targets).
+        left out and have checks switched on (channel_collections.check_targets).
     Which of the three a job is comes from check_owner, never from its columns.
 
     Single batched computation - call once and membership-test against the returned set.

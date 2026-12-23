@@ -38,10 +38,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import channel_collections as cc  # noqa: E402
+
 from tests.support.output_feed import FeedCase, feed_cfg  # noqa: E402
 from tests.support import seed  # noqa: E402
 import app.output_feed as feed  # noqa: E402
-from app import db, dynamic_categories as dc, migrations, output_arrangement, pip_channels as pip  # noqa: E402
+from app import db, migrations, output_arrangement, pip_channels as pip  # noqa: E402
 from app.database import (  # noqa: E402
     Channel, ChannelEvent, DYNAMIC_CHANGE_LEFT, DYNAMIC_IN, DYNAMIC_NO_MATCH, FEED_PLAY_ENDED,
     OUTPUT_CATEGORY_MADE, OUTPUT_FEED_SWITCHED, OUTPUT_ITEM_FEED, OutputCategory,
@@ -231,7 +233,7 @@ class DynamicTests(_Case):
         db.session.commit()
         self.assertIsNone(db.session.get(OutputDynamicMember, member_id))
         row = OutputCategoryChangeRow.query.one()
-        self.assertEqual((row.kind, row.name, row.reason), (DYNAMIC_CHANGE_LEFT, 'Beta', dc.REASON_DELETED))
+        self.assertEqual((row.kind, row.name, row.reason), (DYNAMIC_CHANGE_LEFT, 'Beta', cc.REASON_DELETED))
 
     def test_a_delete_in_chunks_still_sees_a_streams_last_rows_go(self):
         """An account's delete tears down a chunk at a time before any row has gone, so each
@@ -253,8 +255,8 @@ class DynamicTests(_Case):
         member_id = m.id
         Channel.query.filter_by(id=self.beta.id).delete()
         db.session.commit()
-        with self.assertLogs('app.dynamic_categories', level='WARNING'):
-            self.assertEqual(dc.sweep_gone(), 1)
+        with self.assertLogs('app.channel_collections', level='WARNING'):
+            self.assertEqual(cc.sweep_gone(), 1)
         db.session.commit()
         self.assertIsNone(db.session.get(OutputDynamicMember, member_id))
 
@@ -264,8 +266,8 @@ class DynamicTests(_Case):
         self.dyn(cat, self.alpha)
         db.session.add(OnDemandTestJob(name='c', output_category_id=cat.id, status=OD_JOB_STATUS_SCHEDULED))
         db.session.commit()
-        self.assertEqual(len(dc.check_jobs_for_channel(self.twin)), 1, 'another account\'s row of it')
-        self.assertEqual(dc.check_jobs_for_channel(self.beta), [])
+        self.assertEqual(len(cc.check_jobs_for_channel(self.twin)), 1, 'another account\'s row of it')
+        self.assertEqual(cc.check_jobs_for_channel(self.beta), [])
 
 
 class PictureTests(_Case):
@@ -336,7 +338,7 @@ class ChangedTests(_Case):
         self.assertIsNone(db.session.get(OutputDynamicMember, going_id))
         self.assertIsNotNone(db.session.get(OutputDynamicMember, kept_id))
         row = OutputCategoryChangeRow.query.one()
-        self.assertEqual((row.kind, row.reason), (DYNAMIC_CHANGE_LEFT, dc.REASON_MERGED))
+        self.assertEqual((row.kind, row.reason), (DYNAMIC_CHANGE_LEFT, cc.REASON_MERGED))
 
     def test_a_merge_the_fold_makes_reaches_the_output_and_the_history_names_the_channel(self):
         """The whole path: two rows that were streams of their own come to share a URL, the
@@ -364,7 +366,7 @@ class ChangedTests(_Case):
         self.assertEqual(db.session.get(OutputDynamicMember, mine[kept_row]).provider_channel_id, kept_pc)
         self.assertEqual({p.main_ref for p in PipChannel.query.all()}, {kept_pc})
         row = OutputCategoryChangeRow.query.one()
-        self.assertEqual((row.kind, row.reason), (DYNAMIC_CHANGE_LEFT, dc.REASON_MERGED))
+        self.assertEqual((row.kind, row.reason), (DYNAMIC_CHANGE_LEFT, cc.REASON_MERGED))
         self.assertIn(row.name, ('Beta', 'Not in the guide'))
 
     def test_nothing_moves_while_the_upgrade_has_not_re_keyed_the_output(self):

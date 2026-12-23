@@ -82,7 +82,7 @@ def update_tag(tag_id):
         # would stop running the moment its tag "disappeared" (DESIGN-autoschedule.md §3.2).
         rename_in_rules('tag', tag.name, values['name'])
         # And an IPTV output category whose search names it (DESIGN-output-feed.md 17.3).
-        from ..dynamic_categories import rename_in_searches
+        from ..channel_collections import rename_in_searches
         rename_in_searches('tag', tag.name, values['name'])
         tag.name = values['name']
         tag.color = values['color']

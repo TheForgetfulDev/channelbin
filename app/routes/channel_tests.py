@@ -548,6 +548,9 @@ def _editable_job_group_or_error(job):
     if owner == check_owner.OWNER_CATEGORY:
         return None, (jsonify({'error': 'This check tests the channels its category\'s search finds. Change '
                                         'the search, or leave a channel out, on the category\'s page'}), 400)
+    if owner == check_owner.OWNER_COLLECTION:
+        return None, (jsonify({'error': 'This check tests the channels its channel collection holds. Add '
+                                        'channels, or leave one out, on the collection\'s page'}), 400)
     if owner == check_owner.OWNER_NONE:
         return None, (jsonify({'error': 'This check has no attached group'}), 409)
     if owner != check_owner.OWNER_GROUP:

@@ -28,6 +28,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import channel_collections as cc  # noqa: E402
+
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
@@ -192,7 +194,7 @@ class SearchFilledTests(_Case):
         and the button that lists its channels."""
         make_channel(Account.query.one(), name='Epic', category_name='Movies', health_score=60)
         db.session.commit()
-        dynamic_categories.refresh([self.films], DYNAMIC_TRIGGER_SYNC, 'the sync of Acct')
+        cc.refresh([cc.of_category(self.films)], DYNAMIC_TRIGGER_SYNC, 'the sync of Acct')
         hist = self.section(self.page(self.films), '<section class="card band-list" data-section="history" id="ct-history">')
         self.assertIn('data-icon="time"', hist)
         row = re.search(r'<li class="act-row hist-row" data-change="\d+">(.*?)</li>', hist, re.S).group(1)

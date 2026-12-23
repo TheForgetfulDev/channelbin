@@ -1,0 +1,279 @@
+"""What the Channel collections list and a collection's page show (DESIGN-collections.md 5,
+D10, D11, D17, D18, dev/changelog/2260; drawn as mockup 111).
+
+Everything here reads. A collection's rows, search, history and check are
+app/channel_collections.py's, and a member's measurements, the history's lines and the Health
+check card are the ones a dynamic category's page shows (app/output_arrangement_view.py), read
+through the same helpers so the two pages cannot say different things about one channel.
+
+Must be called inside a request: the addresses are url_for()'s."""
+
+from flask import url_for
+
+from . import channel_collections, db
+from .channel_collections import of_collection
+from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, TEST_STATUS_COMPLETED,
+                       Account, Channel, ChannelCollection, ChannelGroup, OnDemandTestJob, OutputDynamicMember,
+                       ProviderChannel)
+from .fmt_utils import counted
+from .tz_utils import format_local, get_display_tz, is_24h
+
+#: A member's standing on its collection's page, with its badge and the words under it. Every
+#: branch that reads one names all three.
+STATUS_IN = 'in'
+STATUS_LEFT_OUT = 'leftout'
+STATUS_NO_MATCH = 'nomatch'
+STATUS_WORDS = {
+    STATUS_IN: ('b-ok', 'In it', 'It is in the channel collection.'),
+    STATUS_LEFT_OUT: ('b-neutral', 'Left out', 'Left out by you. It stays out until you put it back.'),
+    STATUS_NO_MATCH: ('b-neutral', 'No longer matches', 'The search no longer finds it.'),
+}
+
+#: The /api/user-prefs key of the Channels table's columns, one layout for every collection.
+COLUMNS_PREF = 'collection_columns'
+
+
+def _status(member) -> tuple:
+    """(STATUS_*, the reason in words) of one member. One the owner left out is Left out
+    whatever its state, and every state is named: a collection has no bar, so a member the
+    engine holds as under a bar or waiting is one nothing here could have written."""
+    if member.left_out_at is not None:
+        return STATUS_LEFT_OUT, STATUS_WORDS[STATUS_LEFT_OUT][2]
+    if member.state == DYNAMIC_NO_MATCH:
+        return STATUS_NO_MATCH, f'{member.reason or "The search no longer finds it"}. It keeps its place here.'
+    if member.state == DYNAMIC_IN:
+        return STATUS_IN, ('You added it by hand, so it stays whatever the search finds.' if member.added_at is not None
+                           else STATUS_WORDS[STATUS_IN][2])
+    if member.state in (DYNAMIC_UNDER_BAR, DYNAMIC_WAITING):
+        raise ValueError(f'collection member {member.id} is held as {member.state!r}, which only a bar writes')
+    raise ValueError(f'unknown dynamic member state {member.state!r}')
+
+
+def _schedule_words(job, ct_cfg: dict, tz, h24) -> dict:
+    """A check's schedule for a list row: a short state, the words for it and its tip."""
+    from .routes.channel_groups import _schedule_ctx
+    if job is None:
+        return {'k': 'none', 'word': 'No health check', 'tip': 'This channel collection has no health check, which should not happen.'}
+    sched = _schedule_ctx(job, ct_cfg)
+    last = format_local(job.completed_at, 'short_datetime', none_value='', tz=tz, h24=h24)
+    ran = f'Last run {last}.' if last else 'It has not run yet.'
+    if sched['mode'] == 'manual':
+        return {'k': 'manual', 'word': 'No schedule', 'tip': f'It runs when you press Test. {ran}'}
+    if job.recurring and job.recur_paused:
+        return {'k': 'paused', 'word': 'Health check paused', 'tip': f'{sched["label"]}. {ran}'}
+    nxt = format_local(job.scheduled_start_time, 'short_datetime', none_value='', tz=tz, h24=h24)
+    return {'k': 'sched', 'word': f'Next {nxt}' if nxt else 'Scheduled', 'tip': f'{sched["label"]}. {ran}'}
+
+
+def list_context(cfg: dict) -> dict:
+    """The Channel collections list: every collection with how many channels it holds, how it
+    is filled, how those channels did in their latest check and when its own check runs next.
+    Four queries, and two more per 900 channels held for their latest checks."""
+    from .test_lookup import latest_finished_tests_by_channel
+    tz, h24 = get_display_tz(), is_24h()
+    ct_cfg = cfg.get('channel_testing', {})
+    colls = ChannelCollection.query.order_by(db.func.lower(ChannelCollection.name), ChannelCollection.id).all()
+    ids = [c.id for c in colls]
+    # One job per collection (uq_on_demand_test_jobs_collection), so the map's key is unique.
+    jobs = {j.collection_id: j for j in OnDemandTestJob.query.filter(OnDemandTestJob.collection_id.isnot(None))}
+    held = {cid: [] for cid in ids}
+    groups = dict.fromkeys(ids, 0)
+    for cid, lead, group_id in (db.session.query(OutputDynamicMember.collection_id, ProviderChannel.lead_channel_id,
+                                                 OutputDynamicMember.group_id)
+                                .outerjoin(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+                                .filter(OutputDynamicMember.collection_id.isnot(None),
+                                        OutputDynamicMember.sent.is_(True))):
+        if cid not in held:
+            continue
+        if group_id is not None:
+            groups[cid] += 1
+        elif lead is not None:
+            held[cid].append(lead)
+    last = latest_finished_tests_by_channel(sorted({i for rows in held.values() for i in rows}))
+    rows = []
+    for coll in colls:
+        mine = held[coll.id]
+        tests = [last[i] for i in mine if i in last]
+        passed = sum(1 for t in tests if t.status == TEST_STATUS_COMPLETED)
+        failed = len(tests) - passed
+        n = len(mine) + groups[coll.id]
+        rows.append({
+            'id': coll.id, 'name': coll.name, 'url': url_for('channel_collections.collection_page', collection_id=coll.id),
+            'n': n, 'count': counted(n, 'channel'), 'by_search': bool(coll.search_params),
+            'passed': passed, 'failed': failed, 'unchecked': len(mine) - len(tests),
+            'delete_at': format_local(coll.delete_at, 'short_datetime', none_value='', tz=tz, h24=h24),
+            'job_id': jobs[coll.id].id if coll.id in jobs else None,
+            'check': _schedule_words(jobs.get(coll.id), ct_cfg, tz, h24),
+        })
+    return {
+        'rows': rows,
+        'stats': {'collections': len(rows), 'by_search': sum(1 for r in rows if r['by_search']),
+                  'channels': sum(r['n'] for r in rows), 'failed': sum(r['failed'] for r in rows),
+                  'failing': sum(1 for r in rows if r['failed'])},
+        'name_max': channel_collections.NAME_MAX,
+        'search_url': url_for('channels.channel_browser'),
+    }
+
+
+def _member_items(coll, ctx: dict) -> list:
+    """Every channel and channel group a collection holds or has held, the ones in it first,
+    then by name. One query for the channels, two per 900 of them for their latest checks, and
+    a fixed number more when it holds a group."""
+    from .channel_collections import serving_channels, unchecked_in_groups
+    from .dynamic_categories import Bar, check_time_words
+    from .output_arrangement_view import _account, _measured
+    from .test_lookup import latest_finished_tests_by_channel
+    owner = of_collection(coll.id)
+    found = (db.session.query(OutputDynamicMember, Channel)
+             .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
+             .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
+             .filter(owner.owns(OutputDynamicMember)).all())
+    group_members = OutputDynamicMember.query.filter(owner.owns(OutputDynamicMember),
+                                                     OutputDynamicMember.group_id.isnot(None)).all()
+    groups, serving, group_off = {}, {}, set()
+    if group_members:
+        group_ids = sorted({m.group_id for m in group_members})
+        serving = serving_channels(group_ids)
+        group_off = unchecked_in_groups(group_ids)
+        groups = dict(db.session.query(ChannelGroup.id, ChannelGroup.name).filter(ChannelGroup.id.in_(group_ids)).all())
+    ids = [ch.id for _m, ch in found] + [ch.id for ch in serving.values() if ch is not None]
+    # No bar: _measured() then names no part of one a channel misses.
+    ctx.update(dyn_bar=Bar(), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
+               dyn_last=latest_finished_tests_by_channel(ids),
+               dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
+    # A channel whose latest check ran on another account's copy of its stream says which.
+    stood_in = {cid: t.channel_id for cid, t in ctx['dyn_last'].items() if t.channel_id != cid}
+    names, others = {}, sorted(set(stood_in.values()))
+    for start in range(0, len(others), 900):
+        names.update(db.session.query(Channel.id, Account.name).join(Account, Account.id == Channel.account_id)
+                     .filter(Channel.id.in_(others[start:start + 900])).all())
+    ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
+    accounts = {a.id: a for a in Account.query.all()}
+    account_views = {}
+
+    def account_of(ch):
+        if ch is None:
+            return None
+        if ch.account_id not in account_views:
+            account_views[ch.account_id] = _account(accounts.get(ch.account_id))
+        return account_views[ch.account_id]
+
+    def item(member, name, url, ch, is_group, checks_off=False):
+        status, why = _status(member)
+        when = member.left_out_at or member.state_since
+        return {
+            'member': member.id, 'name': name, 'url': url, 'is_group': is_group,
+            'kind_label': 'Channel group' if is_group else 'Channel',
+            'status': status, 'why': why, 'account': account_of(ch),
+            # The channel a group is checked through, for the Account cell and Preview.
+            'via': ({'name': ch.name, 'url': ctx['channel_url'](ch.id)} if is_group and ch is not None else None),
+            'channel': ch.id if ch is not None else None,
+            **_measured(member, ch, ctx, checks_off=checks_off),
+            'check_on': member.check_off_at is None, 'by_hand': member.added_at is not None,
+            'since': format_local(when, 'date', none_value='', tz=ctx['tz'], h24=False),
+            'since_sort': when.isoformat() if when is not None else None,
+            'hay': (name or '').lower(),
+        }
+
+    items = [item(member, ch.name, ctx['channel_url'](ch.id), ch, False) for member, ch in found]
+    for member in group_members:
+        if member.group_id not in groups:
+            continue    # deleted under this page: its teardown takes the row
+        ch = serving.get(member.group_id)
+        items.append(item(member, groups[member.group_id],
+                          url_for('channel_groups.group_detail', group_id=member.group_id), ch, True,
+                          checks_off=ch is not None and (member.group_id, ch.id) in group_off))
+    rank = {STATUS_IN: 0, STATUS_LEFT_OUT: 1, STATUS_NO_MATCH: 2}
+    items.sort(key=lambda it: (rank[it['status']], it['hay'], it['member']))
+    return items
+
+
+def _fills(coll, ctx: dict) -> dict:
+    """What fills a collection: its search in words and what it finds now, or that it is filled
+    by hand; how many members were added and left out by hand; how its last refresh went."""
+    from dataclasses import replace
+    from urllib.parse import urlencode
+    from . import auto_rules
+    from .auto_rules_view import _searches
+    from .channel_search import SearchContext, SearchStateError, standing_counts
+    from .output_arrangement_view import _TRIGGER_WORDS
+    base = url_for('channels.channel_browser')
+    fill_url = f'{base}?{urlencode([("coll", str(coll.id))])}'
+    out = {'by_search': bool(coll.search_params), 'lines': None, 'open_url': '', 'edit_url': fill_url,
+           'add_url': fill_url, 'found': None, 'hidden': 0, 'hidden_url': '', 'missing': '', 'shows_members': False,
+           'waiting': coll.refresh_waiting or '', 'error': coll.refresh_error or '',
+           'refreshed': format_local(coll.refreshed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
+           'trigger': _TRIGGER_WORDS.get(coll.refresh_trigger, '')}
+    if not coll.search_params:
+        return out
+    out['open_url'] = f'{base}?{coll.search_params}'
+    try:
+        state = channel_collections.parse_search(coll.search_params)
+    except SearchStateError:
+        return out
+    out['edit_url'] = f'{base}?{urlencode(replace(state, coll=coll.id).to_params(explicit=True))}'
+    described = _searches([coll], ctx['tz'], ctx['h24'], with_gone=True).get(coll.id)
+    out['lines'] = described['lines'] if described else None
+    out['missing'] = auto_rules.missing_names(state, auto_rules.known_names([state]))
+    out['shows_members'] = 'showmembers' in state.standing
+    wide = channel_collections.with_hidden(state)
+    try:
+        # Counted the way refresh() fills a collection: any group stands in for its channels.
+        sctx = SearchContext.build()
+        total = standing_counts(state, sctx)[1]
+        everything = standing_counts(wide, sctx)[1]
+    except SearchStateError:
+        return out
+    out['found'] = total
+    out['hidden'] = max(0, everything - total)
+    out['hidden_url'] = f'{base}?{urlencode(wide.to_params(explicit=True))}'
+    return out
+
+
+def detail_context(collection_id: int, cfg: dict):
+    """A collection's page: its head, its Channels table, its History and its Settings cards
+    (D17). None when the collection is gone."""
+    from .output_arrangement_view import check_view, history_view
+    from .output_feed_view import channel_url_maker
+    from .tz_utils import local_input_value
+    coll = db.session.get(ChannelCollection, collection_id)
+    if coll is None:
+        return None
+    owner = of_collection(coll.id)
+    ctx = {'tz': get_display_tz(), 'h24': is_24h(), 'channel_url': channel_url_maker()}
+    items = _member_items(coll, ctx)
+    check = check_view(channel_collections.check_job(owner), cfg, ctx)
+    held = [it for it in items if it['status'] == STATUS_IN]
+    counts = {
+        'held': len(held), 'left_out': sum(1 for it in items if it['status'] == STATUS_LEFT_OUT),
+        'no_match': sum(1 for it in items if it['status'] == STATUS_NO_MATCH),
+        'by_hand': sum(1 for it in held if it['by_hand']),
+        'check_off': sum(1 for it in held if not it['check_on']),
+        'never': sum(1 for it in held if not it['checked'] and it['check_on'] and not it['checks_off']),
+        'failed': sum(1 for it in held if it['checked'] and not it['checked_ok']),
+    }
+    fills = _fills(coll, ctx)
+    if not items:
+        lead = 'Nothing is in it yet.'
+    else:
+        lead = f"{counted(counts['held'], 'channel')}. " + (
+            'A search fills it: channels join and leave as the search finds them.' if fills['by_search']
+            else 'Filled by hand: it holds the channels you added.')
+    api = url_for('channel_collections.collection_api', collection_id=coll.id)
+    view = {'id': coll.id, 'name': coll.name, 'by_search': fills['by_search'],
+            'delete_at': format_local(coll.delete_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
+            'delete_at_value': local_input_value(coll.delete_at) if coll.delete_at else '',
+            'delete_at_utc': f'{coll.delete_at.isoformat()}Z' if coll.delete_at else ''}
+    boot = {
+        'collection': view, 'items': items, 'counts': counts,
+        'status_words': {k: list(v) for k, v in STATUS_WORDS.items()},
+        'groups': [{'id': gid, 'name': name} for gid, name in channel_collections.addable_groups(owner)],
+        'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles',
+                                         'check_profiles')} if check else None),
+        'columns_pref': COLUMNS_PREF, 'name_max': channel_collections.NAME_MAX,
+        'api': api, 'api_root': url_for('channel_collections.collections_list_api'),
+        'list_url': url_for('channel_collections.collections_page'), 'fill_url': fills['add_url'],
+    }
+    return {'collection': view, 'lead': lead, 'counts': counts, 'fills': fills, 'check': check,
+            'history': history_view(owner, ctx), 'window_label': check['window_label'] if check else '',
+            'has_items': bool(items), 'boot': boot}

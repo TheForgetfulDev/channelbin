@@ -2991,7 +2991,7 @@ def queue_output_categories_refresh(trigger: str, label: str = '', delay_seconds
     _add_job(func=_output_categories_refresh_job, trigger='date', run_date=run_date,
              id=OUTPUT_CATEGORIES_REFRESH_JOB_ID, replace_existing=True, max_instances=2,
              kwargs={'trigger': trigger, 'label': label or '', 'reason': label or None})
-    log.info('IPTV output dynamic categories refresh queued for %s%s', run_date,
+    log.info('Collections and IPTV output categories refresh queued for %s%s', run_date,
              f' ({label})' if label else '')
     return True
 
@@ -3009,9 +3009,9 @@ def note_check_ended() -> bool:
 
 def _output_categories_refresh_job(trigger: str, label: str = '', reason: str = None):
     """The queued refresh. `reason` only names why it was queued, for /jobs. A refusal queues
-    its own retry and records why on each category (dynamic_categories.refresh())."""
+    its own retry and records why on each category (channel_collections.refresh())."""
     with _app.app_context():
-        from .dynamic_categories import refresh
+        from .channel_collections import refresh
         refresh(None, trigger, label)
 
 
@@ -3021,11 +3021,11 @@ def _output_categories_hourly_job():
     ticket when there is no dynamic category."""
     with _app.app_context():
         from .database import DYNAMIC_TRIGGER_HOURLY
-        from .dynamic_categories import refresh
+        from .channel_collections import refresh
         try:
             refresh(None, DYNAMIC_TRIGGER_HOURLY)
         except Exception:
-            log.exception('IPTV output dynamic categories hourly refresh failed')
+            log.exception('Collections and IPTV output categories hourly refresh failed')
 
 
 def schedule_output_categories_refresh(app):
@@ -3082,15 +3082,16 @@ GROUP_DELETE_SWEEP_EVERY = timedelta(minutes=5)
 
 
 def schedule_group_deletes():
-    """Run the delete sweep only while some group has a delete date (dev/changelog/1839): with
-    none there is no job at all. Called at start-up and after anything that sets, clears or
+    """Run the delete sweep only while some group or channel collection has a delete date
+    (dev/changelog/1839, dev/changelog/2260): with none there is no job at all. Called at start-up and after anything that sets, clears or
     deletes one; left alone when already registered, so a save does not push the next pass back.
     A no-op with no scheduler running (a test app)."""
     if _scheduler is None or _app is None:
         return
     with _app.app_context():
-        from .database import ChannelGroup
-        wanted = ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None)).first() is not None
+        from .database import ChannelCollection, ChannelGroup
+        wanted = (ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None)).first() is not None
+                  or ChannelCollection.query.filter(ChannelCollection.delete_at.isnot(None)).first() is not None)
     existing = _scheduler.get_job(GROUP_DELETE_SWEEP_JOB_ID)
     if wanted and existing is None:
         _add_job(func=_group_delete_sweep_job, trigger='interval',
@@ -3101,16 +3102,22 @@ def schedule_group_deletes():
 
 
 def _group_delete_sweep_job():
-    """Delete every group whose delete date has come, or wait or keep it as
-    channel_groups.delete_due_groups() says. Deregisters itself once no group has a date. Not an
-    admission client: each delete is the one a person's Delete makes, one group at a time, not
-    bulk work."""
+    """Delete every group and channel collection whose delete date has come, or wait or keep
+    it as channel_groups.delete_due_groups() and channel_collections.delete_due() say.
+    Deregisters itself once nothing has a date. Not an admission client: each delete is the one
+    a person's Delete makes, one at a time, not bulk work."""
     with _app.app_context():
+        from .channel_collections import delete_due
         from .channel_groups import delete_due_groups
         try:
             delete_due_groups(datetime.utcnow())
         except Exception:
             log.exception('The channel group delete sweep failed; it runs again in %s',
+                          GROUP_DELETE_SWEEP_EVERY)
+        try:
+            delete_due(datetime.utcnow())
+        except Exception:
+            log.exception('The channel collection delete sweep failed; it runs again in %s',
                           GROUP_DELETE_SWEEP_EVERY)
     schedule_group_deletes()
 
@@ -3742,12 +3749,12 @@ def _db_maintenance_sweep():
         log.exception('DB maintenance: host check cleanup failed')
     try:
         with _app.app_context():
-            from .dynamic_categories import prune_history
+            from .channel_collections import prune_history
             pruned = prune_history()
             if pruned:
-                log.info('DB maintenance: %d old lines of IPTV output category history deleted', pruned)
+                log.info('DB maintenance: %d old lines of collection and IPTV output category history deleted', pruned)
     except Exception:
-        log.exception('DB maintenance: IPTV output category history cleanup failed')
+        log.exception('DB maintenance: collection and IPTV output category history cleanup failed')
     try:
         _wal_maintenance(_app)
     except Exception:

@@ -605,7 +605,7 @@ def replace(old, new, options, surface, *, cfg, link=None, health=None):
     # id a player has there keeps playing (DESIGN-output-feed.md 17.4).
     # A member is the stream, so it moves only when `old` was the stream's one row: while
     # another account carries it the member stays, and the category's search decides the rest.
-    from .dynamic_categories import carry_member
+    from .channel_collections import carry_member
     sole = _sole_carrier(old)
     if sole:
         carry_member(old.provider_channel_id, new.provider_channel_id)

@@ -1,10 +1,11 @@
 """Whose a health check is, and what it tests (DESIGN-output-feed.md 17.8, dev/changelog/1871).
 
 An OnDemandTestJob belongs to the TV Guide (`is_system`, exactly one job), to a channel group
-(`group_id`) or to a dynamic category on the IPTV output (`output_category_id`), never two of
-them. Every reader that needs a job's channels, its owner's name or its owner's page asks here,
-so none of them branches on the three columns itself and another kind of owner is one more
-branch in this module.
+(`group_id`), to a dynamic category on the IPTV output (`output_category_id`) or to a channel
+collection (`collection_id`, DESIGN-collections.md 8, dev/changelog/2260), never two of them.
+Every reader that needs a job's channels, its owner's name or its owner's page asks here, so
+none of them branches on the four columns itself and another kind of owner is one more branch
+in this module.
 
 Must be called inside an app context."""
 
@@ -13,7 +14,8 @@ Must be called inside an app context."""
 OWNER_GUIDE = 'guide'
 OWNER_GROUP = 'group'
 OWNER_CATEGORY = 'category'
-#: A job with none of the three set. Nothing makes one; a reader that meets one says so.
+OWNER_COLLECTION = 'collection'
+#: A job with none of the four set. Nothing makes one; a reader that meets one says so.
 OWNER_NONE = 'none'
 
 #: The page of the TV Guide's check (routes/channels.py::channels_health_checks_guide).
@@ -28,7 +30,23 @@ def kind(job) -> str:
         return OWNER_GROUP
     if job.output_category_id is not None:
         return OWNER_CATEGORY
+    if job.collection_id is not None:
+        return OWNER_COLLECTION
     return OWNER_NONE
+
+
+def _set_of(job):
+    """The membership engine's owner (channel_collections.Owner) for a category's or a
+    collection's check, None for any other: the one place the two columns become one."""
+    from .channel_collections import of_category, of_collection
+    owner = kind(job)
+    if owner == OWNER_CATEGORY:
+        return of_category(job.output_category_id)
+    if owner == OWNER_COLLECTION:
+        return of_collection(job.collection_id)
+    if owner not in (OWNER_GUIDE, OWNER_GROUP, OWNER_NONE):
+        raise ValueError(f'unknown check owner {owner!r}')
+    return None
 
 
 def guide_job():
@@ -42,8 +60,8 @@ def target_lists(job) -> tuple:
     """(the channels `job` lists, in the order a run takes them; the ids among them a run
     skips). The TV Guide's are worked out now from the guide
     (channel_groups.guide_check_targets()); a group's are its members
-    (channel_groups.check_target_channels()); a category's are worked out now from what its
-    search matches (dynamic_categories.check_targets())."""
+    (channel_groups.check_target_channels()); a category's and a channel collection's are
+    worked out now from what the set holds (channel_collections.check_targets())."""
     owner = kind(job)
     if owner == OWNER_GUIDE:
         from .channel_groups import guide_check_targets
@@ -51,9 +69,9 @@ def target_lists(job) -> tuple:
     if owner == OWNER_GROUP:
         from .channel_groups import check_target_channels
         return check_target_channels(job.group)
-    if owner == OWNER_CATEGORY:
-        from .dynamic_categories import check_targets
-        return check_targets(job.output_category_id)
+    if owner in (OWNER_CATEGORY, OWNER_COLLECTION):
+        from .channel_collections import check_targets
+        return check_targets(_set_of(job))
     if owner != OWNER_NONE:
         raise ValueError(f'unknown check owner {owner!r}')
     return [], set()
@@ -66,23 +84,29 @@ def run_channels(job) -> list:
 
 
 def run_ids(job) -> list:
-    """The ids of the channels a run of `job` tests, in no order. A category's is one query of
-    ids: the monitored set asks this on a search's path, and a category can hold thousands."""
-    if kind(job) == OWNER_CATEGORY:
-        from .dynamic_categories import check_target_ids
-        return check_target_ids(job.output_category_id)
+    """The ids of the channels a run of `job` tests, in no order. A category's and a
+    collection's is one query of ids: the monitored set asks this on a search's path, and
+    either can hold thousands."""
+    owner = kind(job)
+    if owner in (OWNER_CATEGORY, OWNER_COLLECTION):
+        from .channel_collections import check_target_ids
+        return check_target_ids(_set_of(job))
+    if owner not in (OWNER_GUIDE, OWNER_GROUP, OWNER_NONE):
+        raise ValueError(f'unknown check owner {owner!r}')
     return [ch.id for ch in run_channels(job)]
 
 
 def run_count(job) -> int:
     """How many tests a run of `job` makes, for an estimate: one for each provider stream
     among its channels, however many accounts' rows of it the check lists
-    (app/stream_tests.py, dev/changelog/1884). A category's is one count query, since it can
-    hold thousands of channels and nothing here needs their rows."""
+    (app/stream_tests.py, dev/changelog/1884). A category's and a collection's is one count
+    query, since either can hold thousands of channels and nothing here needs their rows."""
     owner = kind(job)
-    if owner == OWNER_CATEGORY:
-        from .dynamic_categories import check_target_count
-        return check_target_count(job.output_category_id)
+    if owner in (OWNER_CATEGORY, OWNER_COLLECTION):
+        from .channel_collections import check_target_count
+        return check_target_count(_set_of(job))
+    if owner not in (OWNER_GUIDE, OWNER_GROUP, OWNER_NONE):
+        raise ValueError(f'unknown check owner {owner!r}')
     from .duplicate_streams import stream_keys
     from .test_lookup import stream_total
     ids = [ch.id for ch in run_channels(job)]
@@ -103,6 +127,9 @@ def owner_name(job) -> str:
         from .output_arrangement import category_name
         cat = db.session.get(OutputCategory, job.output_category_id)
         return category_name(cat) if cat is not None else ''
+    if owner == OWNER_COLLECTION:
+        from .channel_collections import owner_name as set_name
+        return set_name(_set_of(job))
     if owner != OWNER_NONE:
         raise ValueError(f'unknown check owner {owner!r}')
     return ''
@@ -121,6 +148,8 @@ def page(job):
         return f'/channel-groups/{job.group_id}'
     if owner == OWNER_CATEGORY:
         return f'/iptv-output/arrange/{job.output_category_id}'
+    if owner == OWNER_COLLECTION:
+        return f'/channel-collections/{job.collection_id}'
     if owner != OWNER_NONE:
         raise ValueError(f'unknown check owner {owner!r}')
     return None
@@ -129,7 +158,11 @@ def page(job):
 def touch(job) -> None:
     """Note on the owner that its check's settings changed, without committing: a group's
     "Updated" date moves (channel_groups.touch_group()); a category keeps no such date for its
-    check, since its "Date changed" is about its channels, and the TV Guide keeps none."""
-    if kind(job) == OWNER_GROUP:
+    check, since its "Date changed" is about its channels, and neither does a channel
+    collection; the TV Guide keeps none."""
+    owner = kind(job)
+    if owner == OWNER_GROUP:
         from .channel_groups import touch_group
         touch_group(job.group)
+    elif owner not in (OWNER_GUIDE, OWNER_CATEGORY, OWNER_COLLECTION, OWNER_NONE):
+        raise ValueError(f'unknown check owner {owner!r}')

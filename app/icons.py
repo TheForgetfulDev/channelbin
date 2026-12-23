@@ -26,6 +26,7 @@ ICONS = {
     'airings': 'calendar-search',
     'channel': 'television',
     'group': 'link-variant',
+    'collection': 'folder-multiple-outline',     # a channel collection (dev/changelog/2260)
     'recordings': 'filmstrip-box-multiple',
 
     # Controls.
