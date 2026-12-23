@@ -57,6 +57,13 @@ _DISMISSING_FUNCTIONS = {
     'dismiss_open_alerts_for_recording': 1,
 }
 
+#: function name -> which positional argument is a tuple literal of alert types, each of
+#: which the function clears: settle_dated_alert() keeps one alert standing for a row's
+#: date and clears every other open one of the types it is handed (dev/changelog/2242).
+_DISMISSING_TUPLE_FUNCTIONS = {
+    'settle_dated_alert': 0,
+}
+
 #: app/routes/alerts.py is the USER dismissing a row by hand, which is the opposite of the
 #: app clearing a condition it can still see, so its two routes are not clearing paths.
 #:
@@ -104,6 +111,14 @@ def _types_from_dismiss_calls(tree, aliases):
             continue
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', None)
+        tuple_index = _DISMISSING_TUPLE_FUNCTIONS.get(name)
+        if tuple_index is not None and len(node.args) > tuple_index and isinstance(
+                node.args[tuple_index], ast.Tuple):
+            for element in node.args[tuple_index].elts:
+                resolved = _resolve(element, aliases)
+                if resolved:
+                    found.append((resolved, node.lineno))
+            continue
         index = _DISMISSING_FUNCTIONS.get(name)
         if index is None:
             continue
@@ -210,7 +225,7 @@ class SelfClearingFlagMatchesTheCodeTests(unittest.TestCase):
         self.assertIn('NOTIFICATION_SERVICE_SEND_FAILED', self.sites)  # aliased import
         self.assertIn('CONVERSION_FAILED', self.sites)            # type in argument 2
         self.assertIn('RECORDING_CHANNEL_FAILING', self.sites)    # hand-rolled dismisser
-        self.assertIn('ACCOUNT_EXPIRING', self.sites)             # through mark_cleared()
+        self.assertIn('ACCOUNT_EXPIRING', self.sites)             # a tuple of types
 
 
 class SelfClearingMembershipTests(unittest.TestCase):

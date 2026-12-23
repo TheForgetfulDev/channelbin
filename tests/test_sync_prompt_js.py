@@ -121,6 +121,15 @@ class SyncPromptTests(unittest.TestCase):
         self.assertEqual(calls[1]['body']['force'], True)
         self.assertEqual(calls[1]['body']['restart_schedule'], False)
 
+    def test_a_refused_sync_can_wait_in_line(self):
+        """dev/changelog/2243: the third answer to "Something else is already running" asks
+        the server to queue the sync, and never forces it."""
+        calls = self.obs['conflict_wait']['calls']
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((calls[1]['url'], calls[1]['method'], calls[1]['body']),
+                         ('/api/accounts/7/sync/queue', 'POST', None))
+        self.assertEqual(self.obs['conflict_wait']['modals_left'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

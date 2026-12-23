@@ -2295,6 +2295,11 @@ class Account(db.Model):
     # never backfilled for syncs that ran before this existed.
     provider_status       = db.Column(db.String(32))    # user_info.status, e.g. "Active"
     provider_exp_date     = db.Column(db.DateTime)       # user_info.exp_date, epoch -> naive UTC
+    #: The person's: the day this IPTV subscription ends, in the display timezone, used in
+    #: place of the provider's date while set (a reseller that reports a wrong date or none,
+    #: an M3U account, which reports nothing). Never written by a sync (participation-switch
+    #: rule); read only through account_expiry.account_end() (dev/changelog/2240).
+    exp_date_override     = db.Column(db.Date)
     provider_is_trial     = db.Column(db.Boolean)        # user_info.is_trial
     provider_max_connections     = db.Column(db.Integer)  # user_info.max_connections
     # A snapshot of user_info.active_cons as of the last sync - not live.
@@ -2886,6 +2891,18 @@ class Login(db.Model):
     max_connections     = db.Column(db.Integer)
     last_refused_at     = db.Column(db.DateTime)   # naive UTC
     last_refused_detail = db.Column(db.String(255))
+    #: The person's end date for this login, as Account.exp_date_override; set in the
+    #: login's Edit dialog and written only by account_links.update_login().
+    exp_date_override   = db.Column(db.Date)
+    #: What the provider said about a login typed by hand, asked once per sync of its home
+    #: account (accounts.read_login_subscriptions(), dev/changelog/2241). `provider_read_at`
+    #: is the last time it was asked, `provider_read_error` why the last ask gave no answer
+    #: (cleared by one that did); the date and status keep what the last good answer said.
+    #: A login that is an Xtream account's own is never asked: that account's sync reads it.
+    provider_exp_date   = db.Column(db.DateTime)   # naive UTC
+    provider_status     = db.Column(db.String(32))
+    provider_read_at    = db.Column(db.DateTime)   # naive UTC
+    provider_read_error = db.Column(db.String(255))
     created_at          = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     updated_at          = db.Column(db.DateTime, nullable=False, default=datetime.utcnow,
                                     onupdate=datetime.utcnow)
@@ -2928,8 +2945,11 @@ class LoginHost(db.Model):
     carry", and a login's host is never stored on a URL.
 
     The list is the user's and only `app/account_links.py` adds, removes or switches a row
-    (CLAUDE.md, participation-switch rule); no sync and no migration writes one. `enabled`
-    is per login, not per account holding it. `is_active` / `activated_at` are state the app
+    (CLAUDE.md, participation-switch rule); no migration writes one, and a sync does one
+    thing: when the playlist's host changes, a row naming the old playlist host is renamed to
+    the new one, or hands it the active role (`_follow_playlist_host()`, dev/changelog/2237).
+    It never adds, removes or switches a row. `enabled` is per login, not per account holding
+    it. `is_active` / `activated_at` are state the app
     writes (the roll, Make active, a switch handing the role on), at most one active per
     login, always one that is on unless every host on the login is off.
     """

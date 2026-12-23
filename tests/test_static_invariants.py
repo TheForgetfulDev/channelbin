@@ -1803,8 +1803,9 @@ class EpgKeyWriteBypassTests(unittest.TestCase):
 
 class LoginHostWriteBypassTests(unittest.TestCase):
     """A login's own host list (`login_hosts`, DESIGN-account-providers.md §14.3,
-    dev/changelog/1778) is written by `app/account_links.py` and by nothing else: no sync, no
-    migration and no other module adds, removes or switches a row. Unlike `account_hosts`,
+    dev/changelog/1778) is written by `app/account_links.py` and by nothing else: no
+    migration and no other module adds, removes or switches a row, and a sync reaches it only
+    through that module's rename of the old playlist host (dev/changelog/2237). Unlike `account_hosts`,
     `is_active` is in the pattern too - the module hands the active role on with every switch
     and removal, and a second writer is how a login ends up with two active hosts or none.
     app/ only. Escape hatch: `# login-host-write-ok: <reason>`."""

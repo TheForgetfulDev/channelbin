@@ -121,6 +121,192 @@ class OneAtATimeTests(_QueueCase):
         self.assertEqual(sync_queue.status()['done'], 1)
 
 
+class OneAccountInLineTests(_QueueCase):
+    """"Run when it's done": one account put in line behind what is running, and taken out
+    again (dev/changelog/2243)."""
+
+    def _post(self, account_id, method='post'):
+        return getattr(self.t.app.test_client(), method)(f'/api/accounts/{account_id}/sync/queue')
+
+    def test_with_nothing_queued_it_becomes_a_line_of_its_own_that_waits(self):
+        ticket = admission.try_start(admission.KIND_SYNC, 'One')
+        self.addCleanup(admission.release, ticket)
+        real, delays = sync_queue._arm, []
+
+        def _later(pending, total, queued_at, override, delay_seconds, added=None):
+            # Stored, not fired: the test runs the step itself.
+            delays.append(delay_seconds)
+            real(pending, total, queued_at, override, 3600, added)
+        with mock.patch.object(sync_queue, '_arm', side_effect=_later):
+            r = self._post(self.ids[1])
+        self.assertEqual(r.status_code, 200, r.get_json())
+        self.assertIn('"Two" is queued', r.get_json()['message'])
+        self.assertEqual(delays, [sync_queue.START_SECONDS], 'it looks almost at once')
+        self.assertEqual(_job().kwargs['pending'], [self.ids[1]])
+        # Its step finds the other sync still running: it holds, keeping the account.
+        self._step_stored()
+        self.assertEqual(self.synced, [])
+        self.assertEqual(_job().kwargs['pending'], [self.ids[1]])
+        self.assertIn('already running', sync_queue.status()['waiting'])
+        admission.release(ticket)
+        self._step_stored()
+        self.assertEqual(self.synced, [self.ids[1]])
+        self.assertIsNone(sync_queue.status())
+
+    def _step_stored(self):
+        kwargs = dict(_job().kwargs)
+        sched.remove_job_if_exists(sync_queue.JOB_ID)
+        sync_queue.run_step(**kwargs)
+        db.session.remove()
+
+    def test_the_same_account_twice_is_one_entry(self):
+        sync_queue._arm([self.ids[0]], 1, self.queued_at, False, 3600)
+        self._post(self.ids[1])
+        again = self._post(self.ids[1])
+        self.assertEqual(again.status_code, 200)
+        self.assertIn('already queued', again.get_json()['message'])
+        self.assertEqual(_job().kwargs['pending'], self.ids[:2])
+        self.assertEqual(_job().kwargs['total'], 2)
+
+    def test_joining_a_line_keeps_when_it_fires(self):
+        sync_queue._arm([self.ids[0]], 1, self.queued_at, False, 3600)
+        before = _job().next_run_time
+        self._post(self.ids[2])
+        self.assertLess(abs((_job().next_run_time - before).total_seconds()), 5)
+
+    def test_an_account_added_while_another_syncs_gets_its_turn(self):
+        """The step's own list was read before the account joined; the stored line is what
+        it re-arms from, so the newcomer is not written over."""
+        def _join_mid_sync(account_id, *a, **k):
+            self.synced.append(account_id)
+            with self.t.app.app_context():
+                self.assertEqual(self._post(self.ids[2]).status_code, 200)
+        with mock.patch('app.accounts._do_sync', side_effect=_join_mid_sync):
+            self._step(pending=[self.ids[0]])
+        self.assertEqual(_job().kwargs['pending'], [self.ids[2]])
+        self._step_stored()
+        self.assertEqual(self.synced, [self.ids[0], self.ids[2]])
+
+    def test_an_account_taken_out_while_another_syncs_stays_out(self):
+        def _leave_mid_sync(account_id, *a, **k):
+            self.synced.append(account_id)
+            with self.t.app.app_context():
+                self.assertEqual(self._post(self.ids[1], 'delete').status_code, 200)
+        with mock.patch('app.accounts._do_sync', side_effect=_leave_mid_sync):
+            self._step()
+        self.assertEqual(_job().kwargs['pending'], [self.ids[2]])
+
+    def test_an_account_that_synced_before_it_joined_still_syncs(self):
+        """The queue's own start is no measure for an account that joined later."""
+        long_ago = self.queued_at - timedelta(hours=2)
+        sync_queue._arm([self.ids[0]], 1, long_ago, False, 3600)
+        db.session.get(Account, self.ids[1]).last_sync_at = self.queued_at - timedelta(hours=1)
+        db.session.commit()
+        self._post(self.ids[1])
+        self._step_stored()
+        self._step_stored()
+        self.assertEqual(self.synced, self.ids[:2])
+
+    def test_taking_the_last_one_out_ends_the_line(self):
+        sync_queue._arm([self.ids[0]], 1, self.queued_at, False, 3600)
+        r = self._post(self.ids[0], 'delete')
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(_job())
+        self.assertIsNone(sync_queue.status())
+        self.assertEqual(self._post(self.ids[0], 'delete').status_code, 409)
+
+    def test_a_failed_sync_ahead_does_not_drop_the_one_behind(self):
+        sync_queue._arm(self.ids[:2], 2, self.queued_at, False, 3600)
+        with mock.patch('app.accounts.sync_account', side_effect=RuntimeError('provider down')):
+            self._step_stored()
+        self.assertEqual(_job().kwargs['pending'], [self.ids[1]])
+
+    def test_the_line_is_stored_while_an_account_syncs(self):
+        """A restart mid-sync still owes the account syncing and the ones behind it."""
+        seen = {}
+
+        def _look(account_id, *a, **k):
+            seen['pending'] = list(_job().kwargs['pending'])
+        with mock.patch('app.accounts._do_sync', side_effect=_look):
+            self._step(pending=self.ids[:2])
+        self.assertEqual(seen['pending'], self.ids[:2])
+
+    def test_a_sync_longer_than_the_resume_delay_keeps_the_line(self):
+        """The job armed while an account syncs fires after RESUME_AFTER_SECONDS; with the
+        sync still running the scheduler drops that one-shot. The line is still owed."""
+        def _outlast_the_resume_job(account_id, *a, **k):
+            self.synced.append(account_id)
+            sched.remove_job_if_exists(sync_queue.JOB_ID)
+        with mock.patch('app.accounts._do_sync', side_effect=_outlast_the_resume_job):
+            self._step()
+        self.assertEqual(_job().kwargs['pending'], self.ids[1:])
+
+    def test_a_job_removed_between_steps_is_gone(self):
+        """The memory of the line is for a running step only: a queue's job removed from
+        the Jobs page while it waits is not brought back."""
+        self._step()
+        sched.remove_job_if_exists(sync_queue.JOB_ID)
+        self.assertIsNone(sync_queue.status())
+
+    def test_an_account_queued_after_stop_while_another_syncs_still_syncs(self):
+        def _stop_then_queue(account_id, *a, **k):
+            self.synced.append(account_id)
+            with self.t.app.app_context():
+                sync_queue.stop()
+                self.assertEqual(self._post(self.ids[2]).status_code, 200)
+        with mock.patch('app.accounts._do_sync', side_effect=_stop_then_queue):
+            self._step()
+        self.assertEqual(_job().kwargs['pending'], [self.ids[2]], 'the stop dropped Two only')
+        self._step_stored()
+        self.assertEqual(self.synced, [self.ids[0], self.ids[2]])
+
+    def test_the_account_about_to_sync_cannot_be_taken_out(self):
+        def _try_to_leave(account_id, *a, **k):
+            self.synced.append(account_id)
+            with self.t.app.app_context():
+                r = self._post(account_id, 'delete')
+                self.assertEqual(r.status_code, 409)
+                self.assertIn('is syncing now', r.get_json()['error'])
+        with mock.patch('app.accounts._do_sync', side_effect=_try_to_leave):
+            self._step(pending=[self.ids[0]])
+        self.assertEqual(self.synced, [self.ids[0]])
+
+    def test_the_rows_say_who_waits_behind_whom(self):
+        sync_queue._arm(self.ids[1:], 3, self.queued_at, False, 3600)
+        sync_queue._set_state(current=self.ids[0], total=3)
+        self.addCleanup(sync_queue.reset_for_tests)
+        html = self.t.app.test_client().get('/accounts').get_data(as_text=True)
+        self.assertIn('<span data-queued-sync>Queued to sync after One</span>', html)
+        self.assertIn('Queued to sync after One and Two', html)
+        self.assertIn('data-act="unqueue-sync"', html)
+        page = self.t.app.test_client().get(f'/accounts/{self.ids[2]}').get_data(as_text=True)
+        self.assertIn('id="acct-queued"', page)
+        self.assertIn('Take it out of the line', page)
+
+    def test_the_signature_moves_with_the_line(self):
+        from app.accounts import sync_signature
+        before = sync_signature()
+        self._post(self.ids[1])
+        queued = sync_signature()
+        self.assertNotEqual(before, queued)
+        self._post(self.ids[1], 'delete')
+        self.assertNotEqual(queued, sync_signature())
+
+    def test_the_jobs_page_refusal_names_where_to_queue(self):
+        ticket = admission.try_start(admission.KIND_SYNC, 'One')
+        self.addCleanup(admission.release, ticket)
+        sched.schedule_account_sync(self.t.app, self.ids[1])
+        r = self.t.app.test_client().post(f'/api/jobs/account_sync_{self.ids[1]}/run-now')
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.get_json()['queue_url'], f'/api/accounts/{self.ids[1]}/sync/queue')
+
+    def test_a_dead_scheduler_is_said(self):
+        with mock.patch('app.scheduler.scheduler_is_live', return_value=False):
+            r = self._post(self.ids[0])
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('scheduler is not running', r.get_json()['error'])
+
+
 class YieldingTests(_QueueCase):
 
     def _hold_ticket(self, kind):

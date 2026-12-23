@@ -165,7 +165,7 @@ class AlertTests(_Fixture):
         self.assertEqual(set(alerts), {EXPIRING})
         a = alerts[EXPIRING]
         self.assertEqual(a.severity, 'INFO')
-        self.assertEqual(a.source, f'epg-source:{self.sid}:expiring')
+        self.assertEqual(a.source, f'epg-source:{self.sid}:expiring:2026-12-05')
         self.assertIn('"Paid"', a.title)
         self.assertIn('Dec 5, 2026', a.title)
         self.assertIn('Alpha', a.body)
@@ -201,13 +201,51 @@ class AlertTests(_Fixture):
         self.assertEqual((alerts[EXPIRED].created_at, alerts[EXPIRED].read_at),
                          (created, read_at))
 
-    def test_a_new_date_rewrites_the_standing_row(self):
+    def test_a_new_date_is_a_new_alert_and_the_old_one_is_cleared(self):
         self._set(expires_on=date(2026, 12, 5))
         update_source_expiry_alerts(self.sid, TODAY)
         self._set(expires_on=date(2026, 12, 6))
         update_source_expiry_alerts(self.sid, TODAY)
         self.assertIn('Dec 6, 2026', self._open()[EXPIRING].title)
+        self.assertEqual(self._cleared_by_app(), [EXPIRING])
+
+    def test_a_persons_dismiss_holds_for_that_date(self):
+        """dev/docs/BUGS.md 2026-12-23 09:34: the hourly check looked only for an open row,
+        so a dismissed alert came back unread within the hour, every hour."""
+        self._set(expires_on=date(2026, 12, 5))
+        update_source_expiry_alerts(self.sid, TODAY)
+        a = self._open()[EXPIRING]
+        a.dismissed_at = datetime(2026, 12, 1, 9, 0)
+        db.session.commit()
+        for _hour in range(3):
+            update_source_expiry_alerts(self.sid, TODAY)
+        self.assertEqual(self._open(), {})
         self.assertEqual(Alert.query.filter_by(alert_type=EXPIRING).count(), 1)
+        # The day itself is a different alert, and a moved date a new question.
+        update_source_expiry_alerts(self.sid, date(2026, 12, 5))
+        self.assertEqual(set(self._open()), {EXPIRED})
+        self._set(expires_on=date(2026, 12, 6))
+        update_source_expiry_alerts(self.sid, TODAY)
+        self.assertEqual(set(self._open()), {EXPIRING})
+
+    def test_a_dismissed_expired_alert_stays_dismissed(self):
+        self._set(expires_on=TODAY)
+        update_source_expiry_alerts(self.sid, TODAY)
+        self._open()[EXPIRED].dismissed_at = datetime(2026, 12, 1, 9, 0)
+        db.session.commit()
+        update_source_expiry_alerts(self.sid, TODAY + timedelta(days=1))
+        self.assertEqual(self._open(), {})
+
+    def test_an_alert_raised_before_the_key_carried_the_date_is_replaced_once(self):
+        self._set(expires_on=date(2026, 12, 5))
+        db.session.add(Alert(alert_type=EXPIRING, severity='INFO', title='old',
+                             source=f'epg-source:{self.sid}:expiring'))
+        db.session.commit()
+        update_source_expiry_alerts(self.sid, TODAY)
+        update_source_expiry_alerts(self.sid, TODAY)
+        self.assertEqual(self._open()[EXPIRING].source,
+                         f'epg-source:{self.sid}:expiring:2026-12-05')
+        self.assertEqual(Alert.query.filter_by(alert_type=EXPIRING).count(), 2)
 
     def test_moving_the_date_on_clears_it(self):
         self._set(expires_on=TODAY)
@@ -346,7 +384,8 @@ class RouteTests(_Fixture):
         new_id = r.get_json()['source_id']
         db.session.expire_all()
         self.assertEqual(db.session.get(EpgSource, new_id).expires_on, past)
-        self.assertEqual(self._open()[EXPIRED].source, f'epg-source:{new_id}:expired')
+        self.assertEqual(self._open()[EXPIRED].source,
+                         f'epg-source:{new_id}:expired:{past.isoformat()}')
 
     def test_the_account_page_shows_the_line(self):
         self._set(expires_on=date.today() - timedelta(days=3))

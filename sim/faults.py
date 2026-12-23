@@ -1139,8 +1139,9 @@ _KINDS = (
           'and 214 repeats on two accounts',
           'stream ids listed twice in one playlist, the copy in another category and URL '
           'spelling', {'count': (6, _count(1))}, apply=_model_duplicate_ids),
-    _kind('url_drift', SCOPE_PANEL, LAYER_MODEL, _ROWS, ASSUMED,
-          'DESIGN-url-drift.md; neither install\'s retained events hold a provider-side change',
+    _kind('url_drift', SCOPE_PANEL, LAYER_MODEL, _ROWS, OBSERVED,
+          'dev/changelog/2237; a renewed account\'s playlist came back on a new host with a '
+          'new username (2026-12-19)',
           'every stream URL moves to another host, or carries new credentials',
           {'to': ('host', _choice('host', 'credentials'))}, apply=_model_url_drift),
     _kind('category_change', SCOPE_PANEL, LAYER_MODEL, (EP_CATEGORIES,) + _ROWS, MEASURED,

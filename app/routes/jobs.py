@@ -12,7 +12,7 @@ import subprocess
 import threading
 from datetime import datetime, timedelta
 
-from flask import Blueprint, render_template, jsonify, current_app, request
+from flask import Blueprint, render_template, jsonify, current_app, request, url_for
 
 log = logging.getLogger(__name__)
 
@@ -1245,6 +1245,9 @@ def run_job_now(job_id):
                 return jsonify({
                     'error': f'Sync not started for "{account.name}": ' + ' '.join(conflicts),
                     'conflicts': conflicts,
+                    # Where "Run when it's done" posts: the same line the Accounts page's
+                    # dialog offers, since both are one refusal (app/sync_queue.py::add()).
+                    'queue_url': url_for('accounts.queue_sync_api', account_id=account_id),
                 }), 409
 
         # A manual sync like Sync now, so it follows the same setting: with no dialog here

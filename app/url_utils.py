@@ -273,6 +273,10 @@ def fetch_failure_sentence(exc, url=None) -> str:
                     'this machine uses.')
         if 'connection refused' in low:
             return f'{who} refused the connection.'
+        if 'read timed out' in low:
+            # A read that stalls mid-download arrives as a ConnectionError, not a Timeout:
+            # it connected, so never "could not connect" (dev/changelog/2244).
+            return f'{who} stopped sending and the download timed out.'
         return f'Could not connect to {it}.'
     if isinstance(exc, requests.exceptions.HTTPError):
         status = getattr(getattr(exc, 'response', None), 'status_code', None)
@@ -284,6 +288,11 @@ def fetch_failure_sentence(exc, url=None) -> str:
         return f'{who} {words} (HTTP {status}).' if words else f'{who} answered with an error.'
     if isinstance(exc, requests.exceptions.TooManyRedirects):
         return f'{who} kept redirecting and never sent the file.'
+    if isinstance(exc, requests.exceptions.ChunkedEncodingError):
+        # It connected and began to answer: never "could not connect" (dev/changelog/2244).
+        return f'The download from {it} was cut off before it finished.'
+    if isinstance(exc, requests.exceptions.ContentDecodingError):
+        return f'{who} sent a file that could not be unpacked.'
     text = text or type(exc).__name__
     if url:
         text = mask_account_urls_in_text(text, url)

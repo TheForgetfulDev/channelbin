@@ -20,24 +20,26 @@ any page. These tests pin:
 No network.
   python3 -m unittest tests.test_account_expiry
 """
+import copy
 import dataclasses
 import os
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest import mock
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import account_expiry as ax  # noqa: E402
+from app import accounts as accounts_mod  # noqa: E402
 from app import db  # noqa: E402
 from app.alerts import ALERT_TYPES, SELF_CLEARING_ALERT_TYPES  # noqa: E402
 from app.database import Account, AccountLogin, Alert, Login, XtreamAccount  # noqa: E402
 from app.epg_sources import EXPIRY_LATER, EXPIRY_PASSED, EXPIRY_SOON  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.sim_sync import SimSyncCase  # noqa: E402
+from tests.support.sim_sync import FAULT_WORLD, SimSyncCase  # noqa: E402
 
 NY = ZoneInfo('America/New_York')
 # Noon in New York on Dec 12, 2026.
@@ -70,7 +72,8 @@ class StateTests(unittest.TestCase):
         v = ax.expiry_view(TOMORROW_6PM, NOW, NY, False)
         self.assertEqual(v, {'state': EXPIRY_SOON, 'tone': 'warn',
                              'text': 'Expires tomorrow at 6:00 PM',
-                             'short': 'tomorrow at 6:00 PM'})
+                             'short': 'tomorrow at 6:00 PM', 'by_hand': False,
+                             'provider': None})
         self.assertEqual(ax.expiry_view(datetime(2026, 12, 12, 23, 0), NOW, NY, True)['text'],
                          'Expires today at 18:00')
         self.assertEqual(ax.expiry_view(datetime(2026, 12, 19, 23, 0), NOW, NY, False)['text'],
@@ -135,6 +138,7 @@ class NoticeTests(_Fixture):
         self.assertEqual(out[soon], [{
             'kind': 'own', 'state': EXPIRY_SOON, 'tone': 'warn',
             'text': 'Expires tomorrow at 6:00 PM', 'short': 'tomorrow at 6:00 PM',
+            'by_hand': False, 'provider': None,
             'rest': 'expires tomorrow at 6:00 PM', 'login': None, 'subscription': None,
             'subscription_id': soon, 'line': 'IPTV subscription expires tomorrow at 6:00 PM'}])
         self.assertEqual(out[gone][0]['tone'], 'bad')
@@ -427,6 +431,260 @@ class CheckTests(_Fixture):
                 self.assertLogs('app.account_expiry', 'ERROR'):
             self.assertEqual(ax.check_all(), 2)
         self.assertEqual([x.source.split(':')[1] for x in self.open_alerts()], [str(b)])
+
+
+class ByHandTests(_Fixture):
+    """The end date a person gives an account or a login is used in place of the provider's
+    (dev/changelog/2240). It is a day in the display timezone, over once that day begins."""
+
+    def test_the_persons_date_wins_and_names_no_clock(self):
+        end = ax.end_of(TOMORROW_6PM, date(2026, 12, 15), NY)
+        self.assertEqual((end.by_hand, end.provider), (True, TOMORROW_6PM))
+        self.assertEqual(end.exp, datetime(2026, 12, 15, 5, 0))     # midnight in New York
+        v = ax.expiry_view(end, NOW, NY, False)
+        self.assertEqual((v['state'], v['text'], v['by_hand']),
+                         (EXPIRY_SOON, 'Expires in 3 days, Dec 15', True))
+        self.assertIn('at 6:00 PM', v['provider'])
+        self.assertEqual(ax.expiry_view(ax.end_of(None, date(2026, 12, 12), NY), NOW, NY,
+                                        False)['state'], EXPIRY_PASSED)
+        self.assertIsNone(ax.end_of(None, None, NY))
+
+    def test_a_bad_date_is_refused_and_blank_clears(self):
+        self.assertIsNone(ax.parse_override(''))
+        self.assertEqual(ax.parse_override('2027-01-31'), date(2027, 1, 31))
+        with self.assertRaises(ValueError):
+            ax.parse_override('next week')
+
+    def test_an_m3u_account_given_a_date_warns(self):
+        m3u = seed.make_account(name='Playlist')
+        m3u.exp_date_override = date(2026, 12, 14)
+        db.session.commit()
+        out = ax.account_notices([m3u.id], NOW, NY, False)
+        self.assertEqual(out[m3u.id][0]['line'], 'IPTV subscription expires in 2 days, Dec 14')
+        ax.update_alerts(m3u.id, NOW, tz=NY, h24=False)
+        alert, = self.open_alerts()
+        self.assertEqual(alert.alert_type, EXPIRING)
+        self.assertIn('You set the IPTV subscription of account "Playlist" to end on', alert.body)
+        self.assertIn('Change or clear it there', alert.body)
+
+    def test_a_far_date_by_hand_silences_a_wrong_provider_date_and_clearing_brings_it_back(self):
+        aid = self.xtream('Wrong', TOMORROW_6PM)
+        ax.update_alerts(aid, NOW, tz=NY, h24=False)
+        self.assertEqual(len(self.open_alerts()), 1)
+        db.session.get(Account, aid).exp_date_override = date(2027, 6, 1)
+        db.session.commit()
+        ax.update_alerts(aid, NOW, tz=NY, h24=False)
+        self.assertEqual(self.open_alerts(), [])
+        self.assertEqual(ax.account_notices([aid], NOW, NY, False), {})
+        db.session.get(Account, aid).exp_date_override = None
+        db.session.commit()
+        ax.update_alerts(aid, NOW, tz=NY, h24=False)
+        self.assertEqual([a.alert_type for a in self.open_alerts()], [EXPIRING])
+
+    def test_a_sync_never_writes_the_persons_date(self):
+        """Participation-switch rule: the settings save and update_login() are the writers."""
+        import app.accounts as accounts_mod
+        import inspect
+        self.assertNotIn('exp_date_override', inspect.getsource(accounts_mod))
+
+    def test_the_settings_save_writes_it_only_when_the_form_carries_it(self):
+        aid = self.xtream('Mine', None)
+        client = self.t.app.test_client()
+        base = {'name': 'Mine', 'account_type': 'xtream', 'base_url': 'http://x.test',
+                'username': 'u-Mine', 'password': ''}
+        r = client.post(f'/api/accounts/{aid}', json={**base, 'exp_date_override': '2026-12-14'})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Account, aid).exp_date_override, date(2026, 12, 14))
+        client.post(f'/api/accounts/{aid}', json=base)
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Account, aid).exp_date_override, date(2026, 12, 14))
+        bad = client.post(f'/api/accounts/{aid}', json={**base, 'exp_date_override': 'soon'})
+        self.assertEqual(bad.status_code, 400)
+        client.post(f'/api/accounts/{aid}', json={**base, 'exp_date_override': ''})
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(Account, aid).exp_date_override)
+
+    def test_a_login_given_a_date_warns_under_its_own_name_and_alerts(self):
+        holder = seed.make_account(name='Guide service').id
+        db.session.commit()
+        lid = self.login(holder, 'spare', name='spare-1')
+        db.session.get(Login, lid).exp_date_override = date(2026, 12, 14)
+        db.session.commit()
+        note, = ax.account_notices([holder], NOW, NY, False)[holder]
+        self.assertEqual((note['kind'], note['line']),
+                         ('login_own', 'Login "spare-1" expires in 2 days, Dec 14'))
+        ax.update_login_alerts(lid, NOW, tz=NY, h24=False)
+        alert, = self.open_alerts()
+        self.assertEqual(alert.title, 'Login "spare-1" expires Dec 14, 2026')
+        self.assertTrue(alert.source.startswith(f'login:{lid}:expiring:'))
+        self.assertIn('on Guide service', alert.body)
+        # Turned off everywhere, nothing uses it: the alert goes.
+        db.session.get(AccountLogin, (holder, lid)).enabled = False
+        db.session.commit()
+        ax.update_login_alerts(lid, NOW, tz=NY, h24=False)
+        self.assertEqual(self.open_alerts(), [])
+
+    def test_a_read_date_stops_counting_once_the_pair_is_an_accounts_own(self):
+        """The page and the alert ask the same question: a date read for a typed login is
+        stale once an Xtream account with that username and password exists, since that
+        account's sync is then what reads it."""
+        holder = seed.make_account(name='Guide service').id
+        db.session.commit()
+        lid = self.login(holder, 'spare', name='spare-1')
+        db.session.get(Login, lid).provider_exp_date = TOMORROW_6PM
+        db.session.commit()
+        self.assertEqual(len(ax.account_notices([holder], NOW, NY, False)[holder]), 1)
+        self.xtream('Now an account', None, user='spare')
+        self.assertEqual(ax.account_notices([holder], NOW, NY, False), {})
+        self.assertIsNone(ax.login_end(db.session.get(Login, lid), NY))
+
+    def test_the_hourly_pass_covers_logins_and_clears_a_deleted_logins_alert(self):
+        holder = seed.make_account(name='Guide service').id
+        db.session.commit()
+        lid = self.login(holder, 'spare', name='spare-1')
+        db.session.get(Login, lid).exp_date_override = (datetime.utcnow() + timedelta(days=2)).date()
+        db.session.commit()
+        self.assertEqual(ax.check_all(), 1)
+        self.assertEqual(len(self.open_alerts()), 1)
+        AccountLogin.query.filter_by(login_id=lid).delete()
+        Login.query.filter_by(id=lid).delete()
+        db.session.commit()
+        ax.check_all()
+        self.assertEqual(self.open_alerts(), [])
+
+    def test_the_login_dialog_writes_and_clears_it(self):
+        holder = seed.make_account(name='Guide service').id
+        db.session.commit()
+        client = self.t.app.test_client()
+        body = {'name': 'spare', 'username': 'sp', 'password': 'pw', 'max_connections': 1}
+        r = client.post(f'/api/accounts/{holder}/logins',
+                        json={**body, 'exp_date_override': '2027-03-01'})
+        lid = r.get_json()['login_id']
+        self.assertEqual(db.session.get(Login, lid).exp_date_override, date(2027, 3, 1))
+        client.post(f'/api/accounts/{holder}/logins/{lid}', json={**body, 'password': ''})
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Login, lid).exp_date_override, date(2027, 3, 1),
+                         'a body without the field keeps it')
+        client.post(f'/api/accounts/{holder}/logins/{lid}',
+                    json={**body, 'password': '', 'exp_date_override': ''})
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(Login, lid).exp_date_override)
+        listed = client.get(f'/api/accounts/{holder}/logins').get_json()['logins']
+        self.assertEqual(listed[-1]['exp_date_override'], '')
+
+
+TWO_LOGINS = copy.deepcopy(FAULT_WORLD)
+TWO_LOGINS['logins'] = [
+    {'backend': 'north', 'panels': ['north-tv', 'north-plus']},
+    {'backend': 'north', 'panels': ['north-tv'], 'username': 'spare7', 'password': 'sparepw'},
+    {'backend': 'vale'},
+]
+
+
+class TypedLoginSyncTests(SimSyncCase):
+    """A login typed by hand is asked about once per sync of its home account
+    (dev/changelog/2241), over loopback against the simulator."""
+    world_source = TWO_LOGINS
+
+    def setUp(self):
+        super().setUp()
+        from app import connection_limits as connlim
+        self.addCleanup(connlim._seat_of.clear)
+        self.addCleanup(connlim._holders.clear)
+        from app import account_links as links
+        self.links = links
+        self.aid = self.add_xtream()
+        self.assertEqual(self.sync(self.aid).status, 'SUCCESS')
+        self.lid = links.add_login(self.aid, 'spare', 'spare7', 'sparepw', 1).id
+
+    def _spare(self, **changes):
+        logins = self.world.logins
+        logins['spare7'] = dataclasses.replace(logins['spare7'], **changes)
+
+    def _auth_asks(self):
+        return [e for e in self.asked if e.endpoint == 'auth' and e.login == 'spare7']
+
+    def row(self):
+        db.session.expire_all()
+        return db.session.get(Login, self.lid)
+
+    def test_its_date_and_status_are_read_and_it_warns_before_it_ends(self):
+        self._spare(exp_date=self.now + timedelta(days=2))
+        self.assertEqual(self.sync(self.aid).status, 'SUCCESS')
+        self.assertEqual(len(self._auth_asks()), 1, 'one request, never a second')
+        row = self.row()
+        self.assertEqual((row.provider_status, row.provider_read_error), ('Active', None))
+        self.assertEqual(row.provider_exp_date, self.now + timedelta(days=2))
+        self.assertIsNotNone(row.provider_read_at)
+        alert = Alert.query.filter(Alert.source.like(f'login:{self.lid}:%'),
+                                   Alert.dismissed_at.is_(None)).one()
+        self.assertEqual(alert.alert_type, EXPIRING)
+        self.assertIn('The IPTV provider says login "spare"', alert.body)
+        note = [n for n in ax.account_notices([self.aid])[self.aid] if n['kind'] == 'login_own']
+        self.assertEqual(len(note), 1)
+
+    def test_a_refusal_keeps_the_last_date_and_says_why(self):
+        self._spare(exp_date=self.now + timedelta(days=40))
+        self.sync(self.aid)
+        self.sim.inject('auth_refused', 'spare7')
+        self.assertEqual(self.sync(self.aid).status, 'SUCCESS', 'the sync stands')
+        row = self.row()
+        self.assertEqual(row.provider_exp_date, self.now + timedelta(days=40))
+        self.assertEqual(row.provider_read_error,
+                         'The provider refused this username and password.')
+        page = self.t.app.test_client().get(f'/accounts/{self.aid}').get_data(as_text=True)
+        self.assertIn('Its end date could not be read at the last sync', page)
+
+    def test_an_answer_that_says_nothing_keeps_the_last_date(self):
+        """A server that answers the auth request with a playlist has not said "no end
+        date": the date read before stays, and the row says the read gave nothing."""
+        self._spare(exp_date=self.now + timedelta(days=40))
+        self.sync(self.aid)
+        self.sim.inject('auth_as_playlist', 'north-tv')
+        with mock.patch('app.accounts._logins_to_ask', wraps=accounts_mod._logins_to_ask):
+            self.sync(self.aid)
+        row = self.row()
+        self.assertEqual(row.provider_exp_date, self.now + timedelta(days=40))
+        self.assertIn('said nothing about this login', row.provider_read_error)
+
+    def test_one_login_that_cannot_be_asked_leaves_the_others_asked(self):
+        other = self.links.add_login(self.aid, 'other', 'ghost', 'ghostpw', 1).id
+        real = accounts_mod._read_login_subscription
+
+        def _first_breaks(account, login_id, *a, **k):
+            if login_id == self.lid:
+                raise RuntimeError('unexpected')
+            return real(account, login_id, *a, **k)
+        with mock.patch('app.accounts._read_login_subscription', side_effect=_first_breaks):
+            self.assertEqual(self.sync(self.aid).status, 'SUCCESS')
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Login, other).provider_read_error,
+                         'The provider refused this username and password.')
+
+    def test_an_expired_status_is_an_answer(self):
+        self.sim.inject('account_status', 'spare7', status='Expired')
+        self.assertEqual(self.sync(self.aid).status, 'SUCCESS')
+        row = self.row()
+        self.assertEqual((row.provider_status, row.provider_read_error), ('Expired', None))
+        self.assertLess(row.provider_exp_date, self.now)
+        alert = Alert.query.filter(Alert.source.like(f'login:{self.lid}:%'),
+                                   Alert.dismissed_at.is_(None)).one()
+        self.assertEqual(alert.alert_type, EXPIRED)
+
+    def test_the_playlists_login_and_a_login_turned_off_are_not_asked(self):
+        self.links.set_login_enabled(self.aid, self.lid, False)
+        self.sync(self.aid)
+        self.assertEqual(self._auth_asks(), [])
+        mine = [e for e in self.asked if e.endpoint == 'auth']
+        self.assertEqual(len(mine), 1, "the sync's own auth, and no second one for its login")
+
+    def test_new_credentials_forget_what_the_provider_said_about_the_old(self):
+        self._spare(exp_date=self.now + timedelta(days=2))
+        self.sync(self.aid)
+        self.links.update_login(self.aid, self.lid, 'spare', 'spare7', 'another', 1)
+        row = self.row()
+        self.assertEqual((row.provider_exp_date, row.provider_status), (None, None))
 
 
 class SyncTests(SimSyncCase):

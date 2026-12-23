@@ -25,6 +25,9 @@ from io import BytesIO
 from typing import NamedTuple
 
 import requests
+# Bound at import: a test that replaces this module's `requests` must not also replace the
+# class a failure is recognized by.
+from requests.exceptions import RequestException
 from sqlalchemy import delete as sa_delete, func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -171,7 +174,10 @@ def sync_signature() -> str:
 
     A fourth part follows the host-check line (app/host_checks.py): it moves when a check
     starts, finishes or the line changes length, so both pages show the checks going by
-    (dev/changelog/1674)."""
+    (dev/changelog/1674).
+
+    A fifth follows the sync queue's line (app/sync_queue.py), so an account put in line or
+    taken out shows on its row (dev/changelog/2243)."""
     from .database import AccountStreamCheck, STREAM_CHECK_RUNNING
     syncing = (db.session.query(Account.id)
                .filter(Account.status == ACCOUNT_STATUS_SYNCING)
@@ -183,8 +189,9 @@ def sync_signature() -> str:
                .filter(AccountStreamCheck.status == STREAM_CHECK_RUNNING).first())
     check_part = ':'.join(str(v) for v in (*(newest or ()), *(running or ())))
     from .host_checks import signature as host_check_signature
+    from .sync_queue import signature as queue_signature
     return (f"{','.join(str(account_id) for (account_id,) in syncing)}|{latest_log_id}"
-            f"|{check_part}|{host_check_signature()}")
+            f"|{check_part}|{host_check_signature()}|{queue_signature()}")
 
 
 def _request_headers(cfg: dict | None = None) -> dict:
@@ -1471,6 +1478,141 @@ def _update_expiry_alerts(account_id: int) -> None:
                       account_id)
 
 
+def _logins_to_ask(account_id: int) -> list:
+    """The logins a sync of `account_id` asks the provider about: typed by hand (no
+    playlist's own), turned on here, at home on this account so a shared one is asked once,
+    and no Xtream account's own login, which that account's sync already reads."""
+    from .database import AccountLogin, Login
+    rows = (db.session.query(Login)
+            .join(AccountLogin, AccountLogin.login_id == Login.id)
+            .filter(AccountLogin.account_id == account_id, AccountLogin.enabled.is_(True),
+                    Login.playlist_account_id.is_(None), Login.home_account_id == account_id)
+            .order_by(AccountLogin.position, Login.id).all())
+    if not rows:
+        return []
+    own = {(u, p) for u, p in db.session.query(Account.username, Account.password).filter(
+        Account.account_type == 'xtream', Account.username.isnot(None), Account.username != '')}
+    return [lg for lg in rows if (lg.username, lg.password) not in own]
+
+
+def _login_api_base(account, login_id: int) -> str | None:
+    """Where a login's own subscription facts are asked for, the first that applies and
+    never a second: the login's own active host (another reseller's panel, on the scheme
+    the account's streams use); an Xtream account's API address, which is where account
+    data is fetched (CLAUDE.md, the API endpoint and the stream endpoint); else the origin
+    the account's streams are on, the only address an M3U account has. That last one is a
+    guess: a stream host need not answer player_api.php, and a failed read says so."""
+    from urllib.parse import urlsplit
+    from .account_links import host_list, login_hosts_for_logins
+    sample = (db.session.query(Channel.stream_url)
+              .filter(Channel.account_id == account.id, Channel.stream_url.like('http%'))
+              .first())
+    parts = urlsplit(sample[0]) if sample else None
+    scheme = parts.scheme if parts else 'http'
+    own = login_hosts_for_logins([login_id])[login_id]
+    active = next((h.host for h in own if h.is_active), None) or (own[0].host if own else None)
+    if active:
+        return f'{scheme}://{active}'
+    if account.account_type == 'xtream' and account.base_url:
+        return account.base_url
+    _hosts, account_host = host_list(account.id)
+    host = account_host or (parts.netloc if parts else None)
+    return f'{scheme}://{host}' if host else None
+
+
+def _read_login_subscription(account, login_id: int, name: str, username: str,
+                             password: str, cfg: dict) -> int:
+    """read_login_subscriptions() for one login: ask once and store the answer or why
+    there was none. Returns 1 when the provider was asked, 0 when there was nowhere to ask."""
+    from urllib.parse import urlsplit
+    from .database import Login
+    from .url_utils import fetch_failure_sentence
+    from .xtream_client import XtreamClient
+    base = _login_api_base(account, login_id)
+    facts, error, asked = {}, None, 0
+    if base is None:
+        error = 'This account has no address to ask the provider at.'
+    else:
+        asked = 1
+        host = urlsplit(base).hostname or 'The server'
+        try:
+            facts = parse_provider_account_info(
+                XtreamClient(base, username, password, cfg=cfg).check_auth())
+            if facts['status'] is None and facts['exp_date'] is None:
+                # A server that answers the auth request with a playlist, or with nothing
+                # about the subscription, has not said "no end date".
+                facts, error = {}, (f'{host} answered, but said nothing about this '
+                                    'login\'s subscription.')
+        except ProviderAccountInactive as exc:
+            # An answer, not a failure: the provider named the status, and often the date.
+            facts = {k: v for k, v in parse_provider_account_info(exc.auth_payload).items()
+                     if v is not None}
+        except RequestException as exc:
+            error = fetch_failure_sentence(exc, url=base)
+        except ValueError as exc:
+            error = ('The provider refused this username and password.'
+                     if 'Authentication failed' in str(exc) else
+                     f'{host} did not answer like an Xtream server, so nothing could be '
+                     f'read.')
+        if error:
+            error = mask_creds_in_text(mask_account_urls_in_text(error, base))
+            log.warning('Account %d: login %d ("%s") could not be asked about its '
+                        'subscription: %s', account.id, login_id, name, error)
+
+    @retry_on_locked()
+    def _store_and_commit():
+        row = db.session.get(Login, login_id)
+        if row is None:
+            return
+        row.provider_read_at = datetime.utcnow()
+        row.provider_read_error = error[:255] if error else None
+        if not error:
+            if 'status' in facts:
+                row.provider_status = facts['status']
+            if 'exp_date' in facts:
+                row.provider_exp_date = facts['exp_date']
+        db.session.commit()
+
+    _store_and_commit()
+    return asked
+
+
+def read_login_subscriptions(account_id: int, cfg: dict) -> int:
+    """Ask the provider about each login typed by hand on this account: one auth request
+    apiece, once per sync, and never a retry (dev/changelog/2241). What it said goes on the
+    login (`provider_status`, `provider_exp_date`); an ask that gave no answer stores why
+    in `provider_read_error` and keeps the last date, so a refusal or a dead host is never
+    read as "no end date". Returns how many were asked. Never raises: the sync has finished."""
+    from .account_expiry import update_login_alerts
+    account = db.session.get(Account, account_id)
+    asked = 0
+    for login_id, name, username, password in [(lg.id, lg.name, lg.username, lg.password)
+                                               for lg in _logins_to_ask(account_id)]:
+        try:
+            asked += _read_login_subscription(account, login_id, name, username, password, cfg)
+            update_login_alerts(login_id)
+        except Exception:
+            # One login's failure leaves the others to be asked, and never touches the sync.
+            db.session.rollback()
+            log.exception('Account %d: login %d could not be asked about its subscription',
+                          account_id, login_id)
+    return asked
+
+
+def _download_failure_words(exc, urls) -> str:
+    """Why a sync or a guide refresh failed, as what is stored and shown: one plain
+    sentence naming the host for a failed download (url_utils.fetch_failure_sentence()),
+    and the message as it is for everything else, which is already ChannelBin's own words
+    (a provider's refusal, a parse error). Account URLs are masked in full either way; the
+    exception's own text goes to the log (dev/changelog/2244)."""
+    from .url_utils import fetch_failure_sentence
+    urls = [u for u in urls if u]
+    if isinstance(exc, RequestException):
+        return mask_account_urls_in_text(fetch_failure_sentence(exc, urls[0] if urls else None),
+                                         *urls)
+    return mask_account_urls_in_text(str(exc), *urls)
+
+
 def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = False,
              force_epg_resync: bool = False) -> None:
     cfg = load_config()
@@ -1937,6 +2079,14 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
 
         # The provider's end date may have moved (a renewal) or come within the week.
         _update_expiry_alerts(account_id)
+        if not use_dump:
+            try:
+                read_login_subscriptions(account_id, cfg)
+            except Exception:
+                # The sync itself has finished and stands; the next one asks again.
+                db.session.rollback()
+                log.exception('Account %d: its typed logins could not be asked about their '
+                              'subscriptions', account_id)
 
         _raise_channel_lifecycle_alerts(account, cfg, sync_time, previous_last_sync_at,
                                         channel_count_baseline, new_channel_ids)
@@ -1962,14 +2112,16 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
         # Built here, above the log line, because the SYNC_FAILED alert raised below carries
         # this same string as its body - masking the one message twice is two chances for the
         # log and the alert to disagree about what was redacted.
-        error_message = mask_account_urls_in_text(str(exc), *account_urls)
+        raw_error = mask_account_urls_in_text(str(exc), *account_urls)
+        error_message = _download_failure_words(exc, account_urls)
         if isinstance(exc, ProviderAccountInactive):
             error_message += _INACTIVE_SYNC_STOPPED
         # log.error with a pre-rendered traceback, not log.exception: the handler-level
         # CredentialMaskingFilter masks a traceback with the generic heuristics only, and
         # a path-token account URL matches none of them. Marked already_alerted because
         # SYNC_FAILED below is this condition's own typed alert (dev/changelog/930).
-        log.error('Sync failed for account %d: %s\n%s', account_id, error_message,
+        log.error('Sync failed for account %d: %s%s\n%s', account_id, error_message,
+                  '' if raw_error == error_message else f' ({raw_error})',
                   mask_account_urls_in_text(traceback.format_exc(), *account_urls),
                   extra={'already_alerted': True})
 
@@ -3190,6 +3342,7 @@ def update_source_expiry_alerts(source_id: int, today: date | None = None, *, tz
         today = to_local(datetime.utcnow(), tz).date()
     state = expiry_state(source.expires_on, today) if source.enabled else None
     name, key = source.name, f'epg-source:{source_id}'
+    source_row_date = source.expires_on.isoformat() if source.expires_on else ''
     when = full_date_label(source.expires_on) if source.expires_on else ''
     owner = owner_label(source)
     where = f'"{name}" ({owner})' if owner else f'"{name}"'
@@ -3206,12 +3359,22 @@ def update_source_expiry_alerts(source_id: int, today: date | None = None, *, tz
                         f'it already has, and a refresh may now fail. {last} Once it is renewed, '
                         "move the date on in the source's Edit dialog; to stop using it, turn it "
                         'off or delete it. This alert clears itself when you do.')
-    _raise_or_resolve_standing_alert(
-        'EPG_SOURCE_EXPIRING', source=f'{key}:expiring', active=state == EXPIRY_SOON,
-        title=f'EPG source "{name}" expires {when}', body=soon_body, resurface=False)
-    _raise_or_resolve_standing_alert(
-        'EPG_SOURCE_EXPIRED', source=f'{key}:expired', active=state == EXPIRY_PASSED,
-        title=f'EPG source "{name}" expired {when}', body=expired_body, resurface=False)
+    # Keyed on the date, so a person's Dismiss holds for it and a moved date asks again
+    # (dev/docs/BUGS.md 2026-12-23 09:34, dev/changelog/2242).
+    from .alerts import settle_dated_alert
+    want, source, title, body = None, None, '', ''
+    if state == EXPIRY_SOON:
+        want, title, body = 'EPG_SOURCE_EXPIRING', f'EPG source "{name}" expires {when}', soon_body
+        source = f'{key}:expiring:{source_row_date}'
+    elif state == EXPIRY_PASSED:
+        want, title, body = 'EPG_SOURCE_EXPIRED', f'EPG source "{name}" expired {when}', expired_body
+        source = f'{key}:expired:{source_row_date}'
+    settle_dated_alert(('EPG_SOURCE_EXPIRING', 'EPG_SOURCE_EXPIRED'), f'{key}:', want, source,
+                       title, body)
+
+
+#: The two alerts a source's expiration date raises; their source key ends in the date.
+_SOURCE_EXPIRY_ALERTS = ('EPG_SOURCE_EXPIRING', 'EPG_SOURCE_EXPIRED')
 
 
 def check_source_expiries() -> int:
@@ -3220,7 +3383,7 @@ def check_source_expiries() -> int:
     many sources it looked at. A handful of rows and no bulk work, so it takes no admission
     ticket."""
     held = {int(src.split(':')[1]) for (src,) in db.session.query(Alert.source).filter(
-        Alert.alert_type.in_(('EPG_SOURCE_EXPIRING', 'EPG_SOURCE_EXPIRED')),
+        Alert.alert_type.in_(_SOURCE_EXPIRY_ALERTS),
         Alert.dismissed_at.is_(None), Alert.source.like('epg-source:%'))}
     dated = {sid for (sid,) in db.session.query(EpgSource.id).filter(
         EpgSource.expires_on.isnot(None))}
@@ -3243,6 +3406,9 @@ def resolve_source_alerts(source_id: int) -> None:
     for alert_type, suffix in _SOURCE_ALERTS:
         _raise_or_resolve_standing_alert(alert_type, source=f'epg-source:{source_id}:{suffix}',
                                          active=False)
+    from .alerts import settle_dated_alert
+    settle_dated_alert(('EPG_SOURCE_EXPIRING', 'EPG_SOURCE_EXPIRED'),
+                       f'epg-source:{source_id}:', None, None)
 
 
 def report_source_removed(source_id: int, source_name: str, cause: str, readers,
@@ -3298,7 +3464,11 @@ def _refresh_source(source: EpgSource, timeout: int, epg_days: int, cfg: dict | 
         # Masked: this reason is persisted into AccountSyncLog.error_message and rendered
         # in the UI, and requests exceptions stringify with the full URL that was fetched.
         # Account-owned, so the whole path goes, not just the heuristic shapes.
-        reason = f'fetch failed: {mask_account_urls_in_text(str(exc), url)}'
+        reason = f'fetch failed: {_download_failure_words(exc, [url])}'
+        raw = mask_account_urls_in_text(str(exc), url)
+        if raw not in reason:
+            log.warning('XMLTV fetch for EPG source %d (%s) raised: %s', source_id,
+                        source_name, raw)
     else:
         # raise_for_status() only covers 4xx and 5xx. These providers answer their playlist
         # endpoint with a made-up HTTP 884 and an empty body, which it lets through.

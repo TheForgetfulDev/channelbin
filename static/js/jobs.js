@@ -265,6 +265,18 @@
                   conflicts.map((c) => `<li>${escHtml(c)}</li>`).join('') + '</ul>',
             footer: [
               { label: 'Leave it', class: 'btn' },
+              // An account's sync can wait in line (app/sync_queue.py); the server says so
+              // by naming where to ask. Other jobs have no line, so they get no button.
+              ...(e.data.queue_url ? [{
+                label: 'Wait, then run',
+                class: 'btn btn-primary',
+                onClick: (close) => {
+                  close();
+                  jsonFetch(e.data.queue_url, { method: 'POST' })
+                    .then((res) => refreshAfter(res.message))
+                    .catch((err) => showToast(`Could not queue ${name}: ${err.message}`, { type: 'error' }));
+                },
+              }] : []),
               {
                 label: 'Run anyway',
                 class: 'btn btn-danger',

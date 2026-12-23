@@ -81,6 +81,11 @@ class GuideFetchFaultTests(_GuideCase):
         self.assertEqual(log.status, 'PARTIAL')
         self.assertIn('fetch failed', log.error_message)
         self.assertTrue(names_a_cut_chunk(log.error_message), log.error_message)
+        # One plain sentence naming the host, never the exception's own text
+        # (dev/docs/BUGS.md 2026-12-23 09:34).
+        self.assertIn('was cut off before it finished.', log.error_message)
+        self.assertNotIn('Connection broken', log.error_message)
+        self.assertNotIn('prematurely', log.error_message)
         self.assertEqual(self.account(aid).status, 'OK')
         alert = self.assertAlert('EPG_SOURCE_FETCH_FAILED', f'epg-source:{sid}:fetch')
         self.assertIn('previous listings were kept', alert.body)
@@ -113,7 +118,7 @@ class GuideFetchFaultTests(_GuideCase):
         aid = self.add_xtream()
         self.synced(aid)
         held = self.entry_count(aid)
-        for kind, said in (('server_error', '503 Server Error'),
+        for kind, said in (('server_error', 'had an error of its own (HTTP 503)'),
                            ('nonstandard_status', 'the provider answered HTTP 884')):
             with self.subTest(kind=kind):
                 fault = self.sim.inject(kind, 'north-tv', endpoints=['guide'])
