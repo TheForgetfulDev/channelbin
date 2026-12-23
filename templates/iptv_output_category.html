@@ -1,19 +1,21 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
-{% from "_iptv_output_parts.html" import output_power, output_lede, output_about, output_tabs %}
 {% block title %}{{ category.name }} - Channels on the IPTV output - ChannelBin{% endblock %}
 {% block trail_name %}{{ category.name }}{% endblock %}
 
-{#  One category of the IPTV output (design/standard.md, mockup 88; first built from mockup 76,
-    dev/docs/DESIGN-output-feed.md 16.10, dev/changelog/1867): the IPTV Output page's header and
-    tab strip with Channels chosen, then the category's own head and its cards. Every value comes
-    from output_arrangement_view.category_context(); the Channels table, which is the phone's
-    cards too (.pcard), is drawn by static/js/iptv-output-category.js from the boot block. A
-    change saves, then the regions with ids are swapped for the server's render.
+{#  One category of the IPTV output, a page of its own (design/standard.md; DESIGN-collections.md
+    D13, D19, D20, dev/changelog/2262; first built from mockup 76, DESIGN-output-feed.md 16.10,
+    dev/changelog/1867): the category's head with what is done to the category itself and an
+    About of its own, a banner while the output is off, then two tabs. Channels is the table
+    alone; Settings holds its name and place, where its channels come from, and the bar. Every
+    value comes from output_arrangement_view.category_context(); the Channels table, which is
+    the phone's cards too (.pcard), is drawn by static/js/iptv-output-category.js from the boot
+    block. A change saves, then the regions with ids are swapped for the server's render.
 
-    A category a search fills (DESIGN-output-feed.md 17.14, dev/changelog/1869) is this page
-    too: `fills` is what its search is and finds, `bar` and `check` what keeps it to channels
-    that work, and its table lists every channel the search has matched, sent or not. #}
+    A category built on a channel collection (DESIGN-collections.md D5) is this page too:
+    `source` names the collection, `bar` is what keeps it to channels that work, and its table
+    lists every channel the collection holds, sent or not, each with its On the output switch.
+    The search, the history and the health check are on the collection's own page. #}
 
 {% macro badge(cls, label, tip) -%}
 <span class="badge {{ cls }} tip-plain" data-tip="{{ label }}.&#10;{{ tip }}">{{ label }}</span>
@@ -24,69 +26,64 @@
 {% set who = login.name if login else '' %}
 {% set for_all = ' (arrange for Everyone to do this)' if login else '' %}
 {% set lock = ('Set for Everyone: pick Everyone in Arranging for to change it. The arrows here give ' ~ who ~ ' an order of its own.') if login else '' %}
-{% set head_extra %}{{ m.beta_mark('IPTV Output') }} {{ output_power(is_on, is_off) }}{% endset %}
-{% call m.page_head('IPTV Output', extra=head_extra, lede=output_lede()) %}
-  {% call m.page_about('IPTV Output') %}{{ output_about(play_days) }}
-    {% if not c.dynamic %}
-    <p>A category's page lists its channels in the order a player gets them. A channel's switch turns it off for every player while it stays in your TV Guide, Preview plays it here, and its menu renames it or puts it in another category. The arrows move a channel one place while the list is sorted by number with nothing searched or filtered.{% if item_sort %} Players get them by can keep the category in order by name, date or health score instead.{% endif %} On a phone the switch, Preview and the moves are all in a channel's menu.</p>
-    {% endif %}
-    <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only: it keeps following Everyone except where you changed it, and each change can be put back by itself.</p>
-    {% if c.dynamic %}
-    <p>A category filled by a search lists every channel its search has found, the ones players get first. ChannelBin runs the search again after every account sync and guide import, after a health check when the category has a bar, and every hour, so channels join and leave by themselves. A channel's menu leaves it out of this category or puts it back. One that no longer matches keeps its place, so it comes back as the same channel on an IPTV player if it matches again, and one that is watched when it leaves keeps playing until the player refreshes its channel list.</p>
-    <p>The bar keeps the category to channels that work. A channel is judged on its latest check that measured something, whichever health check ran it, and comes back by itself on the next check it passes; a cell in amber is the part of the bar a channel misses. The category's own health check checks every channel the search finds that you have not left out, never-checked ones first, one at a time like every health check. A channel several of your accounts carry is tested once, and its other copies show that result. A recording that needs the account takes it from a check.</p>
-    <p>History lists every run of the search that changed something. A count opens Search Channels on exactly those channels, and the arrow lists them here with the reason for each.</p>
-    {% endif %}
+{% set tab = 'settings' if request.args.get('tab') == 'settings' else 'channels' %}
+{% set everyone_why = 'The same for every login. Pick Everyone in Arranging for to change it.' %}
+{% set mark %}{{ m.icon_tile(c.icon, 'violet' if c.dynamic else 'amber' if c.icon == 'nav-sports' else 'blue') }}{% endset %}
+{% set marks %}
+  {%- if c.made %}{{ badge('b-neutral', 'Made by you', 'A category you made. It holds what you move into it.') }}{% endif %}
+  {%- if c.dynamic %}{{ badge('b-auto', 'From a channel collection', 'Its channels come from the channel collection ' ~ source.name ~ '.') }}{% endif %}
+  {%- if c.hidden %} {{ badge('b-warn', 'Hidden', 'Hidden from IPTV players. Its channels keep their own switches.') }}{% endif %}
+  {%- if c.gone %} {{ badge('b-warn', c.gone, c.gone_text) }}{% endif %}
+  {%- if c.shares_name %} {{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}
+{% endset %}
+{#- The category's own head (DESIGN-collections.md D13): back to the list, its name and marks
+    with one line under them, what is done to the category itself, and an About of its own. #}
+{% call m.page_head(c.name, extra=marks, back=(url_for('iptv_output.arrange_page', login=login.id if login else none), 'Channels on the IPTV output'), id='ct-head', mark=mark, lede=lead) %}
+  {% if logins %}
+  <label class="oa-for">Arranging for <select class="form-control" id="ct-who" aria-label="Arranging for">
+    <option value=""{{ '' if login else ' selected' }}>Everyone</option>
+    {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
+  <button class="btn" data-act="cat-rename">Rename</button>
+  <span class="menu-wrap"><button class="btn btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
+    <div class="menu pop-left">
+      <button class="menu-item{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. To leave it out for {{ who }} alone, use Choose channels on the IPTV Output page."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}{{ for_all }}</button>
+      <button class="menu-item" data-act="cat-top"{{ ' disabled' if c.first else '' }}>Move this category to the top</button>
+      <button class="menu-item" data-act="cat-bottom"{{ ' disabled' if c.last else '' }}>Move this category to the bottom</button>
+      {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
+      {%- elif c.renamed_all and not login %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
+      {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
+      {% if c.made or c.dynamic %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="{{ 'Taking a category off the output' if c.dynamic else 'Deleting a category' }} changes it for every login. Arrange for Everyone to do it."{% endif %}>{{ 'Take off the IPTV output' if c.dynamic else 'Delete this category' }}{{ for_all }}</button>{% endif %}
+      {% if c.forgettable %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
+    </div></span>
+  {% call m.page_about('A category on the IPTV output') %}
+  <p>A category is a folder of channels an IPTV player gets from ChannelBin. This page is one category: its channels on the Channels tab, and its name, its place and where its channels come from on the Settings tab.</p>
+  {% if c.dynamic %}
+  <ul>
+    <li>Its channels come from a channel collection. Which channels are in it, its search, what was added or left out by hand, its health check and its history are the collection's, on the collection's own page.</li>
+    <li>Whether IPTV players get a channel is this category's to say. Turn a row's On the output switch off and players stop getting that channel; it stays in the channel collection, and its health check still tests it.</li>
+    <li>The bar keeps the category to channels that work. A channel is judged on its latest check that measured something, whichever health check ran it, and is sent again by itself on the next check it passes. A cell in amber is the part of the bar a channel misses.</li>
+    <li>Taking the category off the IPTV output removes it from players and leaves the channel collection as it is.</li>
+  </ul>
+  {% else %}
+  <p>The Channels tab lists its channels in the order a player gets them. A channel's switch turns it off for every player while it stays in your TV Guide, Preview plays it here, and its menu renames it or puts it in another category. The arrows move a channel one place, and Players get them by can keep them in order by name, date or health score instead.</p>
+  {% endif %}
+  <p>Arranging for Everyone sets it for every login. Pick a login to change it for that login only: it keeps following Everyone except where you changed it, and each change can be put back by itself.</p>
   {% endcall %}
 {% endcall %}
 
-{{ output_tabs('channels', tab_n, false) }}
-
-{#- The category's own head (design/standard.md 4.5, "a tab's page of its own"): back to the list,
-    its name and badges with one line under them, and what is done to the category itself. #}
-<div class="oc-head" id="ct-head">
-  <a class="ph-back" href="{{ url_for('iptv_output.arrange_page', login=login.id if login else none) }}">{{ icon('back') }}All categories</a>
-  <div class="oc-row">
-    <div class="oc-main">
-      <h2 class="oc-title">{{ c.name }}
-        {%- if c.made %} {{ badge('b-neutral', 'Made by you', 'A category you made. It holds what you move into it.') }}{% endif %}
-        {%- if c.dynamic %} {{ badge('b-auto', 'Filled by a search', 'A category you made from a channel search. Channels join and leave by themselves.') }}{% endif %}
-        {%- if c.hidden %} {{ badge('b-warn', 'Hidden', 'Hidden from IPTV players. Its channels keep their own switches.') }}{% endif %}
-        {%- if c.gone %} {{ badge('b-warn', c.gone, c.gone_text) }}{% endif %}
-        {%- if c.shares_name %} {{ badge('b-warn', 'Shares a name', 'Another category is sent under this name too, so an IPTV player shows two folders it cannot tell apart. Rename one of them.') }}{% endif %}</h2>
-    </div>
-    <div class="oc-acts">
-      {% if logins %}
-      <label class="oa-for">Arranging for <select class="form-control" id="ct-who" aria-label="Arranging for">
-        <option value=""{{ '' if login else ' selected' }}>Everyone</option>
-        {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
-      </select></label>
-      {% endif %}
-      {% if item_sort %}
-      {#- Players get them by: a setting of the order players get, drawn by sort-menu.js
-          (design/standard.md 4.15), Manual and the provider's order having no direction. #}
-      <span class="oa-order{{ ' tip-plain' if lock else '' }}" id="ct-order" data-key="{{ item_sort.key }}" data-dir="{{ item_sort.dir }}" data-keys="{{ item_sort.menu | tojson | forceescape }}"{% if lock %} data-tip="Players get them by.&#10;{{ lock }}"{% endif %}>
-        <span class="oa-order-k">Players get them by</span>
-        <span class="menu-wrap"><button type="button" class="btn btn-sm sort-btn" id="ct-order-btn" data-menu{{ ' disabled' if login else '' }}>{{ item_sort.menu | selectattr('k', 'equalto', item_sort.key) | map(attribute='label') | first }}</button>
-          <div class="menu pop-left" id="ct-order-menu"></div></span>
-      </span>
-      {% endif %}
-      <button class="btn btn-sm" data-act="cat-rename">Rename</button>
-      <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
-        <div class="menu pop-left">
-          <button class="menu-item{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. To leave it out for {{ who }} alone, use Choose channels on the IPTV Output page."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}{{ for_all }}</button>
-          {% if c.dynamic %}<button class="menu-item{{ ' disabled' if login else '' }}" data-act="dyn-add-group"{% if login %} aria-disabled="true" data-why="A channel group is added for every login, as the search is. Pick Everyone in Arranging for to add one."{% endif %}>Add a channel group...{{ for_all }}</button>{% endif %}
-          <button class="menu-item" data-act="cat-top"{{ ' disabled' if c.first else '' }}>Move this category to the top</button>
-          <button class="menu-item" data-act="cat-bottom"{{ ' disabled' if c.last else '' }}>Move this category to the bottom</button>
-          {% if c.own_name %}<button class="menu-item" data-act="cat-clear">Use Everyone's name</button>
-          {%- elif c.renamed_all and not login %}<button class="menu-item" data-act="cat-clear">Use the name it arrives with</button>{% endif %}
-          {% if c.own_order %}<button class="menu-item" data-act="cat-back-order">Use Everyone's order in here</button>{% endif %}
-          {% if c.made or c.dynamic %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-delete"{% if login %} aria-disabled="true" data-why="Deleting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Delete category{{ for_all }}</button>{% endif %}
-          {% if c.forgettable %}<div class="sep"></div><button class="menu-item danger{{ ' disabled' if login else '' }}" data-act="cat-forget"{% if login %} aria-disabled="true" data-why="Forgetting a category changes it for every login. Arrange for Everyone to do it."{% endif %}>Forget this category{{ for_all }}</button>{% endif %}
-        </div></span>
-    </div>
-  </div>
-  <p class="oc-lede">{{ lead }}</p>
-</div>
+{#- The IPTV output's own state, said only when players are getting nothing (D19): above the
+    tabs, so it shows on both. #}
+{% if is_off %}
+<div class="notice-banner notice-banner-warn of-banner" id="ct-outoff">{{ icon('warning', 'of-banner-i') }}
+  <div class="notice-banner-body"><div class="notice-banner-title">The IPTV output is turned off</div><div class="notice-banner-sub">No IPTV player can connect, so nothing in this category reaches one. What you set here is kept for when it is turned on.</div></div>
+  <div class="notice-banner-acts"><a class="btn btn-sm" href="{{ url_for('iptv_output.page', tab='settings') }}">IPTV Output settings {{ icon('forward') }}</a></div></div>
+{% elif not is_on %}
+<div class="notice-banner notice-banner-info of-banner" id="ct-outoff">{{ icon('about', 'of-banner-i') }}
+  <div class="notice-banner-body"><div class="notice-banner-title">The IPTV output is not set up yet</div><div class="notice-banner-sub">No IPTV player can connect until it has a login. What you set here is kept for when it does.</div></div>
+  <div class="notice-banner-acts"><a class="btn btn-sm" href="{{ url_for('iptv_output.page', tab='logins') }}">Add a login {{ icon('forward') }}</a></div></div>
+{% endif %}
 
 {#- The state the category is in, under its head (design/standard.md 3.1). #}
 <div class="oc-notes" id="ct-bar">
@@ -97,29 +94,28 @@
   <div class="notice notice-info"><div><strong>Arranging for {{ who }}.</strong> {{ login_notice.msg }}</div></div>
   {% endif %}
   {% if c.hidden %}
-  <div class="notice notice-info"><div><strong>{{ c.name }} is hidden from IPTV players.</strong> Its channels keep their own switches, and the channels after it have moved up a number. Showing it puts it back where it is in the list.<div class="notice-btns"><button class="btn btn-sm{{ ' disabled tip-plain' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. Pick Everyone in Arranging for to show it."{% endif %}>Show to players</button></div></div></div>
+  <div class="notice notice-info"><div><strong>{{ c.name }} is hidden from IPTV players.</strong> Its channels keep their own switches, and the channels after it have moved up a number. Showing it puts it back where it is in the list.<div class="notice-btns"><button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Showing a category is for every login. Pick Everyone in Arranging for to do it."{% endif %}>Show to players</button></div></div></div>
   {% endif %}
   {% if c.gone %}
   <div class="notice notice-warn"><div><strong>{{ c.gone_text }}</strong> What is in it stays here until you move it.</div></div>
   {% endif %}
-  {% if fills %}
-  {% if fills.error %}
-  <div class="notice notice-warn"><div><strong>Its search could not be run, so nothing joined or left.</strong> {{ fills.error }}. Every channel stays where it was. Use Edit search to save a search that works.</div></div>
-  {% elif fills.lines is none %}
-  <div class="notice notice-warn"><div><strong>Its saved search can no longer be read.</strong> Every channel stays where it was. Use Edit search to save a new one.</div></div>
+  {% if source %}
+  {% if source.error %}
+  <div class="notice notice-warn"><div><strong>Its channel collection's search could not be run, so nothing joined or left.</strong> {{ source.error }}. Every channel stays where it was. <a href="{{ source.settings_url }}">Open {{ source.name }}</a> to save a search that works.</div></div>
   {% endif %}
-  {% if fills.missing %}
-  <div class="notice notice-warn"><div><strong>{{ fills.missing }}</strong> A name that is gone finds nothing, so channels it was the reason for have left the category.</div></div>
-  {% endif %}
-  {% if fills.waiting %}
-  <div class="notice notice-info"><div><strong>Waiting to refresh: {{ fills.waiting }} is running.</strong> The search runs again by itself when that finishes. Until then the category holds what it held.</div></div>
+  {% if source.waiting %}
+  <div class="notice notice-info"><div><strong>Waiting to refresh: {{ source.waiting }} is running.</strong> The channel collection is brought up to date by itself when that finishes. Until then the category holds what it held.</div></div>
   {% endif %}
   {% endif %}
 </div>
 
-{#- The channels across the page, the small cards in one line under them, then History
-    (design/standard.md 3.4: a second column never squeezes a table). #}
-<div class="gd-sections gd-grid oc-grid">
+<nav class="tabs" id="ct-tabs" role="tablist">
+  <button type="button" class="tab{{ ' active' if tab == 'channels' }}" data-tab="channels" role="tab">Channels <span class="count">{{ c['items'] | length }}</span></button>
+  <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
+</nav>
+
+{#- Channels: the table alone, at the full width (design/standard.md 3.4). #}
+<div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
   {% if c['items'] %}
   <section class="card band-list" data-section="channels" id="ct-card">
     <div class="card-head">
@@ -129,11 +125,11 @@
           <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
           <div class="menu" id="ct-colmenu">
             <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
-            <div class="pop-note">Saved to the server - follows you across browsers. The same for every category{{ ' a search fills' if c.dynamic else '' }}.</div>
+            <div class="pop-note">Saved to the server - follows you across browsers. The same for every category{{ ' built on a channel collection' if c.dynamic else '' }}.</div>
           </div>
         </span>
       </div>
-      <p class="card-note" id="ct-note">{% if c.dynamic %}Every channel the search has found, the ones players get first.{% else %}In the order a player gets them{{ sort_note }}.{% endif %}</p>
+      <p class="card-note" id="ct-note">{% if c.dynamic %}Every channel in its collection, the ones players get first.{% else %}In the order a player gets them{{ sort_note }}.{% endif %}</p>
     </div>
     <div class="toolbar list-bar">
       <input class="search" id="ct-q" type="search" placeholder="Find a channel" aria-label="Find a channel">
@@ -160,49 +156,65 @@
   <section class="card" data-section="channels">
     <div class="card-head"><h2>{{ m.icon_tile('channel', 'blue') }}Channels</h2></div>
     <div class="empty-state">{{ m.icon_tile('category', 'blue') }}<strong>Nothing is in it{{ ' for ' ~ who if login else '' }}</strong>
-      <span>{% if c.dynamic %}Its search has not found a channel yet. Channels join by themselves when it does; use Edit search to change what it looks for.{% else %}Put a channel here from its menu, with Move to another category, on the page of the category it is in now.{% endif %}</span></div>
+      <span>{% if c.dynamic %}Its channel collection holds no channel yet. <a href="{{ source.url }}">Open {{ source.name }}</a> to add channels or give it a search.{% else %}Put a channel here from its menu, with Move to another category, on the page of the category it is in now.{% endif %}</span></div>
   </section>
   {% endif %}
 
-  {% if fills %}
-  <section class="card oc-small" data-section="fills" id="ct-fills">
-    <div class="card-head"><h2>{{ m.icon_tile('search', 'violet') }}What fills it</h2></div>
+</div>
+
+{#- Settings: the category's name and place, where its channels come from, and the bar. #}
+<div data-tab-panel="settings" id="ct-settings"{{ ' hidden' if tab != 'settings' }}>
+<div class="gd-sections gd-grid oc-grid">
+  <section class="card oc-small" data-section="name" id="ct-namecard">
+    <div class="card-head"><h2>{{ m.icon_tile('category', 'blue') }}Name and place</h2></div>
     <div class="card-body">
       <div class="statlist rl-search-lines">
-        {% if fills.lines is not none %}
-        {% for ln in fills.lines %}
-        <div class="srow"><span class="sk">{{ ln.label }}</span><span class="sv">
-          {%- if ln.neg %}not {% endif -%}
-          {%- for v in ln['values'] %}{% if not loop.first %} or {% endif %}{{ v.text }}{% if v.gone %} <span class="gone">(no longer exists)</span>{% endif %}{% endfor -%}
-        </span></div>
-        {% endfor %}
-        <div class="srow"><span class="sk">Channel groups</span><span class="sv">
-          {%- if fills.shows_members %}<span class="tip-plain" data-tip="Its search has &quot;Show group members as their own rows&quot; on, so a channel in a group is listed by itself.">Only the ones you add</span>
-          {%- else %}<span class="tip-plain" data-tip="A channel in a group that has no TV Guide row of its own is listed as its group, one channel for IPTV players that plays the group's best channel. Its search has &quot;Show group members as their own rows&quot; off.">Listed as one channel each</span>{% endif -%}
-        </span></div>
-        {% else %}
-        <div class="srow"><span class="sk">Search</span><span class="sv"><span class="gone">Its search can no longer be read</span></span></div>
+        <div class="srow"><span class="sk">Name</span><span class="sv">{{ c.name }}{% if c.dynamic and not login %}. {{ 'The same as its channel collection: it follows a rename of the collection' if source.follows else 'A name of its own: a rename of the collection leaves it alone' }}{% elif c.own_name %}. Everyone else gets it as {{ c.everyone_name }}{% elif c.renamed_all and c.source %}. It arrives as {{ c.source }}{% endif %}</span></div>
+        <div class="srow"><span class="sk">Place</span><span class="sv">{{ 'First' if c.first else 'Last' if c.last else 'Among the categories' }} in the list{{ ', in an order of ' ~ who ~ "'s own" if c.own_place else '' }}</span></div>
+        <div class="srow"><span class="sk">Players</span><span class="sv">{{ 'Hidden from IPTV players' if c.hidden else 'Shown to IPTV players' }}</span></div>
+        {% if item_sort %}
+        <div class="srow"><span class="sk">Players get them by</span><span class="sv">
+          {#- A setting of the order players get, drawn by sort-menu.js (design/standard.md 4.15). #}
+          <span class="oa-order{{ ' tip-plain' if lock else '' }}" id="ct-order" data-key="{{ item_sort.key }}" data-dir="{{ item_sort.dir }}" data-keys="{{ item_sort.menu | tojson | forceescape }}"{% if lock %} data-tip="Players get them by.&#10;{{ lock }}"{% endif %}>
+            <span class="menu-wrap"><button type="button" class="btn btn-sm sort-btn" id="ct-order-btn" data-menu{{ ' disabled' if login else '' }}>{{ item_sort.menu | selectattr('k', 'equalto', item_sort.key) | map(attribute='label') | first }}</button>
+              <div class="menu pop-left" id="ct-order-menu"></div></span>
+          </span></span></div>
         {% endif %}
       </div>
-      <p class="card-note">
-        {%- if fills.found is not none %}The search finds {{ fills.found }} channel{{ '' if fills.found == 1 else 's' }} right now.
-        {%- if fills.hidden %} <a href="{{ fills.hidden_url }}">{{ fills.hidden }} more {{ 'is a hidden channel' if fills.hidden == 1 else 'are hidden channels' }}</a>, which a category never holds.{% endif %}
-        {% endif %}
-        {%- if fills.refreshed %} Last run {{ fills.refreshed }}{{ ', ' ~ fills.trigger if fills.trigger else '' }}.{% endif %}</p>
     </div>
     <div class="card-foot">
-      <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="dyn-refresh"{% if login %} aria-disabled="true" data-why="The search is run for every login at once. Pick Everyone in Arranging for to run it now."{% endif %}>{{ icon('refresh') }} Run the search now</button>
-      <a class="btn btn-sm" href="{{ fills.edit_url }}">Edit search</a>
-      <a class="card-foot-link" href="{{ fills.open_url }}">Open search {{ icon('forward') }}</a>
+      <button class="btn btn-sm" data-act="cat-rename">Rename</button>
+      <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="cat-hide"{% if login %} aria-disabled="true" data-why="Hiding a category is for every login. Pick Everyone in Arranging for to do it."{% endif %}>{{ 'Show to players' if c.hidden else 'Hide from players' }}</button>
+      <button class="btn btn-sm" data-act="cat-top"{{ ' disabled' if c.first else '' }}>Move to the top</button>
+      <button class="btn btn-sm" data-act="cat-bottom"{{ ' disabled' if c.last else '' }}>Move to the bottom</button>
     </div>
   </section>
-  {% endif %}
+
+  <section class="card oc-small" data-section="source" id="ct-source">
+    <div class="card-head"><h2>{{ m.icon_tile('collection' if c.dynamic else c.icon, 'violet' if c.dynamic else 'blue') }}Where its channels come from</h2></div>
+    <div class="card-body">
+      {% if source %}
+      <div class="statlist rl-search-lines">
+        <div class="srow"><span class="sk">Channel collection</span><span class="sv"><a href="{{ source.url }}">{{ source.name }}</a>, {{ source.held_words }}, {{ 'filled by a search' if source.by_search else 'added by hand' }}</span></div>
+        <div class="srow"><span class="sk">Health check</span><span class="sv">The collection's: {{ source.check }}</span></div>
+        <div class="srow"><span class="sk">History</span><span class="sv"><a href="{{ source.history_url }}">On the collection's page</a></span></div>
+      </div>
+      <p class="card-note">Which channels are in it, its search, what was added or left out by hand, its health check and its history are the collection's. This page keeps the place, the sort, Hidden and the bar, how the category is named, and each channel's On the output switch.</p>
+      {% else %}
+      <p class="card-note">{{ c.origin_text }}</p>
+      {% endif %}
+    </div>
+    {% if source %}
+    <div class="card-foot">
+      <a class="card-foot-link" href="{{ source.url }}">Open the channel collection {{ icon('forward') }}</a>
+    </div>
+    {% endif %}
+  </section>
 
   {% if bar %}
-  {% set everyone_why = 'The bar is the same for every login. Pick Everyone in Arranging for to change it.' %}
   <section class="card oc-small" data-section="bar" id="ct-barcard">
     <div class="card-head"><h2>{{ m.icon_tile('health-score', 'amber') }}The bar</h2>
-      <p class="card-note">{% if bar.set %}A channel the search finds is in the category only while it clears every line.{% else %}No bar: every channel the search finds is in the category, working or not.{% endif %}</p></div>
+      <p class="card-note">{% if bar.set %}A channel of the collection is sent to players only while it clears every line.{% else %}No bar: every channel of the collection is sent, working or not.{% endif %}</p></div>
     <div class="card-body">
       {% if bar.set %}
       <div class="statlist rl-search-lines">
@@ -226,101 +238,17 @@
   </section>
   {% endif %}
 
-  {% if fills %}
-  <section class="card oc-small" data-section="check" id="ct-check"{% if check and check.state == 'running' %} data-running="1"{% endif %}>
-    <div class="card-head"><h2>{{ m.icon_tile('health-check', 'green') }}Health check</h2></div>
-    <div class="card-body">
-      {% if check %}
-      {{ m.check_waiting(check.waiting) }}
-      {% set st = check.state %}
-      {% set s = check.schedule %}
-      {% set e = check.estimate %}
-      <div class="statlist rl-search-lines">
-        <div class="srow"><span class="sk">Schedule</span><span class="sv">{{ s.label }}{% if s.next_run_et %}, next run {{ s.next_run_et }}{% endif %}</span></div>
-        <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
-        {% if st == 'running' and check.progress %}
-        <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.channel %}, on {{ check.progress.channel }}{% endif %}</span></div>
-        {% elif st == 'stuck' %}
-        <div class="srow"><span class="sk">Running now</span><span class="sv">Marked as running, but nothing is running it. Force cancel lets it run again.</span></div>
-        {% endif %}
-        <div class="srow"><span class="sk">Last run</span><span class="sv">{% if check.last_run %}{{ check.last_run }}{% else %}It has not run yet{% endif %}{% if check.last_full and check.last_full != check.last_run %}. Last full pass in the maintenance window {{ check.last_full }}{% endif %}</span></div>
-      </div>
-      <p class="card-note">
-        {%- if s.mode == 'manual' %}It has no schedule, so it runs only when you press Check now.{% if bar and bar.set %} The bar reads whatever checks its channels get from other health checks in the meantime.{% endif %}
-        {%- elif e.window %}It runs in the maintenance window ({{ e.window.label }}), after every channel group's check, and takes what the night has left.
-          {%- if e.window.others %} The window's other checks take {{ e.window.others }} on their busiest night{% if e.window.left %}, which leaves {{ e.window.left }}{% endif %}.{% endif %}
-          {%- if e.window.nights is none %} Those checks fill the window, so this one does not get a turn: widen the window in Settings, or give this check a time of its own.
-          {%- elif e.window.nights > 1 %} A full pass takes about {{ e.window.nights }} nights. Each night starts with the channels checked longest ago, so none is skipped.
-          {%- elif e.count %} A full pass fits in one night.{% endif %}
-          {%- if e.window.shared_with %} {{ e.window.shared_with }} other categor{{ 'y' if e.window.shared_with == 1 else 'ies' }} share{{ 's' if e.window.shared_with == 1 else '' }} that time.{% endif %}
-        {%- endif %}
-        {%- if bar and bar.never %} {{ bar.never }} of its channels {{ 'has' if bar.never == 1 else 'have' }} never been checked.{% endif %}</p>
-      {% else %}
-      <p class="card-note">This category has no health check, which should not happen. Its channels are still judged on the checks other health checks give them.</p>
-      {% endif %}
-    </div>
-    {% if check %}
-    {% set everyone_check = 'The category has one health check for every login. Pick Everyone in Arranging for to change it.' %}
-    <div class="card-foot">
-      {% if st == 'running' %}
-      <button class="btn btn-sm" data-act="check-stop">{{ icon('stop') }} Stop</button>
-      {% elif st == 'stuck' %}
-      <button class="btn btn-sm" data-act="check-force-cancel">Force cancel</button>
-      {% elif st in ('scheduled_once', 'scheduled_recurring', 'queued', 'completed', 'cancelled') %}
-      {#- Not dimmed while another check runs: Check now then offers to wait in line
-          (app/check_line.py, dev/changelog/1900). #}
-      <button class="btn btn-sm{{ ' disabled' if login or not check.estimate.count else '' }}" data-act="check-start"
-        {%- if login %} aria-disabled="true" data-why="{{ everyone_check }}"
-        {%- elif not check.estimate.count %} aria-disabled="true" data-why="There is no channel for it to check: the search finds none with health checks switched on."{% endif %}>{{ icon('health-check') }} Check now</button>
-      {% else %}
-      <span class="badge b-abort">Unknown state</span>
-      {% endif %}
-      <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="check-schedule"{% if login %} aria-disabled="true" data-why="{{ everyone_check }}"{% endif %}>Edit schedule</button>
-    </div>
-    {% endif %}
-  </section>
-  {% endif %}
-
-  {% if history %}
-  <section class="card band-list" data-section="history" id="ct-history">
-    <div class="card-head"><h2>{{ m.icon_tile('time', 'teal') }}History <span class="cnt">{{ history.total }}</span></h2>
-      <p class="card-note">What joined and left, and why. Newest first, kept for {{ history.keep_days }} days.</p></div>
-    {% if history.lines %}
-    <ul class="act-list">
-      {% for ln in history.lines %}
-      <li class="act-row hist-row" data-change="{{ ln.id }}">
-        <div class="row-main">
-          <div class="row-name">{% for n in ln.counts %}{% if not loop.first %} · {% endif %}<a href="{{ n.url }}">{{ n.text }}</a>{% endfor %}</div>
-          {% if ln.why %}<div class="row-sub">{{ ln.why }}</div>{% endif %}
-          <div class="hist-rows" data-hist-rows hidden></div>
-        </div>
-        <span class="act-when">{{ ln.when }}</span>
-        <button type="button" class="btn btn-sm btn-icon hist-btn" data-act="hist-open" aria-expanded="false" aria-label="Show the channels of this change">{{ icon('expand') }}</button>
-      </li>
-      {% endfor %}
-    </ul>
-    {% if history.total > history.lines | length %}<div class="card-foot"><span>The newest {{ history.lines | length }} of {{ history.total }} are shown.</span></div>{% endif %}
-    {% else %}
-    <div class="empty-state">{{ m.icon_tile('time', 'teal') }}<strong>Nothing has joined or left yet</strong>
-      <span>Every time the search runs and something changes, a line here says what, with a link to those channels.</span></div>
-    {% endif %}
-  </section>
-  {% endif %}
+</div>
 </div>
 {% endblock %}
 
 {% block scripts %}
-{% if check %}
-<template id="ct-schedule-fields">
-  {{ m.recur_schedule_fields('ctsched', 'Start Time', window_label) }}
-</template>
-{% endif %}
 <script type="application/json" id="ct-boot">{{ boot | tojson }}</script>
 <script src="{{ url_for('static', filename='js/live-preview.js') }}"
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
-{% if check %}<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/iptv-output-name.js') }}"></script>
 <script src="{{ url_for('static', filename='js/iptv-output-category.js') }}"></script>
 {% endblock %}

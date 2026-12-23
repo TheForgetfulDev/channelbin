@@ -11,9 +11,9 @@
 
    "Arranging for" is in the address (?login=<id>); every write sends it as `login`.
 
-   A category a search fills (B.category.dynamic, DESIGN-output-feed.md 17.14) is drawn by the
+   A category built on a channel collection (B.category.dynamic, DESIGN-collections.md D5) is drawn by the
    same table: its rows have no arranged item (`id` 0), so they carry no arrows, rename or move,
-   and a row's menu leaves the channel out of the category or puts it back (`member`). */
+   and a row's switch turns the channel off for IPTV players or back on (`member`, D20). */
 (() => {
   let B = readBootJson('ct-boot', null);
   if (!B) return;
@@ -33,15 +33,16 @@
   const PAGE = 100;
 
   const DYNAMIC = !!B.category.dynamic;
-  const COLS = DYNAMIC ? { status: 'Status', score: 'Score', format: 'Format', checked: 'Last checked', plays: 'Account', since: 'Since' }
+  const COLS = DYNAMIC ? { status: 'Status', output: 'On the output', score: 'Score', format: 'Format', checked: 'Last checked', plays: 'Account', since: 'Since' }
     : { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', output: 'On the output' };
   const COL_TIPS = {
     num: 'The channel number an IPTV player shows for it.',
     status: 'Whether IPTV players get it, and if not, why. Point at a badge for the reason.',
     plays: 'What a play would come from if an IPTV player tuned in right now. It can be a different channel the next time.',
-    output: 'Off keeps it from IPTV players while it stays in your TV Guide.',
+    output: DYNAMIC ? 'Whether IPTV players get the channel from this category. Turned off, it stays in the channel collection and the collection\'s health check still tests it.'
+      : 'Off keeps it from IPTV players while it stays in your TV Guide.',
     score: 'Its health score, 0-100, from every check and recording of it. A channel group shows its best channel\'s.',
-    since: 'When it came to be as its Status says: when it joined, left, or was left out.',
+    since: 'When it came to be as its Status says: when it joined, went under the bar or came back.',
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
     checked: 'When a health check last measured it, whichever check that was, and whether it passed.',
   };
@@ -59,11 +60,20 @@
     { k: 'checked', label: 'Last checked', start: -1, up: 'oldest first', down: 'newest first' },
     { k: 'plays', label: 'Account', ...AZ },
     { k: 'since', label: 'Since', start: 1, up: 'oldest first', down: 'newest first' },
+    { k: 'output', label: 'On the output', start: 1, up: 'on first', down: 'off first' },
   ] : [
     { k: 'plays', label: 'Plays from', ...AZ },
     { k: 'kind', label: 'What it is', ...AZ },
     { k: 'output', label: 'On the output', start: 1, up: 'on first', down: 'off first' },
   ]);
+
+  // The category's two tabs (DESIGN-collections.md D13), each with its own address.
+  initTabs(byId('ct-tabs'), {
+    param: 'tab',
+    onSelect: (id) => {
+      document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
+    },
+  });
 
   const st = { sort: 'num', dir: 1, q: '', more: PAGE };
   const sortMenu = createSortMenu({
@@ -148,7 +158,7 @@
     const s = r.switch;
     const tip = s.tip || (s.on ? 'On the IPTV output.\nTurn off to keep it from IPTV players. It stays in your TV Guide.'
       : 'Off the IPTV output.\nTurn on to send it to IPTV players again.');
-    return `<label class="switch tip-plain" data-tip="${escHtml(tip)}"><input type="checkbox" data-act="item-on" data-id="${r.feed_id}" aria-label="${escHtml(r.name)} on the IPTV output"${s.on ? ' checked' : ''}${s.can ? '' : ' disabled'}><span class="knob"></span></label>`;
+    return `<label class="switch tip-plain" data-tip="${escHtml(tip)}"><input type="checkbox" data-act="item-on" data-id="${r.feed_id}"${r.member ? ` data-member="${r.member}"` : ''} aria-label="${escHtml(r.name)} on the IPTV output"${s.on ? ' checked' : ''}${s.can ? '' : ' disabled'}><span class="knob"></span></label>`;
   }
   const previewAttrs = (p) => `data-act="preview" ${p.feed != null ? `data-feed="${p.feed}"` : `data-channel="${p.channel}"`} data-name="${escHtml(p.name)}"${p.why ? ` aria-disabled="true" data-why="${escHtml(p.why)}"` : ''}`;
   function previewBtn(r) {
@@ -167,18 +177,6 @@
     // On a phone the card has no switch or Preview button: both are here.
     if (r.switch.can) m.push(`<button class="menu-item" data-act="item-flip" data-id="${r.feed_id}">${r.switch.on ? 'Turn off for players' : 'Turn on for players'}</button>`);
     r.previews.forEach((p) => m.push(`<button class="menu-item" ${previewAttrs(p)}>${escHtml(r.previews.length > 1 ? `Preview ${p.name}` : 'Preview')}</button>`));
-    if (r.member) {
-      // Leaving a channel out is for every login, as the search is.
-      const why = loginId() ? `Leaving a channel out of ${cat().name} is for every login. To leave it out for ${loginName()} alone, use Choose channels on the IPTV Output page.` : '';
-      m.push('<div class="sep"></div>');
-      if (r.by_hand && !r.left_out) {
-        // A group you added is taken out the way it came in; the search may still keep it.
-        const whyOut = loginId() ? `A channel group is in ${cat().name} for every login. Pick Everyone in Arranging for to take it out.` : '';
-        m.push(`<button class="menu-item${whyOut ? ' disabled' : ''}" data-act="member-remove" data-member="${r.member}"${whyOut ? ` aria-disabled="true" data-why="${escHtml(whyOut)}"` : ''}>${escHtml(`Take out of ${cat().name}`)}</button>`);
-      } else {
-        m.push(`<button class="menu-item${why ? ' disabled' : ''}" data-act="${r.left_out ? 'member-in' : 'member-out'}" data-member="${r.member}"${why ? ` aria-disabled="true" data-why="${escHtml(why)}"` : ''}>${escHtml(r.left_out ? `Put back in ${cat().name}` : `Leave out of ${cat().name}`)}</button>`);
-      }
-    }
     if (r.id) {
       m.push('<div class="sep"></div>');
       m.push(r.renamable ? menuBtn('item-rename', 'Rename', r)
@@ -339,9 +337,9 @@
   // the table redrawn over the search, filters and sort the person set. A category that is gone
   // goes back to the list.
   //
-  // One swap of the page at a time, the check's poll included: a poll that left before a change
-  // was saved would otherwise come back after that change's own refresh and draw the older rows
-  // over it. Each waits for the one before it, so the last to finish is the last that asked.
+  // One swap of the page at a time: a refresh that left before a later change was saved would
+  // otherwise come back after that change's own refresh and draw the older rows over it. Each
+  // waits for the one before it, so the last to finish is the last that asked.
   let swaps = Promise.resolve();
   const inTurn = (swap) => {
     const run = swaps.then(swap);
@@ -352,15 +350,14 @@
   async function swapPage() {
     let doc;
     try {
-      doc = await swapFromServer(['#ct-head', '#ct-bar', '#ct-note', '#ct-fills', '#ct-barcard', '#ct-check', '#ct-history']);
+      doc = await swapFromServer(['#ct-head', '#ct-bar', '#ct-note', '#ct-settings']);
     } catch (err) {
       followHref(null, listUrl());
       return;
     }
-    // The tab strip keeps its node (util.js's initTabs() wired it once); its counts are copied
-    // in from the fresh render.
-    const fresh = doc ? doc.querySelectorAll('#of-tabs .tab') : [];
-    document.querySelectorAll('#of-tabs .tab').forEach((tab, i) => { if (fresh[i]) tab.innerHTML = fresh[i].innerHTML; });
+    // The tab strip keeps its node (initTabs() wired it once); its count is copied in.
+    const fresh = doc ? doc.querySelectorAll('#ct-tabs .tab') : [];
+    document.querySelectorAll('#ct-tabs .tab').forEach((tab, i) => { if (fresh[i]) tab.innerHTML = fresh[i].innerHTML; });
     initItemSort();
     const next = readBootJson('ct-boot', null, doc);
     // The card itself exists only while the category holds something: a change that empties it
@@ -395,10 +392,31 @@
       : `Players are sent its ${isCat ? 'name as it arrives' : 'real name'} again, ${done.name}.`;
   }
 
+  // Rename a category built on a channel collection, for everyone (D12): how it is named and
+  // the name on one line (static/js/iptv-output-name.js).
+  function askNameHow() {
+    const c = cat();
+    const body = `<p class="card-note">The name every IPTV player shows for this category. The same as its channel collection, it follows a rename of the collection; a name of its own stays as you typed it.</p>
+      ${outputCategoryName.field({ id: 'ct-name-how', name: c.follows ? '' : c.name, follows: c.follows, collection: c.collection, max: B.name_max })}`;
+    const modal = buildModal({ title: `Rename ${c.name}`, body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+        const named = naming.read();
+        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
+        saved(catUrl('name'), named.follows ? { follows: true } : { name: named.name },
+          (done) => (named.follows ? `Players are sent it as ${done.name}, the name of its channel collection.` : `Players are sent it as ${done.name}.`))
+          .then((ok) => { if (ok) close(); });
+        return false;
+      } },
+    ] });
+    const naming = outputCategoryName.wire(modal, 'ct-name-how');
+  }
+
   // `r` is a channel's row, or null for the category itself.
   function askName(r) {
     const isCat = !r;
     const c = cat();
+    if (isCat && c.dynamic && !loginId()) { askNameHow(); return; }
     const current = isCat ? c.name : r.name;
     const real = isCat ? c.source : r.real;
     const url = isCat ? catUrl('name') : `/api/iptv-output/arrange/items/${r.id}/name`;
@@ -454,7 +472,9 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 
   function askMove(r) {
     const here = cat().id;
-    const cats = B.categories.map((c) => `<option value="${c.id}"${c.id === here ? ' selected' : ''}>${escHtml(c.name)}</option>`).join('');
+    // A category built on a channel collection takes a channel by adding it to the collection
+    // by hand: it then stays where it arrived as well (dev/changelog/2262).
+    const cats = B.categories.map((c) => `<option value="${c.id}"${c.id === here ? ' selected' : ''}>${escHtml(c.name)}${c.dynamic ? ' (adds it to its channel collection)' : ''}</option>`).join('');
     const places = (cid) => ['<option value="bottom">At the bottom</option>', '<option value="top">At the top</option>']
       .concat(cid === here ? recorded().filter((x) => x !== r).map((x) => `<option value="after:${x.id}">After ${escHtml(x.name)}</option>`) : []).join('');
     const body = `<p class="card-note">${loginId() ? `Where ${escHtml(loginName())}'s IPTV player lists it. Everyone else is unchanged.`
@@ -469,7 +489,13 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
         const cid = Number(modal.querySelector('#ct-move-cat').value);
         const at = modal.querySelector('#ct-move-at').value;
         const where = at.startsWith('after:') ? { place: 'after', after: Number(at.slice(6)) } : { place: at };
-        moveItem(r, where, cid, (done) => `${r.name} is in ${done.category}.${onlyFor()}`).then((ok) => { if (ok) close(); });
+        moveItem(r, where, cid, (done) => {
+          if (done.added) {
+            return done.already ? `${r.name} was already in the channel collection ${done.collection}, which ${done.category} is built on.`
+              : `${r.name} was added by hand to the channel collection ${done.collection}, so it is in ${done.category} too. It also stays in ${done.stays}.`;
+          }
+          return `${r.name} is in ${done.category}.${onlyFor()}`;
+        }).then((ok) => { if (ok) close(); });
         return false;
       } },
     ] });
@@ -480,8 +506,30 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
 
   // A channel's own switch: set_on_output() for every login. Turning one off ends its plays, so
   // it asks first while anyone watches it.
+  // A channel of a category built on a channel collection (D20): the category's own answer
+  // about players. Off, it stays in the collection and the collection's check still tests it.
+  async function setMemberOn(r, on, input) {
+    const watchers = r.watching || 0;
+    if (!on && watchers) {
+      const ok = await confirmModal({
+        title: `Turn off ${r.name}?`,
+        message: `IPTV players stop getting ${r.name} from ${cat().name}. It stays in the channel collection.`,
+        consequence: `${players(watchers)} watching it right now ${watchers === 1 ? 'is' : 'are'} cut.`,
+        confirmLabel: 'Turn off',
+      });
+      if (!ok) { if (input) input.checked = true; return; }
+    }
+    const ok = await saved(`/api/iptv-output/arrange/members/${r.member}/on-output`, { on }, (d) => {
+      const cut = d.cut ? ` ${players(d.cut)} watching it ${d.cut === 1 ? 'was' : 'were'} cut.` : '';
+      return on ? `${r.name} is sent to IPTV players again, the next time they refresh their channel list.`
+        : `${r.name} is no longer sent to IPTV players, who drop it the next time they refresh their channel list. It stays in the channel collection, and its health check still tests it.${cut}`;
+    });
+    if (!ok && input) input.checked = !on;
+  }
+
   async function setOn(feed, on, input) {
     const r = B.items.find((x) => x.feed_id === feed);
+    if (r.member) { await setMemberOn(r, on, input); return; }
     const watchers = r.watching || 0;
     // A channel or a group is in the TV Guide too; ChannelBin's own channels are not.
     const inGuide = r.kind === 'channel' || r.kind === 'group';
@@ -534,92 +582,29 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     if (!ok) await refresh();
   }
 
-  // A category a search fills: nothing in it was put there by hand, so nothing is asked about
-  // where its channels go. They stop being sent from it.
+  // A category built on a channel collection: taking it off the output removes the category
+  // and keeps the collection, its channels and its health check.
   async function askDeleteDynamic() {
     const c = cat();
     const sent = B.items.filter((r) => r.sent).length;
     const yes = await confirmModal({
-      title: `Delete ${c.name}`,
-      message: `${c.name} and its search are deleted, with its history.`,
-      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list. The channels themselves stay in ChannelBin.` : '',
-      confirmLabel: 'Delete',
+      title: `Take ${c.name} off the IPTV output`,
+      message: `The category ${c.name} is removed. The channel collection ${c.collection}, its channels and its health check stay as they are.`,
+      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list.` : '',
+      confirmLabel: 'Take it off',
       danger: true,
     });
     if (!yes) return;
     try {
       await post(catUrl('delete'), { to: 'home' });
-      showToastAfterLoad(`${c.name} was deleted.`);
+      showToastAfterLoad(`${c.name} was taken off the IPTV output. The channel collection ${c.collection} is as it was.`);
       followHref(null, listUrl());
     } catch (err) {
       fail(err);
     }
   }
 
-  // Leaving a channel out, or putting it back, runs the search again, which is what writes the
-  // line in the category's history. A play of it is never cut.
-  function setLeftOut(t, leftOut) {
-    if (blocked(t)) return null;
-    const r = B.items.find((x) => String(x.member) === t.dataset.member);
-    return saved(`/api/iptv-output/arrange/members/${r.member}/left-out`, { left_out: leftOut }, () => (leftOut
-      ? `${r.name} is left out of ${cat().name}. An IPTV player drops it the next time it refreshes its channel list; one watching it now keeps watching.`
-      : `${r.name} is back in ${cat().name}${r.matches ? '' : ', and is sent again once the search finds it'}.`));
-  }
-
-  // A channel group added by hand (DESIGN-output-feed.md 17.13): it plays as one channel with
-  // failover, and stays whatever the search finds until it is taken out.
-  function addGroup(t) {
-    if (blocked(t)) return;
-    const groups = B.groups || [];
-    if (!groups.length) {
-      showToast('There is no channel group to add. Make one under Channel Groups first, or every one you have is already here.', { type: 'info' });
-      return;
-    }
-    const body = `<div class="gd-fset">${fieldRow({
-      label: 'Channel group',
-      meta: 'IPTV players get it as one channel. It plays the best channel in the group and moves to another when the stream drops.',
-      control: `<select class="form-control" id="ct-add-group" aria-label="Channel group">${groups.map((g) => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('')}</select>`,
-      wide: true,
-    })}</div>
-<p class="card-note">It stays in ${escHtml(cat().name)} whatever the search finds, until you take it out. Its channels are not taken out of the category: one the search finds by itself is still listed beside the group, and Leave out drops it.${B.bar && B.bar.set ? ' The bar still applies: it is judged by the channel it would play from.' : ''} The group does not need to be in your TV Guide.</p>`;
-    const modal = buildModal({ title: `Add a channel group to ${cat().name}`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
-        const id = Number(modal.querySelector('#ct-add-group').value);
-        saved(catUrl('groups'), { group_id: id }, (done) => {
-          const r = done.refresh || {};
-          if (r.queued) return `${done.group} was added. It joins once ${r.waiting_for} finishes and the search runs again.`;
-          if (r.joined) return `${done.group} is in ${cat().name}. An IPTV player lists it the next time it refreshes its channel list.`;
-          return `${done.group} was added, and is held back for now. Its Status says why.`;
-        }).then((ok) => { if (ok) close(); });
-        return false;
-      } },
-    ] });
-  }
-  function removeGroup(t) {
-    if (blocked(t)) return null;
-    const r = B.items.find((x) => String(x.member) === t.dataset.member);
-    return saved(`/api/iptv-output/arrange/members/${r.member}/taken-out`, {}, (done) => {
-      // The search decides whether it stays, and that is not known while the refresh waits.
-      if ((done.refresh || {}).queued) return `${r.name} is no longer added by you. Whether it stays is decided once ${done.refresh.waiting_for} finishes and the search runs again.`;
-      return done.stays
-        ? `${r.name} stays in ${cat().name}: the category's search finds it too. Leave it out to keep it from IPTV players.`
-        : `${r.name} was taken out of ${cat().name}. An IPTV player drops it the next time it refreshes its channel list; one watching it now keeps watching.`;
-    });
-  }
-
-  async function runSearchNow(t) {
-    if (blocked(t)) return;
-    await saved(catUrl('refresh'), {}, (done) => {
-      if (done.queued) return `Waiting to refresh: ${done.waiting_for} is running. The search runs by itself when that finishes.`;
-      if (done.error) return '';
-      const n = (done.joined || 0) + (done.left || 0) + (done.no_longer_match || 0);
-      const gone = done.no_longer_match ? `, ${done.no_longer_match} left out by you no longer match` : '';
-      return n ? `The search ran: ${done.joined} joined, ${done.left} left${gone}.` : 'The search ran. Nothing joined or left.';
-    });
-  }
-
-  /* ---- The bar and the health check (DESIGN-output-feed.md 17.7, 17.8) --------------------- */
+  /* ---- The bar (DESIGN-output-feed.md 17.7) ------------------------------------------------- */
   function editBar(t) {
     if (blocked(t)) return;
     const b = B.bar;
@@ -637,7 +622,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       meta: 'The height its latest passing check measured.',
       control: `<select class="form-control" id="ct-bar-height" aria-label="Picture"><option value="">Any picture</option>${heights}</select>`,
     })}</div>
-<p class="card-note">A channel that has never been checked waits outside the category until a check measures it, and the page says so. A channel someone is watching when it leaves keeps playing.</p>`;
+<p class="card-note">A channel under the bar stays in its channel collection and is still checked; players are not sent it until it clears the bar. One that has never been checked waits until a check measures it. A channel someone is watching when it goes under keeps playing.</p>`;
     const modal = buildModal({ title: `The bar for ${cat().name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
@@ -652,104 +637,11 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
           min_height: height ? Number(height) : null }, (done) => {
           const r = done.refresh || {};
           if (r.queued) return `The bar is saved. Waiting to judge the channels against it: ${r.waiting_for} is running.`;
-          return `The bar is saved: ${r.joined || 0} joined, ${r.left || 0} left.`;
+          return `The bar is saved: ${r.joined || 0} now sent, ${r.left || 0} no longer sent.`;
         }).then((ok) => { if (ok) close(); });
         return false;
       } },
     ] });
-  }
-
-  const jobApi = (tail) => `/api/channel-tests/on-demand/${B.check.job_id}/${tail}`;
-  // A request to the check's own routes, then the page again from the server.
-  async function checkDo(tail, body, said) {
-    const after = async (msg) => {
-      if (msg) showToast(msg);
-      await refresh();
-      watchCheck();
-    };
-    try {
-      await post(jobApi(tail), body || {});
-      await after(said);
-    } catch (err) {
-      // Another check holds the tester: offer to wait in line (dev/changelog/1900).
-      if (offerCheckWait(err, () => post(jobApi(tail), { ...(body || {}), wait: true }),
-        (res) => after(res.waiting ? res.message : said))) return;
-      fail(err);
-    }
-  }
-
-  function startCheck(t) {
-    if (blocked(t)) return;
-    const s = B.check.schedule || {};
-    if (B.check.state !== 'scheduled_once') { checkDo('start', {}, 'The health check has started.'); return; }
-    // Running a one-time check early would use up its schedule: the owner says which.
-    runCheckNowPrompt({
-      name: B.check.name,
-      nextRun: s.next_run_et,
-      onRun: (keep) => checkDo('start', { keep_schedule: keep }, 'The health check has started.'),
-    });
-  }
-
-  function editSchedule(t) {
-    if (blocked(t)) return;
-    openCheckSchedule({
-      check: B.check, templateId: 'ct-schedule-fields', prefix: 'ctsched',
-      note: '<p><strong>None</strong> means no automatic schedule: it runs only from Check now. <strong>Recurring</strong> in the maintenance window runs after every channel group\'s check and carries on the next night from where it stopped.</p>',
-      onSaved: refresh, onError: fail,
-    });
-  }
-
-  // While the check runs, its card, the bar's counts and the table follow it every 15 seconds.
-  // Not refresh(): a poll that fails (a restart, a dropped connection) is tried again at the
-  // next tick and never leaves the page, and it swaps nothing a person may have open (the
-  // history's lines), only what the check itself moves.
-  let checkTimer = null;
-  const pollCheck = () => inTurn(swapCheck);
-  async function swapCheck() {
-    if (document.querySelector('.modal-panel')) return;
-    let doc;
-    try {
-      doc = await swapFromServer(['#ct-barcard', '#ct-check']);
-    } catch (err) {
-      return;
-    }
-    const next = readBootJson('ct-boot', null, doc);
-    if (next && next.items.length) {
-      B = { ...next, columns: B.columns, columns_pref: B.columns_pref };
-      fill();
-    }
-    watchCheck();
-  }
-  function watchCheck() {
-    const card = byId('ct-check');
-    // A run waiting in line starts by itself, so the card is watched for that too.
-    const running = !!(card && (card.dataset.running || card.querySelector('#check-waiting')));
-    if (running && !checkTimer) {
-      checkTimer = setInterval(pollCheck, 15000);
-    } else if (!running && checkTimer) {
-      clearInterval(checkTimer);
-      checkTimer = null;
-    }
-  }
-
-  // A line of the history, opened: the channels it names with the reason for each, fetched the
-  // first time it is opened.
-  async function toggleHistory(t) {
-    const row = t.closest('[data-change]');
-    const box = row.querySelector('[data-hist-rows]');
-    const open = box.hidden;
-    t.setAttribute('aria-expanded', String(open));
-    box.hidden = !open;
-    if (!open || box.dataset.loaded) return;
-    try {
-      const res = await jsonFetch(`/api/iptv-output/arrange/changes/${row.dataset.change}`);
-      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.group ? ' <span class="text-muted">channel group</span>' : ''}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
-      if (res.total > res.rows.length) lines.push(`<div class="gd-sub text-muted">And ${res.total - res.rows.length} more. The counts above open a search of them all.</div>`);
-      box.innerHTML = lines.join('');
-      box.dataset.loaded = '1';
-    } catch (err) {
-      fail(err);
-    }
   }
 
   function askDelete() {
@@ -835,26 +727,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'cat-back-order': () => putBack('category-order', cat().id, `${loginName()} follows Everyone's order in ${cat().name} again.`),
     'cat-delete': (t) => { if (!blocked(t)) askDelete(); },
     'cat-forget': (t) => { if (!blocked(t)) forget(); },
-    'member-out': (t) => setLeftOut(t, true),
-    'member-in': (t) => setLeftOut(t, false),
-    'member-remove': (t) => removeGroup(t),
-    'dyn-add-group': (t) => addGroup(t),
-    'dyn-refresh': (t) => runSearchNow(t),
     'bar-edit': (t) => editBar(t),
-    'check-start': (t) => startCheck(t),
-    'check-stop': () => checkDo('stop', {}, 'Stopping the health check after the channel it is on.'),
-    'check-force-cancel': () => confirmModal({
-      title: 'Force cancel check',
-      message: 'This check is marked as running, but nothing is running it. Marking it stopped lets it run again; a recurring schedule keeps going.',
-      confirmLabel: 'Force cancel',
-    }).then((ok) => (ok ? checkDo('force-cancel') : null)),
-    'check-schedule': (t) => editSchedule(t),
-    'cancel-wait': (t) => cancelCheckWait(t.dataset.url, async () => {
-      showToast('The waiting run was cancelled.');
-      await refresh();
-      watchCheck();
-    }),
-    'hist-open': (t) => toggleHistory(t),
   };
 
   document.addEventListener('click', (e) => {
@@ -878,7 +751,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
   // 4.26), copied from the .menu beside the button so the two never offer different actions; a
   // pick runs on the original item. Capture phase, so util.js does not open the dropdown as well.
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('#ct-tbody td.pc-menu [data-menu], #ct-head .oc-acts > .menu-wrap > [data-menu]');
+    const btn = e.target.closest('#ct-tbody td.pc-menu [data-menu], #ct-head .ph-acts > .menu-wrap > [data-menu][aria-label^="More actions"]');
     if (!btn || !isPhone()) return;
     e.preventDefault();
     e.stopPropagation();
@@ -897,7 +770,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
   const q = byId('ct-q');
   if (q) q.addEventListener('input', () => { st.q = q.value; st.more = PAGE; fill(); });
   if (bar) bar.render();
-  watchCheck();
   initItemSort();
   fill();
 })();

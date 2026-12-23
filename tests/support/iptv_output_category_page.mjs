@@ -12,7 +12,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'iptv-output-category.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'iptv-output-name.js', 'iptv-output-category.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -210,7 +210,7 @@ const out = {};
   const prev = sheet() && Array.from(sheet().querySelectorAll('.sheet-act')).find((b) => b.textContent.trim() === 'Preview');
   if (prev) await tap(prev);
   out.phone_sheet_preview = requests.slice(mark).map((r) => r.path);
-  await tap(d.querySelector('#ct-head .oc-acts > .menu-wrap > [data-menu]'));
+  await tap(d.querySelector('#ct-head .ph-acts > .menu-wrap > [data-menu]'));
   out.phone_head_sheet_title = sheet() ? sheet().querySelector('.modal-head h2').textContent.trim() : '';
   out.phone_head_sheet = sheet() ? Array.from(sheet().querySelectorAll('.sheet-act')).map((b) => b.textContent.trim()) : [];
 }

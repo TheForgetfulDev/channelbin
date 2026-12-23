@@ -11,7 +11,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const EVERYONE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const LOGIN = fs.readFileSync(`${DIR}/login.html`, 'utf8');
-const JS = ['util.js', 'sort-menu.js', 'iptv-output-arrange.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
+const JS = ['util.js', 'sort-menu.js', 'iptv-output-name.js', 'iptv-output-arrange.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 const errors = [];
@@ -181,16 +181,43 @@ await click(row('News').querySelector('[data-act="cat-clear"]'));
 await wait(40);
 out.cat_clear = posts(mark);
 
-/* New category: a name and a place in the list. A blank name posts nothing. */
+/* New category (dev/changelog/2262): it picks a channel collection, or None for an empty
+   category to arrange by hand. The name is one field: the collection's, greyed, or its own. */
 mark = requests.length;
+ANSWER = { collections: [
+  { id: 7, name: 'Films', channels: 3, by_search: true, category: null },
+  { id: 8, name: 'Old shows', channels: 1, by_search: false, category: 'Oldies' }] };
 await click(d.querySelector('[data-act="cat-new"]'));
+await wait(40);
+const newName = () => [modal().querySelector('#oa-new-n-mode').value, modal().querySelector('#oa-new-n-name').value,
+                       modal().querySelector('#oa-new-n-name').disabled, modal().querySelector('#oa-new-n-mode').disabled];
+out.new_collections = Array.from(modal().querySelectorAll('#oa-new-coll option')).map((o) => o.textContent.trim());
+out.new_used = Array.from(modal().querySelectorAll('.card-note')).map((n) => n.textContent.trim()).find((t) => t.startsWith('Already on the output')) || '';
+out.new_name_starts = newName();
+/* None: the name is its own and has to be typed. A blank one posts nothing. */
+modal().querySelector('#oa-new-coll').value = '';
+await change(modal().querySelector('#oa-new-coll'));
+out.new_name_by_hand = newName();
+out.new_empty_note = !modal().querySelector('#oa-new-empty').hidden;
+modal().querySelector('#oa-new-n-name').value = '';
 await click(modalButton('Make it'));
 out.new_blank = posts(mark);
-modal().querySelector('#oa-new-name').value = ' Kids ';
+modal().querySelector('#oa-new-n-name').value = ' Kids ';
 modal().querySelector('#oa-new-at').value = `after:${row('Sports').dataset.cat}`;
 await click(modalButton('Make it'));
 await wait(40);
 out.new_posts = posts(mark);
+/* A collection: nothing typed, the category takes the collection's name. The page then goes to
+   the new category, which jsdom reports as navigation it does not do. */
+mark = requests.length;
+await click(d.querySelector('[data-act="cat-new"]'));
+await wait(40);
+ANSWER = { name: 'Films', url: '/iptv-output/arrange/9' };
+await click(modalButton('Make it'));
+await wait(40);
+out.new_from_collection = posts(mark);
+ANSWER = {};
+if (modal()) await click(modalButton('Cancel'));
 
 /* Deleting a category you made, with nothing in it: no destination to pick. */
 mark = requests.length;

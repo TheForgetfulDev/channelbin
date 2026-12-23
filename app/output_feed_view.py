@@ -386,11 +386,11 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     if row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
         view['url'] = channel_url(row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC:
-            # A search put it in its category: it has no On the output switch there, and is
-            # left out on the category's own page (DESIGN-output-feed.md 17.2).
+            # Its channel collection put it in its category: its On the output switch is the
+            # category's, on the category's own page (DESIGN-collections.md D20).
             view['switchable'] = False
-            view['switch_tip'] = ("A search fills this category. Leave the channel out on the category's "
-                                  'page to keep it from IPTV players.')
+            view['switch_tip'] = ("This channel comes from its category's channel collection. Turn it off "
+                                  "on the category's page to keep it from IPTV players.")
         # A plain channel is a provider channel: any account that carries it can play it.
         usable = sorted(a for a in row.accounts
                         if a not in blocked and (allowed is None or a in allowed))
@@ -415,11 +415,11 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
     elif row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
         view['url'] = url_for('channel_groups.group_detail', group_id=row.row.id)
         if row.kind == output_feed.KIND_DYNAMIC_GROUP:
-            # In its category by a search or by hand: no On the output switch there, and it is
-            # left out on the category's own page (DESIGN-output-feed.md 17.13).
+            # In its category through its channel collection: its On the output switch is the
+            # category's, on the category's own page (DESIGN-collections.md D20).
             view['switchable'] = False
-            view['switch_tip'] = ("This group is in a category a search fills. Leave it out on the "
-                                  "category's page to keep it from IPTV players.")
+            view['switch_tip'] = ("This group comes from its category's channel collection. Turn it off "
+                                  "on the category's page to keep it from IPTV players.")
         if row.plays is not None:
             view['plays'] = plays_from(row.plays)
             # Counted in channels, as the group's own page counts them: a provider stream
@@ -1284,7 +1284,7 @@ def lineup_choices(cfg: dict, lineup, accounts=None, excluded=frozenset()) -> di
         by_key[key]['league'] = f'{numbered_summary(total, listed)}. Picked as one, with any it adds later'
     for key, (total, listed) in searched.items():
         rest = f', {listed} listed now' if listed != total else ''
-        by_key[key]['league'] = (f"{counted(total, 'channel')} a search fills it with{rest}. Picked as one, "
+        by_key[key]['league'] = (f"{counted(total, 'channel')} from its channel collection{rest}. Picked as one, "
                                  'with any that join later')
     if lineup is not None:
         mode, picks = output_feed.LINEUP_ONLY, lineup

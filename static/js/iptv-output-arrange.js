@@ -209,11 +209,34 @@
 
   // The dialog's "back" button clears the owner's name: for Everyone back to the name it arrives
   // with, for a login back to Everyone's.
+  // Rename a category built on a channel collection, for everyone (D12): how it is named and
+  // the name on one line. For a login it is the plain dialog below, a name of that login's own.
+  function askNameHow(row) {
+    const current = row.dataset.name;
+    const follows = row.dataset.follows === '1';
+    const base = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
+    const body = `<p class="card-note">The name every IPTV player shows for this category. The same as its channel collection, it follows a rename of the collection; a name of its own stays as you typed it.</p>
+${outputCategoryName.field({ id: 'oa-name-how', name: follows ? '' : current, follows, collection: row.dataset.collection, max: nameMax() })}`;
+    const modal = buildModal({ title: `Rename ${current}`, body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+        const named = naming.read();
+        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
+        saved(base, named.follows ? { follows: true } : { name: named.name },
+          (done) => (named.follows ? `Players are sent it as ${done.name}, the name of its channel collection.` : `Players are sent it as ${done.name}.`))
+          .then((ok) => { if (ok) close(); });
+        return false;
+      } },
+    ] });
+    const naming = outputCategoryName.wire(modal, 'oa-name-how');
+  }
+
   function askName(row) {
     const lg = loginId();
+    if (!lg && row.dataset.dynamic === '1') { askNameHow(row); return; }
     const current = row.dataset.name;
     const real = row.dataset.source;
-    // A category a search fills is the owner's too: it has no name to go back to.
+    // A category built on a channel collection is the owner's too: it has no name to go back to.
     const made = row.dataset.made === '1' || row.dataset.dynamic === '1';
     const url = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
     const lead = lg
@@ -264,45 +287,83 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
     return moveCatTo(row, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.cat) });
   }
 
-  function askNewCat() {
+  // New category (DESIGN-collections.md D5, D12, dev/changelog/2262): a channel collection put
+  // on the output, named after it or with a name of its own. The smaller second choice is an
+  // empty category to arrange by hand, which is where a row a collection cannot hold goes (a
+  // league's channels, a picture-in-picture channel).
+  async function askNewCat() {
+    const list = document.getElementById('oa-list');
+    let colls = [];
+    try {
+      colls = (await jsonFetch(list.dataset.collectionsUrl)).collections || [];
+    } catch (err) {
+      fail(err);
+      return;
+    }
+    const free = colls.filter((c) => !c.category);
+    const used = colls.filter((c) => c.category);
     const cats = recordedCats().map((c) => `<option value="after:${c.dataset.cat}">After ${escHtml(c.dataset.name)}</option>`).join('');
-    const forLogin = loginId() ? ` It is made for everyone; put channels in it while arranging for ${escHtml(loginName())} and only ${escHtml(loginName())} is sent it.` : '';
-    const body = `<p class="card-note">A category of your own. It holds what you move into it, and an IPTV player is sent it once something in it is on the output.${forLogin}</p>
-<input class="form-control" id="oa-new-name" maxlength="${nameMax()}" placeholder="Name" aria-label="Category name">
+    const label = (c) => `${c.name} (${c.channels} channel${c.channels === 1 ? '' : 's'}, ${c.by_search ? 'filled by a search' : 'added by hand'})`;
+    const forLogin = loginId() ? ' It is made for everyone.' : '';
+    const body = `<p class="card-note">A category gets its channels from a channel collection. The collection keeps the search, what you added and left out, and the health check; the category keeps its name, its place, its sort and its bar.${forLogin}</p>
+<p class="card-note"><label for="oa-new-coll">Channel collection</label></p>
+<select class="form-control" id="oa-new-coll">${free.map((c) => `<option value="${c.id}">${escHtml(label(c))}</option>`).join('')}<option value="">None: an empty category to arrange by hand</option></select>
+${used.length ? `<p class="card-note">Already on the output: ${used.map((c) => `${escHtml(c.name)} as ${escHtml(c.category)}`).join(', ')}.</p>` : ''}
+<p class="card-note" id="oa-new-empty" hidden>An empty category holds what you move into it with Move to another category. It is where a league's channels or a picture-in-picture channel can go, which a channel collection cannot hold.</p>
+<p class="card-note"><label for="oa-new-n-mode">Category name</label></p>
+${outputCategoryName.field({ id: 'oa-new-n', name: '', follows: free.length > 0, collection: free.length ? free[0].name : '', max: nameMax() })}
 <p class="card-note"><label for="oa-new-at">Where in the list</label></p>
-<select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom">At the bottom</option>${cats}</select>
-<p class="card-note"><strong>Or let a search fill it.</strong> Search for the channels you want in Search Channels, then use Make an IPTV output category there. ChannelBin runs the search again after every account sync and guide import, so channels join and leave by themselves.</p>
-<p><a class="btn btn-sm" href="${escHtml(document.getElementById('oa-list').dataset.searchUrl)}">Search Channels ${icon('forward')}</a></p>`;
+<select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom" selected>At the bottom</option>${cats}</select>
+<p class="card-note">No channel collection for it yet? Search for the channels you want, then use Make a channel collection there and tick Also put it on the IPTV output. <a href="${escHtml(list.dataset.searchUrl)}">Search Channels ${icon('forward')}</a></p>`;
     const modal = buildModal({ title: 'New category', body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Make it', class: 'btn btn-primary', onClick: (close) => {
-        const name = modal.querySelector('#oa-new-name').value.trim();
-        if (!name) { fail({ message: 'Type a name.' }); return false; }
         const at = modal.querySelector('#oa-new-at').value;
         const where = at.startsWith('after:') ? { place: 'after', after: Number(at.slice(6)) } : { place: at };
-        saved('/api/iptv-output/arrange/categories', { name, ...where },
-          (done) => `${done.name} was made. Open a category and use Move to another category in a channel's menu to fill it.`)
-          .then((ok) => { if (ok) close(); });
+        const collId = modal.querySelector('#oa-new-coll').value;
+        const named = naming.read();
+        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
+        if (!collId) {
+          saved('/api/iptv-output/arrange/categories', { name: named.name, ...where },
+            (done) => `${done.name} was made. Open a category and use Move to another category in a channel's menu to fill it.`)
+            .then((ok) => { if (ok) close(); });
+          return false;
+        }
+        postFor('/api/iptv-output/arrange/categories', { collection_id: Number(collId), name: named.follows ? null : named.name, ...where })
+          .then((done) => {
+            showToastAfterLoad(`${done.name} is on the IPTV output. Its channels come from its channel collection.`, { durationMs: 8000 });
+            location.href = done.url;  // nav-ok: the new category's own page
+          }).catch(fail);
         return false;
       } },
     ] });
-    modal.querySelector('#oa-new-name').focus();
+    const naming = outputCategoryName.wire(modal, 'oa-new-n');
+    const pick = modal.querySelector('#oa-new-coll');
+    const sync = () => {
+      const c = free.find((x) => String(x.id) === pick.value);
+      modal.querySelector('#oa-new-empty').hidden = !!c;
+      if (c) { naming.free(); naming.setCollection(c.name); } else naming.only('own');
+    };
+    pick.addEventListener('change', sync);
+    sync();
   }
 
-  // A category a search fills holds nothing that was put there by hand, so nothing is asked
-  // about where its channels go: they stop being sent from it.
+  // A category built on a channel collection holds nothing that was put there by hand, so
+  // nothing is asked about where its channels go: they stop being sent from it, and the
+  // collection keeps them.
   async function askDeleteDynamic(row) {
     const name = row.dataset.name;
     const sent = Number(row.dataset.sent) || 0;
+    const coll = row.dataset.collection;
     const yes = await confirmModal({
-      title: `Delete ${name}`,
-      message: `${name} and its search are deleted, with its history.`,
-      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list. The channels themselves stay in ChannelBin.` : '',
-      confirmLabel: 'Delete',
+      title: `Take ${name} off the IPTV output`,
+      message: `The category ${name} is removed. ${coll ? `The channel collection ${coll}` : 'Its channel collection'}, its channels and its health check stay as they are.`,
+      consequence: sent ? `IPTV players lose the ${sent} channel${sent === 1 ? '' : 's'} they get from it the next time they refresh their channel list.` : '',
+      confirmLabel: 'Take it off',
       danger: true,
     });
     if (!yes) return;
-    await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/delete`, { to: 'home' }, `${name} was deleted.`);
+    await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/delete`, { to: 'home' }, `${name} was taken off the IPTV output.`);
   }
 
   function askDeleteCat(row) {

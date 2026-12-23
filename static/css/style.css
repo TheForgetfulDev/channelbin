@@ -4433,7 +4433,6 @@ th.gd-c-part { text-align: center; }
 .oa-real { color: var(--text-faint); font-size: var(--fs-sm); }
 /* A category page's "Players get them by": its words and its Sort button, kept together. */
 .oa-order { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.oa-order-k { color: var(--text-muted); font-size: var(--fs-md); }
 /* "Arranging for": Everyone or one login (16.6, dev/changelog/1804). */
 .oa-for { display: inline-flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-md); }
 .oa-for select.form-control { width: auto; min-width: 11rem; height: var(--ctl-h); }
@@ -4442,6 +4441,11 @@ th.gd-c-part { text-align: center; }
    dev/changelog/1982): under the IPTV Output page's header and tabs, the category's head (back to
    the list, its name and badges over one line, then what is done to the category itself), the
    notes on the state it is in, then its cards. */
+/* How a category built on a channel collection is named (design/standard.md 4.14,
+   DESIGN-collections.md D12): the way and the name on one line, static/js/iptv-output-name.js. */
+.name-how { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.name-how select.form-control { width: auto; flex: 0 0 auto; }
+.name-how input.form-control { flex: 1 1 12rem; min-width: 0; }
 .oc-head { margin: 4px 0 16px; }
 .oc-row { display: flex; align-items: flex-start; gap: 10px 16px; flex-wrap: wrap; }
 .oc-main { flex: 1 1 240px; min-width: 0; }

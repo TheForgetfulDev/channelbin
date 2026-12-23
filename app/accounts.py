@@ -1123,7 +1123,7 @@ def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync:
                 # stamps, and never moves anything (DESIGN-output-feed.md 16.4).
                 from .output_arrangement import reconcile_guarded
                 reconcile_guarded(f'the sync of account {account_id}')
-                # And what each dynamic category's search finds, whatever the sync's guide
+                # And what each channel collection's search finds, whatever the sync's guide
                 # import did: the channel list is what the search reads (17.6).
                 from .database import DYNAMIC_TRIGGER_SYNC
                 from .channel_collections import queue_refresh_guarded

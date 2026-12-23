@@ -1,32 +1,37 @@
-"""Dynamic categories on the IPTV output: a category a saved channel search keeps filled
-(dev/docs/DESIGN-output-feed.md 17, dev/changelog/1869).
+"""A channel collection on the IPTV output: a category built on a collection
+(dev/docs/DESIGN-collections.md D5, 6, dev/changelog/2262; the output's side is
+DESIGN-output-feed.md 17).
 
-A dynamic category is an `output_categories` row of origin `dynamic` with one settings row
-beside it (`output_dynamic_categories`) and one row per channel its search has ever matched
-(`output_dynamic_members`). The member's id is the channel's feed id in that category, so a row
-is kept when its channel stops matching and deleted only with its channel or its category.
+Such a category is an `output_categories` row of origin `dynamic` with one settings row beside
+it (`output_dynamic_categories`) naming the collection. The duties are split. The collection
+(app/channel_collections.py) owns the saved search, what was added and left out by hand, the
+channels it holds, the history, and the health check with its schedule and a channel's Health
+check switch. This module keeps what is the IPTV output's own, and is the only writer of it:
 
-A channel member is a provider channel, never one account's row of it
-(`OutputDynamicMember.provider_channel_id`, dev/changelog/2036): the row it shows as, is
-judged by and is checked through is that channel's lead carrier (`member.channel_id`,
-read-only), and it goes when the last row of its stream does.
+- Which collection is on the output, and off again: `put_on_output()`, `forget_category()`
+  (inside output_arrangement.delete_category()'s unit), `make()` for a new collection that goes
+  straight on. One collection is on the output as at most one category.
+- How the category is named (`set_name_follows()`, `renamed()`, `follow_rename()`): the same
+  as its collection, following a rename, or a name of its own (D12).
+- The order a player gets its channels in (`set_sort()`).
+- The bar (`Bar`, `judge()`, `set_bar()`): whether a channel the collection holds is good
+  enough to send. `verdicts()` and `group_verdicts()` are what the collection's refresh asks
+  for, and a channel under the bar stays in the collection and stays checked.
+- A channel's On the output switch (`set_output_off()`, D20): off, players stop getting the
+  channel from this category, and it stays in the collection.
+- What a player is sent and what a tune-in is told (`sent_filter()`, `on_output()`,
+  `output_member()`, `why_not_sent()`).
 
-What a category holds (its saved search, the channels and groups added and left out by hand,
-the refresh that keeps it current, its history, and what its health check tests) is the
-membership engine's, app/channel_collections.py, which a channel collection shares
-(DESIGN-collections.md 5.1, dev/changelog/2260): a category is `of_category(id)` there. This
-module keeps what is the IPTV output's own:
-
-- `make()`, `set_search()` and `set_sort()` are the category's settings, each its own commit.
-- The bar (`Bar`, `judge()`, `set_bar()`): whether a channel the search finds is good enough
-  to send. `verdicts()` and `group_verdicts()` are what the engine's refresh asks for a
-  category's matches.
-- What a tune-in is told (`sent_filter()`, `why_not_sent()`).
-- `forget_category()`, inside output_arrangement.delete_category()'s unit.
+A member row's id is the channel's feed id in the category, so the rows are the collection's
+and are never copied: a collection put on the output, taken off and put on again sends the
+same ids. A channel member is a provider channel, never one account's row of it
+(`OutputDynamicMember.provider_channel_id`, dev/changelog/2036).
 
 A group member is served as one channel that plays the group's best member and fails over
 (output_feed.KIND_DYNAMIC_GROUP); the bar judges it by the channel `serving_channels()` gives
-for it. The group's own `in_guide` and `on_output` are its guide row's and are never read here."""
+for it. The group's own `in_guide` and `on_output` are its guide row's and are never read
+here, and neither the bar nor the switch is ever read as whether a channel is in the
+collection."""
 
 import logging
 from dataclasses import dataclass, field
@@ -34,14 +39,12 @@ from datetime import datetime
 
 from . import db
 from .channel_collections import (REASON_LEFT_OUT, REASON_MERGED, REASON_NO_MATCH, _chunks, _sent,
-                                  _write_change, check_job as _owner_check_job, clean_search,
-                                  forget_owner, of_category, refresh_now, serving_channels,
-                                  unchecked_in_groups)
+                                  _write_change, check_job as _owner_check_job, of_collection,
+                                  refresh_now, serving_channels, unchecked_in_groups)
 from .database import (DYNAMIC_IN, DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_EDIT,
                        DYNAMIC_CHANGE_LEFT, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OUTPUT_CATEGORY_DYNAMIC,
-                       OUTPUT_SORT_NAME, TEST_STATUS_COMPLETED, Channel, OD_JOB_STATUS_QUEUED,
-                       OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED, OnDemandTestJob, OutputCategory,
-                       OutputDynamicCategory, OutputDynamicMember)
+                       OUTPUT_SORT_NAME, TEST_STATUS_COMPLETED, Channel,
+                       ChannelCollection, OutputCategory, OutputDynamicCategory, OutputDynamicMember)
 from .db_utils import retry_on_locked
 from .output_arrangement import Refused
 
@@ -52,6 +55,8 @@ REASON_FAILED_CHECK = 'Failed its last check'
 REASON_CHECKS_OFF = 'Its health checks are switched off'
 REASON_NO_PICTURE = 'No check that passed has measured its picture yet'
 REASON_GROUP_NOTHING = 'No channel in the group can be played'
+#: What a tune-in is told for a channel whose On the output switch is off (D20).
+REASON_OUTPUT_OFF = 'It is turned off for players in this category'
 
 #: The picture heights a bar can ask for (17.7).
 BAR_HEIGHTS = (720, 1080, 2160)
@@ -61,13 +66,13 @@ PART_SCORE = 'score'
 PART_PICTURE = 'picture'
 
 _NOT_HERE = 'That category is not on the IPTV output any more.'
-_NOT_DYNAMIC = 'That category is not one a search fills.'
+_NOT_DYNAMIC = 'That category is not built on a channel collection.'
 
 
-# ── The owner's settings ───────────────────────────────────────────────────────────────────
+# ── The category and its collection ────────────────────────────────────────────────────────
 
 def settings(category_id: int):
-    """(category, its settings row) for a dynamic category. Raises Refused."""
+    """(category, its settings row) for a category built on a collection. Raises Refused."""
     cat = db.session.get(OutputCategory, category_id)
     if cat is None:
         raise Refused(_NOT_HERE, 404)
@@ -79,48 +84,234 @@ def settings(category_id: int):
     return cat, dyn
 
 
-def make(name, raw_params: str) -> dict:
-    """Make a dynamic category from a channel search and fill it. The category, its settings
-    and its one `dynamic` item are made in one unit (output_arrangement.make_category()); the
-    first refresh runs right after, in the request. Raises Refused."""
-    from .output_arrangement import make_category
-    _state, params = clean_search(raw_params)
+def owner_of_category(category_id: int):
+    """The collection a category is built on, as the membership engine's owner. Raises
+    Refused."""
+    _cat, dyn = settings(category_id)
+    return of_collection(dyn.collection_id)
 
-    from .check_window import next_occurrence_start
-    from .config import load_config
-    ct_cfg = load_config().get('channel_testing', {})
+
+def category_of(collection_id: int):
+    """(category, its settings row) a collection is on the IPTV output as, None when it is
+    not on it."""
+    dyn = OutputDynamicCategory.query.filter_by(collection_id=collection_id).first()
+    if dyn is None:
+        return None
+    cat = db.session.get(OutputCategory, dyn.category_id)
+    return (cat, dyn) if cat is not None else None
+
+
+def categories_by_collection(collection_ids=None) -> dict:
+    """{collection id: (category id, the name a player is sent)} for the collections that are
+    on the IPTV output, all of them or those in `collection_ids`. One query."""
+    q = (db.session.query(OutputDynamicCategory.collection_id, OutputCategory.id, OutputCategory.name)
+         .join(OutputCategory, OutputCategory.id == OutputDynamicCategory.category_id))
+    if collection_ids is not None:
+        ids = sorted(set(collection_ids))
+        if not ids:
+            return {}
+        q = q.filter(OutputDynamicCategory.collection_id.in_(ids))
+    return {coll_id: (cat_id, name or '') for coll_id, cat_id, name in q}
+
+
+def put_on_output(collection_id: int, name=None, place: str = None, after=None) -> dict:
+    """Put a collection on the IPTV output as a category (D5, D12). With no `name` the
+    category takes the collection's and follows a rename of it; with one, the name is its own.
+    The category, its settings and its one `dynamic` item are made in one unit
+    (output_arrangement.make_category()). Nothing about the collection changes: its channels
+    are sent under the ids its member rows already have. Raises Refused: for a collection that
+    is gone, one already on the output, and a name another category has."""
+    from .output_arrangement import PLACE_BOTTOM, make_category
+    follows = name is None or not str(name).strip()
+    coll = db.session.get(ChannelCollection, collection_id)
+    if coll is None:
+        db.session.rollback()
+        raise Refused('That channel collection no longer exists.', 404)
+    if follows:
+        name = coll.name
+    other = category_of(collection_id)
+    db.session.rollback()
+    if other is not None:
+        # Asked before the name is: a category that takes the collection's name would otherwise
+        # be refused for clashing with itself.
+        raise Refused(f'That channel collection is already on the IPTV output, as the category '
+                      f'"{other[0].name}".', 409)
 
     def _settings_row(cat):
-        db.session.add(OutputDynamicCategory(category_id=cat.id, search_params=params,
-                                             sort=OUTPUT_SORT_NAME, sort_dir=1))
-        # Its one health check, made with it and deleted with it (17.8): every day in the
-        # maintenance window, which needs no scheduler entry (check_window's dispatcher starts
-        # it), so the whole of it is this row. With no bar nothing reads its results yet.
-        job = OnDemandTestJob(name=check_name(cat.name), output_category_id=cat.id,
-                              status=OD_JOB_STATUS_SCHEDULED, status_before_schedule=OD_JOB_STATUS_QUEUED,
-                              recurring=True, recur_use_window=True, recur_day=0, recur_paused=False)
-        job.scheduled_start_time = next_occurrence_start(ct_cfg, job, datetime.utcnow())
-        db.session.add(job)
+        # Read again inside the unit: the unique index is the last word, this is its sentence.
+        if db.session.get(ChannelCollection, collection_id) is None:
+            raise Refused('That channel collection no longer exists.', 404)
+        other = category_of(collection_id)
+        if other is not None:
+            raise Refused(f'That channel collection is already on the IPTV output, as the category '
+                          f'"{other[0].name}".', 409)
+        db.session.add(OutputDynamicCategory(category_id=cat.id, collection_id=collection_id,
+                                             name_follows=follows, sort=OUTPUT_SORT_NAME, sort_dir=1))
 
-    made = make_category(name, origin=OUTPUT_CATEGORY_DYNAMIC, also=_settings_row)
-    made['refresh'] = refresh_now(of_category(made['id']), 'made')
-    return made
+    made = make_category(name, place=place or PLACE_BOTTOM, after=after, origin=OUTPUT_CATEGORY_DYNAMIC,
+                         also=_settings_row)
+    from .output_feed import forget_answers
+    forget_answers()
+    return {**made, 'collection_id': collection_id, 'follows': follows}
 
 
-def set_search(category_id: int, raw_params: str) -> dict:
-    """Replace a category's search and run it. Its own commit. Raises Refused."""
-    _state, params = clean_search(raw_params)
+def check_name_free(name) -> str:
+    """`name` cleaned, when a new category could take it. Raises Refused for an empty one and
+    for one another category has or arrives with: asked before a collection is made that is
+    to go straight on the output, so nothing is made that then cannot go on."""
+    from .output_arrangement import _check_everyone_name, _clean, _sorted_categories
+    clean = _clean(name)
+    if clean is None:
+        db.session.rollback()
+        raise Refused('Type a name.')
+    try:
+        _check_everyone_name(clean, _sorted_categories())
+    finally:
+        db.session.rollback()
+    return clean
+
+
+def make(name, raw_params: str) -> dict:
+    """Make a channel collection from a channel search and put it on the IPTV output, the
+    category taking its name: Search's "Also put it on the IPTV output". A name a category
+    already has is refused before anything is made. Two units, the collection and then the
+    category; if the second is refused the collection stays, and the refusal says so. Raises
+    Refused."""
+    from . import channel_collections
+    clean = check_name_free(name)
+    made = channel_collections.make_collection(clean, raw_params)
+    try:
+        on = put_on_output(made['id'])
+    except Refused as exc:
+        raise Refused(f'The channel collection "{made["name"]}" was made, and it could not be put on '
+                      f'the IPTV output: {exc.message}', exc.status) from exc
+    return {'id': on['id'], 'name': on['name'], 'collection_id': made['id'], 'refresh': made.get('refresh')}
+
+
+def follow_rename(collection_id: int, name: str, check_only: bool = False) -> None:
+    """A collection is being renamed: the category it is on the output as takes the name too,
+    when it follows the collection's (D12). Raises Refused when another category already has
+    the name, so the rename is refused whole and says which. Mutates without committing,
+    inside channel_collections.rename_collection()'s unit."""
+    from .output_arrangement import _check_everyone_name
+    found = category_of(collection_id)
+    if found is None or not found[1].name_follows:
+        return
+    cat, _dyn = found
+    # The name becomes one an IPTV player is sent, so it is held to a category name's rules (a
+    # collection's own name may be longer and may carry a double quote), and the clash is asked
+    # of the name as it will be stored.
+    try:
+        _followable(name)
+        _check_everyone_name(name.strip(), OutputCategory.query.all(), except_id=cat.id)
+    except Refused as exc:
+        raise Refused(f'This channel collection is on the IPTV output as a category that takes its '
+                      f'name. {exc.message} Give the category a name of its own first, or pick '
+                      'another name.', exc.status if exc.status == 409 else 400) from exc
+    if not check_only:
+        cat.name = name.strip()
+        cat.changed_at = datetime.utcnow()
+
+
+def _followable(name) -> None:
+    """Raises Refused when a collection's name cannot be a category's: the playlist an IPTV
+    player reads carries a category name in double quotes, at most NAME_MAX long
+    (output_arrangement.name_problem())."""
+    from .output_arrangement import name_problem
+    problem = name_problem(name)
+    if problem:
+        raise Refused(f'As a category name it would not do: {problem[:1].lower()}{problem[1:]}')
+
+
+def renamed(category_id: int) -> None:
+    """The category was given a name for everyone by hand: it is a name of its own from now on
+    and stops following its collection (D12). Mutates without committing, inside
+    output_arrangement.rename_category()'s unit."""
+    dyn = OutputDynamicCategory.query.filter_by(category_id=category_id).first()
+    if dyn is not None:
+        dyn.name_follows = False
+
+
+def set_name_follows(category_id: int) -> dict:
+    """Name the category the same as its collection again, following a rename of it (D12).
+    Refused when another category has the collection's name. Its own commit."""
+    from .output_arrangement import _check_everyone_name
 
     @retry_on_locked()
-    def _store_and_commit():
+    def _follow_and_commit():
         cat, dyn = settings(category_id)
-        dyn.search_params = params
-        dyn.refresh_error = None
+        coll = db.session.get(ChannelCollection, dyn.collection_id)
+        name = ((coll.name if coll is not None else '') or cat.name or '').strip()
+        try:
+            _followable(name)
+            _check_everyone_name(name, OutputCategory.query.all(), except_id=cat.id)
+        except Refused:
+            db.session.rollback()
+            raise
+        if not dyn.name_follows or cat.name != name:
+            cat.name = name
+            cat.changed_at = datetime.utcnow()
+        dyn.name_follows = True
         db.session.commit()
-        return cat.name or ''
+        return {'name': cat.name, 'follows': True}
 
-    name = _store_and_commit()
-    return {'name': name, 'refresh': refresh_now(of_category(category_id), 'its search was changed')}
+    return _follow_and_commit()
+
+
+def add_item(item_id: int, category_id: int, login_id=None):
+    """"Move to another category", into a category built on a channel collection: the channel
+    or channel group is added to that collection by hand, and stays in the category it arrived
+    in as well, since a collection adds and never takes away (dev/changelog/2262). None when
+    the destination is not such a category, so output_arrangement.move_item() goes on with a
+    move. Raises Refused for a login's own arrangement (a collection is the same for every
+    login) and for a row a collection cannot hold."""
+    from . import channel_collections, output_feed as of
+    from .database import OUTPUT_ITEM_FEED, OutputItem
+    from .output_arrangement import category_name
+    dest = db.session.get(OutputCategory, category_id)
+    if dest is None or dest.origin != OUTPUT_CATEGORY_DYNAMIC:
+        db.session.rollback()
+        return None
+    _cat, dyn = settings(category_id)
+    name = category_name(dest)
+    item = db.session.get(OutputItem, item_id)
+    if item is None:
+        db.session.rollback()
+        raise Refused('That channel has no place on the IPTV output any more.', 404)
+    if login_id is not None:
+        db.session.rollback()
+        raise Refused(f'The channels of "{name}" come from a channel collection, which is the same '
+                      'for every login. Arrange for Everyone to add a channel to it.')
+    kind, row_id = of.decode_feed_id(item.item_id) if item.item_kind == OUTPUT_ITEM_FEED else (None, None)
+    owner = of_collection(dyn.collection_id)
+    coll = db.session.get(ChannelCollection, dyn.collection_id)
+    coll_name = (coll.name if coll is not None else '') or name
+    home = db.session.get(OutputCategory, item.category_id)
+    stays = category_name(home) if home is not None else ''
+    if kind == of.KIND_CHANNEL:
+        row = of.guide_row_of(row_id)
+        if row is None:
+            db.session.rollback()
+            raise Refused('That channel is not in the TV Guide any more.', 404)
+        channel_id = row.id
+        db.session.rollback()
+        done = channel_collections.add_channels(owner, [channel_id])
+        already = not done.get('added')
+    elif kind == of.KIND_GROUP:
+        db.session.rollback()
+        try:
+            channel_collections.add_group(owner, row_id)
+            already = False
+        except Refused as exc:
+            if exc.status != 409:
+                raise
+            already = True
+    else:
+        db.session.rollback()
+        raise Refused(f'"{name}" is built on a channel collection, which holds channels and channel '
+                      'groups only. This one stays where it is.')
+    return {'category': name, 'added': True, 'already': already, 'collection': coll_name, 'stays': stays,
+            'home': True, 'manual': False, 'sorted': True}
 
 
 def set_sort(category_id: int, sort: str, direction: int = 1) -> dict:
@@ -139,6 +330,33 @@ def set_sort(category_id: int, sort: str, direction: int = 1) -> dict:
         return {'name': cat.name or '', 'sort': sort, 'dir': direction}
 
     return _sort_and_commit()
+
+
+def set_output_off(member_id: int, off: bool) -> dict:
+    """Turn one channel of a category off for IPTV players, or back on (D20): the category's
+    answer about players, and a person's, which no refresh, sweep or upgrade writes. Off,
+    players stop getting the channel from this category; it stays in the collection and the
+    collection's check still tests it. Its own commit. Raises Refused: only a channel of a
+    collection that is on the output has the switch."""
+    @retry_on_locked()
+    def _set_and_commit():
+        member = output_member(member_id)
+        if member is None:
+            db.session.rollback()
+            raise Refused('That channel is not in a category on the IPTV output any more.', 404)
+        moved = (member.output_off_at is not None) != off
+        if moved:
+            member.output_off_at = datetime.utcnow() if off else None
+            db.session.commit()
+        else:
+            db.session.rollback()
+        return member.collection_id, moved
+
+    collection_id, moved = _set_and_commit()
+    if moved:
+        from .output_feed import forget_answers
+        forget_answers()
+    return {'collection_id': collection_id, 'output_off': off, 'moved': moved}
 
 
 # ── The bar ────────────────────────────────────────────────────────────────────────────────
@@ -257,9 +475,9 @@ def check_time_words(tz=None, h24=None):
 
 
 def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
-    """Store a category's bar and judge its channels against it. `min_score` is 0 to 100 or
-    None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh, which is
-    what moves channels and writes the history line. Raises Refused."""
+    """Store a category's bar and judge its collection's channels against it. `min_score` is 0
+    to 100 or None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh of
+    the collection, which is what moves channels and writes the history line. Raises Refused."""
     if min_score is not None and not (isinstance(min_score, int) and not isinstance(min_score, bool)
                                       and 0 <= min_score <= 100):
         raise Refused('A score for the bar is a whole number from 0 to 100, or none.')
@@ -271,31 +489,19 @@ def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
         cat, dyn = settings(category_id)
         dyn.bar_alive, dyn.bar_min_score, dyn.bar_min_height = bool(alive), min_score, min_height
         db.session.commit()
-        return cat.name or ''
+        return cat.name or '', dyn.collection_id
 
-    name = _store_and_commit()
-    return {'name': name, 'refresh': refresh_now(of_category(category_id), 'its bar was changed')}
+    name, collection_id = _store_and_commit()
+    return {'name': name, 'refresh': refresh_now(of_collection(collection_id), 'its bar was changed')}
 
 
 # ── The health check ───────────────────────────────────────────────────────────────────────
 
-def check_name(category_name: str) -> str:
-    """The name a category's health check carries on the Jobs page, in alerts and in the log."""
-    return f'{category_name or "Category"} - health check'[:512]
-
-
 def check_job(category_id: int):
-    """A dynamic category's one health check (uq_on_demand_test_jobs_output_category), None
-    when it has none."""
-    return _owner_check_job(of_category(category_id))
-
-
-def rename_check(category_id: int, name: str) -> None:
-    """The category was renamed for everyone: its check's name follows. Mutates without
-    committing, inside the rename's unit."""
-    job = check_job(category_id)
-    if job is not None:
-        job.name = check_name(name)
+    """The health check that tests a category's channels: its collection's, None when the
+    category is gone or the collection has none."""
+    dyn = OutputDynamicCategory.query.filter_by(category_id=category_id).first()
+    return _owner_check_job(of_collection(dyn.collection_id)) if dyn is not None else None
 
 
 def check_ended() -> bool:
@@ -350,25 +556,41 @@ def group_verdicts(bar: Bar, group_ids) -> dict:
 
 # ── Serving ────────────────────────────────────────────────────────────────────────────────
 
-def sent_filter():
-    """The predicate for the members a player is sent: a category's (`on_output()`), and
-    `_sent()` as SQL."""
-    return db.and_(on_output(), OutputDynamicMember.state == DYNAMIC_IN,
-                   OutputDynamicMember.left_out_at.is_(None))
-
-
 def on_output():
-    """The predicate for a member row that is a category's. A channel collection keeps its
-    members in the same table (dev/changelog/2260) and none of them is on the IPTV output, so
-    every read the output makes of this table carries this."""
-    return OutputDynamicMember.category_id.isnot(None)
+    """The predicate for a member row of a collection that is on the IPTV output. A
+    collection's rows are on the output only through a category, so every read the output
+    makes of the member table carries this."""
+    return OutputDynamicMember.collection_id.in_(
+        db.session.query(OutputDynamicCategory.collection_id).scalar_subquery())
+
+
+def sent_filter():
+    """The predicate for the members a player is sent: `sent_to_players()` as SQL, kept beside
+    it."""
+    return db.and_(on_output(), OutputDynamicMember.state == DYNAMIC_IN,
+                   OutputDynamicMember.left_out_at.is_(None), OutputDynamicMember.output_off_at.is_(None))
+
+
+def sent_to_players(member) -> bool:
+    """Whether a player is sent this member of a collection that is on the output: it is in
+    (and over the bar), not left out of the collection, and its On the output switch is on."""
+    return _sent(member) and member.output_off_at is None
 
 
 def output_member(member_id: int):
-    """A category's member row by id, None for an id no row has and for a collection's row:
-    a feed id built on a collection's member plays nothing and names no category."""
+    """The member row a feed id names, None for an id no row has and for a row of a collection
+    that is not on the IPTV output: such a feed id plays nothing and names no category."""
     member = db.session.get(OutputDynamicMember, member_id)
-    return member if member is not None and member.category_id is not None else None
+    if member is None or member.collection_id is None:
+        return None
+    on = db.session.query(OutputDynamicCategory.id).filter_by(collection_id=member.collection_id).first()
+    return member if on is not None else None
+
+
+def category_id_of(member):
+    """The id of the category a member's collection is on the output as, None when it is not."""
+    return db.session.query(OutputDynamicCategory.category_id).filter_by(
+        collection_id=member.collection_id).scalar()
 
 
 def why_not_sent(member_id: int, fetched_at) -> str:
@@ -381,20 +603,32 @@ def why_not_sent(member_id: int, fetched_at) -> str:
     member = output_member(member_id)
     if member is None:
         return ''
-    if _sent(member):
+    if sent_to_players(member):
         return ''
-    # When it stopped being sent: the earlier of the two things keeping it out now. One left
-    # out and then dropped by the search stopped at the leave-out, and the other way round at
-    # the drop; taking the later would let a player that already has a list without it tune in.
-    since = [member.left_out_at] if member.left_out_at is not None else []
+    if member.output_off_at is not None and member.state == DYNAMIC_IN and member.left_out_at is None:
+        # Turned off for players on the category's page: a person's answer about this channel,
+        # so it is refused at once, as a plain channel's On the output switch is. The grace a
+        # player's older list gets is for a channel that left by itself (17.10).
+        cat = db.session.get(OutputCategory, category_id_of(member))
+        name = (cat.name if cat is not None else '') or 'its category'
+        return f'it is not in "{name}" right now: {REASON_OUTPUT_OFF[:1].lower()}{REASON_OUTPUT_OFF[1:]}'
+    # When it stopped being sent: the earliest of the things keeping it out now. One left out
+    # and then dropped by the search stopped at the leave-out, and the other way round at the
+    # drop; taking the later would let a player that already has a list without it tune in.
+    since = [t for t in (member.left_out_at, member.output_off_at) if t is not None]
     if member.state != DYNAMIC_IN:
         since.append(member.state_since)
     left_at = min(since)
     if fetched_at is not None and left_at > fetched_at:
         return ''
-    cat = db.session.get(OutputCategory, member.category_id)
+    cat = db.session.get(OutputCategory, category_id_of(member))
     name = (cat.name if cat is not None else '') or 'its category'
-    reason = REASON_LEFT_OUT if member.state == DYNAMIC_IN else (member.reason or REASON_NO_MATCH)
+    if member.state != DYNAMIC_IN:
+        reason = member.reason or REASON_NO_MATCH
+    elif member.left_out_at is not None:
+        reason = REASON_LEFT_OUT
+    else:
+        reason = REASON_OUTPUT_OFF
     text = f'it is not in "{name}" right now: {reason[:1].lower()}{reason[1:]}'
     if fetched_at is None:
         text += '. Reload the channel list in the IPTV player to see what is in it now'
@@ -431,7 +665,9 @@ def backfill_member_channels() -> dict:
         if row[3] is None:
             lost.append(member)
             continue
-        streams.setdefault((row[1], row[3]), []).append((member, row))
+        # One stream is one channel in a set: the set is the member's collection now, which
+        # the category the kept table names was moved onto (migration 201).
+        streams.setdefault((member.collection_id, row[3]), []).append((member, row))
     if lost:
         forget_lineup_ids(feed_id_for_dynamic(m.id) for m in lost)
         for member in lost:
@@ -439,7 +675,7 @@ def backfill_member_channels() -> dict:
         counts['gone'] = len(lost)
     now = datetime.utcnow()
     folds = []
-    for (category_id, stream), parts in streams.items():
+    for (collection_id, stream), parts in streams.items():
         parts.sort(key=lambda p: (not _sent(p[0]), p[0].first_matched_at, p[0].id))
         keep = parts[0][0]
         counts['named'] += 1
@@ -450,9 +686,9 @@ def backfill_member_channels() -> dict:
             for member, row in parts[1:]:
                 swap_lineup_id(feed_id_for_dynamic(member.id), feed_id_for_dynamic(keep.id))
                 if member.sent:
-                    _write_change(of_category(category_id), now, DYNAMIC_TRIGGER_EDIT, 'copies of one stream are one channel',
+                    _write_change(of_collection(collection_id), now, DYNAMIC_TRIGGER_EDIT, 'copies of one stream are one channel',
                                   [(DYNAMIC_CHANGE_LEFT, None, row[4], REASON_MERGED, None)])
-                folds.append((category_id, row[4], parts[0][1][4]))
+                folds.append((collection_id, row[4], parts[0][1][4]))
                 db.session.delete(member)
             counts['folded'] += len(parts) - 1
         # The folded rows go before the kept one takes the channel they shared.
@@ -460,35 +696,52 @@ def backfill_member_channels() -> dict:
         keep.provider_channel_id = stream  # provider-channel-write-ok: a dynamic member's pointer, not a channel row's
     db.session.flush()
     db.session.execute(text(f'DROP TABLE {kept_table}'))
-    for category_id, name, kept_name in folds[:50]:
-        log.info('Backfill: in dynamic category %d, "%s" and "%s" are one stream and are one '
-                 'channel now', category_id, name, kept_name)
+    for collection_id, name, kept_name in folds[:50]:
+        log.info('Backfill: in channel collection %d, "%s" and "%s" are one stream and are one '
+                 'channel now', collection_id, name, kept_name)
     return counts
 
 
 def forget_category(category_id: int) -> tuple:
-    """A dynamic category is being deleted: its settings, its member rows (and their feed ids
-    in every login's channel list), its history and its health check go with it (17.12).
-    Called inside output_arrangement.delete_category()'s unit; mutates without committing.
-    Raises Refused while its check is running, as a group's delete does: cascading through a
-    live run is not safe. Returns (how many channels a player was sent from it, the screenshot
-    files of its check's tests, for the caller to unlink once its commit has landed)."""
-    from .channel_groups import teardown_test_job
+    """A category built on a collection is being deleted, which takes the collection off the
+    IPTV output (DESIGN-collections.md 6): the category's settings go, its channels' feed ids
+    and the pick of the category whole leave every login's channel list, and each channel's On
+    the output switch, which was this category's answer, is cleared. The collection, its
+    members, its history and its health check stay as they are. Called inside
+    output_arrangement.delete_category()'s unit; mutates without committing. Returns (how many
+    channels a player was sent from it, the collection's id for the caller to refresh once its
+    commit has landed, since channels the bar held are in again)."""
     from .output_feed import category_pick, feed_id_for_dynamic, forget_lineup_ids
-    job = check_job(category_id)
-    shots = []
-    if job is not None:
-        if job.status == OD_JOB_STATUS_RUNNING:
-            raise Refused('Its health check is running. Stop the check, or let it finish, then delete '
-                          'the category.', 409)
-        shots = teardown_test_job(job)
-        db.session.delete(job)
+    dyn = OutputDynamicCategory.query.filter_by(category_id=category_id).first()
+    if dyn is None:
+        return 0, None
+    collection_id = dyn.collection_id
+    sent = OutputDynamicMember.query.filter(OutputDynamicMember.collection_id == collection_id,
+                                            sent_filter()).count()
     members = db.session.query(OutputDynamicMember.id, OutputDynamicMember.group_id).filter(
-        OutputDynamicMember.category_id == category_id).all()
+        OutputDynamicMember.collection_id == collection_id).all()
     # Its members' own ids, and the pick of the category whole (output_feed.category_pick()).
     forget_lineup_ids([feed_id_for_dynamic(i, group=g is not None) for i, g in members]
                       + [category_pick(category_id)])
-    sent = forget_owner(of_category(category_id))
-    OutputDynamicCategory.query.filter(OutputDynamicCategory.category_id == category_id).delete(
-        synchronize_session=False)
-    return sent, shots
+    OutputDynamicMember.query.filter(OutputDynamicMember.collection_id == collection_id,
+                                     OutputDynamicMember.output_off_at.isnot(None)).update(
+        {OutputDynamicMember.output_off_at: None}, synchronize_session=False)
+    db.session.delete(dyn)
+    return sent, collection_id
+
+
+def take_off_output(collection_id: int) -> dict:
+    """Take a collection off the IPTV output: its category is deleted
+    (output_arrangement.delete_category()) and the collection and its check stay. Raises
+    Refused when it is not on the output."""
+    from .output_arrangement import delete_category
+    found = category_of(collection_id)
+    if found is None:
+        db.session.rollback()
+        raise Refused('That channel collection is not on the IPTV output.', 404)
+    category_id, name = found[0].id, found[0].name or ''
+    db.session.rollback()
+    done = delete_category(category_id)
+    from .output_feed import forget_answers
+    forget_answers()
+    return {'category': name, 'channels': done.get('channels', 0)}

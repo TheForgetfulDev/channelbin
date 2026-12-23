@@ -1,6 +1,6 @@
-/* Drives the REAL page of an IPTV output category a search fills
-   (static/js/iptv-output-category.js with filter-bar.js, column-picker.js and schedule-fields.js over the markup the
-   app rendered) in jsdom and prints what it observed as JSON. Called by
+/* Drives the REAL page of an IPTV output category built on a channel collection
+   (static/js/iptv-output-category.js with filter-bar.js, column-picker.js, sort-menu.js and
+   iptv-output-name.js over the markup the app rendered) in jsdom and prints what it observed as JSON. Called by
    tests/test_dynamic_categories.py, which owns every assertion - this file only reports.
    Faked: fetch (every request recorded; a GET of the page answers the same render) and layout
    (jsdom_layout.mjs). */
@@ -11,7 +11,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'schedule-fields.js', 'iptv-output-category.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'iptv-output-name.js', 'iptv-output-category.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -51,41 +51,51 @@ const tr = (name) => Array.from(d.querySelectorAll('#ct-tbody tr')).find((r) => 
 const posts = (n) => requests.slice(n).filter((r) => r.method !== 'GET').map((r) => ({ method: r.method, path: r.path, body: r.body }));
 const toast = () => (d.getElementById('app-toast') || { textContent: '' }).textContent.trim();
 const menu = (name) => Array.from(tr(name).querySelectorAll('.menu .menu-item')).map((b) => b.textContent.trim());
+const flat = (el) => (el ? el.textContent.replace(/\s+/g, ' ').trim() : '');
 
 out.heads = Array.from(d.querySelectorAll('#ct-thead th')).map((th) => th.textContent.trim());
 out.names = Array.from(d.querySelectorAll('#ct-tbody tr .gd-c-name')).map((td) => td.querySelector('a, span').textContent.trim());
 out.statuses = Array.from(d.querySelectorAll('#ct-tbody tr')).map((r) => r.querySelector('.badge')?.textContent.trim() || '');
 out.numbers = Array.from(d.querySelectorAll('#ct-tbody tr .ct-num')).map((td) => td.textContent.trim());
 out.arrows = d.querySelectorAll('#ct-tbody [data-act="item-up"], #ct-tbody [data-act="item-down"]').length;
-out.switches = d.querySelectorAll('#ct-tbody [data-act="item-on"]').length;
-out.menu_in = menu('Cinema');
-out.menu_left_out = menu('Action');
+out.switches = Array.from(d.querySelectorAll('#ct-tbody [data-act="item-on"]')).map((i) => [Number(i.dataset.member), i.checked, i.disabled]);
+out.menu_on = menu('Cinema');
+out.menu_off = menu('Action');
 
+// The two tabs: Channels holds the table, Settings the cards (DESIGN-collections.md D13).
+const panels = () => Array.from(d.querySelectorAll('[data-tab-panel]')).filter((p) => !p.hidden).map((p) => p.dataset.tabPanel);
+out.tabs = Array.from(d.querySelectorAll('#ct-tabs .tab')).map((t) => t.dataset.tab);
+out.panel_first = panels();
+await click(d.querySelector('#ct-tabs [data-tab="settings"]'));
+out.panel_settings = panels();
+out.settings_address = w.location.search;
+out.source_card = flat(d.getElementById('ct-source'));
+await click(d.querySelector('#ct-tabs [data-tab="channels"]'));
+out.panel_back = panels();
+
+// The On the output switch: the category's own answer about players (D20).
 let n = requests.length;
-await click(tr('Cinema').querySelector('[data-act="member-out"]'));
-out.leave_out = posts(n);
-out.leave_out_toast = toast();
+const sw = tr('Cinema').querySelector('[data-act="item-on"]');
+sw.checked = false;
+sw.dispatchEvent(new w.Event('change', { bubbles: true }));
+await wait(40);
+out.turn_off = posts(n);
+out.turn_off_toast = toast();
 
 n = requests.length;
-await click(tr('Action').querySelector('[data-act="member-in"]'));
-out.put_back = posts(n);
+await click(tr('Action').querySelector('[data-act="item-flip"]'));
+out.turn_on = posts(n);
 
 n = requests.length;
 await click(tr('Cinema').querySelector('[data-act="preview"]'));
 out.preview = posts(n);
-
-n = requests.length;
-state.answer = { queued: false, joined: 2, left: 1, no_longer_match: 0, error: '' };
-await click(d.querySelector('[data-act="dyn-refresh"]'));
-out.run_now = posts(n);
-out.run_now_toast = toast();
 
 // The bar: its dialog, a score typed, saved (DESIGN-output-feed.md 17.7).
 const foot = (label) => Array.from(d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === label);
 n = requests.length;
 state.answer = { name: 'Films', refresh: { queued: false, joined: 0, left: 2 } };
 await click(d.querySelector('[data-act="bar-edit"]'));
-out.bar_dialog = d.querySelector('.modal') ? d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim() : '';
+out.bar_dialog = flat(d.querySelector('.modal'));
 d.getElementById('ct-bar-alive').checked = true;
 d.getElementById('ct-bar-score').value = '60';
 d.getElementById('ct-bar-height').value = '1080';
@@ -103,23 +113,35 @@ out.bar_bad = posts(n);
 out.bar_bad_toast = toast();
 await click(foot('Cancel'));
 
-// The health check: Check now, then its schedule set to None (17.8).
-out.check_card = d.getElementById('ct-check').textContent.replace(/\s+/g, ' ').trim();
+// Rename: one field, the same as its collection or a name of its own (D12).
 n = requests.length;
-state.answer = {};
-await click(d.querySelector('[data-act="check-start"]'));
-out.check_started = posts(n);
-n = requests.length;
-await click(d.querySelector('[data-act="check-schedule"]'));
-out.schedule_modes = Array.from(d.querySelectorAll('#ctsched-mode option')).map((o) => `${o.textContent}${o.selected ? '*' : ''}`);
-d.getElementById('ctsched-mode').value = 'manual';
+state.answer = { name: 'Movie night' };
+await click(d.querySelector('#ct-head [data-act="cat-rename"]'));
+out.name_dialog = flat(d.querySelector('.modal'));
+const mode = d.getElementById('ct-name-how-mode');
+const typed = d.getElementById('ct-name-how-name');
+out.name_starts = [mode.value, typed.value, typed.disabled];
+mode.value = 'own';
+mode.dispatchEvent(new w.Event('change', { bubbles: true }));
+out.name_freed = typed.disabled;
+typed.value = '';
 await click(foot('Save'));
-out.unscheduled = posts(n);
+out.name_empty = posts(n);
+typed.value = 'Movie night';
+await click(foot('Save'));
+out.name_own = posts(n);
+n = requests.length;
+state.answer = { name: 'Films' };
+await click(d.querySelector('#ct-head [data-act="cat-rename"]'));
+d.getElementById('ct-name-how-mode').value = 'match';
+d.getElementById('ct-name-how-mode').dispatchEvent(new w.Event('change', { bubbles: true }));
+await click(foot('Save'));
+out.name_follows = posts(n);
 
 n = requests.length;
 await click(d.querySelector('#ct-head [data-act="cat-delete"]'));
-out.delete_text = d.querySelector('.modal') ? d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim() : '';
-const confirm = Array.from(d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === 'Delete');
+out.delete_text = flat(d.querySelector('.modal'));
+const confirm = foot('Take it off');
 if (confirm) await click(confirm);
 out.deleted = posts(n);
 

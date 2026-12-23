@@ -17,11 +17,11 @@ const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
 // duplicated from tests/support/iptv_output_dynamic_page.mjs - that harness runs its own
 // scenario top to bottom, so its page opener cannot be imported without running it
-function open() {
+function open(html = HTML) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => { errors.push(e.message); });
-  const dom = new JSDOM(HTML, { runScripts: 'outside-only', pretendToBeVisual: true,
+  const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true,
                                 url: `http://localhost:5000${URL_}`, virtualConsole: vc });
   const w = dom.window;
   fakeLayout(w);
@@ -36,7 +36,7 @@ function open() {
     requests.push({ method, path, body });
     return Promise.resolve({ ok: true, status: 200, statusText: 'x',
       json: () => Promise.resolve({ success: true, ...state.answer }),
-      text: () => Promise.resolve(HTML) });
+      text: () => Promise.resolve(html) });
   };
   w.previewFrom = (el) => { requests.push({ method: 'PREVIEW', path: `channel:${el.dataset.channel}`, body: null }); };
   JS.forEach((src) => w.eval(src));
@@ -143,6 +143,14 @@ out.clear_text = modalText();
 await click(foot('Cancel'));
 out.clear_cancelled = posts(n);
 
+// Put on the IPTV output: asked first, then the page goes to the new category.
+n = requests.length;
+state.answer = { name: 'Films', url: '/iptv-output/arrange/9' };
+await click(d.querySelector('#cl-used [data-act="on-output"]'));
+out.on_output_text = modalText();
+await click(foot('Put it on'));
+out.on_output = posts(n);
+
 n = requests.length;
 state.answer = { name: 'Films' };
 await click(d.querySelector('#cl-head [data-act="delete"]'));
@@ -150,5 +158,27 @@ out.delete_text = modalText();
 const confirm = foot('Delete');
 if (confirm) await click(confirm);
 out.deleted = posts(n);
+
+// The same collection once it is on the IPTV output as a category (dev/changelog/2262).
+if (fs.existsSync(`${DIR}/on.html`)) {
+  const on = open(fs.readFileSync(`${DIR}/on.html`, 'utf8'));
+  const tap = async (el) => { el.dispatchEvent(new on.w.MouseEvent('click', { bubbles: true })); await wait(40); };
+  const text = () => (on.d.querySelector('.modal') ? on.d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim() : '');
+  const btn = (label) => Array.from(on.d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === label);
+  const sent = (k) => on.requests.slice(k).filter((r) => r.method !== 'GET').map((r) => ({ method: r.method, path: r.path, body: r.body }));
+  out.on_errors = on.errors;
+  out.used_card = on.d.getElementById('cl-used').textContent.replace(/\s+/g, ' ').trim();
+  let k = on.requests.length;
+  await tap(on.d.querySelector('#cl-used [data-act="off-output"]'));
+  out.off_output_text = text();
+  await tap(btn('Take it off'));
+  out.off_output = sent(k);
+  k = on.requests.length;
+  await tap(on.d.querySelector('#cl-head [data-act="delete"]'));
+  out.on_delete_text = text();
+  const yes = btn('Delete');
+  if (yes) await tap(yes);
+  out.on_deleted = sent(k);
+}
 
 process.stdout.write(JSON.stringify(out));

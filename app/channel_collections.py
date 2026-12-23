@@ -1,22 +1,25 @@
-"""Channel collections, and the membership engine under them and under the IPTV output's
-dynamic categories (dev/docs/DESIGN-collections.md 5, dev/changelog/2260).
+"""Channel collections and their membership engine (dev/docs/DESIGN-collections.md 5,
+dev/changelog/2260, 2262).
 
 A channel collection is a named set of channels a person keeps: an optional saved channel
 search, the channels and channel groups added by hand, and the ones left out by hand. It
 carries one health check and nothing else: no guide row, no format, no failover, and nothing
 records from it.
 
-A set's members are `output_dynamic_members` rows, and the set that owns a row is a channel
-collection (`collection_id`) or a dynamic category on the IPTV output (`category_id`), never
-both. An `Owner` names which, and every function here that reads or writes members takes one:
-this is the one membership engine, and app/dynamic_categories.py keeps only what is the
-output's own (the bar, the order a player gets, what a tune-in is told).
+A collection's members are `output_dynamic_members` rows (`collection_id`). A collection can
+be put on the IPTV output as a category (app/dynamic_categories.py, DESIGN-collections.md 6):
+the category reads these rows through its collection and keeps only what is the output's own
+(its name and place, the bar, the order a player gets, a channel's On the output switch, what
+a tune-in is told). An `Owner` names the set a row belongs to, and every function here that
+reads or writes members takes one. A collection is the only kind of owner today; a branch
+over `Owner.kind` names every kind, so a second one (a merged channel a search fills, D8) is
+added on purpose and never by falling through.
 
 A channel member is a provider channel, never one account's row of it
 (`OutputDynamicMember.provider_channel_id`, dev/changelog/2036): the row it shows as and is
 checked through is that channel's lead carrier (`member.channel_id`, read-only), and it goes
 when the last row of its stream does. A member row names a channel or a channel group, never
-both. A member row's id is never reused (AUTOINCREMENT): a dynamic category's is a feed id an
+both. A member row's id is never reused (AUTOINCREMENT): on the IPTV output it is a feed id an
 IPTV player caches, so a row is kept when its channel stops matching.
 
 These functions, and nothing else, write `channel_collections`, the member rows and the two
@@ -67,8 +70,7 @@ from .output_arrangement import Refused
 
 log = logging.getLogger(__name__)
 
-#: The two kinds of set a member row belongs to (Owner.kind). A branch over one names both.
-OF_CATEGORY = 'category'
+#: The kinds of set a member row belongs to (Owner.kind). A branch over one names every kind.
 OF_COLLECTION = 'collection'
 
 #: The longest name a collection takes.
@@ -79,35 +81,27 @@ _GONE = 'That channel collection no longer exists.'
 
 @dataclass(frozen=True, order=True)
 class Owner:
-    """The set a member row or a history line belongs to: a dynamic category on the IPTV
-    output or a channel collection, by its id."""
+    """The set a member row or a history line belongs to: a channel collection, by its id."""
     kind: str
     id: int
 
     def __post_init__(self):
-        if self.kind not in (OF_CATEGORY, OF_COLLECTION):
+        if self.kind != OF_COLLECTION:
             raise ValueError(f'unknown member owner kind {self.kind!r}')
 
     @property
     def noun(self) -> str:
         """What a sentence calls this kind of set."""
-        return 'category' if self.kind == OF_CATEGORY else 'channel collection'
-
-    def col(self, model):
-        """The column of `model` (a member or a history line) that names this kind of owner."""
-        return model.category_id if self.kind == OF_CATEGORY else model.collection_id
+        return 'channel collection'
 
     def owns(self, model):
-        """The SQL predicate for `model`'s rows that are this owner's."""
-        return self.col(model) == self.id
+        """The SQL predicate for `model`'s rows (members or history lines) that are this
+        owner's."""
+        return model.collection_id == self.id
 
     def key(self) -> dict:
         """The keyword a new member or history row is given to belong to this owner."""
-        return {'category_id': self.id} if self.kind == OF_CATEGORY else {'collection_id': self.id}
-
-
-def of_category(category_id: int) -> Owner:
-    return Owner(OF_CATEGORY, category_id)
+        return {'collection_id': self.id}
 
 
 def of_collection(collection_id: int) -> Owner:
@@ -115,37 +109,36 @@ def of_collection(collection_id: int) -> Owner:
 
 
 def owner_of(row) -> Owner:
-    """Whose a member row or a history line is. Exactly one of its two owner columns is set."""
-    if row.collection_id is not None:
-        return Owner(OF_COLLECTION, row.collection_id)
-    if row.category_id is not None:
-        return Owner(OF_CATEGORY, row.category_id)
-    raise ValueError(f'{type(row).__name__} {row.id} belongs to no category and no collection')
+    """Whose a member row or a history line is."""
+    if row.collection_id is None:
+        raise ValueError(f'{type(row).__name__} {row.id} belongs to no channel collection')
+    return Owner(OF_COLLECTION, row.collection_id)
 
 
 def _settings_of(owner: Owner):
-    """The row that holds an owner's saved search and how its last refresh went: a category's
-    settings row or the collection itself. None when the owner is gone."""
-    if owner.kind == OF_CATEGORY:
-        if db.session.get(OutputCategory, owner.id) is None:
-            return None
-        return OutputDynamicCategory.query.filter_by(category_id=owner.id).first()
+    """The row that holds an owner's saved search and how its last refresh went: the
+    collection itself. None when it is gone."""
     return db.session.get(ChannelCollection, owner.id)
 
 
 def owner_name(owner: Owner) -> str:
     """The name a person gave the set, '' when it is gone."""
-    model = OutputCategory if owner.kind == OF_CATEGORY else ChannelCollection
-    row = db.session.get(model, owner.id)
+    row = db.session.get(ChannelCollection, owner.id)
     return (row.name if row is not None else '') or ''
 
 
 def _stamp_changed(owners, now: datetime) -> None:
-    """The channels of `owners` changed: move each one's "Date changed". No commit."""
-    for kind, model in ((OF_CATEGORY, OutputCategory), (OF_COLLECTION, ChannelCollection)):
-        ids = sorted(o.id for o in owners if o.kind == kind)
-        if ids:
-            model.query.filter(model.id.in_(ids)).update({model.changed_at: now}, synchronize_session=False)
+    """The channels of `owners` changed: move each one's "Date changed", and that of the
+    category it is on the IPTV output as. No commit."""
+    ids = sorted(o.id for o in owners)
+    if not ids:
+        return
+    ChannelCollection.query.filter(ChannelCollection.id.in_(ids)).update(
+        {ChannelCollection.changed_at: now}, synchronize_session=False)
+    on_output = db.session.query(OutputDynamicCategory.category_id).filter(
+        OutputDynamicCategory.collection_id.in_(ids))
+    OutputCategory.query.filter(OutputCategory.id.in_(on_output.scalar_subquery())).update(
+        {OutputCategory.changed_at: now}, synchronize_session=False)
 
 
 #: The standing option a saved search always has off, whatever the search it was made from
@@ -183,15 +176,14 @@ def parse_search(params_text: str):
     return parse(params_text)
 
 
-def clean_search(raw_params: str, noun: str = 'category') -> tuple:
-    """(state, params_text) for a search a person is saving as a category or a channel
-    collection, `noun` being what the refusals call it. Raises Refused.
+def clean_search(raw_params: str, noun: str = 'channel collection') -> tuple:
+    """(state, params_text) for a search a person is saving as a channel collection, `noun`
+    being what the refusals call it. Raises Refused.
 
     The page-only parts are dropped, the standing option a saved search never has is taken
     out, and the result is re-serialized explicit, so what is stored is the set's own and
     not whatever the defaults are when it runs."""
     a_noun = f'A {noun}'
-    use = ('a player could use' if noun == 'category' else 'you could keep checked')
     from .channel_search import (DEFAULT_PAGE_SIZE, DEFAULT_SORT_BY_GRAIN, GRAIN_CHANNELS,
                                  OTHER_MONITORED, SearchStateError, standing_options_for)
     try:
@@ -207,21 +199,21 @@ def clean_search(raw_params: str, noun: str = 'category') -> tuple:
                       'channels by name, category or tag instead.')
     other = state.filter_for('other')
     if other is not None and OTHER_MONITORED in tuple(other.values) + tuple(other.ex):
-        tail = (' Take that filter off, and use the category\'s bar to keep it to channels that '
-                'pass.' if noun == 'category' else ' Take that filter off.')
+        tail = (' Take that filter off. On the IPTV output, the category\'s bar keeps it to '
+                'channels that pass.')
         raise Refused(f'{a_noun} cannot be filled by whether a channel is health checked: the '
                       f'{noun}\'s own health check tests every channel it finds, so the search '
                       f'would change its own answer.{tail}')
     if not state.q.strip() and not any(f.values or f.ex for f in state.filters):
         raise Refused(f'Type something to search for or add a filter first: a {noun} of every '
-                      f'channel you have is not one {use}.')
+                      'channel you have is not one you could keep checked.')
     # Only the options this grain has: a link made before "Show duplicates" left the
     # Channels search still names it, and a stored search spells nothing that does nothing.
     offered = {s.key for s in standing_options_for(GRAIN_CHANNELS)}
     state = replace(state, standing=(frozenset(state.standing) & offered) - set(FORCED_OFF),
                     sort=DEFAULT_SORT_BY_GRAIN[GRAIN_CHANNELS], sort_desc=False, page=1,
                     page_size=DEFAULT_PAGE_SIZE, facets=None, add_to_group=None,
-                    replace_rec=None, rule=None, outcat=None, coll=None)
+                    replace_rec=None, rule=None, coll=None)
     return state, urlencode(state.to_params(explicit=True))
 
 
@@ -268,7 +260,7 @@ def set_check_off(member_id: int, off: bool) -> dict:
     """Switch one member's health check off in its collection, or back on
     (DESIGN-collections.md D11): the owner's answer, which the refresh never writes. Off, the
     collection's check lists the channel and skips it, and it stays a member. A collection's
-    members only: a category has no such switch. Its own commit. Raises Refused."""
+    Its own commit. Raises Refused."""
     @retry_on_locked()
     def _set_and_commit():
         member = _member_of_kind(member_id, OF_COLLECTION)
@@ -458,6 +450,13 @@ def _checked_filter():
                    OutputDynamicMember.left_out_at.is_(None))
 
 
+def held_filter():
+    """The predicate for the members a set holds right now: found or added, and not left out.
+    One the IPTV output's bar holds back is still held (it is in the collection, and its check
+    still tests it), which is why this is not the `sent` column."""
+    return _checked_filter()
+
+
 def _check_members(owner: Owner):
     """The channel members a set's check is for."""
     return OutputDynamicMember.query.filter(
@@ -467,8 +466,10 @@ def _check_members(owner: Owner):
 
 def _owned_by_any(owners):
     """The predicate for the member rows of any of `owners`."""
-    return db.or_(*[Owner(kind, 0).col(OutputDynamicMember).in_([o.id for o in owners if o.kind == kind])
-                    for kind in sorted({o.kind for o in owners})])
+    for owner in owners:
+        if owner.kind != OF_COLLECTION:
+            raise ValueError(f'unknown set kind {owner.kind!r}')
+    return OutputDynamicMember.collection_id.in_(sorted(o.id for o in owners))
 
 
 def _check_group_channels_of(owners) -> dict:
@@ -477,7 +478,7 @@ def _check_group_channels_of(owners) -> dict:
     if not out:
         return out
     rows = OutputDynamicMember.query.with_entities(
-        OutputDynamicMember.category_id, OutputDynamicMember.collection_id, OutputDynamicMember.id,
+        OutputDynamicMember.collection_id, OutputDynamicMember.id,
         OutputDynamicMember.group_id, OutputDynamicMember.check_off_at).filter(
         _owned_by_any(out), OutputDynamicMember.group_id.isnot(None), _checked_filter()).all()
     if not rows:
@@ -587,7 +588,7 @@ def check_target_ids_of(owners) -> dict:
         return {}
     members = _tested(OutputDynamicMember.query.filter(
         _owned_by_any(out), OutputDynamicMember.provider_channel_id.isnot(None), _checked_filter()))
-    for row in members.with_entities(OutputDynamicMember.category_id, OutputDynamicMember.collection_id,
+    for row in members.with_entities(OutputDynamicMember.collection_id,
                                      OutputDynamicMember.id, OutputDynamicMember.channel_id):
         out[owner_of(row)].add(row.channel_id)
     for owner, channels in _check_group_channels_of(out).items():
@@ -595,19 +596,14 @@ def check_target_ids_of(owners) -> dict:
     return {owner: list(ids) for owner, ids in out.items()}
 
 
-def _job_col(kind: str):
-    """The column of a health check that names its owner of `kind`."""
-    return OnDemandTestJob.output_category_id if kind == OF_CATEGORY else OnDemandTestJob.collection_id
-
-
 def check_job(owner: Owner):
-    """A set's one health check (a unique index holds each owner column to one job), None
-    when it has none."""
-    return OnDemandTestJob.query.filter(_job_col(owner.kind) == owner.id).first()
+    """A set's one health check (uq_on_demand_test_jobs_collection holds a collection to one
+    job), None when it has none."""
+    return OnDemandTestJob.query.filter(OnDemandTestJob.collection_id == owner.id).first()
 
 
 def check_jobs_for_channel(channel) -> list:
-    """The checks of categories and collections whose run would test `channel`: the ones that
+    """The checks of channel collections whose run would test `channel`: the ones that
     hold its provider channel, whichever account's row `channel` is, with its switch in the
     set on. Two queries, and a fixed number more when a set holds a group it is in."""
     if not channel.test_enabled:
@@ -628,16 +624,12 @@ def check_jobs_for_channel(channel) -> list:
         owners |= {owner_of(m) for m in via_group
                    if serving.get(m.group_id) is not None and serving[m.group_id].id == channel.id
                    and (m.group_id, channel.id) not in off}
-    jobs = []
-    for kind in (OF_CATEGORY, OF_COLLECTION):
-        ids = sorted(o.id for o in owners if o.kind == kind)
-        if ids:
-            jobs += OnDemandTestJob.query.filter(_job_col(kind).in_(ids)).all()
-    return jobs
+    ids = sorted(o.id for o in owners)
+    return OnDemandTestJob.query.filter(OnDemandTestJob.collection_id.in_(ids)).all() if ids else []
 
 
 def rename_in_searches(dimension: str, old: str, new: str) -> int:
-    """Rewrite every category and collection whose search names `old` in `dimension` ('tag' or 'group') to
+    """Rewrite every collection whose search names `old` in `dimension` ('tag' or 'group') to
     name `new`, as auto_rules.rename_in_rules() does for rules. Mutates without committing: it
     lands in the rename's own commit. Parsed and re-serialized, never string-replaced. How many
     were rewritten."""
@@ -645,8 +637,7 @@ def rename_in_searches(dimension: str, old: str, new: str) -> int:
     if old == new:
         return 0
     rewritten = 0
-    holders = OutputDynamicCategory.query.all() + ChannelCollection.query.filter(
-        ChannelCollection.search_params.isnot(None)).all()
+    holders = ChannelCollection.query.filter(ChannelCollection.search_params.isnot(None)).all()
     for dyn in holders:
         try:
             state = parse_search(dyn.search_params)
@@ -689,9 +680,8 @@ class Refreshed:
 
 
 def has_any() -> bool:
-    """Whether there is any dynamic category or channel collection. Two indexed reads."""
-    return (db.session.query(OutputDynamicCategory.id).first() is not None
-            or db.session.query(ChannelCollection.id).first() is not None)
+    """Whether there is any channel collection. One indexed read."""
+    return db.session.query(ChannelCollection.id).first() is not None
 
 
 def waiting_phrase(refusal) -> str:
@@ -717,7 +707,7 @@ def queue_refresh_guarded(trigger: str, label: str = '') -> None:
         queue_refresh(trigger, label)
     except SQLAlchemyError:
         db.session.rollback()
-        log.warning('Queuing the refresh of the channel collections and dynamic categories after '
+        log.warning('Queuing the refresh of the channel collections after '
                     '%s failed; the hourly run covers it', label or trigger, exc_info=True)
 
 
@@ -732,10 +722,8 @@ def refresh_now(owner: Owner, label: str) -> dict:
 
 
 def all_owners() -> list:
-    """Every dynamic category and every channel collection, as owners, in a fixed order."""
-    owners = [of_category(cid) for (cid,) in db.session.query(OutputDynamicCategory.category_id)]
-    owners += [of_collection(cid) for (cid,) in db.session.query(ChannelCollection.id)]
-    return sorted(owners)
+    """Every channel collection, as owners, in a fixed order."""
+    return sorted(of_collection(cid) for (cid,) in db.session.query(ChannelCollection.id))
 
 
 def refresh(owners=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str = ''):
@@ -778,7 +766,10 @@ def refresh(owners=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str = '')
                 done[owner] = result
     finally:
         admission.release(ticket)
-    if any(r.changed for o, r in done.items() if o.kind == OF_CATEGORY):
+    changed = sorted(o.id for o, r in done.items() if r.changed)
+    if changed and db.session.query(OutputDynamicCategory.id).filter(
+            OutputDynamicCategory.collection_id.in_(changed)).first() is not None:
+        # One of them is on the IPTV output: what a player is sent moved.
         from .output_feed import forget_answers
         forget_answers()
     for r in done.values():
@@ -796,11 +787,7 @@ def _note_waiting(owners, why: str) -> None:
     """Record on each set why its refresh is waiting. Its own commit."""
     @retry_on_locked()
     def _note_and_commit():
-        cats = [o.id for o in owners if o.kind == OF_CATEGORY]
-        colls = [o.id for o in owners if o.kind == OF_COLLECTION]
-        if cats:
-            OutputDynamicCategory.query.filter(OutputDynamicCategory.category_id.in_(cats)).update(
-                {OutputDynamicCategory.refresh_waiting: why[:255]}, synchronize_session=False)
+        colls = sorted(o.id for o in owners)
         if colls:
             ChannelCollection.query.filter(ChannelCollection.id.in_(colls)).update(
                 {ChannelCollection.refresh_waiting: why[:255]}, synchronize_session=False)
@@ -810,8 +797,8 @@ def _note_waiting(owners, why: str) -> None:
         _note_and_commit()
     except SQLAlchemyError:
         db.session.rollback()
-        log.warning('Could not record that the refresh of the channel collections and dynamic '
-                    'categories is waiting for %s', why, exc_info=True)
+        log.warning('Could not record that the refresh of the channel collections is waiting '
+                    'for %s', why, exc_info=True)
 
 
 def _sent(member) -> bool:
@@ -869,17 +856,20 @@ def _ids_of(key: tuple) -> tuple:
     return (key[1], None) if key[0] == _CHANNEL else (None, key[1])
 
 
-def _judged(owner: Owner, settings, row_ids, group_ids) -> tuple:
-    """({channel row id: Verdict}, {group id: Verdict}) for what a set's search lists. A
-    category's are judged against its bar, which is the IPTV output's
-    (dynamic_categories.verdicts()); a collection has no bar, so everything it lists is in."""
+def _judged(owner: Owner, row_ids, group_ids) -> tuple:
+    """({channel row id: Verdict}, {group id: Verdict}) for what a set lists. A collection
+    that is on the IPTV output as a category is judged against that category's bar, which is
+    the output's to set (dynamic_categories.verdicts()), so a channel under it is held and a
+    player is not sent it; one that is not on the output has no bar and everything it lists is
+    in. Under the bar or waiting, a channel is still in the collection and still checked."""
     from .dynamic_categories import Verdict, bar_of, group_verdicts, verdicts
-    if owner.kind == OF_CATEGORY:
-        bar = bar_of(settings)
-        return verdicts(bar, {cid: None for cid in row_ids}), group_verdicts(bar, group_ids)
     if owner.kind != OF_COLLECTION:
         raise ValueError(f'unknown member owner kind {owner.kind!r}')
-    return {cid: Verdict(DYNAMIC_IN) for cid in row_ids}, {gid: Verdict(DYNAMIC_IN) for gid in group_ids}
+    dyn = OutputDynamicCategory.query.filter_by(collection_id=owner.id).first()
+    if dyn is None:
+        return {cid: Verdict(DYNAMIC_IN) for cid in row_ids}, {gid: Verdict(DYNAMIC_IN) for gid in group_ids}
+    bar = bar_of(dyn)
+    return verdicts(bar, {cid: None for cid in row_ids}), group_verdicts(bar, group_ids)
 
 
 def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
@@ -977,7 +967,7 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
             for gid, name in db.session.query(ChannelGroup.id, ChannelGroup.name).filter(ChannelGroup.id.in_(chunk)):
                 names[(_GROUP, gid)] = name
         by_row = {shown[key]: key for key in listed if key[0] == _CHANNEL}
-        row_verdicts, group_verdicts = _judged(owner, dyn, list(by_row), [i for kind, i in listed if kind == _GROUP])
+        row_verdicts, group_verdicts = _judged(owner, list(by_row), [i for kind, i in listed if kind == _GROUP])
         verdicts = {by_row[cid]: v for cid, v in row_verdicts.items()}
         verdicts.update(((_GROUP, gid), v) for gid, v in group_verdicts.items())
 
@@ -1276,7 +1266,7 @@ def sweep_gone() -> int:
     forget_lineup_ids(_member_feed_ids((i, g) for i, _c, g in gone))
     for chunk in _chunks(i for i, _c, _g in gone):
         OutputDynamicMember.query.filter(OutputDynamicMember.id.in_(chunk)).delete(synchronize_session=False)
-    log.warning('%d channels and channel groups in channel collections and dynamic categories no longer exist and '
+    log.warning('%d channels and channel groups in channel collections no longer exist and '
                 'were not taken out when they were deleted; taken out now: %s', len(gone),
                 ', '.join(f'group {g}' if g is not None else f'provider channel {c}' for _i, c, g in gone[:20]))
     return len(gone)
@@ -1373,11 +1363,21 @@ def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: d
 
 
 def rename_collection(collection_id: int, name) -> dict:
-    """Rename a collection; its check's name follows. Its own commit. Raises Refused."""
+    """Rename a collection; its check's name follows, and so does the name of the category it
+    is on the IPTV output as when that category takes the collection's name
+    (dynamic_categories.follow_rename(), D12). A name that category could not take is refused
+    whole. Its own commit. Raises Refused."""
+    from .dynamic_categories import follow_rename
+
     @retry_on_locked()
     def _rename_and_commit():
         coll = get_collection(collection_id)
         cleaned = clean_name(name, except_id=collection_id)
+        try:
+            follow_rename(collection_id, cleaned)
+        except Refused:
+            db.session.rollback()
+            raise
         coll.name = cleaned
         job = check_job(of_collection(collection_id))
         if job is not None:
@@ -1426,12 +1426,33 @@ def set_delete_at(collection_id: int, when) -> dict:
     return {'id': collection_id, 'moved': _set_and_commit()}
 
 
-def delete_collection(collection_id: int) -> dict:
+def delete_collection(collection_id: int, off_output: bool = False) -> dict:
     """Delete a collection with everything making it acquired: its members, its history, its
     health check and that check's schedule, runs and tests. Raises Refused while its check is
-    running, as a group's delete does: cascading through a live run is not safe. Its own
-    commit; the check's screenshot files are unlinked once it has landed."""
+    running, as a group's delete does: cascading through a live run is not safe.
+
+    One that is on the IPTV output is deleted only with `off_output`, the caller's word that
+    the person was asked and told which category goes (DESIGN-collections.md 6); without it
+    the refusal names the category. The category is taken off first, in its own commit
+    (dynamic_categories.take_off_output()), after the running check has been asked about, so
+    the only half-done state is a collection that is off the output and still there. Then the
+    collection's own commit; the check's screenshot files are unlinked once it has landed."""
     from .channel_groups import teardown_test_job
+    from .dynamic_categories import category_of, take_off_output
+    get_collection(collection_id)
+    job = check_job(of_collection(collection_id))
+    on = category_of(collection_id)
+    category = (on[0].name or '') if on is not None else None
+    running = job is not None and job.status == OD_JOB_STATUS_RUNNING
+    db.session.rollback()
+    if running:
+        raise Refused('Its health check is running. Stop the check, or let it finish, then '
+                      'delete the channel collection.', 409)
+    if category is not None:
+        if not off_output:
+            raise Refused(f'It is on the IPTV output as the category "{category}". Deleting it takes '
+                          'that category off the output too.', 409)
+        take_off_output(collection_id)
 
     @retry_on_locked()
     def _delete_and_commit():
@@ -1456,7 +1477,7 @@ def delete_collection(collection_id: int) -> dict:
     if shots:
         from .recorder import delete_files
         delete_files(shots)
-    return {'id': collection_id, 'name': name, 'channels': held}
+    return {'id': collection_id, 'name': name, 'channels': held, 'category': category}
 
 
 def delete_due(now: datetime) -> dict:
@@ -1471,7 +1492,7 @@ def delete_due(now: datetime) -> dict:
     db.session.rollback()
     for cid in due:
         try:
-            done = delete_collection(cid)
+            done = delete_collection(cid, off_output=True)
         except Refused as exc:
             if exc.status == 409:
                 out['waiting'].append(cid)

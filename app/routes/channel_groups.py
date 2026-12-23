@@ -3280,7 +3280,7 @@ def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved')
         # Group ids are reused: its place on the IPTV output and its id in a login's channel
         # list go with it (dev/changelog/1797).
         forget_items(feed_ids=[output_feed.feed_id_for_group(group_id)])
-        # And its place in every category a search fills (DESIGN-output-feed.md 17.12).
+        # And its place in every channel collection (DESIGN-output-feed.md 17.12).
         channel_collections.forget_groups([group_id])
         db.session.delete(g)  # membership rows go via the delete-orphan cascade
         # After the group delete, not before it: the memberships that protect these

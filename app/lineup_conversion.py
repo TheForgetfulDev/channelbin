@@ -37,9 +37,9 @@ from sqlalchemy.orm import aliased
 from werkzeug.datastructures import MultiDict
 
 from . import admission, db
-from .database import (Account, AccountHost, AccountLogin, Channel, ChannelAvoid, ChannelGroup,
+from .database import (Account, AccountHost, AccountLogin, Channel, ChannelAvoid, ChannelCollection, ChannelGroup,
                        ChannelGroupMember, ChannelHideRule, EpgSource, LineupConversion, Login,
-                       OutputDynamicCategory, OutputDynamicMember, OutputFeedLogin, Provider,
+                       OutputDynamicMember, OutputFeedLogin, Provider,
                        ProviderChannel, ProviderLineup, ProviderLineupEntry, Recording, UserPref,
                        AutoRule,
                        LINEUP_CONVERSION_BY_PERSON, LINEUP_CONVERSION_BY_UPGRADE,
@@ -655,16 +655,18 @@ def _rewrite_searches(account: Account) -> list:
         if change:
             rule.search_params = urlencode(replace(state, filters=change[0]).to_params(explicit=True))
             note('rule', rule.name, change)
-    names = _category_names()
-    for dyn in OutputDynamicCategory.query.order_by(OutputDynamicCategory.category_id):
+    # A channel collection's saved search (a category on the IPTV output is built on one,
+    # dev/changelog/2262).
+    for coll in ChannelCollection.query.filter(ChannelCollection.search_params.isnot(None)).order_by(
+            ChannelCollection.id):
         try:
-            state = parse_category(dyn.search_params)
+            state = parse_category(coll.search_params)
         except SearchStateError:
             continue        # already unreadable, and its page says so
         change = rewritten(state)
         if change:
-            dyn.search_params = urlencode(replace(state, filters=change[0]).to_params(explicit=True))
-            note('category', names.get(dyn.category_id, ''), change)
+            coll.search_params = urlencode(replace(state, filters=change[0]).to_params(explicit=True))
+            note('collection', coll.name or '', change)
     from .routes.channels import CHANNEL_SEARCH_SAVED_PREF
     pref = db.session.get(UserPref, CHANNEL_SEARCH_SAVED_PREF)
     try:
@@ -695,19 +697,21 @@ def _category_names() -> dict:
 
 
 def _what_searches_find(cfg) -> dict:
-    """{'categories': {id: [channel, ...]}, 'rules': {id: [channel, ...]}}: the provider
-    channels each dynamic category and each enabled auto-record rule finds now, which the
-    report compares with what they find afterward."""
+    """{'collections': {id: [channel, ...]}, 'rules': {id: [channel, ...]}}: the provider
+    channels each channel collection's search and each enabled auto-record rule finds now,
+    which the report compares with what they find afterward. A report stored before
+    dev/changelog/2262 has 'categories' in place of 'collections', keyed by category id, and
+    _search_lines() still reads it."""
     from .auto_rules import channels_found
     from .channel_search import SearchContext, SearchStateError, matching_channels
     from .channel_collections import parse_search
-    out = {'categories': {}, 'rules': {}}
+    out = {'collections': {}, 'rules': {}}
     ctx = None
-    for category_id, params in db.session.query(OutputDynamicCategory.category_id,
-                                                OutputDynamicCategory.search_params).all():
+    for collection_id, params in db.session.query(ChannelCollection.id, ChannelCollection.search_params).filter(
+            ChannelCollection.search_params.isnot(None)).all():
         ctx = ctx or SearchContext.build(cfg)
         try:
-            out['categories'][str(category_id)] = sorted(
+            out['collections'][str(collection_id)] = sorted(
                 {r.provider_channel_id for r in matching_channels(parse_search(params), ctx)
                  if r.provider_channel_id is not None})
         except SearchStateError:
@@ -876,12 +880,12 @@ class RowsHandedOn:
         said['kept_off'] = [n for (n,) in db.session.query(Channel.name).join(
             ChannelAvoid, ChannelAvoid.channel_id == Channel.id).filter(
             Channel.account_id == account.id, ChannelAvoid.reach == REACH_ONE)]
-        names = _category_names()
+        names = dict(db.session.query(ChannelCollection.id, ChannelCollection.name))
         said['members_gone'] = [
-            f'{name} ({names.get(cat, "a category") if cat is not None else "a channel collection"})'
-            for pc, name, cat in db.session.query(
+            f'{name} ({names.get(coll, "a channel collection")})'
+            for pc, name, coll in db.session.query(
                 OutputDynamicMember.provider_channel_id, Channel.name,
-                OutputDynamicMember.category_id).join(
+                OutputDynamicMember.collection_id).join(
                 Channel, Channel.provider_channel_id == OutputDynamicMember.provider_channel_id)
             .filter(Channel.account_id == account.id) if pc not in staying]
         said.update(_left_behind(account, staying))
@@ -1107,7 +1111,7 @@ def _report_lines(conv: LineupConversion, after: dict) -> list:
             out.append(_line(text, said[key]))
     if said.get('members_gone'):
         n = len(said['members_gone'])
-        out.append(_line(f'{counted(n, "channel")} left an IPTV output category, because no account '
+        out.append(_line(f'{counted(n, "channel")} left a channel collection, because no account '
                          f'has {plural(n, "it", "them")}.', said['members_gone']))
     if said.get('output'):
         out.append(_line(f'The account was taken out of {join_labels(said["output"])}.'))
@@ -1129,7 +1133,8 @@ def _report_lines(conv: LineupConversion, after: dict) -> list:
 
 def _search_lines(said: dict, before: dict, after: dict) -> list:
     out = []
-    what = {'rule': 'Auto-record rule', 'category': 'IPTV output category', 'saved': 'Saved search'}
+    what = {'rule': 'Auto-record rule', 'category': 'IPTV output category', 'collection': 'Channel collection',
+            'saved': 'Saved search'}
     for s in said.get('searches') or ():
         parts = []
         if s['categories']:
@@ -1139,8 +1144,10 @@ def _search_lines(said: dict, before: dict, after: dict) -> list:
             parts.append('looked at this account and looks at the provider\'s other accounts now')
         out.append(_line(f'{what[s["kind"]]} "{s["name"]}" {join_labels(parts)}.'))
     titles = {'categories': _category_names(),
+              'collections': dict(db.session.query(ChannelCollection.id, ChannelCollection.name)),
               'rules': dict(db.session.query(AutoRule.id, AutoRule.name))}
-    for kind, label in (('categories', 'IPTV output category'), ('rules', 'Auto-record rule')):
+    for kind, label in (('categories', 'IPTV output category'), ('collections', 'Channel collection'),
+                        ('rules', 'Auto-record rule')):
         for key, had in (before.get(kind) or {}).items():
             now = set((after.get(kind) or {}).get(key, ()))
             lost, gained = set(had) - now, now - set(had)

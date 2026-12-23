@@ -360,7 +360,7 @@ def _saved_searches():
 
 
 #: Not part of a saved search: the page it was saved on and the errand it was opened for.
-_SAVED_SEARCH_SKIP = frozenset({'page', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'})
+_SAVED_SEARCH_SKIP = frozenset({'page', 'add_to_group', 'replace_rec', 'rule', 'coll'})
 
 
 def _default_saved_search_params():
@@ -466,24 +466,24 @@ def _event_labels():
             for e in events}
 
 
-def _outcat_context():
-    """The IPTV output category errand an `outcat=` visit came on (dev/changelog/1869), resolved
-    as `_rule_context()` resolves a rule: {'mode': 'new'}, {'mode': 'edit', 'id', 'name', 'url'},
-    or None for a category that is gone or is not one a search fills."""
+def _outcat_redirect():
+    """Where an old `outcat=` address goes, None for a visit without one. `outcat` was the
+    errand of making or editing an IPTV output category a search fills (dev/changelog/1869).
+    Such a category is a channel collection put on the output now (dev/changelog/2262), so a
+    category's id becomes its collection's `coll=` errand, and `outcat=new`, or a category
+    that is gone, opens the same search with no errand."""
+    from urllib.parse import urlencode
     from ..channel_search import RULE_CONTEXT_NEW, rule_context_value
-    from ..database import OUTPUT_CATEGORY_DYNAMIC, OutputCategory
+    from ..database import OutputDynamicCategory
+    if 'outcat' not in request.args:
+        return None
     value = rule_context_value(request.args.get('outcat'))
-    if value is None:
-        return None
-    if value == RULE_CONTEXT_NEW:
-        return {'mode': 'new', 'value': value}
-    cat = db.session.get(OutputCategory, int(value))
-    if cat is None or cat.origin != OUTPUT_CATEGORY_DYNAMIC:
-        log.info('outcat=%s is not an IPTV output category a search fills any more - opening the '
-                 'search without that context.', value)
-        return None
-    return {'mode': 'edit', 'value': value, 'id': cat.id, 'name': cat.name or '',
-            'url': url_for('iptv_output.arrange_category_page', category_id=cat.id)}
+    rest = [(k, v) for k, v in request.args.items(multi=True) if k not in ('outcat', 'coll')]
+    if value is not None and value != RULE_CONTEXT_NEW:
+        coll_id = db.session.query(OutputDynamicCategory.collection_id).filter_by(category_id=int(value)).scalar()
+        if coll_id is not None:
+            rest.append(('coll', str(coll_id)))
+    return f'{request.path}?{urlencode(rest)}' if rest else request.path
 
 
 def _coll_name_max() -> int:
@@ -493,7 +493,7 @@ def _coll_name_max() -> int:
 
 def _coll_context():
     """The channel collection errand a `coll=` visit came on (DESIGN-collections.md D18,
-    dev/changelog/2260), resolved as `_outcat_context()` resolves a category: the collection's
+    dev/changelog/2260), resolved as `_rule_context()` resolves a rule: the collection's
     id, name, addresses, whether a search fills it already and whether it holds anything, or
     None for a collection that is gone."""
     from ..database import ChannelCollection, OutputDynamicMember
@@ -512,15 +512,15 @@ def _coll_context():
 
 
 def _catchange_labels():
-    """{`f.catchange` value: {'name', 'gone'}} for this visit's URL: what the chip of a dynamic
-    IPTV output category's history link says, from the database and never the URL
+    """{`f.catchange` value: {'name', 'gone'}} for this visit's URL: what the chip of a
+    channel collection's history link says, from the database and never the URL
     (dev/changelog/1870). `gone` is how many of the line's channels no longer exist, which the
     count line says, since the search can only show the ones that do: a channel deleted since,
     and a channel group deleted since (channel_search._catchange_group_predicate, which never
     takes a group that was handed a deleted one's id for it). A line that was pruned is left
     out and the chip says so."""
     from ..channel_search import _catchange_group_predicate, catchange_parts
-    from ..database import (Channel, ChannelGroup, OutputCategory, OutputCategoryChange,
+    from ..database import (Channel, ChannelCollection, ChannelGroup, OutputCategoryChange,
                             OutputCategoryChangeRow)
     from ..tz_utils import format_local
     from ..channel_collections import CHANGE_WORDS
@@ -532,7 +532,7 @@ def _catchange_labels():
         line = db.session.get(OutputCategoryChange, parts[0])
         if line is None:
             continue
-        cat = db.session.get(OutputCategory, line.category_id)
+        coll = db.session.get(ChannelCollection, line.collection_id)
         named = OutputCategoryChangeRow.query.filter_by(change_id=parts[0], kind=parts[1])
         total = named.count()
         groups_there = (db.session.query(db.func.count(ChannelGroup.id))
@@ -542,16 +542,11 @@ def _catchange_labels():
                  .filter(Channel.id.in_(named.with_entities(OutputCategoryChangeRow.channel_id)
                                         .filter(OutputCategoryChangeRow.channel_id.isnot(None)).scalar_subquery()))
                  .scalar())
-        out[value] = {'name': f"{cat.name if cat is not None else 'A category'}: "
+        out[value] = {'name': f"{coll.name if coll is not None else 'A channel collection'}: "
                               f"{CHANGE_WORDS.get(parts[1], parts[1]).lower()}, "
                               f"{format_local(line.at, 'datetime')}",
                       'gone': max(0, total - (groups_there or 0) - (there or 0)), 'total': total}
     return out
-
-
-def _outcat_name_max() -> int:
-    from ..output_arrangement import NAME_MAX
-    return NAME_MAX
 
 
 def _rule_context():
@@ -665,8 +660,6 @@ def _channel_search_page_context():
         'profiles': RecordingProfile.query.order_by(RecordingProfile.name).all(),
         'replace_rec': _replace_rec_context(),
         'rule_ctx': _rule_context(),
-        'outcat_ctx': _outcat_context(),
-        'outcat_name_max': _outcat_name_max(),
         'coll_ctx': _coll_context(),
         'coll_name_max': _coll_name_max(),
         'catchange_labels': _catchange_labels(),
@@ -687,6 +680,9 @@ def channel_browser():
     # means "no search stated" and gets the default - including after Clear all, which
     # leaves the address bar bare. The page names the saved search it is showing next to
     # the Saved button, so that is disclosed rather than mysterious.
+    old = _outcat_redirect()
+    if old is not None:
+        return redirect(old)
     if not request.args:
         params = _default_saved_search_params()
         # Non-empty by construction, so the redirected request carries parameters and
@@ -752,8 +748,8 @@ def test_run_detail(job_id):
 def health_check_detail(job_id):
     """A health check IS its owner's page. The URL is kept for bookmarks, alert links
     and the Jobs page, and redirects to the page of what the check belongs to: a
-    channel group, a channel collection, a dynamic IPTV output category or the TV Guide
-    (check_owner.page()) - since every owner carries exactly one check there is nothing for a check-shaped URL to pin
+    channel group, a channel collection or the TV Guide (check_owner.page()) - since every owner
+    carries exactly one check there is nothing for a check-shaped URL to pin
     (dev/changelog/1077; the shared page itself is dev/changelog/273)."""
     job = db.session.get(OnDemandTestJob, job_id)
     page = check_owner.page(job) if job is not None else None
@@ -901,7 +897,7 @@ def _health_checks_for_channel(channel):
     worked out (in_guide, minus test_enabled=False) and would otherwise load the entire guide. The
     disabled-member rule matches channel_groups.check_run_channels(): a run tests a
     member when both its membership's test_enabled and the channel-wide one are on. A
-    dynamic IPTV output category's check is one more query
+    channel collection's check is one more query
     (channel_collections.check_jobs_for_channel())."""
     membership_by_group = {m.group_id: m for m in channel.group_memberships}
     jobs = OnDemandTestJob.query.filter(OnDemandTestJob.group_id.isnot(None)).all()

@@ -214,6 +214,10 @@ def columns_dropped_later(source):
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             found.update(re.findall(r'ALTER TABLE\s+(\w+)\s+DROP COLUMN\s+(\w+)', node.value))
+    # A column a foreign key names cannot be dropped in place: the step rebuilds the table
+    # without it and says so here (dev/changelog/2262).
+    from app.migrations import REBUILT_WITHOUT_COLUMNS
+    found.update(REBUILT_WITHOUT_COLUMNS)
     return found
 
 

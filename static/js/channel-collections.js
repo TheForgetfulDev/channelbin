@@ -49,6 +49,7 @@
     rows().forEach((row) => {
       const hit = (!q || row.dataset.name.includes(q))
         && (st.quick === 'all' || (st.quick === 'search' && row.dataset.search === '1')
+          || (st.quick === 'out' && row.dataset.out === '1')
           || (st.quick === 'attn' && Number(row.dataset.failed) > 0));
       row.hidden = !hit;
       if (hit) shown += 1;
@@ -94,7 +95,7 @@
     const modal = buildModal({
       title: `Rename ${row.dataset.label}`, panelClass: 'modal-narrow',
       body: `<div class="form-group"><label for="coll-rename">Name</label><input class="form-control" id="coll-rename" maxlength="${B.name_max}" value="${escHtml(row.dataset.label)}"></div>
-        <p class="card-note">Its health check is renamed with it.</p>`,
+        <p class="card-note">Its health check is renamed with it${row.dataset.out === '1' ? ', and so is its category on the IPTV output when that category takes the collection\'s name' : ''}.</p>`,
       footer: [
         { label: 'Cancel', class: 'btn' },
         { label: 'Save', class: 'btn btn-primary', onClick: () => {
@@ -109,20 +110,52 @@
     modal.querySelector('#coll-rename').select();
   }
 
+  // Deleting one that is on the IPTV output takes its category off too, so the question
+  // names the category first (DESIGN-collections.md 6).
   async function del(row) {
+    const out = row.dataset.out === '1';
     const yes = await confirmModal({
       title: `Delete ${row.dataset.label}`,
-      message: `${row.dataset.label}, its search, its health check and its history are deleted.`,
-      consequence: 'The channels themselves stay in ChannelBin.', confirmLabel: 'Delete', danger: true,
+      message: `${row.dataset.label}, its search, its health check and its history are deleted.${out ? ` It is on the IPTV output as the category ${row.dataset.category}, which is taken off the output with it.` : ''}`,
+      consequence: `${out ? 'IPTV players lose its channels the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
+      confirmLabel: 'Delete', danger: true,
     });
     if (!yes) return;
-    post(apiOf(row), {}, 'DELETE').then((done) => {
+    post(apiOf(row), { off_output: out }, 'DELETE').then((done) => {
       showToastAfterLoad(`${done.name} was deleted.`);
       location.reload();
     }).catch(fail);
   }
 
-  const ACTS = { test, rename, delete: del };
+  // Put a collection on the IPTV output as a category that takes its name, or take it off:
+  // the category goes and the collection stays as it is.
+  async function onOutput(row) {
+    const yes = await confirmModal({
+      title: `Put ${row.dataset.label} on the IPTV output`,
+      message: `IPTV players get its channels as a category called ${row.dataset.label}, at the end of the list. The category takes the collection's name, and you can give it one of its own on its page.`,
+      confirmLabel: 'Put it on',
+    });
+    if (!yes) return;
+    post(`${apiOf(row)}/output`, { on: true }).then((done) => {
+      showToastAfterLoad(`${row.dataset.label} is on the IPTV output as the category ${done.name}.`);
+      location.href = done.url;  // nav-ok: the new category's own page
+    }).catch(fail);
+  }
+  async function offOutput(row) {
+    const yes = await confirmModal({
+      title: `Take ${row.dataset.label} off the IPTV output`,
+      message: `The category ${row.dataset.category} is removed. ${row.dataset.label}, its channels and its health check stay as they are.`,
+      consequence: 'IPTV players lose its channels the next time they refresh their channel list.',
+      confirmLabel: 'Take it off', danger: true,
+    });
+    if (!yes) return;
+    post(`${apiOf(row)}/output`, { on: false }).then((done) => {
+      showToastAfterLoad(`${row.dataset.label} is off the IPTV output. The category ${done.category} is gone, and the collection is as it was.`);
+      location.reload();
+    }).catch(fail);
+  }
+
+  const ACTS = { test, rename, delete: del, 'on-output': onOutput, 'off-output': offOutput };
   list.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]');
     if (!act) return;

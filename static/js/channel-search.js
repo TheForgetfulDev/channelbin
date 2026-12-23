@@ -174,8 +174,6 @@
     // The third: 'new' (making an auto-record rule) or a rule's id (changing its search).
     // Held here for replaceRec's reason - dismissing it rewrites the URL from this object.
     rule: null,
-    // The IPTV output category errand: `new`, a category id as a string, or null.
-    outcat: null,
     coll: null,
     // Set by setGrain() when the sort could not come with you, cleared the moment you
     // pick one yourself. Shown in the count line, because a list that silently
@@ -433,9 +431,6 @@
     // that would answer 404.
     const rule = p.get('rule');
     state.rule = (rule && CFG.ruleCtx && CFG.ruleCtx.value === rule) ? rule : null;
-    // And the IPTV output category errand, resolved the same way.
-    const outcat = p.get('outcat');
-    state.outcat = (outcat && CFG.outCatCtx && CFG.outCatCtx.value === outcat) ? outcat : null;
     // And the channel collection errand: a collection deleted since the link was made is dropped.
     const coll = p.get('coll');
     state.coll = (coll && CFG.collCtx && String(CFG.collCtx.id) === coll) ? coll : null;
@@ -479,7 +474,6 @@
     if (from.addToGroup !== null) p.append('add_to_group', String(from.addToGroup));
     if (from.replaceRec !== null) p.append('replace_rec', String(from.replaceRec));
     if (from.rule !== null) p.append('rule', from.rule);
-    if (from.outcat != null) p.append('outcat', from.outcat);
     if (from.coll != null) p.append('coll', from.coll);
     if (facetDims) facetDims.forEach((k) => p.append('facets', k));
     else if (facetDims !== undefined) p.append('facets', '');   // count none
@@ -2641,49 +2635,12 @@
       // refuses the save anyway.
       mk.classList.toggle('disabled', oneEvent());
     }
-    renderOutcatBar();
     renderCollBar();
   }
 
-  /* ── The IPTV output category bar ─────────────────────────────────────────
-     The fourth action context, on the same rules as the rule bar: it narrows nothing and is
-     dismissable. `new` is Channels on the IPTV output's New category: the bar says what to do
-     and the results bar's Make an IPTV output category becomes the primary button. A category's
-     id is its Edit search: the bar names it and offers Save to category.
-
-     A Channels search only: a Programs search would turn the category over every hour as
-     programs start and end. */
-  const outcatMode = () => (state.outcat == null || !CFG.outCatCtx ? null : CFG.outCatCtx.mode);
-  // What a category's search always has off, whatever the page shows (app/dynamic_categories.py).
-  const OUTCAT_ALWAYS = 'A category never holds a hidden channel or a channel none of your accounts lists, whatever this search shows.';
-
-  function renderOutcatBar() {
-    const mode = outcatMode();
-    const bar = $('#outcat-bar');
-    if (bar) {
-      bar.style.display = mode ? '' : 'none';
-      if (mode === 'new') {
-        $('#outcat-lbl').innerHTML = '<b>New IPTV output category.</b> Search for the channels you want in it, '
-          + 'then use <b>Make an IPTV output category</b>. Whatever the search finds is what the category holds.';
-        $('#outcat-x').dataset.tip = 'Stop making a category. The search stays as it is.';
-      } else if (mode === 'edit') {
-        $('#outcat-lbl').innerHTML = `Editing the search for IPTV output category <b>${esc(CFG.outCatCtx.name)}</b>. `
-          + 'What this search finds is what the category holds once you save it.';
-        $('#outcat-x').dataset.tip = 'Stop editing the category\'s search. The category keeps the search it has.';
-      }
-      $('#outcat-save').style.display = mode === 'edit' ? '' : 'none';
-      $('#outcat-save').disabled = isAirings();
-    }
-    const mk = $('#sel-mkcat');
-    if (mk) {
-      mk.style.display = !isAirings() && mode !== 'edit' ? '' : 'none';
-      mk.classList.toggle('btn-primary', mode === 'new');
-    }
-  }
-
   /* ── The channel collection bar ───────────────────────────────────────────
-     The fifth action context (dev/docs/DESIGN-collections.md D18), on the same rules as the
-     category bar: it narrows nothing and is dismissable. It names the collection Search was
+     The fourth action context (dev/docs/DESIGN-collections.md D18), on the same rules as the
+     rule bar: it narrows nothing and is dismissable. It names the collection Search was
      opened to fill, so Make a channel collection fills that one with no second name asked and
      Add to a channel collection starts on it. A collection a search fills already offers
      Save to channel collection, which replaces that search. */
@@ -3403,11 +3360,9 @@
     // the user came here to do.
     const context = state.addToGroup;
     const ruleCtx = state.rule;
-    const outcatCtx = state.outcat;
     const collCtx = state.coll;
     const replaceCtx = state.replaceRec;
     parseState(params);
-    state.outcat = outcatCtx;
     state.coll = collCtx;
     state.replaceRec = replaceCtx;
     state.addToGroup = context;
@@ -3692,8 +3647,8 @@
   /* What makes two searches "the same one". Paging through a saved search, or
      asking for different counts, must not make it read as edited - and the action
      context is an errand rather than part of the search. */
-  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'];
-  const SAVED_SKIP = ['page', 'add_to_group', 'replace_rec', 'rule', 'outcat', 'coll'];
+  const IDENTITY_SKIP = ['page', 'per_page', 'facets', 'add_to_group', 'replace_rec', 'rule', 'coll'];
+  const SAVED_SKIP = ['page', 'add_to_group', 'replace_rec', 'rule', 'coll'];
   function paramsKey(params) {
     const p = new URLSearchParams(params || '');
     IDENTITY_SKIP.forEach((k) => p.delete(k));
@@ -6434,38 +6389,6 @@
     savedSearchToRule(res);
   });
 
-  /* "Make an IPTV output category..." (DESIGN-output-feed.md 17.3): the search on screen, in the
-     snapshot() spelling, becomes the category's. The server drops the page-only parts, turns
-     off the two options a category never has, and refuses what a category cannot use with a
-     sentence the dialog shows. Made, the errand ends on the category's own page. */
-  function openCategoryFromSearch() {
-    if (isAirings() || !CFG.outCat) return;
-    const params = snapshot();
-    const body = `<p class="card-note">A category on the IPTV output that this search keeps filled. ChannelBin runs the search again after every account sync and guide import, and every hour, so channels join and leave it by themselves. It gets a health check of its own, every night in the maintenance window, and its page can set a bar that keeps out channels that fail a check or fall under a score or a picture size. ${esc(OUTCAT_ALWAYS)}</p>
-<p class="card-note">${esc(describeSaved(params))}</p>
-<input class="form-control" id="mkcat-name" maxlength="${CFG.outCat.nameMax}" placeholder="Name" aria-label="Category name" value="${esc(state.q || '')}">`;
-    const modal = buildModal({ title: 'Make an IPTV output category', body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Make it', class: 'btn btn-primary', onClick: () => {
-        const name = modal.querySelector('#mkcat-name').value.trim();
-        if (!name) { showToast('Type a name.', { type: 'error' }); return false; }
-        jsonFetch(CFG.outCat.createUrl, { method: 'POST', body: JSON.stringify({ name, search: params }) })
-          .then((res) => {
-            const r = res.refresh || {};
-            showToastAfterLoad(r.queued
-              ? `${res.name} was made. Its search runs when ${r.waiting_for} finishes.`
-              : `${res.name} was made with ${r.joined || 0} channel${r.joined === 1 ? '' : 's'}.`, { durationMs: 8000 });
-            location.href = res.url;  // nav-ok: the errand ends on the category's own page
-          })
-          .catch((e) => showToast(e.message || 'The category could not be made.', { type: 'error' }));
-        return false;
-      } },
-    ] });
-    modal.querySelector('#mkcat-name').focus();
-  }
-
-  $('#sel-mkcat').addEventListener('click', () => openCategoryFromSearch());
-
   /* "Make a channel collection..." (dev/docs/DESIGN-collections.md D3, D18): the search on
      screen, in the snapshot() spelling, becomes the collection's. On a `coll=` visit it fills
      the collection Search was opened for, with no second name asked. The server drops the
@@ -6475,6 +6398,13 @@
     ? `${name} ${verb}. Its search runs when ${r.waiting_for} finishes.`
     : `${name} ${verb} with ${r.joined || 0} channel${r.joined === 1 ? '' : 's'}.`);
   const collFail = (e) => showToast(e.message || 'The channel collection could not be saved.', { type: 'error' });
+  // "Also put it on the IPTV output" (DESIGN-collections.md 6, dev/changelog/2262): a new
+  // collection can go straight on the output as a category that takes its name.
+  const ALSO_OUT = '<p class="card-note"><label><input type="checkbox" data-also-out> Also put it on the IPTV output, as a category that takes its name</label></p>';
+  const alsoOut = (modal) => { const el = modal.querySelector('[data-also-out]'); return !!el && el.checked; };
+  // What the answer says about the output, after a collection was made with the box ticked.
+  const outSaid = (res) => (res.category ? ` It is on the IPTV output as the category ${res.category.name}.`
+    : res.output_error ? ` It was not put on the IPTV output: ${res.output_error}` : '');
   function openCollectionFromSearch() {
     if (isAirings()) return;
     const params = snapshot();
@@ -6501,15 +6431,17 @@
     }
     const body = `<p class="card-note">A channel collection that this search keeps filled, with a health check of its own. ${keeps} ${COLL_ALWAYS}</p>
 <p class="card-note">${esc(describeSaved(params))}</p>
-<input class="form-control" id="mkcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name" value="${esc(state.q || '')}">`;
+<input class="form-control" id="mkcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name" value="${esc(state.q || '')}">
+${ALSO_OUT}`;
     const modal = buildModal({ title: 'Make a channel collection', body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Make it', class: 'btn btn-primary', onClick: () => {
         const name = modal.querySelector('#mkcoll-name').value.trim();
         if (!name) { showToast('Type a name.', { type: 'error' }); return false; }
-        jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, search: params }) })
+        jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, search: params, on_output: alsoOut(modal) }) })
           .then((res) => {
-            showToastAfterLoad(collSaid(res.name, res.refresh || {}, 'was made'), { durationMs: 8000 });
+            showToastAfterLoad(collSaid(res.name, res.refresh || {}, 'was made') + outSaid(res),
+              { durationMs: res.output_error ? 12000 : 8000, type: res.output_error ? 'error' : undefined });
             location.href = res.url;  // nav-ok: the errand ends on the collection's own page
           }).catch(collFail);
         return false;
@@ -6569,7 +6501,8 @@
     const startOld = !!ctx && list.some((c) => c.id === ctx.id);
     const body = `<p class="card-note">The ${many} you ticked ${ids.length === 1 ? 'is' : 'are'} added by hand. ${ids.length === 1 ? 'It stays' : 'They stay'} in the collection until you leave ${ids.length === 1 ? 'it' : 'them'} out, whatever a search of its own finds.</p>
 <div class="form-group"><label><input type="radio" name="addcoll-how" value="new"${startOld ? '' : ' checked'}> A new channel collection</label>
-<input class="form-control" id="addcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name"></div>
+<input class="form-control" id="addcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name">
+${ALSO_OUT}</div>
 ${list.length ? `<div class="form-group"><label><input type="radio" name="addcoll-how" value="old"${startOld ? ' checked' : ''}> One you have</label>
 <select class="form-control" id="addcoll-pick" aria-label="Channel collection">${opts}</select></div>` : ''}`;
     const modal = buildModal({ title: `Add ${many} to a channel collection`, body, footer: [
@@ -6579,8 +6512,8 @@ ${list.length ? `<div class="form-group"><label><input type="radio" name="addcol
         const name = modal.querySelector('#addcoll-name').value.trim();
         if (isNew && !name) { showToast('Type a name.', { type: 'error' }); return false; }
         const req = isNew
-          ? jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids }) })
-            .then((res) => ({ name: res.name, url: res.url, added: res.added || {} }))
+          ? jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids, on_output: alsoOut(modal) }) })
+            .then((res) => ({ name: res.name, url: res.url, added: res.added || {}, out: outSaid(res) }))
           : jsonFetch(`${CFG.coll.api}/${modal.querySelector('#addcoll-pick').value}/channels`, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
             .then((res) => ({ name: res.name, url: list.find((c) => String(c.id) === modal.querySelector('#addcoll-pick').value).url, added: res }));
         req.then((done) => {
@@ -6590,6 +6523,7 @@ ${list.length ? `<div class="form-group"><label><input type="radio" name="addcol
           const bits = [`${nf(n)} channel${n === 1 ? ' was' : 's were'} added to ${done.name}${isNew ? ', a new channel collection with a health check of its own' : ''}.`];
           if (a.already) bits.push(`${nf(a.already)} ${a.already === 1 ? 'was' : 'were'} in it already.`);
           if (a.skipped) bits.push(`${nf(a.skipped)} could not be added yet: ChannelBin has not finished reading ${a.skipped === 1 ? 'it' : 'them'} in. Try again after the next account sync.`);
+          if (done.out) bits.push(done.out.trim());
           showToast(`${esc(bits.join(' '))}${done.url ? ` <a href="${esc(done.url)}">Open ${esc(done.name)}</a>` : ''}`, { html: true, durationMs: 9000 });
         }).catch(collFail);
         return false;
@@ -6601,35 +6535,6 @@ ${list.length ? `<div class="form-group"><label><input type="radio" name="addcol
     const sel = modal.querySelector('#addcoll-pick');
     if (sel) sel.addEventListener('change', () => pick('old'));
     if (!startOld) modal.querySelector('#addcoll-name').focus();
-  });
-
-  $('#outcat-save').addEventListener('click', async () => {
-    if (outcatMode() !== 'edit' || isAirings()) return;
-    const btn = $('#outcat-save');
-    btn.disabled = true;
-    try {
-      const res = await jsonFetch(`${CFG.outCat.apiBase}${CFG.outCatCtx.id}/search`, {
-        method: 'POST', body: JSON.stringify({ search: snapshot() }),
-      });
-      const r = res.refresh || {};
-      showToastAfterLoad(r.queued
-        ? `Saved the new search to "${CFG.outCatCtx.name}". It runs when ${r.waiting_for} finishes.`
-        : `Saved the new search to "${CFG.outCatCtx.name}": ${r.joined || 0} joined, ${r.left || 0} left.`, { durationMs: 8000 });
-      location.href = CFG.outCatCtx.url;  // nav-ok: the errand ends on the category's own page
-    } catch (e) {
-      btn.disabled = false;
-      showToast(e.message || 'The search could not be saved to the category.', { type: 'error' });
-    }
-  });
-
-  $('#outcat-x').addEventListener('click', () => {
-    const editing = outcatMode() === 'edit';
-    state.outcat = null;
-    renderOutcatBar();
-    applyNow(false);
-    showToast(editing
-      ? 'Stopped editing the category\'s search. The category keeps the search it has, and this search is unchanged.'
-      : 'Stopped making a category. The search itself is unchanged.');
   });
 
   $('#rule-x').addEventListener('click', () => {

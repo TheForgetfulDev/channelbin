@@ -51,8 +51,6 @@ _KIND_OF_OWNER = {
     check_owner.OWNER_GUIDE: KIND_GUIDE,
     check_owner.OWNER_GROUP: KIND_GROUP,
     check_owner.OWNER_COLLECTION: KIND_COLLECTION,
-    # Until a category on the IPTV output is built on a collection (DESIGN-collections.md D5).
-    check_owner.OWNER_CATEGORY: KIND_COLLECTION,
     check_owner.OWNER_NONE: KIND_NONE,
 }
 
@@ -162,8 +160,7 @@ def _job_rows(cfg: dict, status: dict, line: dict, running_words, when) -> list:
                   name='TV Guide' if kind == KIND_GUIDE else (names[job.id] or job.name),
                   n=stream_total(mine, keys), works=works, failed=len(tests) - works,
                   last_at=job.completed_at, last=when(job.completed_at))
-        # A category's page keeps its schedule in a card with no address of its own.
-        if row.url and owner != check_owner.OWNER_CATEGORY:
+        if row.url:
             row.edit_url = f'{row.url}?tab=settings'
         ran = f'Last run {row.last}.' if row.last else 'It has not run yet.'
         state = _check_state(job)

@@ -26,7 +26,7 @@ from tests.support.app import make_test_app  # noqa: E402
 from app import (channel_collections as cc, check_line, check_owner, db, game_check, health_checks_view as view,  # noqa: E402
                  nav, sports_match)
 from app.config import load_config  # noqa: E402
-from app.database import (ChannelGroup, OnDemandTestJob, OutputCategory, OutputDynamicMember,  # noqa: E402
+from app.database import (ChannelGroup, OnDemandTestJob, OutputDynamicMember,  # noqa: E402
                           RecordingSports, SportsEvent, SportsFollow, SportsLeague, UserPref)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -89,13 +89,15 @@ class StoredCheckTests(_Case):
     def test_edit_schedule_is_offered_where_the_owner_has_a_place_for_it(self):
         one, = self.channels('One')
         group = seed.make_group('NBC', [one])
-        cat = OutputCategory(origin='made', name='A category')
-        db.session.add(cat)
-        db.session.flush()
-        db.session.add(OnDemandTestJob(name='cat - health check', output_category_id=cat.id))
+        # A collection on the IPTV output keeps its check on its own page (dev/changelog/2262):
+        # the category it is on the output as is not an owner and adds no row.
+        from app import dynamic_categories
+        coll = cc.make_collection('Films', None, [one.id])
+        dynamic_categories.put_on_output(coll['id'], 'Late films')
         rows = self.rows()
         self.assertEqual(rows['NBC'].edit_url, f'/channel-groups/{group.id}?tab=settings')
-        self.assertIsNone(rows['A category'].edit_url)
+        self.assertEqual(rows['Films'].edit_url, f'/channel-collections/{coll["id"]}?tab=settings')
+        self.assertNotIn('Late films', rows)
 
     def test_a_result_counts_whichever_check_ran_it(self):
         """Results are the channel's, not the check's (dev/changelog/2263)."""
@@ -175,14 +177,10 @@ class StoredCheckTests(_Case):
         coll = cc.make_collection('Films', None, [one.id, two.id])
         cc.add_group(cc.of_collection(coll['id']), inner.id)
         cc.make_collection('Empty')
-        cat = OutputCategory(origin='made', name='A category')
-        db.session.add(cat)
-        db.session.flush()
-        db.session.add(OnDemandTestJob(name='cat - health check', output_category_id=cat.id))
         db.session.commit()
         jobs = OnDemandTestJob.query.all()
         ids, names = check_owner.run_ids_by_job(jobs), check_owner.names_by_job(jobs)
-        self.assertEqual(len(jobs), 6)
+        self.assertEqual(len(jobs), 5)
         self.assertTrue(any(three.id in ids[j.id] for j in jobs if j.collection_id))
         for job in jobs:
             with self.subTest(job.name):

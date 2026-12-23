@@ -153,12 +153,12 @@ def _day_matches(job, day_num: int) -> bool:
 
 
 def _after_groups(job) -> int:
-    """0 for the TV Guide's check and a group's, 1 for a dynamic category's and a channel
-    collection's, which the window runs last: either can hold thousands of channels, and the
-    checks recordings lean on go first."""
+    """0 for the TV Guide's check and a group's, 1 for a channel collection's, which the
+    window runs last: one can hold thousands of channels, and the checks recordings lean on go
+    first."""
     from . import check_owner
     owner = check_owner.kind(job)
-    if owner in (check_owner.OWNER_CATEGORY, check_owner.OWNER_COLLECTION):
+    if owner == check_owner.OWNER_COLLECTION:
         return 1
     if owner in (check_owner.OWNER_GUIDE, check_owner.OWNER_GROUP, check_owner.OWNER_NONE):
         return 0
@@ -170,7 +170,7 @@ def _window_eligible_for_day(occurrence_start_utc: datetime, statuses):
     day and are not paused, in `statuses`. Ordered (0 if is_system else 1, last_full_run_at
     ASC nulls first, id) - the system 'TV Guide health check' always first, then a
     self-stabilizing least-recently-fully-run rotation (see due_jobs() for the reasoning),
-    with every dynamic category's check after every group's."""
+    with every channel collection's check after every group's."""
     from .database import OnDemandTestJob
 
     day_num = _recur_day_for_date(to_local(occurrence_start_utc).date())
@@ -187,7 +187,7 @@ def _window_eligible_for_day(occurrence_start_utc: datetime, statuses):
                   OnDemandTestJob.id.asc())
         .all()
     )
-    # A dynamic category's check after every group's (DESIGN-output-feed.md 17.8): one too
+    # A channel collection's check after every group's (DESIGN-output-feed.md 17.8): one too
     # big for a night never finishes, so its last_full_run_at would put it first every night
     # and no group check would ever start. It takes what the night has left; several keep
     # the same oldest-first order among themselves. The sort is stable.
@@ -291,7 +291,7 @@ def window_close(app):
         # already fully completed tonight, leaving exactly "never started".
         never_started = due_jobs(occurrence_start_utc)
 
-        # A dynamic category's check takes what the night has left and carries on the next
+        # A channel collection's check takes what the night has left and carries on the next
         # night from the channels it did not reach (DESIGN-output-feed.md 17.8), so one
         # stopped at the close, or not reached, is how it is meant to run and not a window
         # that is too small. Its own page says how far it got; here it is a log line.
@@ -389,9 +389,9 @@ def window_plan(ct_cfg: dict) -> dict:
     def entry(job):
         return {'id': job.id, 'name': job.name, 'seconds': estimate_job_seconds(job, ct_cfg)}
 
-    # A dynamic category's check runs after every group's and takes what is left
+    # A channel collection's check runs after every group's and takes what is left
     # (_window_eligible_for_day), so it is not part of what a night has to fit: listed apart,
-    # with the day it runs on, for the category page's own estimate.
+    # with the day it runs on, for the collection page's own estimate.
     category_jobs = [j for j in jobs if _after_groups(j)]
     jobs = [j for j in jobs if not _after_groups(j)]
     categories = [dict(entry(j), recur_day=j.recur_day or 0) for j in category_jobs]
