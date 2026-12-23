@@ -181,7 +181,7 @@ class SettingsRowTests(_Base):
         """A row the count leaves out makes "N of M" wrong, and a search that finds only one
         would hide the section and say nothing matches."""
         s = self.obs['settings']
-        self.assertEqual(s['display'], {'count': '5 of 6', 'hidden': False})
+        self.assertEqual(s['display'], {'count': '5 of 8', 'hidden': False})
         self.assertEqual(s['searched'], {'count': '1 match', 'hidden': False})
 
 

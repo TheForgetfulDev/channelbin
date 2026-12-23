@@ -261,6 +261,14 @@ def columns(trend, layers, fmt, empty, labels=None, keep_zero=False):
         return {'empty': empty}
     n = len(buckets)
     step = 1 if n <= _AXIS_LABELS else math.ceil(n / _AXIS_LABELS)
+    # The last column is always labeled. When it is not on a step, the stepped label before
+    # it is under a step away and would run into it (dev/changelog/2255), so it gives way.
+    labeled = list(range(0, n, step))
+    if labeled and labeled[-1] != n - 1:
+        labeled[-1] = n - 1
+    # A portrait phone keeps every other label, counted back from the last.
+    narrow_hidden = {i for k, i in enumerate(labeled) if (len(labeled) - 1 - k) % 2}
+    labeled = set(labeled)
     cols, axis, tips = [], [], []
     for i, bucket in enumerate(buckets):
         short, title = labels[i] if labels else _bucket_labels(
@@ -269,14 +277,15 @@ def columns(trend, layers, fmt, empty, labels=None, keep_zero=False):
                  'pct': f"{100 * layer['values'][i] / peak:.2f}"}
                 for layer in layers if layer['values'][i]]
         cols.append({'segs': segs, 'zero': not totals[i]})
-        axis.append(short if (i % step == 0 or i == n - 1) else '')
+        axis.append(short if i in labeled else '')
         rows = [{'color': layer.get('color') or f"var(--{layer['cls']})", 'name': layer['name'],
                  'value': fmt(layer['values'][i]),
                  'detail': layer['detail'][i] if layer.get('detail') else ''}
                 for layer in layers if layer['values'][i]]
         tips.append({'title': title, 'rows': rows,
                      'total': fmt(totals[i]) if len(rows) > 1 else None})
-    return {'cols': cols, 'axis': axis, 'peak': fmt(peak) if peak else '',
+    return {'cols': cols, 'axis': axis, 'axis_wide_only': sorted(narrow_hidden),
+            'peak': fmt(peak) if peak else '',
             'tips': json.dumps(tips),
             'unit': trend['unit']}
 

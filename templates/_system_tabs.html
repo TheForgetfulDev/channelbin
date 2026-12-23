@@ -53,8 +53,8 @@
 <div class="stat-row row-4" data-sysnums>
   <div class="mtile" data-sysnum="cpu" data-tip="Read every few seconds.&#10;Amber at 70%, red at 85%.">{{ icon_tile('cpu', 'teal') }}<div class="m-k">CPU</div><div class="m-v">-</div><div class="m-s">Right now</div></div>
   <div class="mtile" data-sysnum="memory" data-tip="Read every few seconds.&#10;Amber at 70%, red at 85%.">{{ icon_tile('memory', 'teal') }}<div class="m-k">Memory</div><div class="m-v">-</div><div class="m-s">-</div></div>
-  <div class="mtile" data-sysnum="disk" data-href="{{ storage }}" data-tip="Where recordings are written.&#10;Amber at 80% used, red at 90%.">{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
-  <div class="mtile" data-sysnum="disk2" data-href="{{ storage }}" data-tip="Where finished recordings are moved to.&#10;Amber at 80% used, red at 90%." hidden>{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
+  <div class="mtile" data-sysnum="disk" data-href="{{ storage }}" data-tip="Where recordings are written.">{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
+  <div class="mtile" data-sysnum="disk2" data-href="{{ storage }}" data-tip="Where finished recordings are moved to." hidden>{{ icon_tile('disk', 'teal') }}<div class="m-k">Disk free</div><div class="m-v">-</div><div class="m-s">-</div></div>
   <div class="mtile" data-sysnum="version" data-tip="The version of ChannelBin running on this box.">{{ icon_tile('version', 'teal') }}<div class="m-k">Version</div><div class="m-v">v{{ app_version }}</div><div class="m-s">Running now</div></div>
 </div>
 {%- endif %}

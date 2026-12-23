@@ -164,6 +164,9 @@
   const fmtGb = (gb) => (gb === null || gb === undefined ? '-' : fmtBytes(gb * 1073741824));
   // Each reading turns amber, then red, at the thresholds the old sidebar readout used.
   const tone = (pct, warnAt, badAt) => (pct >= badAt ? 'v-bad' : pct >= warnAt ? 'v-warn' : '');
+  // A disk is judged by the server against the one pair a person sets in Settings
+  // (routes/system.py::disk_limits(), dev/changelog/2257), never by numbers kept here.
+  const diskTone = (disk) => ({ warn: 'v-warn', bad: 'v-bad' })[disk.level] || '';
 
   function statsHtml() {
     if (!stats) return null;
@@ -180,11 +183,11 @@
     }
     if (d.disk_dvr) {
       line(d.same_drive ? 'Disk' : d.disk_dvr.path, `${fmtGb(d.disk_dvr.free_gb)} free`,
-        `${d.disk_dvr.percent_used}% used`, tone(d.disk_dvr.percent_used, 80, 90));
+        `${d.disk_dvr.percent_used}% used`, diskTone(d.disk_dvr));
     }
     if (d.disk_complete) {
       line(d.disk_complete.path, `${fmtGb(d.disk_complete.free_gb)} free`,
-        `${d.disk_complete.percent_used}% used`, tone(d.disk_complete.percent_used, 80, 90));
+        `${d.disk_complete.percent_used}% used`, diskTone(d.disk_complete));
     }
     const ver = document.querySelector('.side-ver');
     if (ver) line('Version', ver.textContent.trim(), 'This copy of ChannelBin', '');
@@ -396,11 +399,10 @@
     tile.classList.toggle('bad', cls === 'v-bad');
   }
   const LIMITS = 'Amber at 70%, red at 85%.';
-  const DISK_LIMITS = 'Amber at 80% used, red at 90%.';
-  function sysDisk(key, what, disk, unread, label) {
+  function sysDisk(key, what, disk, unread, label, limits) {
     if (disk) {
-      sysNum(key, fmtGb(disk.free_gb), `${disk.percent_used}% used`, tone(disk.percent_used, 80, 90), label,
-        `${what}: ${disk.path}\n${fmtGb(disk.free_gb)} free, ${disk.percent_used}% used.\n${DISK_LIMITS}`);
+      sysNum(key, fmtGb(disk.free_gb), `${disk.percent_used}% used`, diskTone(disk), label,
+        `${what}: ${disk.path}\n${fmtGb(disk.free_gb)} free, ${disk.percent_used}% used.${limits ? `\n${limits}` : ''}`);
     } else {
       sysNum(key, '-', 'Could not read', 'v-bad', label,
         `${what}${unread ? `: ${unread}` : ''}\nThe folder could not be read: a mount that has gone away, or no permission. Maintenance's Storage card says more.`);
@@ -420,12 +422,13 @@
     // Two folders on two drives each get a tile named by its path; one drive is "Disk free".
     const two = !!(d.disk_complete || d.disk_complete_unread);
     sysDisk('disk', 'Where recordings are written', d.disk_dvr, d.disk_dvr_unread,
-      two && d.disk_dvr ? d.disk_dvr.path : (two ? d.disk_dvr_unread || 'Disk free' : 'Disk free'));
+      two && d.disk_dvr ? d.disk_dvr.path : (two ? d.disk_dvr_unread || 'Disk free' : 'Disk free'),
+      d.disk_limits_text);
     const second = sysRow().querySelector('[data-sysnum="disk2"]');
     if (second) second.hidden = !two;
     if (two) {
       sysDisk('disk2', 'Where finished recordings are moved to', d.disk_complete, d.disk_complete_unread,
-        d.disk_complete ? d.disk_complete.path : d.disk_complete_unread);
+        d.disk_complete ? d.disk_complete.path : d.disk_complete_unread, d.disk_limits_text);
     }
   }
   // A disk tile opens Maintenance's Storage card; CPU and memory have no page about them.

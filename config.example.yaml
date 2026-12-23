@@ -16,7 +16,7 @@
 # logging.file, which appear below as commented-out examples because their defaults
 # are paths derived from wherever the app is installed.
 
-config_version: 12
+config_version: 13
 
 recording:
   # Where segments, the in-progress file and the finished recording are written.
@@ -487,6 +487,10 @@ display:
   time_format: 12h                      # '12h' (AM/PM) or '24h'
   nav_poll_interval_seconds: 15
   guide_collapse_gaps: true
+  # Every disk readout (Home, the top bar, Maintenance, Readiness) turns amber, then red, at
+  # these percents used. Amber must be below red.
+  disk_amber_percent: 80
+  disk_red_percent: 90
 
 debug:
   xtream_debug_mode: false

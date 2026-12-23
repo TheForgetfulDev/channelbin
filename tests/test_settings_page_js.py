@@ -539,3 +539,28 @@ class YamlValidateTests(_Base, unittest.TestCase):
     def test_clean_text_says_valid(self):
         self.assertIn('b-done', self.obs['good']['badge'])
         self.assertEqual(self.obs['good']['text'], 'Valid')
+
+
+class RefusedSaveTests(_Base, unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-23 "A refused setting save left the control showing what was
+    not stored": the baseline moved before the request, so after a 400 the box kept the
+    refused value; a refused switch stayed flipped
+    with its gated rows dimmed."""
+    SCENARIO = 'refused'
+
+    def test_an_emptied_number_box_gets_its_number_back(self):
+        self.assertTrue(self.obs['before'])
+        self.assertEqual(self.obs['after'], self.obs['before'])
+
+    def test_a_refused_switch_flips_back_and_its_rows_undim(self):
+        self.assertTrue(self.obs['switchChecked'])
+        self.assertGreater(self.obs['dimmedAtOnce'], 0, 'the dim still follows the switch at once')
+        self.assertEqual(self.obs['gatedAfter'], self.obs['gatedAtOpen'])
+
+    def test_a_refused_choice_goes_back(self):
+        self.assertEqual(self.obs['selAfter'], self.obs['selBefore'])
+
+    def test_each_change_was_sent(self):
+        self.assertEqual(self.obs['sent'], ['watchdog.poll_interval_seconds',
+                                            'recording.post_process.enabled',
+                                            'recording.post_process.format'])

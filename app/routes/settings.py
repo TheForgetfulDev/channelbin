@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -380,6 +381,42 @@ MCP_PAGE_LEAVES = ('integrations.mcp.enabled', 'integrations.mcp.api_key_hash',
                    'integrations.mcp.api_key_scope')
 
 
+def _number_setting(path, value):
+    """(value, problem) for a setting whose default is a number: an emptied number box is
+    refused, never stored as null, and typed text that reads as a number is stored as one.
+
+    Every number setting has a number default, and its readers index it and do arithmetic on
+    it (`app/watchdog.py` reads the stall and failure thresholds raw), so a null stored under
+    a "Saved" toast stopped them at their next read (dev/docs/BUGS.md 2026-12-23,
+    dev/changelog/2256). A setting whose default is None (a profile id, say) is not a number
+    setting and keeps its own handling."""
+    try:
+        default = config_default(path)
+    except KeyError:
+        return value, None
+    if isinstance(default, bool) or not isinstance(default, (int, float)):
+        return value, None
+    refused = (None, 'Enter a number: this setting cannot be left empty.')
+    if value is None or isinstance(value, bool):
+        return refused
+    if isinstance(value, (int, float)):
+        return (value, None) if math.isfinite(value) else (None, 'Enter a number.')
+    if isinstance(value, str) and value.strip():
+        text = value.strip()
+        if re.fullmatch(r'-?\d+', text):
+            return int(text), None
+        try:
+            number = float(text)
+        except ValueError:
+            return None, 'Enter a number.'
+        if not math.isfinite(number):
+            return None, 'Enter a number.'
+        # A fraction typed for a whole-number setting goes on as typed, so the paths that
+        # take a whole number only still refuse it rather than have it cut short here.
+        return (number, None) if isinstance(default, float) else (value, None)
+    return refused
+
+
 @settings_bp.route('/api/settings/field', methods=['POST'])
 def api_settings_field():
     """Save a single config field. Body: {path, value}."""
@@ -417,6 +454,10 @@ def api_settings_field():
                 return jsonify({'error': 'That health check profile no longer exists.'}), 400
         else:
             return jsonify({'error': 'Choose a health check profile from the list.'}), 400
+
+    value, problem = _number_setting(path, value)
+    if problem:
+        return jsonify({'error': problem}), 400
 
     # These new numeric settings drive supervised-conversion loops/timeouts; a negative or
     # absurd value would misbehave. Coerce to a non-negative int, and cap the poll interval
@@ -538,6 +579,19 @@ def api_settings_field():
             problem = health_bands.validate_floors(floors)
             if problem:
                 return jsonify({'error': f'Health band cut points: {problem}'}), 400
+
+        # The two disk thresholds are one setting saved as two fields, judged against each
+        # other as they stand, the way the health band cut points are (dev/changelog/2257).
+        if path in ('display.disk_amber_percent', 'display.disk_red_percent'):
+            from .system import disk_limits, disk_limits_problem
+            amber, red = disk_limits(cfg)
+            if path.endswith('amber_percent'):
+                amber = value
+            else:
+                red = value
+            problem = disk_limits_problem(amber, red)
+            if problem:
+                return jsonify({'error': problem}), 400
 
         # The host check job branches on this by name; a third value would be looked up
         # only, with a warning, rather than doing what the person chose (app/host_checks.py).

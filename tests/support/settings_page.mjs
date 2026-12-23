@@ -28,7 +28,7 @@ const PAGES = {
 };
 const JS = ['util.js', 'settings.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-function boot(start, { query = '', changed = false } = {}) {
+function boot(start, { query = '', changed = false, refuse = false } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
@@ -50,6 +50,17 @@ function boot(start, { query = '', changed = false } = {}) {
       ? [{ severity: 'error', path: 'recording', line: 2, message: 'Should be <b>a section</b>.' },
          { severity: 'warning', path: 'bogus', line: 5, message: 'Not a setting.' }]
       : [];
+    // `refuse`: every field save answers as the route does when it refuses a value.
+    if (refuse && url.pathname === '/api/settings/field') {
+      const err = { error: 'Enter a number: this setting cannot be left empty.' };
+      return Promise.resolve({
+        ok: false,
+        status: 400,
+        headers: { get: () => 'application/json' },
+        json: () => Promise.resolve(err),
+        text: () => Promise.resolve(JSON.stringify(err)),
+      });
+    }
     const payload = url.pathname === '/api/settings/field'
       ? { success: true, restart_required: false, changed_from_default: false }
       : url.pathname === '/api/settings/validate'
@@ -321,6 +332,37 @@ await record('gates', async (start) => {
   const moveOn = c.snap();
   await c.settle();
   return { opened, ppOff, ppOn, mkv, mkvNever, never, searched, restartAndCollision, moveOn };
+});
+
+/* ── A refused save puts the control back (dev/changelog/2256) ──────── */
+await record('refused', async (start) => {
+  const c = start('plain', { refuse: true });
+  const gatedAtOpen = Object.keys(c.snap().gated);
+  const blur = (path, value) => {
+    const el = c.$(`[data-setting-path="${path}"]`);
+    el.value = value;
+    el.dispatchEvent(new c.window.Event('blur'));
+    return el;
+  };
+  const num = 'watchdog.poll_interval_seconds';
+  const before = c.$(`[data-setting-path="${num}"]`).value;
+  const emptied = blur(num, '');
+  const PP = 'recording.post_process';
+  c.set(`${PP}.enabled`, false);
+  const dimmedAtOnce = Object.keys(c.snap().gated).length - gatedAtOpen.length;
+  const sel = c.$(`[data-setting-path="${PP}.format"]`);
+  const selBefore = sel.value;
+  c.set(`${PP}.format`, selBefore === 'mkv' ? 'mp4' : 'mkv');
+  await c.settle();
+  await c.settle();
+  return {
+    before, after: emptied.value,
+    switchChecked: c.$(`[data-setting-path="${PP}.enabled"]`).checked,
+    gatedAtOpen, dimmedAtOnce,
+    gatedAfter: Object.keys(c.snap().gated),
+    selBefore, selAfter: sel.value,
+    sent: c.posts.filter((p) => p.path === '/api/settings/field').map((p) => p.body.path),
+  };
 });
 
 /* ── The config.yaml tab's Validate button ──────────────────────────── */

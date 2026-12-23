@@ -1,10 +1,11 @@
+import logging
 import os
 import threading
 import time
 
 from flask import Blueprint, jsonify, redirect, render_template, request, url_for
 
-from ..config import load_config
+from ..config import config_default, load_config
 from ..config_backup import get_backup_dir
 from ..db_utils import wal_size_bytes
 from ..fs_utils import (DirProbe, PATH_MISSING, PATH_OK, PATH_UNREACHABLE,
@@ -14,6 +15,7 @@ from ..storage_dirs import (DVR_DIR_ROLE, MOVE_DEST_ROLE, images_root,  # noqa: 
                             report_storage_path)
 
 system_bp = Blueprint('system', __name__)
+log = logging.getLogger(__name__)
 
 
 def _dir_size(path):
@@ -51,13 +53,45 @@ def _dir_size_recursive(path):
     return total
 
 
-#: How full the recording disk may get before the app says so - one pair of numbers for
-#: every surface that colors it: the dashboard's Disk free tile, the Maintenance page's
-#: meter (through the storage-details payload) and the readiness row (dev/changelog/1244).
-#: They sat beside _disk_bytes() in two places at 75/90 and in a third at 85/95, so one
-#: page drew a 92%-full disk red in its meter and amber in the readiness row beside it.
-DISK_WARN_PCT = 75
-DISK_BAD_PCT = 90
+def disk_limits(cfg=None):
+    """(amber, red): the percent used at which every disk readout turns amber, then red.
+
+    One pair for every surface that colors a disk: Home's Disk free tile, the Maintenance
+    meter, the readiness row and the top bar's chip and System numbers (dev/changelog/1244,
+    2257). A person sets them under Settings > Display; the route refuses a pair that is not
+    1-99 with amber under red, and a hand-edited config.yaml that breaks that gets the
+    defaults rather than a readout that is never or always red."""
+    if cfg is None:
+        cfg = load_config()
+    shown = cfg.get('display') or {}
+    amber, red = shown.get('disk_amber_percent'), shown.get('disk_red_percent')
+    if amber is None and red is None:
+        amber, red = config_default('display.disk_amber_percent'), config_default('display.disk_red_percent')
+    elif not _limits_ok(amber, red):
+        log.warning('Disk color thresholds %r / %r are not usable; using the defaults', amber, red)
+        amber, red = config_default('display.disk_amber_percent'), config_default('display.disk_red_percent')
+    return amber, red
+
+
+def _limits_ok(amber, red):
+    return (all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 99 for v in (amber, red))
+            and amber < red)
+
+
+def disk_limits_problem(amber, red):
+    """The sentence a settings save refuses a pair with, or None when the pair is usable."""
+    for v in (amber, red):
+        if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 99:
+            return 'Each disk threshold is a whole percent from 1 to 99'
+    if amber >= red:
+        return f'Amber ({amber}%) must come before red ({red}%)'
+    return None
+
+
+def disk_limits_text(limits):
+    """The words every disk tooltip says its colors in."""
+    amber, red = limits
+    return f'Amber at {amber}% used, red at {red}%.'
 
 
 def disk_used_pct(total, free):
@@ -67,14 +101,15 @@ def disk_used_pct(total, free):
     return round((total - free) / total * 100)
 
 
-def disk_level(used_pct):
+def disk_level(used_pct, limits=None):
     """'ok' / 'warn' / 'bad' for a percent used, None for no answer. The one judgment every
-    disk readout colors by."""
+    disk readout colors by; `limits` is disk_limits(), read once per request by the caller."""
     if used_pct is None:
         return None
-    if used_pct >= DISK_BAD_PCT:
+    amber, red = limits if limits is not None else disk_limits()
+    if used_pct >= red:
         return 'bad'
-    if used_pct >= DISK_WARN_PCT:
+    if used_pct >= amber:
         return 'warn'
     return 'ok'
 
@@ -131,7 +166,7 @@ def _disk_bytes(path, role=None):
     return usage.f_blocks * usage.f_frsize, usage.f_bavail * usage.f_frsize
 
 
-def _disk_info(path, role=None):
+def _disk_info(path, role, limits):
     total, free = _disk_bytes(path, role)
     if total is None:
         return None
@@ -142,6 +177,8 @@ def _disk_info(path, role=None):
         'used_gb': round(used / 1073741824, 1),
         'total_gb': round(total / 1073741824, 1),
         'percent_used': round(used / total * 100, 1) if total else 0,
+        # Judged here, so the top bar colors by the one pair and carries no numbers of its own.
+        'level': disk_level(disk_used_pct(total, free), limits),
     }
 
 
@@ -163,7 +200,8 @@ def _system_stats_dict():
     dvr_dir = cfg['recording']['dvr_output_dir']
     mc = cfg['recording'].get('move_on_complete', {})
 
-    disk_dvr = _disk_info(dvr_dir, DVR_DIR_ROLE)
+    limits = disk_limits(cfg)
+    disk_dvr = _disk_info(dvr_dir, DVR_DIR_ROLE, limits)
 
     disk_complete = None
     same_drive = True
@@ -176,7 +214,7 @@ def _system_stats_dict():
         # meter, no log line and no alert for the one storage path most likely to be a
         # NAS (dev/changelog/868). _disk_bytes() already walks up past a merely
         # uncreated destination to the filesystem it will be created on.
-        disk_complete = _disk_info(dest, MOVE_DEST_ROLE)
+        disk_complete = _disk_info(dest, MOVE_DEST_ROLE, limits)
         if disk_dvr and disk_complete:
             try:
                 same_drive = os.stat(dvr_dir).st_dev == os.stat(dest).st_dev
@@ -189,6 +227,7 @@ def _system_stats_dict():
         'disk_dvr': disk_dvr,
         'disk_complete': disk_complete if not same_drive else None,
         'same_drive': same_drive,
+        'disk_limits_text': disk_limits_text(limits),
         # A folder that could not be read, named, so a reader can say so instead of keeping
         # the last numbers or taking a missing second disk for "the same drive".
         'disk_dvr_unread': dvr_dir if disk_dvr is None else None,
@@ -347,7 +386,7 @@ def storage_details():
         # Judged here, so the meter colors by the same thresholds as the dashboard tile and
         # the readiness row rather than carrying a third copy of the numbers.
         disk_used_pct=used_pct,
-        disk_level=disk_level(used_pct),
+        disk_level=disk_level(used_pct, disk_limits(cfg)),
     )
 
 

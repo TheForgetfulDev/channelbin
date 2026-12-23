@@ -250,6 +250,10 @@
          [('12h','12-hour (AM/PM)'), ('24h','24-hour')], tier='basic') }}
       {{ field_number('display.nav_poll_interval_seconds', 'Nav bar refresh interval (seconds)',
          'How often the nav bar (system stats, alerts, activity indicators) polls for updates.', dsp.get('nav_poll_interval_seconds', 15), tier='advanced') }}
+      {{ field_number('display.disk_amber_percent', 'Disk turns amber at (% used)',
+         'How full the recordings\' disk may get before every disk readout (Home\'s Disk free, the top bar, Maintenance\'s Storage card, Readiness) turns amber. Must be below the red one.', dsp['disk_amber_percent'], tier='advanced') }}
+      {{ field_number('display.disk_red_percent', 'Disk turns red at (% used)',
+         'How full the recordings\' disk may get before every disk readout turns red.', dsp['disk_red_percent'], tier='advanced') }}
       {{ field_bool('display.guide_collapse_gaps', 'Collapse guide gaps when filtering',
          'On the TV Guide page, skips stretches of time with no matching programs when a search filter is active, with a jagged divider marking each skip.', dsp.get('guide_collapse_gaps', True), tier='basic') }}
       {# Two choices kept for the person rather than in config.yaml, each saved by its own
