@@ -47,18 +47,18 @@ from ..channel_groups import (
     group_live_recordings, cancel_scheduled_recordings,
     deregister_cancelled_recordings,
     report_orphaned_guide_groups, resolve_broken_guide_row,
-    evaluate_and_reconcile_group, check_target_channels, teardown_test_job,
+    evaluate_and_reconcile_group, teardown_test_job,
     apply_format_strategy, strategy_lock_plan, bitrate_window_days,
     FORMAT_STRATEGY_LABELS, FORMAT_STRATEGIES,
     DEFAULT_FAILING_STREAK_THRESHOLD, plan_format_selection,
     MATCH_REASON_STRENGTH, FORMAT_STATUS_STRENGTH,
-    build_group_with_members, group_name_conflict, serving_member, touch_group,
+    build_group_with_members, group_name_conflict, name_taken_text, taken_group_names, serving_member, touch_group,
     schedule_is_live, set_delete_at, parse_delete_at, note_game_channels, delete_status,
     delete_alert_source,
     is_member, member_of, members_by_channel_id, new_members, remove_uncarried_members,
     set_account_off, shown_as, uncarried_members,
 )
-from .. import provider_channels, provider_lineups
+from .. import check_owner, provider_channels, provider_lineups
 from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
@@ -382,7 +382,7 @@ def _fold_members(rows, channels, position_by_channel=None):
 
 def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
     """One health-check chip's worth of display fields for a group row - the group's own
-    check (inherited=False) or the system job covering this group's members incidentally
+    check (inherited=False) or the TV Guide's check covering this group's members incidentally
     (inherited=True, §14.5). Those are two different facts about a row and each has its
     own chip; a group carries exactly one check of its own (dev/changelog/1077).
 
@@ -726,8 +726,7 @@ def groups_page():
     streak_threshold = ct_cfg.get('failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
 
     groups = ChannelGroup.query.order_by(db.func.lower(ChannelGroup.name)).all()
-    system_group = next((g for g in groups if g.is_system), None)
-    stored_group_ids = [g.id for g in groups if not g.is_system]
+    stored_group_ids = [g.id for g in groups]
 
     memberships_by_group = {}
     if stored_group_ids:
@@ -742,7 +741,7 @@ def groups_page():
     # uniqueness argument", dev/changelog/1077).
     job_by_group = {}
     if groups:
-        for job in OnDemandTestJob.query.filter(OnDemandTestJob.group_id.in_([g.id for g in groups])).all():
+        for job in OnDemandTestJob.query.filter(OnDemandTestJob.group_id.in_(stored_group_ids)).all():
             job_by_group[job.group_id] = job
 
     all_member_ids = set()
@@ -750,9 +749,10 @@ def groups_page():
         all_member_ids.update(m.channel_id for m in memberships if m.channel is not None)
     # The TV Guide's own check is not drawn here (it lives on the TV Guide, dev/changelog/1967);
     # only what it covers of each group's channels is (the row's "+ TV Guide check").
+    system_job = check_owner.guide_job()
     system_channels, system_targets = [], None
-    if system_group is not None:
-        system_targets = check_target_channels(system_group)
+    if system_job is not None:
+        system_targets = check_owner.target_lists(system_job)
         system_channels = system_targets[0]
     latest = _latest_tests_by_channel(list(all_member_ids))
     monitored_ids = monitored_channel_ids(system_targets=system_targets)
@@ -761,7 +761,6 @@ def groups_page():
     tests_by_job = get_job_result_counts_batch([j.id for j in job_by_group.values()],
                                                list(all_member_ids))
 
-    system_job = job_by_group.get(system_group.id) if system_group else None
     system_channel_ids = {ch.id for ch in system_channels}
 
     blocking_by_group = {}
@@ -779,7 +778,7 @@ def groups_page():
                                      blocking_by_group.get(g.id, []),
                                      tests_by_job, streak_threshold, ct_cfg, cfg,
                                      carriers=carriers)
-                  for g in groups if not g.is_system]
+                  for g in groups]
     # A group's delete date (dev/changelog/1839), from the column alone: what a due one waits
     # on is its own page's question, so the list asks nothing per row.
     from ..tz_utils import get_display_tz, is_24h, to_local
@@ -813,9 +812,8 @@ def groups_page():
     return render_template('channels/groups.html',
         group_rows=group_rows,
         stats=_groups_stats(group_rows),
-        guide_check_url=(url_for('channel_groups.group_detail', group_id=system_group.id)
-                         if system_group is not None else None),
-        group_names=[g.name for g in groups],
+        guide_check_url=check_owner.page(system_job) if system_job is not None else None,
+        group_names=taken_group_names(),
         resolution_options=resolution_options, fps_options=fps_options,
         hc_sig=hc_sig)
 
@@ -870,7 +868,7 @@ def _group_tests(job_names, recordings):
     return ChannelTest.query.filter(db.or_(*scopes)).all()
 
 
-def _build_group_timeline(group):
+def _build_group_timeline(group, job):
     """Merge this group's ChannelTests + group-backed Recordings + those recordings'
     GROUP_* RecordingEvents + members' grouping ChannelEvents + the group's own
     ChannelGroupEvents into one chronological (newest-first) list of dicts, for the group
@@ -885,10 +883,9 @@ def _build_group_timeline(group):
     now", on this page as if this check had run them - while a channel that WAS in a run
     and has since been removed vanished from its own history.
 
-    Membership still comes from check_target_channels(), not `group.memberships`, for the
-    ChannelEvent pull: the system group stores no membership rows (it is computed from the
-    guide), so reading the relationship directly gave "TV Guide health check" a permanently
-    empty timeline.
+    `group` is None for the TV Guide's own check, which has its tests and its channels'
+    events and none of a group's recordings or changes. Its channels come from
+    check_owner.target_lists(), as every check's do.
 
     The members' ChannelEvent pull is deliberately narrow - grouping and failover only.
     The CHANNEL_GROUP_FORMAT_* pair is per-membership and lives on ChannelGroupEvent, so
@@ -897,16 +894,15 @@ def _build_group_timeline(group):
     to share a member (dev/changelog/789).
 
     Every query below is batched across all members - the per-member loop this used to
-    run was 2 queries per channel, which on the system group is 2 per guide channel."""
+    run was 2 queries per channel, which on the TV Guide's check is 2 per guide row."""
     entries = []
-    members, _ = check_target_channels(group)
+    members, _ = check_owner.target_lists(job)
     member_ids = [ch.id for ch in members]
     urls = {ch.id: url_for('channels.channel_detail', channel_id=ch.id) for ch in members}
     names = {ch.id: ch.name for ch in members}
 
-    recordings = Recording.query.filter_by(group_id=group.id).all()
-    job_names = {group.check.id: group.check.name} if group.check is not None else {}
-    tests = _group_tests(job_names, recordings)
+    recordings = Recording.query.filter_by(group_id=group.id).all() if group is not None else []
+    tests = _group_tests({job.id: job.name}, recordings)
 
     # A test may sit on a channel that has since left the group, so its name is resolved
     # with the same batched extra lookup the group's own events below use rather than
@@ -934,7 +930,8 @@ def _build_group_timeline(group):
     # may no longer be a member, so its name is resolved with one extra batched query
     # rather than assumed present in the members map. That query is shared with the tests
     # above, which can name a departed member for the same reason.
-    group_events = ChannelGroupEvent.query.filter_by(group_id=group.id).all()
+    group_events = (ChannelGroupEvent.query.filter_by(group_id=group.id).all()
+                    if group is not None else [])
     extra_ids |= {e.channel_id for e in group_events
                   if e.channel_id is not None and e.channel_id not in names}
     ge_names = ({c.id: c.name for c in Channel.query.filter(Channel.id.in_(extra_ids)).all()}
@@ -958,8 +955,7 @@ def _build_group_timeline(group):
             'source': src,
             'source_url': (url_for('channels.channel_detail', channel_id=t.channel_id)
                            if src else None),
-            'run_label': (job_names.get(t.job_id) if t.job_id is not None
-                          else 'Pre-recording check'),
+            'run_label': job.name if t.job_id is not None else 'Pre-recording check',
             'quality_breakdown': json.loads(t.quality_breakdown) if t.quality_breakdown else None,
             'blend_breakdown': json.loads(t.blend_breakdown) if t.blend_breakdown else None,
         })
@@ -1031,8 +1027,8 @@ def _format_option_sets(group_format):
 # `/channels/health-checks/<job_id>` redirects to (dev/changelog/273). A ChannelGroup is the
 # object and its one OnDemandTestJob is the schedule it carries (dev/changelog/1077), so
 # the page's structure is driven by two booleans:
-#   is_stored = an ordinary group, with stored membership - everything but the pinned
-#               system group, whose membership is computed at display time
+#   is_stored = a channel group's page, as opposed to the TV Guide's own health check, which
+#               has no group and is drawn by the same builder at /channels/health-checks/guide
 #   records   = at least one member has Recording on, so a recording (and a guide row)
 #               can start from this group at all - what the page says about itself
 # Every section keys off those, through build_group_detail_context().
@@ -1048,8 +1044,8 @@ GROUP_SETTINGS_VIEW_PREF = 'group_detail_settings_view'
 # Channel, the menu) are never user-hideable and are not listed here.
 # `rec` and `test` follow the account on a stored group's list: they are what the page exists
 # to set, and DECIDED 6 chose two checkboxes over a multiselect precisely so each can be sorted
-# and filtered on its own (dev/changelog/755). The system group has no memberships, so it
-# has neither column.
+# and filtered on its own (dev/changelog/755). The TV Guide's check has no memberships,
+# so it has neither column.
 #
 # `account` is a column of its own carrying the account's colour dot and its name
 # (dev/changelog/1064). It was a dot inside the Channel cell until then, which made it the
@@ -1283,23 +1279,24 @@ def group_detail_rows(group, job):
 
     Feeds both the first paint (embedded in the template) and the live-refresh
     endpoint, so the table can never be handed two different row shapes. Every
-    per-member lookup is batched before the loop, never inside it."""
+    per-member lookup is batched before the loop, never inside it.
+
+    `group` is None for the TV Guide's own check, whose channels are worked out from the
+    guide (check_owner.target_lists()): its rows carry no switch, format or banner."""
     from ..channel_tester import monitored_channel_ids, resolve_health_check_settings
 
     cfg = load_config()
     streak_threshold = cfg.get('channel_testing', {}).get(
         'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
 
-    # The system group's membership is computed rather than stored, so it is the one
-    # group whose rows do not come from ChannelGroupMember.
-    stored = not group.is_system
-    memberships = list(group.memberships)
+    stored = group is not None
+    memberships = list(group.memberships) if stored else []
 
     if stored:
         unranked = member_channels(memberships)
         channel_ids = [ch.id for ch in unranked]
     else:
-        channels, disabled_ids = check_target_channels(group)
+        channels, disabled_ids = check_owner.target_lists(job)
         sitting_out_ids = disabled_ids
         channel_ids = [ch.id for ch in channels]
 
@@ -1391,7 +1388,7 @@ def group_detail_rows(group, job):
     # (DESIGN-account-providers.md §9, dev/changelog/1175). A stored group's lead is the
     # copy it would record from first: `channels` is already in rank_members() order, and a
     # recording-enabled copy beats one the group does not record from, so removing the
-    # extras never changes which feed the group records. The automatic group has no
+    # extras never changes which feed the group records. The TV Guide's own check has no
     # switches, and keeps the guide-first keeper rule the health check pages use.
     if stored:
         def lead_of(chs):
@@ -1502,8 +1499,8 @@ def group_detail_rows(group, job):
         if lifecycle_by_channel.get(ch.id, (None, None))[0] == 'missing'
     ]
     # Members whose account's last sync did not list them, with any channel that carries the
-    # same stream now (DESIGN-channel-successors.md section 9). Nothing on the system group,
-    # whose members are guide rows rather than memberships a replacement moves.
+    # same stream now (DESIGN-channel-successors.md section 9). Nothing on the TV Guide's
+    # check, whose channels are guide rows rather than memberships a replacement moves.
     stranded = group_stranded_view(group.id) if stored else {}
     bare = uncarried_members(memberships) if stored else []
     return {
@@ -1775,12 +1772,12 @@ def _action_bar_state(job, tester_status):
 GROUP_SAVED_FILTERS_PREF = 'group_saved_filters'
 
 
-def build_group_detail_context(group):
-    """Everything the unified detail template renders for one group and its one check.
+def build_group_detail_context(group, job):
+    """Everything the unified detail template renders for one group and its one check, or,
+    with `group` None, for the TV Guide's own health check, which no group owns.
 
     `job` is `group.check` - every group carries exactly one, so there is nothing to pin
-    and the Activity Timeline is always the group's (dev/changelog/1077). The system
-    group's check is the automatic TV Guide check."""
+    and the Activity Timeline is always the group's (dev/changelog/1077)."""
     from .channels import _ListPagination, CHANNEL_HEALTH_PAGE_SIZES
     from ..channel_tester import get_status, health_check_profile_payload
 
@@ -1788,8 +1785,7 @@ def build_group_detail_context(group):
     ct_cfg = cfg.get('channel_testing', {})
     from ..check_window import format_window_label
     window_label = format_window_label(ct_cfg)
-    is_stored = not group.is_system
-    job = group.check
+    is_stored = group is not None
     payload = group_detail_rows(group, job)
 
     # What the page may SAY it is. A recording and a guide row both start from
@@ -1798,7 +1794,7 @@ def build_group_detail_context(group):
     # channels enabled for recording is simply a health check" is the Groups list page's
     # own sentence for that state. The same fact participation_is_recording() reads
     # (dev/changelog/1077); spelled through it so the two cannot drift apart again.
-    records = participation_is_recording(group)
+    records = is_stored and participation_is_recording(group)
 
     # The Channels table's own status pills are corrected live by group-detail.js
     # (rowStatus() vs. testerStatus), but the Activity Timeline below is server-rendered
@@ -1830,8 +1826,8 @@ def build_group_detail_context(group):
             'fps': ref_key[1] if ref_key else '',
             'strategy': group.format_strategy,
         }
-    # Built even for the system group's page: the Create group modal opens from there
-    # too, and its Manual format mode needs the same option sets (dev/changelog/322).
+    # Built for the TV Guide check's page too: the page's script reads the option sets
+    # whichever of the two it is drawing.
     resolution_options, fps_options = _format_option_sets(
         group_format or {'resolution': '', 'fps': None})
 
@@ -1844,17 +1840,23 @@ def build_group_detail_context(group):
     if per_page not in CHANNEL_HEALTH_PAGE_SIZES:
         per_page = '25'
     page = request.args.get('timeline_page', 1, type=int)
+
+    def page_url(**args):
+        """This page's own address, for the timeline's chips and pages."""
+        if group is None:
+            return url_for('channels.channels_health_checks_guide', **args)
+        return url_for('channel_groups.group_detail', group_id=group.id, **args)
     # The timeline's filter chips (app/history_filter.py): filtered before it is paged, so
     # a chip's count is the whole timeline's and the pages are of what the chip keeps.
     timeline_hist = history_filter.pick(request.args.get('hist'), history_filter.TIMELINE_FILTERS)
     timeline_hist_qs = f'&hist={timeline_hist}' if timeline_hist != history_filter.ALL else ''
     timeline_chips, all_entries = history_filter.apply(
-        _build_group_timeline(group),
+        _build_group_timeline(group, job),
         lambda e: history_filter.TIMELINE_KIND_BUCKETS.get(e['kind']),
         history_filter.TIMELINE_FILTERS, timeline_hist,
-        lambda key: url_for('channel_groups.group_detail', group_id=group.id, tab='activity',
-                            timeline_per_page=(per_page if per_page != '25' else None),
-                            hist=(key if key != history_filter.ALL else None)))
+        lambda key: page_url(tab='activity',
+                             timeline_per_page=(per_page if per_page != '25' else None),
+                             hist=(key if key != history_filter.ALL else None)))
     if per_page == 'all':
         entries, pagination = all_entries, None
     else:
@@ -1876,10 +1878,9 @@ def build_group_detail_context(group):
     # resolve per page render, not per row.
     inherited_check = None
     if is_stored and channel_ids:
-        system_group = ChannelGroup.query.filter_by(is_system=True).first()
-        system_job = system_group.check if system_group is not None else None
+        system_job = check_owner.guide_job()
         if system_job is not None:
-            system_ids = {ch.id for ch in check_target_channels(system_group)[0]}
+            system_ids = {ch.id for ch in check_owner.target_lists(system_job)[0]}
             covered = sum(1 for cid in channel_ids if cid in system_ids)
             if covered:
                 inherited_check = {
@@ -1897,13 +1898,12 @@ def build_group_detail_context(group):
 
     from ..database import UserPref
     profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
-    # Two page states, stored and system, each with its own saved layout. The key names
-    # are the ones the pages have always saved under for these two states ('both' was a
-    # stored group with its check, which every stored group now is; 'check' the system
-    # group), so a layout saved before dev/changelog/1077 still applies. The system
-    # group's column key is its own: its membership is computed, so it has no
-    # participation switches to show and must not inherit a saved column order that
-    # names them.
+    # Two pages, a group's and the TV Guide check's, each with its own saved layout. The key
+    # names are the ones the pages have always saved under ('both' was a group with its
+    # check, which every group now is; 'check' the TV Guide's), so a layout saved before
+    # dev/changelog/1077 still applies. The TV Guide check's column key is its own: it has no
+    # participation switches to show and must not inherit a saved column order that names
+    # them.
     sec_key = 'both' if is_stored else 'check'
     col_key = 'check' if is_stored else 'system'
     sec_pref = db.session.get(UserPref, f'group_detail_sections_{sec_key}')
@@ -1916,7 +1916,7 @@ def build_group_detail_context(group):
     # link is offered only while it still resolves; the name always renders from the
     # snapshot taken at clone time either way.
     cloned_from = None
-    if group.cloned_from_group_id:
+    if is_stored and group.cloned_from_group_id:
         src_group = db.session.get(ChannelGroup, group.cloned_from_group_id)
         cloned_from = {
             'name': group.cloned_from_name or (src_group.name if src_group else 'a deleted group'),
@@ -1942,20 +1942,26 @@ def build_group_detail_context(group):
             # "Search whole guide" while the card's search or Filter is on (mockup 105).
             'airing_search_url': airing_search_url(),
         }
-    # The automatic group manages no format, so it has no Format card.
+    # The TV Guide's check manages no format, so it has no Format card.
     sections = [s for s in GROUP_DETAIL_SECTIONS if is_stored or s != 'format']
 
     return {
         'group': group,
+        'page_name': group.name if is_stored else check_owner.owner_name(job),
+        # What the page's script asks for its rows again, and what a delete of the channels
+        # missing here is scoped to (routes/channels.py::_missing_delete_candidates()).
+        'rows_url': (url_for('channel_groups.group_detail_rows_api', group_id=group.id) if is_stored
+                     else url_for('channels.guide_check_rows_api')),
+        'missing_scope': {'group_id': group.id} if is_stored else {'check': 'guide'},
         'job': job,
         'is_stored': is_stored,
         # One list of saved filters for every group's page (dev/changelog/2199).
         'saved_filters': {'key': GROUP_SAVED_FILTERS_PREF, 'list': read_saved_filters(GROUP_SAVED_FILTERS_PREF)},
         'whatson': whatson,
         # For the delete confirm - deleting the group stops these (DESIGN-autoschedule.md §3.2).
-        'auto_rules': _rules_by_group().get(group.name, []),
+        'auto_rules': _rules_by_group().get(group.name, []) if is_stored else [],
         # The delete date and what, once it has come, the delete waits on (dev/changelog/1839).
-        'delete_at': iso_or_none(group.delete_at),
+        'delete_at': iso_or_none(group.delete_at) if is_stored else None,
         'delete_status': delete_status(group, datetime.utcnow()) if is_stored else None,
         'records': records,
         # Preview plays the group as the IPTV output would, offered there or not (dev/changelog/1645).
@@ -1964,7 +1970,7 @@ def build_group_detail_context(group):
         # A run of this check waiting for the tester (app/check_line.py) - beside bar_state, never
         # one of its states: a check that completed can have a run waiting, as can a scheduled one.
         'check_waiting': check_line.page_view(check_line.for_job(job.id)) if job is not None else None,
-        'is_system': group.is_system,
+        'is_system': not is_stored,
         'payload': payload,
         'group_format': group_format,
         'resolution_options': resolution_options,
@@ -1982,7 +1988,7 @@ def build_group_detail_context(group):
                                if is_stored else []),
         # Client-side name-conflict check for the Create-channel-group modal. One query,
         # names only - never hydrated per row.
-        'group_names': [n for (n,) in db.session.query(ChannelGroup.name).all()],
+        'group_names': taken_group_names(),
         'tester_status': tester_status,
         'in_progress_test_id': in_progress_test_id,
         'last_run_et': _fmt_et(job.completed_at) if job.completed_at else None,
@@ -2035,27 +2041,29 @@ def group_detail_rows_api(group_id):
     """Live refresh for the unified detail page's Channels table: each channel's latest
     finished test from any check, and the group's own check's last run for the bar
     (group_detail_rows())."""
-    from ..channel_tester import get_status
-
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
 
-    job = group.check
-    payload = group_detail_rows(group, job)
-    return jsonify({
+    return jsonify(detail_rows_answer(group, group.check))
+
+
+def detail_rows_answer(group, job):
+    """The live refresh's answer, for a group's page and for the TV Guide check's
+    (`group` None)."""
+    from ..channel_tester import get_status
+    return {
         'success': True,
         'job_status': job.status if job else None,
         'tester_status': get_status(),
-        **payload,
-    })
+        **group_detail_rows(group, job),
+    }
 
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/format-plan')
 def group_format_plan(group_id):
     """Read-only: for each auto-select-format strategy, which video format wins and
-    why, over the group's current members (or the system group's computed target
-    channels).
+    why, over the group's current members.
 
     **Always scoped ANY_JOB, and always ranked over the lock population.** This endpoint
     exists to answer "what would applying this strategy do", and apply_format_strategy()
@@ -2075,13 +2083,9 @@ def group_format_plan(group_id):
         return jsonify({'error': 'Group not found'}), 404
 
     memberships = list(group.memberships)
-    if group.is_system:
-        channels, _excluded_ids = check_target_channels(group)
-        rank_ids = None
-    else:
-        channels = member_channels(memberships)
-        rank_ids = (None if request.args.get('rank_scope') == 'all'
-                    else lock_ranking_ids(memberships))
+    channels = member_channels(memberships)
+    rank_ids = (None if request.args.get('rank_scope') == 'all'
+                else lock_ranking_ids(memberships))
 
     channel_ids = [ch.id for ch in channels]
     latest = _latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB)
@@ -2096,7 +2100,7 @@ def group_detail(group_id):
     if group is None:
         abort(404)
     return render_template('channels/group_detail.html',
-                           **build_group_detail_context(group))
+                           **build_group_detail_context(group, group.check))
 
 
 # ── Group CRUD ──────────────────────────────────────────────────────────────
@@ -2104,10 +2108,7 @@ def group_detail(group_id):
 @channel_groups_bp.route('/api/channel-groups')
 def list_groups():
     """Lightweight list for the group modal's "add to existing group" dropdown."""
-    # The pinned system group is excluded: its membership is computed, not stored, so
-    # adding to it would silently do nothing.
     groups = (ChannelGroup.query
-              .filter_by(is_system=False)
               .order_by(db.func.lower(ChannelGroup.name)).all())
     counts = channel_counts(g.id for g in groups)
     return jsonify({'groups': [
@@ -2125,7 +2126,7 @@ def create_group():
     if not name or len(name) > 255:
         return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
     if group_name_conflict(name):
-        return jsonify({'error': f'A group named "{name}" already exists'}), 409
+        return jsonify({'error': name_taken_text(name)}), 409
     # A group is created as a health check and promoted deliberately
     # (DESIGN-channel-groups-model.md 14): every member arrives with Health check on and
     # Recording off, and the five format questions are not asked here because at creation
@@ -2201,8 +2202,6 @@ def set_group_delete_at(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check cannot be deleted'}), 400
     data = request.get_json(silent=True) or {}
     if 'delete_at' not in data:
         return jsonify({'error': 'delete_at is required (null clears it).'}), 400
@@ -2756,7 +2755,7 @@ def rename_group(group_id):
     if not name or len(name) > 255:
         return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
     if group_name_conflict(name, exclude_group_id=group_id):
-        return jsonify({'error': f'A group named "{name}" already exists'}), 409
+        return jsonify({'error': name_taken_text(name)}), 409
     # An auto-record rule naming the group follows the rename in this same commit
     # (DESIGN-autoschedule.md §3.2).
     from ..auto_rules import rename_in_rules
@@ -2790,8 +2789,6 @@ def toggle_group_guide(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check cannot appear in the guide.'}), 400
     if group.in_guide:
         # hidden-recompute-ok: ChannelGroup.in_guide. A member is protected from being
         # hidden by its MEMBERSHIP row, not by whether its group is a guide row, so
@@ -2859,8 +2856,6 @@ def set_group_format(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check has no group format.'}), 400
     refused = _needs_promotion_or_none(group)
     if refused is not None:
         return refused
@@ -2922,8 +2917,6 @@ def set_group_format_strategy(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check has no format strategy.'}), 400
     refused = _needs_promotion_or_none(group)
     if refused is not None:
         return refused
@@ -2989,8 +2982,6 @@ def promote_group(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check cannot be promoted.'}), 400
 
     data = request.get_json(silent=True) or {}
     strategy = data.get('strategy')
@@ -3128,8 +3119,6 @@ def set_group_warnings(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check has no warnings to hide.'}), 400
 
     shown = (request.get_json(silent=True) or {}).get('warnings')
     if not isinstance(shown, dict) or not shown:
@@ -3164,8 +3153,6 @@ def set_group_guide_listings(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check has no guide row of its own.'}), 400
     raw = (request.get_json(silent=True) or {}).get('channel_id')
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
         return jsonify({'error': 'channel_id must be a channel id or null'}), 400
@@ -3196,8 +3183,6 @@ def set_group_default_profile(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check has no guide row of its own.'}), 400
     raw = (request.get_json(silent=True) or {}).get('profile_id')
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
         return jsonify({'error': 'profile_id must be a recording profile id or null'}), 400
@@ -3247,8 +3232,6 @@ def delete_group(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check cannot be deleted'}), 400
     job = group.check
     if job is not None and job.status == OD_JOB_STATUS_RUNNING:
         return jsonify({'error': f'Health check "{job.name}" still running - stop before deleting this group'}), 409
@@ -3334,15 +3317,12 @@ def clone_group(group_id):
     if not name or len(name) > 255:
         return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
     if group_name_conflict(name):
-        return jsonify({'error': f'A group named "{name}" already exists'}), 409
+        return jsonify({'error': name_taken_text(name)}), 409
     strategy = data.get('format_strategy') or src.format_strategy
     if strategy not in GROUP_FORMAT_STRATEGIES:
         return jsonify({'error': f'Unknown format strategy "{strategy}"'}), 400
 
-    if src.is_system:
-        src_channels, _disabled = check_target_channels(src)
-    else:
-        src_channels = member_channels(src.memberships)
+    src_channels = member_channels(src.memberships)
     requested_ids = data.get('channel_ids')
     if requested_ids is not None:
         keep = set(requested_ids)
@@ -3457,8 +3437,6 @@ def clone_info(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check cannot be cloned'}), 400
 
     memberships = list(group.memberships)
     channels = member_channels(memberships)
@@ -3531,15 +3509,11 @@ def group_record_context(group_id):
     disclosed three times, but every one of them lands at or after record start - this is
     the only one the user sees while the choice to schedule is still theirs.
 
-    Read-only, one group, no per-row work. Refuses the pinned system group, which is a
-    health-check container and not a recording source.
+    Read-only, one group, no per-row work.
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
         return jsonify({'error': 'Group not found'}), 404
-    if group.is_system:
-        return jsonify({'error': 'The TV Guide health check is not a '
-                                 'recording source'}), 400
 
     memberships = list(group.memberships)
     cfg = load_config()

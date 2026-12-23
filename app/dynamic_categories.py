@@ -261,7 +261,7 @@ def addable_groups(category_id: int) -> list:
         OutputDynamicMember.category_id == category_id, OutputDynamicMember.group_id.isnot(None),
         OutputDynamicMember.added_at.isnot(None), OutputDynamicMember.left_out_at.is_(None))}
     rows = (db.session.query(ChannelGroup.id, ChannelGroup.name)
-            .filter(ChannelGroup.is_system.is_(False)).order_by(db.func.lower(ChannelGroup.name)).all())
+            .order_by(db.func.lower(ChannelGroup.name)).all())
     return [(gid, name) for gid, name in rows if gid not in added]
 
 
@@ -275,7 +275,7 @@ def add_group(category_id: int, group_id: int) -> dict:
     def _add_and_commit():
         cat, _dyn = settings(category_id)
         group = db.session.get(ChannelGroup, group_id)
-        if group is None or group.is_system:
+        if group is None:
             raise Refused('That channel group no longer exists.', 404)
         member = OutputDynamicMember.query.filter_by(category_id=category_id, group_id=group_id).first()
         now = datetime.utcnow()

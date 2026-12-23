@@ -14,8 +14,8 @@ Each case here is a decision a careless edit would quietly undo:
     membership is indicators, not a status). The derived flag is gone rather than renamed -
     keeping it would also have left every member unselectable for the bulk switches, since
     a disabled row carries no checkbox.
-  * **The system group is the opposite case** and keeps `disabled`: its membership is
-    computed, so it has no participation columns to show and its rows carry
+  * **The TV Guide's own check is the opposite case** and keeps `disabled`: its channels are
+    worked out, so it has no participation columns to show and its rows carry
     `Channel.test_enabled` instead.
   * **`format_blocked` comes from `format_eligible_members()`**, the one helper every
     selection site asks - never re-derived here. Two answers to "which members may serve"
@@ -298,7 +298,7 @@ class MemberListMarkupTests(unittest.TestCase):
         for key in ('check', 'channel'):
             self.assertIn('rec', GROUP_DETAIL_COLUMNS[key])
             self.assertIn('test', GROUP_DETAIL_COLUMNS[key])
-        # The system group has no memberships, so it must not advertise either column.
+        # The TV Guide's check has no memberships, so it must not advertise either column.
         self.assertNotIn('rec', GROUP_DETAIL_COLUMNS['system'])
         self.assertNotIn('test', GROUP_DETAIL_COLUMNS['system'])
 
@@ -581,12 +581,10 @@ class BannerFactsTests(unittest.TestCase):
         self._strategy('highest_bitrate')
         self.assertFalse(self._warn()['no_winner'])
 
-    def test_the_system_group_has_no_banner_facts(self):
+    def test_the_tv_guides_check_has_no_banner_facts(self):
         """It has no memberships, so there is nothing about it to warn about."""
-        from app.database import ChannelGroup
-        with self.app.app_context():
-            sid = ChannelGroup.query.filter_by(is_system=True).first().id
-        r = self.client.get(f'/api/channel-groups/{sid}/detail-rows')
+        r = self.client.get('/api/channels/health-checks/guide/rows')
+        self.assertEqual(r.status_code, 200)
         self.assertIsNone(r.get_json()['warnings'])
 
 
@@ -887,13 +885,6 @@ class WarningMuteTests(unittest.TestCase):
                       'the timeline names which warning went quiet, not just that one did')
         self.assertEqual(self._post({'unmonitored': True}).get_json()['muted'], [])
 
-    def test_the_system_group_has_nothing_to_hide(self):
-        from app.database import ChannelGroup
-        with self.app.app_context():
-            sid = ChannelGroup.query.filter_by(is_system=True).first().id
-        r = self.client.post(f'/api/channel-groups/{sid}/warnings',
-                             json={'warnings': {'format': False}})
-        self.assertEqual(r.status_code, 400)
 
 
 class StrategyControlMarkupTests(unittest.TestCase):
@@ -1252,8 +1243,8 @@ class GroupPageLayoutTests(unittest.TestCase):
 
     # ── The frame ────────────────────────────────────────────────────────────
 
-    def test_the_header_is_the_shared_page_head_with_the_groups_name(self):
-        self.assertIn('{% call m.page_head(group.name,', self.tpl)
+    def test_the_header_is_the_shared_page_head_with_the_pages_name(self):
+        self.assertIn('{% call m.page_head(page_name,', self.tpl)
         self.assertNotIn('class="gd-head"', self.tpl)
         self.assertNotIn('class="gd-actionbar"', self.tpl)
         # The one main action stays the enumerated bar_state's (dev/changelog/1076).

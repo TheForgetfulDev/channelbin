@@ -436,7 +436,7 @@ def create_app(config_overrides=None, start_scheduler=True):
     # A global rather than a context value so the imported field macros see it without
     # `with context`. Pure: reads the _DEFAULTS constant only (dev/changelog/1003).
     app.jinja_env.globals['default_display'] = default_display
-    # The one sentence every page that names the automatic group explains it with.
+    # The one sentence every page that names the TV Guide's own check explains it with.
     from .channel_groups import SYSTEM_CHECK_SENTENCE
     app.jinja_env.globals['system_check_sentence'] = SYSTEM_CHECK_SENTENCE
 
@@ -998,34 +998,19 @@ def _ensure_system_health_job():
     """
     from sqlalchemy import text
     from .config import config_write_lock, _load_config_file, _write_config_file
-    from .database import ChannelGroup, OnDemandTestJob, OD_JOB_STATUS_SCHEDULED
+    from .database import OnDemandTestJob, OD_JOB_STATUS_SCHEDULED
     from .channel_groups import SYSTEM_CHECK_NAME
     log = logging.getLogger(__name__)
 
-    # The job's channel list is its group's membership; the system group's membership
-    # is computed at run/display time (channel_groups.check_target_channels), so the
-    # group row exists but never gets membership rows. Self-heals a system job left
-    # unlinked (group_id None) as well as a fresh DB with neither row.
+    # The TV Guide's own check: a job no group or category owns, whose channels are worked
+    # out from the guide (app/check_owner.py, dev/changelog/2259).
     #
-    # The two existence checks are plain SQL rather than ORM queries on purpose: an ORM
-    # query compiles cold on every fresh engine (~8ms each), and the test suite builds a
-    # few thousand apps per run, so this pair was the single largest fixed cost in
-    # make_test_app() - measured 52ms -> ~44ms per app without it (dev/changelog/1167).
-    # The rows are only ever CREATED through the ORM below, so the models stay the schema.
-    group_row = db.session.execute(text(
-        'SELECT id FROM channel_groups WHERE is_system = 1 LIMIT 1')).first()
-    if group_row is None:
-        system_group = ChannelGroup(name=SYSTEM_CHECK_NAME, is_system=True)
-        db.session.add(system_group)
-        db.session.commit()
-        group_id = system_group.id
-        log.info('Created system group: %s', SYSTEM_CHECK_NAME)
-    else:
-        group_id = group_row[0]
-
-    job_row = db.session.execute(text(
-        'SELECT id, group_id FROM on_demand_test_jobs WHERE is_system = 1 LIMIT 1')).first()
-    if job_row is None:
+    # The existence check is plain SQL rather than an ORM query on purpose: an ORM query
+    # compiles cold on every fresh engine (~8ms), and the test suite builds a few thousand
+    # apps per run (dev/changelog/1167). The row is only ever CREATED through the ORM below,
+    # so the model stays the schema.
+    if db.session.execute(text(
+            'SELECT id FROM on_demand_test_jobs WHERE is_system = 1 LIMIT 1')).first() is None:
         db.session.add(OnDemandTestJob(
             name=SYSTEM_CHECK_NAME,
             is_system=True,
@@ -1035,14 +1020,9 @@ def _ensure_system_health_job():
             recur_hour=2,
             recur_minute=0,
             recur_paused=False,
-            group_id=group_id,
         ))
         db.session.commit()
-        log.info('Created system health-check job: %s', SYSTEM_CHECK_NAME)
-    elif job_row[1] is None:
-        db.session.execute(text('UPDATE on_demand_test_jobs SET group_id = :gid WHERE id = :jid'),
-                           {'gid': group_id, 'jid': job_row[0]})
-        db.session.commit()
+        log.info('Created the TV Guide health check: %s', SYSTEM_CHECK_NAME)
 
     # Read through the mtime cache, never a direct yaml.safe_load: an uncached parse here
     # cost every create_app() ~13ms (see app/config.py::_load_config_file). The deep copy it

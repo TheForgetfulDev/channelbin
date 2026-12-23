@@ -110,16 +110,15 @@ class GuideHealthCheckTabTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from datetime import datetime, timedelta
-        from app.database import ChannelGroup, JobRun
+        from app.database import JobRun
         cls.t = make_test_app()
         cls.ctx = cls.t.app.app_context()
         cls.ctx.push()
         acct = seed.make_account()
         a = seed.make_channel(acct, stream_id=1, name='Fox Sports 1', in_guide=True)
         b = seed.make_channel(acct, stream_id=2, name='NBC', in_guide=True)
-        group = ChannelGroup.query.filter_by(is_system=True).one()
-        cls.job = seed.set_check(group, status='SCHEDULED', recurring=True, recur_day=0,
-                                 recur_hour=3, recur_minute=0, recur_paused=True)
+        cls.job = seed.set_guide_check(status='SCHEDULED', recurring=True, recur_day=0,
+                                       recur_hour=3, recur_minute=0, recur_paused=True)
         t0 = datetime.utcnow() - timedelta(hours=5)
         db.session.add(JobRun(job_id=f'od_job_{cls.job.id}', started_at=t0,
                               finished_at=t0 + timedelta(minutes=4, seconds=10), outcome='SUCCESS'))
@@ -167,7 +166,7 @@ class GuideHealthCheckTabTests(unittest.TestCase):
         self.assertIn('>91</span>', self.on_check)
 
     def test_its_full_page_and_actions(self):
-        self.assertIn(f'href="/channel-groups/{self.job.group_id}" id="guide-check-full"', self.on_check)
+        self.assertIn('href="/channels/health-checks/guide" id="guide-check-full"', self.on_check)
         for act in ('start', 'schedule'):
             self.assertIn(f'data-gc-act="{act}"', self.on_check)
         self.assertIn('id="gc-schedule-fields"', self.on_check)

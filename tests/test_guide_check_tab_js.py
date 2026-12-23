@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
-from app.database import ChannelGroup, JobRun  # noqa: E402
+from app.database import JobRun  # noqa: E402
 from tests.support import make_test_app, seed  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -34,9 +34,8 @@ class GuideCheckTabJsTests(unittest.TestCase):
             with t.app.app_context():
                 acct = seed.make_account()
                 ch = seed.make_channel(acct, stream_id=1, name='Fox Sports 1', in_guide=True)
-                group = ChannelGroup.query.filter_by(is_system=True).one()
-                job = seed.set_check(group, status='SCHEDULED', recurring=True, recur_day=0,
-                                     recur_hour=3, recur_minute=0, recur_paused=True)
+                job = seed.set_guide_check(status='SCHEDULED', recurring=True, recur_day=0,
+                                           recur_hour=3, recur_minute=0, recur_paused=True)
                 cls.job_id = job.id
                 t0 = datetime.utcnow() - timedelta(hours=5)
                 db.session.add(JobRun(job_id=f'od_job_{job.id}', started_at=t0,

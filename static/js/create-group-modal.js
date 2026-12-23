@@ -100,7 +100,7 @@ function openCreateGroupModal(opts) {
 
   function nameError() {
     if (!state.name.trim()) return 'Give the group a name.';
-    if (taken.has(state.name.trim().toLowerCase())) return `A group named "${state.name.trim()}" already exists.`;
+    if (taken.has(state.name.trim().toLowerCase())) return `The name "${state.name.trim()}" is already taken. Pick another.`;
     return null;
   }
 

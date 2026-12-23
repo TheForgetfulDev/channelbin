@@ -5,10 +5,9 @@
     another IN_PROGRESS recording; when no free alternative exists it knowingly
     takes the busy member, and the GROUP_MEMBER_SELECTED / GROUP_FAILOVER event
     extra says so (took_busy / skipped_busy_channel_ids).
-  * The pinned system group is the one thing still refused server-side - guide
-    toggle, format lock, format strategy and recording creation all reject it,
-    because its membership is computed from the guide rather than stored. The old
-    check_only restrictions are gone with `kind` (dev/changelog/741).
+  * Every group takes a guide row, a format lock, a strategy and recordings: the old
+    check_only restrictions are gone with `kind` (dev/changelog/741), and the memberless
+    system group that refused them all is gone too (dev/changelog/2259).
   * A group nobody records from accepts any mix of channels silently; a group
     that records gets a soft, proceedable format warning rather than a refusal
     (dev/changelog/762).
@@ -169,61 +168,6 @@ class BusySkipFailoverTests(unittest.TestCase):
         self.assertTrue(extra['took_busy'])
 
 
-class SystemGroupEnforcementTests(unittest.TestCase):
-    """What is still refused server-side, now that a group has no kind.
-
-    This class used to guard the check-only restrictions: a check_only group could not be
-    put in the guide, could not carry a format lock, could not back a recording, and
-    skipped the format guard on add. All of those are gone - any group can do any of it,
-    and whether it SHOULD is `format_strategy` plus the two participation switches
-    (dev/changelog/741). What survives is the pinned system group, which is genuinely
-    different: its membership is computed from the guide rather than stored, so the
-    surfaces that would write to it are refused rather than quietly doing nothing.
-    """
-
-    def setUp(self):
-        self.t = make_test_app(csrf=False)
-        self.acct = make_account()
-        self.sys_grp = ChannelGroup.query.filter_by(is_system=True).first()
-        db.session.commit()
-
-    def tearDown(self):
-        self.t.cleanup()
-
-    def test_system_group_guide_toggle_rejected(self):
-        resp = self.t.client.post(f'/api/channel-groups/{self.sys_grp.id}/guide-toggle')
-        self.assertEqual(resp.status_code, 400)
-        self.assertFalse(db.session.get(ChannelGroup, self.sys_grp.id).in_guide)
-
-    def test_system_group_format_lock_rejected(self):
-        resp = self.t.client.post(f'/api/channel-groups/{self.sys_grp.id}/format',
-                                  json={'resolution': '1920x1080', 'fps': 60})
-        self.assertEqual(resp.status_code, 400)
-
-    def test_system_group_format_strategy_rejected(self):
-        resp = self.t.client.post(f'/api/channel-groups/{self.sys_grp.id}/format-strategy',
-                                  json={'strategy': 'highest_bitrate'})
-        self.assertEqual(resp.status_code, 400)
-
-    def test_system_group_cannot_back_a_recording(self):
-        from datetime import timedelta
-        from app.tz_utils import local_input_value
-        from tests.support.clock import tomorrow_local_noon
-        # Local noon: an hour from now could land in the hour a fall-back repeats, posting
-        # start == stop, and the 400 would then be for that instead.
-        start = tomorrow_local_noon()
-        stop = start + timedelta(hours=1)
-        resp = self.t.client.post('/recordings/new-json', data={
-            'name': 'nope',
-            'url': 'http://example.test/live/1',
-            'start_time': local_input_value(start),
-            'stop_time': local_input_value(stop),
-            'group_id': str(self.sys_grp.id),
-        })
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(Recording.query.filter_by(name='nope').count(), 0)
-
-
 class HealthCheckOnlyGroupTests(unittest.TestCase):
     """A group nobody records from yet is not a recording source, so it accepts any mix
     of channels - the format questions are asked when it is promoted, not while it is
@@ -330,32 +274,11 @@ class CheckRunChannelsKindTests(unittest.TestCase):
         self.assertEqual(excluded_ids, {off_member.id, off_channel.id})
         self.assertEqual([c.id for c in check_run_channels(grp)], [keep.id])
 
-    def test_system_group_membership_is_computed_not_stored(self):
-        from app.channel_groups import check_run_channels, check_target_channels
-        from app.database import ChannelGroupMember
-        listed = make_channel(self.acct, name='Listed', in_guide=True)
-        untested = make_channel(self.acct, name='Untested', in_guide=True,
-                                test_enabled=False)
-        make_channel(self.acct, name='NotInGuide', in_guide=False)
-        grp = make_group(name='TV Guide Channels', members=(), in_guide=False,
-                         recording=False, is_system=True)
-        db.session.commit()
-        self.assertEqual(
-            ChannelGroupMember.query.filter_by(group_id=grp.id).count(), 0,
-            'the system group must never store membership rows')
-        channels, disabled_ids = check_target_channels(grp)
-        self.assertEqual([c.id for c in channels], [listed.id, untested.id],
-                         'computed from in_guide, in guide order')
-        self.assertEqual(disabled_ids, {untested.id},
-                         'test_enabled=False is the system group\'s "disabled"')
-        self.assertEqual([c.id for c in check_run_channels(grp)], [listed.id])
 
 
 class GroupsTabScopeTests(unittest.TestCase):
     """Every group a health check's channel list belongs to is just a group, and the
-    Groups tab lists them all in one section (dev/changelog/741). The one group that is
-    still special is the pinned system group: its membership is COMPUTED from the guide
-    rather than stored, so nothing may offer to add channels to it."""
+    Groups tab lists them all in one section (dev/changelog/741)."""
 
     def setUp(self):
         self.t = make_test_app()
@@ -374,13 +297,12 @@ class GroupsTabScopeTests(unittest.TestCase):
         self.assertIn('Nightly Check Bag', body,
                       'a health check\'s group is a group and belongs in the one list')
 
-    def test_list_groups_api_offers_every_group_but_the_system_one(self):
+    def test_list_groups_api_offers_every_group_and_not_the_guides_check(self):
         """The dropdown used to exclude check-only bags, on the grounds that adding a
         channel to one would silently put it in somebody's health check. With one noun
         that reasoning is gone - any group can take a channel, and what it does with it
-        is the group's own configuration. The pinned system group stays excluded for a
-        different and durable reason: its membership is computed, so adding to it would
-        silently do nothing (dev/changelog/741)."""
+        is the group's own configuration. The TV Guide's own check is not a group,
+        so it is never offered (dev/changelog/2259)."""
         ch = make_channel(self.acct, name='Member')
         make_group(name='Real Channel Group', members=[ch])
         make_test_job(name='Nightly Check Bag', channels=[ch])
@@ -388,8 +310,6 @@ class GroupsTabScopeTests(unittest.TestCase):
         names = [g['name'] for g in
                  self.t.client.get('/api/channel-groups').get_json()['groups']]
         self.assertEqual(sorted(names), ['Nightly Check Bag', 'Real Channel Group'])
-        self.assertNotIn('TV Guide Channels', names,
-                         'the system group\'s membership is computed - adding to it is a no-op')
 
 
 class GroupJobDeleteGuardTests(unittest.TestCase):
@@ -479,7 +399,7 @@ class GroupJobDeleteGuardTests(unittest.TestCase):
 class GroupNameUniquenessTests(unittest.TestCase):
     """No uniqueness check existed on group name before this - create/rename/clone
     could all produce two groups sharing a name. The check is case-insensitive and
-    covers the pinned system group's name too (decided 2026-07-25)."""
+    covers the name of the TV Guide's own check too (decided 2026-07-25)."""
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -499,10 +419,8 @@ class GroupNameUniquenessTests(unittest.TestCase):
         resp = self.t.client.post('/api/channel-groups', json={'name': 'my group'})
         self.assertEqual(resp.status_code, 409)
 
-    def test_create_blocked_against_system_group_name(self):
-        db.session.add(ChannelGroup(name='TV Guide Channels', is_system=True))
-        db.session.commit()
-        resp = self.t.client.post('/api/channel-groups', json={'name': 'tv guide channels'})
+    def test_create_blocked_against_the_tv_guide_checks_name(self):
+        resp = self.t.client.post('/api/channel-groups', json={'name': 'tv guide HEALTH check'})
         self.assertEqual(resp.status_code, 409)
 
     def test_create_allowed_with_distinct_name(self):

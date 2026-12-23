@@ -107,8 +107,8 @@ class OneCheckPerGroupTests(_Base):
         self.assertNotIn('data-act="create-group"', html)
 
     def test_system_check_page_cannot_create_a_group(self):
-        sys_group = ChannelGroup.query.filter_by(is_system=True).first()
-        html = self.client.get(f'/channel-groups/{sys_group.id}').data.decode()
+        html = self.client.get('/channels/health-checks/guide').data.decode()
+        self.assertIn('window.GROUP_DETAIL', html)
         self.assertNotIn('data-act="create-group"', html)
         self.assertNotIn('data-act="create-check"', html)
 

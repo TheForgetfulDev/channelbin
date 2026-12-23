@@ -12,9 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import kept_off, seed  # noqa: E402
-from app import channel_groups, db, sports_match, sports_times  # noqa: E402
+from app import channel_groups, check_owner, db, sports_match, sports_times  # noqa: E402
 from app.channel_tester import monitored_channel_ids  # noqa: E402
-from app.database import ChannelGroup  # noqa: E402
 
 
 class GroupsListTests(unittest.TestCase):
@@ -54,8 +53,7 @@ class GroupsListTests(unittest.TestCase):
         off = seed.make_channel(acc, name='Not tested', in_guide=True, test_enabled=False)
         seed.make_group(name='In guide', members=seed.make_channels(acc, [dict(name='M1'), dict(name='M2')]))
         db.session.commit()
-        system = ChannelGroup.query.filter_by(is_system=True).one()
-        targets = channel_groups.check_target_channels(system)
+        targets = check_owner.target_lists(check_owner.guide_job())
         plain = monitored_channel_ids()
         with mock.patch.object(channel_groups, 'system_check_targets',
                                side_effect=AssertionError('worked out a second time')):

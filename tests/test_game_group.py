@@ -221,14 +221,10 @@ class SetDeleteAtTests(Case):
         self.assertIn('(it was', details[1])
         self.assertIn('cleared', details[2])
 
-    def test_refuses_a_past_time_and_the_system_group(self):
+    def test_refuses_a_past_time_and_no_time(self):
         self.assertEqual(self.post(iso_z(self.now - timedelta(hours=1))).status_code, 400)
         self.assertEqual(self.post('soon').status_code, 400)
         self.assertEqual(self.client.post(f'/api/channel-groups/{self.g.id}/delete-at', json={}).status_code, 400)
-        system = make_group(name='System', in_guide=False, is_system=True)
-        db.session.commit()
-        r = self.client.post(f'/api/channel-groups/{system.id}/delete-at', json={'delete_at': iso_z(self.now + timedelta(hours=1))})
-        self.assertEqual(r.status_code, 400)
 
     def test_a_change_takes_down_a_kept_alert(self):
         self.g.delete_at = self.now - timedelta(hours=1)
@@ -371,12 +367,6 @@ class DeleteSweepTests(Case):
         self.assertEqual(len(alerts), 1, 'one alert, not one per pass')
         self.assertIn('disk went away', alerts[0].body)
 
-    def test_the_system_group_is_never_deleted(self):
-        system = make_group(name='System', in_guide=False, is_system=True)
-        system.delete_at = self.now - timedelta(minutes=5)
-        db.session.commit()
-        self.sweep()
-        self.assertIsNotNone(db.session.get(ChannelGroup, system.id))
 
 
 class SurfacesTests(Case):

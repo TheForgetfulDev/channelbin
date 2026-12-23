@@ -37,7 +37,7 @@ from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.search import unfolded_query  # noqa: E402
 from tests.support import guide  # noqa: E402
-from app import account_links, account_stats, db  # noqa: E402
+from app import account_links, account_stats, check_owner, db  # noqa: E402
 from app.database import (Account, AccountStatDay, AccountHost, AccountLogin, AccountSyncLog, Alert, Channel, ChannelEvent,  # noqa: E402
                           ChannelGroup, ChannelHideRule, HealthCheckProfile,
                           IgnoredAlertPattern, Login, LoginHost, OnDemandTestJob, Recording, RecordingEvent,
@@ -293,8 +293,7 @@ def _seed_guide_check(n):
     the n channels, so the last run's list has n rows (dev/changelog/2118)."""
     from app.database import JobRun
     _seed_guide_channels(n)
-    job = (OnDemandTestJob.query.join(ChannelGroup, OnDemandTestJob.group_id == ChannelGroup.id)
-           .filter(ChannelGroup.is_system.is_(True)).one())
+    job = check_owner.guide_job()
     channels = Channel.query.order_by(Channel.id).all()
     start = datetime.utcnow() - timedelta(days=7)
     for r in range(min(n, 8)):
@@ -1829,10 +1828,9 @@ class PageScalingTests(unittest.TestCase):
 
     def _measure(self, seed_fn, n_rows, path, prepare=None, configure=None):
         """`path` is either a literal URL or a callable run after seeding, for pages whose
-        URL carries the seeded row's own id. Hard-coding an id here is a trap: the app
-        auto-creates the "TV Guide Channels" system group at startup, so it - not the
-        seeded group - owns /channel-groups/1, and the page then renders identically at
-        both sizes and the guard passes without measuring anything.
+        URL carries the seeded row's own id. Hard-coding an id here is a trap: a row
+        the app makes at startup (the TV Guide's own check is job 1) then renders identically
+        at both sizes and the guard passes without measuring anything.
 
         `prepare` is an optional zero-argument callable returning a context manager, run
         after seeding and entered around the measured request only - for a page whose rows
@@ -1902,6 +1900,12 @@ class PageScalingTests(unittest.TestCase):
         # the guide-scoped chrome the shell paints before the first fetch answers (the
         # duplicate review set and the missing-channel count), which is what this seeds.
         self._assert_row_independent(_seed_guide_channels, '/channels')
+
+    def test_guide_health_check_page_and_rows(self):
+        # The TV Guide check's own page and its live refresh (dev/changelog/2259).
+        for path in ('/channels/health-checks/guide', '/api/channels/health-checks/guide/rows'):
+            with self.subTest(path=path):
+                self._assert_row_independent(_seed_guide_check, path)
 
     def test_readiness_report(self):
         # Not a page: the Readiness page is a shell whose contents all arrive by
@@ -2429,6 +2433,7 @@ COVERED = {
     'epg_manager.epg_manager': 'test_epg_manager_page',
     'channel_groups.groups_page': 'test_groups_page',
     'channel_groups.group_detail': 'test_group_detail_page',
+    'channels.channels_health_checks_guide': 'test_guide_health_check_page_and_rows',
     'alerts.alert_center': 'test_alerts_page',
     'alerts.ignored_alerts': 'test_ignored_alerts_page',
     'tags.tags_list': 'test_tags_page',
@@ -2462,11 +2467,10 @@ _REDIRECT = 'Redirect: '
 
 NOT_ROW_SCALING = {
     'channel_tests.channel_tests': _REDIRECT + 'old URL, now the Channels hub.',
-    'channel_tests.guide_channel_tests': _REDIRECT + 'old URL, now the guide system check.',
+    'channel_tests.guide_channel_tests': _REDIRECT + "old URL, now the TV Guide check's page.",
     'channel_tests.on_demand_job_detail': _REDIRECT + 'old URL, now the check detail page.',
-    'channels.channels_health': _REDIRECT + 'old URL, now the guide system check.',
+    'channels.channels_health': _REDIRECT + "old URL, now the TV Guide check's page.",
     'channels.channels_health_checks': _REDIRECT + 'old URL, now the Groups tab.',
-    'channels.channels_health_checks_guide': _REDIRECT + 'old URL, now the guide system check.',
     'channels.channels_test_runs': _REDIRECT + 'old URL, now the Groups tab.',
     'channels.test_run_detail': _REDIRECT + 'old URL, now the check detail page.',
     'channels.health_check_detail': _REDIRECT + 'a check is its group, so this is the group page (changelog/1077).',

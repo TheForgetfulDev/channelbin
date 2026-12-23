@@ -140,13 +140,11 @@ class SchemaTemplateFidelityTests(unittest.TestCase):
         """create_app seeds the system health job and default tags only when it sees a
         brand-new DB. A preseeded app skips both branches, so those rows must already be
         in the template - otherwise every test starts without them."""
-        from app.database import ChannelGroup, ChannelHideRule, OnDemandTestJob, Tag
+        from app.database import ChannelHideRule, OnDemandTestJob, Tag
         seeded = make_test_app()
         try:
-            self.assertIsNotNone(ChannelGroup.query.filter_by(is_system=True).first(),
-                                 'template is missing the pinned system check-only group')
-            self.assertTrue(OnDemandTestJob.query.count(),
-                            'template is missing the pinned system health job')
+            self.assertEqual(OnDemandTestJob.query.filter_by(is_system=True).count(), 1,
+                             "template is missing the TV Guide's own health check")
             self.assertTrue(Tag.query.count(), 'template is missing the seeded default tags')
             self.assertTrue(ChannelHideRule.query.count(),
                             'template is missing the seeded default hide rules')
@@ -465,7 +463,6 @@ class GroupKindSchemaTests(unittest.TestCase):
         grp = make_group(members=())
         db.session.commit()
         self.assertEqual('highest_score', grp.format_strategy)
-        self.assertFalse(grp.is_system)
         self.assertIsNotNone(grp.check, 'every group carries its one check (changelog 1077)')
         m = ChannelGroupMember(group_id=grp.id, provider_channel_id=_stream_of(ch), position=0)
         db.session.add(m)

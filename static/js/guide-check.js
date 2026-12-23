@@ -1,7 +1,7 @@
 /* The TV Guide's two tabs, the grid and its own Health check (mockup 105, dev/changelog/2118).
    The check pane is server-rendered (templates/_guide_check.html) and swapped in whole after
    every action and, while a run is on, every 15 seconds: this file's one updater of it. Its
-   actions are the check's own routes (routes/channel_tests.py), the ones the system group's
+   actions are the check's own routes (routes/channel_tests.py), the ones its full
    page calls. */
 (() => {
   const strip = document.getElementById('guide-tabs');

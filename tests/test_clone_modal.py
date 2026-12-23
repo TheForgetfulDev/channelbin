@@ -57,14 +57,11 @@ class CloneKebabTests(unittest.TestCase):
         self.assertEqual(body.count('data-act="clone"'), 1)
 
     def test_absent_for_the_system_job(self):
-        # is_system lives on the GROUP, not just the job - build it the way
-        # test_format_plan_routes.py's equivalent case does.
         seed.make_channel(self.acc, stream_id=1, name='Solo', in_guide=True, test_enabled=True)
-        sys_grp = seed.make_group(name='TV Guide Channels', is_system=True,
-                                  recording=False, in_guide=False,
-                                  job_name='TV Guide Channels', job={'is_system': True})
         db.session.commit()
-        body = self.t.client.get(f'/channel-groups/{sys_grp.id}').get_data(as_text=True)
+        resp = self.t.client.get('/channels/health-checks/guide')
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_data(as_text=True)
         self.assertNotIn('data-act="clone"', body)
 
 
@@ -150,13 +147,6 @@ class CloneInfoRouteTests(unittest.TestCase):
         self.assertEqual(set(), documented - fields,
                          'the docstring names response fields the route does not return')
 
-    def test_system_group_400s(self):
-        seed.make_channel(self.acc, stream_id=1, name='Solo', in_guide=True, test_enabled=True)
-        sys_grp = seed.make_group(name='TV Guide Channels', is_system=True,
-                                  recording=False, in_guide=False)
-        db.session.commit()
-        resp = self.t.client.get(f'/api/channel-groups/{sys_grp.id}/clone-info')
-        self.assertEqual(resp.status_code, 400)
 
 
 if __name__ == '__main__':

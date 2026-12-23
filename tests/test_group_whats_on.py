@@ -43,7 +43,7 @@ from tests.support import seed  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from app import db  # noqa: E402
 from app import config as config_mod  # noqa: E402
-from app.database import (EpgChannelKey, EpgSourceChannel, ChannelGroup,  # noqa: E402
+from app.database import (EpgChannelKey, EpgSourceChannel,  # noqa: E402
                           EPG_KEY_ACCEPTED, EPG_KEY_ORIGIN_MANUAL)
 from app import epg_sources  # noqa: E402
 from app.epg_sources import (Listing, keys_read, listing_agreement,  # noqa: E402
@@ -502,10 +502,13 @@ class CardMarkupTests(_AppCase):
         self.assertNotIn('guide-schedules.js', html)
         self.assertNotIn('data-tab="whatson"', html)
 
-    def test_no_card_on_the_system_group(self):
-        system = ChannelGroup.query.filter_by(is_system=True).first()
-        self.assertIsNotNone(system)
-        self.assertNotIn('data-section="whatson"', self._page(system.id))
+    def test_no_card_on_the_tv_guides_check(self):
+        acc = seed.make_account()
+        seed.make_channel(acc, name='In the guide', in_guide=True, epg_channel_id='one.id')
+        db.session.commit()
+        resp = self.t.client.get('/channels/health-checks/guide')
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn('data-section="whatson"', resp.get_data(as_text=True))
 
     def test_the_chips_and_layout_button_carry_no_tip_plain(self):
         """`.tip-plain` sets border-bottom: none after .chip and .btn in style.css, which

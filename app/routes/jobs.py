@@ -463,9 +463,11 @@ def _check_guard(ct_cfg: dict, od) -> dict:
     """A health check's recording guard (channel_tester.run_on_demand_test_job): the
     starts-soon one applies to every scheduled run, the capturing one to the automatic
     TV Guide health check only."""
+    from .. import check_owner
     return _recording_guard('health check', ct_cfg, 'skip_if_recording_active',
                             'skip_if_recording_within_minutes', 10,
-                            active_applies=bool(od is not None and od.is_system))
+                            active_applies=(od is not None
+                                            and check_owner.kind(od) == check_owner.OWNER_GUIDE))
 
 
 def _waiting_rows() -> list:

@@ -172,22 +172,6 @@ class FormatPlanRouteTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()['buckets'][0]['resolution'], '1920x1080')
 
-    def test_health_check_only_system_group_uses_check_target_channels(self):
-        # is_system=True routes through check_target_channels' in_guide branch instead of
-        # static memberships - membership rows are irrelevant for a system group.
-        in_guide_ch = make_channel(self.acct, name='Guide Ch', in_guide=True)
-        make_channel_test(in_guide_ch, status='COMPLETED', resolution='1920x1080', fps=60,
-                          bitrate_kbps=3000)
-        not_in_guide_ch = make_channel(self.acct, name='Not In Guide', in_guide=False)
-        sys_grp = make_group(name='TV Guide Channels', is_system=True, recording=False)
-        db.session.commit()
-
-        resp = self.t.client.get(f'/api/channel-groups/{sys_grp.id}/format-plan')
-        self.assertEqual(resp.status_code, 200)
-        data = resp.get_json()
-        self.assertEqual(data['eligible_count'], 1)
-        self.assertIn(in_guide_ch.id, data['buckets'][0]['channel_ids'])
-        self.assertNotIn(not_in_guide_ch.id, data['buckets'][0]['channel_ids'])
 
 
 class PlanPopulationTests(unittest.TestCase):

@@ -26,7 +26,7 @@ from ..accounts import (
 from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
                               group_channel_ids,
                               report_orphaned_guide_groups)
-from .. import (admission, recording_copies, channel_answers, channel_avoids, channel_hiding, duplicate_streams, history_filter,
+from .. import (admission, recording_copies, channel_answers, channel_avoids, channel_hiding, check_owner, duplicate_streams, history_filter,
                long_jobs, pip_channels, provider_channels)
 from ..config import load_config
 from ..db_utils import chunked, retry_on_locked
@@ -230,7 +230,17 @@ def _unnormalizable_channel_ids(channels, cfg) -> set:
     return out
 
 
-def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None):
+def _parse_check_scope(raw):
+    """Whether a missing-channel request is about the TV Guide's own check. A value this does not
+    know is refused: read as no scope at all, it would widen the delete to every account."""
+    if raw in (None, ''):
+        return False
+    if raw == 'guide':
+        return True
+    raise _BadRequestedIds('check must be "guide"')
+
+
+def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None, guide_check=False):
     """(eligible, blocked_inuse, blocked_active) - the shared partitioning for both the
     missing-channel bulk-delete preview and the delete action itself, so the two can never
     disagree about which channels are actually eligible.
@@ -255,7 +265,8 @@ def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None)
     the single-channel delete on the channel detail page and the selection delete on the
     Browse tab (dev/changelog/772), neither of which has a "current group" to exempt, so a
     channel that is also in some group still blocks there. With neither, `account_id`
-    applies (or no scope at all).
+    applies (or no scope at all). `guide_check` scopes the set to what the TV Guide's own
+    health check tests, for that check's page, and exempts nothing: a guide row blocks.
 
     Nothing about the request is trusted beyond the ids themselves: whether each one is
     actually missing from its provider's feed, and whether it is blocked, is re-derived
@@ -272,6 +283,11 @@ def _missing_delete_candidates(account_id, cfg, group_id=None, channel_ids=None)
             wanted = set(channel_ids)
             scoped_ids = [cid for cid in scoped_ids if cid in wanted]
         channel_ids = scoped_ids
+        account_id = None
+    elif guide_check:
+        job = check_owner.guide_job()
+        tested = {ch.id for ch in check_owner.target_lists(job)[0]} if job is not None else set()
+        channel_ids = sorted(tested if channel_ids is None else tested & set(channel_ids))
         account_id = None
     elif channel_ids is not None:
         if not channel_ids:
@@ -495,7 +511,7 @@ def _catchange_labels():
         named = OutputCategoryChangeRow.query.filter_by(change_id=parts[0], kind=parts[1])
         total = named.count()
         groups_there = (db.session.query(db.func.count(ChannelGroup.id))
-                        .filter(ChannelGroup.is_system.is_(False), _catchange_group_predicate(value))
+                        .filter(_catchange_group_predicate(value))
                         .scalar())
         there = (db.session.query(db.func.count(Channel.id))
                  .filter(Channel.id.in_(named.with_entities(OutputCategoryChangeRow.channel_id)
@@ -664,11 +680,24 @@ def channels_health_checks():
 
 @channels_bp.route('/channels/health-checks/guide')
 def channels_health_checks_guide():
-    """Old URL - the guide run is now the TV Guide health check, the system one."""
-    sys_job = OnDemandTestJob.query.filter_by(is_system=True).first()
-    if sys_job is None:
+    """The TV Guide's own health check (check_owner.GUIDE_PAGE): the page behind the guide's
+    Health check tab, drawn by a channel group's template with no group behind it."""
+    from .channel_groups import build_group_detail_context
+    job = check_owner.guide_job()
+    if job is None:
         return redirect(url_for('channels.channels_health_checks'))
-    return redirect(url_for('channels.health_check_detail', job_id=sys_job.id))
+    return render_template('channels/group_detail.html', **build_group_detail_context(None, job))
+
+
+@channels_bp.route('/api/channels/health-checks/guide/rows')
+def guide_check_rows_api():
+    """Live refresh for that page's Channels table, in the shape a group's page reads
+    (routes/channel_groups.py::detail_rows_answer())."""
+    from .channel_groups import detail_rows_answer
+    job = check_owner.guide_job()
+    if job is None:
+        return jsonify({'error': 'Job not found'}), 404
+    return jsonify(detail_rows_answer(None, job))
 
 
 # ── Old URL redirects (Health / Test Runs merged into Health Checks) ────────
@@ -694,11 +723,10 @@ def test_run_detail(job_id):
 @channels_bp.route('/channels/health-checks/<int:job_id>')
 def health_check_detail(job_id):
     """A health check IS its owner's page. The URL is kept for bookmarks, alert links
-    and the Jobs page, and redirects to the group's page, or to the page of the dynamic
-    IPTV output category the check belongs to (check_owner.page()) - since every owner
+    and the Jobs page, and redirects to the page of what the check belongs to: a
+    channel group, a dynamic IPTV output category or the TV Guide (check_owner.page()) - since every owner
     carries exactly one check there is nothing for a check-shaped URL to pin
     (dev/changelog/1077; the shared page itself is dev/changelog/273)."""
-    from .. import check_owner
     job = db.session.get(OnDemandTestJob, job_id)
     page = check_owner.page(job) if job is not None else None
     if page is None:
@@ -841,9 +869,8 @@ def _health_checks_for_channel(channel):
 
     Resolves membership per job rather than building the whole monitored-channel
     set (`channel_tester.monitored_channel_ids()`), because this page asks about
-    exactly one channel: a stored group is a membership lookup, and the system
-    "TV Guide health check" group's membership is computed (in_guide, minus
-    test_enabled=False) and would otherwise load the entire guide. The
+    exactly one channel: a group's is a membership lookup, and the TV Guide's own check is
+    worked out (in_guide, minus test_enabled=False) and would otherwise load the entire guide. The
     disabled-member rule matches channel_groups.check_run_channels(): a run tests a
     member when both its membership's test_enabled and the channel-wide one are on. A
     dynamic IPTV output category's check is one more query
@@ -851,13 +878,12 @@ def _health_checks_for_channel(channel):
     membership_by_group = {m.group_id: m for m in channel.group_memberships}
     jobs = OnDemandTestJob.query.filter(OnDemandTestJob.group_id.isnot(None)).all()
     enrolled = []
+    guide_job = check_owner.guide_job()
+    if guide_job is not None and channel.in_guide and channel.test_enabled:
+        enrolled.append(guide_job)
     for job in jobs:
         group = job.group
         if group is None:
-            continue
-        if group.is_system:
-            if channel.in_guide and channel.test_enabled:
-                enrolled.append(job)
             continue
         membership = membership_by_group.get(group.id)
         if membership is None:
@@ -1496,7 +1522,7 @@ def channel_detail(channel_id):
     # The guide-check switch on the Settings tab flips Channel.test_enabled
     # through the system job's own toggle route, so the page needs that job's id whenever
     # the channel is in the guide (enrolled or not - turning it back on needs it too).
-    system_job = OnDemandTestJob.query.filter_by(is_system=True).first()
+    system_job = check_owner.guide_job()
     guide_check_job_id = system_job.id if (system_job is not None and channel.in_guide) else None
 
     # The answers keeping it off games, and a -100 or a hide set from the stop-using dialog
@@ -1703,7 +1729,7 @@ def toggle_channel(channel_id):
 
     from .guide import give_own_guide_row
     give_own_guide_row(channel)
-    note = (guide_check_note(OnDemandTestJob.query.filter_by(is_system=True).first())
+    note = (guide_check_note(check_owner.guide_job())
             if channel.test_enabled else None)
     flash(f'"{channel.name}" added to guide.' + (f' {note}' if note else ''), 'success')
     db.session.commit()
@@ -1913,16 +1939,18 @@ def missing_delete_preview():
     modal reused as the confirm step of the channel detail page's single delete and the
     Browse tab's selection delete (dev/changelog/772) - and, combined with group_id, that
     same group/health-check page's own selection-delete, narrowed to just the channels
-    picked there rather than the whole group."""
+    picked there rather than the whole group. `check=guide` scopes it to what the TV Guide's
+    own health check tests, for that check's page."""
     account_id = request.args.get('account_id', type=int)
     group_id = request.args.get('group_id', type=int)
     try:
+        guide_check = _parse_check_scope(request.args.get('check'))
         requested_ids = _parse_requested_ids(request.args.get('channel_ids'))
     except _BadRequestedIds as err:
         return jsonify({'error': str(err)}), 400
     cfg = load_config()
     eligible, blocked_inuse, blocked_active = _missing_delete_candidates(
-        account_id, cfg, group_id=group_id, channel_ids=requested_ids)
+        account_id, cfg, group_id=group_id, channel_ids=requested_ids, guide_check=guide_check)
     not_missing = _not_missing_ids(requested_ids, eligible, blocked_inuse, blocked_active)
 
     now = datetime.utcnow()
@@ -1955,7 +1983,9 @@ def missing_delete_preview():
     gone, kept = member_fate([ch.provider_channel_id for ch in eligible], _carried_elsewhere)
     group = db.session.get(ChannelGroup, group_id) if group_id else None
     return jsonify({
-        'search_url': _missing_search_url(account_id, group.name if group else None),
+        # No search lists exactly what the TV Guide's check tests, so that page has no link.
+        'search_url': (None if guide_check
+                       else _missing_search_url(account_id, group.name if group else None)),
         'success': True,
         'account_name': account.name if account else None,
         'group_channels_removed': gone,
@@ -2028,6 +2058,7 @@ def missing_delete():
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id and group_id must be whole numbers'}), 400
     try:
+        guide_check = _parse_check_scope(body.get('check'))
         requested_ids = _parse_requested_ids(body.get('channel_ids'))
     except _BadRequestedIds as err:
         return jsonify({'error': str(err)}), 400
@@ -2036,10 +2067,11 @@ def missing_delete():
     # at all, and deserves the same refusal/not-missing reporting rather than the silent
     # zero-count a bare group/account sweep gets.
     explicit = requested_ids is not None
-    return _missing_delete(account_id, group_id, requested_ids, explicit, load_config())
+    return _missing_delete(account_id, group_id, requested_ids, explicit, load_config(),
+                           guide_check=guide_check)
 
 
-def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
+def _missing_delete(account_id, group_id, requested_ids, explicit, cfg, guide_check=False):
     """The delete itself, under its admission ticket (KIND_CHANNEL_DELETE, taken by the
     route's long_job).
 
@@ -2059,7 +2091,8 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
     @retry_on_locked()
     def _partition():
         eligible, blocked_inuse, blocked_active = _missing_delete_candidates(
-            account_id, cfg, group_id=group_id, channel_ids=requested_ids)
+            account_id, cfg, group_id=group_id, channel_ids=requested_ids,
+            guide_check=guide_check)
         # What the partition decided is carried back out rather than discarded: an
         # explicitly-requested delete that acted on nothing has to say why, and one that acted
         # on only some of what was asked has to say how many it left.
@@ -2102,7 +2135,7 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg):
         # scheduled on one of these, or it may have gone into the guide or a group.
         now_ids = [ch.id for ch in _missing_delete_candidates(
             account_id if group_id is None else None, cfg, group_id=group_id,
-            channel_ids=chunk)[0]]
+            channel_ids=chunk, guide_check=guide_check)[0]]
         paths, pips, unlinked = [], set(), 0
         if now_ids:
             unlinked, paths = delete_channel_chunk(now_ids, still_going, cfg, pips)

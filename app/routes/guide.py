@@ -6,9 +6,8 @@ from sqlalchemy.orm import selectinload
 
 from .. import db
 from ..database import (Account, Channel, ChannelGroup, EPGEntry, EpgSource,
-                        OnDemandTestJob, Recording, RecordingProfile, Tag, SavedSearch,
+                        Recording, RecordingProfile, Tag, SavedSearch,
                         UserPref,
-                        
                         REC_STATUS_ABORTED, REC_STATUS_FAILED)
 from ..accounts import (normalize_url, render_filename_template, split_sports_name,
                         duplicates_within, lifecycle_states_for_channels,
@@ -25,7 +24,7 @@ from ..channel_groups import (effective_score, rank_members, member_channels,
 from ..epg_sources import (Listing, listing_agreement, keys_read, case_sensitive_matching,
                            placeholder_names,
                            AGREE_DOUBLED, AGREE_PAST, AGREE_REFERENCE, COMPARE_VERDICTS)
-from .. import channel_answers, channel_hiding, provider_lineups
+from .. import channel_answers, channel_hiding, check_owner, provider_lineups
 from ..channel_search import mark_labels
 from ..channel_successors import guide_rows_view
 from ..fmt_utils import iso_seconds_or_none
@@ -676,7 +675,7 @@ def add_channel_to_guide(channel_id):
         db.session.commit()
         # The same sentence the channel page's flash carries (dev/changelog/1271).
         if channel.test_enabled:
-            note = guide_check_note(OnDemandTestJob.query.filter_by(is_system=True).first())
+            note = guide_check_note(check_owner.guide_job())
 
     return jsonify({'success': True, 'in_guide': True, 'channel_name': channel.name,
                     'note': note})

@@ -208,8 +208,7 @@ class MissingDeleteCandidatesGroupScopeTests(unittest.TestCase):
         self.assertEqual([c.id for c in eligible], [ch_g.id])
 
     def test_health_check_only_groups_own_membership_row_does_not_self_block(self):
-        """A non-system, health-check-only group also has real ChannelGroupMember rows
-        (unlike is_system, whose membership is computed) - the self-exclusion has to
+        """A health-check-only group also has real ChannelGroupMember rows - the self-exclusion has to
         apply to it too, not just to a recording-source group."""
         ch = _missing_channel(self.account, 1)
         grp = seed.make_group(name='Check', members=[ch], recording=False, in_guide=False)
@@ -218,19 +217,18 @@ class MissingDeleteCandidatesGroupScopeTests(unittest.TestCase):
             None, CFG, group_id=grp.id)
         self.assertEqual([c.id for c in eligible], [ch.id])
 
-    def test_is_system_group_channels_are_blocked_inuse_via_in_guide(self):
-        """The system group's target IS "every in_guide channel"
-        (app/channel_groups.py::check_target_channels), so a missing member is virtually
-        always blocked_inuse - not because of grouping (is_system stores no membership
-        rows), but because it is by definition still in the guide."""
+    def test_the_tv_guide_checks_channels_are_blocked_inuse_via_in_guide(self):
+        """The TV Guide's own check tests the guide's rows, so a missing channel of it is
+        blocked: it is by definition still in the guide. One it does not test is no part of
+        the answer, whatever ids are asked for."""
         ch = _missing_channel(self.account, 1, in_guide=True)
-        sys_grp = seed.make_group(name='TV Guide Channels', is_system=True,
-                                  recording=False, in_guide=False)
+        elsewhere = _missing_channel(self.account, 2)
         db.session.commit()
-        eligible, blocked_inuse, blocked_active = _missing_delete_candidates(
-            None, CFG, group_id=sys_grp.id)
-        self.assertEqual(eligible, [])
-        self.assertEqual([c.id for c in blocked_inuse], [ch.id])
+        for asked in (None, [ch.id, elsewhere.id]):
+            eligible, blocked_inuse, _active = _missing_delete_candidates(
+                None, CFG, channel_ids=asked, guide_check=True)
+            self.assertEqual(eligible, [])
+            self.assertEqual([c.id for c in blocked_inuse], [ch.id])
 
     def test_group_id_overrides_account_id(self):
         acct_b = seed.make_account(name='Acct B')

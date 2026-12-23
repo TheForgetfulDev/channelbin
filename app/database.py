@@ -3030,20 +3030,16 @@ class ChannelGroup(db.Model):
     resolve to the highest-scored recording-enabled member at record start and can fail
     over to other members mid-recording (app/watchdog.py).
 
-    There is one kind of group. A group used only for health checking is one whose
+    There is one kind of group (the TV Guide's own health check has none,
+    app/check_owner.py). A group used only for health checking is one whose
     members are all recording-disabled - a configuration, not a separate type, and not
-    a stored value either (DESIGN-channel-groups-model.md DECIDED 2, 4.4). Every stored
+    a stored value either (DESIGN-channel-groups-model.md DECIDED 2, 4.4). Every
     group carries exactly one OnDemandTestJob (`check`), minted with it and deleted with
     it (dev/changelog/1077)."""
     __tablename__ = 'channel_groups'
 
     id               = db.Column(db.Integer, primary_key=True)
     name             = db.Column(db.String(255), nullable=False)
-    # The pinned "TV Guide health check" system group: membership computed dynamically
-    # (in_guide + test_enabled) at run/display time, no stored membership rows, not
-    # deletable.
-    is_system        = db.Column(db.Boolean, nullable=False, default=False,
-                                 server_default=db.text('0'))
     #: Created by "Try it with example channels" (app/examples.py, dev/changelog/1281).
     #: A group holding a channel the user added is theirs by then: Delete the examples
     #: keeps it, clears this and says so on the group's timeline.
@@ -3999,11 +3995,11 @@ class OnDemandTestJob(db.Model):
 
     id                   = db.Column(db.Integer, primary_key=True)
     name                 = db.Column(db.String(512), nullable=False)
-    # The single pinned "TV Guide health check" system job: its channel list is resolved
-    # dynamically at run/display time via its is_system group - one channel per guide row
-    # plus one per group with no schedule of its own, minus any whose channel-wide
-    # test_enabled is off (channel_groups.system_check_targets, dev/changelog/752). It
-    # can't be deleted or have channels managed directly.
+    # True on one job, the TV Guide's own health check, which belongs to the guide and to no
+    # group or category (check_owner.OWNER_GUIDE). Its channels are worked out at run/display
+    # time - one per guide row plus one per group with no schedule of its own, minus any
+    # whose channel-wide test_enabled is off (channel_groups.guide_check_targets,
+    # dev/changelog/752). It is never deleted and its channels are never managed directly.
     is_system            = db.Column(db.Boolean, nullable=False, default=False,
                                      server_default=db.text('0'))
     # See OD_JOB_STATUS_* above - compare against those, never a retyped literal.
@@ -4033,17 +4029,17 @@ class OnDemandTestJob(db.Model):
     # "Skip next run" for a window job, which has no APScheduler job to modify_job.
     window_skip_until   = db.Column(db.DateTime)
     # Groups unification 3/4: the job's channel list IS its group's membership
-    # (channel_group_members, ordered by position). Nullable at the column level for
-    # SQLite ADD COLUMN; app-enforced NOT NULL after _m011's backfill. Exactly ONE job per
+    # (channel_group_members, ordered by position). NULL on the TV Guide's own check and on
+    # a category's. Exactly ONE job per
     # group, enforced by uq_on_demand_test_jobs_group below: a group's health check is a
     # schedule the group carries, never an object of its own, so it is minted with the
     # group (channel_groups.build_group_with_members) and dies with it (dev/changelog/1077).
     group_id             = db.Column(db.Integer, db.ForeignKey('channel_groups.id'))
     # The dynamic IPTV output category this check belongs to, in place of a group
     # (DESIGN-output-feed.md 17.8, dev/changelog/1871): exactly one of group_id and
-    # output_category_id is set, and one job per category, enforced by
+    # output_category_id is set (neither on the TV Guide's own check), and one job per category, enforced by
     # uq_on_demand_test_jobs_output_category below. Minted and deleted with the category by
-    # app/dynamic_categories.py. No reader branches on the two columns itself:
+    # app/dynamic_categories.py. No reader branches on the owner columns itself:
     # app/check_owner.py answers whose a job is and what it tests.
     output_category_id   = db.Column(db.Integer, db.ForeignKey('output_categories.id'))
     scheduler_job_id     = db.Column(db.String(255))            # APScheduler job ID if SCHEDULED
