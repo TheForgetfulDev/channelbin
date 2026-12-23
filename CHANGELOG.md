@@ -5,6 +5,71 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.66.0 - 2026-12-23
+
+An account's sync can wait its turn behind whatever is running, an end date can be set by hand for a provider that reports a wrong one or none, and the sports pages say which channel a game is taken from and why. Filtering on Search, a group's page and Recordings now works one way, through + Filter, and dialogs and menus stand out from the page in every theme.
+
+**Added**
+
+- When a sync is refused because something else is running, Wait, then sync puts it in line: it starts by itself once nothing is in the way, the account says it is queued and behind what, and it can be taken out again. The Jobs page's Run now has the same choice. (#369)
+- An account and each of its logins can be given an end date by hand, used in place of what the provider reports. The week's warning, the alerts and the pages read the date in force and show the provider's beside it. (#374)
+- A second login typed on the Logins card now has its own status and end date, read at each sync, and warns a week before it ends as an account does.
+- Each channel on a game's channel list and its check page says in one sentence how it got on the list and what put it in its place.
+- A league's Add categories dialog shows which accounts carry each category, offers categories named with a guide's name for the league (with Add name beside them), and can search every category on every account.
+- The Replacements page can remove the ticked channels from their groups.
+- A lineup category's page has Hide this category, which opens a new hide rule already filled in, and a Tags column showing what the playlist file says about each line.
+- Filters on a group's page can be saved and picked again.
+- Shift-click ticks or unticks every row between the last one ticked and this one, and what was ticked is still ticked after opening a channel and coming back.
+- The API's Test now can run on a chosen health check profile, and a channel's tests can be read back as JSON.
+
+**Changed**
+
+- Dialogs, phone sheets, menus, the side panel and the guide's popovers are drawn on a surface of their own that stands out from the page, worked out from each theme's colors.
+- On Search, + Filter and Filters open the same thing, and the counts under the search box open Filters at the option behind them. The menu under the search box has one Add a filter in place of its filter shortcuts, and more room for Search in.
+- A group's page narrows its list with + Filter alone: the Select button and the row of quick chips are gone, the tick box is always there, and its notices are shorter with their buttons on the right.
+- The Recordings list's row of chips is a Progress filter on + Filter, and a big number puts it on the bar as a chip.
+- A click on a tick box's cell ticks the row, and the logo beside it no longer opens the channel.
+- Home's header chip shows only when live updates have stopped for a few seconds. Home's default layout puts Watching now, Recordings, The last 14 days, Health check and Timeline in the main column and Accounts beside them.
+- On a league page and the Sports page, "Live on N channels" and a click on a game's row open Channel it would use. A game's check page shows one row per stream, opening to every account that carries it.
+- A recording of a game applies the league's recording quality where its channel is picked, the same way the IPTV output does, so Record, a rule and the game's pages agree on the channel.
+- A recording of a game ends no earlier than the latest end among the game's live listings, and says so.
+- A pay-per-view, event or team channel's failure in the 48 hours before its game, with the offline clip, no data or no answer, is kept on its history as "Not counted: before its game" and no longer lowers its health score. Earlier failures of this kind are marked at the upgrade.
+- The health checks before a game skip one ESPN says is postponed or canceled, or that TheSportsDB no longer lists. A league's page says when ESPN reports a game canceled.
+- Add selected to guide on Search adds the ticked channels not already there, asks first, and says how many it leaves alone.
+- The TV Guide's program panel closes on a click outside it.
+- A channel a lineup names is drawn under the lineup's name and logo on the recordings pages, the Dashboard, the Groups list and health check results too, and a Channels search sorts by the name and category shown.
+- A failed account sync or EPG source refresh says why in one plain sentence naming the host.
+- The Delete missing channels dialog links to the channels it would delete, as a search.
+- Logos the logo route fetches are kept while the logo cache is on, one file per address, and a failed fetch is not tried again for a day.
+
+**Fixed**
+
+- A login with its own host list kept sending new streams to the old host after the playlist moved to a new one. (#379)
+- A playlist-changed alert's title was cut off mid-sentence. (#383)
+- Adding a login that matches one already on the account read as if the username were taken, with no way forward. It now names the row and says what to do. (#381)
+- A dismissed "EPG source expires" alert came back within the hour. (#382)
+- A race the guide splits into two listings was not matched on those channels. (#138)
+- Cancel recording could delete a recording that had already started.
+- A request with a number such as 1e999 or Infinity crashed about twenty routes. It is now refused with a 400.
+- The TV Guide said nothing when its grid failed to load or a layout or saved search failed to save.
+- Home's timeline drew its hour ticks off the display timezone's hours.
+- The Logs page's live view split multi-line entries and stopped following the log after it rolled over.
+- One dropped status request ended the live preview's updates while the video played on.
+- A search whose total could not be counted showed no pager, so nothing past the first page could be reached.
+- The filename designer's day chips said "Tomorrow" for today in timezones far east of UTC.
+- Adding a racing league, and the auto-record rule form for one, said "games" where the sport says race or match.
+- A channel group with Recording off on every member could stand in for a game's channels, leaving its channel list, check and failover with fewer channels.
+- A group member with no guide could be taken for a game the group's other members did not show.
+- A game's listings dialog drew every channel of a big group at once and could hang the page.
+- A start marked live on two channels outvoted the real start marked live on a hundred.
+- Highlights and pre-match or post-match shows could match a live game.
+- Listings that shorten a race weekend's name, such as "Formula 1 : Las Vegas Practice 2", were only weak matches, so Record and rules did not take them.
+- A bowl game listed by its bowl's name alone was not matched.
+- When the guide got shorter, games past its new end still counted as carried.
+- Under "go by TheSportsDB", a block that opened early for the pregame had its end pushed later by the same amount.
+- The Programs page's facets and category filters slowed down once a lineup existed.
+- A channel only a lineup names was missing from a search showing hidden channels when its lines were hidden, and sorted out of place by category.
+
 ## 0.65.0 - 2026-12-22
 
 The last pages are in the new look, so the redesign is complete with this release. Get started, the sign-in page and the remaining phone lists are rebuilt, and the bar along the bottom of a phone now holds the pages you pick. There is still work to do to dial things in, and smaller fixes and adjustments across the pages will follow in later releases.
