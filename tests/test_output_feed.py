@@ -2875,7 +2875,7 @@ class HandMoveTests(_Relay):
         body = self._move(session)
         self.assertTrue(body['success'])
         self.assertEqual(body['moved_to'], 'Feed b')
-        self.assertIn('score adjustment of -100, so a channel group, a game or a recording tries it last',
+        self.assertIn('score adjustment of -100, so a merged channel, a game or a recording tries it last',
                       body['message'])
         self.assertEqual((body['moved'], body['kept'], body['warning']), (True, channel_avoids.KEPT_ADJUSTED, False))
         self.assertIsNotNone(old_proc.poll(), 'the channel it left is stopped')
@@ -3768,7 +3768,7 @@ class MixedModeRouteTests(_Relay):
         self.assertEqual(items['Plain']['plays']['how'], 'Straight from your IPTV provider')
         self.assertEqual(items['G']['plays']['how'], 'Through ChannelBin')
         html = unescape(self.client.get('/iptv-output').get_data(as_text=True))
-        self.assertIn('In mixed mode channel groups, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin', html)
+        self.assertIn('In mixed mode merged channels, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin', html)
         self.assertIn('Recordings leave alone', html)
         # How many play from each account through ChannelBin, under its name on the Overview.
         self.assertIn(' playing</span>', html)
@@ -3776,7 +3776,7 @@ class MixedModeRouteTests(_Relay):
         # A redirected tune-in is on IPTV Output's Activity tab, not Home (dev/changelog/1992).
         self.assertNotIn('sent to Plain', self.client.get('/').get_data(as_text=True))
         from app.readiness import Context, _check_output_feed
-        self.assertIn('groups and sports channels relayed through ChannelBin',
+        self.assertIn('merged channels and sports channels relayed through ChannelBin',
                       _check_output_feed(Context()).found)
 
 

@@ -208,7 +208,7 @@ class StripTests(unittest.TestCase):
                            'use Record again to reschedule it')
 
     def test_group_change_does_not_blame_the_user(self):
-        _html, strip = self._assert_names(CANCEL_GROUP_CHANGE, 'channel group',
+        _html, strip = self._assert_names(CANCEL_GROUP_CHANGE, 'merged channel',
                                           'use Record again to reschedule it')
         self.assertNotIn('you ', strip)
 

@@ -235,7 +235,7 @@
   <div class="card-head"><h2>{{ icon_tile('stats', 'teal') }}By account</h2>
     <div class="card-head-actions">{{ window_chips(s, 'acct-stats', tab) }}</div>
   </div>
-  <p class="card-note acst-scope">Recorded time, {% if s.show_output %}time streamed to IPTV players, {% endif %}stalls, failovers and health checks {% if s.window == 'all' %}across all time{% else %}in the last {{ s.window_label }}{% endif %}. The pies for guide and group shares are always current.</p>
+  <p class="card-note acst-scope">Recorded time, {% if s.show_output %}time streamed to IPTV players, {% endif %}stalls, failovers and health checks {% if s.window == 'all' %}across all time{% else %}in the last {{ s.window_label }}{% endif %}. The pies for guide and merged channel shares are always current.</p>
   {{ notice(s) }}
   <div class="toolbar list-bar pc-sortbar">
     <div class="list-bar-r">

@@ -75,10 +75,10 @@ class LayoutTests(_Base):
     def test_the_page_header_and_its_one_action(self):
         html = self._html()
         head = html[html.index('class="page-head"'):html.index('id="grp-stats"')]
-        self.assertIn('<h1>Channel groups</h1>', head)
-        self.assertIn('class="page-lede">Record from several channels as one', head)
+        self.assertIn('<h1>Merged channels</h1>', head)
+        self.assertIn('class="page-lede">Copies of one channel', head)
         self.assertEqual(1, head.count('btn-primary'))
-        self.assertIn('New group</button>', head)
+        self.assertIn('New merged channel</button>', head)
 
     def test_four_big_numbers(self):
         self._group(name='Checker')
@@ -86,9 +86,9 @@ class LayoutTests(_Base):
         html = self._html()
         stats = html[html.index('id="grp-stats"'):html.index('id="grp-card"')]
         self.assertEqual(4, stats.count('class="mtile'))
-        self.assertIn('<div class="m-k">Groups</div><div class="m-v">2</div>', stats)
+        self.assertIn('<div class="m-k">Merged channels</div><div class="m-v">2</div>', stats)
         self.assertIn('<div class="m-k">In the TV Guide</div><div class="m-v">1</div>', stats)
-        self.assertIn('<div class="m-k">Channels in groups</div><div class="m-v">2</div>', stats)
+        self.assertIn('<div class="m-k">Channels in them</div><div class="m-v">2</div>', stats)
 
     def test_one_card_with_its_list_bar_and_bands(self):
         self._group(name='Out one')
@@ -97,7 +97,7 @@ class LayoutTests(_Base):
         card = html[html.index('id="grp-card"'):html.index('window.GROUPS_CONFIG')]
         self.assertIn('class="card band-list"', html)
         self.assertIn('class="toolbar list-bar"', card)
-        self.assertIn('placeholder="Find a group or channel"', card)
+        self.assertIn('placeholder="Find by name or channel"', card)
         for quick in ('all', 'guide', 'attn', 'check'):
             self.assertIn(f'data-quick="{quick}"', card)
         self.assertIn('class="chip chip-add" data-menu', card)
@@ -321,7 +321,7 @@ class NumbersTests(_Base):
         db.session.commit()
         html = self._html()
         self.assertIn('data-check-only="0"', self._row(html, grp))
-        self.assertIn('<div class="m-s">0 only check their channels</div>', html)
+        self.assertIn('<div class="m-s">0 only tested, not recorded</div>', html)
 
     def test_two_accounts_of_one_name_are_two_accounts(self):
         other = seed.make_account(name=self.acc.name)

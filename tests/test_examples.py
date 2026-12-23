@@ -383,8 +383,8 @@ class DeleteTests(_Case):
         body = self.client.get('/api/examples/removal').get_json()
         text = ' '.join(body['lines'])
         self.assertIn(examples.ACCOUNT_NAME, text)
-        self.assertIn(f'The channel group "{examples.GROUP_NAME}"', text)
-        self.assertIn('Your group "News feeds" keeps its own channels', text)
+        self.assertIn(f'The merged channel "{examples.GROUP_NAME}"', text)
+        self.assertIn('Your merged channel "News feeds" keeps its own channels', text)
         self.assertIn('Recordings you made from example channels stay', text)
         self.assertEqual(body['blockers'], [])
 

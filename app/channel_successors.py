@@ -318,7 +318,7 @@ def _move_memberships(old, new, result):
             db.session.add(ChannelGroupEvent(
                 group_id=group.id, channel_id=new.id, event_type=GROUP_MEMBER_REPLACED,
                 detail=(f'{_who(old)} replaced by {_who(new)}. Both are the same channel, so '
-                        'its place and switches in the group did not change'),
+                        'its place and switches in the merged channel did not change'),
                 extra_data=json.dumps({
                     'old_channel_id': old.id, 'new_channel_id': new.id, 'merged': False,
                     'same_channel': True, 'surface': result['surface']})))
@@ -348,7 +348,7 @@ def _move_memberships(old, new, result):
             merged = True
         detail = f'{_who(old)} replaced by {_who(new)}'
         if merged:
-            detail += (f'. {new.name} was already in the group, so the two were merged and '
+            detail += (f'. {new.name} was already in the merged channel, so the two were merged and '
                        'any switch that was on for the old one is on for it')
         db.session.add(ChannelGroupEvent(
             group_id=group.id, channel_id=new.id, event_type=GROUP_MEMBER_REPLACED,
@@ -357,11 +357,11 @@ def _move_memberships(old, new, result):
                 'surface': result['surface']})))
         db.session.add(ChannelEvent(
             channel_id=old.id, event_type=CHANNEL_UNGROUPED,
-            detail=f'Removed from channel group "{group.name}" - replaced by {_who(new)}'))
+            detail=f'Removed from merged channel "{group.name}" - replaced by {_who(new)}'))
         if not merged:
             db.session.add(ChannelEvent(
                 channel_id=new.id, event_type=CHANNEL_GROUPED,
-                detail=f'Added to channel group "{group.name}" in place of {_who(old)}'))
+                detail=f'Added to merged channel "{group.name}" in place of {_who(old)}'))
         result['groups'].append({'id': group.id, 'name': group.name, 'merged': merged})
     db.session.flush()
     # The member rows moved under both channels' collections; read them again from the table.
@@ -377,7 +377,7 @@ def _move_memberships(old, new, result):
     after = _recording_enabled_counts(group_ids)
     emptied = [gid for gid in group_ids if before.get(gid, 0) and not after.get(gid, 0)]
     if emptied:
-        raise RuntimeError(f'A replacement left groups {emptied} with nothing switched on for '
+        raise RuntimeError(f'A replacement left merged channels {emptied} with nothing switched on for '
                            'recording; it only ever keeps or turns on switches')
 
 
@@ -749,7 +749,7 @@ def after_commit(results) -> None:
         try:
             evaluate_and_reconcile_group(group, streak_threshold=streak)
         except Exception:                               # noqa: BLE001 - never undoes the replacement
-            log.exception('Group %d: format re-evaluation after a replacement failed', gid)
+            log.exception('Merged channel %d: format re-evaluation after a replacement failed', gid)
     from . import output_feed
     for row_id in sorted(pip_rows):
         try:

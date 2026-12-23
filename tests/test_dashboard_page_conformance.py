@@ -194,7 +194,7 @@ class HomePageConformanceTests(unittest.TestCase):
         stays on /accounts."""
         card = _card(self.html, 'accounts')
         self.assertIn('Not tested yet', card)
-        for label in ('In your groups', 'Recording in groups', 'Guide rows', 'With EPG'):
+        for label in ('In your merged channels', 'Recording in merged channels', 'Guide rows', 'With EPG'):
             self.assertNotIn(label, card)
 
     def test_the_account_row_names_its_channels_and_how_many_are_hidden(self):

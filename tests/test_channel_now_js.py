@@ -54,7 +54,7 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn('The league page counts 15 channels carrying this game. 1 channel that lists it is left out',
                       m['text'])
         self.assertEqual([b['text'] for b in m['buttons']],
-                         ['Close', 'Make a channel group...', 'Run a health check...'])
+                         ['Close', 'Make a channel collection...', 'Run a health check...'])
 
     def test_details_opens_closed_and_stays_open_through_a_redraw(self):
         """The list redraws every few seconds while a check runs; Details stays as the person left it
@@ -92,7 +92,7 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertEqual(s['rows'], ['count', 'accounts', 'max'])
         self.assertIn('13 channels carrying it can be checked, on 2 accounts. 1 other is left out', s['text'])
         self.assertIn('The league page counts 14 channels carrying this game. 1 more channel comes from your '
-                      'channel groups', s['text'])
+                      'merged channels', s['text'])
         self.assertIn("Every check counts toward the channel's health score", s['text'])
         self.assertIn('Watches each channel for30s default', s['readout'])
         self.assertIn('It makes up to 6 checks: about 3 minutes of watching and pauses, more with connecting. '
@@ -124,16 +124,16 @@ class GameChannelsScriptTests(unittest.TestCase):
 
     def test_two_answers_mark_two_rows_and_name_the_group(self):
         m = self.obs['two']['modal']
-        self.assertIn('of the group Locals', m['first'])
+        self.assertIn('of the merged channel Locals', m['first'])
         self.assertIn('A recording would start here', m['first'])
         self.assertIn('Plays Local 22', m['text'])
-        self.assertIn('A recording of a group picks its channel as it starts.', m['text'])
+        self.assertIn('A recording of a merged channel picks its channel as it starts.', m['text'])
 
     def test_the_quality_line_names_each_side_and_a_passed_over_channel_says_why(self):
         """The league's recording and IPTV output quality (dev/changelog/1807, mockup 69)."""
         m = self.obs['two']['modal']
         self.assertIn('Recording 1920x1080 @ 60 (Highest resolution). IPTV output Healthiest channel.', m['text'])
-        self.assertIn("Set on NFL's game time settings card; a channel group follows its own format setting.", m['text'])
+        self.assertIn("Set on NFL's game time settings card; a merged channel follows its own format setting.", m['text'])
         self.assertIn('Recording passes over: another format', m['text'])
         self.assertIn('this channel measured 1280x720 @ 60', m['html'])
         self.assertNotIn('Recording passes over', m['first'], 'the group channel is not marked')
@@ -166,7 +166,7 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn('not in your guide yet', m['text'])
         self.assertEqual(m['buttons'][2], {'text': 'Run a health check...', 'disabled': True})
         # Nothing listed is nothing to make a group of either (dev/changelog/1839).
-        self.assertEqual(m['buttons'][1], {'text': 'Make a channel group...', 'disabled': True})
+        self.assertEqual(m['buttons'][1], {'text': 'Make a channel collection...', 'disabled': True})
 
     def test_a_refusal_is_said(self):
         m = self.obs['gone']['modal']

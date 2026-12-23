@@ -24,7 +24,7 @@
   const byId = (id) => document.getElementById(id);
   const ch = (id) => P.channels[String(id)];
   const acct = (id) => P.accounts[String(id)] || { name: 'a deleted account', color: '' };
-  const groupName = (gid) => P.groups[String(gid)] || 'Group';
+  const groupName = (gid) => P.groups[String(gid)] || 'Merged channel';
   const at = (iso) => (iso ? new Date(iso.endsWith('Z') ? iso : `${iso}Z`) : null);
   const day = (iso) => (iso ? fmtDateTz(at(iso), { month: 'short', day: 'numeric' }) : '-');
   const when = (iso) => (iso ? `${tzDayLabel(at(iso))} ${fmtDateTz(at(iso), { hour: 'numeric', minute: '2-digit' })}` : 'never');
@@ -116,7 +116,7 @@
     const pick = pickOf(row);
     if (!pick) return '<span class="text-faint small">After you choose</span>';
     const n = row.groups.length;
-    let h = `<div class="small">${n ? `${escHtml(counted(n, 'group'))}, same place and switches` : 'Its own guide row'}</div>`;
+    let h = `<div class="small">${n ? `${escHtml(counted(n, 'merged channel'))}, same place and switches` : 'Its own guide row'}</div>`;
     if (!pick.carry) {
       return `${h}<div class="text-faint small">What the accept finds to bring over</div>`;
     }
@@ -166,9 +166,9 @@
       cell: (r) => { const old = ch(r.old_id);
         return `${chLink(old)} ${scorePill(old)}
           <div class="text-faint small">Last listed ${escHtml(day(old.last_seen))} &middot; stream id <code>${escHtml(old.psid || '-')}</code></div>
-          ${fact('Account', accountCell(r))}${fact('In groups', groupChips(r) || '-')}${fact('Brings over', carriesCell(r))}`; } },
+          ${fact('Account', accountCell(r))}${fact('In merged channels', groupChips(r) || '-')}${fact('Brings over', carriesCell(r))}`; } },
     { k: 'acct', label: 'Account', sort: (r) => acct(ch(r.old_id).account_id).name, cell: accountCell },
-    { k: 'groups', label: 'In groups', sort: (r) => r.groups.length, start: -1, up: 'fewest first', down: 'most first',
+    { k: 'groups', label: 'In merged channels', sort: (r) => r.groups.length, start: -1, up: 'fewest first', down: 'most first',
       cell: groupChips },
     { k: 'new', label: 'Replace with', cls: 'pc-chips', sort: (r) => proposed(r),
       cell: (r) => `<div class="rs-newcell">${matchCell(r)}</div>` },
@@ -186,7 +186,7 @@
       values: () => [...new Set(rows.map((r) => ch(r.old_id).account_id))]
         .map((id) => ({ v: String(id), label: acct(id).name })),
       match: (r, v) => String(ch(r.old_id).account_id) === v },
-    { k: 'group', label: 'Group',
+    { k: 'group', label: 'Merged channel',
       values: () => [...new Set(rows.flatMap((r) => r.groups))]
         .sort((a, b) => groupName(a).localeCompare(groupName(b)))
         .map((g) => ({ v: String(g), label: groupName(g) })),
@@ -197,7 +197,7 @@
   function paintStats(list) {
     const n = (st) => list.filter((r) => rowState(r) === st).length;
     const groups = new Set(list.flatMap((r) => r.groups));
-    byId('rs-stats').textContent = `${nf(n('one'))} ready · ${nf(n('several'))} need a choice · ${nf(n('none'))} no match · in ${counted(groups.size, 'group')}`;
+    byId('rs-stats').textContent = `${nf(n('one'))} ready · ${nf(n('several'))} need a choice · ${nf(n('none'))} no match · in ${counted(groups.size, 'merged channel')}`;
     byId('rs-count').textContent = nf(rows.length);
   }
 
@@ -278,8 +278,8 @@
     const passedOver = picked.length - inGroups.length;
     if (!inGroups.length) {
       showToast(noMatch.length
-        ? 'None of the ticked No match channels is in a group; each is its own TV Guide row.'
-        : 'Remove from group is for the No match channels; the ticked ones have a replacement to accept or choose.',
+        ? 'None of the ticked No match channels is in a merged channel; each is its own TV Guide row.'
+        : 'Remove from merged channel is for the No match channels; the ticked ones have a replacement to accept or choose.',
       { type: 'warning' });
       return;
     }
@@ -289,14 +289,14 @@
       byGroup.get(g).push(r.old_id);
     }));
     const ok = await confirmModal({
-      title: 'Remove from group',
-      message: `${counted(inGroups.length, 'channel')} will leave ${byGroup.size === 1 ? `"${groupName([...byGroup.keys()][0])}"` : counted(byGroup.size, 'group')}.`,
-      consequence: 'Each stays in your channel list; once it is in no group, Delete missing channels on Search can delete it.'
+      title: 'Remove from merged channel',
+      message: `${counted(inGroups.length, 'channel')} will leave ${byGroup.size === 1 ? `"${groupName([...byGroup.keys()][0])}"` : counted(byGroup.size, 'merged channel')}.`,
+      consequence: 'Each stays in your channel list; once it is in no merged channel, Delete missing channels on Search can delete it.'
         + (passedOver ? ` ${counted(passedOver, 'other ticked channel')} ${passedOver === 1 ? 'is' : 'are'} left as ${passedOver === 1 ? 'it is' : 'they are'}.` : ''),
-      confirmLabel: 'Remove from group',
+      confirmLabel: 'Remove from merged channel',
     });
     if (!ok) return;
-    if (byGroup.size > 1) showToast(`Removing from ${counted(byGroup.size, 'group')}...`, { durationMs: 600000 });
+    if (byGroup.size > 1) showToast(`Removing from ${counted(byGroup.size, 'merged channel')}...`, { durationMs: 600000 });
     const left = new Map();      // old id -> groups it is still in
     const refused = [];
     for (const [gid, ids] of byGroup) {
@@ -315,7 +315,7 @@
             consequence: ask.in_guide
               ? `It leaves the TV Guide${ask.scheduled_count ? ` and ${counted(ask.scheduled_count, 'scheduled recording')} ${ask.scheduled_count === 1 ? 'is' : 'are'} cancelled` : ''}.`
               : '',
-            confirmLabel: 'Remove from group',
+            confirmLabel: 'Remove from merged channel',
             danger: true,
           });
           if (sure) {
@@ -348,7 +348,7 @@
     if (refused.length) {
       showToast(`Removed ${counted(gone.size, 'channel')}${also}. Not done: ${refused.join('; ')}.`, { type: 'warning', durationMs: 15000 });
     } else {
-      showToast(`Removed ${counted(gone.size, 'channel')} from ${counted(byGroup.size, 'group')}${also}.`,
+      showToast(`Removed ${counted(gone.size, 'channel')} from ${counted(byGroup.size, 'merged channel')}${also}.`,
         { type: passedOver ? 'warning' : 'success', durationMs: passedOver ? 12000 : 5000 });
     }
   }
@@ -406,7 +406,7 @@
   // Every row was accepted: the page says so, as the server's render does when none waits.
   function redraw() {
     if (rows.length) { refresh(); return; }
-    byId('rs-main').innerHTML = `<section class="card"><div class="empty-state">${iconTile('ok', 'green')}<b>Nothing to replace</b><span>Every channel in your groups was in its account's last sync.</span></div></section>`;
+    byId('rs-main').innerHTML = `<section class="card"><div class="empty-state">${iconTile('ok', 'green')}<b>Nothing to replace</b><span>Every channel in your merged channels was in its account's last sync.</span></div></section>`;
   }
 
   byId('rs-main').addEventListener('click', (e) => {
@@ -442,7 +442,7 @@
     filters: boot.group && rows.some((r) => r.groups.includes(boot.group)) ? [['group', String(boot.group)]] : [],
     search: { hint: 'Find a channel', text: (r) => `${ch(r.old_id).name} ${proposed(r) || ''}` },
     select: { noun: 'channel', acts: [{ act: 'accept', label: 'Accept selected', cls: 'btn-primary' },
-      { act: 'remove', label: 'Remove from group' }] },
+      { act: 'remove', label: 'Remove from merged channel' }] },
     onAct: (act, picked) => {
       if (act === 'accept') acceptSelected(picked);
       else if (act === 'remove') removeSelected(picked);

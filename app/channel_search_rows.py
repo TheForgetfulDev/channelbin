@@ -358,21 +358,21 @@ def _streams(rows, state, ctx) -> dict:
 #: two widths word everything else differently (DESIGN-group-search-rows.md §5.2: the action
 #: set and the empty cells fall out of the row by subtraction, and each one says why).
 GROUP_NO_VALUE = {
-    'account': 'A group has no account of its own - its members can come from different '
+    'account': 'A merged channel has no account of its own - its channels can come from different '
                'providers.',
-    'category': "A group has no category of its own - its members come from different "
+    'category': "A merged channel has no category of its own - its channels come from different "
                 "provider categories.",
-    'sid': 'A group has no stream of its own. Each member has one, and which of them serves '
+    'sid': 'A merged channel has no stream of its own. Each channel has one, and which of them serves '
            'a recording is decided at record start.',
-    'tvg': 'A group has no EPG id of its own - its listings are its members\'.',
-    'url': 'A group has no stream URL of its own. Each member has one, and which of them '
+    'tvg': 'A merged channel has no EPG id of its own - its listings are its channels\'.',
+    'url': 'A merged channel has no stream URL of its own. Each channel has one, and which of them '
            'serves a recording is decided at record start.',
-    'groups': 'A group is not a member of a group.',
+    'groups': 'A merged channel cannot be in another merged channel.',
     # No `status` entry: the Status COLUMN is gone from both grains (dev/changelog/860), and
     # its badges are drawn from the row itself rather than from a track a group row would
     # have to fill. A group carries none of them, which is now simply an empty badge line.
-    'tags': 'Tags are matched against a channel name and what it is airing. A group carries '
-            "its members'.",
+    'tags': 'Tags are matched against a channel name and what it is airing. A merged channel carries '
+            "its channels'.",
 }
 
 

@@ -248,7 +248,7 @@ def question(account: Account, provider_name: str, homes) -> dict:
                  f'curated list and not a subscription of its own. It becomes a lineup of '
                  f'{provider_name} with its {counted(channels, "channel")}, and the account is '
                  'removed.'),
-        'detail': ('Your groups, recordings, rules, guide and health history are kept. It '
+        'detail': ('Your merged channels, recordings, rules, guide and health history are kept. It '
                    'cannot be turned back into an account.'),
     }
 
@@ -1037,10 +1037,10 @@ def _report_lines(conv: LineupConversion, after: dict) -> list:
         names = _channel_names({pc for _g, pc, _r in stuck})
         recording = sum(1 for _g, _pc, r in stuck if r)
         out.append(_line(
-            f'{counted(len(stuck), "channel")} in your groups {plural(len(stuck), "is", "are")} on '
+            f'{counted(len(stuck), "channel")} in your merged channels {plural(len(stuck), "is", "are")} on '
             f'none of your accounts now'
             + (f', {recording:,} with Recording on' if recording else '')
-            + f'. {plural(len(stuck), "It stays in its group", "They stay in their groups")} and '
+            + f'. {plural(len(stuck), "It stays in its merged channel", "They stay in their merged channels")} and '
             'cannot be used until an account lists '
             + plural(len(stuck), 'it', 'them') + ' again.',
             [f'{g}: {names.get(pc, "")}' for g, pc, _r in stuck]))

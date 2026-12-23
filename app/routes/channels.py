@@ -928,7 +928,7 @@ CHANNEL_OVERVIEW_SECTIONS = ('health', 'whatson', 'games', 'inguide', 'setsum', 
 CHANNEL_OVERVIEW_COLS = {'health': 'main', 'whatson': 'main', 'games': 'main',
                          'inguide': 'side', 'setsum': 'side', 'recent': 'side'}
 CHANNEL_OVERVIEW_NAMES = {'health': 'Health and latest test', 'whatson': "What's on",
-                          'games': 'Kept off games', 'inguide': 'In the guide and your groups',
+                          'games': 'Kept off games', 'inguide': 'In the guide and your merged channels',
                           'setsum': 'Settings', 'recent': 'Recent activity'}
 CHANNEL_OVERVIEW_LAYOUT_PREF = 'channel_overview_layout'
 #: The one-page layout Overview replaces, one for every device, and the Overview card each old
@@ -1905,7 +1905,7 @@ def _refusal_reason(requested, eligible, blocked_inuse, blocked_active):
     if n_inuse >= n_gone:
         return (f'{subject} can be deleted - '
                 + ('it is' if one else 'they are')
-                + ' in the TV Guide or in a channel group. Remove '
+                + ' in the TV Guide or in a merged channel. Remove '
                 + ('it' if one else 'them') + ' from there first.')
     return (f'{subject} can be deleted - '
             + ('it is' if one else 'they are')

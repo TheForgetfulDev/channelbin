@@ -111,7 +111,7 @@ Sync cancelled before it finished.
       {%- if hs and hs.tested %}<span>hosts: {{ hs.answering }} of {{ hs.tested }} answer{{ 's' if hs.answering == 1 }}</span>{% endif -%}
     </div></div>
     <div class="row-note ac-facts"><div class="ac-facts-in">{{ st.row_compact(cur, v.stats, v.bands) }}
-      {%- if full %}<span class="tip-plain" data-tip="{{ v.stats.tips.in_group }}">{{ '{:,}'.format(cur.in_group or 0) }} in your groups</span>{% endif -%}
+      {%- if full %}<span class="tip-plain" data-tip="{{ v.stats.tips.in_group }}">{{ '{:,}'.format(cur.in_group or 0) }} in your merged channels</span>{% endif -%}
       {%- if full and v.becoming.get(acc.id) %}<span data-becoming-lineup>{{ v.becoming[acc.id] }}</span>{% endif -%}
     </div></div>
   </div>

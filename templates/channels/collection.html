@@ -26,7 +26,7 @@
   <span class="menu-wrap"><button class="btn btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
     <div class="menu pop-left">
       <button class="menu-item" data-act="rename">Rename</button>
-      <button class="menu-item" data-act="add-group">Add a channel group...</button>
+      <button class="menu-item" data-act="add-group">Add a merged channel...</button>
       <button class="menu-item" data-act="delete-date">{{ 'Change its delete date' if c.delete_at else 'Set a delete date' }}</button>
       <div class="sep"></div>
       <button class="menu-item danger" data-act="delete">Delete channel collection</button>
@@ -158,9 +158,9 @@
             {%- for v in ln['values'] %}{% if not loop.first %} or {% endif %}{{ v.text }}{% if v.gone %} <span class="gone">(no longer exists)</span>{% endif %}{% endfor -%}
           </span></div>
           {% endfor %}
-          <div class="srow"><span class="sk">Channel groups</span><span class="sv">
-            {%- if fills.shows_members %}<span class="tip-plain" data-tip="Its search has &quot;Show group members as their own rows&quot; on, so a channel in a group is listed by itself.">Only the ones you add</span>
-            {%- else %}<span class="tip-plain" data-tip="A channel in a group that has no TV Guide row of its own is listed as its group, and checked through the channel the group would play from. Its search has &quot;Show group members as their own rows&quot; off.">Listed as one channel each</span>{% endif -%}
+          <div class="srow"><span class="sk">Merged channels</span><span class="sv">
+            {%- if fills.shows_members %}<span class="tip-plain" data-tip="Its search has &quot;Show a merged channel's channels as their own rows&quot; on, so a channel in a merged channel is listed by itself.">Only the ones you add</span>
+            {%- else %}<span class="tip-plain" data-tip="A channel in a merged channel that has no TV Guide row of its own is listed as that merged channel, and checked through the channel it would play from. Its search has &quot;Show a merged channel's channels as their own rows&quot; off.">Listed as one channel each</span>{% endif -%}
           </span></div>
           {% else %}
           <div class="srow"><span class="sk">Search</span><span class="sv"><span class="gone">Its search can no longer be read</span></span></div>
@@ -168,7 +168,7 @@
           {% else %}
           <div class="srow"><span class="sk">Search</span><span class="sv">None. It holds only what you add by hand.</span></div>
           {% endif %}
-          <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if counts.by_hand %}{{ counts.by_hand }} added. {% else %}None. {% endif %}A channel or a channel group you add stays whatever the search finds.</span></div>
+          <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if counts.by_hand %}{{ counts.by_hand }} added. {% else %}None. {% endif %}A channel or a merged channel you add stays whatever the search finds.</span></div>
           <div class="srow"><span class="sk">Left out by hand</span><span class="sv">{% if counts.left_out %}{{ counts.left_out }}. {% else %}None. {% endif %}Leave one out from its row's menu and it stays out.</span></div>
         </div>
         <p class="card-note">
@@ -211,7 +211,7 @@
         </div>
         <p class="card-note">
           {%- if s.mode == 'manual' %}It has no schedule, so it runs only when you press Test now.
-          {%- elif e.window %}It runs in the maintenance window ({{ e.window.label }}), after every channel group's check, and takes what the night has left.
+          {%- elif e.window %}It runs in the maintenance window ({{ e.window.label }}), after every merged channel's check, and takes what the night has left.
             {%- if e.window.others %} The window's other checks take {{ e.window.others }} on their busiest night{% if e.window.left %}, which leaves {{ e.window.left }}{% endif %}.{% endif %}
             {%- if e.window.nights is none %} Those checks fill the window, so this one does not get a turn: widen the window in Settings, or give this check a time of its own.
             {%- elif e.window.nights > 1 %} A full pass takes about {{ e.window.nights }} nights. Each night starts with the channels checked longest ago, so none is skipped.

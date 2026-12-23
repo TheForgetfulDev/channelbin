@@ -29,7 +29,7 @@
     and which is a replay.</p>
     <p>This page lists every event this week in the leagues you follow, soonest first, with where each
     one is on in your guide. Record an event from its row, or open its menu for its listings, the
-    channel a recording would use, a health check of its channels and a channel group made from them.
+    channel a recording would use, a health check of its channels and a channel collection made from them.
     Follow a league, or a specific team in it, and the list of leagues opens each league's own page:
     its settings, how your guide is matched, and what ChannelBin last asked TheSportsDB for. A
     listing that is wrong can be removed from its event, saying why and how far, and it stops
@@ -278,10 +278,8 @@ const GUIDE_CONFIG = {
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
-{# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
-<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+{# For the list of channels in Make a channel collection (dev/changelog/2266). #}
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
-<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>

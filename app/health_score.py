@@ -853,7 +853,7 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
         quality, quality_breakdown = score_recording_metrics_quality(
             downtime, restarts, duration, cfg)
         quality_breakdown['member_share'] = {
-            'reason': 'stall-rate demotion - departing member share only',
+            'reason': 'stall-rate demotion - departing channel share only',
             'downtime_seconds': round(downtime), 'restarts': restarts,
             'duration_seconds': round(duration),
         }
@@ -866,8 +866,8 @@ def apply_stall_demotion_health_observation(app, channel_id: int, recording_id: 
             score_note = f'score set to {new_score:.0f}'
         else:
             score_note = f'health score {blend_breakdown["old_score"]:.0f} -> {new_score:.0f}'
-        detail = (f'Kept stalling during a recording ({reason}) - moved to another group '
-                  f'member and demoted for the rest of that recording. Scored {quality}/100 '
+        detail = (f'Kept stalling during a recording ({reason}) - moved to another channel '
+                  f'of the merged channel and demoted for the rest of that recording. Scored {quality}/100 '
                   f'on its own share: {downtime:.0f}s lost and {restarts} restarts over '
                   f'{duration / 60:.0f} min - {score_note}')
         db.session.add(ChannelEvent(
@@ -929,7 +929,7 @@ def _final_member_success_quality(recording, cfg: dict) -> Tuple[int, dict]:
     quality, breakdown = score_recording_metrics_quality(downtime, restarts, duration, cfg,
                                                          reconnect_count=reconnects)
     breakdown['member_share'] = {
-        'reason': 'group failover - final member share only',
+        'reason': 'merged channel failover - final channel share only',
         'downtime_seconds': round(downtime), 'restarts': restarts, 'reconnects': reconnects,
         'duration_seconds': round(duration),
     }
@@ -1287,7 +1287,7 @@ def _apply_failing_alert(rec, name: str, reason: Optional[str], source: str, is_
         return
     if has_open_alert('RECORDING_CHANNEL_FAILING', source):
         return
-    label = 'Group' if is_group else 'Channel'
+    label = 'Merged channel' if is_group else 'Channel'
     create_alert(
         'RECORDING_CHANNEL_FAILING',
         f'Scheduled recording channel failing: {rec.name}',
@@ -1323,7 +1323,7 @@ def _group_failing_reason(group, cfg) -> Optional[str]:
     latest_by_channel = latest_tests_by_channel([ch.id for ch in members])
     best = pick_best_member(members, latest_by_channel, streak_threshold=streak_threshold)
     if best is None:
-        return 'no active channel available in the group'
+        return 'no active channel available in the merged channel'
     return channel_failing_reason(None, best, cfg)
 
 

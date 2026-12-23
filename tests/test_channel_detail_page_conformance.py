@@ -304,7 +304,7 @@ class OverviewTests(_Page):
 
     def test_in_the_guide_card_names_the_state_and_offers_both_doors(self):
         card = _between(self.page(), 'id="cd-inguide"', '</section>')
-        self.assertIn('Not in the TV Guide: no row of its own and no group that shows it.', card)
+        self.assertIn('Not in the TV Guide: no row of its own and no merged channel that shows it.', card)
         self.assertIn('form="cd-guide-form"', card)
         self.assertIn('>Add to Guide<', card)
         self.assertIn('data-act="add-group"', card)

@@ -54,7 +54,7 @@ const answer = (status, ready, reason, rebuilding = false) => ({
   success: true,
   rebuilding,
   indexes: [
-    ixRow('channels', 'Channels (names, groups, EPG titles)', status, ready, reason),
+    ixRow('channels', 'Channels (names, categories, EPG IDs)', status, ready, reason),
     ixRow('programs', 'Programs (upcoming, each once per channel)', status, ready, reason),
   ],
 });

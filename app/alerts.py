@@ -202,33 +202,33 @@ ALERT_TYPES = {
     'HEALTH_SCORES_REPAIRED': {
         'label': 'Channel health scores recomputed', 'severity': 'INFO',
         'desc': 'ChannelBin fixed health scores that had counted something twice.'},
-    'GROUP_FORMAT_MISMATCH': {'label': 'Channel group format mismatch', 'severity': 'WARN'},
+    'GROUP_FORMAT_MISMATCH': {'label': 'Merged channel format mismatch', 'severity': 'WARN'},
     # Retired along with GROUP_FORMAT_MISMATCH above: a group whose lock leaves nothing
     # eligible says so on the group page's own override banner, and the recording made under
     # that override carries a RECORDING_FORMAT_OVERRIDE event that survives onto the artifact
     # - which is the disclosure that actually matters six weeks later.
-    'GROUP_NO_ELIGIBLE_MEMBER': {'label': 'Channel group has no eligible member', 'severity': 'WARN'},
+    'GROUP_NO_ELIGIBLE_MEMBER': {'label': 'Merged channel has no eligible channel', 'severity': 'WARN'},
     # A group sitting in the TV Guide with nothing switched on for recording, reached
     # without a human to confirm it (DESIGN-channel-groups-model.md 15, breach path 3).
     # ERROR rather than WARN, and deliberately louder than GROUP_NO_ELIGIBLE_MEMBER above:
     # that one is a group that can still record, badly. This one cannot produce a file at
     # all, and the row will go on looking normal in the guide until somebody fixes it.
     'GROUP_GUIDE_NO_RECORDING_MEMBER': {
-        'label': 'Channel group in guide has no recording member', 'severity': 'ERROR',
+        'label': 'Merged channel in guide has no recording channel', 'severity': 'ERROR',
         'self_clearing': True,
-        'desc': 'A group in the guide has no channel set to record, so it cannot record.'},
+        'desc': 'A merged channel in the guide has no channel set to record, so it cannot record.'},
     # A group's delete date came, and a recording scheduled from it kept the group: deleting it
     # would have cancelled that recording, which only a person decides
     # (app/channel_groups.py::delete_due_groups, dev/changelog/1839). It stays kept until the
     # person acts, so it is taken down by a change of the date and by the group's delete.
     'GROUP_DELETE_HELD': {
-        'label': 'Channel group kept for a scheduled recording', 'severity': 'WARN',
+        'label': 'Merged channel kept for a scheduled recording', 'severity': 'WARN',
         'self_clearing': True,
-        'desc': "A group's delete date came, but a scheduled recording still needs it."},
+        'desc': "A merged channel's delete date came, but a scheduled recording still needs it."},
     'GROUP_DELETE_FAILED': {
-        'label': 'Channel group delete failed', 'severity': 'WARN',
-        'desc': 'A group could not be deleted on its delete date.'},
-    'RECORDING_FORMAT_OVERRIDE': {'label': 'Recording started off the group format', 'severity': 'WARN'},
+        'label': 'Merged channel delete failed', 'severity': 'WARN',
+        'desc': 'A merged channel could not be deleted on its delete date.'},
+    'RECORDING_FORMAT_OVERRIDE': {'label': 'Recording started off the merged channel format', 'severity': 'WARN'},
     # A recording that actually changed format part-way through. Distinct from the override
     # above, which is about where a recording STARTED: this one is about the finished file
     # having two formats in it, since the container header advertises only the first

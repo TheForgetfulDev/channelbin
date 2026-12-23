@@ -11,7 +11,7 @@
 (() => {
   const BOOT = readBootJson('pip-boot', { boxes: {}, corners: {}, sizes: {}, name_max: 40, query_max: 80 });
   const TITLES = { main: 'Big picture', inset: 'Small picture' };
-  const TABS = [['game', 'A game'], ['channel', 'A channel or group'], ['search', 'A search']];
+  const TABS = [['game', 'A game'], ['channel', 'A channel or merged channel'], ['search', 'A search']];
   const DAYS = [['all', 'Any day'], ['now', 'On now'], ['today', 'Today'], ['tomorrow', 'Tomorrow'],
     ['week', 'Next 7 days'], ['later', 'Later']];
   // The most rows a picker draws at once; a search narrows the rest.

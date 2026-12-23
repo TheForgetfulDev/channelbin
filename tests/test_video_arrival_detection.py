@@ -418,7 +418,7 @@ class WatchdogVideoArrivalTests(unittest.TestCase):
         self.assertEqual(self.launched, [1])
         self.assertTrue(self.failover.called)
         self.assertTrue(self.failover.call_args.kwargs.get('demote'))
-        self.assertIn('moved to another member of its group',
+        self.assertIn('moved to another channel of its merged channel',
                       self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
         self.assertEqual(self._events(STALL_DETECTED), [])
 
@@ -442,7 +442,7 @@ class WatchdogVideoArrivalTests(unittest.TestCase):
                         seconds=4)
         self.assertIsNone(seg.ended_at)
         self.assertEqual(self.launched, [])
-        self.assertIn('no other member of its group could take it',
+        self.assertIn('no other channel of its merged channel could take it',
                       self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
 
     def test_a_declared_video_track_that_never_carries_a_frame_is_not_video_stopping(self):

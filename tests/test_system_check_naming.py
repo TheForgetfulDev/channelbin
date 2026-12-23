@@ -111,7 +111,7 @@ class GroupsListTests(unittest.TestCase):
 
     def test_no_groups_of_your_own_shows_the_empty_state_and_counts_zero(self):
         body = self._body()
-        self.assertIn('<div class="m-k">Groups</div><div class="m-v">0</div>', body)
+        self.assertIn('<div class="m-k">Merged channels</div><div class="m-v">0</div>', body)
         self.assertRegex(body, r'id="grp-empty">')
 
     def test_one_group_of_your_own_hides_the_empty_state(self):
@@ -119,7 +119,7 @@ class GroupsListTests(unittest.TestCase):
         seed.make_group(name='Fox', members=[ch])
         db.session.commit()
         body = self._body()
-        self.assertIn('<div class="m-k">Groups</div><div class="m-v">1</div>', body)
+        self.assertIn('<div class="m-k">Merged channels</div><div class="m-v">1</div>', body)
         self.assertRegex(body, r'id="grp-empty" hidden>')
 
 
@@ -142,7 +142,7 @@ class OtherSurfacesTests(unittest.TestCase):
 
     def test_dashboard_names_the_guide_check_instead_of_sending_the_user_to_start_one(self):
         body = self.t.client.get('/').get_data(as_text=True)
-        self.assertNotIn('Start one from Channel Groups', body)
+        self.assertNotIn('Start one from Merged channels', body)
         self.assertRegex(body, r'&#34;TV Guide health check&#34; (tests the channels in your '
                                r'TV Guide|has no schedule)')
 
@@ -153,8 +153,8 @@ class OtherSurfacesTests(unittest.TestCase):
             guide_groups = 0
         result = _check_guide_groups(Ctx())
         found = str(result)
-        self.assertNotIn('None of your channel groups', found)
-        self.assertIn('No channel group of yours is a guide row yet', found)
+        self.assertNotIn('None of your merged channels', found)
+        self.assertIn('No merged channel of yours is a guide row yet', found)
 
     def test_zero_profiles_says_that_is_normal(self):
         body = self.t.client.get('/health-check-profiles').get_data(as_text=True)

@@ -44,7 +44,7 @@
 {% macro event_row(g, one, lg=none) -%}
 {%- set cn_why = '' if g.guide.open else g.guide.text ~ ', so there is no channel to show.' %}
 {%- set gk_why = '' if g.guide.open else g.guide.text ~ ', so there are no channels to check yet.' %}
-{%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a group.' %}
+{%- set mg_why = '' if g.guide.carrying else 'Nothing carries this ' ~ one ~ ' live, so there are no channels to put in a channel collection.' %}
 <div class="band-row ev-row{{ ' ev-out' if g.folds else '' }}{{ ' ev-opens' if g.guide.opens_pick and not cn_why else '' }}" data-event="{{ g.id }}">
   <div class="row-lead ev-when">
     {%- if g.time %}<span class="ev-time">{{ g.time }}</span>{% else %}<span class="ev-notime">Time not listed</span>{% endif %}
@@ -84,7 +84,7 @@
       <button class="menu-item{{ ' disabled' if cn_why else '' }}" data-act="channel-now" data-event="{{ g.id }}"{% if cn_why %} aria-disabled="true" data-why="{{ cn_why }}"{% endif %}>Channel it would use</button>
       <button class="menu-item{{ ' disabled' if gk_why else '' }}" data-act="game-check" data-event="{{ g.id }}"{% if gk_why %} aria-disabled="true" data-why="{{ gk_why }}"{% endif %}>Run a health check&hellip;</button>
       <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=g.id) }}">Health check results {{ icon('forward') }}</a>
-      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ g.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group&hellip;</button>
+      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-collection" data-event="{{ g.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel collection&hellip;</button>
       {% if g.live %}{% set lv = g.live %}<button class="menu-item tip-plain" data-act="live-now" data-event="{{ lv.event }}" data-on="{{ 1 if lv.on else 0 }}" data-message="{{ lv.message }}" data-channels="{{ lv.channels | tojson | forceescape }}"{% if lv.why %} data-why="{{ lv.why }}"{% endif %} data-tip="{{ lv.tip }}">{{ 'Stop broadcast' if lv.on else 'Start broadcast' }}</button>{% endif %}
       <a class="menu-item" href="{{ g.tsdb_url }}" target="_blank" rel="noopener">View on TheSportsDB {{ icon('forward') }}</a>
     </div></span>

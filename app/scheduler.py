@@ -3112,7 +3112,7 @@ def _group_delete_sweep_job():
         try:
             delete_due_groups(datetime.utcnow())
         except Exception:
-            log.exception('The channel group delete sweep failed; it runs again in %s',
+            log.exception('The merged channel delete sweep failed; it runs again in %s',
                           GROUP_DELETE_SWEEP_EVERY)
         try:
             delete_due(datetime.utcnow())

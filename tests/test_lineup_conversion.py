@@ -253,7 +253,7 @@ class ConvertTests(_Case):
         self.convert()
         self.assertEqual({m.provider_channel_id for m in ChannelGroupMember.query.filter_by(
             group_id=group.id)}, {self.pc['c10'], self.pc['c12']})
-        said = [x for x in json.loads(self.conv().report)['lines'] if 'in your groups' in x['text']]
+        said = [x for x in json.loads(self.conv().report)['lines'] if 'in your merged channels' in x['text']]
         self.assertEqual(said[0]['names'], ['Sunday: Rare'])
 
     def test_a_scheduled_recording_moves_to_the_account_that_carries_it(self):

@@ -901,7 +901,7 @@ class FateTests(_RetrackCase):
         self.assertNotEqual(row.recording_id, rec.id)
         self.assertEqual(self.rec(row.recording_id).program_start_time, new_air)
         self.assertEqual(len(self.ledger(rid)), 1)
-        self.assert_said_why(rec.id, 'group_change', 'channel group change')
+        self.assert_said_why(rec.id, 'group_change', 'merged channel change')
 
     def assert_said_why(self, rec_id, reason, phrase):
         events = self.events(rec_id, RECORDING_RULE_PROGRAM_MOVED)

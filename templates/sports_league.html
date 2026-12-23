@@ -31,8 +31,8 @@
           1839); its row's menu has them too. -#}
       <button class="menu-item" data-act="game-check" data-event="{{ next_game.id }}">Run a health check on the next {{ one }}&hellip;</button>
       <a class="menu-item" href="{{ url_for('sports.game_check_page', event_id=next_game.id) }}">Health check results for the next {{ one }} {{ icon('forward') }}</a>
-      {%- set mg_why = '' if next_carrying else 'Nothing carries the next ' ~ one ~ ' live yet, so there are no channels to put in a group.' %}
-      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-group" data-event="{{ next_game.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel group from the next {{ one }}&hellip;</button>
+      {%- set mg_why = '' if next_carrying else 'Nothing carries the next ' ~ one ~ ' live yet, so there are no channels to put in a channel collection.' %}
+      <button class="menu-item{{ ' disabled' if mg_why else '' }}" data-act="make-collection" data-event="{{ next_game.id }}"{% if mg_why %} aria-disabled="true" data-why="{{ mg_why }}"{% endif %}>Make a channel collection from the next {{ one }}&hellip;</button>
       <div class="sep"></div>
       {%- endif %}
       <a class="menu-item" href="{{ league_url }}" target="_blank" rel="noopener">On TheSportsDB {{ icon('forward') }}</a>
@@ -46,7 +46,7 @@
     <p>A league's page lists its {{ many }} from TheSportsDB, soonest first, with where each one is on in
     your guide: the channels carrying it live, the ones carrying it at another time, and how they did on
     their last health check. Record a {{ one }} from its row, or open its menu for its listings, the
-    channel a recording would use, a health check of its channels and a channel group made from them.
+    channel a recording would use, a health check of its channels and a channel collection made from them.
     Matches by provider, beside them, says how many of them each of your IPTV providers found, and from
     which guide.</p>
     <ul>
@@ -557,10 +557,8 @@ const GUIDE_CONFIG = {
         data-hls-js="{{ url_for('static', filename='vendor/hls.js/hls.min.js') }}"></script>
 <script src="{{ url_for('static', filename='js/live-now.js') }}"></script>
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
-{# Make a channel group from a game's channels opens the New channel group flow (dev/changelog/1839). #}
-<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
+{# For the list of channels in Make a channel collection (dev/changelog/2266). #}
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
-<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/league-auto-check.js') }}"></script>
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>

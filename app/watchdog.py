@@ -1222,7 +1222,7 @@ class WatchdogThread(threading.Thread):
                                         f'{fast_delivery.ratio:.2f}x real time for '
                                         f'{fast_delivery.window_seconds:.0f}s straight on '
                                         f'{member_fast_delivery_strikes} attempt(s), and there '
-                                        f'is no other channel in this group to record from '
+                                        f'is no other channel in this merged channel to record from '
                                         f'instead',
                                         cause=stderr_cause(stderr_tail)):
                                     return
@@ -1661,7 +1661,7 @@ class WatchdogThread(threading.Thread):
         # Both ways a group move comes back empty-handed: no member (or copy of one) off a
         # blocked account, or the one it would move to sits on an account at its connection
         # limit, in which case the move was refused and the seat kept (dev/changelog/1242).
-        where = ('no other member of its group, and no other account\'s copy of one, can '
+        where = ('no other channel of its merged channel, and no other account\'s copy of one, can '
                  'take over right now - each is on a blocked account, on an account at its '
                  'connection limit, or a stream this recording found down'
                  if rec.group_id is not None else
@@ -1946,10 +1946,10 @@ class WatchdogThread(threading.Thread):
                        f'{minutes:.0f} minutes).')
         elif action == 'move':
             detail += (f' It had already been restarted {len(restart_times)} times for this '
-                       f'in {minutes:.0f} minutes, so the recording moved to another member '
-                       f'of its group.')
+                       f'in {minutes:.0f} minutes, so the recording moved to another channel '
+                       f'of its merged channel.')
         elif action == 'stay':
-            where = ('no other member of its group could take it' if is_group
+            where = ('no other channel of its merged channel could take it' if is_group
                      else 'it records from a single channel')
             if retry_at is None:
                 detail += (f' Restarting for this is turned off '
@@ -2332,11 +2332,11 @@ class WatchdogThread(threading.Thread):
             failure_reason=FAILURE_FAST_DELIVERY_DETECTED,
             log_msg=(
                 'Recording "%s" (#%d): feed delivered %.2fx real time on %d attempt(s) and '
-                'there is no other member to move to - stopping'
+                'there is no other channel to move to - stopping'
                 % (rec.name, self.recording_id, ratio, strikes)),
             detail=(f'Stopping: the feed delivered video at {ratio:.2f}x real time for '
                     f'{window_seconds:.0f}s straight on {strikes} attempt(s), and there is no '
-                    f'other channel in this group to record from instead.'),
+                    f'other channel in this merged channel to record from instead.'),
             sse_extra={'ratio': round(ratio, 2),
                        'window_seconds': round(window_seconds, 1),
                        'strikes': strikes},

@@ -34,6 +34,22 @@ def _ids(value):
     return value
 
 
+def _carrying(event_id) -> str:
+    """The name of the game a request's channels were picked for (its `event_id`), or '' for none
+    sent. Raises Refused for one that is no longer stored."""
+    if event_id is None:
+        return ''
+    if not isinstance(event_id, int) or isinstance(event_id, bool):
+        raise Refused('event_id must be a number.', 400)
+    from .. import db
+    from ..database import SportsEvent
+    from ..sports_data import event_game_name
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        raise Refused('That game is no longer stored.', 404)
+    return event_game_name(event)
+
+
 @channel_collections_bp.route('/channel-collections')
 def collections_page():
     from ..channel_collections_view import list_context
@@ -56,18 +72,21 @@ def collection_page(collection_id):
 def collections_list_api():
     """Every collection by name with how many channels it holds and the category it is on the
     IPTV output as, for Search's Add to a channel collection and the output's New category.
-    Three queries."""
+    `job_id` is its health check, for a caller that runs it after adding. Four queries."""
     from .. import db
-    from ..database import ChannelCollection, OutputDynamicMember
+    from ..database import ChannelCollection, OnDemandTestJob, OutputDynamicMember
     from ..dynamic_categories import categories_by_collection
     on_output = categories_by_collection()
     held = dict(db.session.query(OutputDynamicMember.collection_id, db.func.count(OutputDynamicMember.id))
                 .filter(OutputDynamicMember.collection_id.isnot(None), cc.held_filter())
                 .group_by(OutputDynamicMember.collection_id).all())
+    checks = dict(db.session.query(OnDemandTestJob.collection_id, OnDemandTestJob.id)
+                  .filter(OnDemandTestJob.collection_id.isnot(None)).all())
     rows = ChannelCollection.query.order_by(db.func.lower(ChannelCollection.name), ChannelCollection.id).all()
     return jsonify({'success': True, 'collections': [
         {'id': c.id, 'name': c.name, 'channels': held.get(c.id, 0), 'by_search': bool(c.search_params),
          'url': url_for('channel_collections.collection_page', collection_id=c.id),
+         'job_id': checks.get(c.id), 'delete_at': f'{c.delete_at.isoformat()}Z' if c.delete_at else None,
          'category': on_output[c.id][1] if c.id in on_output else None}
         for c in rows]})
 
@@ -78,8 +97,9 @@ def collection_make():
     channel rows in `channel_ids` added by hand, or both. With `on_output` true it is also put
     on the IPTV output as a category that takes its name (Search's tick box): a name a category
     already has is refused before anything is made, and if the second step is refused the
-    collection stays and the answer says why (`output_error`). Answered with its page's
-    address."""
+    collection stays and the answer says why (`output_error`). `event_id` is the game the
+    channels were picked for, named in the history, and `delete_at` its delete date, both
+    refused before anything is made. Answered with its page's address."""
     data = request.get_json(silent=True) or {}
     search, channel_ids = data.get('search'), data.get('channel_ids')
     if not isinstance(data.get('name'), str):
@@ -89,11 +109,17 @@ def collection_make():
     if channel_ids is not None and _ids(channel_ids) is None:
         return jsonify({'error': 'Send channel_ids as a list of channel ids'}), 400
     on_output = data.get('on_output') is True
+    from ..channel_groups import parse_delete_at
+    when, problem = parse_delete_at(data.get('delete_at'), datetime.utcnow())
+    if problem:
+        return jsonify({'error': problem}), 400
     try:
+        carrying = _carrying(data.get('event_id'))
         if on_output:
             from .. import dynamic_categories
             dynamic_categories.check_name_free(data['name'])
-        made = cc.make_collection(data['name'], search or None, channel_ids or ())
+        made = cc.make_collection(data['name'], search or None, channel_ids or (), delete_at=when,
+                                  carrying=carrying)
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
     log.info('Channel collections: "%s" was made (id %s)', made['name'], made['id'])
@@ -185,12 +211,17 @@ def collection_refresh(collection_id):
 
 @channel_collections_bp.route('/api/channel-collections/<int:collection_id>/channels', methods=['POST'])
 def collection_add_channels(collection_id):
-    """Add the channel rows in `channel_ids` to a collection by hand."""
+    """Add the channel rows in `channel_ids` to a collection by hand. `event_id` is the game
+    they were picked for, named in the history."""
     data = request.get_json(silent=True) or {}
     ids = _ids(data.get('channel_ids'))
     if not ids:
         return jsonify({'error': 'Send channel_ids as a list of channel ids'}), 400
-    return _answer(cc.add_channels, cc.of_collection(collection_id), ids,
+    try:
+        carrying = _carrying(data.get('event_id'))
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    return _answer(cc.add_channels, cc.of_collection(collection_id), ids, carrying,
                    said='{added} channels were added by hand to "{name}"')
 
 
@@ -202,7 +233,7 @@ def collection_add_group(collection_id):
     if not isinstance(group_id, int) or isinstance(group_id, bool):
         return jsonify({'error': 'Send group_id as a number'}), 400
     return _answer(cc.add_group, cc.of_collection(collection_id), group_id,
-                   said='the channel group "{group}" was added to "{name}"')
+                   said='the merged channel "{group}" was added to "{name}"')
 
 
 @channel_collections_bp.route('/api/channel-collections/members/<int:member_id>/left-out', methods=['POST'])

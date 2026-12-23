@@ -88,7 +88,7 @@
     }
 
     acts.push({ act: 'test', icon: 'test', label: 'Test now',
-      tip: ch.is_group ? `Tests ${t.name}, the channel this group records from now`
+      tip: ch.is_group ? `Tests ${t.name}, the channel this merged channel records from now`
                        : 'A short capture and probe: does it play right now?' });
     acts.push({ act: 'preview', icon: 'preview', label: 'Preview',
       tip: air === 'airing' ? `Plays ${t.name} live`
@@ -112,7 +112,7 @@
     // page's, whose every cell records from the group.
     if ((GUIDE_CONFIG.embed || 'page') === 'page') {
       acts.push(ch.is_group
-        ? { icon: 'group', label: 'Channel group page', href: GUIDE_CONFIG.groupDetailUrlBase + ch.group_id }
+        ? { icon: 'group', label: 'Merged channel page', href: GUIDE_CONFIG.groupDetailUrlBase + ch.group_id }
         : { icon: 'channel', label: 'Channel page', href: GUIDE_CONFIG.chDetailUrlBase + ch.id });
     }
     return acts;
@@ -139,7 +139,7 @@
         + sheetLine('Channel', prog.channel_name);
     const serving = ch.is_group
       ? `<p class="chooser-note">Test now and Preview use ${escHtml(ch.active_channel_name)}, `
-        + 'the channel this group records from now.</p>'
+        + 'the channel this merged channel records from now.</p>'
       : '';
     return `${state}<div class="prog-head">${details}</div>${serving}`;
   }

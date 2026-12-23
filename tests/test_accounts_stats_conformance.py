@@ -131,7 +131,7 @@ class RenderingByAccountCountTests(_StatsCase):
         self.assertIn('id="acst-table"', html)
         self.assertNotIn('id="usage-card"', html)
         for title in ('Recorded time', 'Health checks passed', 'In the TV Guide',
-                      'In your groups'):
+                      'In your merged channels'):
             self.assertRegex(_section(html), rf'<h2>(<span class="icon-tile[^"]*"[^>]*>.*?</span>)?{title}</h2>')
 
     def test_one_account_renders_the_usage_card_in_its_place(self):
@@ -345,7 +345,7 @@ class RowSecondLineTests(_StatsCase):
         html = self.get()
         row = html[html.index('data-acct="%d"' % a.id):html.index('id="acct-no-results"')]
         note = row[row.index('class="row-note'):row.index('class="row-check')]
-        self.assertIn(f'>{cur["in_group"]} in your groups</span>', note)
+        self.assertIn(f'>{cur["in_group"]} in your merged channels</span>', note)
         self.assertEqual(cur['tested'], 2)
         # Two tested channels: one Great, one Poor, each drawn and named in the band bar.
         self.assertIn('class="stackbar-seg hb-great"', note)

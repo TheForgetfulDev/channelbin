@@ -235,10 +235,10 @@ REASON_TEXT = {
     REASON_VIDEO_STOPPED: 'The picture stopped while the sound kept playing.',
     REASON_PLACEHOLDER: 'The provider sent its "channel offline" clip instead of the channel.',
     REASON_LAUNCH_FAILED: 'Could not start.',
-    REASON_FAILED_OVER: 'Moved to another channel in the group.',
+    REASON_FAILED_OVER: 'Moved to another channel in the merged channel.',
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
     REASON_MOVED_BY_HAND: 'Moved to another channel by hand, from Watching now.',
-    REASON_NO_MEMBER: 'Nothing left to play - every channel in the group failed or is unavailable.',
+    REASON_NO_MEMBER: 'Nothing left to play - every channel in the merged channel failed or is unavailable.',
     REASON_SHUTDOWN: 'Cut - the app is restarting.',
     REASON_DISABLED: 'Cut - the IPTV output was turned off.',
     REASON_TAKEN_OFF: 'Cut - the channel was taken off the IPTV output.',
@@ -1653,10 +1653,10 @@ PICKED_KEPT_OFF = ('You kept this copy off this game, and no other channel carry
                    'used, so it plays rather than nothing.')
 
 _GROUP_WHY = {
-    _DROP_RECORDING: 'no channel in the group has Recording on',
-    _DROP_BLOCKED: 'every channel in the group is on a blocked account',
-    _DROP_ALLOWED: 'every channel in the group is on an account the IPTV output is not allowed to serve from',
-    _DROP_LOGIN: "every channel in the group is on an account outside this IPTV output login's own accounts",
+    _DROP_RECORDING: 'no channel in the merged channel has Recording on',
+    _DROP_BLOCKED: 'every channel in the merged channel is on a blocked account',
+    _DROP_ALLOWED: 'every channel in the merged channel is on an account the IPTV output is not allowed to serve from',
+    _DROP_LOGIN: "every channel in the merged channel is on an account outside this IPTV output login's own accounts",
 }
 
 
@@ -1668,7 +1668,7 @@ def _group_why(group, why: str) -> str:
     if why == _DROP_RECORDING and any(
             m.recording_enabled and m.channel is not None and m.channel.stream_carried is False
             for m in group.memberships):
-        return ('none of your accounts lists a channel in the group that has '
+        return ('none of your accounts lists a channel in the merged channel that has '
                 'Recording on right now')
     return _GROUP_WHY[why]
 
@@ -2740,10 +2740,10 @@ def sports_drop_words(why: str, game: str, named: bool = False) -> str:
                         f'output is not allowed to serve from'),
         _DROP_LOGIN: f"every channel {which} is on an account outside this IPTV output login's own accounts",
         _DROP_BLOCKED: f'every channel {which} is on a blocked account',
-        _DROP_RECORDING: f'every channel group {which} has no channel with Recording on',
-        _DROP_OTHER_GAME: (f'every channel group {which} has its channels with Recording on showing '
+        _DROP_RECORDING: f'every merged channel {which} has no channel with Recording on',
+        _DROP_OTHER_GAME: (f'every merged channel {which} has its channels with Recording on showing '
                            f'something else at that time'),
-        _DROP_GONE: f'every channel or group {which} was removed while it was being worked out',
+        _DROP_GONE: f'every channel or merged channel {which} was removed while it was being worked out',
         _DROP_KEPT_OFF: f'every channel {which} is a copy you kept off it',
     }[why]
 
@@ -3017,7 +3017,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
         group = db.session.get(ChannelGroup, member.group_id) if member is not None and member.group_id else None
         if group is None:
             return None
-        return _group_play(Play(feed_id, f'group {group.id} ({group.name})', group=group, preview=preview),
+        return _group_play(Play(feed_id, f'merged channel {group.id} ({group.name})', group=group, preview=preview),
                            group, allowed, exclude_ids, viewer_id or leaving_id, cfg)
     if kind == KIND_PIP:
         from . import pip_channels
@@ -3051,7 +3051,7 @@ def resolve_play(feed_id: int, cfg=None, exclude_ids=frozenset(), event_id: int 
     group = db.session.get(ChannelGroup, row_id)
     if group is None or (not group.in_guide and not preview):
         return None
-    play = Play(feed_id, f'group {group.id} ({group.name})', group=group, preview=preview)
+    play = Play(feed_id, f'merged channel {group.id} ({group.name})', group=group, preview=preview)
     if not group.on_output and not preview and not any_switch:
         play.why_none, play.fault = WHY_TAKEN_OFF, False
         return play
@@ -3170,7 +3170,7 @@ def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) 
         play.why_none = _GROUP_WHY[_DROP_BLOCKED]
         return play
     if member is None:
-        play.why_none = 'every channel in the group already failed this play'
+        play.why_none = 'every channel in the merged channel already failed this play'
         return play
     play.member = member
     play.copy_group_id = group.id
@@ -6123,7 +6123,7 @@ def _log_viewer_move(group_id: int, channel_id: int, detail: str) -> None:
         _log_group_event_and_commit()
     except SQLAlchemyError:
         db.session.rollback()
-        log.exception('Group %d: could not write the IPTV player move to its timeline: %s',
+        log.exception('Merged channel %d: could not write the IPTV player move to its timeline: %s',
                       group_id, detail)
 
 
@@ -6740,7 +6740,7 @@ def _failover(session: RelaySession, reason: str, detail: str,
                     f'with a connection free' + (', and the rest had already failed' if rest else '')))
                 return None
             if play is None or play.member is None:
-                gone = 'the group' if session.group_id is not None else 'the channel'
+                gone = 'the merged channel' if session.group_id is not None else 'the channel'
                 why = play.why_none if play is not None else f'{gone} is no longer served'
                 if play is not None and session.copies and departure is not None:
                     why = _copies_why(session, departure, why)

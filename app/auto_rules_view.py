@@ -142,7 +142,7 @@ def ledger_entry(m, rec, names, *, now, tz, h24) -> dict:
                 fate = 'The recording failed, so a later airing of it is not a repeat.'
             elif rec.status == REC_STATUS_ABORTED:
                 if rec.cancel_reason == CANCEL_GROUP_CHANGE:
-                    bucket, fate = 'gone', 'A change to its channel group called it off.'
+                    bucket, fate = 'gone', 'A change to its merged channel called it off.'
                 elif _never_started(rec.cancel_reason):
                     bucket, fate = 'gone', 'It was cancelled before it started.'
                 elif rec.cancel_reason == CANCEL_DURING_CAPTURE:

@@ -12,7 +12,7 @@ are in the [README](../README.md).
 - [Reading a recording's page](#reading-a-recordings-page)
 - [Health checks: can I trust this channel?](#health-checks-can-i-trust-this-channel)
 - [Accounts, logins, hosts and providers](#accounts-logins-hosts-and-providers)
-- [Channel groups and failover](#channel-groups-and-failover)
+- [Merged channels and failover](#merged-channels-and-failover)
 - [Finding a show: Search Programs](#finding-a-show-search-programs)
 - [Recording a show every time it is on](#recording-a-show-every-time-it-is-on)
 - [Sports schedules: following a league or team](#sports-schedules-following-a-league-or-team)
@@ -101,7 +101,7 @@ report a problem, this is what to copy.
   in the file.
 - **+30 min** pushes the stop time half an hour later, for a game that runs long. **Edit
   schedule** changes the times of a scheduled recording.
-- **Switch channel** moves a running recording to another copy of the channel in its group.
+- **Switch channel** moves a running recording to another copy of the channel in its merged channel.
 - **Abort** (in the **⋯** menu) kills the recording and discards what it captured. Use Stop
   unless you really do not want the file.
 - **Play** on a finished recording plays its file in the browser. A converted MP4 plays with
@@ -153,11 +153,11 @@ page says how many more it needs.
   measures nothing and does not change the score.
 - **The TV Guide health check** is the one ChannelBin keeps by itself. It tests every channel in
   your TV Guide every night at 2 AM, so you do not need to set anything up for the channels you
-  watch. It is listed on Channel Groups, under Automatic.
-- **Your own scheduled health checks.** Every channel group carries one health check. Use the
-  group's **Health check** menu to schedule it, run it now, pause it or skip its next run. A
-  group with no channel turned on for recording is just a health check, which is a handy way to
-  keep an eye on a set of channels you do not record.
+  watch. It is listed on Health Checks.
+- **Your own scheduled health checks.** Every merged channel and every channel collection carries
+  one health check. Use the **Health check** menu on its page to schedule it, run it now, pause
+  it or skip its next run. A channel collection is the one to use for keeping an eye on a set of
+  channels you do not record.
 
 Health checks honor your account's connection limit, and they stay out of the way of
 recordings: a check due while something is recording, or about to start recording, is put off.
@@ -227,76 +227,99 @@ on a provider:
   ChannelBin cannot tell which it was, it tries one other account before blaming the stream.
 - **Recordings** move to another account's copy of the same stream when their own account cannot
   carry them, and say which account they used and why. A stream that is itself down is tried on
-  one other account at most. Channel groups do the same (see the next section).
+  one other account at most. Merged channels do the same (see the next section).
 - **The IPTV output** plays a channel from another account's copy when its own account has no
   connection free.
 - **Sports schedules** count a game's channels once, however many of your accounts carry each.
 
-## Channel groups and failover
+## Merged channels and failover
 
 Providers often carry the same channel more than once: an HD and an SD feed, a backup feed, or
-the same channel on a second subscription. A **channel group** holds those copies.
+the same channel from a second IPTV provider. A **merged channel** holds those copies and treats
+them as one channel.
 
-- In the TV Guide the group can be **one row** instead of several.
-- A recording from the group **starts on the copy with the best health score**.
+- In the TV Guide it can be **one row** instead of several.
+- A recording from it **starts on the copy with the best health score**.
 - If that copy dies partway through, the recording **moves to the next-best copy** and carries
   on in the same file. What happened and the event log say when and why it moved.
 
 This is the most useful thing to set up for the channels you care about most, and the reason the
-health score exists.
+health score exists. (Older versions of ChannelBin called these channel groups.)
 
 If you have more than one account on the same IPTV provider, you do not need to add every
 account's copy of a channel. When a channel's own account cannot carry the recording (no
-connection free, the account blocked, its login refused), the group records the **same stream
-through another of your accounts** before it moves to a different channel in the group, and the
+connection free, the account blocked, its login refused), ChannelBin records the **same stream
+through another of your accounts** before it moves to a different channel, and the
 recording says which account it used and why. A stream that is itself down is tried on one other
-account at most, then the group moves on. Copies you did add are treated the same way: two
-channels in a group that are one stream on two accounts count as one channel with two ways to
+account at most, then the recording moves on. Copies you did add are treated the same way: two
+channels that are one stream on two accounts count as one channel with two ways to
 reach it. A copy you added and turned **Recording** off for is never used. The advanced setting
 **Use another account's copy of the same stream** (Settings → Recording) turns all of this off.
 
-### Making a group
+### Making a merged channel
 
-- From **Channel Search**: tick the copies and click **+ Group selected**.
-- From **Channel Groups**: click **+ New Group**, then **+ Add Channels** on the group's page.
+- From **Channel Search**: tick the copies and click **+ Merge into one channel**. It asks for a
+  name, sets up a health check, and then offers to put the new channel in your TV Guide.
+- From **Merged channels**: click **+ New merged channel**, then **+ Add Channels** on its page.
 
-The group's page lists one row per channel, sorted by name, however many of your accounts
+Only want to test a set of channels, or send them to an IPTV player? Make a **channel
+collection** instead: tick the channels and add them to one, or click **New collection** on the
+**Channel collections** page.
+
+A merged channel's page lists one row per channel, sorted by name, however many of your accounts
 carry it. The **Account** column shows the account a recording would start on, with "+2 more"
 under it when other accounts carry the channel too. Each channel has two switches:
 
 - **Recording**: whether you would record from this channel. Only channels with Recording on
   are used for recordings and failover.
-- **Health check**: whether the group's health check tests it.
+- **Health check**: whether the merged channel's health check tests it.
 
 Click a row to open it and see every account the channel is on, each with its own two
 switches, score and last check. The one a recording starts on is marked **used first**. When
 the accounts do not agree, the row's switch sits half way and says how many are on, such as
 "2 of 3"; clicking it turns all of them on.
 
-An account marked **auto backup** carries the channel without its copy being one of the
-group's own rows. The group falls back to it when its own accounts cannot carry a recording.
-It has one switch, Recording, and turning it off keeps the group off that account for that
+An account marked **auto backup** carries the channel without its copy being one you
+added. The merged channel falls back to it when its own accounts cannot carry a recording.
+It has one switch, Recording, and turning it off keeps recordings off that account for that
 channel.
 
-**DUP** under a channel's name means the group holds it twice on the same account. The second
+**DUP** under a channel's name means it is there twice on the same account. The second
 row is the same stream through the same connection, so it adds nothing; **Remove
 duplicates...** takes it out.
 
-![A channel group's page for Red Bull TV. Three feeds of the channel from two accounts are one row each, with Recording and Health check switched on, a Pass result, a score of 100, the picture format, bitrate, a screenshot and the account. The feed a recording starts on is starred. Above the rows are the group's settings, its health check scheduled weekly in the maintenance window, and its last run, which passed all three.](screenshots/channel-group.png)
+![A merged channel's page for Red Bull TV. Three copies of the channel from two accounts are one row each, with the account, Recording and Health check switched on, a score, the picture format and the bitrate. The copy a recording starts on is starred. Above the rows are its health, how many work, how many record and its format. Under them are its health check, scheduled weekly in the maintenance window, with its last run, where two passed and one failed, and its format setting.](screenshots/channel-group.png)
 
-Turn on **In Guide** to make the group a TV Guide row. A group in the guide always needs at least
+Turn on **In Guide** to make it a TV Guide row. A merged channel in the guide always needs at least
 one copy with Recording on, because a guide row that cannot record anything would look normal
-and never produce a file. Turning off the last one asks first, then takes the group out of the
+and never produce a file. Turning off the last one asks first, then takes it out of the
 guide and cancels its scheduled recordings. While one of its recordings is running, ChannelBin
 refuses instead.
 
+### When it should be a channel collection
+
+A merged channel that nothing records from only tests its channels, and a channel collection does
+that better. **Move to a channel collection** in the page's **⋯** menu turns the whole merged
+channel into a collection: its channels, its health check, the schedule and every past result go
+with it, and the merged channel itself is gone. It waits while the health check is running or a
+recording uses it.
+
+When only some of the channels have Recording off, **Move test-only channels to a channel
+collection** in the same menu moves just those into a collection of their own, with a health
+check on the same schedule. The channels you record from stay where they are, with their switches
+as you left them.
+
+ChannelBin suggests either one at the top of the page once the merged channel is a week old and
+has been checked. It does not suggest it when you have set anything only a merged channel can do,
+such as a format, a recording profile or a TV Guide row.
+
 ### Different picture formats
 
-Copies of a channel are not always the same resolution or frame rate. A group can be set to only
-record from copies that match one format, so a recording does not switch from 1080p to 720p
-halfway through. If no copy matches, the recording still runs, from the best copy available, and
-the group's page and the recording both say so. Adding a channel of a different format to a
-group is never refused; it is simply not picked while a format rule excludes it.
+Copies of a channel are not always the same resolution or frame rate. A merged channel can be set
+to only record from copies that match one format, so a recording does not switch from 1080p to
+720p halfway through. If no copy matches, the recording still runs, from the best copy available,
+and the merged channel's page and the recording both say so. Adding a channel of a different
+format is never refused; it is simply not picked while a format rule excludes it.
 
 ## Finding a show: Search Programs
 
@@ -310,7 +333,7 @@ group is never refused; it is simply not picked while a format rule excludes it.
 Click into the search box to see **Search in**, which picks what your words are matched against
 (channel name, category and ids, or program title, episode and description). **All words** or
 **Any word**, beside the box, says whether every word has to match. **+ Filter** narrows the
-results by account, category, health, channel group, tag or status, and for programs by when,
+results by account, category, health, merged channel, tag or status, and for programs by when,
 day and time of day. **Saved searches** keeps a search under a name.
 
 Program searches only reach as far as your listings do, which is usually about three days ahead.
@@ -512,7 +535,7 @@ Otherwise, block both.
 **Hide Rules** take channels out of your way without deleting them, by provider category or by
 channel name, on top of hiding one channel at a time from its own page. A hidden channel drops
 out of search, the pickers and the counts, keeps its own page, and stops having listings imported
-for it. A channel in your TV Guide or a channel group stays visible whatever a rule says.
+for it. A channel in your TV Guide or a merged channel stays visible whatever a rule says.
 ChannelBin starts with five rules that hide the divider rows some providers list between
 sections; edit or delete them like any other. An account's "hidden" count links here.
 
@@ -543,7 +566,7 @@ right:
   takes effect. A full backup (database included) is covered in the
   [README](../README.md#backup-and-restore).
 - **Support bundle**: one zip with what someone helping you would ask for. URLs and secrets are
-  removed and account, channel and group names are replaced, but look through it before you
+  removed and account, channel and merged channel names are replaced, but look through it before you
   post it anywhere public: a recording name or a program title can still say more than you
   meant.
 - **Service control**: restart ChannelBin.
@@ -581,9 +604,9 @@ service, under [Getting told when something breaks](#getting-told-when-something
 ## Watching your channels in an IPTV player
 
 ChannelBin can be an Xtream Codes source itself, so an IPTV player such as TiviMate adds it as an
-account and sees your TV Guide - every channel and group in it, filed by category in the guide's order, with the
-guide's own listings - instead of the provider's whole list. A group is one channel in the
-player, played from the member ChannelBin would record from right now, and if that member dies
+account and sees your TV Guide - every channel and merged channel in it, filed by category in the guide's order, with the
+guide's own listings - instead of the provider's whole list. A merged channel is one channel in
+the player, played from the copy ChannelBin would record from right now, and if that copy dies
 the picture moves to another one without the player noticing.
 
 Set it up on the **IPTV Output** page, under Channels & guide: **Add a login** with a username
@@ -604,7 +627,7 @@ channel it had before), **Preview**, and a menu. The search, and the **All**, **
 play** and **Low score** chips, find channels across every category, sent or not, and list them
 under their category's row.
 
-**Rename** in a channel's, a channel group's or a category's menu gives it a name for the IPTV
+**Rename** in a channel's, a merged channel's or a category's menu gives it a name for the IPTV
 output only: every player shows that name at its next refresh, while your TV Guide, recordings and
 the rest of ChannelBin keep the real one. ChannelBin's own channels (sports, Up next and
 picture-in-picture) keep their names, but their categories can be renamed.
@@ -653,13 +676,13 @@ is the same channel to the player. In **Choose channels**, a category built on a
 choice, so a login that has it also gets the channels that join later.
 
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
-for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
+for the IPTV player, and when a recording needs it a merged channel or sports channel moves to another of its
 channels that has a connection free. With nowhere to go, or on any other channel, the player is cut and
 the Alerts page names the recording that took it; the player tunes in again on its own once a
 connection is free. **Redirect** mode sends
 the IPTV player straight to the provider instead - no failover, and ChannelBin cannot see when it
 stops, so tell it how many connections recordings should leave alone, per account, on the
-IPTV Output page. **Mixed** mode plays channel groups and sports channels through ChannelBin and
+IPTV Output page. **Mixed** mode plays merged channels and sports channels through ChannelBin and
 sends every other channel straight to the provider. Either one only sends a player straight to
 the provider when its login is set to **Play straight from your IPTV provider at home**, with
 Change in the login's row. That is off for a new login, since it hands that player your provider
@@ -668,11 +691,11 @@ stop a play, and **Recent plays** keeps 30 days of plays that ended or were refu
 its reason.
 
 To see what a player would get without opening one, press **Preview** on a channel's row on a
-category's page, on a sports channel on a league's **Teams on the output** tab, or on a channel group's own
+category's page, on a sports channel on a league's **Teams on the output** tab, or on a merged channel's own
 page. It plays the IPTV output's own stream right in the page, waiting screen and Up next picture
 included, and moves over by itself when the game comes on or the play switches channel. A preview is
 a real play: it is listed in Watching now as "ChannelBin preview", it counts toward "IPTV players at
-once", and a recording takes its connection like any other. A group's Preview works before the group
+once", and a recording takes its connection like any other. A merged channel's Preview works before it
 is in the TV Guide.
 
 Home's **Watching now** card shows the same plays at a glance. The setup steps and the three modes in more detail are in the

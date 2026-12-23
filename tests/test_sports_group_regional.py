@@ -149,7 +149,7 @@ class SportsChannelPlayTests(_Regional):
         self.shows(self.other, elsewhere)
         self.shows(self.event, here, single)
         found = auto_rules.game_sources(self.event.id, self.now)
-        self.assertIn('your channel group "CBS Stations" goes first', found.why.text)
+        self.assertIn('your merged channel "CBS Stations" goes first', found.why.text)
         self.assertIn('1 of its channels shows something else at that time and is left out.', found.why.text)
 
 
@@ -187,7 +187,7 @@ class GroupRecordingTests(_Regional):
         rec = self.begin(self.recording(group, here))
         self.assertEqual(rec.channel_id, here.id)
         ev = RecordingEvent.query.filter_by(recording_id=rec.id, event_type=GROUP_MEMBER_SELECTED).one()
-        self.assertIn('skipped 1 member whose guide shows something other than Harborview Gulls at Ironvale '
+        self.assertIn('skipped 1 channel whose guide shows something other than Harborview Gulls at Ironvale '
                       'Bears at that time: "Green Bay" (Northgate Panthers at Eastport Owls)', ev.detail)
 
     def test_a_recording_of_no_game_is_chosen_as_before(self):

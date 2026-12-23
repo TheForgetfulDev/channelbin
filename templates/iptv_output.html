@@ -103,7 +103,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     {%- if watching %}
       {%- for s in watching %}{{ watching_row(s) }}{% endfor %}
     {%- else %}
-    <p class="card-note side-empty">{% if not is_on %}Nobody can watch while the IPTV output is {{ 'off' if is_off else 'not set up' }}.{% elif redirect %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are under Activity.{% elif mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
+    <p class="card-note side-empty">{% if not is_on %}Nobody can watch while the IPTV output is {{ 'off' if is_off else 'not set up' }}.{% elif redirect %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are under Activity.{% elif mixed %}No IPTV player is watching a merged channel or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
     {%- endif %}
     <div class="card-foot"><span>Each play's menu has Move and Stop</span><a class="card-foot-link" href="{{ url_for('iptv_output.page', tab='activity') }}" data-tab-go="activity">Every detail {{ icon('forward') }}</a></div>
   </section>
@@ -135,7 +135,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
       <div class="band-row side-row{{ ' of-off' if not a.on else '' }}">
         <div class="row-lead"></div>
         <div class="row-main"><div class="row-name">{{ play_account(a.account) }}</div>
-          <div class="row-sub"><span class="tip-plain" data-tip="How many channels on the output this account can play:&#10;its own channels, and every group with a channel on it.">{{ a.included }} channel{{ '' if a.included == 1 else 's' }}</span>{% if redirects_some %} · <span class="tip-plain" data-tip="How many streams your IPTV provider lets this account play at once.">{{ a.connections }} connection{{ '' if a.connections == 1 else 's' }}</span>{% endif %}{% if relays_some %} · <span class="tip-plain" data-tip="How many IPTV players are playing from this account through ChannelBin right now.">{{ a.streams }} playing</span>{% endif %}</div>
+          <div class="row-sub"><span class="tip-plain" data-tip="How many channels on the output this account can play:&#10;its own channels, and every merged channel with a channel on it.">{{ a.included }} channel{{ '' if a.included == 1 else 's' }}</span>{% if redirects_some %} · <span class="tip-plain" data-tip="How many streams your IPTV provider lets this account play at once.">{{ a.connections }} connection{{ '' if a.connections == 1 else 's' }}</span>{% endif %}{% if relays_some %} · <span class="tip-plain" data-tip="How many IPTV players are playing from this account through ChannelBin right now.">{{ a.streams }} playing</span>{% endif %}</div>
           {%- if redirects_some %}
           <div class="row-sub of-held-line"><label class="tip-plain" data-tip="How many of the account's connections recordings never take, so an IPTV player always finds one free.">Recordings leave alone <select class="form-control of-held" data-act="held" data-id="{{ a.account.id }}" data-name="{{ a.account.name }}" aria-label="Connections of {{ a.account.name }} that recordings leave alone"{{ '' if a.on else ' disabled' }}>{% for c in a.held %}<option value="{{ c.n }}"{{ ' selected' if c.selected else '' }}>{{ c.label }}</option>{% endfor %}</select></label>{% if a.held_all %} <span class="text-warning">Nothing records from this account</span>{% endif %}</div>
           {%- endif %}</div>
@@ -299,7 +299,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   <section class="card band-list{{ ' of-inert' if dormant else '' }}" id="of-pip"{{ ' inert' if dormant else '' }}>
     <div class="card-head"><h2>{{ icon_tile('pip', 'violet') }}Picture-in-picture channels{% if pips %} <span class="cnt">{{ pips | length }}</span>{% endif %}</h2>
       <div class="card-head-actions"><button class="btn btn-sm btn-primary" data-act="pip-add">{{ icon('add') }}Create a PiP channel</button></div></div>
-    <p class="card-note side-note">Each is a channel an IPTV player sees, showing two pictures at once: a game, a channel or a channel group, or a search for channels by name. Your IPTV player keeps the channels it was given, so one with nothing set up stays on it and says so on the TV.</p>
+    <p class="card-note side-note">Each is a channel an IPTV player sees, showing two pictures at once: a game, a channel or a merged channel, or a search for channels by name. Your IPTV player keeps the channels it was given, so one with nothing set up stays on it and says so on the TV.</p>
     {% if pip_gpu_why %}<div class="of-notes"><div class="notice notice-warn"><div><strong>These channels play their big picture alone right now, with no small picture.</strong> Two pictures are combined only on a GPU, and that is not working here: {{ pip_gpu_why }} <a href="{{ url_for('system.readiness_page') }}">Readiness</a> has the check, under "The GPU can combine two pictures".</div></div></div>
     {% endif %}
     {% if pips %}
@@ -364,7 +364,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
         {% endfor %}
       </tbody></table></div>
     {% elif not redirect %}
-    <p class="card-note side-empty">{% if mixed %}No IPTV player is watching a channel group or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
+    <p class="card-note side-empty">{% if mixed %}No IPTV player is watching a merged channel or a sports channel. One shows up here the moment it plays one.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
     {% endif %}
   </section>
   {% endif %}

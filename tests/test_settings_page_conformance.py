@@ -397,7 +397,7 @@ class SubGroupTests(unittest.TestCase):
         'recording': ['Output', 'When an account is full', 'Retention', 'Conversion', 'Conversion resilience',
                       'Collision avoidance', 'After completion',
                       'Measurement and local contention', 'Thumbnails and logos'],
-        'watchdog': ['Stall detection', 'Moving off a member', 'Dead-stream detection'],
+        'watchdog': ['Stall detection', 'Moving off a channel', 'Dead-stream detection'],
         'ffmpeg': ['Binaries', 'Capture', 'Join'],
         'sync': ['Connections', 'Stream hosts and logins', 'Sync schedule', 'Guide data', 'Stream URLs',
                  'Channel lifecycle', 'Search'],

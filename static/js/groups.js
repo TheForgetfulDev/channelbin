@@ -80,7 +80,7 @@
     dims: FILTER_DIMS,
     rows: () => allItems,
     note: 'Choices inside one filter are an "or"; different filters are an "and". '
-      + 'Filtering matches groups, never single channels.',
+      + 'Filtering matches merged channels, never single channels.',
     onChange: () => applyFilter(),
   });
 
@@ -124,7 +124,7 @@
       const shown = sec.querySelectorAll('.band-row[data-group]:not([hidden])').length;
       sec.hidden = !shown;
       const n = sec.querySelector('.band-n');
-      if (n) n.textContent = `${shown} ${shown === 1 ? 'group' : 'groups'}`;
+      if (n) n.textContent = `${shown} ${shown === 1 ? 'merged channel' : 'merged channels'}`;
     });
     // "No channel groups yet" answers an empty list, never a filtered one.
     const emptyEl = document.getElementById('grp-empty');
@@ -146,7 +146,7 @@
   // Inside each band: the bands are the list's sections, never an order.
   const HEALTH_RANK = { 'st-bad': 0, 'st-run': 1, 'st-warn': 2, 'st-ok': 3, 'st-none': 4 };
   const SORT_KEYS = [
-    { k: 'name', label: 'Group name', start: 1, up: 'A to Z', down: 'Z to A', get: (r) => r.dataset.name },
+    { k: 'name', label: 'Name', start: 1, up: 'A to Z', down: 'Z to A', get: (r) => r.dataset.name },
     { k: 'members', label: 'Channels', start: -1, up: 'fewest first', down: 'most first',
       get: (r) => parseInt(r.dataset.membersCount || '0', 10) },
     { k: 'health', label: 'Health', start: 1, up: 'worst first', down: 'best first',
@@ -259,7 +259,7 @@
     if (idx !== -1) allItems.splice(idx, 1);
     item.remove();
     applyFilter();
-    refreshList().catch((err) => console.warn('Groups list refresh failed; the next poll retries.', err));
+    refreshList().catch((err) => console.warn('Merged channels list refresh failed; the next poll retries.', err));
   }
 
   // A row's menu on a phone is the bottom sheet (design/standard.md 4.26), copied from the
@@ -297,9 +297,9 @@
       const row = document.querySelector(`.band-row[data-group="${gid}"] .row-name`);
       startCheckNow({
         jobId: btn.dataset.job,
-        name: row ? `"${row.textContent.trim()}"` : 'this group',
+        name: row ? `"${row.textContent.trim()}"` : 'this merged channel',
         onceAt: btn.dataset.once === '1' ? (btn.dataset.nextRun || 'a time that is not known') : '',
-        done: () => refreshList().catch((err) => console.warn('Groups list refresh failed; the next poll retries.', err)),
+        done: () => refreshList().catch((err) => console.warn('Merged channels list refresh failed; the next poll retries.', err)),
       });
       return;
     }
@@ -315,26 +315,28 @@
     if (act === 'delete') { openDeleteModal(gid); }
   }
 
-  // ── New group ────────────────────────────────────────────────────────
+  // ── New merged channel ────────────────────────────────────────────────────────
   document.getElementById('btn-new-group').addEventListener('click', openNewGroupModal);
 
   function openNewGroupModal() {
     const body = document.createElement('div');
     body.innerHTML =
-      `<div class="form-group"><label>Name</label><input class="form-control" id="ng-name" placeholder="e.g. Fox Sports 2"></div>` +
-      `<div class="notice notice-info">You will add channels next, from Search or from this
-        group's page. Every channel starts with <strong>Health check on</strong> and
-        <strong>Recording off</strong>: run a check first, then turn Recording on for the
-        channels you want to record from.</div>`;
+      `<div class="form-group"><label for="ng-name">Name</label><input class="form-control" id="ng-name" placeholder="e.g. Fox Sports 2"></div>` +
+      `<div class="notice notice-info">A merged channel is several copies of one channel that record as
+        one, with failover between them. You will add its copies next, from Search or from its page.
+        Every channel starts with <strong>Health check on</strong> and <strong>Recording off</strong>:
+        run a check first, then turn Recording on for the channels you want to record from.</div>` +
+      `<p class="card-note">Only want to test a set of channels, or send them to IPTV players? That is a
+        channel collection. <a href="${escHtml(CFG.collectionsUrl)}">Channel collections</a></p>`;
 
     return buildModal({
-      title: 'New group',
+      title: 'New merged channel',
       body,
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (close) => close() },
         { label: 'Create', class: 'btn btn-primary', onClick: () => {
           const name = body.querySelector('#ng-name').value.trim();
-          if (!name) { showToast('Give the group a name first.', { type: 'error' }); return false; }
+          if (!name) { showToast('Give the merged channel a name first.', { type: 'error' }); return false; }
           if (creatingGroup) return false;   // one request per click
           creatingGroup = true;
           jsonFetch(CFG.createGroupUrl, { method: 'POST', body: JSON.stringify({ name }) })
@@ -380,7 +382,7 @@
     if (hc.sig === list.dataset.hcSig) return;
     hcInFlight = true;
     refreshList()
-      .catch((err) => console.warn('Groups list refresh failed; the next poll retries.', err))
+      .catch((err) => console.warn('Merged channels list refresh failed; the next poll retries.', err))
       .finally(() => { hcInFlight = false; });
   };
 

@@ -123,11 +123,11 @@
   <div class="card-head">
     <h2>{{ m.icon_tile('group', 'blue') }}What points at it</h2>
     {% if not groups and not scheduled and not rules and not past_recordings %}
-    <p class="card-note">No channel group, scheduled recording or auto-record rule uses this channel.</p>
+    <p class="card-note">No merged channel, scheduled recording or auto-record rule uses this channel.</p>
     {% else %}
     <p class="card-note">Each of these is kept and says why it cannot use the channel. Nothing is removed because a provider dropped a stream.</p>
     {% if groups %}
-    <p class="card-note">Channel groups:
+    <p class="card-note">Merged channels:
       {% for g in groups %}<a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}" class="mem-chip grp"><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}</a> {% endfor %}
     </p>
     {% endif %}

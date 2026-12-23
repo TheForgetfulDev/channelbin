@@ -123,7 +123,7 @@ class ReplacementsTableTests(unittest.TestCase):
         self.assertTrue(all('Account A' in r['acct'] for r in v['rows']))
         self.assertIn('Account', v['headings'])
         self.assertEqual(v['count'], '4')
-        self.assertEqual(v['stats'], '2 ready · 1 need a choice · 1 no match · in 2 groups')
+        self.assertEqual(v['stats'], '2 ready · 1 need a choice · 1 no match · in 2 merged channels')
 
     def test_the_bulk_bar_stays_away_until_a_row_is_ticked_and_there_is_no_accept_all(self):
         v = self._view('boot')
@@ -204,7 +204,7 @@ class RemoveFromGroupTests(unittest.TestCase):
 
     def test_the_bulk_bar_offers_it(self):
         v = self._view('remove_no_match')
-        self.assertEqual(v['label'], 'Remove from group')
+        self.assertEqual(v['label'], 'Remove from merged channel')
         self.assertIn('1 channel will leave "Sports"', v['dialog'])
         self.assertIn('Delete missing channels', v['dialog'])
 
@@ -219,7 +219,7 @@ class RemoveFromGroupTests(unittest.TestCase):
         v = self._view('remove_no_match')
         self.assertNotIn('CNN', [r['old'] for r in v['after']['rows']])
         self.assertEqual(v['nav'], '3')
-        self.assertIn('Removed 1 channel from 1 group', v['toast'] or '')
+        self.assertIn('Removed 1 channel from 1 merged channel', v['toast'] or '')
 
     def test_the_groups_guard_asks_first_and_is_answered(self):
         v = self._view('remove_asks_first')

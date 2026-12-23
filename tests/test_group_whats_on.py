@@ -643,9 +643,9 @@ class CardDesktopJsTests(unittest.TestCase):
 
     def test_a_filter_or_a_search_offers_the_whole_guide(self):
         self.assertEqual(self.obs['boot']['searchall'], '')
-        self.assertIn('Filtering this group', self.obs['rec']['searchall'])
+        self.assertIn('Filtering this merged channel', self.obs['rec']['searchall'])
         self.assertIn('Search whole guide', self.obs['rec']['searchall'])
-        self.assertIn('Searching this group', self.obs['searched']['searchall'])
+        self.assertIn('Searching this merged channel', self.obs['searched']['searchall'])
 
     def test_same_and_different_split_the_schedules(self):
         same, diff = self.obs['same']['col_badges'][2:], self.obs['different']['col_badges'][1:]

@@ -76,8 +76,8 @@ class WhyTests(_Reasons):
         make_group('CBS', members=[lists_it, silent])
         self.lists(lists_it, self.lead_start)
         found = self.listed()
-        self.assertEqual(found.why[lists_it.id], 'In the group "CBS", and its own guide lists it.')
-        self.assertIn('In the group "CBS", which lists it on another of its channels', found.why[silent.id])
+        self.assertEqual(found.why[lists_it.id], 'In the merged channel "CBS", and its own guide lists it.')
+        self.assertIn('In the merged channel "CBS", which lists it on another of its channels', found.why[silent.id])
 
     def test_a_tie_of_health_scores_says_the_guide_s_order_decided_it(self):
         first, second = self.channel('CBS Lincoln', 100), self.channel('CBS Santa Maria', 100)

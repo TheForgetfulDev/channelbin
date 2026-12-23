@@ -52,8 +52,8 @@
         {% set used = '%d recording%s · %d channel%s%s' | format(
             rec_counts.get(p.id, 0), '' if rec_counts.get(p.id, 0) == 1 else 's',
             channel_counts.get(p.id, 0), '' if channel_counts.get(p.id, 0) == 1 else 's',
-            (' · %d group%s' | format(group_counts[p.id], '' if group_counts[p.id] == 1 else 's')) if group_counts.get(p.id) else '') %}
-        {% set used_tip = 'Used by.&#10;Recordings that ran with it, and channels and groups that have it as their default.' | safe %}
+            (' · %d merged channel%s' | format(group_counts[p.id], '' if group_counts[p.id] == 1 else 's')) if group_counts.get(p.id) else '') %}
+        {% set used_tip = 'Used by.&#10;Recordings that ran with it, and channels and merged channels that have it as their default.' | safe %}
         {% else %}
         {% set used = '%d health check%s' | format(job_counts.get(p.id, 0), '' if job_counts.get(p.id, 0) == 1 else 's') %}
         {% set used_tip = 'Used by.&#10;Health checks that use it.' | safe %}

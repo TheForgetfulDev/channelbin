@@ -24,9 +24,9 @@
   function leaveHtml(current, group) {
     return `<div class="sw-q">What about "${esc(current.name)}", the channel you are leaving?</div>
       <label class="fp-radio"><input type="radio" name="sw-leave" value="keep" checked> Leave it as it is
-        <span class="text-muted">It stays in the group and can be picked again - by you or by a failover.</span></label>
+        <span class="text-muted">It stays in the merged channel and can be picked again - by you or by a failover.</span></label>
       <label class="fp-radio"><input type="radio" name="sw-leave" value="off"> Turn its Recording switch off in "${esc(group)}"
-        <span class="text-muted">Nothing records from it until you turn it back on from the group page. Health checks go on.</span></label>
+        <span class="text-muted">Nothing records from it until you turn it back on from the merged channel page. Health checks go on.</span></label>
       <label class="fp-radio"><input type="radio" name="sw-leave" value="block"> Block "${esc(current.account)}" for the rest of this recording
         <span class="text-muted">Nothing in ChannelBin opens a stream on the account while this recording can still record - so a TV can watch live on it.</span></label>`;
   }
@@ -153,7 +153,7 @@
         text = `This recording is on "${r.current.name}" (${r.current.account}) and no other channel can take over right now: "${r.to.name}" is next, but "${r.to.account}" is at its connection limit. The recording stays on "${r.current.name}" until the block ends or a slot frees, and says so on this page. Block anyway?`;
       } else {
         ok = false;
-        text = `This recording is on "${r.current.name}" (${r.current.account}) and no other channel in the group can take over: each is on a blocked account, has Recording off, or already failed this recording. The recording stays on "${r.current.name}" until the block ends, and says so on this page. Block anyway?`;
+        text = `This recording is on "${r.current.name}" (${r.current.account}) and no other channel in the merged channel can take over: each is on a blocked account, has Recording off, or already failed this recording. The recording stays on "${r.current.name}" until the block ends, and says so on this page. Block anyway?`;
       }
       answer.className = `notice ${ok ? 'notice-info' : 'notice-warn'}`;
       answer.textContent = text;

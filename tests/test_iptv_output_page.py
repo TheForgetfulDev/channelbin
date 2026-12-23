@@ -299,7 +299,7 @@ class ChannelRowTests(_PageCase):
         items = self.items()
         self.assertEqual(sorted((it['feed_id'], it['status']) for it in items.values()), expected)
         plays = items[group]['plays']
-        self.assertEqual(plays['text'], 'The best of 1 channel it can play right now, of 1 in the group')
+        self.assertEqual(plays['text'], 'The best of 1 channel it can play right now, of 1 in the merged channel')
         self.assertEqual(plays['channel']['name'], 'Member')
         self.assertIn('Channels on the output</div><div class="m-v">3</div>', self.page())
 

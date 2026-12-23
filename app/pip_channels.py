@@ -214,7 +214,7 @@ def _exists(source: Source, which: str) -> None:
     elif source.kind == PIP_SOURCE_GROUP:
         group = db.session.get(ChannelGroup, source.ref)
         if group is None or not group.in_guide:
-            raise PipRefused(f'The {which} picture\'s channel group is no longer in your TV Guide. '
+            raise PipRefused(f'The {which} picture\'s merged channel is no longer in your TV Guide. '
                              'Choose another.', 409)
     elif source.kind != PIP_SOURCE_SEARCH:
         raise ValueError(f'Unknown kind of picture "{source.kind}"')
@@ -921,12 +921,12 @@ def describe(rows, now: Optional[datetime] = None, guide=None, after: Optional[t
         elif source.kind == PIP_SOURCE_GROUP:
             group = groups.get(source.ref)
             if group is None or not group.in_guide:
-                out[key] = Described(source.kind, 'A channel group that is no longer in your TV Guide',
-                                     group.name if group is not None else 'Group removed', gone=True)
+                out[key] = Described(source.kind, 'A merged channel that is no longer in your TV Guide',
+                                     group.name if group is not None else 'Merged channel removed', gone=True)
                 continue
             row = by_feed.get(output_feed.feed_id_for_group(group.id)) if by_feed is not None else None
             out[key] = Described(source.kind, group.name, group.name,
-                                 f'Channel group, {counted(sizes[group.id].channels, "channel")}',
+                                 f'Merged channel, {counted(sizes[group.id].channels, "channel")}',
                                  member=row.plays if row is not None else None)
         elif source.kind == PIP_SOURCE_SEARCH:
             title, short = f'Channels named "{source.query}"', f'"{source.query}"'
@@ -1136,7 +1136,7 @@ def picker_data(cfg: dict, now: Optional[datetime] = None) -> dict:
     sizes = channel_counts(r.row.id for r in listed if r.kind == output_feed.KIND_GROUP)
     for row in listed:
         if row.kind == output_feed.KIND_GROUP:
-            sub = f'Channel group, {counted(sizes[row.row.id].channels, "channel")}'
+            sub = f'Merged channel, {counted(sizes[row.row.id].channels, "channel")}'
         elif row.kind == output_feed.KIND_CHANNEL:
             sub = f'Channel on {accounts.get(row.row.account_id, "an account that was removed")}'
         else:

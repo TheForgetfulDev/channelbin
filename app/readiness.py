@@ -332,7 +332,7 @@ def _account_name(ctx, account):
 
 
 def _group_name(ctx, group):
-    return f'group {group.id}' if ctx.pseudonymize else group.name
+    return f'merged channel {group.id}' if ctx.pseudonymize else group.name
 
 
 #: A user_prefs key nothing else uses; the probe's INSERT is always rolled back.
@@ -683,7 +683,7 @@ def _check_output_feed(ctx):
         mode = ('relayed through ChannelBin, since no login that is on is set to play straight '
                 'from the provider')
     elif feed['mode'] == MODE_MIXED:
-        mode = (f'groups and sports channels relayed through ChannelBin, the rest played straight '
+        mode = (f'merged channels and sports channels relayed through ChannelBin, the rest played straight '
                 f'from the provider on {counted(direct, "login")} set to, and relayed on every other')
     elif feed['mode'] == MODE_REDIRECT:
         mode = (f'played straight from the provider on {counted(direct, "login")} set to, and '
@@ -978,21 +978,21 @@ def _check_epg_loaded(ctx):
 
 
 def _check_guide_content(ctx):
-    tested = 'Counted the channels and groups that feed a TV Guide row'
+    tested = 'Counted the channels and merged channels that feed a TV Guide row'
     total = ctx.guide_channels + ctx.guide_groups
     if not total:
         return Result(ATTENTION, tested, 'Nothing is in the guide yet')
     return Result(READY, tested,
-                  f'{ctx.guide_groups} {plural(ctx.guide_groups, "group")} and '
+                  f'{ctx.guide_groups} {plural(ctx.guide_groups, "merged channel")} and '
                   f'{ctx.guide_channels} individual {plural(ctx.guide_channels, "channel")}')
 
 
 def _check_guide_groups(ctx):
-    tested = 'Checked each group in the guide for at least one channel with Recording on'
+    tested = 'Checked each merged channel in the guide for at least one channel with Recording on'
     if not ctx.guide_groups:
         # Not "none of your channel groups": the guide's own health check is a group too,
         # and read as one this sentence denied (dev/changelog/1289).
-        return Result(NOTHING, tested, 'No channel group of yours is a guide row yet. You '
+        return Result(NOTHING, tested, 'No merged channel of yours is a guide row yet. You '
                       'only need one to fail over between copies of a channel')
     broken = ctx.broken_guide_groups
     if broken:
@@ -1009,9 +1009,9 @@ def _check_channels_tested(ctx):
     # No one-click fix on purpose: starting a health check run means choosing which
     # channels and which profile, so there is no single URL to POST - and the rule is act
     # in place only where it is one click (dev/changelog/950).
-    tested = 'Looked for a health check result on every channel with Recording on in a guide group'
+    tested = 'Looked for a health check result on every channel with Recording on in a merged channel in the guide'
     if not ctx.recording_members:
-        return Result(NOTHING, tested, 'No group in the guide has a channel with Recording on yet')
+        return Result(NOTHING, tested, 'No merged channel in the guide has a channel with Recording on yet')
     found = (f'{ctx.tested_members} of {ctx.recording_members} have been checked at least once')
     if ctx.tested_members < ctx.recording_members:
         return Result(ATTENTION, tested, found)
@@ -1185,7 +1185,7 @@ CHECKS = (
           setup=('On the IPTV Output page, set the login an IPTV player uses and turn the '
                  'output on, then add ChannelBin to the player as an Xtream Codes account with '
                  'the details that page shows. The player then lists the TV Guide\'s channels '
-                 'and groups, with the guide\'s listings, and a group plays as one channel '
+                 'and merged channels, with the guide\'s listings, and a merged channel plays as one channel '
                  'with failover.')),
     Check('public_port', 'machine', 'The public port is ready for your reverse proxy',
           'the public port', CHEAP,
@@ -1224,21 +1224,21 @@ CHECKS = (
           'what is in the TV Guide', CHEAP,
           'The guide is empty, so there is nothing to browse and nothing to schedule from.',
           Link('Search', 'channels.channel_browser'), False, _check_guide_content),
-    Check('guide_groups', 'content', 'Every group in the guide can record', 'the guide groups',
+    Check('guide_groups', 'content', 'Every merged channel in the guide can record', 'the guide merged channels',
           CHEAP,
           'The guide row looks normal, but recording from it produces no file.',
-          Link('Channel Groups', 'channel_groups.groups_page'), False, _check_guide_groups,
+          Link('Merged channels', 'channel_groups.groups_page'), False, _check_guide_groups,
           setup=('A recording already reconnects to its own channel when the feed drops, '
                  'without any of this. To have it move to another copy of the channel '
-                 'instead, put the same channel from more than one source into a channel '
-                 'group, switch Recording on for them, and add the group to the guide. The '
+                 'instead, put the same channel from more than one source into a merged '
+                 'channel, switch Recording on for them, and add it to the guide. The '
                  'TV Guide health check, which ChannelBin keeps by itself, records nothing, '
                  'so it is not counted here.')),
-    Check('channels_tested', 'content', 'The channels your groups switch between have been checked',
-          'the health checks on group channels', CHEAP,
-          'An untested feed has no measured format, so a group cannot rank it or fail over to '
+    Check('channels_tested', 'content', 'The channels your merged channels switch between have been checked',
+          'the health checks on merged channels', CHEAP,
+          'An untested feed has no measured format, so a merged channel cannot rank it or fail over to '
           'it with any confidence.',
-          Link('Channel Groups', 'channel_groups.groups_page'), True, _check_channels_tested),
+          Link('Merged channels', 'channel_groups.groups_page'), True, _check_channels_tested),
     Check('search_index', 'content', 'Channel and program search are indexed',
           'the search indexes', CHEAP,
           'Search still works, but it scans every row instead of using the index, which can '
@@ -1305,7 +1305,7 @@ CAPABILITIES = (
     Capability('safe', 'Keep the database safe and the login working',
                _cap('db_local', 'db_write', 'secret_key', 'auth_gate', 'proxy_trust')),
     Capability('clear', 'See every error', _cap('alerts_unread')),
-    Capability('tv', 'Watch your channels and groups from a third-party IPTV player',
+    Capability('tv', 'Watch your channels and merged channels from a third-party IPTV player',
                _cap('output_feed', 'gpu_overlay')),
     Capability('outside', 'Reach the IPTV output or the MCP server from outside your home network',
                _cap('public_port')),

@@ -511,7 +511,7 @@ FORMAT_STRATEGIES = ('highest_bitrate', 'highest_resolution', 'most_channels', '
 FORMAT_STRATEGY_LABELS = {
     'highest_bitrate': 'Highest bitrate',
     'highest_resolution': 'Highest resolution',
-    'most_channels': 'Most members',
+    'most_channels': 'Most channels',
     'balanced': 'Balanced',
 }
 BALANCED_COVERAGE_FLOOR = 0.60
@@ -707,10 +707,10 @@ def _no_winner_rationale(strategy, buckets):
     so a user told only "no eligible format" cannot act on it (CLAUDE.md: failure paths
     must be observable)."""
     if not buckets:
-        return 'No format has enough healthy channels to build a group on.'
+        return 'No format has enough healthy channels to build a merged channel on.'
     if not _rankable_buckets(buckets):
-        return ('No measured format holds a member this group is set to record from. '
-                'Turn Recording on for a member, or pin a format by hand.')
+        return ('No measured format holds a channel this merged channel is set to record from. '
+                'Turn Recording on for a channel, or pin a format by hand.')
     return (f'No format holds at least {int(BALANCED_COVERAGE_FLOOR * 100)}% as many '
             f'recordable channels as the largest one, so Balanced has nothing broad '
             f'enough to settle on.')
@@ -904,7 +904,7 @@ def build_group_with_members(name, channel_ids, strategy=None, profile_id=None, 
         for cid in ids:
             db.session.add(ChannelEvent(
                 channel_id=cid, event_type=CHANNEL_GROUPED,
-                detail=f'Added to channel group "{group.name}"'))
+                detail=f'Added to merged channel "{group.name}"'))
         # A group membership keeps a channel visible even when a source says hide it, so
         # every membership gained rewrites the answer for the channels involved. After the
         # membership rows are in the session, never before: the recompute reads protection
@@ -1289,7 +1289,7 @@ def repoint_merged_members() -> int:
             name = held.channel.name if held.channel is not None else 'a channel'
             merge_members(
                 held, [member],
-                f'Two channels of this group turned out to be one stream ("{name}") and '
+                f'Two channels of this merged channel turned out to be one stream ("{name}") and '
                 'are one channel here now. A switch that was on for either is on. If one of '
                 'them was a copy you kept Recording off for, turn its account off on the '
                 'channel\'s row.',
@@ -1313,12 +1313,12 @@ def repoint_merged_members() -> int:
             continue
         # guide-listings-write-ok: the pinned channel under the id a merge gave it; the person's choice is unchanged
         group.guide_listings_provider_channel_id = target
-        log.info('Channel group #%d: its TV Guide listings pin followed provider channel '
+        log.info('Merged channel #%d: its TV Guide listings pin followed provider channel '
                  '#%d into #%d, the channel it was merged into', group.id, was, target)
     if pinned:
         db.session.flush()
     if moved:
-        log.info('Channel groups: %d member(s) followed a provider channel that was merged '
+        log.info('Merged channels: %d member(s) followed a provider channel that was merged '
                  'into another', moved)
         # Every row of the channel a member moved onto is now protected from hiding.
         from . import channel_hiding
@@ -1346,7 +1346,7 @@ def drop_members_without_carrier(provider_channel_ids, cause) -> dict:
             gone[member.group_id] = gone.get(member.group_id, 0) + 1
             db.session.delete(member)  # hidden-recompute-ok: its channel has no row left to hide or show
     for gid, count in sorted(gone.items()):
-        log.info('Channel group #%d: %s left it (%s)', gid, counted(count, 'channel'), cause)
+        log.info('Merged channel #%d: %s left it (%s)', gid, counted(count, 'channel'), cause)
     return gone
 
 
@@ -1462,7 +1462,7 @@ def backfill_member_channels() -> None:
                 if off_accounts:
                     names = join_labels(sorted(
                         {row[8] or 'an account' for _m, row in parts if row[6] in off_accounts}))
-                    outcome += (f' {names} had Recording off, so this group still does not '
+                    outcome += (f' {names} had Recording off, so this merged channel still does not '
                                 'record this channel through it.')
             merge_members(
                 keep, [m for m, _row in parts[1:]],
@@ -1481,9 +1481,9 @@ def backfill_member_channels() -> None:
         return len(before), folded, offs, lost
 
     total, folded, offs, lost = _move_and_commit()
-    log.info('Backfill: %d channel group member(s) now name a provider channel; %d were a '
-             'second copy of a channel their group already held and were folded into it '
-             '(each is on its group\'s Activity), %d account(s) kept off for a channel, %d '
+    log.info('Backfill: %d merged channel member(s) now name a provider channel; %d were a '
+             'second copy of a channel their merged channel already held and were folded into it '
+             '(each is on its merged channel\'s Activity), %d account(s) kept off for a channel, %d '
              'removed because their channel row no longer exists', total, folded, offs, lost)
 
     # Membership now protects every account's row of a member's stream from hiding.
@@ -1631,11 +1631,10 @@ def parse_delete_at(raw, now):
     return when.replace(microsecond=0), ''
 
 
-def set_delete_at(group, when, surface='group_page') -> bool:
+def set_delete_at(group, when) -> bool:
     """Set, move or clear `group`'s delete date and log it. THE only writer of
     ChannelGroup.delete_at, reached only from a person's action: a delete date is a person's
-    answer, and nothing moves it after (a group made from a game keeps the game's end as it stood
-    when the group was made). Mutates and adds without committing, like set_participation(), so
+    answer, and nothing moves it after. Mutates and adds without committing, like set_participation(), so
     the caller keeps the read-modify-write in one retry_on_locked unit; False for a no-op."""
     from . import db
     from .database import ChannelGroupEvent, GROUP_DELETE_AT_SET
@@ -1645,36 +1644,16 @@ def set_delete_at(group, when, surface='group_page') -> bool:
         return False
     group.delete_at = when
     touch_group(group)
-    where = {'group_page': 'on the group page', 'create': 'when the group was made'}.get(surface, '')
     if when is None:
-        detail = f'Delete date cleared (it was {format_local(before)}): the group stays until you delete it'
+        detail = f'Delete date cleared (it was {format_local(before)}): the merged channel stays until you delete it'
     else:
         detail = (f'Set to be deleted {format_local(when)}, with its health check'
                   + (f' (it was {format_local(before)})' if before else ''))
     db.session.add(ChannelGroupEvent(
         group_id=group.id, event_type=GROUP_DELETE_AT_SET,
-        detail=f'{detail} {where}'.strip() if where else detail,
-        extra_data=json.dumps({'delete_at': iso_or_none(when), 'before': iso_or_none(before),
-                               'surface': surface})))
+        detail=f'{detail} on its page',
+        extra_data=json.dumps({'delete_at': iso_or_none(when), 'before': iso_or_none(before)})))
     return True
-
-
-def note_game_channels(group, event, league_name: str, count: int, made: bool):
-    """The group's timeline line for channels put in it from a sports game: the group made from
-    them, or `count` of them added to it. Adds without committing."""
-    from . import db
-    from .database import ChannelGroupEvent, GROUP_GAME_CHANNELS
-    from .sports_data import event_game_name
-    from .tz_utils import format_local
-    game = event_game_name(event)
-    when = format_local(event.guide_start or event.start_at, 'date', none_value='')
-    about = ', '.join(x for x in (league_name, when) if x)
-    of = f'{game} ({about})' if about else game
-    detail = (f'Made from the {counted(count, "channel")} carrying {of}' if made
-              else f'Added {counted(count, "channel")} carrying {of}')
-    db.session.add(ChannelGroupEvent(
-        group_id=group.id, event_type=GROUP_GAME_CHANNELS, detail=detail,
-        extra_data=json.dumps({'sports_event_id': event.id, 'channels': count, 'made': made})))
 
 
 def kept_event(group):
@@ -1747,12 +1726,12 @@ def delete_status(group, now, tz=None, h24=None):
 
 def _held_alert_words(group, rec) -> tuple:
     from .tz_utils import format_local
-    title = f'Channel group "{group.name}" was kept: a recording from it is scheduled'
+    title = f'Merged channel "{group.name}" was kept: a recording from it is scheduled'
     body = (f'Its delete date, {format_local(group.delete_at)}, has passed. Deleting it would cancel '
             f'"{rec["name"]}" ({rec["start"]})'
             + (f' and {counted(rec["more"], "other scheduled recording")}' if rec['more'] else '')
-            + ', so ChannelBin kept the group, and keeps it until you decide. Delete it yourself, which '
-              "cancels the recording, or clear its delete date on the group's page.")
+            + ', so ChannelBin kept the merged channel, and keeps it until you decide. Delete it yourself, which '
+              "cancels the recording, or clear its delete date on the merged channel's page.")
     return title, body
 
 
@@ -1773,7 +1752,7 @@ def _keep(group, holds) -> None:
     def _note():
         db.session.add(ChannelGroupEvent(
             group_id=group_id, event_type=GROUP_DELETE_KEPT,
-            detail=f'Kept past its delete date: "{rec["name"]}" is scheduled from it, and deleting the group '
+            detail=f'Kept past its delete date: "{rec["name"]}" is scheduled from it, and deleting the merged channel '
                    'would cancel it. It stays until you delete it or change the date',
             extra_data=json.dumps(rec)))
         db.session.commit()
@@ -1788,11 +1767,11 @@ def _delete_failed(group, exc) -> None:
     from .alerts import GROUP_DELETE_FAILED, create_alert
     from .database import Alert
     source = delete_alert_source(group.id)
-    log.exception('Channel group "%s" (id %s) could not be deleted on its delete date', group.name, group.id)
+    log.exception('Merged channel "%s" (id %s) could not be deleted on its delete date', group.name, group.id)
     said = (Alert.query.filter(Alert.alert_type == GROUP_DELETE_FAILED, Alert.source == source,
                                Alert.created_at >= group.delete_at).first() is not None)
     if not said:
-        create_alert(GROUP_DELETE_FAILED, f'Channel group "{group.name}" could not be deleted on its delete date',
+        create_alert(GROUP_DELETE_FAILED, f'Merged channel "{group.name}" could not be deleted on its delete date',
                      f'Its delete date came, and deleting it failed: {type(exc).__name__}: {exc}. ChannelBin tries '
                      "again every few minutes. Delete it from its page, or clear its delete date there.",
                      source=source)
@@ -1819,12 +1798,12 @@ def delete_due_groups(now) -> dict:
                 _keep(group, holds)
             continue
         if state in (DELETE_WAIT_CHECK, DELETE_WAIT_RECORDING):
-            log.debug('Channel group %s is due to be deleted and waits on its %s', group.id, state)
+            log.debug('Merged channel %s is due to be deleted and waits on its %s', group.id, state)
             continue
         if state == DELETE_CLEAR:
             name, gid, at = group.name, group.id, group.delete_at
             try:
-                dissolve_group(gid, ungrouped='Channel group "{group_name}" deleted on its delete date')
+                dissolve_group(gid, ungrouped='Merged channel "{group_name}" deleted on its delete date')
             except Exception as exc:  # one group's failure must not stop the rest; it is alerted
                 from . import db
                 db.session.rollback()
@@ -1832,7 +1811,7 @@ def delete_due_groups(now) -> dict:
                 out['failed'].append(gid)
                 _delete_failed(db.session.get(ChannelGroup, gid), exc)
                 continue
-            log.info('Channel group "%s" (id %s) and its health check were deleted: its delete date, %s UTC, '
+            log.info('Merged channel "%s" (id %s) and its health check were deleted: its delete date, %s UTC, '
                      'had come', name, gid, at)
             continue
         raise ValueError(f'unknown delete state {state!r}')
@@ -2046,9 +2025,9 @@ def report_broken_guide_row(group, detail):
     create_alert(
         'GROUP_GUIDE_NO_RECORDING_MEMBER',
         f'"{group.name}" is in the TV Guide with nothing to record from',
-        body=(f'{detail} The group is still in the TV Guide, so its row and its listings '
-              'are unchanged - but a recording started from it now has no member to use. '
-              'Turn Recording on for at least one member, or take the group out of the '
+        body=(f'{detail} The merged channel is still in the TV Guide, so its row and its listings '
+              'are unchanged - but a recording started from it now has no channel to use. '
+              'Turn Recording on for at least one channel, or take the merged channel out of the '
               'guide.'),
         source=guide_row_alert_source(group.id))
 
@@ -2169,13 +2148,14 @@ def warning_labels():
 
     A function rather than a module constant only because this module imports from
     .database lazily throughout, to keep the import graph acyclic."""
-    from .database import (GROUP_WARNING_EPG, GROUP_WARNING_FORMAT, GROUP_WARNING_OVERRIDE,
+    from .database import (GROUP_WARNING_COLLECTION, GROUP_WARNING_EPG, GROUP_WARNING_FORMAT, GROUP_WARNING_OVERRIDE,
                            GROUP_WARNING_UNMONITORED)
     return {
         GROUP_WARNING_FORMAT: 'mixed video formats',
         GROUP_WARNING_EPG: 'mismatched EPG data',
-        GROUP_WARNING_OVERRIDE: 'no member matching the group format',
-        GROUP_WARNING_UNMONITORED: 'members no health check covers',
+        GROUP_WARNING_OVERRIDE: 'no channel matching the merged channel format',
+        GROUP_WARNING_UNMONITORED: 'channels no health check covers',
+        GROUP_WARNING_COLLECTION: 'moving channels to a collection',
     }
 
 
@@ -2208,7 +2188,7 @@ def set_warning_muted(group, kind, muted) -> bool:
     group.set_muted_warnings(current | {kind} if muted else current - {kind})
     label = labels[kind]
     detail = (f'Warning about {label} {"hidden" if muted else "turned back on"} for this '
-              'group by hand')
+              'merged channel by hand')
     db.session.add(ChannelGroupEvent(
         group_id=group.id, event_type=GROUP_WARNING_MUTED, detail=detail,
         extra_data=json.dumps({'kind': kind, 'muted': muted, 'source': 'user'})))
@@ -2220,7 +2200,7 @@ def set_warning_muted(group, kind, muted) -> bool:
 # `channel_deleted` is the pinned channel itself being deleted (dev/changelog/1375).
 GUIDE_LISTINGS_REASONS = {
     'user': 'by hand',
-    'removed': 'because {previous} was removed from the group',
+    'removed': 'because {previous} was removed from the merged channel',
     'channel_deleted': 'because {previous} was deleted',
     'replaced': 'because {previous} was replaced by it',
 }
@@ -2250,7 +2230,7 @@ def set_guide_listings_member(group, channel, reason='user'):
     if reason not in GUIDE_LISTINGS_REASONS:
         raise ValueError(f'Unknown reason "{reason}"')
     if channel is not None and not is_member(group, channel):
-        raise ValueError('That channel is not a member of this group')
+        raise ValueError('That channel is not a channel of this merged channel')
     new_id = channel.provider_channel_id if channel is not None else None
     previous_id = group.guide_listings_provider_channel_id
     if previous_id == new_id:
@@ -3271,7 +3251,7 @@ def _log_and_alert_reconcile(group, members, latest_by_channel, diff):
                 db.session.add(ChannelGroupEvent(
                     group_id=group_id, channel_id=cid,
                     event_type=CHANNEL_GROUP_FORMAT_MISMATCH,
-                    detail=f'{fmt} differs from group format {ref_label}{lock_note}'))
+                    detail=f'{fmt} differs from merged channel format {ref_label}{lock_note}'))
             for cid in newly_resolved:
                 ch = db.session.get(Channel, cid)
                 if ch is None:
@@ -3280,7 +3260,7 @@ def _log_and_alert_reconcile(group, members, latest_by_channel, diff):
                 db.session.add(ChannelGroupEvent(
                     group_id=group_id, channel_id=cid,
                     event_type=CHANNEL_GROUP_FORMAT_RESOLVED,
-                    detail=f'{fmt} now matches group format {ref_label}{lock_note}'))
+                    detail=f'{fmt} now matches merged channel format {ref_label}{lock_note}'))
             db.session.commit()
         _write_events()
 
@@ -3291,7 +3271,7 @@ def _log_and_alert_reconcile(group, members, latest_by_channel, diff):
         if newly_resolved:
             _dismiss_format_mismatch_alerts(group, newly_resolved)
     except Exception:
-        log.exception('group format log/alert failed for group %s',
+        log.exception('merged channel format log/alert failed for merged channel %s',
                       getattr(group, 'id', '?'))
 
 
@@ -3454,8 +3434,8 @@ def apply_format_strategy(group, streak_threshold=None, window_days=None):
                     group_id=group_id, channel_id=None,
                     event_type=GROUP_FORMAT_STRATEGY_APPLIED,
                     detail=(f'Format lock cleared from {format_label(stale)} - the {label} '
-                            f'strategy does not pin a format, so the group had been '
-                            f'filtering members on one nothing had chosen'),
+                            f'strategy does not pin a format, so the merged channel had been '
+                            f'filtering channels on one nothing had chosen'),
                     extra_data=json.dumps({'strategy': plan['strategy'],
                                            'from': list(stale), 'to': None,
                                            'cleared_as_disowned': True})))
@@ -3559,7 +3539,7 @@ def sweep_all_groups(app):
             try:
                 evaluate_and_reconcile_group(group, streak_threshold)
             except Exception:
-                log.exception('group format sweep failed for group %s',
+                log.exception('merged channel format sweep failed for merged channel %s',
                               getattr(group, 'id', '?'))
 
 

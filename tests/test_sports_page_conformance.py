@@ -89,7 +89,7 @@ class HeaderTests(_Case):
     def test_the_header_menu_holds_the_leagues_actions(self):
         menu = self.region(self.page(), 'aria-label="More for Pretend League"', '</span>\n  <button')
         for item in ('Run a health check on the next game', 'Health check results for the next game',
-                     'Make a channel group from the next game', 'On TheSportsDB', 'Stop following', 'Delete league'):
+                     'Make a channel collection from the next game', 'On TheSportsDB', 'Stop following', 'Delete league'):
             self.assertIn(item, menu, item)
 
     def test_a_league_not_followed_offers_follow_again_as_its_main_action(self):

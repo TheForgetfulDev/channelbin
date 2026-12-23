@@ -482,7 +482,7 @@ class FormatStrategyEventTests(unittest.TestCase):
         ev = self._event()
         self.assertIsNone(ev.channel_id, 'the lock is a fact about the whole group')
         self.assertIn('1920x1080 @ 60', ev.detail)
-        self.assertIn('Most members', ev.detail, 'the detail names the strategy that chose it')
+        self.assertIn('Most channels', ev.detail, 'the detail names the strategy that chose it')
         self.assertIn(expected, ev.detail,
                       "§4.5: reuse the picker's rationale rather than writing a second "
                       'explanation of the same decision')
@@ -694,12 +694,12 @@ class DetailPageSelfDescriptionTests(unittest.TestCase):
         self.assertIn('none enabled for recording', lead)
 
     def test_the_two_pages_do_not_describe_one_group_two_ways(self):
-        """The finding itself: groups.html says "a group with no channels enabled for
-        recording is simply a health check" while this page, for the identical group,
-        called it a channel group that records."""
+        """The finding itself: groups.html said a group with no channels enabled for recording
+        was simply a health check while this page, for the identical group, called it a
+        channel group that records. The list now sends a set to test to a channel collection."""
         grp = self._fresh()
         listed = ' '.join(self.client.get('/channel-groups').get_data(as_text=True).split())
-        self.assertIn('no channels enabled for recording is simply a health check', listed,
+        self.assertIn('For channels you only want to test', listed,
                       'the list page sentence the detail page is held to')
         lead = self._lead(grp)
         self.assertNotIn('Records the best', lead)

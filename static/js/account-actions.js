@@ -224,8 +224,8 @@ function groupsSaid(facts) {
   const kept = facts.group_channels_kept || 0;
   if (!gone && !kept) return '';
   const said = [];
-  if (gone) said.push(`${n(gone)} channel group ${gone === 1 ? 'entry goes' : 'entries go'} with it, because no other account carries ${gone === 1 ? 'that channel' : 'those channels'}`);
-  if (kept) said.push(`${n(kept)} ${kept === 1 ? 'stays' : 'stay'} in ${kept === 1 ? 'its group' : 'their groups'} on another account`);
+  if (gone) said.push(`${n(gone)} merged channel ${gone === 1 ? 'entry goes' : 'entries go'} with it, because no other account carries ${gone === 1 ? 'that channel' : 'those channels'}`);
+  if (kept) said.push(`${n(kept)} ${kept === 1 ? 'stays' : 'stay'} in ${kept === 1 ? 'its merged channel' : 'their merged channels'} on another account`);
   return `<p class="text-muted small" style="margin-top:8px">${escHtml(said.join('; '))}.</p>`;
 }
 
@@ -338,9 +338,9 @@ function confirmBlockAccount(opts = {}) {
     `<p>Keep ChannelBin off <strong>${escHtml(opts.name || '')}</strong>, so a ` +
     'TV can watch live on it.</p>' + fields.html + slots + fields.unblockedNote +
     '<p class="text-muted small" style="margin-top:8px">No recording, failover, health check ' +
-    'or preview uses the account until then. A channel group records from members on other ' +
+    'or preview uses the account until then. A merged channel records from channels on other ' +
     'accounts; a recording with nowhere else to go waits for the block to end. A recording ' +
-    'already running on it moves to another member if it has one. If another account reaches ' +
+    'already running on it moves to another channel if it has one. If another account reaches ' +
     'the same provider account, block that one too.</p>';
   const payloadOf = fields.wire(body);
 

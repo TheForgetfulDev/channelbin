@@ -317,7 +317,7 @@ class LedgerTests(_Ledger):
         self.assertIn('The recording failed, so a later airing of it is not a repeat.', _text(tr))
         self.assertIn(f'<a href="/recordings/{rec.id}">{rec.name} <svg class="icon" data-icon="forward"', tr)
         self.assertIn('You aborted it while it was recording.', _text(self.ledger_row(html, self.aborted)))
-        self.assertIn('A change to its channel group called it off.',
+        self.assertIn('A change to its merged channel called it off.',
                       _text(self.ledger_row(html, self.called_off)))
         self.assertIn('Your edited recording:', _text(self.ledger_row(html, self.edited)))
 

@@ -301,7 +301,7 @@ def add_group(owner: Owner, group_id: int) -> dict:
         name = owner_name(owner)
         group = db.session.get(ChannelGroup, group_id)
         if group is None:
-            raise Refused('That channel group no longer exists.', 404)
+            raise Refused('That merged channel no longer exists.', 404)
         member = OutputDynamicMember.query.filter(owner.owns(OutputDynamicMember),
                                                   OutputDynamicMember.group_id == group_id).first()
         now = datetime.utcnow()
@@ -323,13 +323,14 @@ def add_group(owner: Owner, group_id: int) -> dict:
     return {'name': name, 'group': group_name, 'refresh': refresh_now(owner, f'you added "{group_name}"')}
 
 
-def add_channels(owner: Owner, channel_ids) -> dict:
+def add_channels(owner: Owner, channel_ids, carrying: str = '') -> dict:
     """Put channels in a set by hand, given as channel row ids: each is added as its provider
     channel, so every account's row of one stream is one member, and it stays whatever the
     search says until the owner leaves it out. One already there by the search keeps its row
     and becomes the owner's too; one that was left out is put back, since adding it is the
     newer answer. A row the fold has not given a provider channel yet is skipped and counted.
-    Its own commit, then a refresh, which writes the history line. Raises Refused."""
+    `carrying` names the game the channels were picked for. Its own commit, then a refresh,
+    which writes the history line. Raises Refused."""
     ids = sorted({int(i) for i in channel_ids})
     if not ids:
         raise Refused('Tick the channels to add first.')
@@ -370,7 +371,8 @@ def add_channels(owner: Owner, channel_ids) -> dict:
     added, already, unstamped = _add_and_commit()
     out = {'name': owner_name(owner), 'added': added, 'already': already, 'skipped': unstamped}
     if added:
-        out['refresh'] = refresh_now(owner, f'you added {counted(added, "channel")}')
+        picked = counted(added, 'channel') + (f' carrying {carrying}' if carrying else '')
+        out['refresh'] = refresh_now(owner, f'you added {picked}')
     return out
 
 
@@ -385,17 +387,17 @@ def remove_group(member_id: int, kind: str = None) -> dict:
         member = _member_of_kind(member_id, kind)
         if member.group_id is None:
             db.session.rollback()
-            raise Refused('That channel group is not here any more.', 404)
+            raise Refused('That merged channel is not here any more.', 404)
         owner = owner_of(member)
         if member.added_at is None:
             db.session.rollback()
-            raise Refused(f'The {owner.noun}\'s search put this group here, not you. Leave it out instead.')
+            raise Refused(f'The {owner.noun}\'s search put this merged channel here, not you. Leave it out instead.')
         member.added_at = None
         db.session.commit()
         return owner, member.group_id
 
     owner, group_id = _remove_and_commit()
-    group_name = db.session.query(ChannelGroup.name).filter(ChannelGroup.id == group_id).scalar() or 'the group'
+    group_name = db.session.query(ChannelGroup.name).filter(ChannelGroup.id == group_id).scalar() or 'the merged channel'
     done = refresh_now(owner, f'you took out "{group_name}"')
     member = db.session.get(OutputDynamicMember, member_id)
     # Whether the search keeps it is known only once the refresh has run: None while it waits.
@@ -829,7 +831,7 @@ def _write_change(owner: Owner, now: datetime, trigger: str, label: str, changes
         if kind not in (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,
                         DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH):
             raise ValueError(f'unknown category change kind {kind!r}')
-        fallback = f'channel group #{group_id}' if group_id is not None else f'channel #{channel_id}'
+        fallback = f'merged channel #{group_id}' if group_id is not None else f'channel #{channel_id}'
         db.session.add(OutputCategoryChangeRow(change_id=line.id, channel_id=channel_id, group_id=group_id,
                                                name=(name or fallback)[:255],
                                                kind=kind, reason=(reason or None) and reason[:255]))
@@ -1185,7 +1187,7 @@ def forget_groups(group_ids, reason: str = REASON_DELETED) -> int:
     for member in gone:
         if member.sent:
             by_cat.setdefault(owner_of(member), []).append(
-                (DYNAMIC_CHANGE_LEFT, None, names.get(member.group_id) or f'channel group #{member.group_id}',
+                (DYNAMIC_CHANGE_LEFT, None, names.get(member.group_id) or f'merged channel #{member.group_id}',
                  reason, member.group_id))
     for owner, changes in sorted(by_cat.items()):
         _write_change(owner, now, DYNAMIC_TRIGGER_DELETED, '', changes)
@@ -1266,9 +1268,9 @@ def sweep_gone() -> int:
     forget_lineup_ids(_member_feed_ids((i, g) for i, _c, g in gone))
     for chunk in _chunks(i for i, _c, _g in gone):
         OutputDynamicMember.query.filter(OutputDynamicMember.id.in_(chunk)).delete(synchronize_session=False)
-    log.warning('%d channels and channel groups in channel collections no longer exist and '
+    log.warning('%d channels and merged channels in channel collections no longer exist and '
                 'were not taken out when they were deleted; taken out now: %s', len(gone),
-                ', '.join(f'group {g}' if g is not None else f'provider channel {c}' for _i, c, g in gone[:20]))
+                ', '.join(f'merged channel {g}' if g is not None else f'provider channel {c}' for _i, c, g in gone[:20]))
     return len(gone)
 
 
@@ -1318,11 +1320,13 @@ def get_collection(collection_id: int):
     return coll
 
 
-def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: datetime = None) -> dict:
+def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: datetime = None,
+                    carrying: str = '') -> dict:
     """Make a channel collection and its one health check: filled by the search `raw_params`,
     by the channel rows `channel_ids` added by hand, both, or neither (an empty one a person
-    fills from Search next, DESIGN-collections.md D18). The collection and its check are made
-    in one unit; the first refresh runs right after, in the request. Raises Refused."""
+    fills from Search next, DESIGN-collections.md D18). `carrying` names the game the channels
+    were picked for, for the history. The collection and its check are made in one unit; the
+    first refresh runs right after, in the request. Raises Refused."""
     from .check_window import next_occurrence_start
     from .config import load_config
     params = None
@@ -1348,18 +1352,39 @@ def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: d
         job.scheduled_start_time = next_occurrence_start(ct_cfg, job, now)
         db.session.add(job)
         db.session.commit()
-        return coll.id, cleaned
+        return coll.id, cleaned, job.id
 
-    collection_id, cleaned = _make_and_commit()
+    collection_id, cleaned, job_id = _make_and_commit()
+    if delete_at is not None:
+        from .scheduler import schedule_group_deletes
+        schedule_group_deletes()
     owner = of_collection(collection_id)
-    made = {'id': collection_id, 'name': cleaned}
+    made = {'id': collection_id, 'name': cleaned, 'job_id': job_id}
     if ids:
-        made['added'] = add_channels(owner, ids)
+        made['added'] = add_channels(owner, ids, carrying)
     if params or not ids:
         made['refresh'] = refresh_now(owner, 'made')
     else:
         made['refresh'] = made['added'].get('refresh', {'queued': False})
     return made
+
+
+def make_from_members(cleaned: str, members, now: datetime, delete_at: datetime = None):
+    """A collection called `cleaned` (from clean_name()) holding a merged channel's `members`
+    (ChannelGroupMember rows, each with a channel), added by hand, each with the Health check
+    switch it had. For a move out of a merged channel (app/group_moves.py), which gives it its
+    check: flushed in the caller's unit and never committed here. The refresh after the commit
+    moves them in and writes the history line."""
+    coll = ChannelCollection(name=cleaned, created_at=now, changed_at=now, delete_at=delete_at)
+    db.session.add(coll)
+    db.session.flush()
+    for m in members:
+        db.session.add(OutputDynamicMember(
+            # provider-channel-write-ok: a set member's pointer, not a channel row's
+            collection_id=coll.id, provider_channel_id=m.provider_channel_id, state=DYNAMIC_NO_MATCH,
+            state_since=now, first_matched_at=now, sent=False, added_at=now,
+            check_off_at=None if m.test_enabled else now))
+    return coll
 
 
 def rename_collection(collection_id: int, name) -> dict:

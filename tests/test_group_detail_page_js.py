@@ -20,7 +20,7 @@ shipped files; the network is faked by tests/support/group_detail_page.mjs.
 """
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 import shutil
 import subprocess
 import sys
@@ -111,10 +111,16 @@ def _observe():
         big_chs = [make_channel(acc, name=f'Chan {n:03d}') for n in range(1, 121)]
         db.session.flush()
         big = make_group(name='Big feeds', members=big_chs, in_guide=False)
+        old = datetime.utcnow() - timedelta(days=9)
+        ran = {'status': 'COMPLETED', 'completed_at': datetime.utcnow() - timedelta(days=1)}
+        kept = make_group(name='Kept to test', members=chs, in_guide=False, recording=False, created_at=old, job=dict(ran),
+                          delete_at=datetime.utcnow() + timedelta(days=30))
+        mixed = make_group(name='Mostly tested', members=chs, in_guide=False, created_at=old, job=dict(ran),
+                           disabled=[chs[1].id, chs[2].id])
         db.session.commit()
         meta = {}
         for key, grp in (('sched', sched), ('stuck', stuck), ('fold', fold), ('plain', plain),
-                         ('big', big)):
+                         ('big', big), ('kept', kept), ('mixed', mixed)):
             path = f'/channel-groups/{grp.id}'
             page = t.client.get(path)
             assert page.status_code == 200, page.status_code
@@ -124,6 +130,9 @@ def _observe():
                 fh.write(page.get_data(as_text=True))
             with open(os.path.join(tmp, f'{key}-rows.json'), 'w', encoding='utf-8') as fh:
                 json.dump(rows.get_json(), fh)
+            if grp in (kept, mixed):
+                with open(os.path.join(tmp, f'{key}-collection.json'), 'w', encoding='utf-8') as fh:
+                    json.dump(t.client.get(f'/api/channel-groups/{grp.id}/collection').get_json(), fh)
             meta[key] = {'path': path, 'group_id': grp.id, 'job_id': grp.check.id,
                          'group_name': grp.name, 'channel_ids': [c.id for c in chs]}
         meta['plain']['channel_ids'] = [c.id for c in plain_chs]
@@ -214,9 +223,9 @@ class GroupPageDialogTests(unittest.TestCase):
     def test_remove_one_channel_asks_then_posts(self):
         o = self.obs['sched']['remove_one']
         self._ran_clean(o)
-        self.assertEqual(o['menu_label'], 'Remove from group')
-        self.assertEqual(o['dialog']['title'], 'Remove from group')
-        self.assertIn('"Alpha East" is removed from this group. It is not deleted', o['dialog']['body'])
+        self.assertEqual(o['menu_label'], 'Remove from merged channel')
+        self.assertEqual(o['dialog']['title'], 'Remove from merged channel')
+        self.assertIn('"Alpha East" is removed from this merged channel. It is not deleted', o['dialog']['body'])
         self.assertEqual(o['dialog']['buttons'], ['Cancel', 'Remove'])
         self.assertEqual(o['posts'], [{'url': self.remove_url, 'method': 'POST',
                                        'body': {'channel_ids': [self.A], 'confirm': False}}])
@@ -229,8 +238,8 @@ class GroupPageDialogTests(unittest.TestCase):
     def test_remove_selected_asks_once_naming_the_count_and_posts_them_together(self):
         o = self.obs['sched']['remove_selected']
         self._ran_clean(o)
-        self.assertEqual(o['dialog']['title'], 'Remove from group')
-        self.assertIn('2 channels are removed from this group. They are not deleted', o['dialog']['body'])
+        self.assertEqual(o['dialog']['title'], 'Remove from merged channel')
+        self.assertIn('2 channels are removed from this merged channel. They are not deleted', o['dialog']['body'])
         self.assertEqual(o['dialog']['buttons'], ['Cancel', 'Remove'])
         self.assertEqual(o['posts'], [{'url': self.remove_url, 'method': 'POST',
                                        'body': {'channel_ids': [self.B, self.C], 'confirm': False}}])
@@ -239,9 +248,9 @@ class GroupPageDialogTests(unittest.TestCase):
     def test_the_last_recording_channel_leaving_asks_and_resends_with_confirm(self):
         o = self.obs['sched']['remove_last_recording']
         self._ran_clean(o)
-        self.assertEqual(o['first']['title'], 'Remove from group')
-        self.assertEqual(o['second']['title'], 'Turn off the last recording member?')
-        self.assertIn('The 2 selected members are the last members', o['second']['body'])
+        self.assertEqual(o['first']['title'], 'Remove from merged channel')
+        self.assertEqual(o['second']['title'], 'Turn off the last channel it records from?')
+        self.assertIn('The 2 selected channels are the last channels', o['second']['body'])
         self.assertIn('1 scheduled recording', o['second']['body'])
         bodies = [p['body'] for p in o['posts'] if p['url'] == self.remove_url]
         self.assertEqual(bodies, [{'channel_ids': [self.B, self.C], 'confirm': False},
@@ -250,7 +259,7 @@ class GroupPageDialogTests(unittest.TestCase):
     def test_a_running_recording_refuses_with_no_way_to_force_it(self):
         o = self.obs['sched']['remove_while_recording']
         self._ran_clean(o)
-        self.assertEqual(o['dialog']['title'], 'This group is recording right now')
+        self.assertEqual(o['dialog']['title'], 'This merged channel is recording right now')
         self.assertEqual(o['dialog']['buttons'], ['Cancel', 'Open the recording'])
         bodies = [p['body'] for p in o['posts'] if p['url'] == self.remove_url]
         self.assertEqual(bodies, [{'channel_ids': [self.B], 'confirm': False}])
@@ -352,8 +361,8 @@ class OneRowPerChannelTests(unittest.TestCase):
 
     def test_removing_a_channel_sends_its_row(self):
         o = self.obs['remove_channel']
-        self.assertIn('Remove from group', o['menu'])
-        self.assertIn('"FOX 1 HD" is removed from this group.', o['dialog']['body'])
+        self.assertIn('Remove from merged channel', o['menu'])
+        self.assertIn('"FOX 1 HD" is removed from this merged channel.', o['dialog']['body'])
         self.assertEqual([p['body'] for p in o['posts']],
                          [{'channel_ids': [self.ids['fox_a']], 'confirm': False}])
 
@@ -362,7 +371,7 @@ class OneRowPerChannelTests(unittest.TestCase):
         self.assertEqual(o['count'], '1 channel selected')
         self.assertEqual(o['test_btn'], 'Test selected (1)')
         self.assertEqual(o['all'], '4 channels selected')
-        self.assertIn('4 channels are removed from this group.', o['dialog']['body'])
+        self.assertIn('4 channels are removed from this merged channel.', o['dialog']['body'])
 
     def test_a_missing_row_says_so_on_the_row_and_on_its_own_line(self):
         o = self.changes['a_rows_warning']
@@ -375,7 +384,7 @@ class OneRowPerChannelTests(unittest.TestCase):
         o = _observe()['obs']['fold_uncarried']['banner']
         self.assertIs(self.obs['list']['uncarried_banner'], False, 'drawn with nothing to count')
         self.assertIs(o['shown'], True)
-        self.assertEqual(o['title'], '2 channels in this group are on none of your accounts right now')
+        self.assertEqual(o['title'], '2 channels in this merged channel are on none of your accounts right now')
         self.assertIn('2 channels will be taken out of Fold feeds', o['dialog']['body'])
         self.assertEqual(o['posts'][-1]['url'], f'{self.api}/members/remove-uncarried')
 
@@ -549,7 +558,7 @@ class SettingsTabTests(unittest.TestCase):
         self.assertEqual(o['view'], 'basic')
         # When is the schedule's own row, there while a schedule is set.
         self.assertEqual(o['basic_rows'], ['Format strategy', 'Schedule', 'When', 'Default recording profile'])
-        self.assertEqual(o['note'], 'The most common settings people change. 6 more are in Advanced.')
+        self.assertEqual(o['note'], 'The most common settings people change. 7 more are in Advanced.')
         blocks = {b[0]: b for b in o['blocks']}
         self.assertEqual(list(blocks), ['format', 'check', 'recording', 'guide', 'warnings', 'delete'])
         self.assertEqual(blocks['check'][3], '1 of 2')
@@ -564,13 +573,14 @@ class SettingsTabTests(unittest.TestCase):
         self.assertEqual(o['advanced_rows'], [
             'Format strategy', 'Schedule', 'When', 'Test profile', 'Default recording profile',
             'Guide listings from', 'Warn about mismatched EPG data',
-            'Warn when no member matches the group format', 'Warn about members no health check covers',
-            'Delete this group on a date'])
+            'Warn when no channel matches the merged channel format', 'Warn about channels no health check covers',
+            'Offer to move channels to a channel collection', 'Delete this merged channel on a date'])
         self.assertEqual(o['note_after'], 'All related settings.')
         self.assertEqual(o['tags'], ['Test profile', 'Guide listings from', 'Warn about mismatched EPG data',
-                                     'Warn when no member matches the group format',
-                                     'Warn about members no health check covers',
-                                     'Delete this group on a date', 'Delete on'])
+                                     'Warn when no channel matches the merged channel format',
+                                     'Warn about channels no health check covers',
+                                     'Offer to move channels to a channel collection',
+                                     'Delete this merged channel on a date', 'Delete on'])
 
     def test_opening_advanced_is_kept_for_this_page(self):
         posts = self._o('view')['posts']
@@ -609,6 +619,73 @@ class SettingsTabTests(unittest.TestCase):
         self.assertTrue(o['date_row_shown'])
         self.assertTrue(o['waiting'])
         self.assertFalse(any('delete-at' in p['url'] for p in o['posts']))
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(JSDOM), 'jsdom not installed (npm install)')
+class MoveToCollectionTests(unittest.TestCase):
+    """The offer to make a channel collection of channels kept only to be tested, its dialog, and
+    the TV Guide setup an address can ask for (dev/changelog/2266)."""
+
+    @classmethod
+    def setUpClass(cls):
+        got = _observe()
+        cls.obs, cls.meta = got['obs'], got['meta']
+
+    def _o(self, page, scenario):
+        o = self.obs[page][scenario]
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['errors'], [])
+        return o
+
+    def test_one_nothing_records_from_is_offered_whole(self):
+        o = self._o('move_kept', 'move')
+        self.assertIn('This looks like a set of channels to check', o['banner']['text'])
+        self.assertEqual(o['banner']['buttons'], ['Move it to a channel collection', 'Keep it here'])
+        self.assertEqual(o['dialog']['title'], 'Move to a channel collection')
+        self.assertEqual(o['dialog']['buttons'], ['Cancel', 'Move it'])
+        self.assertIn('Goes away', o['dialog']['body'])
+        self.assertIn('its Activity timeline', o['dialog']['body'])
+        self.assertIn('Delete dateIt is still deleted ', o['dialog']['body'])
+        self.assertEqual(o['name'], 'Kept to test')
+
+    def test_one_that_records_offers_only_the_channels_it_tests(self):
+        o = self._o('move_mixed', 'move')
+        self.assertIn('Most of these channels are only being tested', o['banner']['text'])
+        self.assertEqual(o['dialog']['title'], 'Move 2 channels to a channel collection')
+        self.assertIn('Stays1 channel, the TV Guide row, the format and every recording', o['dialog']['body'])
+        self.assertIsNone(self._o('move_mixed', 'later')['banner'], 'Not now takes it down for this visit')
+
+    def test_the_move_asks_for_a_name_and_a_refusal_keeps_the_dialog(self):
+        for page, kind in (('move_kept', 'all'), ('move_mixed', 'test_only')):
+            with self.subTest(page):
+                o = self._o(page, 'move')
+                self.assertEqual(o['nameless'], 'Give the channel collection a name.')
+                self.assertEqual([p['body'] for p in o['posts']], [{'kind': kind, 'name': 'Kept to test'}])
+                self.assertEqual(o['refused'], 'Its health check is running.')
+                self.assertTrue(o['open_after_refusal'] and o['can_retry'])
+
+    def test_the_menu_opens_the_same_dialog(self):
+        self.assertEqual(self._o('move_menu', 'menu')['dialog']['title'], 'Move to a channel collection')
+
+    def test_keep_it_here_is_stored_and_takes_the_offer_down(self):
+        o = self._o('move_keep', 'keep')
+        self.assertIsNone(o['banner'])
+        self.assertEqual(len(o['posts']), 1)
+        self.assertIn('/warnings', o['posts'][0]['url'])
+        self.assertIn('collection', json.dumps(o['posts'][0]['body']))
+
+    def test_the_address_can_ask_for_the_tv_guide_setup_once(self):
+        # The page's own recording dialog is always in the document, so the title says which it is.
+        o = self._o('setup_asked', 'asks')
+        self.assertEqual(o['dialog']['title'], 'Set up "Kept to test" for recording')
+        self.assertEqual(o['address'], '', 'a reload does not ask again')
+        # Nothing here matches a format yet. The dialog opened on "the 0 channels that match", so
+        # sending it as it stood switched nothing on and left the guide without it.
+        self.assertEqual(o['choices'], [['all', True], ['none', False]])
+        self.assertEqual(o['sent'], [['all', True]])
+        for page in ('setup_not_asked', 'setup_in_guide'):
+            self.assertEqual(self._o(page, 'asks')['dialog']['title'], 'Recording in progress', page)
 
 
 @unittest.skipIf(shutil.which('node') is None, 'node not installed')

@@ -2266,7 +2266,7 @@ def _alert_url_drift(account: Account, drifted: list, sync_cfg: dict) -> None:
         f'The last sync of account "{account.name}" rewrote the stream URL of '
         f'{len(drifted)} existing channel(s) - typically the provider moving its stream '
         'domain or rotating the credentials embedded in every URL. Channel identity, guide '
-        'placement, groups and history are unaffected (channels are matched by stream id, '
+        'placement, merged channels and history are unaffected (channels are matched by stream id, '
         'not URL), and scheduled recordings re-resolve their URL at record start. No action '
         f'is normally needed. Example: {mask_creds(_old)} -> {mask_creds(_new)}'
     )

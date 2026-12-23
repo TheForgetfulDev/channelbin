@@ -17,7 +17,7 @@ const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
 const META = JSON.parse(read('meta.json'));
 
-function boot(page, phone) {
+function boot(page, phone, query = '') {
   const html = read(`${page}.html`);
   const rows = JSON.parse(read(`${page}-rows.json`));
   const srcs = [...html.matchAll(/<script src="\/static\/js\/([\w.-]+\.js)"/g)].map((m) => m[1]);
@@ -33,7 +33,7 @@ function boot(page, phone) {
   const dom = new JSDOM(html, {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
-    url: `http://localhost:5000${META[page].path}`,
+    url: `http://localhost:5000${META[page].path}${query}`,
     virtualConsole: vc,
     beforeParse(w) {
       w.fetch = (target, opts = {}) => {
@@ -47,6 +47,7 @@ function boot(page, phone) {
           ({ status, body } = queued[q]);
           queued.splice(q, 1);
         } else if (url.includes('/detail-rows')) body = rows;
+        else if (url.endsWith('/collection') && method === 'GET') body = JSON.parse(read(`${page}-collection.json`));
         else if (url.endsWith('/members/remove')) {
           body = { success: true, removed: calls[calls.length - 1].body.channel_ids, transferred: [],
             transfer_skipped: [], left_guide: false, cancelled_recordings: 0 };
@@ -75,8 +76,8 @@ function boot(page, phone) {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 6; i += 1) await tick(); };
 
-async function run(page, scenarios, phone) {
-  const s = boot(page, phone);
+async function run(page, scenarios, phone, query) {
+  const s = boot(page, phone, query);
   const { w, d } = s;
   await settle();
   const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -641,5 +642,54 @@ for (const [name, fn] of Object.entries(bigScenarios)) {
   result.big.errors.push(...got.errors);
   result.big[name] = got[name];
 }
+
+// The move to a channel collection (static/js/group-move.js): `kept` records nothing and is
+// offered whole, `mixed` has most of its channels only tested.
+const banner = (c) => {
+  const b = c.d.getElementById('gd-move-banner');
+  return b && b.style.display !== 'none' ? { text: text(b), buttons: Array.from(b.querySelectorAll('button')).map(text) } : null;
+};
+const moving = async (c, obs) => {
+  obs.banner = banner(c);
+  c.click(c.d.querySelector('#gd-move-banner [data-act="move"]'));
+  await c.settle();
+  obs.dialog = c.dialog();
+  obs.name = c.top().querySelector('#mv-name').value;
+  c.top().querySelector('#mv-name').value = '  ';
+  await c.confirm();
+  obs.nameless = text(c.top().querySelector('#mv-err'));
+  c.top().querySelector('#mv-name').value = 'Kept to test';
+  c.queued.push({ match: '/collection', status: 409, body: { error: 'Its health check is running.' } });
+  await c.confirm();
+  obs.refused = text(c.top().querySelector('#mv-err'));
+  obs.open_after_refusal = !!c.top();
+  obs.can_retry = !c.top().querySelector('.modal-foot .btn-primary').disabled;
+};
+result.move_kept = await run('kept', { move: moving });
+result.move_mixed = await run('mixed', { move: moving,
+  later: async (c, obs) => { c.click(c.d.querySelector('[data-act="move-later"]')); await c.settle(); obs.banner = banner(c); } });
+result.move_menu = await run('kept', { menu: async (c, obs) => {
+  c.click(c.d.querySelector('.menu-item[data-act="move"]'));
+  await c.settle();
+  obs.dialog = c.dialog();
+} });
+result.move_keep = await run('kept', { keep: async (c, obs) => {
+  c.queued.push({ match: '/warnings', status: 200, body: { success: true, muted: ['collection'] } });
+  c.click(c.d.querySelector('#gd-move-banner [data-act="mute"]'));
+  await c.settle();
+  obs.banner = banner(c);
+} });
+const asked = { asks: async (c, obs) => { obs.dialog = c.dialog(); obs.address = c.w.location.search; } };
+// The setup dialog left as it opens, and sent.
+const setsUp = { asks: async (c, obs) => {
+  await asked.asks(c, obs);
+  obs.choices = [...c.d.querySelectorAll('input[name="pm-enable"]')].map((r) => [r.value, r.checked]);
+  [...c.d.querySelectorAll('.modal-foot .btn-primary')].find((b) => b.textContent.trim() === 'Set it up').click();
+  await new Promise((r) => setTimeout(r, 20));
+  obs.sent = c.calls.filter((x) => x.url.endsWith('/promote')).map((x) => [x.body.enable, x.body.add_to_guide]);
+} };
+result.setup_asked = await run('kept', setsUp, false, '?setup=guide');
+result.setup_not_asked = await run('kept', asked);
+result.setup_in_guide = await run('plain', asked, false, '?setup=guide');
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

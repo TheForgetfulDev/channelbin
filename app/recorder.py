@@ -999,11 +999,11 @@ def _viewer_account_note(best, took: bool, skipped, viewer_account=frozenset()) 
     """The member-selection event's clause about IPTV players on the output feed: the
     connection it takes from one, or the members it passed over so as not to, or ''."""
     if took and best.id not in _watched(viewer_account):
-        return (f' - no member on an account with a connection nobody is using, so it takes '
+        return (f' - no channel on an account with a connection nobody is using, so it takes '
                 f'one a picture-in-picture channel can spare on "{best.account.name}": a TV '
                 f'watching it keeps its big picture')
     if took:
-        return (f' - no member on an account with a connection nobody is using, so it takes '
+        return (f' - no channel on an account with a connection nobody is using, so it takes '
                 f'the one an IPTV player is watching on "{best.account.name}"')
     if skipped:
         return (' - passed over member(s) on an account an IPTV player is watching on, so '
@@ -1081,8 +1081,8 @@ class GroupStartPick:
                        f'alone')
             else:
                 why = f'"{own.name}" could not be used on account "{account}"'
-            return (f' - "{best.name}" is not a member: it is the same provider stream as '
-                    f'the member "{own.name}" through account "{best.account.name}", used '
+            return (f' - "{best.name}" is not in the merged channel: it is the same provider stream as '
+                    f'its channel "{own.name}" through account "{best.account.name}", used '
                     f'because {why}')
         return ''
 
@@ -1321,7 +1321,7 @@ def start_recording(app, recording_id: int):
                 else:
                     busy_note = ''
                 if took_busy_account:
-                    busy_note += (f' - no member on an account with a free connection slot, '
+                    busy_note += (f' - no channel on an account with a free connection slot, '
                                   f'so the start waits for one on "{best.account.name}"')
                 elif skipped_busy_account:
                     busy_note += (' - rolled over to a free account, past: '
@@ -1335,7 +1335,7 @@ def start_recording(app, recording_id: int):
                                   + ', '.join(f'"{ch.name}" ({ch.account.name})'
                                               for ch in skipped_blocked))
                 elif best.account_id in blocked_ids:
-                    busy_note += (f' - every member is on a blocked account, so the start '
+                    busy_note += (f' - every channel is on a blocked account, so the start '
                                   f'waits for the block on "{best.account.name}" to end')
                 busy_note += pick.copy_note()
                 busy_note += _kept_off_note(pick.kept_off_rows)
@@ -1352,18 +1352,18 @@ def start_recording(app, recording_id: int):
                 if selection.override:
                     got = format_label(format_key(latest_by_channel.get(best.id)))
                     override_detail = (
-                        f'Recorded from "{best.name}" at {got}. This group is locked to '
-                        f'{format_label(selection.reference)} and no member matched.')
+                        f'Recorded from "{best.name}" at {got}. This merged channel is locked to '
+                        f'{format_label(selection.reference)} and no channel matched.')
 
                 game_detail = None
                 if game_override:
                     shows = dict((ch.id, what) for ch, what in by_game.skipped).get(best.id, 'something else')
                     game_detail = (f'Recording from "{best.name}", whose guide shows {shows} at this time, not '
-                                   f'{by_game.game}. No channel in group "{rec.group.name}" with Recording on '
+                                   f'{by_game.game}. No channel in merged channel "{rec.group.name}" with Recording on '
                                    f'shows {by_game.game} then, so the recording starts on the best of them '
                                    'rather than not at all.')
 
-                selected_detail = (f'Group "{rec.group.name}": recording from "{best.name}" '
+                selected_detail = (f'Merged channel "{rec.group.name}": recording from "{best.name}" '
                                    f'({best.account.name}, score {effective_score(best)})'
                                    f'{busy_note}')
                 # A start that is waiting re-enters here on every retry. The member it names
@@ -3111,7 +3111,7 @@ def _skipped_game_note(skipped, game) -> str:
         return ''
     shown = ', '.join(f'"{ch.name}" ({what})' for ch, what in skipped[:3])
     more = f' and {len(skipped) - 3} more' if len(skipped) > 3 else ''
-    return (f' - skipped {counted(len(skipped), "member")} whose guide shows something other than '
+    return (f' - skipped {counted(len(skipped), "channel")} whose guide shows something other than '
             f'{game} at that time: {shown}{more}')
 
 
@@ -3246,15 +3246,15 @@ def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
         s = shown_by[ch.id]
         if s.group_id is not None:
             group = groups.get(s.group_id)
-            name = group.name if group is not None else 'a channel group'
+            name = group.name if group is not None else 'a merged channel'
             if s.carriers is not None and ch.id in s.carriers:
-                words = f'In the group "{name}", and its own guide lists it.'
+                words = f'In the merged channel "{name}", and its own guide lists it.'
             else:
-                words = (f'In the group "{name}", which lists it on another of its channels. Its own guide '
+                words = (f'In the merged channel "{name}", which lists it on another of its channels. Its own guide '
                          'shows nothing else at that time, so it may be carrying it too.')
             if ch.id in group_passed:
-                words += (f" The group's format setting ({format_label(group_passed[ch.id][1])}) passes it over, "
-                          "so it comes after the group's other channels.")
+                words += (f" The merged channel's format setting ({format_label(group_passed[ch.id][1])}) passes it over, "
+                          "so it comes after the merged channel's other channels.")
         elif pick.kind == PICK_EVENT:
             words = 'Its name mentions it, and your guide has no listing of it.'
         else:
@@ -3816,7 +3816,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                        'its account is blocked for this recording'
                        if target is not None and any(ch.account_id == target.account_id
                                                      for ch in skipped_blocked) else
-                       'it is no longer a member this group records from')
+                       'it is no longer a channel this merged channel records from')
                 log.warning('Recording %d: not switching to "%s" - %s', recording_id,
                             target_name, why)
 
@@ -3853,18 +3853,18 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         if best is None:
             # Never reached on a manual move: its pick was resolved above.
             if block_move:
-                log.info('Recording %d: group "%s" has no member off a blocked account (%s) - '
-                         'staying on the current member', recording_id, rec.group.name, reason)
+                log.info('Recording %d: merged channel "%s" has no channel off a blocked account (%s) - '
+                         'staying on the current channel', recording_id, rec.group.name, reason)
                 return False
             if demote:
                 # Not an abort and not a failure: a one-member group, or a group whose
                 # every other member is unavailable, simply stays where it is. The caller
                 # takes its normal restart from here.
-                log.info('Recording %d: group "%s" has nowhere better to move (%s) - '
-                         'staying on the current member',
+                log.info('Recording %d: merged channel "%s" has nowhere better to move (%s) - '
+                         'staying on the current channel',
                          recording_id, rec.group.name, reason)
                 return False
-            log.warning('Recording %d: group "%s" has no untried members left (%s)',
+            log.warning('Recording %d: merged channel "%s" has no untried channels left (%s)',
                         recording_id, rec.group.name, reason)
             # A group recording of a game goes on to the game's channels outside the group
             # (dev/changelog/1793).
@@ -3944,7 +3944,7 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         else:
             busy_note = ''
         if took_busy_account:
-            busy_note += (' - no untried member sits on an account with a free '
+            busy_note += (' - no untried channel sits on an account with a free '
                           'connection slot')
         elif skipped_busy_account:
             busy_note += (' - rolled over to a free account, past: '
@@ -3953,20 +3953,20 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
                                           viewer_account)
         override_note = ''
         if selection is not None and selection.override:
-            override_note = (f' - no member matches the locked format '
+            override_note = (f' - no channel matches the locked format '
                              f'{format_label(selection.reference)}, so the lock was '
                              f'overridden to keep the recording going')
         if pin_override:
-            override_note += (f' - no member is still recording at {format_label(pin)}, '
+            override_note += (f' - no channel is still recording at {format_label(pin)}, '
                               f'so this recording changes format part-way through rather '
                               f'than stopping here')
         if took_demoted:
-            override_note += (' - every other member has already been moved off during '
+            override_note += (' - every other channel has already been moved off during '
                               'this recording, so this is the best of them')
         if passed_near is not None:
             override_note += (f' - "{passed_near.name}" ({passed_near.account.name}, score '
                               f'{effective_score(passed_near)}) ranks higher but shares '
-                              f'{passed_shares} with the feed that died, so a member that '
+                              f'{passed_shares} with the feed that died, so a channel that '
                               f'does not was tried first')
         if skipped_blocked and not block_move and not manual:
             override_note += (' - skipped member(s) on a blocked account: '
@@ -3975,14 +3975,14 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
         from .channel_groups import stands_in_for
         copy_of = stands_in_for(streams, best)
         if copy_of is not None:
-            override_note += (f' - "{best.name}" is not a member: it is the same provider '
-                              f'stream as the member "{copy_of.name}", through account '
+            override_note += (f' - "{best.name}" is not in the merged channel: it is the same provider '
+                              f'stream as its channel "{copy_of.name}", through account '
                               f'"{best.account.name}"')
         if took_dead_stream:
             override_note += (' - this recording found its stream down earlier, and no '
-                              'other member is left to try')
+                              'other channel is left to try')
         elif dead_rows:
-            override_note += (f' - passed over {counted(len(dead_rows), "member")} of a '
+            override_note += (f' - passed over {counted(len(dead_rows), "channel")} of a '
                               f'stream this recording found down')
         if took_kept_off:
             override_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
@@ -3996,26 +3996,26 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
             elif target_key is None:
                 override_note += (f' - "{best.name}" has never been tested, so its format is '
                                   f'unknown until this segment is probed')
-            detail = (f'Group "{rec.group.name}": you asked to move from "{old_name}" to '
+            detail = (f'Merged channel "{rec.group.name}": you asked to move from "{old_name}" to '
                       f'"{best.name}" ({best.account.name}, score {effective_score(best)}). '
                       f'Nothing was wrong with "{old_name}"; it is not scored for the move'
                       f'{busy_note}{override_note}')
         elif block_move:
-            detail = (f'Group "{rec.group.name}": {reason} - moving from "{old_name}" to '
+            detail = (f'Merged channel "{rec.group.name}": {reason} - moving from "{old_name}" to '
                       f'"{best.name}" ({best.account.name}, score {effective_score(best)}). '
                       f'Nothing was wrong with "{old_name}"; it is not scored for the move'
                       f'{busy_note}{override_note}')
         elif demote:
             # "Died" would be false here and the distinction is the whole point of this
             # path: the feed is still delivering, it is just costing too much to keep.
-            detail = (f'Group "{rec.group.name}": feed "{old_name}" kept stalling '
+            detail = (f'Merged channel "{rec.group.name}": feed "{old_name}" kept stalling '
                       f'({reason}) - moving to "{best.name}" ({best.account.name}, '
                       f'score {effective_score(best)}). "{old_name}" is demoted for the '
                       f'rest of this recording, not dropped - it is still selectable if '
                       f'the alternatives turn out worse'
                       f'{busy_note}{override_note}')
         else:
-            detail = (f'Group "{rec.group.name}": feed "{old_name}" died ({reason}) - '
+            detail = (f'Merged channel "{rec.group.name}": feed "{old_name}" died ({reason}) - '
                       f'failing over to "{best.name}" ({best.account.name}, '
                       f'score {effective_score(best)}){busy_note}{override_note}')
         log.warning('Recording %d: %s', recording_id, detail)
@@ -4337,10 +4337,10 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
              f'score {effective_score(best)})')
     to_member = group is not None and is_member(group, best)
     if group is not None and not to_member:
-        where += ', which is not a channel of the group but is the same provider stream'
+        where += ', which is not in the merged channel but is the same provider stream'
     if last_resort:
         where += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
-    lead = f'Group "{group.name}": ' if group is not None else ''
+    lead = f'Merged channel "{group.name}": ' if group is not None else ''
     if block_move:
         detail = f'{lead}{reason} - {where}'
     else:
@@ -4533,7 +4533,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                     recording_id, found.game, old_name, why, reason)
         return False
     took_streaking = is_streaking(best, streak)
-    head = (f'Group "{rec.group.name}" has no member left to move to. ' if rec.group is not None
+    head = (f'Merged channel "{rec.group.name}" has no channel left to move to. ' if rec.group is not None
             else '')
     detail = (f'{head}Feed "{old_name}" died ({reason}) - moving to "{best.name}" '
               f'({best.account.name}, score {effective_score(best)}), another channel carrying '
@@ -5259,7 +5259,7 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
             detail += f' About "{ch.name}": {NOTE_KEPT_OFF_LAST_RESORT}.'
         to_member = is_member(group, ch) if group is not None else None
         if to_member is False:
-            detail += f' "{ch.name}" is not a channel of the group "{group.name}".'
+            detail += f' "{ch.name}" is not in the merged channel "{group.name}".'
         return _write_start_move(
             recording_id, old_id, ch, normalize_url(ch.stream_url, ch.account, cfg),
             RECORDING_MOVED_TO_COPY, detail,

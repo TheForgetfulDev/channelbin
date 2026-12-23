@@ -108,9 +108,9 @@ RECURRING_META = {
     'game_check_sweep': ('Game Channel Check', '/sports',
                          "Checks the channels of games nobody records, when the game's league "
                          'checks them before they start. Only here while something is followed.'),
-    'group_delete_sweep': ('Channel Group Delete Dates', '/channel-groups',
-                           'Deletes a channel group and its health check when its delete date comes, '
-                           'once nothing running or scheduled needs it. Only here while a group has one.'),
+    'group_delete_sweep': ('Merged channel Delete Dates', '/channel-groups',
+                           'Deletes a merged channel and its health check when its delete date comes, '
+                           'once nothing running or scheduled needs it. Only here while a merged channel has one.'),
     'lineup_conversions': ('Accounts becoming lineups', '/accounts',
                            'Turns an account that is really a curated list into a lineup once '
                            'nothing is recording, being checked or playing. Only here while one waits.'),

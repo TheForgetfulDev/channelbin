@@ -183,7 +183,7 @@
     body.innerHTML = `
       <div id="gd-rename-error" style="display:none; color:var(--bad); margin-bottom:0.75rem; font-size:0.875rem;"></div>
       <div class="form-group">
-        <label style="font-size:12px; margin-bottom:2px; display:block;">Group name</label>
+        <label style="font-size:12px; margin-bottom:2px; display:block;">Merged channel name</label>
         <input type="text" id="gd-rename-input" class="form-control" value="${escHtml(G.groupName)}" maxlength="255">
       </div>`;
     const errEl = body.querySelector('#gd-rename-error');
@@ -192,8 +192,8 @@
 
     const submit = (close) => {
       const name = input.value.trim();
-      if (!name) { showErr('Group name is required.'); return false; }
-      if (name.length > 255) { showErr('Group name must be 255 characters or fewer.'); return false; }
+      if (!name) { showErr('Merged channel name is required.'); return false; }
+      if (name.length > 255) { showErr('Merged channel name must be 255 characters or fewer.'); return false; }
       if (name === G.groupName) { close(); return false; }
       errEl.style.display = 'none';
       jsonFetch(api('rename'), { method: 'POST', body: JSON.stringify({ name }) })
@@ -203,7 +203,7 @@
     };
 
     const modal = buildModal({
-      title: 'Rename group',
+      title: 'Rename merged channel',
       body,
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (close) => close() },
@@ -248,14 +248,14 @@
   // means - the labels are one word each and neither is self-explanatory.
   const COL_TIP = {
     rec: 'Recording.&#10;Eligible to be picked for a scheduled recording. ChannelBin chooses among ' +
-      'the enabled members by health score. Nothing automatic moves this switch in either ' +
+      'the enabled channels by health score. Nothing automatic moves this switch in either ' +
       'direction - it is yours.',
-    test: "Health check.&#10;Included when this group's health check runs.",
-    epg: 'EPG id.&#10;The XMLTV channel id this member&#39;s listings are matched on. A group fills ' +
-      'one guide row per program from whichever member wins, so members carrying different ids ' +
+    test: "Health check.&#10;Included when this merged channel's health check runs.",
+    epg: 'EPG id.&#10;The XMLTV channel id this channel&#39;s listings are matched on. A merged channel fills ' +
+      'one guide row per program from whichever channel wins, so channels carrying different ids ' +
       'paint that row from unrelated schedules.',
-    account: 'Account.&#10;The provider account this feed comes from. Members on different ' +
-      'accounts fail over independently; members on one account share its connection limit.',
+    account: 'Account.&#10;The provider account this feed comes from. Channels on different ' +
+      'accounts fail over independently; channels on one account share its connection limit.',
     tested: 'Last checked.&#10;When the channel\'s latest finished test was taken, by this check or any other.',
   };
   const PART_COLS = { rec: 'recording_enabled', test: 'test_enabled' };
@@ -897,7 +897,7 @@
     const w = testSourceWords(src);
     const who = w ? w.who : 'another test';
     const when = src.tested_at ? ` on ${src.tested_at}` : '';
-    return ` This member's newest test is from ${who}${when}, which measured`
+    return ` This channel's newest test is from ${who}${when}, which measured`
       + ` ${src.measured} (${src.status}) but did not finish; the table is showing its latest finished test instead.`;
   }
 
@@ -938,19 +938,19 @@
       out.push({ cls: 'b-warn', pill: 'Not on your accounts',
         title: 'Not on your accounts.',
         detail: 'None of your accounts lists this channel right now, so nothing opens ' +
-          'it: this group does not record from it, check it or play it. It stays in the group ' +
+          'it: this merged channel does not record from it, check it or play it. It stays in the merged channel ' +
           'and is used again by itself as soon as one of your accounts lists it.' });
     }
     if (r.not_in_lineup) {
       out.push({ note: true, pill: 'not in a lineup', title: 'Not in a lineup.',
         detail: 'None of its provider\'s lineups lists this stream. It plays and records like ' +
           'any other. It is left out of searches and pickers unless they show channels outside ' +
-          'the lineups, and stays here because the group uses it.' });
+          'the lineups, and stays here because the merged channel uses it.' });
     }
     if (!G.hasChannel || !r.recording_enabled) return out;
     if (r.format_blocked && WARN && WARN.format_warns) {
       out.push({ cls: 'b-warn', pill: 'Format mismatch', title: 'Format mismatch.',
-        detail: `Recording is on, but this member is ${memberFormatLabel(r)} and the group is ` +
+        detail: `Recording is on, but this channel is ${memberFormatLabel(r)} and the merged channel is ` +
           `pinned by hand to ${G.lockLabel || 'another format'}. It will not be used until it ` +
           'matches, or until you change the format strategy.' + formatSourceNote(r) });
     } else if (r.format_blocked) {
@@ -958,19 +958,19 @@
       // skipped and the row still has to say why - but as a note, not a warning: the
       // strategy moving the group between formats is what it is for (dev/changelog/925).
       out.push({ note: true, pill: 'different format', title: 'Different format.',
-        detail: `This member is ${memberFormatLabel(r)} and the group format is ` +
+        detail: `This channel is ${memberFormatLabel(r)} and the merged channel format is ` +
           `${G.lockLabel || 'another format'}, chosen by the format strategy. It is skipped ` +
-          'when a recording picks a member until it matches, or until the strategy moves the ' +
-          'group to its format.' + formatSourceNote(r) });
+          'when a recording picks a channel until it matches, or until the strategy moves the ' +
+          'merged channel to its format.' + formatSourceNote(r) });
     } else if (floatingMismatch(r)) {
       // Quiet on purpose: nothing is wrong with this member being here, and it can become
       // the highest-ranked member itself - at which point the group format moves to ITS
       // format and the dimming inverts. A red pill would be crying wolf at a setup the
       // sweep case (7) calls the default shape of a new group.
       out.push({ note: true, pill: 'different format', title: 'Different format.',
-        detail: `This member is ${memberFormatLabel(r)} and the group would record as ` +
-          `${G.referenceLabel || 'another format'}, taken from its highest-ranked member. ` +
-          'Nothing is filtered - this member can become the highest-ranked one itself - but a ' +
+        detail: `This channel is ${memberFormatLabel(r)} and the merged channel would record as ` +
+          `${G.referenceLabel || 'another format'}, taken from its highest-ranked channel. ` +
+          'Nothing is filtered - this channel can become the highest-ranked one itself - but a ' +
           'recording keeps the format it starts on, so a run beginning now would not fail ' +
           'over to it.' + formatSourceNote(r) });
     }
@@ -982,7 +982,7 @@
       if (!at) {
         out.push({ cls: 'b-warn', pill: 'Not monitored',
           title: 'Recording on, health check off - never tested.',
-          detail: 'No health data. ChannelBin may select this member for a scheduled recording ' +
+          detail: 'No health data. ChannelBin may select this channel for a scheduled recording ' +
             'without knowing its format, its quality, or whether it works at all. Strongly ' +
             'recommended: run a health check on it first.' });
       } else {
@@ -992,7 +992,7 @@
           detail: `Last checked ${days === 0 ? 'today' : counted(days, 'day') + ' ago'}. ChannelBin ` +
             'will rank this on data that may no longer be true - it may be selected for a ' +
             'scheduled recording when we no longer know its current format, its current quality, ' +
-            'or whether it still works. Turn its health check back on and give this group a ' +
+            'or whether it still works. Turn its health check back on and give this merged channel a ' +
             'health check schedule so it stays monitored.' });
       }
     }
@@ -1035,7 +1035,7 @@
     const ms = s.matches;
     if (ms.length) {
       const tip = ms.length === 1
-        ? `${ms[0].name} on ${ms[0].account} carries the same stream. Replacements moves this member onto it, in this place, with its switches.`
+        ? `${ms[0].name} on ${ms[0].account} carries the same stream. Replacements moves this channel onto it, in this place, with its switches.`
         : `${ms.length} channels carry the same stream. Replacements lets you pick one.`;
       out.push(`<a class="badge b-auto tip-plain" href="${escHtml(G.replacementsUrl)}" ` +
         `data-tip="Replacement available.&#10;${escHtml(tip)}">Replacement available</a>`);
@@ -1046,7 +1046,7 @@
   // `stream` is the row's stream: the name and its link are the copy's that joined the
   // group first (`named`), everything else is the lead's, `r`.
   const bestStar = (r) => (G.hasChannel && r.is_best && r.recording_enabled
-    ? ` <span class="gd-best tip-plain" data-tip="Best eligible member.&#10;Highest health score among the members switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>` : '');
+    ? ` <span class="gd-best tip-plain" data-tip="Best eligible channel.&#10;Highest health score among the channels switched on for recording, so a recording starts here and fails over downward.">${icon('best')}</span>` : '');
   const disabledBadge = (r) => (r.disabled && rowStatus(r) !== 'DISABLED'
     ? `<span class="badge b-fail tip-plain" data-tip="Disabled.&#10;${escHtml(r.disabled_tip || '')}">${icon('failed')} disabled</span>` : '');
 
@@ -1079,7 +1079,7 @@
     if (G.hasChannel && r.participating && !r.monitored && !pillSaysUnmonitored) out.push(`<span class="gd-note tip-plain" data-tip="Not monitored.&#10;No recurring health check covers this feed, so format drift will not be caught automatically.">not monitored</span>`);
     // The honest third state (DECIDED 5): joining a group no longer hides a channel, so a
     // member may carry its own guide row alongside the group's and this says which do.
-    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group. Joining a group does not hide it.">also its own guide row</span>`);
+    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this merged channel. Joining one does not hide it.">also its own guide row</span>`);
     return out;
   }
 
@@ -1105,7 +1105,7 @@
     const twice = accountsOf(st).filter(rows => rows.length > 1);
     if (!twice.length) return '';
     const n = Math.max(...twice.map(rows => rows.length));
-    const where = G.hasChannel ? 'this group' : 'this health check';
+    const where = G.hasChannel ? 'this merged channel' : 'this health check';
     const said = twice.map(rows => `${rows[0].account_name} has ${counted(rows.length, 'row')} of this channel in ${where}: ` +
       `${rows.map(r => `"${r.channel_name}"`).join(' and ')}.`).join(' ');
     return `<span class="gd-dup tip-plain" data-tip="Duplicate.&#10;${escHtml(
@@ -1151,7 +1151,7 @@
   }
 
   function gameSubLine(r) {
-    return [r.category_name, r.group ? `of the group ${r.group.name}` : ''].filter(Boolean).join(' · ');
+    return [r.category_name, r.group ? `of the merged channel ${r.group.name}` : ''].filter(Boolean).join(' · ');
   }
 
   // A folded row stars the stream when any of its copies is where a recording starts or the play
@@ -1382,7 +1382,7 @@
       : `${on === n ? 'On' : 'Off'} for this channel${n > 1 ? `, on all ${n} accounts that carry it` : ''}. ` +
         `This switch turns it ${on === n ? 'off' : 'on'}.`;
     if (which === 'rec' && on === 0 && st.others.length) {
-      said = 'Off: this group does not record this channel through any account. ' +
+      said = 'Off: this merged channel does not record this channel through any account. ' +
         'This switch turns it on for every account not turned off for it.';
     }
     return `${COL_LABEL[which]}.&#10;${escHtml(said)} Open the row to set one account.`;
@@ -1531,7 +1531,7 @@
       out.push(`<span class="gd-note tip-plain" data-tip="EPG id.&#10;The id this copy's listings are matched on.">` +
         `EPG ${escHtml(r.epg_channel_id || 'none')}</span>`);
     }
-    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this group.">also its own guide row</span>`);
+    if (r.in_guide) out.push(`<span class="gd-note tip-plain" data-tip="Its own guide row.&#10;This channel appears in the TV Guide on its own as well as through this merged channel.">also its own guide row</span>`);
     return out;
   }
 
@@ -1570,9 +1570,9 @@
   // Another account that carries the channel: an auto backup. Its one switch is its own
   // answer and nothing else moves it. It is on until the person turns it off, and it is in
   // effect only while the channel's Recording switch is on.
-  const BACKUP_SAID = 'This account carries the channel too. While the group records this channel, it falls back to ' +
+  const BACKUP_SAID = 'This account carries the channel too. While the merged channel records this channel, it falls back to ' +
     'this account when the one it starts on cannot carry a recording.';
-  const ACCOUNT_OFF_SAID = 'Off keeps this group off this account for this channel.';
+  const ACCOUNT_OFF_SAID = 'Off keeps this merged channel off this account for this channel.';
   const backupNote = () => `<span class="gd-note tip-plain" data-tip="Auto backup.&#10;${escHtml(BACKUP_SAID)}">auto backup</span>`;
   // One account's Recording switch for a channel, on the line of any row of it there.
   function accountSwitch(c, off) {
@@ -1622,9 +1622,9 @@
         'another account\'s copy when that one cannot carry it. A health check tests the stream once.';
     } else if (G.hasChannel) {
       lede += partCount(st, 'rec') > 0
-        ? ' A recording starts on the account marked used first. When that account cannot carry it, the group moves to ' +
+        ? ' A recording starts on the account marked used first. When that account cannot carry it, the merged channel moves to ' +
           'another with Recording on.'
-        : ' This group does not record it: Recording is off for the channel.';
+        : ' This merged channel does not record it: Recording is off for the channel.';
     }
     return `<div class="gd-copies"><div class="gd-copies-lede">${escHtml(lede)}</div>${head}` +
       linesSorted(st).map(x => (st.rows.includes(x) ? copyLine(x, st) : otherLine(x, st))).join('') + `</div>`;
@@ -1693,7 +1693,7 @@
     byId('gd-row-foot').hidden = shown === total && !menu;
     const range = paged ? `${from + 1}-${to} of ${shown}` : `${shown} of ${total}`;
     byId('gd-row-count').textContent = `Showing ${range}` +
-      (paged && shown !== total ? ` (${total} in the group)` : '');
+      (paged && shown !== total ? ` (${total} in the merged channel)` : '');
     const host = byId('gd-pager');
     host.innerHTML = (paged
       ? `<button type="button" class="btn btn-sm" data-pg="prev"${page <= 1 ? ' disabled' : ''}>${icon('back')} Prev</button>` +
@@ -1866,7 +1866,7 @@
     let h = '';
     if (G.hasChannel) {
       const hs = G.groupHealth;
-      h += tile('health-score', 'green', 'Group health', hs === null || hs === undefined ? '<span class="text-faint">-</span>' : hs,
+      h += tile('health-score', 'green', 'Merged channel health', hs === null || hs === undefined ? '<span class="text-faint">-</span>' : hs,
         hs === null || hs === undefined ? 'Record once from it to score it' : 'Weighted to the channels recordings use');
     } else {
       h += tile('channel', 'blue', 'Channels', n, 'Each counted once');
@@ -1896,7 +1896,7 @@
     const rows = formatItems();
     host.innerHTML = rows.map(it => `<div class="gd-fmt-row tip-plain" data-tip="${escHtml(it.label)}.&#10;${escHtml(it.tip || '')}">` +
       `<span class="gd-fmt-k">${escHtml(it.label)}</span><span class="gd-fmt-v">${escHtml(it.value)}</span></div>`).join('') +
-      '<p class="gd-fmt-note">A channel in another format stays in the group, and a recording passes over it.</p>';
+      '<p class="gd-fmt-note">A channel in another format stays in the merged channel, and a recording passes over it.</p>';
   }
 
   // ── Summary + settings bar ────────────────────────────────────────────────
@@ -2017,12 +2017,12 @@
         } else if (G.lockLabel) {
           origin = `selected automatically by ${groupStrategyLabel(strategy)}`;
           tip = `Chosen automatically by the "${groupStrategyLabel(strategy)}" strategy, and ` +
-            're-chosen after every health check run - so it can move on its own. The group ' +
+            're-chosen after every health check run - so it can move on its own. The Activity ' +
             'timeline records each time it does.';
         } else {
-          origin = 'follows the healthiest member';
-          tip = 'Not locked. Taken from the highest-scoring member with a known format, so it ' +
-            'moves when that member does. Nothing is filtered while there is no lock - members ' +
+          origin = 'follows the healthiest channel';
+          tip = 'Not locked. Taken from the highest-scoring channel with a known format, so it ' +
+            'moves when that channel does. Nothing is filtered while there is no lock - channels ' +
             'reporting another format stay selectable, but a recording keeps the format it ' +
             'starts on, so it would not fail over to them.';
         }
@@ -2037,7 +2037,7 @@
           ? `${origin} · ${matched} of ${WARN.recording_count} match`
           : origin;
         items.push({
-          focus: 'format', label: 'Group format', value: shown || 'Any', sub, tip,
+          focus: 'format', label: 'Merged channel format', value: shown || 'Any', sub, tip,
         });
       }
     }
@@ -2052,35 +2052,35 @@
     const ds = G.deleteStatus;
     if (!el) return;
     if (!G.hasChannel || !ds) { el.style.display = 'none'; el.innerHTML = ''; return; }
-    const keep = '<button type="button" class="btn btn-sm" data-act="keep-group">Keep the group</button>';
+    const keep = '<button type="button" class="btn btn-sm" data-act="keep-group">Keep the merged channel</button>';
     const guide = G.inGuide ? ', and its TV Guide row goes with it' : '';
     let title;
     let sub;
     let actions = keep;
     let warn = false;
     if (ds.state === 'set') {
-      title = `${icon('time')} This group and its health check will be deleted ${escHtml(ds.at)}.`;
+      title = `${icon('time')} This merged channel and its health check will be deleted ${escHtml(ds.at)}.`;
       sub = `Its channels stay as they are${guide}. Change or clear the date in Settings.`;
       actions = '<button type="button" class="btn btn-sm" data-act="settings" data-focus="delete">Change date&hellip;</button>' + keep;
     } else if (ds.state === 'recording') {
-      title = `${icon('time')} This group was due to be deleted ${escHtml(ds.at)}. It will be once the recording from it ends.`;
-      sub = `"${escHtml(ds.recording.name)}" is recording from it now, and deleting the group would stop it moving to ` +
+      title = `${icon('time')} This merged channel was due to be deleted ${escHtml(ds.at)}. It will be once the recording from it ends.`;
+      sub = `"${escHtml(ds.recording.name)}" is recording from it now, and deleting the merged channel would stop it moving to ` +
         'another channel if its feed fails.';
     } else if (ds.state === 'check') {
-      title = `${icon('time')} This group was due to be deleted ${escHtml(ds.at)}. It will be once its health check finishes.`;
+      title = `${icon('time')} This merged channel was due to be deleted ${escHtml(ds.at)}. It will be once its health check finishes.`;
       sub = 'Deleting it mid-run would throw away the checks it is making.';
     } else if (ds.state === 'scheduled') {
       warn = true;
       const r = ds.recording;
-      title = `${icon('warning')} This group was due to be deleted ${escHtml(ds.at)}, and is waiting for you.`;
+      title = `${icon('warning')} This merged channel was due to be deleted ${escHtml(ds.at)}, and is waiting for you.`;
       sub = `When its delete date came, a recording from it was scheduled: "${escHtml(r.name)}"` +
         (r.start ? `, ${escHtml(r.start)}` : '') + (r.more ? ` (and ${r.more} more)` : '') +
-        '. Deleting the group would have cancelled it, so ChannelBin kept the group, and keeps it until you ' +
+        '. Deleting the merged channel would have cancelled it, so ChannelBin kept the merged channel, and keeps it until you ' +
         'decide: delete it yourself (a recording still scheduled is cancelled with it), or keep it with no ' +
         'delete date.';
-      actions = '<button type="button" class="btn btn-sm btn-danger-outline" data-act="delete-group">Delete group&hellip;</button>' + keep;
+      actions = '<button type="button" class="btn btn-sm btn-danger-outline" data-act="delete-group">Delete merged channel&hellip;</button>' + keep;
     } else if (ds.state === 'clear') {
-      title = `${icon('time')} This group's delete date, ${escHtml(ds.at)}, has come.`;
+      title = `${icon('time')} This merged channel's delete date, ${escHtml(ds.at)}, has come.`;
       sub = 'It is deleted within a few minutes, with its health check.';
     } else {
       console.warn('group-detail: unknown delete state', ds.state);
@@ -2109,24 +2109,27 @@
   // is the copy, never the authority.
   const WARN_SETTINGS = [
     ['epg', 'Warn about mismatched EPG data',
-     'This group fills one guide row from whichever member wins each program, so members ' +
+     'This merged channel fills one guide row from whichever channel wins each program, so channels ' +
      'carrying unrelated listings paint a row that looks right and is wrong. Turn this off ' +
-     'for a group whose members you know are the same channel despite different EPG ids.'],
-    ['override', 'Warn when no member matches the group format',
-     'ChannelBin records rather than skips when every recording-enabled member is filtered ' +
+     'for a merged channel whose channels you know are the same channel despite different EPG ids.'],
+    ['override', 'Warn when no channel matches the merged channel format',
+     'ChannelBin records rather than skips when every recording-enabled channel is filtered ' +
      'out, so the file exists but is not the format you asked for. Hiding this does not ' +
      'affect the alerts or what the recording itself records.'],
-    ['unmonitored', 'Warn about members no health check covers',
-     'Members outside every active recurring health check are never re-checked, so a ' +
+    ['unmonitored', 'Warn about channels no health check covers',
+     'Channels outside every active recurring health check are never re-checked, so a ' +
      'provider changing their resolution or frame rate goes unnoticed until a recording ' +
-     'runs. Turn this off for a group you check by hand, or one whose extra members are ' +
+     'runs. Turn this off for a merged channel you check by hand, or one whose extra channels are ' +
      'only there as spares.'],
+    ['collection', 'Offer to move channels to a channel collection',
+     'A set of channels kept only to be tested is a channel collection. Turn this off to keep ' +
+     'them here without being asked again. The More menu has the move either way.'],
   ];
 
   // The hide control every mutable banner carries. One function so four banners cannot
   // drift apart in wording or behavior.
   function muteBtn(kind, why) {
-    const tip = `Hide this warning for this group.&#10;${escHtml(why)} Turn it back on ` +
+    const tip = `Hide this warning for this merged channel.&#10;${escHtml(why)} Turn it back on ` +
       'any time under Settings &gt; Warnings.';
     return `<button type="button" class="btn btn-sm tip-plain" data-act="mute" ` +
       `data-mute="${kind}" data-tip="${tip}">Hide this warning</button>`;
@@ -2137,7 +2140,7 @@
   // rather than repeated inside each mutable banner.
   function bannerNote() {
     return 'These warnings flag an invalid recording configuration. They clear on their ' +
-      'own once the group is set up cleanly. You can hide any of them if you would ' +
+      'own once the merged channel is set up cleanly. You can hide any of them if you would ' +
       'rather not see it.';
   }
 
@@ -2152,6 +2155,30 @@
   function strategyBtn(label) {
     return `<button type="button" class="btn btn-sm" data-act="settings" data-focus="format">` +
       `${escHtml(label)}</button>`;
+  }
+
+  // The offer to move channels kept only to be tested (app/group_moves.py::offer). Whether to
+  // make it is the server's, read when the page was drawn; a Recording switch turned on since
+  // answers it. "Not now" is for this visit, "Keep it here" for good.
+  let moveLater = false;
+  function renderMoveOffer(muted, set) {
+    let html = '';
+    const total = allStreams().length;
+    if (G.moveOffer === 'all' && !WARN.is_source && !moveLater && !muted.has('collection')) {
+      html = noticeHtml(`${icon('collection')} This looks like a set of channels to check`,
+        `None of its ${counted(total, 'channel')} has Recording on, so nothing records from it. A set like ` +
+        'this is a channel collection now. Move it and it keeps its channels, its health check\'s ' +
+        'schedule and its results.',
+        '<button type="button" class="btn btn-sm btn-primary" data-act="move">Move it to a channel collection</button> ' +
+        '<button type="button" class="btn btn-sm" data-act="mute" data-mute="collection">Keep it here</button>');
+    } else if (G.moveOffer === 'test_only' && WARN.is_source && !moveLater && !muted.has('collection')) {
+      html = noticeHtml(`${icon('collection')} Most of these channels are only being tested`,
+        'Recording is off on them, so nothing records from them. Move them to a channel collection and ' +
+        'this page is about the channels you record from. Their health check goes on, on the same schedule.',
+        '<button type="button" class="btn btn-sm btn-primary" data-act="move">Move them to a channel collection</button> ' +
+        '<button type="button" class="btn btn-sm" data-act="move-later">Not now</button>');
+    }
+    set('gd-move-banner', html);
   }
 
   function renderBanners() {
@@ -2176,11 +2203,11 @@
     // unaffected by hiding it, which its tooltip says out loud.
     let override = '';
     if (WARN.format_warns && WARN.format_override && !muted.has('override')) {
-      const who = WARN.override_member_name || 'the highest-ranked member';
+      const who = WARN.override_member_name || 'the highest-ranked channel';
       const at = WARN.override_member_format
         ? ` at ${escHtml(WARN.override_member_format)}` : '';
-      override = noticeHtml(`${icon('blocking')} No member matches the group format`,
-        `All ${counted(WARN.recording_count, 'recording-enabled member')} report a format other ` +
+      override = noticeHtml(`${icon('blocking')} No channel matches the merged channel format`,
+        `All ${counted(WARN.recording_count, 'recording-enabled channel')} report a format other ` +
         `than <strong>${escHtml(fmt)}</strong>. ChannelBin will still record rather than skip: ` +
         `the next recording runs from <strong>${escHtml(who)}</strong>${at}, and the recording ` +
         'itself will say so on its detail page.',
@@ -2188,6 +2215,7 @@
         muteBtn('override', "The recording's own record is unaffected by hiding this."));
     }
     set('gd-override-banner', override);
+    renderMoveOffer(muted, set);
 
     // EPG mismatch (§8). Warn, never block - and only for a group already in the guide,
     // because that is the only state in which two schedules would actually paint one row.
@@ -2196,12 +2224,12 @@
     // The warning and what it means, then the buttons; Review members lists the ids
     // (dev/changelog/2199).
     if (G.inGuide && ids.length > 1 && !muted.has('epg')) {
-      epg = noticeHtml(`${icon('warning')} These members carry different EPG data`,
-        'This group fills one guide row per program from whichever member wins, so ' +
+      epg = noticeHtml(`${icon('warning')} These channels carry different EPG data`,
+        'This merged channel fills one guide row per program from whichever channel wins, so ' +
         `${ids.length} different program schedules would paint one row. The listings would ` +
         'look plausible and be wrong.',
         '<button type="button" class="btn btn-sm" data-act="review-members" data-review="epg">' +
-        'Review members</button> ' +
+        'Review channels</button> ' +
         // The What's On card answers what the tally cannot: whether the ids carry different
         // programs or the same ones (dev/changelog/1324). Offered only where it is drawn.
         (byId('sched-card')
@@ -2228,7 +2256,7 @@
       noWinner = '<div class="notice-banner-body"><span class="notice-banner-title">' +
         `"${escHtml(label)}" could not choose a format.</span><div class="notice-banner-sub">` +
         `${escHtml(WARN.no_winner_rationale || '')} Nothing is filtered while that is true, so ` +
-        'the group records from whichever member ranks highest.</div></div>';
+        'the merged channel records from whichever channel ranks highest.</div></div>';
     }
     const nw = byId('gd-nowinner-banner');
     if (nw) {
@@ -2245,10 +2273,10 @@
     let broken = '';
     if (WARN.guide_broken) {
       broken = noticeHtml(`${icon('blocking')} In the TV Guide with nothing to record from`,
-        'No member of this group is switched on for recording, so its guide row cannot ' +
+        'No channel of this merged channel is switched on for recording, so its guide row cannot ' +
         'produce a file. The row is still here on purpose - pulling it without asking is ' +
         'not something ChannelBin does - but a recording started from it now has no ' +
-        'member to use.',
+        'channel to use.',
         '<button type="button" class="btn btn-sm btn-primary" data-act="walkthrough">Set up recording</button> ' +
         '<button type="button" class="btn btn-sm" data-act="guide-toggle">Remove from the TV Guide</button>');
     }
@@ -2264,8 +2292,8 @@
       unmon = noticeHtml(`${icon('warning')} ${counted(un, 'channel')} not monitored`,
         `No active recurring health check covers ${un === 1 ? 'it' : 'them'}, so a ` +
         'provider-side resolution or frame-rate change will not be re-checked automatically.' +
-        ' <a href="#" data-act="schedule">Schedule this group\'s health check</a>.',
-        muteBtn('unmonitored', 'For a group you check by hand, or whose extra members are only spares.'));
+        ' <a href="#" data-act="schedule">Schedule this merged channel\'s health check</a>.',
+        muteBtn('unmonitored', 'For a merged channel you check by hand, or whose extra channels are only spares.'));
     }
     set('gd-unmonitored-banner', unmon);
   }
@@ -2328,8 +2356,8 @@
       // behalf, and a display setting that moves with nothing said is the silence this app
       // exists to refuse. It stays on afterwards, like any other column: the Columns menu
       // is where it goes back off.
-      showToast('Filtered the member list, and turned on the EPG id column so you can see ' +
-        'which member carries which. Turn it back off under Columns.');
+      showToast('Filtered the channel list, and turned on the EPG id column so you can see ' +
+        'which channel carries which. Turn it back off under Columns.');
     }
     goTab('channels');
     const card = document.querySelector('[data-section="channels"]');
@@ -2344,8 +2372,8 @@
       WARN.muted = data.muted;
       renderBanners();
       syncWarnSwitches();
-      showToast('Hidden for this group. Turn it back on under Settings > Warnings - nothing ' +
-        'about the group itself has changed.');
+      showToast('Hidden for this merged channel. Turn it back on under Settings > Warnings - nothing ' +
+        'about the merged channel itself has changed.');
     }).catch(err => showToast(err.message || 'Could not hide that warning.', { type: 'error' }));
   }
 
@@ -2380,7 +2408,7 @@
     const kebab = byId('gd-kebab-dedup');
     if (kebab) kebab.disabled = G.isSystem || !repeats;
     if (!repeats) { el.style.display = 'none'; return; }
-    const where = G.hasChannel ? 'in this group' : 'in this health check';
+    const where = G.hasChannel ? 'in this merged channel' : 'in this health check';
     // The TV Guide's check works out its own channels, so there is nothing to remove
     // here - the fix is in Browse, where the channels themselves live.
     const action = G.isSystem
@@ -2412,7 +2440,7 @@
       refreshRows();
       if (resp && resp.left_guide) {
         showToast(`${G.groupName} has left the TV Guide - the duplicates you removed were ` +
-          'the only members switched on for recording' +
+          'the only channels switched on for recording' +
           (resp.cancelled_recordings
             ? `, and ${counted(resp.cancelled_recordings, 'scheduled recording')} was cancelled.`
             : '.'), { type: 'warning' });
@@ -2434,8 +2462,8 @@
     // Joining a group no longer takes a channel out of the guide (dev/changelog/751), so
     // leaving one puts nothing back there and the intro does not say it does.
     const intro = G.hasChannel
-      ? 'Each of these is a channel this group holds twice on one account. The row you do not ' +
-        'keep is removed from <strong>this group</strong> and its health check, not deleted - it ' +
+      ? 'Each of these is a channel this merged channel holds twice on one account. The row you do not ' +
+        'keep is removed from <strong>this merged channel</strong> and its health check, not deleted - it ' +
         'stays in your channel list.'
       : 'The channels you don\'t keep are removed from <strong>this health check</strong> only, along ' +
         'with their test history here. They are not deleted &mdash; they stay in your channel list and ' +
@@ -2474,7 +2502,7 @@
     el.className = 'notice-banner notice-banner-warn';
     el.innerHTML =
       `<div class="notice-banner-body">` +
-      `<div class="notice-banner-title">${icon('warning')} ${counted(n, 'channel')} in this group ` +
+      `<div class="notice-banner-title">${icon('warning')} ${counted(n, 'channel')} in this merged channel ` +
       `${n === 1 ? 'was' : 'were'} not in the last sync</div>` +
       `<div class="notice-banner-sub">${escHtml(sub)}</div></div>` +
       `<a class="btn btn-sm" href="${escHtml(G.replacementsUrl)}">Replacements ${icon('forward')}</a>`;
@@ -2488,7 +2516,7 @@
     if (kebab) kebab.disabled = !MISSING_CHANNELS.length;
     if (!MISSING_CHANNELS.length) { el.style.display = 'none'; return; }
 
-    const where = G.hasChannel ? 'in this group' : 'in this health check';
+    const where = G.hasChannel ? 'in this merged channel' : 'in this health check';
     el.className = 'notice-banner notice-banner-warn';
     el.innerHTML =
       `<div class="notice-banner-body">` +
@@ -2509,7 +2537,7 @@
     el.className = 'notice-banner notice-banner-warn';
     el.innerHTML =
       `<div class="notice-banner-body">` +
-      `<div class="notice-banner-title">${icon('warning')} ${counted(UNCARRIED, 'channel')} in this group ` +
+      `<div class="notice-banner-title">${icon('warning')} ${counted(UNCARRIED, 'channel')} in this merged channel ` +
       `${UNCARRIED === 1 ? 'is' : 'are'} on none of your accounts right now</div>` +
       `<div class="notice-banner-sub">No account carries ${UNCARRIED === 1 ? 'it' : 'them'}, so nothing records or checks ` +
       `${UNCARRIED === 1 ? 'it' : 'them'}. ${UNCARRIED === 1 ? 'It starts' : 'They start'} working again if a sync lists the stream.` +
@@ -2546,7 +2574,7 @@
     if (!MISSING_CHANNELS.length) { showToast('No missing channels here.', { type: 'error' }); return; }
     openMissingModal({
       title: 'Delete Missing Channels',
-      scopeText: G.hasChannel ? 'in this group' : 'in this health check',
+      scopeText: G.hasChannel ? 'in this merged channel' : 'in this health check',
       previewUrl: `${G.missingPreviewUrl}?${new URLSearchParams(G.missingScope)}`,
       deleteUrl: G.missingDeleteUrl,
       deleteBody: { ...G.missingScope },
@@ -2646,8 +2674,8 @@
     if (needsPromotion()) {
       host.innerHTML = settingRow({
         id: 'strategy', tier: 'basic', label: 'Format strategy',
-        desc: 'No channel in this group is switched on for recording, so it is a health check and has no ' +
-          'format to choose yet. Setting up recording asks which format the group should be and which ' +
+        desc: 'No channel here is switched on for recording, so it is a health check and has no ' +
+          'format to choose yet. Setting up recording asks which format it should be and which ' +
           'channels it may record from, in one step.',
         control: '<button type="button" class="btn btn-primary btn-sm" id="gd-setup-recording">Set up recording&hellip;</button>',
       });
@@ -2668,7 +2696,7 @@
         `${escHtml(formatPlanOptionLabel(plan, key, derived))}</option>`).join('');
     let h = settingRow({
       id: 'strategy', tier: 'basic', label: 'Format strategy',
-      desc: 'Which video format this group records in, so a recording never changes format partway. ' +
+      desc: 'Which video format this merged channel records in, so a recording never changes format partway. ' +
         'Re-chosen after every health check run, so the format follows the data.' +
         // `.none` colors the sentence as a warning for the one value that enforces nothing:
         // the one thing about this control a person can get wrong quietly.
@@ -2681,7 +2709,7 @@
     if (strategy === 'manual') {
       h += settingRow({
         id: 'pin', tier: 'basic', sub: true, label: 'Pinned format',
-        desc: 'The format this group is locked to. Nothing moves it: not a health check run, not a provider change.',
+        desc: 'The format this merged channel is locked to. Nothing moves it: not a health check run, not a provider change.',
         control: formatPlanPinSelect('gd-pin', plan, fmtEdit.pin),
       });
     }
@@ -2723,7 +2751,7 @@
     h += setBlock('check', 'Health check', 'basic',
       settingRow({
         id: 'sched', tier: 'basic', label: 'Schedule',
-        desc: `When ${G.isSystem ? 'the TV Guide' : 'this group'}'s channels are tested: ` + 'no automatic run (start it yourself from Test now), ' +
+        desc: `When ${G.isSystem ? 'the TV Guide' : 'this merged channel'}'s channels are tested: ` + 'no automatic run (start it yourself from Test now), ' +
           'once at a date and time, or on a day and time each week. Runs are queued, so a check never ' +
           'competes with a recording for the same feed.',
         def: 'None', changed: s.mode !== 'manual',
@@ -2751,8 +2779,8 @@
       const dp = G.defaultProfile;
       h += setBlock('recording', 'Recording', 'basic', settingRow({
         id: 'rec-profile', tier: 'basic', label: 'Default recording profile',
-        desc: 'Picked first when you record a show from this group\'s TV Guide row or from Search; you can still ' +
-          'change it for each recording. None falls back to the default profile of the channel the group would ' +
+        desc: 'Picked first when you record a show from this merged channel\'s TV Guide row or from Search; you can still ' +
+          'change it for each recording. None falls back to the default profile of the channel it would ' +
           `record from. Profiles are edited under <a href="${escHtml(G.recordingProfilesUrl)}">Recording profiles</a>.`,
         def: 'None', changed: dp.profile_id != null,
         control: '<select id="gd-rec-profile" aria-label="Default recording profile"><option value="">None</option>' +
@@ -2765,10 +2793,10 @@
       const members = ROWS.slice().sort((a, b) => a.channel_name.localeCompare(b.channel_name));
       h += setBlock('guide', 'TV Guide', 'advanced', settingRow({
         id: 'listings', tier: 'advanced', label: 'Guide listings from',
-        desc: 'Which channel\'s listings the group\'s TV Guide row shows. Automatic takes the channel the group ' +
+        desc: 'Which channel\'s listings the merged channel\'s TV Guide row shows. Automatic takes the channel it ' +
           'would record from; pick another when it carries more days of guide data, or better data. This only ' +
           'changes what the row shows, and any time the chosen listings miss is filled from the other channels.' +
-          (gl.stale ? ' <span class="text-warning" id="gd-listings-stale">The channel you picked is no longer in this group, ' +
+          (gl.stale ? ' <span class="text-warning" id="gd-listings-stale">The channel you picked is no longer in this merged channel, ' +
             'so the row is back on Automatic until you pick again.</span>' : ''),
         def: 'Automatic', changed: gl.channel_id != null || !!gl.stale,
         control: '<select id="gd-listings" aria-label="Guide listings from">' +
@@ -2793,17 +2821,17 @@
       const at = G.deleteAt ? dateToTzInputValue(new Date(`${G.deleteAt}Z`), displayTz()) : '';
       const rules = (G.autoRules || []).length
         ? ` ${G.autoRules.length === 1 ? 'The auto-record rule' : 'The auto-record rules'} ` +
-          `${G.autoRules.map((n) => `"${escHtml(n)}"`).join(', ')} ${G.autoRules.length === 1 ? 'names' : 'name'} this group; ` +
+          `${G.autoRules.map((n) => `"${escHtml(n)}"`).join(', ')} ${G.autoRules.length === 1 ? 'names' : 'name'} this merged channel; ` +
           'once it is gone, it records nothing from it.'
         : '';
       h += setBlock('delete', 'Delete date', 'advanced',
         settingRow({
-          id: 'del', tier: 'advanced', label: 'Delete this group on a date',
-          desc: 'For a group made for one event. The group and its health check go at the time you pick; its channels ' +
+          id: 'del', tier: 'advanced', label: 'Delete this merged channel on a date',
+          desc: 'For a merged channel made for one event. It and its health check go at the time you pick; its channels ' +
             'stay as they are. A check or a recording from it running then is let finish first, and a recording from ' +
-            `it scheduled for later keeps the group until you decide.${G.inGuide ? ' Its TV Guide row goes with it.' : ''}${rules}`,
+            `it scheduled for later keeps the merged channel until you decide.${G.inGuide ? ' Its TV Guide row goes with it.' : ''}${rules}`,
           def: 'Off', changed: !!G.deleteAt,
-          control: switchHtml('id="gd-del" aria-label="Delete this group on a date"', !!G.deleteAt),
+          control: switchHtml('id="gd-del" aria-label="Delete this merged channel on a date"', !!G.deleteAt),
         }) +
         settingRow({
           id: 'del-at', tier: 'advanced', sub: true, label: 'Delete on', hide: !G.deleteAt,
@@ -3118,7 +3146,7 @@
       items.push({ act: 'retest', label: oneCopy ? 'Test this copy now' : 'Test this feed now' });
       if (!oneCopy) {
         if (!r.in_guide) items.push({ act: 'add-guide', label: 'Add to TV Guide' });
-        items.push({ act: 'group', label: 'Group with duplicates…' });
+        items.push({ act: 'group', label: 'Merge with duplicates…' });
       }
       const last = [];
       // A stored group's member has its two switches in its own row, so the kebab carries
@@ -3131,9 +3159,9 @@
       if (!G.isSystem) {
         // A row's menu removes the channel, every row of it. A line's menu removes that
         // copy, and only when the line would really go.
-        if (!oneCopy && st.rows.length > 1) last.push({ act: 'remove-stream', label: 'Remove from group', danger: true });
-        else if (!oneCopy) last.push({ act: 'remove', label: 'Remove from group', danger: true });
-        else if (lineCanGo(r, st)) last.push({ act: 'remove', label: 'Remove this copy from the group', danger: true });
+        if (!oneCopy && st.rows.length > 1) last.push({ act: 'remove-stream', label: 'Remove from merged channel', danger: true });
+        else if (!oneCopy) last.push({ act: 'remove', label: 'Remove from merged channel', danger: true });
+        else if (lineCanGo(r, st)) last.push({ act: 'remove', label: 'Remove this copy from the merged channel', danger: true });
       }
       if (last.length) items.push({ sep: true }, ...last);
     }
@@ -3233,14 +3261,14 @@
     // one puts nothing back there and the sentence does not say it does.
     let message;
     if (rows.length === 1) {
-      message = `"${rows[0].channel_name}" is removed from this group. It is not deleted - it stays in your channel list.`;
+      message = `"${rows[0].channel_name}" is removed from this merged channel. It is not deleted - it stays in your channel list.`;
     } else if (n === 1) {
-      message = `"${removedName(rows)}" is removed from this group, with every account's copy of it. ` +
+      message = `"${removedName(rows)}" is removed from this merged channel, with every account's copy of it. ` +
         'Nothing is deleted - the channels stay in your channel list.';
     } else {
-      message = `${counted(n, 'channel')} are removed from this group. They are not deleted - they stay in your channel list.`;
+      message = `${counted(n, 'channel')} are removed from this merged channel. They are not deleted - they stay in your channel list.`;
     }
-    confirmModal({ title: 'Remove from group', message, confirmLabel: 'Remove' })
+    confirmModal({ title: 'Remove from merged channel', message, confirmLabel: 'Remove' })
       .then((ok) => { if (ok) removeMembers(rows, false); });
   }
 
@@ -3257,7 +3285,7 @@
       const gone = (resp && resp.removed) || [];
       gone.forEach(id => selected.delete(id));
       showToast(`${what} removed.` + (resp && resp.left_guide
-        ? ` ${G.groupName} has left the TV Guide - it was the last member switched on for ` +
+        ? ` ${G.groupName} has left the TV Guide - it was the last channel switched on for ` +
           'recording' + (resp.cancelled_recordings
           ? `, and ${counted(resp.cancelled_recordings, 'scheduled recording')} was cancelled.`
           : '.')
@@ -3287,6 +3315,10 @@
         postAndReload(api('delete-at'), 'POST', { delete_at: null });
         return;
       case 'mute': muteWarning(el.dataset.mute); return;
+      case 'move':
+        openMoveToCollection({ groupName: G.groupName, url: api('collection'), onError: showActionError });
+        return;
+      case 'move-later': moveLater = true; renderBanners(); return;
       case 'review-members': reviewMembers(el && el.dataset.review); return;
       case 'compare-schedules': showScheduleCard(); return;
       case 'schedule': openSettings('check'); return;
@@ -3397,7 +3429,7 @@
         return;
       }
       // A game's page (dev/changelog/1888): its own health check dialog, Remove, the
-      // league page's Record and Manage recording, and Make a channel group, each the
+      // league page's Record and Manage recording, and Make a channel collection, each the
       // function those surfaces already use (game-channels.js).
       case 'run-game-check': openGameCheck(G.eventId); return;
       case 'remove-game-selected': removeFromThisGame(selectableVisible().filter(r => selected.has(r.channel_id))); return;
@@ -3405,7 +3437,7 @@
       case 'edit-rec': gameEditRecording(el); return;
       case 'cancel-rec': gameCancelRecording(el, () => location.reload()); return;
       case 'stop-rec': gameStopRecording(el, () => location.reload()); return;
-      case 'make-group': openMakeGroup(G.eventId); return;
+      case 'make-collection': openMakeCollection(G.eventId); return;
       default: showToast(`No handler for "${act}" - that is a bug.`, { type: 'error' });
     }
   }
@@ -3478,11 +3510,11 @@
   // has one way forward and it is the deliberate verb: go to the recording and abort it.
   function liveRecordingModal(info, onCancel) {
     return confirmLines({
-      title: 'This group is recording right now',
+      title: 'This merged channel is recording right now',
       lines: [
         `<strong>${escHtml(G.groupName)}</strong> is recording ${escHtml(info.name || '')} ` +
         `until ${escHtml(info.until || 'later')}.`,
-        'Turning off the last member it can record from would leave that recording with ' +
+        'Turning off the last channel it can record from would leave that recording with ' +
         'nowhere to fail over to. Let it finish, or abort it deliberately, and then come ' +
         'back to this.',
       ],
@@ -3500,23 +3532,23 @@
     const names = facts.losing || [];
     const many = names.length > 1;
     const who = many
-      ? `The ${names.length} selected members are`
-      : `<strong>${escHtml((names[0] || {}).channel_name || 'That member')}</strong> is`;
-    const lines = [`${who} the last ${many ? 'members' : 'member'} of ` +
+      ? `The ${names.length} selected channels are`
+      : `<strong>${escHtml((names[0] || {}).channel_name || 'That channel')}</strong> is`;
+    const lines = [`${who} the last ${many ? 'channels' : 'channel'} of ` +
       `<strong>${escHtml(facts.group_name || G.groupName)}</strong> switched on for recording.`];
     if (facts.in_guide) {
-      lines.push('Turning it off removes this group from the TV Guide, because a guide row ' +
+      lines.push('Turning it off removes this merged channel from the TV Guide, because a guide row ' +
         'with nothing to record from is a row that cannot produce a file.');
       if (facts.scheduled_count) {
-        lines.push(`${counted(facts.scheduled_count, 'scheduled recording')} on this group ` +
+        lines.push(`${counted(facts.scheduled_count, 'scheduled recording')} on this merged channel ` +
           `${facts.scheduled_count === 1 ? 'would be' : 'would be'} cancelled as well.`);
       }
     } else {
-      lines.push('This group is not in the TV Guide, so nothing else changes - it goes back ' +
+      lines.push('This merged channel is not in the TV Guide, so nothing else changes - it goes back ' +
         'to being a health check.');
     }
     return confirmLines({
-      title: 'Turn off the last recording member?',
+      title: 'Turn off the last channel it records from?',
       lines,
       confirm: facts.in_guide ? 'Turn it off and remove from the guide' : 'Turn it off',
       onCancel,
@@ -3542,11 +3574,11 @@
     }
     if (d.needs_recording_member) {
       confirmLines({
-        title: 'Turn on recording for at least one member',
+        title: 'Turn on recording for at least one channel',
         lines: [
-          'A TV Guide row exists to be recorded from, and no member of ' +
+          'A TV Guide row exists to be recorded from, and no channel of ' +
           `<strong>${escHtml(G.groupName)}</strong> is switched on for recording.`,
-          'Turn Recording on for at least one member, then add the group to the guide.',
+          'Turn Recording on for at least one channel, then add the merged channel to the guide.',
         ],
         confirm: 'Set them up now',
         confirmClass: 'btn btn-primary',
@@ -3594,7 +3626,7 @@
           'ChannelBin may pick it for a recording without knowing whether it still works.',
         { type: 'warning' });
       } else {
-        showToast(`"${r.channel_name}" is ${on ? 'included in' : 'excluded from'} this group's health check.`);
+        showToast(`"${r.channel_name}" is ${on ? 'included in' : 'excluded from'} this merged channel's health check.`);
       }
       return;
     }
@@ -3614,8 +3646,8 @@
           (resp.cancelled_recordings
             ? `, and ${counted(resp.cancelled_recordings, 'scheduled recording')} was cancelled.`
             : '.')
-        : (left ? '' : ' No member is enabled for recording now, so nothing can record from ' +
-          'this group.')),
+        : (left ? '' : ' No channel is enabled for recording now, so nothing can record from ' +
+          'this merged channel.')),
     { type: (resp && resp.left_guide) || !left ? 'warning' : 'success' });
   }
 
@@ -3701,8 +3733,8 @@
     jsonFetch(api('members/account'), { method: 'POST', body: JSON.stringify({ channel_id: cid, off }) })
       .then(() => {
         showToast(off
-          ? `This group will not use ${c.account_name} for "${st.named.channel_name}". Turn its switch back on to use that account again.`
-          : `This group can use ${c.account_name} for "${st.named.channel_name}" again.`);
+          ? `This merged channel will not use ${c.account_name} for "${st.named.channel_name}". Turn its switch back on to use that account again.`
+          : `This merged channel can use ${c.account_name} for "${st.named.channel_name}" again.`);
         refreshRows();
       })
       .catch(e => { showToast(e.message || 'Request failed.', { type: 'error' }); renderList(); });
@@ -4258,6 +4290,14 @@
     });
   }
   if (settingsFocus) openSettings(settingsFocus);
+  // `?setup=guide`: the last screen of Search's Merge into one channel asked for the TV Guide
+  // (dev/changelog/2266). Taken off the address once read, so a reload does not ask again.
+  if (new URLSearchParams(window.location.search).get('setup') === 'guide') {
+    const here = new URL(window.location.href);
+    here.searchParams.delete('setup');
+    window.history.replaceState(null, '', here);
+    if (needsPromotion() && !G.inGuide) openWalkthrough('guide');
+  }
 
   // Crossing the breakpoint redraws what branches on it: the phone's checkbox is in its lead.
   const onBreakpointChange = () => renderList();

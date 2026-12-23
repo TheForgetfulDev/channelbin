@@ -624,7 +624,7 @@ def similar_api():
         kind = ''
     group_id = request.args.get('group_id', type=int)
     if group_id and db.session.get(ChannelGroup, group_id) is None:
-        return jsonify({'error': 'Group not found.'}), 404
+        return jsonify({'error': 'Merged channel not found.'}), 404
     body = {'success': True, 'scan': _scan_dict(scan), 'result': _scan_dict(result)}
     if result is None:
         return jsonify({**body, 'clusters': [], 'counts': {}, 'total': 0, 'page': 1,

@@ -148,10 +148,10 @@ _CATEGORY_SORT_MENU = _sort_menu(CATEGORY_SORT_WORDS)
 assert [m['k'] for m in _CATEGORY_SORT_MENU] == list(CATEGORY_SORT_WORDS)
 
 #: The short name of what a row is, for the category page's What it is filter.
-_KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
+_KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Merged channel',
                output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
                output_feed.KIND_PIP: 'Picture in picture', output_feed.KIND_DYNAMIC: 'Channel',
-               output_feed.KIND_DYNAMIC_GROUP: 'Channel group'}
+               output_feed.KIND_DYNAMIC_GROUP: 'Merged channel'}
 _LEAGUE_LABEL = 'Numbered sports channels'
 
 
@@ -524,9 +524,9 @@ def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
         plays.update(channel={'name': serving.name, 'url': ctx['channel_url'](serving.id)},
                      account=views[serving.account_id],
                      text=f"The best of {counted(ctx['dyn_group_counts'][group.id].channels, 'channel')}"
-                          " in the group right now")
+                          " in the merged channel right now")
     else:
-        plays.update(text='No channel in the group can be played', warn=True)
+        plays.update(text='No channel in the merged channel can be played', warn=True)
     if view is not None:
         plays.update(how=view['how'], how_tip=view['how_tip'])
         if view['problem'] and status in (STATUS_PROBLEM, STATUS_UNLISTED):
@@ -534,11 +534,11 @@ def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
     num = row.num if row is not None and row.offered else 0
     since = format_local(member.state_since if member.left_out_at is None else member.left_out_at,
                          'date', none_value='', tz=ctx['tz'], h24=False)
-    kind_text = 'Channel group, added by you' if member.added_at is not None else 'Channel group'
+    kind_text = 'Merged channel, added by you' if member.added_at is not None else 'Merged channel'
     return {
         'id': 0, 'member': member.id, 'feed_id': feed_id,
         'name': group.name, 'real': group.name, 'everyone': group.name, 'renamed': False, 'renamed_all': False,
-        'renamable': False, 'kind': output_feed.KIND_DYNAMIC_GROUP, 'kind_label': 'Channel group',
+        'renamable': False, 'kind': output_feed.KIND_DYNAMIC_GROUP, 'kind_label': 'Merged channel',
         'kind_text': kind_text, 'url': url_for('channel_groups.group_detail', group_id=group.id),
         'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
         'status': status, 'why': why, 'plays': plays,
@@ -547,7 +547,7 @@ def _group_member_item(member, group, serving, row, ctx: dict) -> dict:
         'switch': _member_switch(member, ctx), 'out_off': member.output_off_at is not None,
         'watching': view['watching'] if view is not None else 0,
         'previews': [{'name': group.name, 'feed': feed_id, 'channel': None,
-                      'why': '' if serving is not None else 'No channel in the group can be played.'}],
+                      'why': '' if serving is not None else 'No channel in the merged channel can be played.'}],
         'home_id': 0, 'home_name': '', 'refiled': '', 'first': False, 'last': False,
         'own_name': False, 'own_cat': False, 'everyone_cat': '', 'own_place': False, 'differs': False,
         'tip': '', 'hay': f"{group.name} {serving.name if serving is not None else ''}".lower(),

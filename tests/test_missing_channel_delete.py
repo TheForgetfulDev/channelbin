@@ -911,7 +911,7 @@ class RefusalReasonTests(unittest.TestCase):
 
     def test_in_use_reason_names_the_guide_and_groups(self):
         reason = _refusal_reason([1], [], [self._Ch(1)], [])
-        self.assertIn('TV Guide or in a channel group', reason)
+        self.assertIn('TV Guide or in a merged channel', reason)
 
     def test_not_missing_reason_names_the_provider_feed(self):
         reason = _refusal_reason([1], [], [], [])

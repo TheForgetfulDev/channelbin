@@ -6507,7 +6507,7 @@ def backfill_provider_guides(cfg) -> dict | None:
     pins_gone = sorted(gid for gid, cid in pins.items() if cid not in rows)
     if pins_gone:
         log.warning('Migration 180: %d channel group(s) had their TV Guide listings pinned to '
-                    'a channel that no longer exists (group %s). Each is back on automatic.',
+                    'a channel that no longer exists (merged channel %s). Each is back on automatic.',
                     len(pins_gone), ', '.join(f'#{g}' for g in pins_gone))
 
     @retry_on_locked()

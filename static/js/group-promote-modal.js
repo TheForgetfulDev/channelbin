@@ -53,6 +53,7 @@ function openPromoteModal(opts) {
     strategy: opts.strategy || 'highest_score', pin: null, enable: 'matching',
     unmatched: 'keep', addGuide: !opts.inGuide,
     plan: null, planState: 'loading', busy: false,
+    chose: false,   // whether a person picked who records, or the dialog's own default stands
   };
 
   const fmtKey = (r) => {
@@ -97,13 +98,18 @@ function openPromoteModal(opts) {
     const nMatch = matching().length;
     const nUnmatched = unmatched().length;
     const fmtName = key || 'the chosen format';
+    // With nothing to match (nothing measured yet, or a strategy that keeps no format) "the
+    // channels that match" is nobody, so the choice is not offered and all of them is the
+    // default: a dialog left as it opened must not switch nothing on and stay out of the guide.
+    if (!nMatch && state.enable === 'matching') state.enable = 'all';
+    else if (nMatch && !state.chose) state.enable = 'matching';
 
-    let h = `<p class="card-note">No member of ${escHtml(opts.groupName)} is switched on ` +
+    let h = `<p class="card-note">No channel in ${escHtml(opts.groupName)} is switched on ` +
       'for recording yet. To record from it, ChannelBin needs to know which video format the ' +
-      `group should be, and which of its ${total} member${total === 1 ? '' : 's'} it may record from.</p>`;
+      `merged channel should be, and which of its ${total} channel${total === 1 ? '' : 's'} it may record from.</p>`;
 
     h += '<fieldset class="gd-fset"><div class="gd-fset-head">' +
-      '1. Which format should this group be?</div>';
+      '1. Which format should this merged channel be?</div>';
     h += fieldRow({
       wide: true,
       label: '',
@@ -123,7 +129,7 @@ function openPromoteModal(opts) {
       h += fieldRow({
         wide: true,
         label: 'Pinned format',
-        meta: 'The format this group is locked to. Nothing moves it - not a health check ' +
+        meta: 'The format this merged channel is locked to. Nothing moves it - not a health check ' +
           'run, not a provider change.',
         control: formatPlanPinSelect('pm-pin', state.plan, state.pin),
       });
@@ -146,34 +152,34 @@ function openPromoteModal(opts) {
     h += '</fieldset>';
 
     h += '<fieldset class="gd-fset"><div class="gd-fset-head">' +
-      '2. Which members may it record from?</div>';
+      '2. Which channels may it record from?</div>';
     h += fieldRow({
       full: true,
       label: '',
       meta:
-        radio('pm-enable', 'matching', state.enable,
-              `The ${nMatch} member${nMatch === 1 ? '' : 's'} that match ${fmtName}`,
-              'The conservative choice. You can switch the others on by hand at any time.') +
-        radio('pm-enable', 'all', state.enable, `All ${total} member${total === 1 ? '' : 's'}`,
-              `Recording will be turned on for all ${total} member${total === 1 ? '' : 's'}. ` +
-              `The ${nUnmatched} that do not match ${fmtName} will not be used for a ` +
-              'recording unless a later change makes them eligible.') +
+        (nMatch || loading ? radio('pm-enable', 'matching', state.enable,
+              `The ${nMatch} channel${nMatch === 1 ? '' : 's'} that match ${fmtName}`,
+              'The conservative choice. You can switch the others on by hand at any time.') : '') +
+        radio('pm-enable', 'all', state.enable, `All ${total} channel${total === 1 ? '' : 's'}`,
+              `Recording will be turned on for all ${total} channel${total === 1 ? '' : 's'}.` +
+              (nUnmatched ? ` The ${nUnmatched} that do not match ${fmtName} will not be used for a ` +
+                'recording unless a later change makes them eligible.' : '')) +
         radio('pm-enable', 'none', state.enable, 'None - I will pick them myself',
-              'The group keeps the strategy and stays out of the guide until you switch ' +
-              'at least one member on.'),
+              'The merged channel keeps the strategy and stays out of the guide until you switch ' +
+              'at least one channel on.'),
     });
 
     if (nUnmatched > 0) {
       h += fieldRow({
         full: true,
-        label: `The ${nUnmatched} member${nUnmatched === 1 ? '' : 's'} that do not match`,
+        label: `The ${nUnmatched} channel${nUnmatched === 1 ? '' : 's'} that do not match`,
         meta:
           radio('pm-unmatched', 'keep', state.unmatched, 'Keep checking them',
                 'They stay monitored, so ChannelBin notices if their format changes and ' +
                 'they become usable.') +
           radio('pm-unmatched', 'stop', state.unmatched, 'Turn their health check off',
                 'They will not be checked again. Consider turning recording off on them, ' +
-                'or removing them from the group - otherwise, if their format matches ' +
+                'or removing them from the merged channel - otherwise, if their format matches ' +
                 'later, they become eligible for a recording with no health data behind them.'),
       });
     }
@@ -184,7 +190,7 @@ function openPromoteModal(opts) {
         '3. Add it to the TV Guide?</div>';
       h += fieldRow({
         label: '',
-        meta: 'A group in the guide fills one row and can be recorded on a schedule. You ' +
+        meta: 'A merged channel in the guide fills one row and can be recorded on a schedule. You ' +
           'can add it later instead.',
         control: '<label class="switch"><input type="checkbox" id="pm-guide"' +
           `${state.addGuide ? ' checked' : ''}><span class="knob"></span></label>`,
@@ -195,9 +201,9 @@ function openPromoteModal(opts) {
     // §14.1: named as ONE outcome rather than as two separate warnings, because it is one
     // outcome - the user cannot see the combination by reading either half.
     if (state.enable === 'all' && state.unmatched === 'stop' && nUnmatched > 0) {
-      h += `<div class="notice notice-warn"><strong>${icon('warning')} ${nUnmatched} member` +
+      h += `<div class="notice notice-warn"><strong>${icon('warning')} ${nUnmatched} channel` +
         `${nUnmatched === 1 ? '' : 's'} will be set to record without being monitored.</strong><br>` +
-        'That is allowed, and the member list will keep saying so. ChannelBin may pick ' +
+        'That is allowed, and the channel list will keep saying so. ChannelBin may pick ' +
         `${nUnmatched === 1 ? 'it' : 'one of them'} for a recording without knowing whether ` +
         `${nUnmatched === 1 ? 'it' : 'they'} still work.</div>`;
     }
@@ -222,7 +228,7 @@ function openPromoteModal(opts) {
       return;
     }
     if (t.id === 'pm-pin') { state.pin = t.value; draw(); return; }
-    if (t.name === 'pm-enable') { state.enable = t.value; draw(); return; }
+    if (t.name === 'pm-enable') { state.enable = t.value; state.chose = true; draw(); return; }
     if (t.name === 'pm-unmatched') { state.unmatched = t.value; draw(); return; }
     if (t.id === 'pm-guide') { state.addGuide = t.checked; }
   });
@@ -259,7 +265,7 @@ function openPromoteModal(opts) {
         }).catch((err) => {
           state.busy = false;
           submitBtn.disabled = false;
-          showToast(err.message || 'Could not set this group up.', { type: 'error' });
+          showToast(err.message || 'Could not set this merged channel up.', { type: 'error' });
         });
         return false;
       } },
@@ -272,18 +278,19 @@ function openPromoteModal(opts) {
 
 /* What the user is owed after a promotion. Three outcomes, and the one that needs saying
    most is the middle one: a promotion that switched nothing on leaves the group out of
-   the guide, and without a sentence the only feedback is a dialog closing. */
+   the guide, and without a sentence the only feedback is a dialog closing. Shown after the
+   reload every caller's onDone does: one shown before it went with the page. */
 function promoteToast(name, resp) {
   if (resp.joined_guide) {
-    showToast(`${name} is set up for recording and now fills one TV Guide row.`,
+    showToastAfterLoad(`${name} is set up for recording and now fills one TV Guide row.`,
               { type: 'success' });
     return;
   }
   if (!resp.recording_members) {
-    showToast(`Format strategy set. No member is switched on for recording yet, so ${name} ` +
+    showToastAfterLoad(`Format strategy set. No channel is switched on for recording yet, so ${name} ` +
       'stays out of the TV Guide until one is.', { type: 'warning' });
     return;
   }
-  showToast(`${name} is set up for recording. Add it to the TV Guide whenever you want a ` +
+  showToastAfterLoad(`${name} is set up for recording. Add it to the TV Guide whenever you want a ` +
     'row for it.', { type: 'success' });
 }

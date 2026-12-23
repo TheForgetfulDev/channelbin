@@ -1391,7 +1391,7 @@
     if (name === 'live-now') { goLiveNow(act).then((changed) => { if (changed) refresh(); }); return; }
     if (name === 'channel-now') { channelNow(act, e); return; }
     if (name === 'game-check') { gameCheck(act, e); return; }
-    if (name === 'make-group') { makeGroup(act, e); return; }
+    if (name === 'make-collection') { makeCollection(act, e); return; }
     if (name === 'preview') { previewFrom(act); return; }
     if (name === 'remove-term') {
       const left = termsNow().filter((t) => t !== act.dataset.term);

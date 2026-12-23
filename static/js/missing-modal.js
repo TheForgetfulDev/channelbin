@@ -54,7 +54,7 @@ async function openMissingModal(opts) {
   let warn = '';
   if (data.blocked_inuse_count) {
     warn += `<div class="notice notice-warn"><strong>${nf(data.blocked_inuse_count)}</strong> `
-      + 'excluded - in the guide or in a group (visit each to remove first):'
+      + 'excluded - in the guide or in a merged channel (visit each to remove first):'
       + `${blockedListHtml(data.blocked_inuse, data.blocked_inuse_count)}</div>`;
   }
   if (data.blocked_active_count) {
@@ -98,7 +98,7 @@ async function openMissingModal(opts) {
   const waiting = data.replacement_waiting_count || 0;
   if (waiting) {
     first += `<div class="notice notice-warn"><strong>${nf(waiting)}</strong> ${waiting === 1 ? 'has' : 'have'} a replacement waiting. `
-      + `Deleting ${waiting === 1 ? 'it' : 'them'} takes ${waiting === 1 ? 'its' : 'their'} place in ${waiting === 1 ? 'its groups' : 'their groups'} and ${waiting === 1 ? 'its' : 'their'} health history with ${waiting === 1 ? 'it' : 'them'}. `
+      + `Deleting ${waiting === 1 ? 'it' : 'them'} takes ${waiting === 1 ? 'its' : 'their'} place in ${waiting === 1 ? 'its merged channels' : 'their merged channels'} and ${waiting === 1 ? 'its' : 'their'} health history with ${waiting === 1 ? 'it' : 'them'}. `
       + `<a href="${escHtml(data.replacements_url)}">Replace ${waiting === 1 ? 'it' : 'them'} first ${icon('forward')}</a></div>`;
   }
   if (data.replaced_count) {
@@ -109,7 +109,7 @@ async function openMissingModal(opts) {
      rows of it; one another account still carries stays (dev/changelog/2032). */
   if (data.group_channels_removed) {
     const g = data.group_channels_removed;
-    first += `<div class="notice notice-warn"><strong>${nf(g)}</strong> channel group ${g === 1 ? 'entry goes' : 'entries go'} with them: `
+    first += `<div class="notice notice-warn"><strong>${nf(g)}</strong> merged channel ${g === 1 ? 'entry goes' : 'entries go'} with them: `
       + `no other account carries ${g === 1 ? 'that channel' : 'those channels'}.</div>`;
   }
   /* The channels themselves, as rows: the Channels search for Status Removed in this scope

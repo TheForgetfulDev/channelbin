@@ -43,7 +43,7 @@ const row = (id, extra = {}) => ({ id, name: `Local ${id}`, category: 'Locals', 
   out: id === 13 ? 'Health checks are off for this channel.' : '', own: false, ...extra });
 const list = (channels, extra = {}) => ({ success: true, game: 'Gulls at Bears', one: 'game', channels, carrying: channels.length,
   plan: 'Nothing checks these channels on its own: its league checks recorded games, and this game is not one of them. Run a health check to check them now.',
-  note: 'The league page counts 15 channels carrying this game. 1 channel that lists it is left out: its channel group has Recording off for it.',
+  note: 'The league page counts 15 channels carrying this game. 1 channel that lists it is left out: its merged channel has Recording off for it.',
   last: null, running: null, wanted: 2, max_checks: 6, ...extra });
 const ANSWERS = {
   1: { success: true, game: 'Gulls at Bears', one: 'game', same: true,
@@ -53,7 +53,7 @@ const ANSWERS = {
   2: { success: true, game: 'Gulls at Bears', one: 'game', same: false,
     record: { channel: ch(21, 'Local <21>', acct(1, 'Acct One')), group: { id: 5, name: 'Locals', url: '/groups/5' }, why: '', note: '' },
     play: { channel: ch(22, 'Local 22', acct(2, 'Acct Two')), group: null, why: '', note: '', applies: true },
-    footnote: 'A recording of a group picks its channel as it starts.', go: null, toast: '',
+    footnote: 'A recording of a merged channel picks its channel as it starts.', go: null, toast: '',
     // ESPN's networks (dev/changelog/2091): words in Details, never a channel.
     networks: { national: 'ESPN lists it on Fox', local: ['Home: WGN <9>', 'Away: NBCS'], nat: ['Fox'],
       home: ['WGN <9>'], away: ['NBCS'], tip: 'Where ESPN says this game airs.' } },
@@ -66,7 +66,7 @@ const SETTINGS = { test_duration_seconds: 30, wait_between_channels_seconds: 30,
   connect_retries: 2, connect_timeout_seconds: 15, connect_retry_delay_seconds: 10 };
 const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
   reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => (i % 2 ? 2 : 1)), left_out: 1, why: '',
-    note: 'The league page counts 14 channels carrying this game. 1 more channel comes from your channel groups, though its own guide does not list it at that time.' },
+    note: 'The league page counts 14 channels carrying this game. 1 more channel comes from your merged channels, though its own guide does not list it at that time.' },
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
     { id: 7, name: 'Quick <check>', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: ['wait_between_channels_seconds'] }],
   profiles_url: '/health-check-profiles', defaults: { rule: 'accounts', count: 2, accounts: 2, max_checks: 6 },
@@ -86,7 +86,7 @@ const LISTS = {
     row(22, { passed: { record: 'A recording takes 1920x1080 @ 60 for this game (Highest resolution), and this channel measured 1280x720 @ 60.' } })],
   { quality: { record: { choice: 'highest_resolution', label: 'Highest resolution', words: 'Highest resolution: 1920x1080 @ 60, the largest picture of 2 formats.', format: '1920x1080 @ 60' },
     output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
-    settings: "Set on NFL's game time settings card; a channel group follows its own format setting." } }),
+    settings: "Set on NFL's game time settings card; a merged channel follows its own format setting." } }),
   3: () => list([]),
 };
 

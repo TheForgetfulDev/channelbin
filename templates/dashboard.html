@@ -231,7 +231,7 @@
     {#- Channels in a group or the guide that their account's last sync did not list
         (DESIGN-channel-successors.md section 9); the count is base.html's menu count. -#}
     {%- if nav_replacements %}
-    <div class="notice notice-warn h-repl"><div>{{ '{:,}'.format(nav_replacements) }} channel{{ '' if nav_replacements == 1 else 's' }} in your groups or guide {{ 'was' if nav_replacements == 1 else 'were' }} not in {{ 'its' if nav_replacements == 1 else 'their' }} account's last sync. <a href="{{ url_for('replacements.review_page') }}">Replacements {{ icon('forward') }}</a></div></div>
+    <div class="notice notice-warn h-repl"><div>{{ '{:,}'.format(nav_replacements) }} channel{{ '' if nav_replacements == 1 else 's' }} in your merged channels or guide {{ 'was' if nav_replacements == 1 else 'were' }} not in {{ 'its' if nav_replacements == 1 else 'their' }} account's last sync. <a href="{{ url_for('replacements.review_page') }}">Replacements {{ icon('forward') }}</a></div></div>
     {%- endif %}
     {%- set acct_v = {'stats': acct_stats, 'bands': health_bands, 'next_sync': next_sync, 'expiry': expiry,
                       'limits': limits, 'in_use': in_use} %}

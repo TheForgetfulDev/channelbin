@@ -1248,7 +1248,7 @@ def api_support_bundle():
 # What each index actually backs, in the user's terms - the raw names ('channels',
 # 'programs') say nothing about which search box goes slow when one is unusable.
 _SEARCH_INDEX_LABELS = {
-    'channels': 'Channels (names, groups, EPG titles)',
+    'channels': 'Channels (names, categories, EPG IDs)',
     # Not "airings": chan_prog holds each upcoming program once per channel, so a show on
     # three times is one row here and three airings on Search Programs (dev/changelog/1292).
     'programs': 'Programs (upcoming, each once per channel)',

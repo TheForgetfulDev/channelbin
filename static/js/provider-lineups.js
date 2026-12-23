@@ -209,7 +209,7 @@
     confirmModal({
       title: `Delete ${lu.name}`,
       message: `Delete the lineup ${lu.name}?`,
-      consequence: `Its channels take their names and categories from ${names}.${lastOneWords(owner, lu)}${hand}${guide}${was} Your recordings, groups and rules keep their channels.`,
+      consequence: `Its channels take their names and categories from ${names}.${lastOneWords(owner, lu)}${hand}${guide}${was} Your recordings, merged channels and rules keep their channels.`,
       confirmLabel: 'Delete lineup',
       danger: true,
     }).then((ok) => {
@@ -251,7 +251,7 @@
   function outsideDesc(owner) {
     const count = owner.state.in_force ? (owner.state.outside || 0) : 0;
     return `Off: search and the channel pickers show only the channels ${escHtml(owner.name)}'s lineups list` +
-      `${count ? `, and leave out the other ${n(count)}` : ''}. A channel you already record, group or watch keeps working either way.`;
+      `${count ? `, and leave out the other ${n(count)}` : ''}. A channel you already record, watch or have in a merged channel keeps working either way.`;
   }
   function uncarriedDesc(owner) {
     return `Channels a lineup lists that none of your accounts on ${escHtml(owner.name)} carries. They cannot play. ` +

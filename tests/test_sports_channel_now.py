@@ -114,7 +114,7 @@ class ChannelNowTests(_GameCase):
         self.assertEqual(a['play']['group']['name'], 'Locals')
         self.assertTrue(a['same'])
         self.assertEqual(a['go'], f'/channels/{best.id}')
-        self.assertIn('from this channel, the one the group "Locals" would start on, and its sports', a['toast'])
+        self.assertIn('from this channel, the one the merged channel "Locals" would start on, and its sports', a['toast'])
         self.assertIn("connection is in use can start on another channel", a['footnote'])
 
     def test_an_account_the_output_may_not_use_shows_both_and_opens_neither(self):

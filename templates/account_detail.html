@@ -148,7 +148,7 @@
   Get started added it so ChannelBin can be tried before adding your own IPTV provider. It reads the free
   channels on <a href="https://m3upt.com/" target="_blank" rel="noopener">M3UPT</a>, a public
   list of channels the broadcasters themselves stream online. Delete the examples takes out this
-  account, everything on its channels and the example channel group, including an example
+  account, everything on its channels and the example merged channel, including an example
   channel you put in the guide or tested yourself. Your recordings stay. If M3UPT is all you
   want, Keep the examples makes this an ordinary account instead.
   <div class="acct-block-line"><button type="button" class="btn btn-sm" data-examples-keep>Keep the examples</button>
@@ -161,7 +161,7 @@
 {% if becoming_lineup %}
 <div class="notice notice-info" id="acct-lineup">
   <strong>This account is being turned into a lineup</strong><br>
-  {{ becoming_lineup }} Its groups, recordings, rules, guide and health history are kept, and it does not sync meanwhile.
+  {{ becoming_lineup }} Its merged channels, recordings, rules, guide and health history are kept, and it does not sync meanwhile.
 </div>
 {% elif could_be_lineup %}
 <div class="notice notice-info" id="acct-lineup">
@@ -243,7 +243,7 @@
 <div class="notice notice-info" id="acct-blocks">
   <strong>Account use is blocked</strong><br>
   While a block is in force nothing in ChannelBin opens a stream on this account - no recording,
-  failover, health check or preview. A channel group records from members on other accounts; a
+  failover, health check or preview. A merged channel records from channels on other accounts; a
   recording with nowhere else to go waits for the block to end.
   {% for b in blocks %}
   <div class="acct-block-line">
@@ -338,7 +338,7 @@
 <div class="lg-cols" id="acct-layout">
   <div class="stat-row row-4" id="acct-stats" data-section="stats">
     <div class="mtile">{{ m.icon_tile('channel', 'blue') }}<div class="m-k">Channels</div><div class="m-v">{{ '{:,}'.format(account.channel_count or 0) }}</div><div class="m-s">{% if account.hidden_channel_count %}{{ m.hidden_channels_link(account.hidden_channel_count) }} by your hide rules{% else %}None hidden{% endif %}</div></div>
-    <div class="mtile tip-plain" data-tip="{{ stats.tips.in_group }}">{{ m.icon_tile('group', 'violet') }}<div class="m-k">In your groups</div><div class="m-v">{{ '{:,}'.format(cur.in_group) }}</div><div class="m-s">{{ '{:,}'.format(cur.guide_channels) }} in the TV Guide</div></div>
+    <div class="mtile tip-plain" data-tip="{{ stats.tips.in_group }}">{{ m.icon_tile('group', 'violet') }}<div class="m-k">In your merged channels</div><div class="m-v">{{ '{:,}'.format(cur.in_group) }}</div><div class="m-s">{{ '{:,}'.format(cur.guide_channels) }} in the TV Guide</div></div>
     <div class="mtile tip-plain" data-tip="{{ stats.tips.avg }}">{{ m.icon_tile('health-score', 'green') }}<div class="m-k">Average score</div><div class="m-v">{% if cur.avg_score is none %}-{% else %}{{ cur.avg_score | round | int }}{% endif %}</div><div class="m-s">{% if cur.tested %}{{ '{:,}'.format(cur.failing) }} failing now{% else %}Not tested yet{% endif %}</div></div>
     {%- set n_sources = epg_sources | selectattr('subscribed') | list | length %}
     {%- set ran_out = guide_reach and guide_reach.ran_out %}
@@ -378,9 +378,9 @@
                       '{:,}'.format(cur.epg.no_id),
                       'faint',
                       tip='No guide id.&#10;The provider gives these channels no guide id (EPG id), so no listings can be matched to them.') }}
-        <div class="srow"><span class="sk">In your groups</span><span class="sv tip-plain" data-tip="{{ stats.tips.in_group }}">
+        <div class="srow"><span class="sk">In your merged channels</span><span class="sv tip-plain" data-tip="{{ stats.tips.in_group }}">
           {% if cur.in_group %}<a class="sv-link" href="{{ url_for('channels.channel_browser', **{'f.acct': account.id, 'f.group': group_any}) }}">{{ '{:,}'.format(cur.in_group) }}</a>{% else %}<span class="text-faint">0</span>{% endif %}</span></div>
-        <div class="srow"><span class="sk">Recording in groups</span><span class="sv tip-plain" data-tip="{{ stats.tips.rec_enabled }}">{{ acst.num(cur.recording_memberships) }}</span></div>
+        <div class="srow"><span class="sk">Recording in merged channels</span><span class="sv tip-plain" data-tip="{{ stats.tips.rec_enabled }}">{{ acst.num(cur.recording_memberships) }}</span></div>
         <div class="srow"><span class="sk">Guide rows it can feed</span><span class="sv tip-plain" data-tip="{{ stats.rows_tip }}">{{ acst.num(cur.guide_rows_fed) }} <span class="text-faint">of {{ '{:,}'.format(cur.guide_rows_total) }}</span></span></div>
         {{ m.stat_row('Stream check',
                       stream_check.summary if stream_check else 'Never run',

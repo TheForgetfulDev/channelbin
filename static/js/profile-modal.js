@@ -130,10 +130,10 @@ const RECORDING_PROFILE_SECTIONS = [
           'channel, when it has one, or waits and tries again until its window ends.' },
       { key: 'stall_move_count', tier: 'advanced', label: 'Stalls before moving on', type: 'int',
         inheritable: true,
-        meta: 'For a recording from a channel group: how many stalls the current member ' +
+        meta: 'For a recording from a merged channel: how many stalls the current channel ' +
           'may take inside the window below before the recording moves to another ' +
-          'member, even when every restart works. The member is demoted, not dropped - ' +
-          'a small group cycles back around to it. 0 turns this off.' },
+          'channel, even when every restart works. The channel is demoted, not dropped - ' +
+          'a small merged channel cycles back around to it. 0 turns this off.' },
       { key: 'stall_move_window_minutes', tier: 'advanced', label: 'Stall window', type: 'int',
         inheritable: true, unit: ' min',
         meta: 'The rolling window those stalls have to fall inside. Wider is a looser ' +
@@ -163,8 +163,8 @@ const RECORDING_PROFILE_SECTIONS = [
           'moves to another channel showing the same program, on an account with one free. ' +
           'Channels whose latest health check passed are tried first, then channels never ' +
           'checked, then ones whose latest check failed. Wait keeps it on its own channel ' +
-          'until a connection frees. At start, a recording from a channel group is not ' +
-          'affected - the group chooses among its own channels.' },
+          'until a connection frees. At start, a recording from a merged channel is not ' +
+          'affected - the merged channel chooses among its own channels.' },
     ],
   },
 ];

@@ -298,7 +298,7 @@ class SwitchRouteTests(_RouteCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_the_route_refuses_what_the_dialog_would_not_offer(self):
-        for body, needle in (({'channel_id': self.ch_off_id}, 'not one this group records from'),
+        for body, needle in (({'channel_id': self.ch_off_id}, 'not one this merged channel records from'),
                              ({'channel_id': self.ch_tv_id}, 'Recording from it now'),
                              ({'channel_id': self.ch_spare_id, 'leave': 'sideways'}, 'leave must be'),
                              ({}, 'Pick the channel')):

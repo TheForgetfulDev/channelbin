@@ -1992,6 +1992,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .statlist .sv.bad { color: var(--bad); }
 .statlist .srow.wide { grid-column: 1 / -1; }
 .statlist .srow.wide .sv { font-weight: 500; overflow-wrap: anywhere; }
+/* Rows whose values are sentences (what a move does): the value under its key, in the text face. */
+.statlist.prose .srow, .statlist.prose .srow:nth-last-child(-n+2) { display: block; border-bottom: 1px solid var(--border-soft); }
+.statlist.prose .srow:last-child { border-bottom: none; }
+.statlist.prose .sv { display: block; margin-top: 2px; font-family: inherit; font-weight: 500; text-align: left; }
 /* a trailing full-width row means every normal row has content below it */
 .statlist.has-wide .srow:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
 .statlist.has-wide .srow.wide:last-child { border-bottom: none; }
@@ -2978,6 +2982,7 @@ th.gd-c-part { text-align: center; }
 .gd-best { font-size: var(--fs-base); line-height: 1; color: var(--warn); }
 .gd-flags { display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; }
 .gd-flags .badge { font-size: var(--fs-2xs); padding: 3px 7px 2px; line-height: 1.1; }
+.row-name > .gd-flags { margin-left: 8px; }   /* a name drawn as a block has no gap to inherit */
 .gd-note { font-size: var(--fs-2xs); color: var(--text-faint); }
 .gd-shot { width: 52px; height: 30px; border-radius: var(--radius-sm); border: 1px solid var(--border); object-fit: cover; display: inline-block; cursor: zoom-in; }
 .gd-shot-none {

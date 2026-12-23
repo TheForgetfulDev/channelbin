@@ -18,7 +18,7 @@ from ..database import (
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION, CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
     CHANNEL_PLAY_HEALTH_OBSERVATION, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
-    ChannelGroupEvent, PIP_SOURCE_GROUP, SportsEvent, SportsLeague,
+    ChannelGroupEvent, PIP_SOURCE_GROUP, SportsEvent,
     GROUP_FORMAT_STRATEGIES,
     GROUP_FORMAT_HIGHEST_SCORE, GROUP_FORMAT_MANUAL,
     GROUP_WARNING_KINDS,
@@ -53,7 +53,7 @@ from ..channel_groups import (
     DEFAULT_FAILING_STREAK_THRESHOLD, plan_format_selection,
     MATCH_REASON_STRENGTH, FORMAT_STATUS_STRENGTH,
     build_group_with_members, group_name_conflict, name_taken_text, taken_group_names, serving_member, touch_group,
-    schedule_is_live, set_delete_at, parse_delete_at, note_game_channels, delete_status,
+    schedule_is_live, set_delete_at, parse_delete_at, delete_status,
     delete_alert_source,
     is_member, member_of, members_by_channel_id, new_members, remove_uncarried_members,
     set_account_off, shown_as, uncarried_members,
@@ -63,14 +63,14 @@ from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
 from ..db_utils import retry_on_locked
-from ..output_arrangement import forget_items
+from ..output_arrangement import Refused, forget_items
 from ..fmt_utils import initials, iso_or_none, plural
 from ..logo_cache import resolve_logo_url
 from ..tz_utils import local_input_value, format_local
 from .channel_tests import (
     _serialize_dup_groups, _suggested_keep_id, _latest_tests_by_channel, _test_status_label,
     _recent_tests_by_channel,
-    _channel_result_row, stream_tally, get_job_result_counts, get_job_result_counts_batch,
+    _channel_result_row, stream_tally, get_job_result_counts, latest_results_by_job,
     tally_tests, _recur_label, _fmt_et,
     ANY_JOB,
 )
@@ -315,8 +315,8 @@ _TERMINAL_RECORDING_STATUSES = (REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STA
 # nothing but a human turns it off (DESIGN-channel-groups-model.md 4.1) - a format
 # mismatch no longer disables anything, it filters at selection time and carries its own
 # per-row warning instead.
-_RECORDING_OFF_TOOLTIP = ('Recording is off for this member. Excluded from this group only - '
-    'still usable everywhere else, including its other groups.')
+_RECORDING_OFF_TOOLTIP = ('Recording is off for this channel. Excluded from this merged channel only - '
+    'still usable everywhere else, including its other merged channels.')
 _TEST_DISABLED_TOOLTIP = ('Testing is turned off for this channel (Channels &rsaquo; toggle). '
     'It still appears in the TV Guide, but the automatic health check skips it.')
 
@@ -387,7 +387,7 @@ def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
     own chip; a group carries exactly one check of its own (dev/changelog/1077).
 
     `tests_by_job`: the batched {job_id: {channel_id: test}} map from
-    `get_job_result_counts_batch()`. List views MUST pass it - without it this runs one
+    `latest_results_by_job()`. List views MUST pass it - without it this runs one
     query per check, which is an N+1 across the page (guarded by
     tests/test_scaling_pages.py::test_groups_page_with_attached_checks).
 
@@ -508,9 +508,9 @@ def _worst_health(states):
 
 
 def _check_bar(check, member_count):
-    """The groups list's bar of the group's own last check (design/standard.md 4.25): how
-    many of its channels worked, failed and were not checked, one count per provider
-    stream as the tally counts them. A warning played, so it is one that worked."""
+    """The groups list's bar of its channels' latest checks, whichever check ran each
+    (design/standard.md 4.25): how many worked, failed and were not checked, one count per
+    provider stream as the tally counts them. A warning played, so it is one that worked."""
     if check is None:
         return {'works': 0, 'failed': 0, 'unchecked': member_count, 'total': member_count}
     works = check['pass_count'] + check['warn_count']
@@ -566,7 +566,7 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
     check = (_check_ctx(job, member_ids, inherited=False, tests_by_job=tests_by_job,
                         ct_cfg=ct_cfg) if job is not None else None)
     if check is None:
-        log.warning('Group %s (%s) carries no health check - every group is minted with '
+        log.warning('Merged channel %s (%s) carries no health check - every merged channel is minted with '
                     'one, so this row is missing a check the schema requires', g.id, g.name)
     inherited_check = None
     if system_job is not None:
@@ -606,7 +606,7 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         # Not the rendering of any real band - every one is named above. Reachable only if a
         # band is added to health_bands.BAND_KEYS without a branch here, which is exactly the
         # silent-swallow this shape exists to make loud.
-        log.warning('Group %s has health band %r with no branch - showing it unbanded', g.id, band)
+        log.warning('Merged channel %s has health band %r with no branch - showing it unbanded', g.id, band)
         health_cls, health_label = 'none', f'Health {hscore}'
 
     issues = []
@@ -642,8 +642,8 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
     best = next((m for m in table if m['is_best']), None)
     lead_row = best or (table[0] if table else None)
     lead = ({'logo_url': lead_row['logo_url'], 'initials': lead_row['initials'],
-             'tip': (f"{lead_row['name']}.\nThe channel a recording of this group starts on."
-                     if best else f"{lead_row['name']}.\nThe group's best-scoring channel.")}
+             'tip': (f"{lead_row['name']}.\nThe channel a recording of this merged channel starts on."
+                     if best else f"{lead_row['name']}.\nThe merged channel's best-scoring channel.")}
             if lead_row else {'logo_url': None, 'initials': initials(g.name), 'tip': None})
     accounts = {}
     for m in members:
@@ -692,8 +692,8 @@ def _channel_group_row(g, latest_by_channel, monitored_ids, system_job, system_c
         'accounts': sorted({a['name'] for a in accounts.values()}),
         'issues': issues,
         # Needs attention: the row's health class (a mixed format, a poor or fair score,
-        # channels nothing monitors, a failing or warning check), or a failure in its last
-        # check whatever state the check is in now, so a group the "Failed their last check"
+        # channels nothing monitors, a failing or warning check), or a channel that failed its
+        # latest check whatever state the check is in now, so a group the "Failed their last check"
         # number counts is always one its filter shows.
         'attention': health_cls in ('bad', 'warn') or bool(check_bar['failed']),
         'last_activity': _last_activity(members, checks),
@@ -756,10 +756,9 @@ def groups_page():
         system_channels = system_targets[0]
     latest = _latest_tests_by_channel(list(all_member_ids))
     monitored_ids = monitored_channel_ids(system_targets=system_targets)
-    # Every check's per-channel results in ONE query. Per-check is an N+1 across the page
-    # and every group carries a check.
-    tests_by_job = get_job_result_counts_batch([j.id for j in job_by_group.values()],
-                                               list(all_member_ids))
+    # Each channel's latest result from any check, read once: per check is an N+1 across the
+    # page, and every group carries a check.
+    tests_by_job = latest_results_by_job(list(job_by_group.values()), list(all_member_ids))
 
     system_channel_ids = {ch.id for ch in system_channels}
 
@@ -1790,9 +1789,7 @@ def build_group_detail_context(group, job):
 
     # What the page may SAY it is. A recording and a guide row both start from
     # recording_members(), so a group with none records nothing whatever its format
-    # strategy says, and must not describe itself as a recording source - "a group with no
-    # channels enabled for recording is simply a health check" is the Groups list page's
-    # own sentence for that state. The same fact participation_is_recording() reads
+    # strategy says, and must not describe itself as a recording source. The same fact participation_is_recording() reads
     # (dev/changelog/1077); spelled through it so the two cannot drift apart again.
     records = is_stored and participation_is_recording(group)
 
@@ -1834,7 +1831,7 @@ def build_group_detail_context(group, job):
     # What the timeline is scoped to, said rather than left to be inferred - the whole
     # defect it replaces was a reader taking these entries for one check's own work
     # (dev/changelog/790).
-    timeline_scope = ("Health tests this group's check and pre-recording checks ran, plus "
+    timeline_scope = ("Health tests this merged channel's check and pre-recording checks ran, plus "
                       'its recordings and changes.')
     per_page = request.args.get('timeline_per_page', '25')
     if per_page not in CHANNEL_HEALTH_PAGE_SIZES:
@@ -1919,7 +1916,7 @@ def build_group_detail_context(group, job):
     if is_stored and group.cloned_from_group_id:
         src_group = db.session.get(ChannelGroup, group.cloned_from_group_id)
         cloned_from = {
-            'name': group.cloned_from_name or (src_group.name if src_group else 'a deleted group'),
+            'name': group.cloned_from_name or (src_group.name if src_group else 'a deleted merged channel'),
             'detail_url': (url_for('channel_groups.group_detail', group_id=src_group.id)
                            if src_group is not None else None),
         }
@@ -1944,6 +1941,8 @@ def build_group_detail_context(group, job):
         }
     # The TV Guide's check manages no format, so it has no Format card.
     sections = [s for s in GROUP_DETAIL_SECTIONS if is_stored or s != 'format']
+    from .. import group_moves
+    auto_rules = _rules_by_group().get(group.name, []) if is_stored else []
 
     return {
         'group': group,
@@ -1959,7 +1958,11 @@ def build_group_detail_context(group, job):
         'saved_filters': {'key': GROUP_SAVED_FILTERS_PREF, 'list': read_saved_filters(GROUP_SAVED_FILTERS_PREF)},
         'whatson': whatson,
         # For the delete confirm - deleting the group stops these (DESIGN-autoschedule.md §3.2).
-        'auto_rules': _rules_by_group().get(group.name, []) if is_stored else [],
+        'auto_rules': auto_rules,
+        # The move to a channel collection (app/group_moves.py): which one its menu has, and
+        # whether the page brings it up by itself.
+        'move_kind': group_moves.movable(group) if is_stored else None,
+        'move_offer': group_moves.offer(group, auto_rules) if is_stored else None,
         # The delete date and what, once it has come, the delete waits on (dev/changelog/1839).
         'delete_at': iso_or_none(group.delete_at) if is_stored else None,
         'delete_status': delete_status(group, datetime.utcnow()) if is_stored else None,
@@ -2043,7 +2046,7 @@ def group_detail_rows_api(group_id):
     (group_detail_rows())."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     return jsonify(detail_rows_answer(group, group.check))
 
@@ -2080,7 +2083,7 @@ def group_format_plan(group_id):
     members would describe neither group."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     memberships = list(group.memberships)
     channels = member_channels(memberships)
@@ -2124,7 +2127,7 @@ def create_group():
     data = request.get_json(silent=True) or {}
     name = (data.get('name') or '').strip()
     if not name or len(name) > 255:
-        return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
+        return jsonify({'error': 'Merged channel name is required (max 255 characters)'}), 400
     if group_name_conflict(name):
         return jsonify({'error': name_taken_text(name)}), 409
     # A group is created as a health check and promoted deliberately
@@ -2178,20 +2181,6 @@ def create_group():
     })
 
 
-def _game_or_error(raw):
-    """((event id, league name) or None, error response or None) for the `event_id` a request
-    sends when its channels are the ones carrying a sports game (dev/changelog/1839)."""
-    if raw is None:
-        return None, None
-    if not isinstance(raw, int) or isinstance(raw, bool):
-        return None, (jsonify({'error': 'event_id must be a number.'}), 400)
-    event = db.session.get(SportsEvent, raw)
-    if event is None:
-        return None, (jsonify({'error': 'That game is no longer stored.'}), 404)
-    league = db.session.get(SportsLeague, event.league_id)
-    return (event.id, league.name if league is not None else ''), None
-
-
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/delete-at', methods=['POST'])
 def set_group_delete_at(group_id):
     """Set, move or clear the group's delete date (`delete_at`: an ISO instant, or null to clear
@@ -2201,7 +2190,7 @@ def set_group_delete_at(group_id):
     from ..scheduler import schedule_group_deletes
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     data = request.get_json(silent=True) or {}
     if 'delete_at' not in data:
         return jsonify({'error': 'delete_at is required (null clears it).'}), 400
@@ -2240,7 +2229,7 @@ def add_members(group_id):
     from."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     data = request.get_json(silent=True) or {}
     switches = {}
@@ -2251,9 +2240,6 @@ def add_members(group_id):
             return jsonify({'error': f'{field} must be true or false'}), 400
         switches[field] = data[field]
     channels, err = _load_channels_or_error(data.get('channel_ids'))
-    if err:
-        return err
-    game, err = _game_or_error(data.get('event_id'))
     if err:
         return err
 
@@ -2284,14 +2270,10 @@ def add_members(group_id):
         added_ids = [cid for cid, _m in added]
         by_id = {ch.id: ch for ch in Channel.query.filter(Channel.id.in_(added_ids)).all()}
         _grouping_events([by_id[cid] for cid in added_ids], g,
-                         CHANNEL_GROUPED, 'Added to channel group "{group_name}"')
+                         CHANNEL_GROUPED, 'Added to merged channel "{group_name}"')
         for _cid, m in added:
             for field, enabled in switches.items():
                 set_participation(m, field, enabled)
-        # Re-read inside the unit: a game deleted since the request was checked leaves no line.
-        event = db.session.get(SportsEvent, game[0]) if game is not None and added_ids else None
-        if event is not None:
-            note_game_channels(g, event, game[1], len(added_ids), made=False)
         # Membership protects every account's row of the stream from hiding.
         channel_hiding.recompute(provider_channels.with_other_carriers(added_ids))
         touch_group(g)
@@ -2333,11 +2315,11 @@ def set_member_account(group_id):
     def _set_and_commit():
         g = db.session.get(ChannelGroup, group_id)
         if g is None:
-            return None, ('Group not found', 404)
+            return None, ('Merged channel not found', 404)
         ch = db.session.get(Channel, channels[0].id)
         member = member_of(g, ch)
         if member is None:
-            return None, ('That channel is not in this group', 404)
+            return None, ('That channel is not in this merged channel', 404)
         from ..database import Account
         account = db.session.get(Account, ch.account_id)
         if off and member.recording_enabled:
@@ -2345,7 +2327,7 @@ def set_member_account(group_id):
                 member.provider_channel_id)} - member.off_account_ids - {account.id}
             if not others:
                 return None, (
-                    f'"{account.name}" is the only account this group can record '
+                    f'"{account.name}" is the only account this merged channel can record '
                     f'"{ch.name}" through. Turn Recording off for the channel instead.', 409)
         changed = set_account_off(member, account, off)
         db.session.commit()
@@ -2374,7 +2356,7 @@ def remove_uncarried(group_id):
 
     count = _remove_and_commit()
     if count is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     return jsonify({'success': True, 'removed': count})
 
 
@@ -2400,7 +2382,7 @@ def remove_members(group_id):
     which is the duplicate-row defect the one-commit-per-closure rule exists for."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     data = request.get_json(silent=True) or {}
     # `removals` (dedup path) carries a keep_channel_id per entry; the plain removal path
@@ -2456,7 +2438,7 @@ def remove_members(group_id):
                 # one stored duplicate cluster (a copy through a provider,
                 # dev/changelog/1175).
                 problem = transfer_keeper_problem(
-                    ch, keeper, member_ids=shown_ids, where=' in this group',
+                    ch, keeper, member_ids=shown_ids, where=' in this merged channel',
                     same_stream=lambda src, kp: (
                         kp.stream_url == src.stream_url
                         or (kp.provider_channel_id is not None
@@ -2484,7 +2466,7 @@ def remove_members(group_id):
         # naming both channels, guide and scheduled-recording events) - a plain "Removed
         # from channel group" event here would misdescribe what happened to them.
         _grouping_events(removed, g, CHANNEL_UNGROUPED,
-                         'Removed from channel group "{group_name}"')
+                         'Removed from merged channel "{group_name}"')
         cancelled = _apply_demotion(g, state) if demoting else []
         # Transferred channels are already covered - replace() recomputes both ends
         # itself, because it moves guide rows as well as memberships.
@@ -2556,10 +2538,10 @@ def _invariant_gate(group, losing_channel_ids, confirmed):
         return None, state
     if state['live']:
         return _live_recording_refusal(
-            group, state['live'][0], 'Turning off the last member it can record from'), state
+            group, state['live'][0], 'Turning off the last channel it can record from'), state
     if not confirmed:
         return (jsonify({
-            'error': 'This would leave the group with no member to record from.',
+            'error': 'This would leave the merged channel with no channel to record from.',
             'confirm_required': {
                 'group_name': group.name,
                 'in_guide': state['in_guide'],
@@ -2591,7 +2573,7 @@ def _apply_demotion(group, state):
     if not state['in_guide']:
         return []
     scheduled = group_scheduled_recordings(group)
-    detail = (f'Removed from the TV Guide - no member of "{group.name}" is switched on '
+    detail = (f'Removed from the TV Guide - no channel of "{group.name}" is switched on '
               'for recording.')
     if scheduled:
         n = len(scheduled)
@@ -2619,7 +2601,7 @@ def set_member_participation(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     data = request.get_json(silent=True) or {}
     cid = data.get('channel_id')
     field = data.get('field')
@@ -2657,7 +2639,7 @@ def set_member_participation(group_id):
 
     changed, cancelled = _set()
     if changed is None:
-        return jsonify({'error': 'Channel is not in this group'}), 404
+        return jsonify({'error': 'Channel is not in this merged channel'}), 404
     deregister_cancelled_recordings(cancelled)
     if changed:
         # The recording-enabled set defines the group's derived format reference, so
@@ -2699,7 +2681,7 @@ def set_members_participation_bulk(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     data = request.get_json(silent=True) or {}
     field = data.get('field')
     cids = data.get('channel_ids')
@@ -2733,7 +2715,7 @@ def set_members_participation_bulk(group_id):
 
     moved, cancelled = _set()
     if moved is None:
-        return jsonify({'error': 'None of those channels are in this group'}), 404
+        return jsonify({'error': 'None of those channels are in this merged channel'}), 404
     deregister_cancelled_recordings(cancelled)
     if moved:
         # Same reason as the single-member route: the recording-enabled set defines the
@@ -2750,10 +2732,10 @@ def set_members_participation_bulk(group_id):
 def rename_group(group_id):
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     name = ((request.get_json(silent=True) or {}).get('name') or '').strip()
     if not name or len(name) > 255:
-        return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
+        return jsonify({'error': 'Merged channel name is required (max 255 characters)'}), 400
     if group_name_conflict(name, exclude_group_id=group_id):
         return jsonify({'error': name_taken_text(name)}), 409
     # An auto-record rule naming the group follows the rename in this same commit
@@ -2788,7 +2770,7 @@ def toggle_group_guide(group_id):
     the route's own retry_on_locked unit, so neither can land without the other."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     if group.in_guide:
         # hidden-recompute-ok: ChannelGroup.in_guide. A member is protected from being
         # hidden by its MEMBERSHIP row, not by whether its group is a guide row, so
@@ -2798,9 +2780,9 @@ def toggle_group_guide(group_id):
     else:
         if not any(m.recording_enabled for m in group.memberships):
             return jsonify({
-                'error': (f'No member of "{group.name}" is switched on for recording, so '
+                'error': (f'No channel of "{group.name}" is switched on for recording, so '
                           'a guide row for it could not produce a file. Turn Recording on '
-                          'for at least one member first.'),
+                          'for at least one channel first.'),
                 'needs_recording_member': True,
             }), 409
         group.in_guide = True  # hidden-recompute-ok: ChannelGroup.in_guide, as above
@@ -2829,9 +2811,9 @@ def _needs_promotion_or_none(group):
     if participation_is_recording(group):
         return None
     return jsonify({
-        'error': (f'No member of "{group.name}" is switched on for recording, so it has '
+        'error': (f'No channel of "{group.name}" is switched on for recording, so it has '
                   'no format to choose yet. Set up recording first - that asks which '
-                  'format the group should be and which members it may record from.'),
+                  'format the merged channel should be and which channels it may record from.'),
         'needs_promotion': True,
     }), 409
 
@@ -2855,7 +2837,7 @@ def set_group_format(group_id):
     requests is exactly the case that proves the server has to own the invariant."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     refused = _needs_promotion_or_none(group)
     if refused is not None:
         return refused
@@ -2916,7 +2898,7 @@ def set_group_format_strategy(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     refused = _needs_promotion_or_none(group)
     if refused is not None:
         return refused
@@ -2981,7 +2963,7 @@ def promote_group(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     data = request.get_json(silent=True) or {}
     strategy = data.get('strategy')
@@ -3074,7 +3056,7 @@ def promote_group(group_id):
             # and a membership is what protects a channel from being hidden.
             g.in_guide = True
             g.guide_sort_order = _next_guide_sort_order()
-            log_guide_change(g, True, 'Added to the TV Guide when the group was promoted.')
+            log_guide_change(g, True, 'Added to the TV Guide when the merged channel was promoted.')
             joined = True
         if on or off or joined:
             db.session.commit()
@@ -3118,7 +3100,7 @@ def set_group_warnings(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     shown = (request.get_json(silent=True) or {}).get('warnings')
     if not isinstance(shown, dict) or not shown:
@@ -3152,12 +3134,12 @@ def set_group_guide_listings(group_id):
     GROUP_GUIDE_LISTINGS_SET (dev/changelog/1116)."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('channel_id')
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
         return jsonify({'error': 'channel_id must be a channel id or null'}), 400
     if raw is not None and raw not in members_by_channel_id(group, [raw]):
-        return jsonify({'error': 'That channel is not a member of this group'}), 400
+        return jsonify({'error': 'That channel is not a channel of this merged channel'}), 400
 
     @retry_on_locked()
     def _save():
@@ -3182,7 +3164,7 @@ def set_group_default_profile(group_id):
     (dev/changelog/1117)."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('profile_id')
     if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
         return jsonify({'error': 'profile_id must be a recording profile id or null'}), 400
@@ -3231,18 +3213,18 @@ def delete_group(group_id):
     retried unit is the database write alone."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
     job = group.check
     if job is not None and job.status == OD_JOB_STATUS_RUNNING:
-        return jsonify({'error': f'Health check "{job.name}" still running - stop before deleting this group'}), 409
+        return jsonify({'error': f'Health check "{job.name}" still running - stop before deleting this merged channel'}), 409
 
     live = group_live_recordings(group)
     if live:
-        return _live_recording_refusal(group, live[0], 'Deleting the group')
+        return _live_recording_refusal(group, live[0], 'Deleting the merged channel')
     scheduled = group_scheduled_recordings(group)
     if scheduled and not (request.get_json(silent=True) or {}).get('confirm'):
         return jsonify({
-            'error': 'This group has scheduled recordings that would be cancelled.',
+            'error': 'This merged channel has scheduled recordings that would be cancelled.',
             'confirm_required': {
                 'group_name': group.name,
                 'scheduled_count': len(scheduled),
@@ -3257,7 +3239,52 @@ def delete_group(group_id):
     return jsonify({'success': True, 'cancelled_recordings': len(cancelled)})
 
 
-def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved'):
+def dissolve_in_unit(g, said):
+    """Take a merged channel down inside the caller's own unit, without committing: cancels
+    what is still scheduled on it, deletes the check it still holds, its memberships and the
+    row, and everything elsewhere that names it. `said` is what each channel's timeline says
+    happened. Returns (cancelled recording ids, screenshot paths, PiP rows) for
+    after_dissolve(), which the caller runs once its commit has landed. Shared by
+    dissolve_group() and the move to a channel collection, which repoints the check first
+    (app/group_moves.py), so the two teardowns cannot differ."""
+    cancelled = cancel_scheduled_recordings(group_scheduled_recordings(g), f'Merged channel "{g.name}" was deleted.')
+    screenshot_paths = []
+    if g.check is not None:
+        screenshot_paths = teardown_test_job(g.check)
+        db.session.delete(g.check)
+    members = member_channels(g.memberships)
+    for ch in members:
+        db.session.add(ChannelEvent(channel_id=ch.id, event_type=CHANNEL_UNGROUPED, detail=said))
+    pip_rows = pip_channels.detach_refs(PIP_SOURCE_GROUP, [g.id])
+    # Group ids are reused: its place on the IPTV output and its id in a login's channel
+    # list go with it (dev/changelog/1797).
+    forget_items(feed_ids=[output_feed.feed_id_for_group(g.id)])
+    # And its place in every channel collection (DESIGN-output-feed.md 17.12).
+    channel_collections.forget_groups([g.id])
+    db.session.delete(g)  # membership rows go via the delete-orphan cascade
+    # After the group delete, not before it: the memberships that protect these
+    # channels only stop existing when that cascade flushes, and a recompute run one
+    # line earlier would still see them and leave every deferred hide deferred.
+    channel_hiding.recompute([ch.id for ch in members])
+    return cancelled, screenshot_paths, pip_rows
+
+
+def after_dissolve(group_id, undo):
+    """What a taken-down merged channel leaves to do once its commit has landed: `undo` is
+    dissolve_in_unit()'s answer."""
+    cancelled, screenshot_paths, pip_rows = undo
+    from ..recorder import delete_files
+    delete_files(screenshot_paths)
+    deregister_cancelled_recordings(cancelled)
+    # The group is gone, so an alert saying its guide row cannot record names a row that
+    # no longer exists - and its deep link would 404 (dev/changelog/933).
+    resolve_broken_guide_row(group_id)
+    # Nothing is left for a kept-for-a-recording alert to be about (dev/changelog/1839).
+    dismiss_open_alerts(GROUP_DELETE_HELD, delete_alert_source(group_id))
+    pip_channels.refresh_detached(pip_rows, 'merged channel')
+
+
+def dissolve_group(group_id, ungrouped='Merged channel "{group_name}" was deleted'):
     """delete_group's write half, for a caller that has already asked its two questions: no
     check RUNNING and no capture under way on the group. Cancels what is still scheduled on
     it, deletes the check, the memberships and the group, then unlinks the check's
@@ -3268,39 +3295,40 @@ def dissolve_group(group_id, ungrouped='Channel group "{group_name}" dissolved')
     @retry_on_locked()
     def _delete():
         g = db.session.get(ChannelGroup, group_id)
-        detail = f'Channel group "{g.name}" was deleted.'
-        cancelled = cancel_scheduled_recordings(group_scheduled_recordings(g), detail)
-        screenshot_paths = []
-        if g.check is not None:
-            screenshot_paths = teardown_test_job(g.check)
-            db.session.delete(g.check)
-        members = member_channels(g.memberships)
-        _grouping_events(members, g, CHANNEL_UNGROUPED, ungrouped)
-        pip_rows = pip_channels.detach_refs(PIP_SOURCE_GROUP, [group_id])
-        # Group ids are reused: its place on the IPTV output and its id in a login's channel
-        # list go with it (dev/changelog/1797).
-        forget_items(feed_ids=[output_feed.feed_id_for_group(group_id)])
-        # And its place in every channel collection (DESIGN-output-feed.md 17.12).
-        channel_collections.forget_groups([group_id])
-        db.session.delete(g)  # membership rows go via the delete-orphan cascade
-        # After the group delete, not before it: the memberships that protect these
-        # channels only stop existing when that cascade flushes, and a recompute run one
-        # line earlier would still see them and leave every deferred hide deferred.
-        channel_hiding.recompute([ch.id for ch in members])
+        undo = dissolve_in_unit(g, ungrouped.format(group_name=g.name))
         db.session.commit()
-        return cancelled, screenshot_paths, pip_rows
+        return undo
 
-    cancelled, screenshot_paths, pip_rows = _delete()
-    from ..recorder import delete_files
-    delete_files(screenshot_paths)
-    deregister_cancelled_recordings(cancelled)
-    # The group is gone, so an alert saying its guide row cannot record names a row that
-    # no longer exists - and its deep link would 404 (dev/changelog/933).
-    resolve_broken_guide_row(group_id)
-    # Nothing is left for a kept-for-a-recording alert to be about (dev/changelog/1839).
-    dismiss_open_alerts(GROUP_DELETE_HELD, delete_alert_source(group_id))
-    pip_channels.refresh_detached(pip_rows, 'channel group')
-    return cancelled
+    undo = _delete()
+    after_dissolve(group_id, undo)
+    return undo[0]
+
+
+@channel_groups_bp.route('/api/channel-groups/<int:group_id>/collection', methods=['GET', 'POST'])
+def group_to_collection(group_id):
+    """Move a merged channel, or its test-only channels, to a channel collection
+    (app/group_moves.py, DESIGN-collections.md 7.3). GET is what the move would do, for the
+    dialog. POST {'kind': 'all' | 'test_only', 'name'} does it, and answers with the
+    collection's address. `kind` is what the person was shown: one that no longer fits is
+    refused rather than read as the other move."""
+    from .. import group_moves
+    try:
+        if request.method == 'GET':
+            return jsonify({'success': True, **group_moves.preview(group_id)})
+        data = request.get_json(silent=True) or {}
+        kind, name = data.get('kind'), data.get('name')
+        if not isinstance(name, str):
+            return jsonify({'error': 'Send the name as text'}), 400
+        if kind == group_moves.MOVE_ALL:
+            done = group_moves.move_group(group_id, name)
+        elif kind == group_moves.MOVE_TEST_ONLY:
+            done = group_moves.split_group(group_id, name)
+        else:
+            return jsonify({'error': "kind must be 'all' or 'test_only'"}), 400
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    return jsonify({'success': True, **done,
+                    'url': url_for('channel_collections.collection_page', collection_id=done['id'])})
 
 
 @channel_groups_bp.route('/api/channel-groups/<int:group_id>/clone', methods=['POST'])
@@ -3310,12 +3338,12 @@ def clone_group(group_id):
     picked rather than cloning-then-pruning."""
     src = db.session.get(ChannelGroup, group_id)
     if src is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     data = request.get_json(silent=True) or {}
     name = (data.get('name') or '').strip()
     if not name or len(name) > 255:
-        return jsonify({'error': 'Group name is required (max 255 characters)'}), 400
+        return jsonify({'error': 'Merged channel name is required (max 255 characters)'}), 400
     if group_name_conflict(name):
         return jsonify({'error': name_taken_text(name)}), 409
     strategy = data.get('format_strategy') or src.format_strategy
@@ -3328,7 +3356,7 @@ def clone_group(group_id):
         keep = set(requested_ids)
         src_channels = [ch for ch in src_channels if ch.id in keep]
     if not src_channels:
-        return jsonify({'error': 'A group needs at least one channel'}), 400
+        return jsonify({'error': 'A merged channel needs at least one channel'}), 400
 
     # Group settings the Create-group modal sets at creation time (dev/changelog/322).
     # All optional - a plain clone passes none of them. Deliberately no format warning
@@ -3340,7 +3368,7 @@ def clone_group(group_id):
     fmt_fps = data.get('format_fps')
     fmt_fps = int(fmt_fps) if str(fmt_fps or '').strip().isdecimal() else None
     if (fmt_res is None) != (fmt_fps is None):
-        return jsonify({'error': 'A manual group format needs both a resolution and a frame rate'}), 400
+        return jsonify({'error': 'A manual merged channel format needs both a resolution and a frame rate'}), 400
 
     channel_ids = [ch.id for ch in src_channels]
     # A stored format lock belongs to `manual` and to nothing else
@@ -3436,7 +3464,7 @@ def clone_info(group_id):
     tests/test_clone_modal.py checks that it still is one."""
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     memberships = list(group.memberships)
     channels = member_channels(memberships)
@@ -3513,7 +3541,7 @@ def group_record_context(group_id):
     """
     group = db.session.get(ChannelGroup, group_id)
     if group is None:
-        return jsonify({'error': 'Group not found'}), 404
+        return jsonify({'error': 'Merged channel not found'}), 404
 
     memberships = list(group.memberships)
     cfg = load_config()
@@ -3562,7 +3590,7 @@ def suggest():
     elif group_id:
         group = db.session.get(ChannelGroup, group_id)
         if group is None:
-            return jsonify({'error': 'Group not found'}), 404
+            return jsonify({'error': 'Merged channel not found'}), 404
         seed_channels = member_channels(group.memberships)
         if not seed_channels:
             return jsonify({'results': []})

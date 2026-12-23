@@ -41,7 +41,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # redesign (dev/changelog/1964). Get started heads it while setup is undone.
 EXPECTED = [
     ('Watch', ['Home', 'TV Guide', 'Search', 'Recordings']),
-    ('Library', ['Channel groups', 'Channel collections', 'Hide channels', 'Tags', 'EPG manager']),
+    ('Library', ['Merged channels', 'Channel collections', 'Hide channels', 'Tags', 'EPG manager']),
     ('Output', ['IPTV Output', 'Sports']),
     ('Admin', [('Setup', ['Accounts', 'Auto-record', 'Recording profiles', 'Health check profiles', 'AI MCP']),
                ('System', ['Health checks', 'Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'])]),
@@ -263,7 +263,7 @@ class TopBarTests(_Page):
         group = seed.make_group(name='NBC <stations>')
         db.session.commit()
         m = re.search(r'<nav class="trail"[^>]*>(.*?)</nav>', self.get(f'/channel-groups/{group.id}'), re.S)
-        self.assertIn('<a href="/channel-groups">Channel groups</a>', m.group(1))
+        self.assertIn('<a href="/channel-groups">Merged channels</a>', m.group(1))
         self.assertNotIn('<stations>', m.group(1))
         # Its name alone: the title's " - Channel Group" is the kind, which the trail already
         # says (the browser check of dev/changelog/1964 found the whole title there).

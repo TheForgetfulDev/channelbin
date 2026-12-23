@@ -246,8 +246,8 @@ class StartTests(_StartCase):
         self.assertEqual(self.seated_on(rid), {self.two.id})
         event, extra = self.selected(rid)
         self.assertEqual(extra['stream_copy_of_channel_id'], self.a1.id)
-        self.assertIn('is not a member', event.detail)
-        self.assertIn('the same provider stream as the member "Harbor News"', event.detail)
+        self.assertIn('is not in the merged channel', event.detail)
+        self.assertIn('the same provider stream as its channel "Harbor News"', event.detail)
         self.assertIn('harbor-one', event.detail)
 
     def test_an_account_that_can_carry_it_starts_on_the_member_itself(self):
@@ -341,8 +341,8 @@ class FailoverTests(_LiveCase):
         self.assertEqual((move['group_id'], move['stream_copy'], move['to_member'],
                           move['scope']), (grp.id, True, True, SCOPE_ACCOUNT))
         detail = self.events(rid, GROUP_FAILOVER)[0].detail
-        self.assertIn('Group "Harbor"', detail)
-        self.assertNotIn('not a channel of the group', detail)
+        self.assertIn('Merged channel "Harbor"', detail)
+        self.assertNotIn('is not in the merged channel', detail)
         [obs] = self.scored(self.a1)
         self.assertEqual(obs['scope'], SCOPE_ACCOUNT)
 
@@ -354,7 +354,7 @@ class FailoverTests(_LiveCase):
         self.assertEqual(rec.channel_id, self.a2.id)
         [move] = self.moves(rid)
         self.assertTrue(move['to_member'])
-        self.assertNotIn('not a member', self.events(rid, GROUP_FAILOVER)[0].detail)
+        self.assertNotIn('is not in the merged channel', self.events(rid, GROUP_FAILOVER)[0].detail)
 
     def test_a_member_with_recording_off_is_never_the_copy_moved_to(self):
         grp = self.group(self.a1, self.a2, self.c, off=[self.a2])
@@ -424,7 +424,7 @@ class FailoverTests(_LiveCase):
         self.assertIn(rec.channel_id, (self.a2.id, self.a3.id))
         [move] = self.moves(rid)
         self.assertEqual(move['stream_copy_of_channel_id'], self.a1.id)
-        self.assertIn('is not a member', self.events(rid, GROUP_FAILOVER)[0].detail)
+        self.assertIn('is not in the merged channel', self.events(rid, GROUP_FAILOVER)[0].detail)
 
     def test_a_stream_dead_from_an_earlier_pass_is_a_last_resort_and_only_one_row_of_it(self):
         grp = self.group(self.a1, self.a2, self.c)
@@ -730,7 +730,7 @@ class ResumeNoteTests(_StartCase):
         [event] = self.events(rid, RECORDING_MOVED_TO_COPY)
         # The channel is the member, on whichever account (dev/changelog/2032).
         self.assertIs(json.loads(event.extra_data)['to_member'], True)
-        self.assertNotIn('is not a channel of the group', event.detail)
+        self.assertNotIn('is not in the merged channel', event.detail)
 
 
 class OutputEdgeTests(_Case):
@@ -938,7 +938,7 @@ class GroupsListRowTests(_Case):
         grp = self.group(self.a1, self.a2, self.c, off=[self.a1])
         row = self._list_row(grp)
         lead = row.split('class="row-lead"', 1)[1].split('>', 1)[0]
-        self.assertIn('The channel a recording of this group starts on.', lead)
+        self.assertIn('The channel a recording of this merged channel starts on.', lead)
         self.assertNotIn('Harbor Weather', lead)
 
     def test_the_search_box_still_finds_a_copy_by_its_own_name(self):

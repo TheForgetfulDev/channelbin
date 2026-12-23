@@ -111,7 +111,7 @@ def accept_api():
         # The bulk accept's one summary line beside the per-channel and per-group events
         # (section 9, Activity).
         log.info('Replaced %s across %s; %d skipped', counted(len(done), 'channel'),
-                 counted(groups, 'group membership'), len(skipped))
+                 counted(groups, 'merged channel membership'), len(skipped))
     if not done and len(pairs) == 1:
         return jsonify({'error': skipped[0]['reason']}), 409
     return jsonify({'success': True, 'replaced': done, 'skipped': skipped})

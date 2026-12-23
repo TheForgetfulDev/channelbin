@@ -41,7 +41,7 @@ KIND_NONE = 'none'
 #: The page's sections in order: (kind, its heading, the filter's word, icon, icon color).
 KINDS = (
     (KIND_GUIDE, 'The TV Guide', 'The TV Guide', 'nav-guide', 'blue'),
-    (KIND_GROUP, 'Channel groups', 'A channel group', 'group', 'green'),
+    (KIND_GROUP, 'Merged channels', 'A merged channel', 'group', 'green'),
     (KIND_COLLECTION, 'Channel collections', 'A channel collection', 'collection', 'violet'),
     (KIND_GAME, 'Games and events', 'A game or event', 'nav-sports', 'amber'),
     (KIND_NONE, 'Belongs to nothing', 'Nothing', 'warning', 'amber'),

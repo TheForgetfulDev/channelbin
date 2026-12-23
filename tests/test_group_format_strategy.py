@@ -255,7 +255,7 @@ class ApplyFormatStrategyTests(_GroupCase):
         self.assertEqual(SD, grp.locked_format_key)
         events = self._events(grp, GROUP_FORMAT_STRATEGY_APPLIED)
         self.assertEqual(1, len(events))
-        self.assertIn('Most members', events[0].detail)
+        self.assertIn('Most channels', events[0].detail)
         self.assertIn('1280x720 @ 30', events[0].detail)
 
     def test_it_is_silent_when_the_lock_does_not_move(self):

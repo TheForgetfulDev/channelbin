@@ -82,7 +82,7 @@ const out = {};
   const cards = Array.from(d.querySelectorAll('#ct-tbody tr'));
   out.phone_cards = cards.map((c) => text(c.querySelector('td.pc-main .row-name')));
   out.phone_lines = cards.map((c) => text(c.querySelector('td.pc-main .row-sub.pc-only')));
-  out.phone_group_says = cards.map((c) => count(['td.pc-main', 'td.pc-chips'].map((q) => shown(c.querySelector(q), true)).join(' '), 'Channel group'));
+  out.phone_group_says = cards.map((c) => count(['td.pc-main', 'td.pc-chips'].map((q) => shown(c.querySelector(q), true)).join(' '), 'Merged channel'));
   out.phone_menus = cards.map((c) => Array.from(c.querySelectorAll('td.pc-menu .menu .menu-item')).map((b) => b.textContent.trim()));
 }
 {

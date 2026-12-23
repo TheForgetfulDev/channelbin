@@ -47,7 +47,7 @@
   {% call m.page_about('Search') %}
     Search through your channels, or through your TV Guide for the programs on them: Search
     Channels lists channels, and Search Programs (EPG) lists each showing. From here you can add
-    channels to your TV Guide, put them in a group or run a health check on them, or schedule
+    channels to your TV Guide, put them in a merged channel or run a health check on them, or schedule
     recordings directly without doing any of that. Use the filters to narrow the list down, and
     use Search in to change what your text is matched against.
   {% endcall %}
@@ -177,7 +177,7 @@
     <div class="missing-bar">
       {% if missing_count %}
       <button class="btn btn-sm btn-danger" id="missing-btn" type="button"
-              data-tip="Deletes channels that have not appeared in a sync in a while. Opens a preview listing what would be deleted and what is excluded because it is in the guide, in a group, or has a recording.">{{ icon('delete') }} Delete Missing Channels ({{ missing_count }}{% if missing_hidden_count %}, {{ missing_hidden_count }} hidden{% endif %})</button>
+              data-tip="Deletes channels that have not appeared in a sync in a while. Opens a preview listing what would be deleted and what is excluded because it is in the guide, in a merged channel, or has a recording.">{{ icon('delete') }} Delete Missing Channels ({{ missing_count }}{% if missing_hidden_count %}, {{ missing_hidden_count }} hidden{% endif %})</button>
       {% endif %}
       {% if dup_groups %}
       <button class="btn btn-sm btn-danger" id="review-dup-btn" type="button"
@@ -284,7 +284,7 @@
           <span class="sel-ctx-lbl" id="sel-ctx-lbl"></span>
           <button class="btn btn-sm btn-primary" id="sel-ctx-add" type="button">+ Add Channels</button>
           <button class="btn btn-sm" id="sel-ctx-x" type="button"
-                  data-tip="Stop adding to that group. The search itself is left alone.">{{ icon('close') }}</button>
+                  data-tip="Stop adding to that merged channel. The search itself is left alone.">{{ icon('close') }}</button>
         </span>
         {# The guide action leads and is the only primary on this bar: putting a channel in
            the guide is what most people tick one for, and the checkbox plus this bar is the
@@ -299,7 +299,7 @@
            mode, where the server creates a group anyway - behind a modal that looked nothing
            like this one's (dev/changelog/831). The single-channel ad hoc test survives on the
            phone row sheet and on a channel's own page, which have no group to work from. #}
-        <button class="btn btn-sm" id="sel-group" type="button">+ Group selected (0)</button>
+        <button class="btn btn-sm" id="sel-group" type="button">+ Merge into one channel (0)</button>
         {# The ticked channels, added by hand to a channel collection: a new one or one there
            already (DESIGN-collections.md D3, D18). #}
         <button class="btn btn-sm" id="sel-coll" type="button">Add to a channel collection (0)</button>

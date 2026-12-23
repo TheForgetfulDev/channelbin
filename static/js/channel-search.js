@@ -940,7 +940,7 @@
   const COLUMNS = [
     { key: 'health',   label: 'Health',     short: 'Health', width: '76px', num: true, sort: 'health', card: true },
     { key: 'airing',   label: 'Now airing', short: 'Now',    width: 'minmax(110px,1.4fr)', cls: 'a-airing', card: true },
-    { key: 'groups',   label: 'Groups',     short: 'Group',  width: 'minmax(84px,.7fr)', card: true },
+    { key: 'groups',   label: 'Merged channels',     short: 'Merged channel',  width: 'minmax(84px,.7fr)', card: true },
     { key: 'account',  label: 'Account',    short: 'Acct',   width: 'minmax(96px,.7fr)', sort: 'account', card: true },
     { key: 'category', label: 'Category',   short: 'Cat',    width: 'minmax(110px,1.2fr)', off: true, sort: 'category' },
     { key: 'sid',      label: 'Stream id',  short: 'Id',     width: '92px', num: true, off: true, sort: 'sid', cls: 'a-mono', card: true },
@@ -986,7 +986,7 @@
     // On by default here and off on the channel grain, which is the grain difference in one
     // line: a row that IS a program is worth describing, a row that is a channel is not.
     { key: 'desc',     label: 'Description', short: 'About', width: 'minmax(120px,1.6fr)', card: true, cls: 'a-desc' },
-    { key: 'groups',   label: 'Groups',      short: 'Group', width: 'minmax(84px,.7fr)', card: true },
+    { key: 'groups',   label: 'Merged channels',      short: 'Merged channel', width: 'minmax(84px,.7fr)', card: true },
     // Off by default on this grain only. Which account carries a showing is a property of its
     // channel, and the Channel column already names that channel (dev/changelog/861).
     { key: 'account',  label: 'Account',     short: 'Acct',  width: 'minmax(96px,.7fr)', off: true, sort: 'account' },
@@ -1586,7 +1586,7 @@
         const gs = row.groups || [];
         return { html: gs.length
           ? `<a href="${CFG.groupDetailUrlBase}${gs[0].id}" class="badge b-abort"
-               data-tip="${tipAttr(`In group: ${gs.map((g) => g.name).join(', ')}`
+               data-tip="${tipAttr(`In merged channel: ${gs.map((g) => g.name).join(', ')}`
                  + `\n\nOpens "${gs[0].name}".`)}">${icon('group')} ${esc(gs[0].name)}${
                  gs.length > 1 ? ` +${gs.length - 1}` : ''}</a>` : '' };
       }
@@ -1627,8 +1627,8 @@
       ? 'It also has its own guide row.'
       : 'It has no guide row of its own - adding it gives it one as well.';
     const tip = (via.length === 1
-      ? `This channel's listings reach your TV Guide through the group "${via[0].name}", which has a row of its own.\n${also}`
-      : `This channel's listings reach your TV Guide through ${via.length} groups that have rows:\n`
+      ? `This channel's listings reach your TV Guide through the merged channel "${via[0].name}", which has a row of its own.\n${also}`
+      : `This channel's listings reach your TV Guide through ${via.length} merged channels that have rows:\n`
         + `${via.map((g) => g.name).join('\n')}\n\n${also}`)
       + `\n\nOpens "${via[0].name}".`;
     // A LINK to the group it names, not to the channel this row is about. The badge's
@@ -1646,7 +1646,7 @@
     const via = row.guide_via || [];
     if (!via.length) return '';
     return ` data-tip="${tipAttr(
-      `Add to Guide.\nThis channel's listings are already in your guide through the group `
+      `Add to Guide.\nThis channel's listings are already in your guide through the merged channel `
       + `"${via[0].name}"${via.length > 1 ? ` and ${via.length - 1} more` : ''}. `
       + 'Adding it gives it a row of its own as well.')}"`;
   };
@@ -1671,7 +1671,7 @@
         ? `None of your accounts has listed this stream since ${day}, so nothing opens it until one does.`
         : `No longer seen in ${acct}'s synced feed since ${day}.`;
       bits.push({ words: `Missing ${day}`, tone: 'b-warn', ic: 'missing',
-        tip: `${gone}\nStill visible in the TV Guide, groups and scheduled recordings that reference it - only this search hides it.` });
+        tip: `${gone}\nStill visible in the TV Guide, merged channels and scheduled recordings that reference it - only this search hides it.` });
     }
     if (row.lifecycle === 'new') {
       bits.push({ words: `New ${day}`, tone: 'b-auto', ic: 'new-channel', tip: `First appeared in ${acct}'s synced feed on ${day}.` });
@@ -1702,7 +1702,7 @@
         tip: 'Every line a lineup lists this channel on is hidden by a hide rule, so it is offered in no search, picker or count - this row is here because this search has "Show hidden channels" turned on. A line is shown again on its lineup, or by changing the rule.' });
     } else if (row.hidden_deferred) {
       bits.push({ words: 'Hidden, deferred', tone: 'b-warn', ic: 'conceal',
-        tip: 'Something says hide this channel, and its TV Guide row or channel-group membership is keeping it visible. It drops out on its own once that is no longer true.' });
+        tip: 'Something says hide this channel, and its TV Guide row or a merged channel it is in is keeping it visible. It drops out on its own once that is no longer true.' });
     }
     return bits;
   }
@@ -1815,24 +1815,24 @@
      row's name links to. What is left here is identity and values: `--` plus a REASON for
      stream id, EPG id, URL and category, from the server with the row (`no_value`), because
      they are facts about the data model. */
-  const groupPill = () => ({ words: 'Group', tone: 'b-auto', ic: 'group',
-    tip: 'A channel group, not a channel. Recording it records the group, and it fails over to '
-      + 'another member if the one it starts on drops.' });
+  const groupPill = () => ({ words: 'Merged channel', tone: 'b-auto', ic: 'group',
+    tip: 'A merged channel, not a channel. Recording it records the merged channel, and it fails over to '
+      + 'another channel if the one it starts on drops.' });
 
   const groupFormatBadge = (g) => (g.format_label
     ? { words: g.format_label, tone: 'b-abort', ic: 'locked',
-        tip: `Format locked to ${g.format_label}. Members whose measured format does not match are `
+        tip: `Format locked to ${g.format_label}. Channels whose measured format does not match are `
           + 'not picked for recordings; they are left exactly as you set them.' }
     : null);
 
   const groupGuideBadge = (g) => (g.in_guide
     ? { words: 'In Guide', tone: 'b-done', ic: 'nav-guide',
-        tip: 'This group has a TV Guide row of its own, filled by its members.' }
+        tip: 'This merged channel has a TV Guide row of its own, filled by its channels.' }
     : null);
 
   const groupCheckBadge = (g) => (g.check_only
     ? { words: 'Checks only', tone: 'b-abort', ic: 'health-check',
-        tip: 'Health checks only. This group is not a recording source, so it offers no Record action.' }
+        tip: 'Health checks only. This merged channel is not a recording source, so it offers no Record action.' }
     : null);
 
   // A group's facts, in one order for both forms.
@@ -1846,13 +1846,13 @@
       + ` &middot; ${nf(g.recording_member_count)} recording-enabled`;
     if (!g.serving) {
       return `<span class="gvia" data-tip="${tipAttr(
-        'No member of this group is recording-enabled, so nothing would serve a recording '
-        + 'from it. Turn Recording on for a member on the group\'s own page.')
+        'No channel of this merged channel is recording-enabled, so nothing would serve a recording '
+        + 'from it. Turn Recording on for a channel on the merged channel\'s own page.')
         }"><span class="gvia-k">via</span> --  &middot; ${counts}</span>`;
     }
     return `<span class="gvia" data-tip="${tipAttr(
-      `${g.serving.name} is the member this group would record from right now - the best-ranked `
-      + 'recording-enabled member its format lock allows. It can change before and during a '
+      `${g.serving.name} is the channel this merged channel would record from right now - the best-ranked `
+      + 'recording-enabled channel its format lock allows. It can change before and during a '
       + 'recording.')}"><span class="gvia-k">via</span> ${esc(g.serving.name)} &middot; ${counts}</span>`;
   }
 
@@ -1865,14 +1865,14 @@
     switch (key) {
       case 'health':
         return { html: g.health === null
-          ? '<span class="h-mini hb-none" data-tip="This group has never been scored.">--</span>'
-          : `<span class="h-mini ${healthBandCss(g.health)}" data-tip="Group health ${g.health.toFixed(1)}.&#10;Lifetime 0-100 score across every recording made from this group, all members combined.">${icon('health-score')} ${g.health.toFixed(0)}</span>` };
+          ? '<span class="h-mini hb-none" data-tip="This merged channel has never been scored.">--</span>'
+          : `<span class="h-mini ${healthBandCss(g.health)}" data-tip="Merged channel health ${g.health.toFixed(1)}.&#10;Lifetime 0-100 score across every recording made from this merged channel, all channels combined.">${icon('health-score')} ${g.health.toFixed(0)}</span>` };
       case 'airing': {
         const p = g.airing;
         if (!p) return { html: '' };
         return {
           html: `${highlight(p.title)}${p.sub_title ? ` <span class="ai-k">${highlight(p.sub_title)}</span>` : ''}`,
-          tip: g.serving ? `Read from ${g.serving.name}, the member this group would record from.` : '',
+          tip: g.serving ? `Read from ${g.serving.name}, the channel this merged channel would record from.` : '',
         };
       }
       default:
@@ -1889,15 +1889,15 @@
   function groupRowHtml(g) {
     const cells = [
       `<div class="a-nosel" data-tip="${tipAttr(
-        'A group is not selectable here. Every action on the selection bar - Test, Add to '
-        + 'guide, Group, Hide - is a channel action, and a group answers none of them the '
-        + "same way.\n\nIts own actions are on this row and on the group's page.")}">&middot;</div>`,
+        'A merged channel is not selectable here. Every action on the selection bar - Test, Add to '
+        + 'guide, Merge, Hide - is a channel action, and a merged channel answers none of them the '
+        + "same way.\n\nIts own actions are on this row and on the merged channel's page.")}">&middot;</div>`,
       `<div><span class="a-logo is-grouplogo" data-act="open-group" data-id="${g.id}"
-         data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`)}"
+         data-tip="${tipAttr(`${g.name}\nA merged channel of ${counted(g.member_count, 'channel')}.`)}"
          >${rowLogo(g)}</span></div>`,
       `<div class="acell a-namecell is-groupcell">
          <a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
-            data-tip="${tipAttr(`${g.name}\n\nOpens the group.`)}">${highlight(g.name)}</a>
+            data-tip="${tipAttr(`${g.name}\n\nOpens the merged channel.`)}">${highlight(g.name)}</a>
          ${badgeMarks(groupBadges(g))}
          ${groupVia(g)}
        </div>`,
@@ -1916,15 +1916,15 @@
       .filter((p) => p.html)
       .map((p) => `<span class="cr-l">${esc(p.c.short)}</span><span class="cr-v">${p.html}</span>`)
       .join('');
-    const memberRow = '<span class="cr-l">Members</span><span class="cr-v">'
+    const memberRow = '<span class="cr-l">Channels</span><span class="cr-v">'
       + `${nf(g.member_count)} channel${g.member_count === 1 ? '' : 's'} &middot; `
       + `${nf(g.recording_member_count)} recording-enabled</span>`;
     const badges = cardMarks(groupBadges(g));
     return `<div class="ccard is-group" data-group="${g.id}">
       <div class="a-nosel" data-tip="${tipAttr(
-        'A group is not selectable here. Every action on the selection bar - Test, Add to '
-        + 'guide, Group, Hide - is a channel action, and a group answers none of them the '
-        + "same way.\n\nIts own actions are on the group's page.")}">&middot;</div>
+        'A merged channel is not selectable here. Every action on the selection bar - Test, Add to '
+        + 'guide, Merge, Hide - is a channel action, and a merged channel answers none of them the '
+        + "same way.\n\nIts own actions are on the merged channel's page.")}">&middot;</div>
       <div class="cc-logo is-grouplogo" data-act="open-group" data-id="${g.id}">${rowLogo(g)}</div>
       <div class="cc-body">
         <div class="cc-name" data-act="open-group" data-id="${g.id}">${highlight(g.name)}</div>
@@ -1944,7 +1944,7 @@
      account's row. Its name opens its own page. */
   const uncarriedUrl = (c) => `${CFG.providerChannelUrlBase}${c.id}`;
   const uncarriedBadges = (c) => [alsoBadge(c), ...statusBadges(c), noteBadge(c)].filter(Boolean);
-  const UNCARRIED_NOSEL = 'Not selectable here. Test, Add to guide, Group and Hide all act on '
+  const UNCARRIED_NOSEL = 'Not selectable here. Test, Add to guide, Merge and Hide all act on '
     + 'a stream one of your accounts lists, and none lists this one right now.';
 
   function uncarriedFieldValue(key, c, wide = false) {
@@ -2085,9 +2085,9 @@
        why (DESIGN-channel-groups-model.md DECIDED 2). */
     if (g && g.check_only) {
       return `<button class="btn btn-sm" disabled data-tip="${tipAttr(
-        `"${g.name}" is a health-check group. It is monitored, not recorded from, so there `
-        + 'is nothing to schedule here. Its members can still be recorded from their own '
-        + 'rows - turn off "Collapse channel groups" to see them.')}">Checks only</button>`;
+        `"${g.name}" is only checked. It is monitored, not recorded from, so there `
+        + 'is nothing to schedule here. Its channels can still be recorded from their own '
+        + 'rows - turn off "Collapse merged channels" to see them.')}">Checks only</button>`;
     }
     const a = recAction(row);
     /* `data-group` is what turns Record on a GROUP's row into a group recording. The row
@@ -2095,8 +2095,8 @@
        own, and validates that this showing's channel really is a member (dev/changelog/811). */
     return `<button class="${a.cls}" data-act="${a.act}" data-air="${row.id}" data-id="${row.channel.id}"${
       g ? ` data-group="${g.id}"` : ''}
-      data-tip="${tipAttr(a.tip + (g ? `\n\nThis records the GROUP "${g.name}", which fails over `
-        + 'to another member if the one it starts on drops.' : ''))}">${esc(a.label)}</button>`;
+      data-tip="${tipAttr(a.tip + (g ? `\n\nThis records the merged channel "${g.name}", which fails over `
+        + 'to another channel if the one it starts on drops.' : ''))}">${esc(a.label)}</button>`;
   }
 
   /* The card shows the STATE even though the ACTION is kebab-only at phone width
@@ -2165,12 +2165,12 @@
         if (g) {
           return {
             html: `<a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
-                data-tip="${tipAttr(`${g.name}\nA channel group of ${counted(g.member_count, 'channel')}.`
-                  + '\n\nOpens the group.')}">${highlight(g.name)}</a>
+                data-tip="${tipAttr(`${g.name}\nA merged channel of ${counted(g.member_count, 'channel')}.`
+                  + '\n\nOpens the merged channel.')}">${highlight(g.name)}</a>
               ${marks([groupPill(g), groupFormatBadge(g), groupGuideBadge(g)])}
               <span class="gvia" data-tip="${tipAttr(
-                `${ch.name} is the member this group would record this showing from - the `
-                + 'best-ranked recording-enabled member its format lock allows.')
+                `${ch.name} is the channel this merged channel would record this showing from - the `
+                + 'best-ranked recording-enabled channel its format lock allows.')
               }"><span class="gvia-k">via</span> ${esc(ch.name)}</span>`,
             groupcell: true,
           };
@@ -2226,7 +2226,7 @@
       // channel a SHOWING is on - the same markup answering two different questions.
       `<div class="a-logocell"><span class="a-logo${row.group ? ' is-grouplogo' : ''}"
          data-tip="${tipAttr(row.group
-           ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
+           ? `${row.group.name}\nA merged channel of ${counted(row.group.member_count, 'channel')}.`
            : `${ch.name}\nThe channel this showing is on.`)}"
          >${rowLogo(row.group || ch)}</span></div>`,
       /* A real link, like the channel grain's name: it is where a person clicks, and only
@@ -2235,7 +2235,7 @@
       `<div class="acell a-namecell a-progcell">
          <a href="${row.group ? `${CFG.groupDetailUrlBase}${row.group.id}` : `${CFG.channelUrlBase}${ch.id}`}"
            class="a-ptitle" data-tip="${tipAttr(row.title + (row.sub_title ? `\n${row.sub_title}` : '')
-             + (row.group ? '\n\nOpens the group.' : '\n\nOpens this channel.'))}"
+             + (row.group ? '\n\nOpens the merged channel.' : '\n\nOpens this channel.'))}"
            >${highlight(row.title)}</a>
          ${row.sub_title ? `<span class="a-psub">${highlight(row.sub_title)}</span>` : ''}
          ${badgeMarks([airingWhy(row)].filter(Boolean))}
@@ -2284,7 +2284,7 @@
         aria-label="Select ${esc(row.title || ch.name)}"></div>
       <div class="cc-logo${row.group ? ' is-grouplogo' : ''}"
         data-tip="${tipAttr(row.group
-          ? `${row.group.name}\nA channel group of ${counted(row.group.member_count, 'channel')}.`
+          ? `${row.group.name}\nA merged channel of ${counted(row.group.member_count, 'channel')}.`
           : `${ch.name}\nThe channel this showing is on.`)}"
         >${rowLogo(row.group || ch)}</div>
       <div class="cc-body">
@@ -2367,7 +2367,7 @@
       const c = last.channelTotal === null || last.channelTotal === undefined
         ? last.total - last.groupTotal : last.channelTotal;
       return `${nf(c)} channel${c === 1 ? '' : 's'} + ${nf(last.groupTotal)} `
-        + `group${last.groupTotal === 1 ? '' : 's'}`;
+        + `merged channel${last.groupTotal === 1 ? '' : 's'}`;
     }
     return `${nf(last.total)} ${grainUi().noun}${last.total === 1 ? '' : 's'}`;
   }
@@ -2791,7 +2791,7 @@
        real buttons at 375 instead of one going behind a kebab: the labels were
        what did not fit, not the actions. */
     const short = isMobile();
-    $('#sel-group').textContent = short ? `+ Group (${nf(n)})` : `+ Group selected (${nf(n)})`;
+    $('#sel-group').textContent = short ? `+ Merge (${nf(n)})` : `+ Merge into one channel (${nf(n)})`;
     $('#sel-coll').textContent = short ? `+ Collection (${nf(n)})` : `Add to a channel collection (${nf(n)})`;
     // Only on the grain whose rows ARE showings, and only once one is ticked: a channel
     // carried over from the other grain names no showing to schedule.
@@ -2855,7 +2855,7 @@
 
   function addToGroupName() {
     const g = (CAT ? CAT.groups : []).find((x) => x.id === state.addToGroup);
-    return g ? g.name : `Group #${state.addToGroup}`;
+    return g ? g.name : `Merged channel #${state.addToGroup}`;
   }
   /* The account colour and name ride along for the group-create flow's picked-channel
      list, which shows a provenance dot per row. Same bargain as the three stamped facts
@@ -3082,10 +3082,10 @@
     if (!resultsPending && last.groupTotal) {
       const n = last.groupTotal;
       parts.push(`<span class="sep">&middot;</span> <span class="sortnote" data-tip="${tipAttr(
-        `${nf(n)} of these rows ${n === 1 ? 'is a channel GROUP' : 'are channel GROUPS'}, not `
+        `${nf(n)} of these rows ${n === 1 ? 'is a merged channel' : 'are merged channels'}, not `
         + 'channels.\n\nEvery count in Filters, and the "channels total" beside this, '
-        + 'is defined over the channels table. A group is a different table, so it is counted '
-        + 'here and nowhere else.')}">${nf(n)} group row${n === 1 ? '' : 's'}</span>`);
+        + 'is defined over the channels table. A merged channel is a different table, so it is counted '
+        + 'here and nowhere else.')}">${nf(n)} merged channel row${n === 1 ? '' : 's'}</span>`);
     }
 
     /* THE SORT A GROUP CANNOT ANSWER. `name` and `health` cross - a group has both - but
@@ -3094,11 +3094,11 @@
        rather than leaving the reader to work out why five rows ignored the sort. */
     if (!resultsPending && last.groupTotal && !isAirings() && !GROUP_SORTS.has(state.sort)) {
       parts.push(`<span class="sep">&middot;</span> <span class="sortnote" data-tip="${tipAttr(
-        `A channel group has no ${sortLabel(state.sort, state.grain).toLowerCase()} of its own `
-        + '- that describes a stream or a provider, and a group is a set of them. Group rows '
+        `A merged channel has no ${sortLabel(state.sort, state.grain).toLowerCase()} of its own `
+        + '- that describes a stream or a provider, and a merged channel is a set of them. Merged channel rows '
         + 'are listed first, in name order, instead of being sorted by a value they do not '
         + 'have.\n\nSort by Channel or Health and they sort in among the channels.')
-      }">groups first</span>`);
+      }">merged channels first</span>`);
     }
 
     /* THE SORT COULD NOT COME WITH YOU. Set by setGrain() and cleared the moment
@@ -3154,7 +3154,7 @@
       const line = (CFG.catchangeLabels || {})[String(v)];
       if (!line || !line.gone) return;
       parts.push(`<span class="sep">&middot;</span> <span class="text-muted" data-tip="${tipAttr(
-        `The history line names ${nf(line.total)} ${line.total === 1 ? 'channel or channel group' : 'channels and channel groups'}. ${nf(line.gone)} of them `
+        `The history line names ${nf(line.total)} ${line.total === 1 ? 'channel or merged channel' : 'channels and merged channels'}. ${nf(line.gone)} of them `
         + `${line.gone === 1 ? 'has' : 'have'} been deleted from ChannelBin since, so ${line.gone === 1 ? 'it is' : 'they are'} not in this list.`)}">${nf(line.gone)} of its ${nf(line.total)} no longer exist${line.gone === 1 ? 's' : ''}</span>`);
     }));
     // A degraded search is correct but slower. Reported, never merely logged.
@@ -3527,17 +3527,17 @@
       kind: 'group',
       title,
       body: `<div class="prow drill" data-act="open-group" data-id="${g.id}">
-          <span class="pico">${icon('forward')}</span><span class="pv">Open the group</span></div>
+          <span class="pico">${icon('forward')}</span><span class="pv">Open the merged channel</span></div>
         ${g.serving
           ? `<div class="prow"><span class="pico">${icon('active')}</span>
               <span class="pv">Would record from ${esc(g.serving.name)}</span></div>`
           : `<div class="prow"><span class="pico">${icon('warning')}</span>
-              <span class="pv">No recording-enabled member</span></div>`}
+              <span class="pv">No recording-enabled channel</span></div>`}
         <div class="sh-note">${nf(g.member_count)} channel${g.member_count === 1 ? '' : 's'}${
           g.recording_member_count === g.member_count
             ? ', all recording-enabled'
-            : `, ${nf(g.recording_member_count)} of them recording-enabled`}. A group is not
-          selectable here - Test, Add to guide, Group and Hide are all channel actions.</div>`,
+            : `, ${nf(g.recording_member_count)} of them recording-enabled`}. A merged channel is not
+          selectable here - Test, Add to guide, Merge and Hide are all channel actions.</div>`,
     });
     sheet.addEventListener('click', (e) => {
       const act = e.target.closest('[data-act]');
@@ -4050,7 +4050,7 @@
       case 'health': return byValue(CAT.health_values) || value;
       case 'other':  return byValue(CAT.other_values) || value;
       case 'listings': return byValue(CAT.listings_values) || value;
-      case 'group':  return value === CAT.group_any ? 'Any group' : value;
+      case 'group':  return value === CAT.group_any ? 'Any merged channel' : value;
       case WHEN_KEY: {
         if (String(value).startsWith(WHEN_NEXT_PREFIX)) return relLabel();
         if (String(value).startsWith(WHEN_CUSTOM_PREFIX)) return customLabel();
@@ -4103,7 +4103,7 @@
       .then((data) => { CAT = data; applyNow(false); renderOpenSheet(); })
       .catch((e) => {
         showToast(`Could not refresh the filter list: ${e.message || 'request failed'}. `
-                  + 'Reload the page to see a tag or group you just made.', { type: 'error' });
+                  + 'Reload the page to see a tag or merged channel you just made.', { type: 'error' });
       });
   });
   const DIM_CREATE = {
@@ -4114,7 +4114,7 @@
     // empty. So this goes to the Groups page. B5 should point it at the same
     // "Group selected" modal the selection bar uses once a selection exists,
     // which is the flow that actually creates one from here.
-    group: { label: '+ Create group', run: () => openCreate(CFG.groupsUrl) },
+    group: { label: '+ New merged channel', run: () => openCreate(CFG.groupsUrl) },
   };
 
   /* ── Filter state helpers ────────────────────────────────────────────
@@ -6022,7 +6022,7 @@
         cardFields().has(c.key) ? ' checked' : ''}><span class="knob"></span></label>
     </label>`).join('')
     + `<div class="sh-note">The badge line is not in this list and cannot be switched off. It
-       carries "Also listed as", In Guide, the "in guide via a group" badge, the lifecycle
+       carries "Also listed as", In Guide, the "in guide via a merged channel" badge, the lifecycle
        pair (New / Missing), Not normalized and the "why this matched" chip - what else the
        channel is called, how a channel with no guide row of its own is still in your guide, what the last sync did to
        this channel, and the answer to why the row is in front of you at all.</div>
@@ -6254,7 +6254,7 @@
           const names = deferred.slice(0, 3).map((c) => c.name).join(', ');
           const more = deferred.length > 3 ? ` and ${nf(deferred.length - 3)} more` : '';
           msg += ` ${nf(deferred.length)} kept visible for now - ${names}${more}`
-            + ` ${deferred.length === 1 ? 'is' : 'are'} in the TV Guide or a channel group.`;
+            + ` ${deferred.length === 1 ? 'is' : 'are'} in the TV Guide or a merged channel.`;
         }
         showToast(msg);
       } else {
@@ -6612,7 +6612,7 @@ ${list.length ? `<div class="form-group"><label><input type="radio" name="addcol
     state.addToGroup = null;
     updateSelectionUI();
     applyNow(false);
-    showToast('Dropped the "adding to a group" context. The search itself is unchanged.');
+    showToast('Dropped the "adding to a merged channel" context. The search itself is unchanged.');
   });
 
   /* The second action context, dismissed the same way: the parameter leaves the URL and

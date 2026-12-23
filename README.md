@@ -76,12 +76,12 @@ and hands them to whatever you already use to watch them.
 
 **Recording**
 
-- Schedule by channel, group, or raw URL, one time or on a recurring schedule.
+- Schedule by channel, merged channel, or raw URL, one time or on a recurring schedule.
 - Stall detection with automatic restart, then concatenation of every segment into one file.
   Configurable stall timeout, restart delay, and failure ceiling.
 - Fast-fail handling for a stream that never really starts, so a dead feed does not burn an
   entire recording window pretending to work.
-- Failover to the next-highest-scored member of a group when the active feed dies mid-recording,
+- Failover to the next-highest-scored channel of a merged channel when the active feed dies mid-recording,
   after trying the same stream through another of your accounts when the trouble is the account's.
 - Post-processing to mp4 or mkv, with re-encode triggered only when the capture is measurably
   damaged (or always, or never).
@@ -112,7 +112,7 @@ and hands them to whatever you already use to watch them.
 - Health checks that connect to a channel, measure resolution and bitrate against configurable
   thresholds, capture screenshots, and record the result.
 - An IPTV output: ChannelBin as an Xtream Codes source an IPTV player adds as an account, serving
-  the TV Guide's channels and groups with the guide's listings, a group playing as one
+  the TV Guide's channels and merged channels with the guide's listings, a merged channel playing as one
   channel with failover. Its own page gives the details to connect with, lets you take a
   channel off the output, and shows who is watching and why each play ended. Off by default.
 - A live preview: watch or listen to a channel's actual stream from its page, to confirm it is
@@ -125,12 +125,12 @@ and hands them to whatever you already use to watch them.
   the IPTV output without trouble.
 - Health check profiles and a nightly maintenance window, so checks run when nothing else needs
   the connection.
-- Groups: collect the duplicate feeds of one logical channel under a single name that appears
+- Merged channels: turn the duplicate feeds of one channel into a single channel that appears
   once in the guide, ranked by score, with a suggest-duplicates helper to build them.
 - Per-account connection limits, so ChannelBin never opens more simultaneous streams to a
   provider than the account actually allows.
 
-<img src="docs/screenshots/channel-group.png" alt="A channel group's page for Red Bull TV: three feeds of the channel from two accounts, one row each, every one switched on for recording and for the group's health check, with its last result, score, picture format, bitrate, a screenshot and its account. The one a recording starts on is starred; it fails over to the others. Above the rows, the group's weekly health check and its last run, which passed all three.">
+<img src="docs/screenshots/channel-group.png" alt="A merged channel's page for Red Bull TV: three copies of the channel from two accounts, one row each, every one switched on for recording and for its health check, with its account, score, picture format and bitrate. The one a recording starts on is starred; it fails over to the others. Under the rows, its weekly health check and its last run: two passed and one failed.">
 
 **Guide and search**
 
@@ -143,7 +143,7 @@ and hands them to whatever you already use to watch them.
 
 <img src="docs/screenshots/tv-guide.png" alt="The TV Guide: a grid of channels down the side and programs across the next few hours, each channel with its health score, and recordings marked on the programs they belong to.">
 
-<img src="docs/screenshots/channel-search.png" alt="Channel Search with &quot;sports&quot; typed in: 7 matching channels out of 1,478, what each is airing now and which account it is on, with filters down the side for tag, account, health band and channel group, each showing how many of the results it would keep.">
+<img src="docs/screenshots/channel-search.png" alt="Channel Search with &quot;sports&quot; typed in: 11 matching channels out of 1,063, each with its logo, its health, what it is airing now, the merged channels it is in and its account. A Filters button above them opens the rest of the filters.">
 
 **Accounts and operations**
 
@@ -351,9 +351,9 @@ channels so you can try it first.
 - **[Quick start](docs/QUICK-START.md)** - those four steps in detail, from a new install to a
   recording on disk.
 - **[User guide](docs/USER-GUIDE.md)** - what comes next: reading a recording's page, health
-  checks, channel groups and failover, auto-record rules, conversion and notifications.
+  checks, merged channels and failover, auto-record rules, conversion and notifications.
 
-Once you have the basics, grouping the duplicate feeds of the channels you care about most is
+Once you have the basics, merging the duplicate feeds of the channels you care about most is
 the single most useful thing to set up: it is what lets a recording start on the best feed and
 fail over to another one mid-recording.
 
@@ -374,7 +374,7 @@ ever set. The table below is only the handful people change first.
 | `watchdog.stall_timeout_seconds` | 30 | Seconds of no file growth before declaring the stream dead |
 | `watchdog.restart_delay_seconds` | 30 | Seconds to wait before restarting after a stall |
 | `watchdog.max_consecutive_failures` | 10 | After this many failed restarts, fail over to another channel, or wait and try again until the window ends |
-| `watchdog.stall_move_count` | 3 | Move a group recording to another member after this many stalls in the window below, even when every restart succeeds. 0 disables |
+| `watchdog.stall_move_count` | 3 | Move a merged channel's recording to another of its channels after this many stalls in the window below, even when every restart succeeds. 0 disables |
 | `watchdog.stall_move_window_minutes` | 30 | The rolling window those stalls must fall inside |
 | `accounts.default_max_connections` | 1 | Simultaneous connections allowed per provider account |
 | `sync.sync_interval_hours` | 12 | How often accounts re-sync |
@@ -670,10 +670,10 @@ and it answers the same way in either case, so a switch left off looks exactly l
 
 ChannelBin can be an Xtream Codes source itself. Turn the IPTV output on and an IPTV player such as
 TiviMate adds ChannelBin as an account the way it adds a provider - and then sees your TV
-Guide: every channel and group in it, filed by category, with the guide's own listings and any
+Guide: every channel and merged channel in it, filed by category, with the guide's own listings and any
 names you give them for the player,
-instead of the provider's twenty-thousand-channel list. A group plays as one channel, from the
-member ChannelBin would record from right now, and moves to another member mid-stream if that
+instead of the provider's twenty-thousand-channel list. A merged channel plays as one channel, from
+the copy ChannelBin would record from right now, and moves to another copy mid-stream if that
 one dies.
 
 Go to the **IPTV Output** page, under Channels & guide:
@@ -690,7 +690,7 @@ The page counts the channels the player gets. Its **Channels on the IPTV output*
 the list as a player gets it, category by category, where a channel is taken off the output while
 it stays in your TV Guide, a whole category hidden, the categories and the channels inside each
 put in your own order or sorted, a channel moved to another category or one of your own, and a
-channel, a channel group or a category given a name for the IPTV output only; the rest of
+channel, a merged channel or a category given a name for the IPTV output only; the rest of
 ChannelBin keeps the real names and the TV Guide's order.
 
 Three ways the stream can reach the IPTV player, chosen by **How the IPTV player gets the stream**:
@@ -698,15 +698,15 @@ Three ways the stream can reach the IPTV player, chosen by **How the IPTV player
 - **Proxy** (the default): ChannelBin plays the channel through itself. It holds a provider
   connection for the IPTV player, buffers a few seconds behind live so a dropout or a failover plays
   through, and can say why a play stopped. A recording always wins: an IPTV player holding the connection a
-  recording needs moves to another channel of its group or game that has a connection free, and
+  recording needs moves to another channel of its merged channel or game that has a connection free, and
   when there is none it is cut and the Alerts page names the recording that took it.
-- **Redirect**: the IPTV player is sent straight to the provider's stream for the member chosen at that
+- **Redirect**: the IPTV player is sent straight to the provider's stream for the channel chosen at that
   moment. No failover mid-stream, the provider's credentials reach the IPTV player, and ChannelBin never
   sees when the play ends - so a recording that then needs the connection is refused by the
   provider rather than warned about here. **Recordings leave alone**, per account on the IPTV
   Output page, tells the recorder how many connections to leave for the player in this mode.
-- **Mixed**: channel groups and sports channels play through ChannelBin, as in Proxy, so a group
-  still moves to another member when a stream drops; every other channel is sent straight to the
+- **Mixed**: merged channels and sports channels play through ChannelBin, as in Proxy, so a merged
+  channel still moves to another copy when a stream drops; every other channel is sent straight to the
   provider, as in Redirect. Each channel's row on the page says which way it plays, and
   **Recordings leave alone** applies here too.
 

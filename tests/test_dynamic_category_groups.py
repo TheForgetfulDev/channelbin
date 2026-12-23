@@ -79,7 +79,7 @@ class SearchMatchTests(_GroupCase):
         html = self.client.get(f'/channel-collections/{coll_of(cat_id)}?tab=settings').get_data(as_text=True)
         self.assertIn('>Only the ones you add<', html)
         folded = self.make('Folded')
-        self.assertIn('is listed as its group',
+        self.assertIn('is listed as that merged channel',
                       self.client.get(f'/channel-collections/{coll_of(folded)}?tab=settings').get_data(as_text=True))
         # By hand it still comes in, beside its channels.
         cc.add_group(dc.owner_of_category(cat_id), self.hbo_id)
@@ -462,7 +462,7 @@ class TeardownTests(_GroupCase):
         db.session.commit()
         with self.assertLogs('app.channel_collections', level='WARNING') as logged:
             output_arrangement.reconcile()
-        self.assertIn(f'group {self.hbo_id}', ' '.join(logged.output))
+        self.assertIn(f'merged channel {self.hbo_id}', ' '.join(logged.output))
         self.assertIsNone(self.group_member(cat_id, self.hbo_id))
 
     def test_a_group_deleted_behind_its_back_is_not_sent_before_reconcile_runs(self):
@@ -512,7 +512,7 @@ class PageTests(_GroupCase):
         # Adding a group is the collection's page's (dev/changelog/2262); here the group has the
         # category's own switch like any channel of it.
         self.assertNotIn('groups', boot)
-        self.assertNotIn('Add a channel group...', html)
+        self.assertNotIn('Add a merged channel...', html)
         self.assertEqual((hbo['switch']['can'], hbo['switch']['on'], hbo['out_off']), (True, True, False))
 
     def test_a_group_added_to_the_collection_is_in_the_category_and_has_its_switch(self):
@@ -524,7 +524,7 @@ class PageTests(_GroupCase):
         self.assertEqual(res.status_code, 200, res.get_json())
         boot, _html = self.boot(cat_id)
         row = next(r for r in boot['items'] if r['name'] == 'Locals')
-        self.assertEqual((row['by_hand'], row['kind_text']), (True, 'Channel group, added by you'))
+        self.assertEqual((row['by_hand'], row['kind_text']), (True, 'Merged channel, added by you'))
         self.assertIn('Locals', self.names())
         off = self.client.post(f"{self.API}/members/{row['member']}/on-output", json={'on': False})
         self.assertEqual(off.status_code, 200, off.get_json())

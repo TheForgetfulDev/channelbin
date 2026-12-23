@@ -41,7 +41,7 @@
     plays: 'What a play would come from if an IPTV player tuned in right now. It can be a different channel the next time.',
     output: DYNAMIC ? 'Whether IPTV players get the channel from this category. Turned off, it stays in the channel collection and the collection\'s health check still tests it.'
       : 'Off keeps it from IPTV players while it stays in your TV Guide.',
-    score: 'Its health score, 0-100, from every check and recording of it. A channel group shows its best channel\'s.',
+    score: 'Its health score, 0-100, from every check and recording of it. A merged channel shows its best channel\'s.',
     since: 'When it came to be as its Status says: when it joined, went under the bar or came back.',
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
     checked: 'When a health check last measured it, whichever check that was, and whether it passed.',

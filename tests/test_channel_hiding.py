@@ -214,7 +214,7 @@ class HideStateTests(_HidingTestCase):
         self._hide(ch)
         st = channel_hiding.hide_state(ch, in_group=True)
         self.assertEqual(st['protected_by'], 'both')
-        self.assertIn('in the TV Guide and in a channel group', st['label'])
+        self.assertIn('in the TV Guide and in a merged channel', st['label'])
 
     def test_an_ordinary_visible_channel_says_nothing(self):
         self.assertEqual(channel_hiding.hide_state(self._channel('Quiet'))['label'], '')

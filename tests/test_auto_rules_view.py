@@ -79,12 +79,12 @@ class DescribeStateTests(unittest.TestCase):
             ('Tag', False, [('live', False)]),
             ('Account', False, [('Main', False)]),
             ('Health', False, [('Good', False)]),
-            ('Group', True, [('CW', False)]),
+            ('Merged channel', True, [('CW', False)]),
             ('Status', False, [('In your guide', False)]),
             ('Channel', False, [('NBC East', False)])])
         self.assertEqual(d['summary'], 'next 7 days, 6:00 PM or later, Saturday or Sunday, '
                                        'longer than 2 hours, tag live, account Main, '
-                                       'health Good, not group CW, in your guide, '
+                                       'health Good, not merged channel CW, in your guide, '
                                        'channel NBC East')
 
     def test_a_value_that_no_longer_exists_is_marked(self):
@@ -112,7 +112,7 @@ class DescribeStateTests(unittest.TestCase):
             ('tod', 'tod:..09:00', '9:00 AM or earlier'), ('tod', 'tod:18:00..18:00', '6:00 PM'),
             ('duration', 'dur:30..90', '30 minutes to 90 minutes'),
             ('duration', 'dur:..60', 'Shorter than 1 hour'),
-            ('health', 'untested', 'Never tested'), ('group', '__any__', 'Any group'),
+            ('health', 'untested', 'Never tested'), ('group', '__any__', 'Any merged channel'),
             ('acct', '5', '#5'), ('chan', 'x', '#x'), ('cat', 'Sports', 'Sports'),
         ]
         for key, value, want in cases:

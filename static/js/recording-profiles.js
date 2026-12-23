@@ -25,7 +25,7 @@
     const rules = (CFG.ruleCounts || {})[profile.id] || 0;
     const defaults = [];
     if (chans) defaults.push(counted(chans, 'channel'));
-    if (groups) defaults.push(counted(groups, 'channel group'));
+    if (groups) defaults.push(counted(groups, 'merged channel'));
     const attached = [];
     if (recs) attached.push(counted(recs, 'recording'));
     if (defaults.length) attached.push(`${defaults.join(' and ')} using it as a default`);

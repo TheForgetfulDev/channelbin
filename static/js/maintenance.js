@@ -355,7 +355,7 @@
     const what = missing.includes('ffmpeg')
       ? 'Recordings and health checks cannot run at all.'
       : 'Recording still works, but nothing can be probed: no format detection, no '
-        + 'recording health numbers, and no channel-group format matching.';
+        + 'recording health numbers, and no format matching in merged channels.';
     return `<div class="notice notice-bad"><strong>${escHtml(missing.join(' and '))}</strong>
       could not be run. ${escHtml(what)} Install ffmpeg on this machine (it supplies both
       binaries), or set <code>ffmpeg.path</code> in Settings to an absolute path - ffprobe is
