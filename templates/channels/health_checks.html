@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}Health checks - ChannelBin{% endblock %}
+
+{% from "_macros.html" import page_head, page_about, icon_tile %}
+
+{#  Every health check in one list (design/standard.md 3.3, 4.8, 4.9; mockup 111;
+    DESIGN-collections.md 9; dev/changelog/2263): one card, a band per kind of owner, a row a
+    check. Every value comes from health_checks_view.page_context(); static/js/health-checks.js
+    finds, filters and sorts the rows that are here and never draws one. #}
+
+{% block content %}
+{% call page_head('Health checks', lede='Every health check, how its channels are doing and when it runs.') %}
+  {% call page_about('Health checks') %}
+  <p>Every health check in ChannelBin, in one list: what it tests, when it last ran and when it
+    runs next.</p>
+  <ul>
+    <li>A health check belongs to what it tests: the TV Guide, a channel group, a channel
+      collection, or a game or event. Click a row to open that, where its schedule is set.</li>
+    <li>Nothing is made here. To check a set of channels, make a channel collection.</li>
+    <li>A row counts each channel's latest result, whichever health check ran it. So a channel
+      that another check tested an hour ago counts here too.</li>
+    <li>Games and events are listed while a check of one is running or waiting, when ChannelBin
+      will check one in the next 24 hours, and for the last five checked.</li>
+  </ul>
+  {% endcall %}
+{% endcall %}
+
+<div class="stat-row row-4" id="hc-stats">
+  <div class="mtile" data-clear data-tip="Every health check.&#10;Click to show them all.">{{ icon_tile('health-check', 'green') }}<div class="m-k">Health checks</div><div class="m-v">{{ total }}</div><div class="m-s">{{ stats.games }} for games and events</div></div>
+  <div class="mtile" data-dim="sched" data-vals="{{ sched_live }}" data-tip="Health checks that will run by themselves.&#10;Click to show them.">{{ icon_tile('time', 'blue') }}<div class="m-k">Scheduled</div><div class="m-v">{{ stats.scheduled }}</div><div class="m-s">{{ stats.paused }} paused · {{ stats.unscheduled }} not scheduled</div></div>
+  <div class="mtile" data-tip="The channels these health checks test.&#10;A channel in two health checks is counted in each.">{{ icon_tile('channel', 'violet') }}<div class="m-k">Channels they test</div><div class="m-v">{{ '{:,}'.format(stats.channels) }}</div><div class="m-s">A channel in two is counted in each</div></div>
+  <div class="mtile{% if stats.failed %} warn{% endif %}" data-dim="result" data-vals="{{ result_failed }}" data-tip="Channels whose latest check failed, whichever health check ran it.&#10;Click to show the health checks that test one.">{{ icon_tile('failed', 'amber') }}<div class="m-k">Failed their last check</div><div class="m-v">{{ '{:,}'.format(stats.failed) }}</div><div class="m-s">In {{ stats.failing }} health check{{ '' if stats.failing == 1 else 's' }}</div></div>
+</div>
+
+<section class="card band-list" id="hc-list-card">
+  <div class="card-head"><h2>{{ icon_tile('health-check', 'green') }}Health checks <span class="cnt" id="hc-count">{{ total }}</span></h2></div>
+  <div class="toolbar list-bar">
+    <span class="search-wrap">
+      <input class="search" id="hc-q" type="search" placeholder="Find a health check" aria-label="Find a health check by what it tests">
+    </span>
+    <div class="chips" id="hc-chips">
+      <div class="menu-wrap">
+        <button class="chip chip-add" type="button" data-menu>{{ icon('add') }} Filter</button>
+        {# Filled by static/js/filter-bar.js from the dimensions health-checks.js gives it. #}
+        <div class="menu pop-left" id="hc-filter-menu"></div>
+      </div>
+      <div class="menu-wrap">
+        <button class="chip" id="hc-saved-chip" type="button" data-menu>Saved {{ icon('dropdown') }}</button>
+        <div class="menu pop-left" id="hc-saved-menu"></div>
+      </div>
+    </div>
+    <div class="list-bar-r">
+      <div class="menu-wrap">
+        <button type="button" class="btn btn-sm sort-btn" id="hc-sort-btn" data-menu>Sort</button>
+        <div class="menu" id="hc-sort-menu"></div>
+      </div>
+    </div>
+  </div>
+  <div id="hc-lists" data-hc-sig="{{ hc_sig }}">
+    {% for s in sections %}
+    <div data-section="{{ s.kind }}">
+      <div class="band"><b class="band-name">{{ s.label }}</b><span class="band-n">{{ s.rows | length }} check{{ '' if s.rows | length == 1 else 's' }}</span></div>
+      {% for r in s.rows %}
+      {% set checked = r.works + r.failed %}
+      <div class="band-row" data-check="{{ r.key }}" data-kind="{{ r.kind }}" data-sched="{{ r.sched }}" data-result="{{ r.result }}" data-now="{{ r.now }}"
+           data-name="{{ r.name | lower }}" data-find="{{ (r.name ~ ' ' ~ r.facts | join(' ')) | lower }}" data-label="{{ r.name }}"
+           data-n="{{ r.n }}" data-failed="{{ r.failed }}" data-last="{{ r.last_at.isoformat() if r.last_at else '' }}" data-next="{{ r.next_at.isoformat() if r.next_at else '' }}"
+           {%- if r.url %} data-href="{{ r.url }}"{% endif %}{% if r.job_id %} data-job="{{ r.job_id }}"{% endif %}{% if r.once_at %} data-once="{{ r.once_at }}"{% endif %}>
+        <div class="row-lead">{{ icon_tile(s.icon, s.tone) }}</div>
+        <div class="row-main">
+          <div class="row-name">{{ r.name }}</div>
+          <div class="row-sub">{% for f in r.facts %}<span>{{ f }}</span> · {% endfor %}<span>{{ r.count }}</span>{% if r.last %}<span class="pc-desk"> · Last run {{ r.last }}</span>{% endif %}</div>
+        </div>
+        <div class="row-check pc-desk">
+          <div class="row-check-line tip-plain" data-tip="Their latest check.&#10;{{ r.works }} worked, {{ r.failed }} failed, {{ r.unchecked }} never checked, whichever health check tested each.">
+            {%- if checked %}
+            <span class="stackbar sm">{% if r.works %}<span class="stackbar-seg pass" style="flex: {{ r.works }}"></span>{% endif %}{% if r.failed %}<span class="stackbar-seg fail" style="flex: {{ r.failed }}"></span>{% endif %}{% if r.unchecked %}<span class="stackbar-seg untested" style="flex: {{ r.unchecked }}"></span>{% endif %}</span>
+            <span class="row-check-n">{{ r.works }} work{% if r.failed %} · <b class="text-danger">{{ r.failed }} failed</b>{% endif %}</span>
+            {%- else %}
+            <span class="row-check-n text-muted">Not checked yet</span>
+            {%- endif %}
+          </div>
+          <div class="row-check-when">
+            {%- if r.now == 'running' %}<span class="badge b-running tip-plain" data-tip="{{ r.when }}.&#10;{{ r.tip }}"><span class="pulse"></span>{{ r.when }}</span>
+            {%- else %}<span class="grp-when tip-plain" data-check-state="{{ r.now if r.now == 'waiting' else r.sched }}" data-tip="{{ r.when }}.&#10;{{ r.tip }}">{{ icon('time') }}<span>{{ r.when }}</span></span>{% endif -%}
+          </div>
+        </div>
+        <div class="row-chips pc-only">
+          {%- if r.now == 'running' %}<span class="badge b-running"><span class="pulse"></span>{{ r.when }}</span>{% else %}<span class="row-chip-n">{{ icon('time') }} {{ r.when }}</span>{% endif %}
+          {%- if checked %}<span class="row-chip-n">{{ r.works }} work{% if r.failed %}, <b class="text-danger">{{ r.failed }} failed</b>{% endif %}</span>{% else %}<span class="row-chip-n">Not checked yet</span>{% endif -%}
+        </div>
+        <div class="row-acts">
+          {%- if r.url %}
+          <span class="row-menu">
+            <button class="btn btn-sm btn-icon" type="button" data-menu aria-label="More for {{ r.name }}">{{ icon('more') }}</button>
+            <div class="menu">
+              <a href="{{ r.url }}">Open</a>
+              {%- if r.job_id %}
+              {%- if r.now == 'idle' %}
+              <button class="menu-item" type="button" data-act="test">Test now</button>
+              {%- endif %}
+              {%- endif %}
+              {%- if r.edit_url %}
+              <a href="{{ r.edit_url }}">Edit schedule</a>
+              {%- endif %}
+            </div>
+          </span>
+          {%- endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  <div class="empty-state" id="hc-none" hidden>{{ icon_tile('health-check', 'green') }}<strong>No health check matches</strong>
+    <span>Clear the search or the filters to see them all.</span>
+    <button class="btn" type="button" id="hc-clear">Clear them</button></div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script type="application/json" id="hc-boot">{{ boot | tojson }}</script>
+<script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
+<script src="{{ url_for('static', filename='js/health-checks.js') }}"></script>
+{% endblock %}

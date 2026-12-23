@@ -1,15 +1,20 @@
 """The Channel collections list and a collection's page against the UI standard
 (dev/docs/design/standard.md 3, 4; mockup 111; dev/docs/DESIGN-collections.md D10, D11, D17, D18;
 dev/changelog/2260): the canonical parts are there, the page-specific rulings hold, and the
-words are the ones settled on the mockup. Throwaway temp SQLite DB - never the live dvr.db. No
-dev/docs/BUGS.md entry: a feature.
+words are the ones settled on the mockup. Throwaway temp SQLite DB - never the live dvr.db.
+One dev/docs/BUGS.md entry: Test on the list used up a one-time schedule (dev/changelog/2263).
 
   python3 -m unittest tests.test_channel_collections_page_conformance
 """
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -17,6 +22,7 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
 
 from app import channel_collections as cc, db, output_arrangement  # noqa: E402
+from app.database import OD_JOB_STATUS_SCHEDULED, ChannelCollection, OnDemandTestJob  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -66,6 +72,29 @@ class ListPageTests(_Case):
         self.assertIn('id="coll-sort-btn"', html)
         for gone in ('table-responsive', 'badge-', 'page-sub', 'btn-secondary'):
             self.assertNotIn(gone, html)
+
+    def test_a_row_says_when_its_check_is_scheduled_once_and_only_then(self):
+        """Test asks before it uses a one-time schedule up (dev/docs/BUGS.md, dev/changelog/2263)."""
+        for name in ('Daily', 'Once'):
+            cc.make_collection(name, None, self.ids[:1])
+        once = OnDemandTestJob.query.join(ChannelCollection).filter(ChannelCollection.name == 'Once').one()
+        once.recurring, once.status = False, OD_JOB_STATUS_SCHEDULED
+        once.scheduled_start_time = datetime.utcnow() + timedelta(days=1)
+        db.session.commit()
+        rows = re.findall(r'<div class="band-row" data-coll=.*?>', self.page('/channel-collections'), re.S)
+        self.assertEqual({re.search(r'data-label="(.*?)"', r).group(1): bool(re.search(r'data-once=".+?"', r))
+                          for r in rows}, {'Daily': False, 'Once': True})
+        if shutil.which('node') is None or not os.path.isdir(os.path.join(REPO, 'node_modules', 'jsdom')):
+            self.skipTest('node or jsdom not installed')
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:
+                fh.write(self.page('/channel-collections'))
+            proc = subprocess.run([shutil.which('node'), os.path.join(REPO, 'tests/support/channel_collections_list.mjs'),
+                                   tmp, REPO], capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+        self.assertEqual(json.loads(proc.stdout), {'errors': [], 'tests': {
+            'Daily': {'asked': False, 'before': [{}], 'sent': [{}]},
+            'Once': {'asked': True, 'before': [], 'sent': [{'keep_schedule': True}]}}})
 
     def test_the_thing_is_called_a_channel_collection_everywhere_a_person_reads_it(self):
         cc.make_collection('Films', 'f.cat=Movies')

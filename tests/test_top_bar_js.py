@@ -273,7 +273,7 @@ class MoreSheetTests(_Base):
             '/channel-groups', '/channel-collections', '/channels/hide-rules', '/tags', '/epg-manager',
             '/iptv-output', '/sports',
             '/accounts', '/rules', '/profiles', '/health-check-profiles', '/ai-mcp',
-            '/alerts', '/readiness', '/jobs', '/logs', '/maintenance', '/settings'])
+            '/channels/health-checks', '/alerts', '/readiness', '/jobs', '/logs', '/maintenance', '/settings'])
         self.assertEqual(o['readyBad'], {'text': '2', 'shown': True})
 
     def test_escape_closes_it(self):

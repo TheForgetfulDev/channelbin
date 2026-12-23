@@ -696,13 +696,14 @@ def channel_browser():
     return render_template('channels/search.html', **_channel_search_page_context())
 
 
-# ── Old Health Checks tab (superseded by the unified Groups tab, DESIGN.md §14) ──
+# ── Health checks ──────────────────────────────────────────────────────────
 
 @channels_bp.route('/channels/health-checks')
 def channels_health_checks():
-    """Old URL - health checks now live on the Groups tab (groups unification 4/4).
-    There is no separate Health Checks page or nav link any more."""
-    return redirect(url_for('channel_groups.groups_page'))
+    """Every health check in one list, each row opening what owns it (DESIGN-collections.md 9,
+    dev/changelog/2263). Nothing is made here."""
+    from ..health_checks_view import page_context
+    return render_template('channels/health_checks.html', **page_context(load_config()))
 
 
 @channels_bp.route('/channels/health-checks/guide')
@@ -731,7 +732,7 @@ def guide_check_rows_api():
 
 @channels_bp.route('/channels/health')
 def channels_health():
-    """Old URL - moved to the consolidated Health Checks list."""
+    """Old URL - the TV Guide check's page."""
     return redirect(url_for('channels.channels_health_checks_guide'))
 
 
@@ -751,8 +752,8 @@ def test_run_detail(job_id):
 def health_check_detail(job_id):
     """A health check IS its owner's page. The URL is kept for bookmarks, alert links
     and the Jobs page, and redirects to the page of what the check belongs to: a
-    channel group, a dynamic IPTV output category or the TV Guide (check_owner.page()) - since every owner
-    carries exactly one check there is nothing for a check-shaped URL to pin
+    channel group, a channel collection, a dynamic IPTV output category or the TV Guide
+    (check_owner.page()) - since every owner carries exactly one check there is nothing for a check-shaped URL to pin
     (dev/changelog/1077; the shared page itself is dev/changelog/273)."""
     job = db.session.get(OnDemandTestJob, job_id)
     page = check_owner.page(job) if job is not None else None

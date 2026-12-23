@@ -549,8 +549,8 @@
         <div class="band"><span class="band-name">Scheduling around recordings</span><span class="band-n" data-blk-n></span></div>
         <div class="sec-note">
           The automatic guide run's schedule (and pausing it) is managed on the
-          <a href="{{ url_for('channels.channels_health_checks') }}">TV Guide health check</a>
-          health check, like any other health check.
+          <a href="{{ url_for('channels.channels_health_checks_guide') }}">TV Guide health check</a>,
+          like any other health check.
         </div>
         {{ field_bool('channel_testing.skip_if_recording_active', 'Defer health check during recording',
            'Hold the scheduled TV Guide health check while a recording is in progress. It retries at the first gap long enough to finish in.', ct.get('skip_if_recording_active', True), tier='advanced') }}

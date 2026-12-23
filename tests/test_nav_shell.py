@@ -44,7 +44,7 @@ EXPECTED = [
     ('Library', ['Channel groups', 'Channel collections', 'Hide channels', 'Tags', 'EPG manager']),
     ('Output', ['IPTV Output', 'Sports']),
     ('Admin', [('Setup', ['Accounts', 'Auto-record', 'Recording profiles', 'Health check profiles', 'AI MCP']),
-               ('System', ['Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'])]),
+               ('System', ['Health checks', 'Alerts', 'Readiness', 'Jobs', 'Logs', 'Maintenance', 'Settings'])]),
 ]
 
 

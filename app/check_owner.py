@@ -96,6 +96,41 @@ def run_ids(job) -> list:
     return [ch.id for ch in run_channels(job)]
 
 
+def run_ids_by_job(jobs) -> dict:
+    """{job id: run_ids(job)} for many checks at once, in a fixed number of queries whatever
+    their number (the Health checks page, app/health_checks_view.py)."""
+    from . import db
+    from .channel_collections import check_target_ids_of
+    from .database import Channel, ChannelGroupMember, ProviderChannel
+    out, by_group, sets = {}, {}, {}
+    for job in jobs:
+        owner = kind(job)
+        if owner == OWNER_GUIDE:
+            out[job.id] = run_ids(job)
+        elif owner == OWNER_GROUP:
+            by_group[job.group_id] = job.id
+            out[job.id] = []
+        elif owner in (OWNER_CATEGORY, OWNER_COLLECTION):
+            sets[_set_of(job)] = job.id
+        elif owner == OWNER_NONE:
+            out[job.id] = []
+        else:
+            raise ValueError(f'unknown check owner {owner!r}')
+    if by_group:
+        # A run tests a member when both its own switch and the channel's are on
+        # (channel_groups.check_target_channels()).
+        for group_id, channel_id in (
+                db.session.query(ChannelGroupMember.group_id, Channel.id)
+                .join(ProviderChannel, ProviderChannel.id == ChannelGroupMember.provider_channel_id)
+                .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
+                .filter(ChannelGroupMember.group_id.in_(sorted(by_group)),
+                        ChannelGroupMember.test_enabled.is_(True), Channel.test_enabled.is_(True))):
+            out[by_group[group_id]].append(channel_id)
+    for owner, ids in check_target_ids_of(sets).items():
+        out[sets[owner]] = ids
+    return out
+
+
 def run_count(job) -> int:
     """How many tests a run of `job` makes, for an estimate: one for each provider stream
     among its channels, however many accounts' rows of it the check lists
@@ -133,6 +168,25 @@ def owner_name(job) -> str:
     if owner != OWNER_NONE:
         raise ValueError(f'unknown check owner {owner!r}')
     return ''
+
+
+def names_by_job(jobs) -> dict:
+    """{job id: owner_name(job)} for many checks at once: one query for each kind of owner
+    whose name is not on the job or its loaded group."""
+    from .database import ChannelCollection, OutputCategory
+    from .output_arrangement import category_name
+    jobs = list(jobs)
+    wanted = {owner: [j for j in jobs if kind(j) == owner] for owner in (OWNER_CATEGORY, OWNER_COLLECTION)}
+    out = {j.id: owner_name(j) for j in jobs if kind(j) not in wanted}
+    if wanted[OWNER_CATEGORY]:
+        names = {c.id: category_name(c) for c in OutputCategory.query.filter(
+            OutputCategory.id.in_([j.output_category_id for j in wanted[OWNER_CATEGORY]]))}
+        out.update({j.id: names.get(j.output_category_id, '') for j in wanted[OWNER_CATEGORY]})
+    if wanted[OWNER_COLLECTION]:
+        names = {c.id: c.name for c in ChannelCollection.query.filter(
+            ChannelCollection.id.in_([j.collection_id for j in wanted[OWNER_COLLECTION]]))}
+        out.update({j.id: names.get(j.collection_id, '') for j in wanted[OWNER_COLLECTION]})
+    return out
 
 
 def page(job):

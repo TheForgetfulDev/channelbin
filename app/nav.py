@@ -70,8 +70,7 @@ GROUPS = (
     )),
     Group('library', 'Library', (
         Link('groups', 'Channel groups', 'channel_groups.groups_page', 'group',
-             lights=('channel_groups.group_detail', 'channels.channels_health_checks',
-                     'channels.channels_health_checks_guide', 'channels.health_check_detail')),
+             lights=('channel_groups.group_detail',)),
         Link('collections', 'Channel collections', 'channel_collections.collections_page', 'collection',
              lights=('channel_collections.collection_page',)),
         Link('replacements', 'Replacements', 'replacements.review_page', 'replace',
@@ -104,6 +103,9 @@ GROUPS = (
         )),
         # System folds like Setup and holds what it held before the redesign (dev/changelog/1964). Alerts is also the bell's foot link.
         Fold('system', 'System', 'nav-system', (
+            # Every health check in one list (DESIGN-collections.md D15, dev/changelog/2263).
+            Link('checks', 'Health checks', 'channels.channels_health_checks', 'health-check',
+                 lights=('channels.channels_health_checks_guide', 'channels.health_check_detail')),
             # Notifications is a tab of the Alerts page at its old address (dev/changelog/2135).
             Link('alerts', 'Alerts', 'alerts.alert_center', 'nav-alerts',
                  lights=('settings.notifications_settings',), prefixes=('alerts.',)),
@@ -131,7 +133,7 @@ SHORT_LABELS = {
     'groups': 'Groups', 'collections': 'Collections', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
     'output': 'Output', 'sports': 'Sports',
     'accounts': 'Accounts', 'rules': 'Auto-record', 'recprof': 'Profiles', 'hcprof': 'Checks',
-    'aimcp': 'AI MCP',
+    'aimcp': 'AI MCP', 'checks': 'Health',
     'alerts': 'Alerts', 'ready': 'Readiness', 'jobs': 'Jobs', 'logs': 'Logs', 'maint': 'Upkeep',
     'settings': 'Settings',
 }

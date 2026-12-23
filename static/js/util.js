@@ -1903,6 +1903,24 @@ function offerCheckWait(err, resend, done) {
   return true;
 }
 
+/* Test now on a list's row: starts the health check `jobId`, called `name` in what it says. With
+   the tester busy it offers to wait in line (offerCheckWait()), and a check scheduled once, for
+   `onceAt`, asks first whether to keep that schedule (runCheckNowPrompt()). `done()` runs once it
+   started or went into line. */
+function startCheckNow({ jobId, name, onceAt, done }) {
+  const send = (body) => jsonFetch(`/api/channel-tests/on-demand/${jobId}/start`, { method: 'POST', body: JSON.stringify(body) });
+  const started = (res) => {
+    showToast(res && res.waiting ? res.message : `The health check of ${name} has started.`);
+    if (done) done();
+  };
+  const run = (body) => send(body).then(started).catch((err) => {
+    if (offerCheckWait(err, () => send({ ...body, wait: true }), started)) return;
+    showToast(err.message || 'The health check did not start.', { type: 'error' });
+  });
+  if (onceAt) runCheckNowPrompt({ name: `the health check of ${name}`, nextRun: onceAt, onRun: (keep) => run({ keep_schedule: keep }) });
+  else run({});
+}
+
 /* Cancel on a health check that waits for the tester (the check_waiting macro's button, a Jobs
    page row): asks first, then POSTs `url` and runs `done()`. */
 function cancelCheckWait(url, done) {

@@ -465,20 +465,41 @@ def _check_members(owner: Owner):
         OutputDynamicMember.provider_channel_id.isnot(None), _checked_filter())
 
 
+def _owned_by_any(owners):
+    """The predicate for the member rows of any of `owners`."""
+    return db.or_(*[Owner(kind, 0).col(OutputDynamicMember).in_([o.id for o in owners if o.kind == kind])
+                    for kind in sorted({o.kind for o in owners})])
+
+
+def _check_group_channels_of(owners) -> dict:
+    """{owner: _check_group_channels(owner)} for several sets at once, in the queries of one."""
+    out = {owner: [] for owner in owners}
+    if not out:
+        return out
+    rows = OutputDynamicMember.query.with_entities(
+        OutputDynamicMember.category_id, OutputDynamicMember.collection_id, OutputDynamicMember.id,
+        OutputDynamicMember.group_id, OutputDynamicMember.check_off_at).filter(
+        _owned_by_any(out), OutputDynamicMember.group_id.isnot(None), _checked_filter()).all()
+    if not rows:
+        return out
+    ids = {r.group_id for r in rows}
+    off = unchecked_in_groups(ids)
+    serving = serving_channels(ids)
+    for r in rows:
+        ch = serving.get(r.group_id)
+        if ch is not None:
+            out[owner_of(r)].append((ch, bool(ch.test_enabled) and (r.group_id, ch.id) not in off
+                                     and r.check_off_at is None))
+    return out
+
+
 def _check_group_channels(owner: Owner) -> list:
     """[(the channel a channel group in a set's check is tested by, whether a run tests
     it)]: the one each group would play from now (serving_channels()), skipped when its own
     health checks, its Health check switch in the group or the group's switch in this set
     (`check_off_at`) are off. One small query with no group in the set, a fixed number more
     with one."""
-    groups = dict(db.session.query(OutputDynamicMember.group_id, OutputDynamicMember.check_off_at).filter(
-        owner.owns(OutputDynamicMember), OutputDynamicMember.group_id.isnot(None),
-        _checked_filter()).all())
-    if not groups:
-        return []
-    off = unchecked_in_groups(groups)
-    return [(ch, bool(ch.test_enabled) and (gid, ch.id) not in off and groups[gid] is None)
-            for gid, ch in serving_channels(groups).items() if ch is not None]
+    return _check_group_channels_of([owner])[owner]
 
 
 def check_targets(owner: Owner) -> tuple:
@@ -523,7 +544,13 @@ def check_targets(owner: Owner) -> tuple:
 
 
 def _run_members(owner: Owner):
-    return (_check_members(owner)
+    return _tested(_check_members(owner))
+
+
+def _tested(members):
+    """The channel members of the query `members` that a run tests: neither the channel's own
+    health checks nor its switch in the set is off."""
+    return (members
             .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
             .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
             .filter(Channel.test_enabled.is_(True), OutputDynamicMember.check_off_at.is_(None)))
@@ -549,9 +576,23 @@ def check_target_ids(owner: Owner) -> list:
     monitored set, which a search can ask for. One query of ids and one small one with no
     channel group in the set; a set that holds a group adds a fixed number of
     queries for the channels its groups would play from."""
-    ids = {cid for (cid,) in _run_members(owner).with_entities(OutputDynamicMember.channel_id)}
-    ids.update(ch.id for ch, tested in _check_group_channels(owner) if tested)
-    return list(ids)
+    return check_target_ids_of([owner])[owner]
+
+
+def check_target_ids_of(owners) -> dict:
+    """{owner: check_target_ids(owner)} for several sets at once, in the queries of one: a page
+    that lists every check asks this (app/health_checks_view.py)."""
+    out = {owner: set() for owner in owners}
+    if not out:
+        return {}
+    members = _tested(OutputDynamicMember.query.filter(
+        _owned_by_any(out), OutputDynamicMember.provider_channel_id.isnot(None), _checked_filter()))
+    for row in members.with_entities(OutputDynamicMember.category_id, OutputDynamicMember.collection_id,
+                                     OutputDynamicMember.id, OutputDynamicMember.channel_id):
+        out[owner_of(row)].add(row.channel_id)
+    for owner, channels in _check_group_channels_of(out).items():
+        out[owner].update(ch.id for ch, tested in channels if tested)
+    return {owner: list(ids) for owner, ids in out.items()}
 
 
 def _job_col(kind: str):
