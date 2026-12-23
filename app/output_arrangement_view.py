@@ -581,8 +581,10 @@ def _sent_item(row, ctx: dict) -> dict:
 
 def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     """Every channel and channel group the category's channel collection holds right now, for
-    the category's page: the ones it sends first, in the order a player gets them, then the
-    rest by name. One the collection left out or no longer finds is not the category's to show:
+    the category's page, in the category's own sort (output_feed._dynamic_rows()'s keys): the
+    order a player gets the ones it is sent, with one that is not sent at the place it would
+    take. So a row's On the output switch, and a bar's verdict, never move it
+    (dev/changelog/2265). One the collection left out or no longer finds is not the category's to show:
     it is on the collection's page. One query for the channels, two per 900 of them for their
     latest checks, and a fixed number more when the collection holds a group."""
     from .database import ChannelGroup
@@ -622,21 +624,31 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
                      .join(Account, Account.id == Channel.account_id)
                      .filter(Channel.id.in_(others[start:start + 900])).all())
     ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
-    order = {r.feed_id: n for n, r in enumerate(rows)}
     items = []
     for member, ch in found:
         feed_id = output_feed.feed_id_for_dynamic(member.id)
-        items.append((order.get(feed_id, len(order)), ch.name.lower(), member.id,
-                      _member_item(member, ch, by_feed.get(feed_id), ctx)))
+        items.append((member, _member_item(member, ch, by_feed.get(feed_id), ctx)))
     for member in group_members:
         group = groups.get(member.group_id)
         if group is None:
             continue    # deleted under this page: its teardown takes the row
         feed_id = output_feed.feed_id_for_dynamic(member.id, group=True)
-        items.append((order.get(feed_id, len(order)), (group.name or '').lower(), member.id,
-                      _group_member_item(member, group, serving.get(group.id), by_feed.get(feed_id), ctx)))
-    items.sort(key=lambda t: t[:3])
-    return [t[3] for t in items]
+        items.append((member, _group_member_item(member, group, serving.get(group.id), by_feed.get(feed_id), ctx)))
+    if dyn.sort == OUTPUT_SORT_ADDED:
+        def key_of(pair):
+            return pair[0].first_matched_at
+    elif dyn.sort == OUTPUT_SORT_SCORE:
+        def key_of(pair):
+            return pair[1]['score']
+    else:
+        def key_of(pair):
+            return (pair[1]['name'] or '').lower()
+    # One with no key (never scored) goes last either way; ties keep name order.
+    items.sort(key=lambda pair: ((pair[1]['name'] or '').lower(), pair[0].id))
+    have = [pair for pair in items if key_of(pair) is not None]
+    none = [pair for pair in items if key_of(pair) is None]
+    have.sort(key=key_of, reverse=dyn.sort_dir < 0)
+    return [item for _member, item in have + none]
 
 
 def _source_view(dyn, check, ctx: dict) -> dict:
