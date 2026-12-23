@@ -2392,8 +2392,8 @@ class OneChannelCountTests(MatchCase):
         db.session.commit()
         note = game_check.check_reach(event, {}, NOW)['note']
         self.assertEqual(note, 'The league page counts 2 channels carrying this game. 1 more channel comes from '
-                               'your channel groups, though its own guide does not list it at that time. 1 channel '
-                               'that lists it is left out: its channel group has Recording off for it.')
+                               'your merged channels, though its own guide does not list it at that time. 1 channel '
+                               'that lists it is left out: its merged channel has Recording off for it.')
         self.assertEqual(game_check.channel_list(event, {}, NOW)['note'], note)
 
 

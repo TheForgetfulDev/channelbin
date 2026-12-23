@@ -1,5 +1,6 @@
-/* The "+ Group selected" flow: three screens that only go forwards, ending in one
-   Create that writes the group and its health check together.
+/* Search's "Merge into one channel": three screens that only go forwards to one Create, which
+   writes the merged channel and its health check together, then a last screen that offers to
+   put it in the TV Guide (dev/changelog/2266).
 
    Approved as dev/mockups/37-group-create-flow-desktop.html (five rounds) and
    38-group-create-flow-mobile.html (two); ported in dev/changelog/831. It replaces the
@@ -10,7 +11,7 @@
 
    Four things about it are load-bearing and must not drift:
 
-   1. NOTHING IS WRITTEN UNTIL THE LAST SCREEN'S CREATE. Backing out of screen 3 - Back,
+   1. NOTHING IS WRITTEN UNTIL THE HEALTH CHECK SCREEN'S CREATE. Backing out of screen 3 - Back,
       the X, the backdrop, Escape - leaves no half-made group behind. An earlier round
       created the group on screen 2 and every dismissal of screen 3 left one lying around.
    2. CREATING A GROUP WARNS ABOUT NOTHING. Not format, not the guide, not recording. A
@@ -35,38 +36,33 @@
    who dismissed an older one sees it once more. It lives in the generic server-side
    user-prefs store (DESIGN.md §3.11) rather than localStorage, so it follows the user
    between browsers. */
-const GROUP_INTRO_VERSION = 1;
+const GROUP_INTRO_VERSION = 2;
 const GROUP_INTRO_PREF_KEY = 'group_intro_seen_version';
 
-/* What a channel group is for. DESCRIBED, never picked: an earlier round offered these as
-   a choice and the answer steered nothing but wording - both roads build the identical
-   row, and every switch either one implies lives on the group's own page afterwards. */
+/* What a merged channel is for. Testing a set of channels is not here: that is a channel
+   collection, which the intro names (dev/changelog/2266). */
 const CG_USES = [
   {
-    title: 'Test these channels',
-    blurb: 'Perform a health check on these channels to determine if they work and to gather '
-      + 'details such as resolution, frame rate, and more. Can be performed manually or on a '
-      + 'recurring schedule.',
+    title: 'One channel in the TV Guide',
+    blurb: 'It can take one row in the TV Guide and be recorded like any single channel, even '
+      + 'when its copies come from different accounts.',
   },
   {
-    title: 'Combine into one channel',
-    blurb: 'Combine multiple copies of a channel, even across different accounts, into one. '
-      + 'That channel group can be added to the TV Guide and used for recordings as if it\'s '
-      + 'one channel. ChannelBin will start with the best channel based on your settings, and '
-      + 'will automatically fail over between others in the group if needed. Channel groups '
-      + 'that will be used for recording should have regularly scheduled health checks so that '
-      + 'ChannelBin knows the status of each channel within the group.',
+    title: 'A backup when one stops working',
+    blurb: 'ChannelBin starts with the best copy based on your settings, and moves to another '
+      + 'by itself if that one fails. A regular health check is how it knows which copies work, '
+      + 'so the next screens set one up.',
   },
 ];
 
-/* One width for all three screens, so the flow is one box that changes contents rather
-   than three boxes of different sizes - the app's 820px default, carried here only to name
+/* One width for every screen, so the flow is one box that changes contents rather
+   than four boxes of different sizes - the app's 820px default, carried here only to name
    it; at the narrower confirm width the last screen's longest option clipped inside its own
    control. */
 const CG_PANEL_CLASS = 'cg-flow';
 
 /* The flow closes back onto the search page with the same rows still ticked - the common
-   next move after grouping a search result is to group another one out of the same
+   next move after merging some of a search's results is to merge others out of the same
    results, and clearing the selection threw that away. The link is there for the times
    the group IS where you wanted to end up, so the toast holds far longer than the 5s
    default: a link nobody has time to click is decoration. */
@@ -75,12 +71,6 @@ const CG_TOAST_MS = 12000;
 /* A delete date in words, and a group's own delete date (dev/changelog/1839). */
 const cgWhen = (d) => `${fmtDateTz(d, { weekday: 'short', month: 'short', day: 'numeric' })} at ${fmtTimeTz(d)}`;
 const cgDeleteAt = (g) => (g && g.delete_at ? new Date(`${g.delete_at}Z`) : null);
-
-/* What a group made from a game holds, against its league page's count: the page counts a provider
-   stream once, and the group takes every account's copy (dev/changelog/1879). */
-const cgPickedWhy = (n, streams) => (streams == null || streams === n
-  ? `The ${n} channels carrying it live, the same ${n} its league page counts, healthiest first.`
-  : `The ${n} channels carrying it live, healthiest first: every account's copy of the ${streams} its league page counts.`);
 
 /* Words (case-insensitive) common to every selected name, in the first name's order. On a
    set of copies of one channel those common words ARE the channel, which is what the rule
@@ -110,7 +100,7 @@ function cgExistingGroupNotice(rows, group, formatFor, formatsFailed) {
     return '<div class="notice notice-warn"><strong>'
       + `"${escHtml(group.name)}" is in the TV Guide and its format is locked to ${escHtml(lock)}.</strong><br>`
       + 'These channels\' formats could not be loaded, so whether they match is not known here. '
-      + 'A channel that does not match still joins the group, and the lock skips it wherever a channel is picked.</div>';
+      + 'A channel that does not match is still added, and the lock skips it wherever a channel is picked.</div>';
   }
   const differs = [];
   const unknown = [];
@@ -126,8 +116,8 @@ function cgExistingGroupNotice(rows, group, formatFor, formatsFailed) {
     + `${escHtml(lock)}.</strong><br>`;
   if (differs.length) {
     html += `${differs.map((r) => escHtml(r.channel_name)).join(', ')} - measured at a different `
-      + 'format. They will join the group and stay switched on, but the lock skips them wherever '
-      + 'a member is picked to serve the guide row or start a recording, until they match again.';
+      + 'format. They will be added and stay switched on, but the lock skips them wherever '
+      + 'a channel is picked to serve the guide row or start a recording, until they match again.';
   }
   if (differs.length && unknown.length) html += '<br>';
   if (unknown.length) {
@@ -145,7 +135,7 @@ function cgDeleteNotice(group) {
   if (!at) return '';
   return '<div class="notice notice-warn"><strong>'
     + `"${escHtml(group.name)}" is set to be deleted ${escHtml(cgWhen(at))}, with its health check.</strong><br>`
-    + 'The channels you add go with it. Change or clear the date in the group\'s Settings.</div>';
+    + 'The channels you add go with it. Change or clear the date in its Settings.</div>';
 }
 
 /**
@@ -160,10 +150,6 @@ function cgDeleteNotice(group) {
  *   checkOpts   - forwarded to openCreateCheckModal: the page's {profiles, profilesUrl,
  *                 testerBusy, scheduleTemplateId, schedulePrefix, windowSettingsUrl}.
  *   groupDetailUrlBase - '/channel-groups/' for the closing toast's link.
- *   game        - {event_id, one, name, why, end} when the channels are the ones carrying
- *                 a game (GET /api/sports/events/<id>/group): the name the group starts
- *                 with, the explainer, the sport's word for one game and when it ends, which
- *                 is where a delete date starts.
  *   onDone()    - called once the flow has finished. The default is deliberately a no-op:
  *                 the search page keeps its selection and does not reload.
  */
@@ -173,10 +159,6 @@ function openGroupCreateFlow(opts) {
   const onDone = opts.onDone || (() => {});
   const detailBase = opts.groupDetailUrlBase || '/channel-groups/';
   let introSeen = Number(opts.introSeenVersion) || 0;
-  // A game's channels (dev/changelog/1839): its delete date, kept across Back like the typed name.
-  const game = opts.game || null;
-  let delOn = false;
-  let delAt = game && game.end ? dateToTzInputValue(new Date(`${game.end}Z`), displayTz()) : '';
   const introNeeded = () => introSeen < GROUP_INTRO_VERSION;
   const groupLink = (id, name) => `<a href="${escHtml(detailBase + id)}">${escHtml(name)}</a>`;
 
@@ -211,27 +193,27 @@ function openGroupCreateFlow(opts) {
     }).catch(() => { /* best effort - a dismissal that did not stick just shows again */ });
   }
 
-  /* ── Screen 1: what a channel group is ─────────────────────────────────────
+  /* ── Screen 1: what a merged channel is ─────────────────────────────────────
      `carriedName`/`carriedMode` are screen 2's state coming BACK through here. */
   function openIntroScreen(carriedName, carriedMode) {
     const body = document.createElement('div');
     body.innerHTML =
-      '<div class="notice notice-info cg-hero">The settings you pick for your channel group '
-      + 'when you create it can always be changed later.</div>'
+      '<div class="notice notice-info cg-hero">A merged channel is several copies of one channel '
+      + 'that ChannelBin treats as one.</div>'
       + `<p class="cg-lead">You picked <strong>${picked.length} channel${
-        picked.length === 1 ? '' : 's'}</strong>. A channel group keeps them together, and two `
-      + 'things are built on top of that:</p>'
+        picked.length === 1 ? '' : 's'}</strong>. Merging them gives you:</p>`
       + `<div class="cg-uses">${CG_USES.map((u) =>
         `<div class="cg-use"><strong>${escHtml(u.title)}</strong>`
         + `<span class="cg-sub">${escHtml(u.blurb)}</span></div>`).join('')}</div>`
-      + '<p class="cg-next">Click Continue to proceed with creating the group.</p>'
+      + '<p class="cg-next">Only want to test these channels, or send them to IPTV players? Close '
+      + 'this and use Add to a channel collection instead.</p>'
       + '<label class="cg-dismiss"><input type="checkbox" id="cg-hide-intro">'
       + '<span>Do not show this page again</span></label>';
 
     // No Cancel: the X, the backdrop and Escape all already dismiss a modal, and a fourth
     // way to do nothing is not a footer's job.
     return buildModal({
-      title: 'New channel group',
+      title: 'New merged channel',
       panelClass: CG_PANEL_CLASS,
       body,
       footer: [
@@ -239,56 +221,39 @@ function openGroupCreateFlow(opts) {
           onClick: (close) => {
             if (body.querySelector('#cg-hide-intro').checked) dismissIntro();
             close();
-            openGroupScreen(carriedName != null ? carriedName : (game ? game.name : cgPrefillName(picked)), carriedMode);
+            openGroupScreen(carriedName != null ? carriedName : cgPrefillName(picked), carriedMode);
             return false;
           } },
       ],
     });
   }
 
-  /* ── Screen 2: the group ───────────────────────────────────────────────── */
+  /* ── Screen 2: its name ───────────────────────────────────────────────── */
   function openGroupScreen(initialName, initialMode) {
-    let typed = initialName != null ? initialName : (game ? game.name : cgPrefillName(picked));
+    let typed = initialName != null ? initialName : cgPrefillName(picked);
     let mode = initialMode || 'new';
     const cameFromIntro = introNeeded();
     const groupFor = (m) => (m === 'new' || !groups
       ? null : groups.find((g) => String(g.id) === String(m)));
 
     const body = document.createElement('div');
-    const one = game ? escHtml(game.one) : '';
     body.innerHTML =
       '<div id="cg-error" class="notice notice-bad" style="display:none"></div>'
-      + (game ? `<p class="cg-lead">${escHtml(game.why)}</p>` : '')
-      + '<fieldset class="gd-fset"><div class="gd-fset-head">The group</div>'
+      + '<fieldset class="gd-fset"><div class="gd-fset-head">The merged channel</div>'
       + fieldRow({
-        label: 'Group', wide: true,
-        meta: 'Start a new group from these channels, or add them to one you already have.',
-        control: '<select id="cg-mode"><option value="new" selected>Create a new group</option></select>',
+        label: 'Merged channel', wide: true,
+        meta: 'Make a new one from these channels, or add them to one you already have.',
+        control: '<select id="cg-mode" aria-label="Merged channel"><option value="new" selected>Make a new one</option></select>',
       })
       + fieldRow({
-        id: 'name', label: 'Group name', wide: true,
-        meta: 'How this group shows up in your groups list, in alerts and in notifications.',
-        control: `<input type="text" id="cg-name" maxlength="255" value="${escHtml(typed)}"`
-          + ' placeholder="Sports channels to watch">',
+        id: 'name', label: 'Name', wide: true,
+        meta: 'How it shows up in the TV Guide, in your merged channels, in alerts and in notifications.',
+        control: `<input type="text" id="cg-name" aria-label="Name" maxlength="255" value="${escHtml(typed)}"`
+          + ' placeholder="e.g. Fox Sports 2">',
       })
-      + (game ? fieldRow({
-        id: 'del', label: `Delete this group and its health check after the ${one}`, wide: true,
-        meta: 'Its channels stay as they are. A recording from the group that is running then is let '
-          + 'finish; one scheduled for later keeps the group until you decide. You can change or clear '
-          + 'the date later in the group\'s Settings.',
-        control: `<label class="switch"><input type="checkbox" id="cg-del"${delOn ? ' checked' : ''}>`
-          + '<span class="knob"></span></label>',
-      }) + fieldRow({
-        id: 'del-at', sub: true, label: 'Delete on', wide: true, hide: !delOn,
-        meta: game.end ? `When the ${one} ends: the latest end among the listings carrying it, read once now. `
-          + `Nothing moves it after that, even if the ${one}'s time changes; only you do.`
-          : `Nothing says when the ${one} ends yet, so pick a time.`,
-        control: `<input type="datetime-local" id="cg-del-at" value="${escHtml(delAt)}">`,
-      }) : '')
       + fieldRow({
         full: true, label: `Channels in it (${picked.length})`,
-        meta: (game ? `<p class="cg-picked-why">${cgPickedWhy(picked.length, game.streams)}</p>` : '')
-          + `<div id="cg-picked-host">${pickedHtml()}</div>`,
+        meta: `<div id="cg-picked-host">${pickedHtml()}</div>`,
       })
       + '</fieldset>'
       + '<div id="cg-notices"></div>'
@@ -299,7 +264,7 @@ function openGroupCreateFlow(opts) {
 
     function renderModeOptions() {
       const sel = body.querySelector('#cg-mode');
-      sel.innerHTML = `<option value="new"${mode === 'new' ? ' selected' : ''}>Create a new group</option>`
+      sel.innerHTML = `<option value="new"${mode === 'new' ? ' selected' : ''}>Make a new one</option>`
         + (groups || []).map((g) =>
           `<option value="${g.id}"${String(g.id) === String(mode) ? ' selected' : ''}>`
           + `Add to "${escHtml(g.name)}" (${g.member_count})${cgDeleteAt(g)
@@ -309,13 +274,9 @@ function openGroupCreateFlow(opts) {
     function syncMode() {
       const isNew = mode === 'new';
       body.querySelector('[data-frow="name"]').style.display = isNew ? '' : 'none';
-      // Rule 2 in the file header: a brand new group is warned about nothing.
+      // Rule 2 in the file header: a brand new merged channel is warned about nothing.
       body.querySelector('#cg-notices').innerHTML = isNew
         ? '' : cgExistingGroupNotice(picked, groupFor(mode), formatOf, formatsFailed) + cgDeleteNotice(groupFor(mode));
-      if (game) {
-        body.querySelector('[data-frow="del"]').style.display = isNew ? '' : 'none';
-        body.querySelector('[data-frow="del-at"]').style.display = isNew && delOn ? '' : 'none';
-      }
       body.querySelector('#cg-warnings').innerHTML = '';
       // Adding to a group that already exists finishes here: there is nothing to create,
       // and that group's health check is managed on its own page.
@@ -323,8 +284,6 @@ function openGroupCreateFlow(opts) {
     }
 
     body.addEventListener('change', (e) => {
-      if (e.target.id === 'cg-del') { delOn = e.target.checked; syncMode(); return; }
-      if (e.target.id === 'cg-del-at') { delAt = e.target.value; return; }
       if (e.target.id !== 'cg-mode') return;
       mode = e.target.value;
       syncMode();
@@ -345,7 +304,7 @@ function openGroupCreateFlow(opts) {
       onClick: (close) => { go(close); return false; } });
 
     const modal = buildModal({
-      title: 'New channel group', panelClass: CG_PANEL_CLASS, body, footer,
+      title: 'New merged channel', panelClass: CG_PANEL_CLASS, body, footer,
     });
     const primary = modal.querySelector('.modal-foot .btn-primary');
     syncMode();
@@ -377,8 +336,7 @@ function openGroupCreateFlow(opts) {
       errEl.style.display = 'none';
       jsonFetch(`/api/channel-groups/${mode}/members`, {
         method: 'POST',
-        body: JSON.stringify({ channel_ids: picked.map((r) => Number(r.channel_id)), force,
-          ...(game ? { event_id: game.event_id } : {}) }),
+        body: JSON.stringify({ channel_ids: picked.map((r) => Number(r.channel_id)), force }),
       }).then((data) => {
         if (!data.success) {
           const wrap = body.querySelector('#cg-warnings');
@@ -402,14 +360,7 @@ function openGroupCreateFlow(opts) {
     function go(close) {
       if (mode !== 'new') { addToExisting(close, false); return; }
       const name = body.querySelector('#cg-name').value.trim();
-      if (!name) { showErr('Give the group a name.'); return; }
-      if (game && delOn) {
-        if (!delAt) { showErr(`Pick when to delete it, or turn off Delete this group after the ${game.one}.`); return; }
-        if (tzInputValueToDate(delAt, displayTz()).getTime() <= Date.now()) {
-          showErr('That time has already passed. Pick a later one.');
-          return;
-        }
-      }
+      if (!name) { showErr('Give the merged channel a name.'); return; }
       close();
       openCheckScreen(name, mode);
     }
@@ -417,42 +368,53 @@ function openGroupCreateFlow(opts) {
     return modal;
   }
 
-  /* ── Screen 3: check-modal.js, opened as the last step of a flow ────────────
-     Nothing has been written yet. The group and its health check are created together by
-     this screen's Create - see rule 1 in the file header. */
+  /* ── Screen 3: its health check (check-modal.js) ─────────────────────────────
+     Nothing has been written yet. The merged channel and its health check are created together
+     by this screen's Create - see rule 1 in the file header. */
   function openCheckScreen(groupName, mode) {
     return openCreateCheckModal(Object.assign({}, opts.checkOpts, {
       channelIds: picked.map((r) => Number(r.channel_id)),
       createGroupName: groupName,
       memberCount: picked.length,
-      modalTitle: 'New channel group',
-      hasOwnCheck: false,
-      inGuide: false,
+      modalTitle: 'New merged channel',
       nameless: true,
       submitLabel: 'Create',
-      // check-modal.js merges these into its POST, so the group it mints carries the game it
-      // came from and its delete date.
-      extraPayload: game ? {
-        event_id: game.event_id,
-        delete_at: delOn ? tzInputValueToDate(delAt, displayTz()).toISOString() : null,
-      } : null,
       panelClass: CG_PANEL_CLASS,
       onBack: () => openGroupScreen(groupName, mode),
-      doneToast: (action, data) => {
-        const link = groupLink(data.group_id, data.group_name || groupName);
-        return (action === 'queue'
-          ? `Group ${link} created with ${picked.length} channels. Its health check is `
-            + 'not scheduled - start it whenever you want from the group\'s page.'
-          : `Group ${link} created with ${picked.length} channels, and a health check `
-            + `${action !== 'start' ? 'on the schedule you set.'
-              : (data.waiting ? `waiting to run. ${escHtml(data.waiting_message.replace(/^Waiting to run\. /, ''))}` : 'is running now.')}`)
-          + (game && delOn ? ` It is deleted ${escHtml(cgWhen(tzInputValueToDate(delAt, displayTz())))}, with its health check.` : '');
-      },
+      onCreated: (action, data) => openDoneScreen(groupName, action, data),
       // The selection deliberately survives: you are back where you were, with the same
-      // rows ticked, free to group another set out of the same search.
+      // rows ticked, free to merge another set out of the same search.
       onDone,
     }));
   }
 
-  return introNeeded() ? openIntroScreen() : openGroupScreen(game ? game.name : cgPrefillName(picked));
+  /* ── Screen 4: made, and the TV Guide ────────────────────────────────────────
+     It exists now, so closing this costs nothing. Adding it to the TV Guide is the setup its
+     own page already asks (group-promote-modal.js), opened there by ?setup=guide, where every
+     channel and measured format is the server's. */
+  function openDoneScreen(groupName, action, data) {
+    const name = data.group_name || groupName;
+    const said = action === 'queue' ? 'Its health check has no schedule. Start it from its page whenever you want.'
+      : action !== 'start' ? 'Its health check runs on the schedule you set.'
+        : data.waiting ? escHtml(data.waiting_message) : 'Its health check is running now.';
+    const measured = formats ? picked.filter((r) => formatOf(r)).length : 0;
+    const body = document.createElement('div');
+    body.innerHTML = `<div class="notice notice-ok">${groupLink(data.group_id, name)} was made from ${
+      counted(data.channel_count, 'channel')}. ${said}</div>`
+      + '<p class="cg-lead"><strong>Add it to the TV Guide?</strong></p>'
+      + '<p class="card-note">It gets one row there, and you can record from it. You choose which of its '
+      + 'channels ChannelBin may record from, and the video format it should keep to.</p>'
+      + (measured ? '' : '<p class="card-note">None of these channels has been checked yet, so ChannelBin does not know '
+        + 'their formats. It is easier to choose after the first health check. Add to TV Guide is on its page whenever you are ready.</p>');
+    return buildModal({
+      title: 'New merged channel', panelClass: CG_PANEL_CLASS, body,
+      footer: [
+        { label: 'Not now', class: 'btn' },
+        { label: 'Set it up for the TV Guide', class: 'btn btn-primary',
+          onClick: () => { followHref(null, `${detailBase}${data.group_id}?setup=guide`); return false; } },
+      ],
+    });
+  }
+
+  return introNeeded() ? openIntroScreen() : openGroupScreen(cgPrefillName(picked));
 }

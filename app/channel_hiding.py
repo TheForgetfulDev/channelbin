@@ -914,9 +914,9 @@ def hide_state(channel, in_group=False, epg_gap=False) -> dict:
                     else '')
 
     if deferred:
-        because = {'both': 'it is in the TV Guide and in a channel group',
+        because = {'both': 'it is in the TV Guide and in a merged channel',
                    'guide': 'it is in the TV Guide',
-                   'group': 'it is in a channel group'}.get(protected_by, 'it is protected')
+                   'group': 'it is in a merged channel'}.get(protected_by, 'it is protected')
         label = f'Hidden. Kept visible because {because}.'
     elif hidden:
         label = f'Hidden - {HIDE_REASON_LABELS.get(reason, "a rule matched it")}.'

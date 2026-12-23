@@ -69,7 +69,7 @@ GROUPS = (
              lights=('recordings.recording_detail',)),
     )),
     Group('library', 'Library', (
-        Link('groups', 'Channel groups', 'channel_groups.groups_page', 'group',
+        Link('groups', 'Merged channels', 'channel_groups.groups_page', 'group',
              lights=('channel_groups.group_detail',)),
         Link('collections', 'Channel collections', 'channel_collections.collections_page', 'collection',
              lights=('channel_collections.collection_page',)),
@@ -130,7 +130,7 @@ TABBAR = ('home', 'guide', 'search', 'sports', 'accounts')
 # The name each page goes by on the bar, where six buttons share a phone's width.
 SHORT_LABELS = {
     'home': 'Home', 'guide': 'Guide', 'search': 'Search', 'recordings': 'Recordings',
-    'groups': 'Groups', 'collections': 'Collections', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
+    'groups': 'Merged channels', 'collections': 'Collections', 'hide': 'Hide', 'tags': 'Tags', 'epg': 'EPG',
     'output': 'Output', 'sports': 'Sports',
     'accounts': 'Accounts', 'rules': 'Auto-record', 'recprof': 'Profiles', 'hcprof': 'Checks',
     'aimcp': 'AI MCP', 'checks': 'Health',

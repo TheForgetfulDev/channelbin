@@ -227,7 +227,7 @@ class GroupShowingTests(_BulkCase):
         db.session.commit()
         data = self._post('bulk-schedule', self._items(a, group=grp)).get_json()
         self.assertEqual(data['created'], [])
-        self.assertIn('not on a member', data['skipped'][0]['reason'])
+        self.assertIn('not on a channel', data['skipped'][0]['reason'])
 
 
 class PartialFailureTests(_BulkCase):

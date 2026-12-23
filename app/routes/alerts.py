@@ -93,7 +93,7 @@ def _resolve_alert_link(a: Alert) -> tuple[str, str] | None:
 
     if len(parts) >= 2 and parts[1].isdecimal():
         if parts[0] == 'group':
-            return url_for('channel_groups.group_detail', group_id=int(parts[1])), 'Group'
+            return url_for('channel_groups.group_detail', group_id=int(parts[1])), 'Merged channel'
         if parts[0] == 'account':
             return url_for('accounts.account_detail', account_id=int(parts[1])), 'Account'
 

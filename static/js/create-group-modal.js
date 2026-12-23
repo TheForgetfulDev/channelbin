@@ -84,7 +84,7 @@ function openCreateGroupModal(opts) {
   const body = document.createElement('div');
   let createBtn = null, footNote = null;
   const seedManual = seed && seed.format_mode === 'manual';
-  const state = { name: opts.defaultName || `${opts.srcName} - channel group`,
+  const state = { name: opts.defaultName || `${opts.srcName} - merged channel`,
                   mode: seed ? seed.format_mode : 'auto',
                   res: seedManual ? (seed.format_resolution || '') : '',
                   fps: seedManual ? String(seed.format_fps || '') : '',
@@ -99,7 +99,7 @@ function openCreateGroupModal(opts) {
   const copyScheduleOffered = !!opts.copySchedule;
 
   function nameError() {
-    if (!state.name.trim()) return 'Give the group a name.';
+    if (!state.name.trim()) return 'Give the merged channel a name.';
     if (taken.has(state.name.trim().toLowerCase())) return `The name "${state.name.trim()}" is already taken. Pick another.`;
     return null;
   }
@@ -109,14 +109,14 @@ function openCreateGroupModal(opts) {
      nothing has been measured, and saying "ready" there would be a lie. */
   function stateNotice(survivors, ref) {
     if (!survivors.length) {
-      return { html: '<div class="notice notice-bad"><strong>A channel group needs at least one channel.</strong> ' +
-        'Add one back below.</div>', block: 'Nothing is kept, so there is no group to create.' };
+      return { html: '<div class="notice notice-bad"><strong>A merged channel needs at least one channel.</strong> ' +
+        'Add one back below.</div>', block: 'Nothing is kept, so there is no merged channel to create.' };
     }
     const known = survivors.filter(c => fmtKey(c));
     const untested = survivors.length - known.length;
     if (!known.length) {
       return { html: '<div class="notice notice-warn notice-act"><div><strong>None of these channels has a ' +
-        'measured resolution or frame rate.</strong><p>Nothing can be checked for you: the group would be ' +
+        'measured resolution or frame rate.</strong><p>Nothing can be checked for you: the merged channel would be ' +
         'created on trust, and a feed that turns out not to match is skipped while it does not. Nothing is switched off.</p>' +
         `<p>Running the check first takes a few minutes and tells you which of these ${survivors.length} ` +
         'channels actually belong together.</p></div>' +
@@ -128,14 +128,14 @@ function openCreateGroupModal(opts) {
     if (keys.length > 1) {
       return { html: `<div class="notice notice-bad"><strong>${keys.length} different formats among these ` +
         `channels.</strong> ${bad} channel${bad === 1 ? ' does' : 's do'} not match. Remove ${bad === 1 ? 'it' : 'them'} ` +
-        'below, or create the group anyway: they are added, and skipped while they do not match. Nothing is switched off.' +
+        'below, or create the merged channel anyway: they are added, and skipped while they do not match. Nothing is switched off.' +
         `<p>Compared against <strong>${escHtml(fmtLabel(refKey))}</strong>, the format of ` +
         `<strong>${escHtml(ref.name)}</strong> - the highest-scored channel that has been tested. That is the ` +
-        'feed a recording would start on, so it is the one the rest of the group has to match.</p></div>',
+        'feed a recording would start on, so it is the one the rest of the merged channel has to match.</p></div>',
         block: null, mismatch: bad };
     }
     return { html: `<div class="notice notice-ok"><strong>All ${known.length} tested channel` +
-      `${known.length === 1 ? '' : 's'} share ${escHtml(fmtLabel(refKey))}.</strong> This group is ready to create.` +
+      `${known.length === 1 ? '' : 's'} share ${escHtml(fmtLabel(refKey))}.</strong> This merged channel is ready to create.` +
       (untested ? ` <p>${untested} channel${untested === 1 ? ' has' : 's have'} never been tested, so ` +
         `${untested === 1 ? 'it is' : 'they are'} being taken on trust.</p>` : '') + '</div>', block: null };
   }
@@ -144,10 +144,10 @@ function openCreateGroupModal(opts) {
 
   function autoSelectMeta() {
     if (planError) {
-      return `Could not load format data: ${escHtml(planError)}. You can still build the group by hand below.`;
+      return `Could not load format data: ${escHtml(planError)}. You can still build the merged channel by hand below.`;
     }
     return 'Picks a video format from the health check\'s results, keeps the channels that report it, and ' +
-      'locks the group to it. You can still adjust anything by hand afterward.';
+      'locks the merged channel to it. You can still adjust anything by hand afterward.';
   }
 
   function autoSelectControl() {
@@ -170,7 +170,7 @@ function openCreateGroupModal(opts) {
     const table = formatPlanTable(planData, state.autoSelect);
     let summary;
     if (!entry || !entry.key) {
-      summary = entry ? entry.rationale : 'No format has enough healthy channels to build a group on.';
+      summary = entry ? entry.rationale : 'No format has enough healthy channels to build a merged channel on.';
     } else {
       const nonMatch = planData.eligible_count - entry.count;
       const excluded = planData.excluded_count;
@@ -250,41 +250,41 @@ function openCreateGroupModal(opts) {
 
     body.innerHTML =
       '<div class="notice notice-info">' +
-        '<strong>A channel group bundles identical feeds of one channel into a single TV Guide row.</strong> ' +
+        '<strong>A merged channel bundles identical feeds of one channel into a single TV Guide row.</strong> ' +
         'Recordings from it start on the highest-scored feed and fail over to the next best one if that feed ' +
         'dies, so a dropped stream becomes a seam in the file instead of a truncated recording.' +
-        '<p>Channels of different formats can all live in one group. The group format decides which of ' +
-        'them a recording may be picked from - the rest stay in the group and are skipped until they ' +
+        '<p>Channels of different formats can all live in one merged channel. Its format decides which of ' +
+        'them a recording may be picked from - the rest stay in the merged channel and are skipped until they ' +
         'match again.</p>' +
         `<p>"${escHtml(opts.srcName)}" is not touched - this creates an independent copy alongside ` +
         'it, and takes you to that copy when it is done.</p>' +
       '</div>' + note.html +
-      '<fieldset class="gd-fset"><div class="gd-fset-head">Channel group</div>' +
+      '<fieldset class="gd-fset"><div class="gd-fset-head">Merged channel</div>' +
       fieldRow({ label: 'Name', wide: true,
-        meta: 'How the group shows up in the group list and, if it is in the guide, as the guide row title. ' +
-          'Group names are unique across channel groups and health checks alike.',
+        meta: 'How the merged channel shows up in the merged channel list and, if it is in the guide, as the guide row title. ' +
+          'Names are unique across merged channels and health checks alike.',
         control: `<input type="text" id="cg-name" value="${escHtml(state.name)}">` }) +
       // The TV Guide is not offered here. A copy's members take the model defaults -
       // Recording off on every one (§14) - so a copy that joined the guide would be a row
       // with nothing behind it, which §15 refuses; the server refuses it too. What
       // replaces the switch is the sentence saying where the guide question is answered.
       fieldRow({ label: 'The TV Guide',
-        meta: 'The copy is created out of the guide, with Recording off on every member - ' +
-          'the same way any new group starts. Add it to the guide from its own page once ' +
-          'you have chosen which members it may record from.' }) +
+        meta: 'The copy is created out of the guide, with Recording off on every channel - ' +
+          'the same way any new merged channel starts. Add it to the guide from its own page once ' +
+          'you have chosen which channels it may record from.' }) +
       // The copy gets a health check either way - every group is minted with one
       // (dev/changelog/1077). The only question is whether the source's schedule and
       // profile come with it, and it is offered only when the source has a live schedule
       // to copy (clone-modal.js decides that, so this row is absent rather than useless).
       (copyScheduleOffered
         ? fieldRow({ label: 'Copy the schedule and profile',
-            meta: 'The copy carries its own health check, like every group. Leave this on to ' +
+            meta: 'The copy carries its own health check, like every merged channel. Leave this on to ' +
               'start it on the same schedule and test profile as the original; turn it off to ' +
               'create the copy with no schedule and set one yourself.',
             control: '<label class="switch"><input type="checkbox" id="cg-copy-sched"' +
               `${state.copySchedule ? ' checked' : ''}><span class="knob"></span></label>` })
         : fieldRow({ label: 'Health check',
-            meta: 'The copy carries its own health check, like every group. There is no ' +
+            meta: 'The copy carries its own health check, like every merged channel. There is no ' +
               'schedule on the original to copy over, so the copy starts without one - ' +
               'set one from its own page.' })) +
       // The five format questions only mean something for a source that already records.
@@ -295,7 +295,7 @@ function openCreateGroupModal(opts) {
             meta: autoSelectMeta(),
             control: autoSelectControl() }) +
           autoSelectDetails() +
-          fieldRow({ label: 'Group format',
+          fieldRow({ label: 'Merged channel format',
             meta: '<p><strong>Automatic</strong> takes the format from the highest-scored channel and updates it ' +
               'if that channel changes. <strong>Manual</strong> pins it to exactly what you pick below and ignores ' +
               'provider-side changes.</p>',
@@ -308,7 +308,7 @@ function openCreateGroupModal(opts) {
             meta: '29.97 and 30 (and 59.94 and 60) are treated as the same rate.',
             control: `<select id="cg-fps">${fpsOpts}</select>` })
         : fieldRow({ label: 'Format', full: true,
-            meta: 'No member of the source is switched on for recording, so there is no ' +
+            meta: 'No channel of the source is switched on for recording, so there is no ' +
               'format to copy and nothing has been measured yet to choose one from. The ' +
               'copy is created the same way, and its format strategy is chosen on its own ' +
               'page once a health check has run.' })) +
@@ -316,7 +316,7 @@ function openCreateGroupModal(opts) {
       '<fieldset class="gd-fset"><div class="gd-fset-head">Channels' +
         `<span class="fh-note">${survivors.length} of ${channels.length} kept, ${measured} measured</span></div>` +
       fieldRow({ full: true, label: 'What removing does',
-        meta: 'Removing a channel here leaves it in the health check. It only means the new group will not ' +
+        meta: 'Removing a channel here leaves it in the health check. It only means the new merged channel will not ' +
           'contain it.' }) +
       `<div class="prune-list">${rows}</div></fieldset>`;
 
@@ -354,7 +354,7 @@ function openCreateGroupModal(opts) {
       state.name = e.target.value;
       const err = nameError();
       if (createBtn) createBtn.disabled = !!err || !kept.size;
-      if (footNote) footNote.textContent = err || (!kept.size ? 'Nothing is kept, so there is no group to create.' : '');
+      if (footNote) footNote.textContent = err || (!kept.size ? 'Nothing is kept, so there is no merged channel to create.' : '');
     }
   });
   body.addEventListener('change', (e) => {
@@ -432,14 +432,14 @@ function openCreateGroupModal(opts) {
 
   function confirmMismatch(onYes) {
     const n = mismatchCount;
-    const outcome = 'They stay in the group, and the format lock filters them out whenever ChannelBin ' +
-      'picks a member - so nothing records from them while they do not match, and they become eligible ' +
+    const outcome = 'They stay in the merged channel, and the format lock filters them out whenever ChannelBin ' +
+      'picks a channel - so nothing records from them while they do not match, and they become eligible ' +
       'again on their own if they start matching. Nothing is switched off.';
     buildModal({
       title: 'Create with mismatched channels?',
-      body: `<p><strong>${n} channel${n === 1 ? '' : 's'} in this group ${n === 1 ? 'does' : 'do'} not match ` +
-        'the group format.</strong></p>' + `<p class="text-muted">${outcome}</p>` +
-        '<p class="text-muted">Removing them instead keeps the group clean, and they stay in the health ' +
+      body: `<p><strong>${n} channel${n === 1 ? '' : 's'} in this merged channel ${n === 1 ? 'does' : 'do'} not match ` +
+        'its format.</strong></p>' + `<p class="text-muted">${outcome}</p>` +
+        '<p class="text-muted">Removing them instead keeps it to one format, and they stay in the health ' +
         'check either way.</p>',
       footer: [
         { label: 'Go back', class: 'btn', onClick: (c) => c() },

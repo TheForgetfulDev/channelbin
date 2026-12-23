@@ -75,7 +75,7 @@ def _observe():
             # that sits hidden in the DOM - the shape every real channel with a guide has.
             seed.make_epg_entry(alpha, title='Alpha Live', offset_minutes=-10)
             db.session.commit()
-            alpha_id, job_id = alpha.id, pair.check.id
+            alpha_id, beta_id, job_id = alpha.id, beta.id, pair.check.id
             channel_path = f'/channels/{alpha_id}'
 
         def snapshot(state):
@@ -118,6 +118,10 @@ def _observe():
             test.lifetime_score_after = 85
             test.quality_breakdown = _BREAKDOWN
             db.session.get(Channel, alpha_id).health_score = 85
+            # The list counts a channel's latest test from any health check, so the run's news is
+            # a channel nothing had tested before (dev/changelog/2266).
+            seed.make_channel_test(db.session.get(Channel, beta_id), all_null=False, status=TEST_STATUS_COMPLETED,
+                                   test_started_at=datetime.utcnow(), test_ended_at=datetime.utcnow(), job_id=job_id)
             db.session.get(OnDemandTestJob, job_id).status = OD_JOB_STATUS_COMPLETED
             db.session.commit()
             channel_tester._end_run()
@@ -186,8 +190,8 @@ class GroupsListRunFinishesTests(_Base, unittest.TestCase):
     def test_running_goes_and_the_new_verdict_lands(self):
         self.assertEqual(self.obs['before']['running'], 1)
         self.assertEqual(self.obs['running'], 0)
-        self.assertEqual(self.obs['before']['words'], '0 work')
-        self.assertEqual(self.obs['words'], '1 work')
+        self.assertEqual(self.obs['before']['words'], '1 work')
+        self.assertEqual(self.obs['words'], '2 work')
 
     def test_search_filter_quick_chip_and_sort_are_put_back(self):
         self.assertTrue(self.obs['otherHidden'], 'the swapped-in row escaped the filter')

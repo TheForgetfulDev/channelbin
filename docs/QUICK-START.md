@@ -114,7 +114,7 @@ night. So you pick the ones you want.
    - **Several at once:** tick their rows and click **+ Add selected to guide** in the bar that
      appears.
 
-![Channel Search on Search Channels with "news" typed in: three rows are ticked, and the bar along the bottom reads "+ Add selected to guide (3)", "+ Group selected (3)" and "Hide selected (3)".](screenshots/channel-search-add-to-guide.png)
+![Channel Search on Search Channels with "news" typed in: three rows are ticked, and the bar along the bottom reads "+ Add selected to guide (3)", "+ Merge into one channel (3)", "Add to a channel collection (3)" and "Hide selected (3)".](screenshots/channel-search-add-to-guide.png)
 
 <img src="screenshots/phone-channel.png" alt="A channel's page on a phone: the channel is healthy and not in the TV Guide, and the bar along the bottom of the screen holds Test now, + Guide and a menu button." width="300">
 
@@ -164,8 +164,8 @@ it is in:
 If a stream stays dead through repeated restarts, the recording goes to **RETRYING**. ChannelBin
 keeps trying, waiting a little longer each time (1 minute, then 2, then 5, then up to 10), until
 the stream comes back, it has tried 10 times, or the program's stop time comes. If the channel
-is in a channel group, it moves to another copy of the channel first (see the
-[user guide](USER-GUIDE.md#channel-groups-and-failover)).
+is in a merged channel, it moves to another copy of the channel first (see the
+[user guide](USER-GUIDE.md#merged-channels-and-failover)).
 
 The **What happened** card on the recording's page tells the story in plain words: when the
 stream dropped, how long nothing was captured, how many restarts it took, and whether the stream
@@ -208,12 +208,12 @@ IPTV provider yet?** Its button, **Try it with example channels**, asks once and
   radio, with English-language news among them,
 - five English-language channels in your TV Guide: BBC News, France 24 English, Al Jazeera
   English, Deutsche Welle and PBS America,
-- a channel group, "Bloomberg TV (example)", holding two Bloomberg TV feeds that share one
-  program listing, which shows what a channel group is for, and
+- a merged channel, "Bloomberg TV (example)", holding two Bloomberg TV feeds that share one
+  program listing, which shows what a merged channel is for, and
 - a health check on BBC News.
 
 A card at the top of Get started then shows each part as it happens: the channels and EPG
-entries the first sync brought in, the channels placed in the guide, the group, and the health
+entries the first sync brought in, the channels placed in the guide, the merged channel, and the health
 check's result with its score, resolution and bitrate. The first sync takes a minute or two,
 and when everything is done each line links to what it made. You can then record,
 preview and test with them like any other channels. The example channels count as a trial: the
@@ -225,7 +225,7 @@ When your subscription arrives, open Get started and choose one of:
   step. That includes an example channel you put in the guide or tested yourself. Your
   recordings stay, including ones made from an example channel, and so does everything on your
   own accounts.
-- **Keep the examples** makes them an ordinary account and channel group, if M3UPT is all you
+- **Keep the examples** makes them an ordinary account and merged channel, if M3UPT is all you
   want.
 
 ## Then: the Readiness check
@@ -246,5 +246,5 @@ channels in it.
 ## Next
 
 The [user guide](USER-GUIDE.md) covers what most people set up next: getting told when
-something breaks, recording a show every time it is on, grouping copies of the same channel so a
+something breaks, recording a show every time it is on, merging copies of the same channel so a
 recording can fail over, and reading a recording's page in more detail.

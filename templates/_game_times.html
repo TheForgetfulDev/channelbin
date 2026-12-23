@@ -119,8 +119,8 @@
         {%- endif %}
         {%- if side == 'record' %} The check before a {{ one }} looks for channels in it and moves a recording on one channel to one that worked, and a recording whose feed dies before it has captured anything moves to one. Once it has captured something it keeps that format when it moves.
           {%- if rule.check_games == ck.OUTPUT or rule.check_games == ck.OFF %} This league does not check the {{ t.many }} you record, so a recording is not moved onto this format before it starts.{% endif %}
-          A channel measured in another format is passed over; one never checked is not. If no channel left is in the format, the recording takes the best one anyway and says so. A recording of a channel group follows the group's own format setting.
-        {%- else %} A sports channel on your IPTV output plays a channel in it. A channel measured in another format is passed over; one never checked is not. If no channel it can use is in the format, it plays the best one anyway, so the {{ one }} is still on. A channel group carrying the {{ one }} plays by its own format setting.
+          A channel measured in another format is passed over; one never checked is not. If no channel left is in the format, the recording takes the best one anyway and says so. A recording of a merged channel follows the merged channel's own format setting.
+        {%- else %} A sports channel on your IPTV output plays a channel in it. A channel measured in another format is passed over; one never checked is not. If no channel it can use is in the format, it plays the best one anyway, so the {{ one }} is still on. A merged channel carrying the {{ one }} plays by its own format setting.
         {%- endif %}
       {%- endif %}</div>
     {%- if league and not own_choice %}<div class="fl-default">The default for every league is set on {{ sports_link }}.</div>

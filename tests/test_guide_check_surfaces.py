@@ -135,13 +135,13 @@ class ReadinessGroupRowsTests(_Case):
     def test_the_automatic_group_is_not_called_a_guide_group(self):
         row = self.rows['guide_groups']
         self.assertEqual(row['status'], readiness.NOTHING)
-        self.assertIn('No channel group of yours', row['found'])
+        self.assertIn('No merged channel of yours', row['found'])
 
     def test_an_empty_group_row_says_how_to_set_it_up_and_links_there(self):
         row = self.rows['guide_groups']
         self.assertIn('reconnects', row['setup'])
         self.assertIn('TV Guide health check', row['setup'])
-        self.assertEqual(row['link']['label'], 'Channel Groups')
+        self.assertEqual(row['link']['label'], 'Merged channels')
 
     def test_the_report_carries_the_set_up_line(self):
         self.assertIn('set up:  A recording already reconnects', self.payload['report'])
@@ -149,10 +149,10 @@ class ReadinessGroupRowsTests(_Case):
     def test_a_row_with_no_setup_says_none(self):
         self.assertIsNone(self.rows['ffmpeg']['setup'])
 
-    def test_the_tested_row_names_groups_not_members(self):
+    def test_the_tested_row_says_merged_channel_not_member(self):
         row = self.rows['channels_tested']
         self.assertNotIn('member', row['found'])
-        self.assertIn('group', row['found'])
+        self.assertIn('merged channel', row['found'])
 
 
 class AccountGroupCountTests(_Case):
@@ -162,10 +162,10 @@ class AccountGroupCountTests(_Case):
         self.ch.in_guide = True
         db.session.commit()
         body = self.t.client.get(f'/accounts/{self.acc.id}').get_data(as_text=True)
-        self.assertIn('In your groups', body)
-        self.assertIn('Recording in groups', body)
+        self.assertIn('In your merged channels', body)
+        self.assertIn('Recording in merged channels', body)
         self.assertIn('The TV Guide health check, which ChannelBin keeps by itself, is not', body)
-        self.assertNotIn('>In a channel group<', body)
+        self.assertNotIn('>In a merged channel<', body)
 
 
 if __name__ == '__main__':

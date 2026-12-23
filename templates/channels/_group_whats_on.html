@@ -21,9 +21,9 @@
     <h2>{{ icon_tile('airings', 'blue') }}What's on <span class="cnt" id="sched-head-count"></span></h2>
     <div class="card-head-actions">
       <a href="{{ url_for('epg_manager.epg_manager', group_id=group.id) }}" class="card-foot-link tip-plain"
-         data-tip="EPG manager&#10;The similarity scan's result for this group's schedules: which other ids across the whole guide carry the same programs, and how each copy compares.">EPG manager {{ icon('forward') }}</a></div>
-    <p class="card-note">Every schedule this group's channels carry, lined up under the one the
-      TV Guide shows for the group. A program that is not the guide's is tinted by how it differs.</p>
+         data-tip="EPG manager&#10;The similarity scan's result for this merged channel's schedules: which other ids across the whole guide carry the same programs, and how each copy compares.">EPG manager {{ icon('forward') }}</a></div>
+    <p class="card-note">Every schedule this merged channel's channels carry, lined up under the one the
+      TV Guide shows for the merged channel. A program that is not the guide's is tinted by how it differs.</p>
   </div>
 
     <div class="toolbar list-bar guide-toolbar guide-card-toolbar sched-toolbar" id="guide-toolbar">

@@ -669,7 +669,7 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     parts = [f'The league page counts {counted(len(listed), "channel")} carrying this {one}.']
     if grouped:
         n = len(grouped)
-        parts.append(f'{counted(n, "more channel")} {one_or_many(n, "comes", "come")} from your channel groups, '
+        parts.append(f'{counted(n, "more channel")} {one_or_many(n, "comes", "come")} from your merged channels, '
                      f'though {one_or_many(n, "its", "their")} own guide does not list it at that time.')
     if added - grouped:
         n = len(added - grouped)
@@ -678,7 +678,7 @@ def walk_note(found, event, now: datetime, one: str = 'game') -> str:
     if off:
         n = len(off)
         parts.append(f'{counted(n, "channel")} that {one_or_many(n, "lists", "list")} it '
-                     f'{one_or_many(n, "is", "are")} left out: {one_or_many(n, "its", "their")} channel group has '
+                     f'{one_or_many(n, "is", "are")} left out: {one_or_many(n, "its", "their")} merged channel has '
                      f'Recording off for {one_or_many(n, "it", "them")}.')
     if left - off:
         n = len(left - off)
@@ -986,7 +986,7 @@ def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
                  and p.quality is not None and p.quality.passes(start_id))
     if start_outcome == OUTCOME_FAILED and not remedied:
         event_type = PRE_CHECK_FAILED
-        tail = ('The recording is in a channel group, which picks the channel it starts on by '
+        tail = ('The recording is in a merged channel, which picks the channel it starts on by '
                 'health score when it starts.' if not moves else
                 'No other channel carrying the game worked, so the recording stays on it.')
     elif start_off and not remedied:
@@ -1544,7 +1544,7 @@ def _passed_words(channel_id, verdicts, group_passed) -> dict:
         name, key = group_passed[channel_id]
         v = next(iter(verdicts.values()), None)
         measured = v.measured_of.get(channel_id) if v is not None else None
-        why = (f'The group "{name}" records and plays at {format_label(key)} (its own format setting)'
+        why = (f'The merged channel "{name}" records and plays at {format_label(key)} (its own format setting)'
                + (f', and this channel measured {format_label(measured)}.' if measured else '.'))
         return {side: why for side in ('record', 'output')}
     return {side: v.channel_words(channel_id) for side, v in verdicts.items() if v.passes(channel_id)}

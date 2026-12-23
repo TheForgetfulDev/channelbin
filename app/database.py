@@ -580,8 +580,14 @@ GROUP_DELETE_AT_SET             = 'GROUP_DELETE_AT_SET'
 GROUP_DELETE_KEPT               = 'GROUP_DELETE_KEPT'
 # Channels carrying a sports game were put in this group from the game: the group made from
 # them, or added to it. The detail names the game, its league and how many channels; the sports
-# event's id is in extra_data (app/channel_groups.py::note_game_channels, dev/changelog/1839).
+# event's id is in extra_data (dev/changelog/1839). Nothing
+# writes it since a game's channels go in a channel collection (dev/changelog/2266); rows that have
+# it keep their line.
 GROUP_GAME_CHANNELS             = 'GROUP_GAME_CHANNELS'
+# A person moved the channels with Recording off to a new channel collection
+# (app/group_moves.py::split_group, dev/changelog/2266). extra_data names the collection and how
+# many channels went.
+GROUP_MEMBERS_MOVED             = 'GROUP_MEMBERS_MOVED'
 
 # ── What a person calls each event type ───────────────────────────────────────
 #
@@ -621,9 +627,9 @@ EVENT_LABELS = {
     RECORDING_EDITED: 'Times edited',
     RECORDING_STOP_TIME_ADJUSTED: 'Stop time changed',
     RECORDING_HANDOFF: 'Handed the channel to the next recording',
-    GROUP_MEMBER_SELECTED: 'Channel chosen from the group',
+    GROUP_MEMBER_SELECTED: 'Channel chosen from the merged channel',
     GROUP_FAILOVER: 'Switched to another channel or account',
-    RECORDING_FORMAT_OVERRIDE: 'Recorded outside the group\'s format',
+    RECORDING_FORMAT_OVERRIDE: 'Recorded outside the merged channel\'s format',
     RECORDING_FORMAT_CHANGED: 'Picture format changed',
     RECORDING_URL_RERESOLVED: 'Stream address updated',
     RECORDING_HOST_ROLLED: 'Moved to the account\'s next server',
@@ -682,8 +688,8 @@ EVENT_LABELS = {
     CHANNEL_ADDED_TO_GUIDE: 'Added to the TV Guide',
     CHANNEL_REMOVED_FROM_GUIDE: 'Removed from the TV Guide',
     CHANNEL_HEALTH_OVERRIDE_CHANGED: 'Health offset changed',
-    CHANNEL_GROUPED: 'Added to a group',
-    CHANNEL_UNGROUPED: 'Removed from a group',
+    CHANNEL_GROUPED: 'Added to a merged channel',
+    CHANNEL_UNGROUPED: 'Removed from a merged channel',
     CHANNEL_FAILOVER_HEALTH_OBSERVATION: 'A recording left it after it died',
     CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION: 'A recording left it for stalling',
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION: 'Sent the provider\'s offline clip',
@@ -726,6 +732,7 @@ EVENT_LABELS = {
     GROUP_DELETE_AT_SET: 'Delete date changed',
     GROUP_DELETE_KEPT: 'Kept past its delete date',
     GROUP_GAME_CHANNELS: 'Channels from a game',
+    GROUP_MEMBERS_MOVED: 'Channels moved to a collection',
 }
 
 
@@ -1826,7 +1833,7 @@ RECORDING_SOURCES = {
     'recordings': 'the Recordings page',
     'search': 'Search',
     'channel': "a channel's page",
-    'group': "a channel group's page",
+    'group': "a merged channel's page",
     'recording': "another recording's page",
     'league': "a league's page in Sports",
     'sports': 'the Sports page',
@@ -3021,7 +3028,13 @@ GROUP_WARNING_EPG        = 'epg'          # members carry different EPG ids (sec
 GROUP_WARNING_OVERRIDE   = 'override'     # no member matches the lock, so it is bypassed (15.2)
 GROUP_WARNING_UNMONITORED = 'unmonitored'  # no recurring health check covers these members
 
-GROUP_WARNING_KINDS = (GROUP_WARNING_EPG, GROUP_WARNING_OVERRIDE, GROUP_WARNING_UNMONITORED)
+# Not a warning but the offer to move a set kept only to be tested to a channel collection
+# (app/group_moves.py::offer, dev/changelog/2266), hidden by "Keep it here". Kept with these
+# because it is the same answer: a person who does not want to be told this again on this page.
+GROUP_WARNING_COLLECTION = 'collection'
+
+GROUP_WARNING_KINDS = (GROUP_WARNING_EPG, GROUP_WARNING_OVERRIDE, GROUP_WARNING_UNMONITORED,
+                       GROUP_WARNING_COLLECTION)
 
 
 class ChannelGroup(db.Model):

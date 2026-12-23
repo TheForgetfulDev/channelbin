@@ -687,8 +687,8 @@ CONSEQUENCE = {
     'ffmpeg': ('Nothing can be captured or converted without it: every recording and every '
                'health check will fail as soon as it starts.'),
     'ffprobe': ('Recording still works, but ChannelBin cannot read a stream or a finished '
-                'file: no format detection, no recording health numbers and no channel-group '
-                'format matching. ffprobe comes with ffmpeg but is a separate program.'),
+                'file: no format detection, no recording health numbers and no format '
+                'matching in merged channels. ffprobe comes with ffmpeg but is a separate program.'),
 }
 
 

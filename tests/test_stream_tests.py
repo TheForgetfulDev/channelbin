@@ -47,8 +47,8 @@ from app.database import (  # noqa: E402
 from app.health_recompute import observation_ledger, replay  # noqa: E402
 from app.health_score import apply_test_health_observation  # noqa: E402
 from app.test_lookup import (  # noqa: E402
-    latest_finished_tests_by_channel, latest_tests_by_channel, latest_tests_by_job,
-    one_per_stream, recent_tests_by_channel, stream_rows, stream_total)
+    latest_finished_tests_by_channel, latest_tests_by_channel, one_per_stream,
+    recent_tests_by_channel, stream_rows, stream_total)
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 
@@ -179,34 +179,30 @@ class LookupTests(_Case):
         self.assertEqual(latest_tests_by_channel([self.b.id], for_job_id=job.id)[self.b.id].id, passed.id)
         self.assertEqual(latest_tests_by_channel([self.b.id], for_job_id=other.id), {})
 
-    def test_the_batched_lookup_agrees_with_one_call_per_job(self):
-        job = seed.make_test_job(name='Nightly', channels=[self.a, self.b, self.solo])
-        other = seed.make_test_job(name='Other', channels=[self.b, self.c])
+    def test_the_lists_batch_reads_any_checks_result(self):
+        """The Merged channels list and the Health checks page count a channel's latest result
+        whichever check ran it, over the channels each check tests (dev/changelog/2266)."""
+        from app.routes.channel_tests import latest_results_by_job
+        job = seed.make_test_job(name='Nightly', channels=[self.a, self.solo])
+        other = seed.make_test_job(name='Other', channels=[self.solo])
         db.session.commit()
-        self.observe(self.a, job_id=job.id)
         self.observe(self.solo, TEST_STATUS_FAILED, stderr=TIMED_OUT, job_id=job.id)
-        self.observe(self.c, TEST_STATUS_FAILED, stderr=REFUSED, job_id=other.id)
-        self.observe(self.b, job_id=other.id)
-        ids = [self.a.id, self.b.id, self.c.id, self.solo.id]
-        batch = latest_tests_by_job([job.id, other.id], ids)
-        for j in (job, other):
-            single = latest_tests_by_channel(ids, for_job_id=j.id)
-            self.assertEqual({cid: t.id for cid, t in batch.get(j.id, {}).items()},
-                             {cid: t.id for cid, t in single.items()})
-        self.assertTrue(batch[job.id] and batch[other.id])
+        newest = self.observe(self.solo, job_id=other.id)
+        by_hand = self.observe(self.a)
+        batch = latest_results_by_job([job, other], [self.a.id, self.solo.id])
+        self.assertEqual({cid: t.id for cid, t in batch[job.id].items()},
+                         {self.a.id: by_hand.id, self.solo.id: newest.id})
+        self.assertEqual({cid: t.id for cid, t in batch[other.id].items()}, {self.solo.id: newest.id})
 
-    def test_the_batched_lookup_reads_a_test_run_on_a_copy_it_was_not_asked_about(self):
-        """A check tests a copy it does not list when its own rows' accounts cannot take a
-        test; the batched lookup read that test into no listed row (dev/docs/BUGS.md
-        2026-12-06)."""
-        job = seed.make_test_job(name='Nightly', channels=[self.b])
+    def test_the_lists_batch_leaves_out_a_channel_whose_health_check_is_off(self):
+        from app.routes.channel_tests import latest_results_by_job
+        job = seed.make_test_job(name='Nightly', channels=[self.a, self.solo])
+        next(m for m in job.group.memberships if m.channel_id == self.solo.id).test_enabled = False
         db.session.commit()
-        passed = self.observe(self.a, job_id=job.id)
-        single = latest_tests_by_channel([self.b.id], for_job_id=job.id)
-        batch = latest_tests_by_job([job.id], [self.b.id])
-        self.assertEqual(single[self.b.id].id, passed.id)
-        self.assertEqual({cid: t.id for cid, t in batch.get(job.id, {}).items()},
-                         {self.b.id: passed.id})
+        self.observe(self.a)
+        self.observe(self.solo)
+        batch = latest_results_by_job([job], [self.a.id, self.solo.id])
+        self.assertEqual(set(batch[job.id]), {self.a.id})
 
     def test_the_bitrate_window_holds_a_copys_measurements(self):
         first = self.observe(self.a, bitrate_kbps=5000)
@@ -638,11 +634,11 @@ class PageTests(_Case):
         self.assertEqual((counts['total'], counts['tested_count'], counts['fail_count']), (1, 1, 1))
 
     def test_the_batched_tally_is_the_single_one(self):
-        from app.routes.channel_tests import (get_job_result_counts, get_job_result_counts_batch,
+        from app.routes.channel_tests import (get_job_result_counts, latest_results_by_job,
                                               tally_tests)
         self.observe(self.a, job_id=self.job.id)
         ids = [self.a.id, self.b.id, self.c.id, self.solo.id]
-        batch = get_job_result_counts_batch([self.job.id], ids)
+        batch = latest_results_by_job([self.job], ids)
         self.assertEqual(tally_tests(batch.get(self.job.id, {}), ids, batch.stream_keys),
                          get_job_result_counts(self.job.id, ids))
 

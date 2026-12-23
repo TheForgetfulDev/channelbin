@@ -1165,7 +1165,7 @@ def standing_list(tz, h24: bool) -> list:
             if kind == ROW_LAST:
                 label = f'Tried last everywhere (score adjustment {LAST_ADJUSTMENT})'
             elif all(chans[i].hidden_deferred for i in ids):
-                label = 'Hidden once it leaves the TV Guide and its channel groups'
+                label = 'Hidden once it leaves the TV Guide and its merged channels'
             else:
                 label = 'Hidden from search and the pickers'
             rows.append({'key': f'{kind}-{lead}', 'kind': kind, 'avoid_id': None, 'channel_ids': ids,

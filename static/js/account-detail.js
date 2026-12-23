@@ -1165,7 +1165,7 @@
       const out = lu.outside || 0;
       h += block('lineups', 'Lineups', [
         settingRow({ id: 'lu-outside', tier: 'basic', label: 'Show channels outside your lineups', def: 'Off', changed: lu.on,
-          desc: `Off: search and the channel pickers show only the channels ${escHtml(a.name)}'s lineups list${out ? `, and leave out the other ${nf(out)}` : ''}. A channel you already record, group or watch keeps working either way.`,
+          desc: `Off: search and the channel pickers show only the channels ${escHtml(a.name)}'s lineups list${out ? `, and leave out the other ${nf(out)}` : ''}. A channel you already record, watch or have in a merged channel keeps working either way.`,
           control: sw('as-lu-outside', lu.on, 'Show channels outside your lineups') }),
       ], lu.count ? '' : `Does nothing until ${escHtml(a.name)} has a lineup, on the Guide tab.`);
     }

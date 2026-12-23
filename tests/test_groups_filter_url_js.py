@@ -82,7 +82,7 @@ class GroupsFilterUrlTests(unittest.TestCase):
     def test_an_f_parameter_still_reads_as_is(self):
         self.assertEqual(self.obs['is_url']['shown'], ['pair'])
         self.assertEqual(self.obs['is_url']['chips'], ['Guide row is Present'])
-        self.assertEqual(self.obs['is_url']['sections'], ['in: 1 group'],
+        self.assertEqual(self.obs['is_url']['sections'], ['in: 1 merged channel'],
                          'a band with nothing shown is hidden, and a band counts what it shows')
 
     def test_an_x_parameter_reads_as_is_not(self):
@@ -122,7 +122,7 @@ class GroupsListBehaviorTests(unittest.TestCase):
 
     def test_the_old_lists_sort_link_still_reads(self):
         o = self.obs['old_sort']
-        self.assertEqual(o['sortWords'], 'Sort: Group name, Z to A')
+        self.assertEqual(o['sortWords'], 'Sort: Name, Z to A')
         self.assertEqual(o['shown'], ['pair', 'solo', 'other'], 'sorted inside each band')
         self.assertEqual(o['search'], '?sort=name:-1')
 
@@ -133,7 +133,7 @@ class GroupsListBehaviorTests(unittest.TestCase):
         self.assertEqual(o['search'], '?sort=members:-1')
 
     def test_picking_the_key_in_use_again_reverses_it(self):
-        self.assertEqual(self.obs['reversed']['sortWords'], 'Sort: Group name, Z to A')
+        self.assertEqual(self.obs['reversed']['sortWords'], 'Sort: Name, Z to A')
         self.assertEqual(self.obs['reversed']['shown'], ['pair', 'solo', 'other'])
 
     def test_a_phone_opens_a_rows_menu_as_the_bottom_sheet(self):
@@ -143,7 +143,7 @@ class GroupsListBehaviorTests(unittest.TestCase):
         self.assertFalse(o['dropdownOpen'])
         self.assertEqual(o['title'], 'Pair')
         self.assertEqual(o['items'], ['Open', 'Remove from TV Guide', 'Schedule health check',
-                                      'Test now', 'Clone', 'Delete group'])
+                                      'Test now', 'Clone', 'Delete merged channel'])
 
     def test_the_search_finds_a_group_by_a_channel_in_it(self):
         self.assertEqual(self.obs['by_channel']['shown'], ['other'])

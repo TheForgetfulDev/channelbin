@@ -11,14 +11,14 @@
     (tests/test_scaling_pages.py). #}
 
 {% block content %}
-{% call page_head('Replacements', lede="Channels in your groups that their account's last sync did not list, each with the one that took its place.") %}
+{% call page_head('Replacements', lede="Channels in your merged channels that their account's last sync did not list, each with the one that took its place.") %}
   {% call page_about('Replacements') %}
-    Channels in your groups that their account's last sync did not list. When a playlist changes
+    Channels in your merged channels that their account's last sync did not list. When a playlist changes
     source or a provider renumbers its channels, every channel comes back as a new row, and your
-    groups stay on the old ones. Each one here is matched to a listed channel carrying the same
+    merged channels stay on the old ones. Each one here is matched to a listed channel carrying the same
     stream. Nothing changes until you accept, and the old channel is kept with its recordings and
-    tests. A channel nothing replaces can be taken out of its groups with Remove from group; in no
-    group, it can then be deleted with Delete missing channels on Search.
+    tests. A channel nothing replaces can be taken out of its merged channels with Remove from merged channel; in no
+    merged channel, it can then be deleted with Delete missing channels on Search.
   {% endcall %}
 {% endcall %}
 
@@ -28,7 +28,7 @@
   <div class="empty-state">
     {{ icon_tile('ok', 'green') }}
     <b>Nothing to replace</b>
-    <span>Every channel in your groups was in its account's last sync.</span>
+    <span>Every channel in your merged channels was in its account's last sync.</span>
   </div>
 </section>
 {% else %}
@@ -41,7 +41,7 @@
         {% for t in payload.targets %}<option value="{{ t.v }}">{{ t.label }}</option>{% endfor %}
       </select>
     </div>
-    <p class="card-note">The new channel takes the old one's place in each of its groups, with its Recording and Health check switches. Only accounts on the same provider are offered: two providers share stream ids by chance. Also bring over:</p>
+    <p class="card-note">The new channel takes the old one's place in each of its merged channels, with its Recording and Health check switches. Only accounts on the same provider are offered: two providers share stream ids by chance. Also bring over:</p>
   </div>
   <div class="card-body">
     <div class="carry-grid">

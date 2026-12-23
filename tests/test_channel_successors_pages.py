@@ -148,7 +148,7 @@ class ReviewPageTests(_Base):
         db.session.commit()
         dash = self.client.get('/').get_data(as_text=True)
         self.assertRegex(dash, r'nav-count-replacements[^>]*>1<')
-        self.assertIn('1 channel in your groups or guide was not in its account', dash)
+        self.assertIn('1 channel in your merged channels or guide was not in its account', dash)
 
 
 class AcceptApiTests(_Base):

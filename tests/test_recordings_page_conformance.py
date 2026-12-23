@@ -134,7 +134,7 @@ class RecordingsPageTests(unittest.TestCase):
         self.assertEqual(self.html.count('class="card band-list rec-card"'), 1)
         card = self.html.split('class="card band-list rec-card"', 1)[1]
         bar = card.split('<div class="table-scroll" id="rec-list">', 1)[0]
-        self.assertIn('placeholder="Find a recording, channel or group"', bar)
+        self.assertIn('placeholder="Find a recording, channel or merged channel"', bar)
         # + Filter is the one way to filter: no chip row of its own (dev/changelog/2200).
         self.assertNotIn('data-quick=', bar)
         self.assertNotIn('rec-quick', bar)
@@ -179,7 +179,7 @@ class RecordingsPageTests(unittest.TestCase):
         self.assertRegex(links[0][0], r'^/channels/\d+$')
         self.assertIn('<span class="logo-tile xs"', links[0][1])
         self.assertIn('Fox Sports 1', _text(links[0][1]))
-        self.assertEqual(_text(sub), 'Fox Sports 1 · group NFL feeds · rule Patriots games')
+        self.assertEqual(_text(sub), 'Fox Sports 1 · merged channel NFL feeds · rule Patriots games')
 
     def _group_id(self):
         return int(re.search(r'href="/channel-groups/(\d+)"', self._row('live')).group(1))

@@ -16,7 +16,7 @@
         <div class="menu" id="gd-col-menu">
           <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
           <div class="pop-note">Saved to the server - follows you across browsers. Kept separately
-            {{ 'for every game\'s health check page' if is_game else 'for a channel group and the automatic health check' }}.</div>
+            {{ 'for every game\'s health check page' if is_game else 'for a merged channel and the automatic health check' }}.</div>
         </div>
       </span>
     </div>
@@ -82,7 +82,7 @@
     </span>
     {% if not is_system %}
     <button class="btn btn-sm btn-danger" id="gd-bulk-remove" data-act="remove-selected" disabled
-            data-tip="Remove.&#10;Takes every selected channel out of this group at once. The channels are not deleted.">{{ icon('close') }} Remove</button>
+            data-tip="Remove.&#10;Takes every selected channel out of this merged channel at once. The channels are not deleted.">{{ icon('close') }} Remove</button>
     {% endif %}
     {% endif %}
     {#- Deleting a channel is the kebab's "Delete missing channels" scoped to the selection, shown

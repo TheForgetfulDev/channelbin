@@ -1586,9 +1586,8 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
                 # recording or a play takes first (dev/changelog/2188). Every other state opens the
                 # listings, since it has no channel to answer with.
                 'opens_pick': True,
-                # Whether Make a channel group has anything to put in a group (dev/changelog/1839):
-                # read only as yes or no, since the group takes every account's copy and this counts
-                # streams (dev/changelog/1879). Every other state has none to offer.
+                # Whether Make a channel collection has anything to put in one (dev/changelog/1839),
+                # read only as yes or no. Every other state has none to offer.
                 'carrying': carrying}
     if c and c['wrong']:
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
@@ -2155,7 +2154,7 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         s = pick.showing
         c = sports_match.game_counts([event.id]).get(event.id) or {}
         if s.group_id is not None:
-            source = (f'your channel group "{s.group_name}", which goes ahead of a single channel because it can '
+            source = (f'your merged channel "{s.group_name}", which goes ahead of a single channel because it can '
                       'switch channels if one fails')
         else:
             first = pick.program is None or s is pick.program.lead
@@ -2336,9 +2335,9 @@ def _sides_differ(event, record, play, cfg) -> str:
         return ('A recording would move off a full account to start; the IPTV output takes the channel '
                 'it reaches first.')
     if record.get('group') is None and play.get('group') is not None:
-        return 'The IPTV output plays this channel group, which picks its own channel.'
+        return 'The IPTV output plays this merged channel, which picks its own channel.'
     if record.get('group') is not None and play.get('group') is None:
-        return 'A recording starts on a channel group, which picks its own channel; the IPTV output plays this one.'
+        return 'A recording starts on a merged channel, which picks its own channel; the IPTV output plays this one.'
     return ('The IPTV output walks the same channels with its own blocks and account list, and lands here '
             'first.')
 
@@ -2402,7 +2401,7 @@ def channel_now(event_id, cfg=None) -> tuple:
         record['moved'] = bool(choice.moved)
         member, why, _from = output_feed.sports_member_now([showing], blocked, None, event_id=event.id)
         if member is None:
-            where = f'the group "{showing.group_name}"' if showing.group_id is not None else f'"{showing.channel_name}"'
+            where = f'the merged channel "{showing.group_name}"' if showing.group_id is not None else f'"{showing.channel_name}"'
             if why == output_feed._DROP_OTHER_GAME:
                 # The recorder starts anyway and says so on the recording (recorder.game_members()).
                 record['why'] = (f'Record would pick {where}, but {_record_drop_words(why)}. A recording would '
@@ -2494,7 +2493,7 @@ def channel_now(event_id, cfg=None) -> tuple:
     play['differs'] = _sides_differ(event, record, play, cfg) if play['applies'] else ''
     footnote = ''
     if record['group'] is not None:
-        footnote = (f'A recording of a group picks its channel as it starts, so one that starts while an '
+        footnote = (f'A recording of a merged channel picks its channel as it starts, so one that starts while an '
                     f"account's connection is in use can start on another channel of \"{record['group']['name']}\".")
     slot = 'replay' if pick.kind == ar.PICK_REPLAY else 'main'
     held = (_held_by_event([event], now, tz, h24).get(event.id) or {}).get(slot)
@@ -2516,7 +2515,7 @@ def channel_now(event_id, cfg=None) -> tuple:
         go = rec_ch['url']
         group = record['group']
         toast = (f'If {game} started now, ChannelBin would record it from this channel'
-                 + (f', the one the group "{group["name"]}" would start on' if group is not None else '')
+                 + (f', the one the merged channel "{group["name"]}" would start on' if group is not None else '')
                  + (', and its sports channel on your IPTV output would play it from here too.' if same
                     else f'. {play["note"]}'))
         if footnote:
@@ -2532,9 +2531,9 @@ def _record_drop_words(why) -> str:
     showing can answer with nothing yet tried and no allowlist."""
     from . import output_feed as of
     return {
-        of._DROP_BLOCKED: 'its account is blocked right now, or every channel of the group is on one that is',
-        of._DROP_RECORDING: 'the group has no channel with Recording on',
-        of._DROP_OTHER_GAME: 'every channel in the group with Recording on shows something else at that time',
+        of._DROP_BLOCKED: 'its account is blocked right now, or every channel of the merged channel is on one that is',
+        of._DROP_RECORDING: 'the merged channel has no channel with Recording on',
+        of._DROP_OTHER_GAME: 'every channel in the merged channel with Recording on shows something else at that time',
         of._DROP_GONE: 'it was removed as this was worked out',
     }[why]
 

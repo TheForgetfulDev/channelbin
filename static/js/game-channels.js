@@ -65,7 +65,7 @@ function gcPassed(c) {
 function gcTable(data, marks, expanded) {
   const rows = expanded ? data.channels : data.channels.slice(0, GC_TOP);
   const body = rows.map((c, i) => {
-    const sub = [c.category, c.group ? `of the group ${c.group.name}` : ''].filter(Boolean).join(' · ');
+    const sub = [c.category, c.group ? `of the merged channel ${c.group.name}` : ''].filter(Boolean).join(' · ');
     const preview = typeof previewButton === 'function' ? previewButton({ channelId: c.id, name: c.name }) : '';
     const now = data.running && data.running.channel_id === c.id;
     const allMarks = (marks[c.id] || '') + gcPassed(c);
@@ -106,7 +106,7 @@ function gcQualityWords(side) {
 // answer, null on the recording page's card. Each [label, html].
 function gcAboutRows(data, a) {
   const rows = [];
-  const name = (side) => `<a class="name-link" href="${escHtml(side.channel.url)}">${escHtml(side.channel.name)}</a> ${accountPill(side.channel.account)}${side.group ? ` of the group <a class="name-link" href="${escHtml(side.group.url)}">${escHtml(side.group.name)}</a>` : ''}`;
+  const name = (side) => `<a class="name-link" href="${escHtml(side.channel.url)}">${escHtml(side.channel.name)}</a> ${accountPill(side.channel.account)}${side.group ? ` of the merged channel <a class="name-link" href="${escHtml(side.group.url)}">${escHtml(side.group.name)}</a>` : ''}`;
   const note = (text) => (text ? `<span class="sp-why">${escHtml(text)}</span>` : '');
   if (a) {
     const { record, play } = a;
@@ -116,7 +116,7 @@ function gcAboutRows(data, a) {
       const same = record.channel && play.channel.id === record.channel.id;
       rows.push(['IPTV output', `${same ? 'Plays the same channel.' : `Plays ${name(play)}.`}${note(same ? play.note : (play.differs || play.note))}`]);
     } else if (play.why || play.note) rows.push(['IPTV output', escHtml(play.why || play.note)]);
-    if (a.footnote) rows.push(['Group', escHtml(a.footnote)]);
+    if (a.footnote) rows.push(['Merged channel', escHtml(a.footnote)]);
   }
   const q = data.quality;
   if (q && q.record && q.output) {
@@ -592,39 +592,141 @@ function gameCheck(el, e) {
   openGameCheck(el.dataset.event);
 }
 
-/* Make a channel group on a league page's game rows, the Sports page's event rows and the foot of
-   a game's channel list (dev/changelog/1839, mockup 73): the New channel group flow
-   (group-create-flow.js) opened on the channels carrying the game, with the game's name, the
-   explainer and a delete date that starts when the game ends. */
-async function openMakeGroup(eventId) {
+/* Make a channel collection on a league page's game rows, the Sports page's event rows, a game's
+   health check page and the foot of a game's channel list (dev/changelog/1839, 2266, mockup 73):
+   the channels carrying the game, added by hand to a new collection or to one there already. It
+   starts on the game's name, and a new one's delete date starts when the game ends. Running its
+   health check right away is a second request, asked once the channels are in. Needs
+   group-modal.js for the list of channels (cgPickedHtml). */
+async function openMakeCollection(eventId) {
   let o;
+  let have;
   try {
-    o = await jsonFetch(`/api/sports/events/${eventId}/group`);
+    [o, have] = await Promise.all([
+      jsonFetch(`/api/sports/events/${eventId}/collection`),
+      jsonFetch('/api/channel-collections').then((d) => d.collections),
+    ]);
   } catch (err) {
     showToast(err.message || 'The channels carrying it could not be read.', { type: 'warning' });
     return;
   }
-  if (!document.getElementById('cc-schedule-fields')) document.body.insertAdjacentHTML('beforeend', o.check.schedule_fields);
-  openGroupCreateFlow({
-    channels: o.channels,
-    game: o,
-    introSeenVersion: o.intro_seen_version,
-    groupDetailUrlBase: '/channel-groups/',
-    checkOpts: {
-      profiles: o.check.profiles,
-      profilesUrl: o.check.profiles_url,
-      testerBusy: o.check.tester_busy,
-      windowSettingsUrl: o.check.window_settings_url,
-      scheduleTemplateId: 'cc-schedule-fields',
-      schedulePrefix: 'browsesched',
-    },
+  const one = escHtml(o.one);
+  const n = o.channels.length;
+  const when = (iso) => { const d = new Date(iso); return `${fmtDateTz(d, { weekday: 'short', month: 'short', day: 'numeric' })} at ${fmtTimeTz(d)}`; };
+  const toggle = (id) => `<label class="switch"><input type="checkbox" id="${id}"><span class="knob"></span></label>`;
+  const body = document.createElement('div');
+  body.innerHTML = '<div id="mc-error" class="notice notice-bad" role="alert" style="display:none"></div>'
+    + `<p class="cg-lead">${escHtml(o.why)}</p>`
+    + '<fieldset class="gd-fset"><div class="gd-fset-head">The channel collection</div>'
+    + (have.length ? fieldRow({
+      label: '<label for="mc-pick">Channel collection</label>', wide: true,
+      meta: 'Make a new one from these channels, or add them to one you already have.',
+      control: `<select id="mc-pick"><option value="">Make a new one</option>${have.map((c) =>
+        `<option value="${c.id}">Add to "${escHtml(c.name)}" (${counted(c.channels, 'channel')})</option>`).join('')}</select>`,
+    }) : '')
+    + fieldRow({
+      id: 'mc-name', label: '<label for="mc-name">Name</label>', wide: true,
+      meta: 'How it shows up in your channel collections, in alerts and in notifications.',
+      control: `<input type="text" id="mc-name" maxlength="255" value="${escHtml(o.name)}">`,
+    })
+    + fieldRow({
+      id: 'mc-del', label: `Delete it and its health check after the ${one}`,
+      meta: 'Its channels stay in ChannelBin. You can change or clear the date later on its page.',
+      control: toggle('mc-del'),
+    })
+    + fieldRow({
+      id: 'mc-del-at', sub: true, hide: true, label: '<label for="mc-del-at">Delete it at</label>', wide: true,
+      meta: (o.end ? `When the ${one} ends, going by the listings carrying it now. It does not move if the ${one}'s time changes.`
+        : `Nothing says when the ${one} ends yet, so pick a time.`) + '<span class="form-hint" id="mc-del-note"></span>',
+      control: '<input type="datetime-local" id="mc-del-at">',
+    })
+    + fieldRow({
+      label: 'Run its health check now', id: 'mc-run',
+      meta: '<span id="mc-run-meta"></span>', control: toggle('mc-run'),
+    })
+    + fieldRow({
+      full: true, label: `Channels to add (${n})`,
+      meta: `<p class="cg-picked-why">Every channel carrying it live, healthiest first.</p>${cgPickedHtml(o.channels, () => null, false)}`,
+    })
+    + '</fieldset><div id="mc-notice"></div>';
+  const $ = (sel) => body.querySelector(sel);
+  const target = () => have.find((c) => $('#mc-pick') && String(c.id) === $('#mc-pick').value) || null;
+  const at = wallTimeField($('#mc-del-at'), { note: $('#mc-del-note') });
+  if (o.end) at.set(new Date(`${o.end}Z`));
+  const showErr = (msg) => { $('#mc-error').textContent = msg; $('#mc-error').style.display = msg ? '' : 'none'; };
+  let go = null;
+  const paint = () => {
+    const to = target();
+    const row = (id, on) => { body.querySelector(`[data-frow="${id}"]`).style.display = on ? '' : 'none'; };
+    row('mc-name', !to);
+    row('mc-del', !to);
+    row('mc-del-at', !to && $('#mc-del').checked);
+    $('#mc-run-meta').textContent = to
+      ? 'Checks every channel in it once, now. Its schedule stays as it is.'
+      : 'Checks every channel in it once, now. After that it checks them every night in the maintenance window, which you can change on its page.';
+    $('#mc-notice').innerHTML = to && to.delete_at
+      ? `<div class="notice notice-warn">"${escHtml(to.name)}" is set to be deleted ${escHtml(when(to.delete_at))}, with its health check. Change or clear the date on its page.</div>` : '';
+    if (go) go.textContent = to ? 'Add channels' : 'Make it';
+  };
+  body.addEventListener('change', paint);
+
+  // Resolves to a sentence about the check, whatever came of asking for it: the channels are in.
+  const runNow = (jobId) => jsonFetch(`/api/channel-tests/on-demand/${jobId}/start`, {
+    method: 'POST', body: JSON.stringify({ wait: true, keep_schedule: true }),
+  }).then((res) => (res.waiting ? res.message : 'Its health check is running now.'))
+    .catch((err) => `Its health check did not start: ${err.message}`);
+
+  const save = async (close) => {
+    const to = target();
+    const name = $('#mc-name').value.trim();
+    const body2 = { channel_ids: o.channels.map((c) => c.channel_id), event_id: o.event_id };
+    if (!to) {
+      if (!name) { showErr('Give the channel collection a name.'); return; }
+      body2.name = name;
+      if ($('#mc-del').checked) {
+        const due = at.instant();
+        if (!due) { showErr(`Pick when to delete it, or turn off Delete it and its health check after the ${o.one}.`); return; }
+        if (due.getTime() <= Date.now()) { showErr('That time has already passed. Pick a later one.'); return; }
+        body2.delete_at = due.toISOString();
+      }
+    }
+    const run = $('#mc-run').checked;
+    showErr('');
+    go.disabled = true;
+    try {
+      const res = await jsonFetch(to ? `/api/channel-collections/${to.id}/channels` : '/api/channel-collections',
+        { method: 'POST', body: JSON.stringify(body2) });
+      const did = to ? res : (res.added || {});
+      const url = to ? to.url : res.url;
+      const said = [to ? `${counted(did.added || 0, 'channel')} added to` : 'Made'];
+      const rest = [];
+      if (to && did.already) rest.push(`${counted(did.already, 'channel')} ${did.already === 1 ? 'was' : 'were'} in it already.`);
+      if (did.skipped) rest.push(`${counted(did.skipped, 'channel')} could not be added yet. Try again after the next account sync.`);
+      if (body2.delete_at) rest.push(`It will be deleted ${when(body2.delete_at)}.`);
+      if (run) rest.push(await runNow(to ? to.job_id : res.job_id));
+      close();
+      showToast(`${said[0]} <a href="${escHtml(url)}">${escHtml(res.name)}</a>${to ? '' : ` with ${counted(did.added || 0, 'channel')}`}. ${escHtml(rest.join(' '))}`,
+        { html: true, durationMs: 12000 });
+    } catch (err) {
+      showErr(err.message || 'That did not work.');
+      go.disabled = false;
+    }
+  };
+  const overlay = buildModal({
+    title: 'Make a channel collection', body,
+    footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Make it', class: 'btn btn-primary', onClick: (close) => { save(close); return false; } },
+    ],
   });
+  go = overlay.querySelector('.modal-foot .btn-primary');
+  paint();
 }
 
-function makeGroup(el, e) {
+function makeCollection(el, e) {
   e?.preventDefault?.();
   if (el.dataset.why) { showToast(el.dataset.why, { type: 'warning' }); return; }
-  openMakeGroup(el.dataset.event);
+  openMakeCollection(el.dataset.event);
 }
 
 /* Channel it would use: the game's channel list in a dialog. */
@@ -647,19 +749,19 @@ async function openGameChannels(eventId) {
     body: region,
     footer: [
       { label: 'Close', class: 'btn' },
-      { label: 'Make a channel group...', class: 'btn', onClick: (close) => { close(); openMakeGroup(eventId); return false; } },
+      { label: 'Make a channel collection...', class: 'btn', onClick: (close) => { close(); openMakeCollection(eventId); return false; } },
       // The setup takes the dialog's place, and the list comes back once the check starts.
       { label: 'Run a health check...', class: 'btn btn-primary', onClick: (close) => { close(); openGameCheck(eventId); return false; } },
     ],
     onClose: () => list && list.close(),
   });
   checkBtn = overlay.querySelector('.modal-foot .btn-primary');
-  const groupBtn = overlay.querySelectorAll('.modal-foot .btn')[1];
+  const collBtn = overlay.querySelectorAll('.modal-foot .btn')[1];
   list = gcList(eventId, region, {
     onState: (running, broken = false) => {
-      // Nothing carrying it live is nothing to put in a group: the copies carrying it, which the walk
+      // Nothing carrying it live is nothing to put in a collection: the copies carrying it, which the walk
       // listed here can differ from (dev/changelog/1839), read only as yes or no.
-      groupBtn.disabled = broken || !list.st.data.carrying;
+      collBtn.disabled = broken || !list.st.data.carrying;
       checkBtn.disabled = running || broken || !list.st.data.channels.length;
       checkBtn.textContent = running ? 'Checking...' : 'Run a health check...';
     },

@@ -189,7 +189,7 @@ function schedAgreementLine(p) {
       const serving = schedPayload().serving_name;
       return p.listings_from
         ? `Borrowed from ${p.listings_from}: ${serving}'s guide has nothing here.`
-        : `From ${serving}, the channel this group records from.`;
+        : `From ${serving}, the channel this merged channel records from.`;
     }
   }
   console.error(`guide-schedules: unknown agreement ${p.agreement}`);
@@ -246,7 +246,7 @@ function schedCellTip(ch) {
   return schedTip([
     s.lead ? `${s.epg_id} - in the guide` : `${s.epg_id} - ${v.word}`,
     schedSource(s),
-    s.lead ? `The group's row shows this schedule first: ${p.pinned_name || p.serving_name} leads it.` : v.says,
+    s.lead ? `The merged channel's row shows this schedule first: ${p.pinned_name || p.serving_name} leads it.` : v.says,
     s.lead ? '' : schedCountsLine(s),
     borrow ? `The guide borrows this schedule's listings from ${schedDayTime(borrow)}.` : '',
     s.spellings.length > 1 ? `Also spelled ${s.spellings.slice(1).join(', ')} - one id, since matching ignores case.` : '',
@@ -275,11 +275,11 @@ function schedGuideCellHtml() {
   const lead = p.rows.find(s => s.lead);
   const folded = SCHED.folded;
   const t = schedTip([
-    p.records ? 'What the TV Guide shows for this group'
-      : 'What the TV Guide would show for this group',
+    p.records ? 'What the TV Guide shows for this merged channel'
+      : 'What the TV Guide would show for this merged channel',
     p.records
-      ? `The group's row records from ${p.serving_name}${p.pinned_name ? `, and takes its listings from ${p.pinned_name} first (pinned)` : ''}.`
-      : 'No channel has Recording on, so the group has no guide row and nothing records from it. This is what the row would hold.',
+      ? `The merged channel's row records from ${p.serving_name}${p.pinned_name ? `, and takes its listings from ${p.pinned_name} first (pinned)` : ''}.`
+      : 'No channel has Recording on, so the merged channel has no guide row and nothing records from it. This is what the row would hold.',
     p.borrowed && p.borrowed.length ? `Where its guide ends, the rest is borrowed from ${p.borrowed.join(', ')}.` : '',
     'Every row below is compared against this one.',
     ...(folded.length ? ['', 'The same as the guide, folded into this row:',
@@ -318,7 +318,7 @@ function schedDecorateCell(el, prog, ch) {
 // opening anything (guide.js::programClicked asks first).
 function schedCanRecord() {
   if (schedPayload().records) return true;
-  showToast('Nothing records from this group yet: no channel has Recording on. Turn ' +
+  showToast('Nothing records from this merged channel yet: no channel has Recording on. Turn ' +
     'Recording on for a channel in the Channels list, and its programs can be recorded here.',
   { type: 'info' });
   return false;
@@ -387,7 +387,7 @@ function schedRowExtras(row, ch, totalMin) {
   } else if (s.ends && schedDate(s.ends) < windowEnd) {
     from = schedPx(s.ends);
     text = `No listings after ${schedDayTime(s.ends)}\n${schedSource(s)} holds nothing for ` +
-      `${s.epg_id} past this point.` + (s.lead ? ' The group\'s row borrows from the next channel from here on.' : '');
+      `${s.epg_id} past this point.` + (s.lead ? ' The merged channel\'s row borrows from the next channel from here on.' : '');
   }
   if (from === null || from >= endPx) return;
   const band = document.createElement('div');
@@ -502,10 +502,10 @@ function schedOpenDetails(key) {
   const p = schedPayload();
   if (key === 'guide') {
     const body = (p.records
-      ? `<p>The TV Guide's row for this group records from <strong>${escHtml(p.serving_name)}</strong>` +
+      ? `<p>The TV Guide's row for this merged channel records from <strong>${escHtml(p.serving_name)}</strong>` +
         `${p.pinned_name ? ` and takes its listings from <strong>${escHtml(p.pinned_name)}</strong> first` : ''}, ` +
         'then fills any time those lack from the next channel by rank.</p>'
-      : '<p>No channel in this group has Recording on, so it has no row in the TV Guide and nothing ' +
+      : '<p>No channel in this merged channel has Recording on, so it has no row in the TV Guide and nothing ' +
         'records from it. This row is what the guide would show: the best-ranked channel\'s ' +
         'listings, filled from the next channel by rank.</p>') +
       (p.borrowed && p.borrowed.length
@@ -526,7 +526,7 @@ function schedOpenDetails(key) {
   const badge = s.lead ? '<span class="badge b-sched">In the guide</span>'
     : `<span class="badge ${v.cls}">${escHtml(v.word)}</span>`;
   const body = `<p class="sched-detail-verdict">${badge}${escHtml(s.lead
-    ? 'The group\'s row shows this schedule first.' : v.says)}</p>` +
+    ? 'The merged channel\'s row shows this schedule first.' : v.says)}</p>` +
     `<p class="text-muted">${escHtml(schedSource(s))}${s.spellings.length > 1
       ? ` · also spelled ${escHtml(s.spellings.slice(1).join(', '))}` : ''}</p>` +
     (s.split ? '<p class="text-muted">These channels read the same id as another row but hold different listings.</p>' : '') +

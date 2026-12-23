@@ -128,7 +128,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
     {%- endif %}
     <button type="submit" form="cd-guide-form" class="menu-item tip-plain" data-tip="{{ guide_tip }}">{{ 'Remove from Guide' if channel.in_guide else 'Add to Guide' }}</button>
     <button class="menu-item tip-plain" data-act="screenshot" data-tip="Capture screenshot.&#10;Grabs a single frame from the live stream right now, without a full test. Honors this account's connection limit.">Capture screenshot</button>
-    <button class="menu-item" data-act="add-group">{{ icon('group') }} Add to channel group&hellip;</button>
+    <button class="menu-item" data-act="add-group">{{ icon('group') }} Add to merged channel&hellip;</button>
     <button class="menu-item" data-act="create-check">{{ icon('health-check') }} Create health check for this channel</button>
     <div class="sep"></div>
     {#- Hide is its own verb: not Remove (out of a list) and not Delete (destroys data). All
@@ -212,7 +212,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       guide through a group's row, or both at once (dev/changelog/751). -#}
   {% if guide_via_groups %}
   <span class="badge b-auto tip-plain"
-        data-tip="In the guide through a group.&#10;{{ 'This channel has no guide row of its own, but its' if not channel.in_guide else 'As well as its own row, this channel&#39;s' }} listings reach the TV Guide through {{ 'this group, which has a row of its own' if guide_via_groups | length == 1 else 'these groups, each of which has a row' }}:&#10;{% for g in guide_via_groups %}{{ g.name }}&#10;{% endfor %}">In guide via {{ guide_via_groups[0].name }}{% if guide_via_groups | length > 1 %} +{{ guide_via_groups | length - 1 }}{% endif %}</span>
+        data-tip="In the guide through a merged channel.&#10;{{ 'This channel has no guide row of its own, but its' if not channel.in_guide else 'As well as its own row, this channel&#39;s' }} listings reach the TV Guide through {{ 'this merged channel, which has a row of its own' if guide_via_groups | length == 1 else 'these merged channels, each of which has a row' }}:&#10;{% for g in guide_via_groups %}{{ g.name }}&#10;{% endfor %}">In guide via {{ guide_via_groups[0].name }}{% if guide_via_groups | length > 1 %} +{{ guide_via_groups | length - 1 }}{% endif %}</span>
   {% endif %}
   {#- The provider channel's two states, both named: carried by some account, or by none
       (dev/changelog/2030). -#}
@@ -246,7 +246,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       is not enough, the group's own flag says so. -#}
   {% for g in channel_kind_groups %}
   <a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}" class="mem-chip grp{{ ' grp-guided' if g.in_guide }} tip-plain"
-     data-tip="Channel group &quot;{{ g.name }}&quot;.&#10;{{ 'In the TV Guide: it renders one row, filled by whichever member is serving it, and this channel is one of them.' if g.in_guide else 'Not in the TV Guide - it renders no row. Recordings from it pick its best-scoring member and fail over.' }} Click to open it."><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}{% if g.in_guide %} <span class="mc-mark">{{ icon('ok') }}</span>{% endif %}</a>
+     data-tip="Merged channel &quot;{{ g.name }}&quot;.&#10;{{ 'In the TV Guide: it renders one row, filled by whichever channel is serving it, and this channel is one of them.' if g.in_guide else 'Not in the TV Guide - it renders no row. Recordings from it pick its best-scoring channel and fail over.' }} Click to open it."><span class="mc-glyph">{{ icon('group') }}</span> {{ g.name }}{% if g.in_guide %} <span class="mc-mark">{{ icon('ok') }}</span>{% endif %}</a>
   {% endfor %}
   {% for job in health_checks %}
   <a href="{{ url_for('channels.health_check_detail', job_id=job.id) }}" class="mem-chip chk tip-plain"
@@ -437,7 +437,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
     {% if channel_kind_groups or channel.in_guide %}
     Replacing puts it in this channel's place in {{ (channel_kind_groups | map(attribute='name') | join(', ')) if channel_kind_groups else 'the TV Guide' }}{{ ' and the TV Guide' if channel_kind_groups and channel.in_guide }}, and can bring over its health history and settings.
     {% else %}
-    This channel is in no group and has no guide row of its own, so replacing it brings over only its health history and settings.
+    This channel is in no merged channel and has no guide row of its own, so replacing it brings over only its health history and settings.
     {% endif %}
   </div>
   <div class="rc-actions">
@@ -658,7 +658,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
     <h2>{{ m.icon_tile('kept-off', 'amber') }}Kept off games{% if kept_off.rows %} <span class="cnt">{{ kept_off.rows | length }}</span>{% endif %}</h2>
     <p class="card-note">Answers you gave with Remove on a game or Move on Watching now. While one stands, ChannelBin takes none of those games from this channel, and its listings of them count nowhere.</p>
     {% if kept_off.last %}
-    <p class="card-note">Its score adjustment is -100, set with Try it last everywhere ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Channel groups, games and recordings try it last. <a href="?tab=settings" data-tab-go="settings" data-set-focus="adjust">Change it in Settings</a> to set it back.</p>
+    <p class="card-note">Its score adjustment is -100, set with Try it last everywhere ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Merged channels, games and recordings try it last. <a href="?tab=settings" data-tab-go="settings" data-set-focus="adjust">Change it in Settings</a> to set it back.</p>
     {% endif %}
     {% if kept_off.hidden %}
     <p class="card-note">Hidden with Hide it everywhere ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
@@ -698,13 +698,13 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
     checks it is in, and the two doors (mockup 102, agreed in round 1). -#}
 {%- set card %}
 <section class="card" data-section="inguide" id="cd-inguide">
-  <div class="card-head"><h2>{{ m.icon_tile('group', 'blue') }}In the guide and your groups</h2></div>
+  <div class="card-head"><h2>{{ m.icon_tile('group', 'blue') }}In the guide and your merged channels</h2></div>
   <div class="card-body">
     <p class="card-note cd-first">{% if channel.in_guide and guide_via_groups %}A TV Guide row of its own, and its listings are in the guide through {{ guide_via_groups | map(attribute='name') | join(', ') }} as well.
       {%- elif channel.in_guide and guide_row_via %}A TV Guide row of its own on every account that carries it, drawn as <a href="{{ guide_row_via.url }}">{{ guide_row_via.name }}</a> on {{ guide_row_via.account }}, so programs can be scheduled from it.
       {%- elif channel.in_guide %}A TV Guide row of its own, so programs can be scheduled from it.
       {%- elif guide_via_groups %}No TV Guide row of its own; its listings are in the guide through {{ guide_via_groups | map(attribute='name') | join(', ') }}.
-      {%- else %}Not in the TV Guide: no row of its own and no group that shows it.{% endif %}</p>
+      {%- else %}Not in the TV Guide: no row of its own and no merged channel that shows it.{% endif %}</p>
     {% if channel_kind_groups or health_checks %}
     <div class="cd-chips">
       {% for g in channel_kind_groups %}
@@ -715,12 +715,12 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       {% endfor %}
     </div>
     {% else %}
-    <p class="card-note">In no channel group and no health check.</p>
+    <p class="card-note">In no merged channel and no health check.</p>
     {% endif %}
   </div>
   <div class="card-foot">
     <button type="submit" form="cd-guide-form" class="btn btn-sm tip-plain" data-tip="{{ guide_tip }}">{{ 'Remove from Guide' if channel.in_guide else 'Add to Guide' }}</button>
-    <button type="button" class="btn btn-sm" data-act="add-group">Add to a group&hellip;</button>
+    <button type="button" class="btn btn-sm" data-act="add-group">Add to a merged channel&hellip;</button>
   </div>
 </section>
 {%- endset %}{% set _ = cards.update({'inguide': card}) %}

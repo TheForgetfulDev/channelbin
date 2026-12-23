@@ -102,10 +102,10 @@ class ReadinessCardTests(unittest.TestCase):
         self.assertIn('How to set it up', self.r['rowDetail'], 'a plain click must still open it')
 
     def test_the_summary_row_links_to_where_it_is_set_up(self):
-        self.assertEqual(self.r['capAction'], 'Channel Groups')
+        self.assertEqual(self.r['capAction'], 'Merged channels')
 
     def test_the_opened_row_says_how_to_set_it_up(self):
-        self.assertEqual(self.r['rowAction'], 'Channel Groups')
+        self.assertEqual(self.r['rowAction'], 'Merged channels')
         self.assertIn('How to set it up', self.r['rowDetail'])
         self.assertIn('reconnects to its own channel', self.r['rowDetail'])
 

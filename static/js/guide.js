@@ -1049,7 +1049,7 @@ function syncSearchAll(terms) {
     const what = channel
       ? (words ? `Searching this row's ${WINDOW_DAYS} days for "${words}".` : `Filtering this row's ${WINDOW_DAYS} days.`)
       : group
-        ? (words ? `Searching this group's ${WINDOW_DAYS} days for "${words}".` : 'Filtering this group\'s schedules.')
+        ? (words ? `Searching this merged channel's ${WINDOW_DAYS} days for "${words}".` : 'Filtering this merged channel\'s schedules.')
         : (words ? `Searching the ${channelData.length} rows of your guide for "${words}".`
           : `Filtering the ${channelData.length} rows of your guide.`);
     line.innerHTML = `${icon('search')}<span>${escHtml(what)}</span>` +
@@ -1634,13 +1634,13 @@ function openChannelSheet(ch) {
       : ch.lifecycle_unlisted
         ? sheetLine('Status', `Not in the last sync - ${ch.account_name || 'this account'}'s last sync did not list it.${replacementHint(ch, true)}`)
         : '') +
-    (ch.is_group ? sheetLine('Group', `${counted(ch.member_count || 0, 'channel')}, recording from ${ch.active_channel_name || '-'}`) : '') +
+    (ch.is_group ? sheetLine('Merged channel', `${counted(ch.member_count || 0, 'channel')}, recording from ${ch.active_channel_name || '-'}`) : '') +
     (ch.is_group ? sheetLine('Listings', groupListingsText(ch)) : '');
 
   openSheet({
     title: ch.name,
     body,
-    footer: [{ label: ch.is_group ? 'Open group' : 'Open channel', class: 'btn btn-primary',
+    footer: [{ label: ch.is_group ? 'Open merged channel' : 'Open channel', class: 'btn btn-primary',
       onClick: () => { window.location.href = detailUrl; return false; } }],  // nav-ok: modal button
   });
 }
@@ -1993,8 +1993,8 @@ async function showGroupNote(groupId, token) {
     // The name is the nice-to-have; the warning is the point. Losing the lookup must not
     // cost the user the disclosure that a group records from a member that can change.
     if (token !== _modalOpenToken) return;
-    note.textContent = 'This is a channel group - it will record from its best-ranked '
-      + 'available member, picked just before the recording starts. That member could not '
+    note.textContent = 'This is a merged channel - it will record from its best-ranked '
+      + 'available channel, picked just before the recording starts. That channel could not '
       + 'be looked up just now.';
     note.style.display = '';
     return;
@@ -2003,21 +2003,21 @@ async function showGroupNote(groupId, token) {
   const gname = escHtml(data.group ? data.group.name : '');
   const parts = [];
   if (!data.serving) {
-    parts.push(`Channel group "${gname}" has no recording-enabled member, so nothing `
-      + "would record. Turn Recording on for a member on the group's page.");
+    parts.push(`Merged channel "${gname}" has no recording-enabled channel, so nothing `
+      + "would record. Turn Recording on for a channel on the merged channel's page.");
   } else {
     // One sentence, not two, and no owning account: this sits above every other field in
     // the modal and the longer version ran to six lines at 375px (dev/changelog/1050). The
     // member is still NAMED - which feed you would actually get is the whole reason this
     // notice exists (dev/changelog/904) - and "picked just before the recording starts" is
     // what carries the fact that the answer can still move.
-    parts.push(`Channel group "${gname}" - it will record from its best-ranked available `
-      + `member ("${escHtml(data.serving.name)}"), picked just before the recording starts.`);
+    parts.push(`Merged channel "${gname}" - it will record from its best-ranked available `
+      + `channel ("${escHtml(data.serving.name)}"), picked just before the recording starts.`);
     if (data.format_override) {
       // The lock's zero-survivors override (DESIGN-channel-groups-model.md 15.2). Its
       // other three disclosures all land at or after record start; this is the only one
       // the user sees while not scheduling it is still an option.
-      parts.push(`No member matches the locked ${escHtml(data.locked_format)}, so it will `
+      parts.push(`No channel matches the locked ${escHtml(data.locked_format)}, so it will `
         + 'record off-format.');
     }
   }
@@ -3302,7 +3302,7 @@ function renderGroupBadge(ch) {
   const memberLines = (ch.members || []).map((m, i) =>
     `${i + 1}. ${m.name} (${m.account_name}) - score ${m.effective_score}${m.scored ? '' : ' (untested)'}`);
   badge.dataset.tip = (
-    `Channel group - records from the best of ${counted(ch.member_count || 0, 'channel')}` +
+    `Merged channel - records from the best of ${counted(ch.member_count || 0, 'channel')}` +
     // Each line below is one account's copy, and a channel can be on several.
     `${memberLines.length > (ch.member_count || 0) ? `, through ${counted(memberLines.length, 'account copy', 'account copies')}` : ''}\n` +
     `Active: ${ch.active_channel_name || '-'}` +

@@ -753,8 +753,8 @@ def airing_record_context_api(epg_id):
     if asked_group is not None:
         chosen_group = next((g for g in groups if g.id == asked_group), None)
         if chosen_group is None:
-            return jsonify({'error': 'That showing is not on a member of that channel '
-                                     'group.'}), 400
+            return jsonify({'error': 'That showing is not on a channel of that '
+                                     'merged channel.'}), 400
 
     all_tags = Tag.query.all()
     template, tag_cleanup = effective_filename_naming(cfg, ch, chosen_group)

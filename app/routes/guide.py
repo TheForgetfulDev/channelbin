@@ -819,7 +819,7 @@ def epg_api():
         group = (ChannelGroup.query.options(*member_eager_options(with_accounts=True))
                  .filter_by(id=group_id_param).first())
         if group is None:
-            return jsonify({'error': 'Group not found'}), 404
+            return jsonify({'error': 'Merged channel not found'}), 404
         row_entries, group_records = _one_group_row(group, streak_threshold)
     else:
         row_entries = _guide_row_entries(streak_threshold)

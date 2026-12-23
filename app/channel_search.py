@@ -391,19 +391,19 @@ DIMENSIONS = (
                    'answers for itself.'),
     Dimension('acct', 'Account'),
     Dimension('health', 'Health'),
-    Dimension('group', 'Group', multi=True,
+    Dimension('group', 'Merged channel', multi=True,
               help='A named set of channels carrying the same feed, so a recording can '
-                   'fail over between them. Exclude "Any group" to find every channel '
-                   'that is in no group at all.'),
+                   'fail over between them. Exclude "Any merged channel" to find every channel '
+                   'that is in no merged channel at all.'),
     Dimension('cat', 'Category'),
     Dimension('other', 'Status', multi=True,
               help="Deleted by provider: no longer present in the account's synced feed. "
                    'Excluding it here is the only way this list hides them - nothing hides '
-                   'them from the TV Guide, from groups, or from a recording that '
+                   'them from the TV Guide, from merged channels, or from a recording that '
                    'references them.\n\nIn your guide means every channel whose listings '
                    'can reach your guide, which is more than the channels you added one by '
-                   'one: a channel group appears as a single guide row, so all of its '
-                   'members count too. Has its own guide row and In the guide via a group '
+                   'one: a merged channel appears as a single guide row, so all of its '
+                   'channels count too. Has its own guide row and In the guide via a merged channel '
                    'are its two halves, so you can ask which of the two puts a channel on '
                    'screen - pick both and you are back to In your guide.\n\n'
                    'Duplicated stream URL composes with the Show '
@@ -412,9 +412,9 @@ DIMENSIONS = (
                    'copies are still hidden.\n\n'
                    'Monitored by a health check means something re-checks this channel on a '
                    'schedule, so its resolution and frame rate will not go stale: every '
-                   'participating member of a group that carries its own schedule, plus the '
+                   'participating channel of a merged channel that carries its own schedule, plus the '
                    'one channel the automatic TV Guide check probes for each guide row and '
-                   'for each group that has no schedule of its own. Exclude it to find the '
+                   'for each merged channel that has no schedule of its own. Exclude it to find the '
                    'holes in your monitoring. It is not the same as never tested, which is '
                    'about the past rather than about coverage now.\n\n'
                    'Has a guide source override means you pinned the channel\'s guide to one '
@@ -536,7 +536,7 @@ OTHER_LABELS = {
     OTHER_REPLACED: 'Replaced',
     OTHER_IN_GUIDE: 'In your guide',
     OTHER_GUIDE_OWN_ROW: 'Has its own guide row',
-    OTHER_GUIDE_VIA_GROUP: 'In the guide via a group',
+    OTHER_GUIDE_VIA_GROUP: 'In the guide via a merged channel',
     OTHER_DUP_URL: 'Duplicated stream',
     OTHER_PROVIDER: 'On a provider',
     OTHER_MONITORED: 'Monitored by a health check',
@@ -865,8 +865,8 @@ STANDING_OPTIONS = (
     #
     # Its noun is what came out, named, exactly as every other option's is - "39 folded into
     # groups" when it is turned off, clickable to put them back.
-    StandingOption('showmembers', 'Show group members as their own rows', True,
-                   grain=GRAIN_CHANNELS, noun='folded into groups', hides_when_on=False),
+    StandingOption('showmembers', "Show a merged channel's channels as their own rows", True,
+                   grain=GRAIN_CHANNELS, noun='folded into merged channels', hides_when_on=False),
     # Three that exist only on the airing grain.
     #
     # `showpast` REPLACES the old sync.epg_search_past config key rather than shadowing it
@@ -885,8 +885,8 @@ STANDING_OPTIONS = (
     # What routes/guide.py::guide_search did unconditionally. Carried over as a switchable,
     # disclosed option instead: group members carry near-identical EPG, so without it one
     # program becomes one row per member.
-    StandingOption('grpdedup', 'Collapse channel groups', True, cluster=True,
-                   grain=GRAIN_AIRINGS, noun='group duplicates'),
+    StandingOption('grpdedup', 'Collapse merged channels', True, cluster=True,
+                   grain=GRAIN_AIRINGS, noun='merged channel duplicates'),
 )
 STANDING_BY_KEY = {s.key: s for s in STANDING_OPTIONS}
 #: Keys that were standing options once and are none now. A URL, a bookmark or a stored search
@@ -1344,7 +1344,7 @@ def describe_value(key: str, value: str, *, account_names=None, channel_names=No
     if key == 'other':
         return OTHER_LABELS.get(value, value)
     if key == 'group':
-        return 'Any group' if value == GROUP_ANY else value
+        return 'Any merged channel' if value == GROUP_ANY else value
     if key == 'acct':
         name = (account_names or {}).get(int(value)) if value.isdecimal() else None
         return name or f'#{value}'
@@ -4243,7 +4243,7 @@ def matching_group_rows(state: SearchState, ctx: SearchContext | None = None) ->
     own answer (matching_groups() through group_member_preds()), so a category holds the groups
     Search Channels shows for its search. One query."""
     if state.grain != GRAIN_CHANNELS:
-        raise SearchStateError('only a channel search has channel groups to list')
+        raise SearchStateError('only a channel search has merged channels to list')
     ctx = ctx or SearchContext.build()
     narrowing = text_predicates(state, ctx) + dimension_predicates(state, ctx)
     return [(g.id, g.name) for g in matching_groups(state, ctx, group_member_preds(state, ctx, narrowing))]

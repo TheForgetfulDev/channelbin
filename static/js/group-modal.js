@@ -98,7 +98,7 @@ function groupAddedCounts(data, asked) {
   const added = Array.isArray(data.added) ? data.added.length : asked;
   const already = Array.isArray(data.already) ? data.already.length : 0;
   const note = already
-    ? ` ${already === 1 ? '1 was' : `${already} were`} already in the group, as the same channel on this or another IPTV account.`
+    ? ` ${already === 1 ? '1 was' : `${already} were`} already in the merged channel, as the same channel on this or another IPTV account.`
     : '';
   return { added, already, note };
 }
@@ -117,9 +117,9 @@ function groupWarningsHtml(data, forceId, dedupId) {
     const untested = (data.format_mismatch.untested || []).map((c) => escHtml(c.channel_name)).join(', ');
     html += '<div style="margin-bottom:0.5rem;">' +
       `<strong style="color:var(--warn);">${icon('warning')} Mixed resolution / frame rate</strong><br>` +
-      '<span class="text-muted small">These feeds are not all the same format. This group ' +
-      'records, so its group format decides which members may be picked - the ones that do ' +
-      'not match stay in the group, stay switched on, and are skipped until they match ' +
+      '<span class="text-muted small">These feeds are not all the same format. This merged channel ' +
+      'records, so its format decides which channels may be picked - the ones that do ' +
+      'not match stay in the merged channel, stay switched on, and are skipped until they match ' +
       'again. Within one recording, failover sticks to the format it started on.</span>' +
       `<ul class="small" style="margin:0.35rem 0 0; padding-left:1.25rem;">${fmtList}</ul>` +
       (untested ? '<div class="text-muted small" style="margin-top:0.35rem;">' +
@@ -130,7 +130,7 @@ function groupWarningsHtml(data, forceId, dedupId) {
     const names = data.unverified_format.map((c) => escHtml(c.channel_name)).join(', ');
     html += `<div style="margin-bottom:0.5rem;"><strong style="color:var(--warn);">${icon('warning')} Format not verified</strong><br>
       <span style="font-size:12px; color:var(--text-muted);">${names} - no health data yet, so we can't
-      confirm the resolution/frame rate matches this group. Run a health check to verify; if it later
+      confirm the resolution/frame rate matches this merged channel. Run a health check to verify; if it later
       proves different, you'll be warned to remove it.</span></div>`;
   }
   if (data.duplicate_warning) {
@@ -143,7 +143,7 @@ function groupWarningsHtml(data, forceId, dedupId) {
     // for each other.
     const viaProvider = (data.dup_groups || []).some((g) => g.provider);
     const brought = viaProvider
-      ? ' The group already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. The group holds a channel once, whichever account\'s row you add, so they join as that one channel.'
+      ? ' The merged channel already uses a channel\'s copy on your other accounts when its own account cannot carry it, so the extra rows are not needed as backups. It holds a channel once, whichever account\'s row you add, so they join as that one channel.'
       : '';
     html += `<div style="margin-bottom:0.5rem;"><strong style="color:var(--warn);">${icon('warning')} ${extras} duplicate channel${extras === 1 ? '' : 's'}</strong>
       <span class="small text-muted">${escHtml(reason)}.${escHtml(brought)}</span></div>`;
@@ -184,11 +184,11 @@ function openGroupModal(opts) {
   const modeHtml = fixedGroup ? '' : `
     <div class="ext-scope-label" style="display:flex; flex-direction:column; gap:0.25rem; margin-bottom:0.75rem;">
       <label style="display:flex; align-items:center; gap:0.4rem;">
-        <input type="radio" name="group-mode" value="new" checked> Create new group
+        <input type="radio" name="group-mode" value="new" checked> Create a new merged channel
       </label>
       <label style="display:flex; align-items:center; gap:0.4rem;">
         <input type="radio" name="group-mode" value="existing" id="group-mode-existing" disabled>
-        Add to existing group
+        Add to an existing merged channel
         <select id="group-existing-select" class="form-control" style="max-width:220px; display:inline-block;" disabled></select>
       </label>
     </div>`;
@@ -204,7 +204,7 @@ function openGroupModal(opts) {
     ${modeHtml}
     ${fixedGroup ? '' : `
     <div class="form-group" id="group-name-wrap">
-      <label style="font-size:12px; margin-bottom:2px; display:block;">Group Name</label>
+      <label style="font-size:12px; margin-bottom:2px; display:block;">Name</label>
       <input type="text" id="group-name-input" class="form-control" value="${escHtml(prefillName())}" maxlength="255">
     </div>`}
     <div class="modal-loading" id="group-suggest-loading" style="display:none" role="status" aria-live="polite">
@@ -224,11 +224,11 @@ function openGroupModal(opts) {
   let submitBtn = null;
 
   const modal = buildModal({
-    title: fixedGroup ? `Add Channels - ${fixedGroup.name}` : 'Group Channels',
+    title: fixedGroup ? `Add Channels - ${fixedGroup.name}` : 'Merge channels',
     body,
     footer: [
       { label: 'Cancel', class: 'btn' },
-      { label: fixedGroup ? 'Add Channels' : 'Create Group', class: 'btn btn-primary',
+      { label: fixedGroup ? 'Add Channels' : 'Create merged channel', class: 'btn btn-primary',
         onClick: () => { submit(false); return false; } },
     ],
   });
@@ -255,7 +255,7 @@ function openGroupModal(opts) {
       r.addEventListener('change', () => {
         const isNew = body.querySelector('input[name="group-mode"]:checked').value === 'new';
         document.getElementById('group-name-wrap').style.display = isNew ? '' : 'none';
-        submitBtn.textContent = isNew ? 'Create Group' : 'Add to Group';
+        submitBtn.textContent = isNew ? 'Create merged channel' : 'Add to merged channel';
       });
     });
   }
@@ -307,7 +307,7 @@ function openGroupModal(opts) {
            are an offer on top of a modal that already holds its selection and its name
            field, and "we found nothing extra" is not news there. */
         settleSuggest(fixedGroup
-          ? `Nothing else looks like a member of "${fixedGroup.name}" - no other channel `
+          ? `Nothing else looks like a channel of "${fixedGroup.name}" - no other channel `
             + 'matched it by EPG ID or by name.'
           : null, false);
         return;
@@ -332,8 +332,8 @@ function openGroupModal(opts) {
       const rowsHtml = results.map(r => {
         const curGroups = r.current_groups || [];
         const groupNote = curGroups.length === 1
-          ? `in group "${escHtml(curGroups[0])}"`
-          : (curGroups.length > 1 ? `in ${curGroups.length} groups (${curGroups.map(escHtml).join(', ')})` : '');
+          ? `in the merged channel "${escHtml(curGroups[0])}"`
+          : (curGroups.length > 1 ? `in ${curGroups.length} merged channels (${curGroups.map(escHtml).join(', ')})` : '');
         const meta = [escHtml(r.account_name), reasonLabel[r.reason] || r.reason]
           .concat(groupNote ? [groupNote] : [])
           .concat(r.in_guide ? ['in guide'] : [])
@@ -372,14 +372,14 @@ function openGroupModal(opts) {
       // seed itself is untested, no candidate can be confirmed - say so once for the list.
       document.getElementById('group-suggest-note').innerHTML = data.seed_format_known
         ? `Matched by EPG ID / name; <strong>${icon('ok')} same format</strong> is confirmed against this
-           channel's ${escHtml(data.seed_format)} health data so grouped feeds stay one format for
+           channel's ${escHtml(data.seed_format)} health data so merged feeds stay one format for
            clean failover. <strong>${icon('warning')} unverified</strong> feeds have no health data yet.`
         : `Matched by EPG ID / name. This channel has no health data, so resolution/frame-rate
-           couldn't be confirmed for any suggestion - run a health check to verify before grouping.`;
+           couldn't be confirmed for any suggestion - run a health check to verify before merging.`;
       if (data.different_count) {
         const excl = document.getElementById('group-suggest-excluded');
         excl.textContent = `${counted(data.different_count, 'channel')} with a different resolution or frame rate. `
-          + 'You can still add one: a recording only uses the channels that match the format the group records in.';
+          + 'You can still add one: a recording only uses the channels that match the format the merged channel records in.';
         excl.style.display = '';
       }
       settleSuggest(null, true);
@@ -415,12 +415,12 @@ function openGroupModal(opts) {
       body2 = { channel_ids: channelIds, force };
     } else if (mode === 'existing') {
       const gid = document.getElementById('group-existing-select').value;
-      if (!gid) { showErr('Pick a group to add to.'); return; }
+      if (!gid) { showErr('Pick a merged channel to add to.'); return; }
       url = `/api/channel-groups/${gid}/members`;
       body2 = { channel_ids: channelIds, force };
     } else {
       const name = document.getElementById('group-name-input').value.trim();
-      if (!name) { showErr('Group name is required.'); return; }
+      if (!name) { showErr('Merged channel name is required.'); return; }
       url = '/api/channel-groups';
       body2 = { name, channel_ids: channelIds, force };
     }
@@ -434,7 +434,7 @@ function openGroupModal(opts) {
         const did = groupAddedCounts(data, channelIds.length);
         showToast(fixedGroup || mode === 'existing'
           ? `Added ${counted(did.added, 'channel')} to "${data.group_name}".${did.note}`
-          : `Group "${data.group_name}" created.`);
+          : `Merged channel "${data.group_name}" created.`);
         onDone();
         return;
       }
@@ -465,7 +465,7 @@ function openGroupModal(opts) {
           showTransfer: false,
           submitLabel: 'Keep Selected',
           introHtml: 'The channels you don\'t keep are dropped from <strong>this selection</strong> ' +
-                     'before the group is created. Nothing is deleted or changed until you submit.',
+                     'before the merged channel is created. Nothing is deleted or changed until you submit.',
           onSubmit: (removals) => {
             // "Remove" here means excluded from the group selection only.
             const losers = new Set(removals.map(r => r.channel_id));

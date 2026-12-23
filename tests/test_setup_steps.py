@@ -352,7 +352,7 @@ class OptionalStepTests(_Case):
         db.session.commit()
         step = self.by_id(self.page())['group']
         self.assertEqual(step['status'], setup_steps.DONE)
-        self.assertIn('1 channel group', step['state'])
+        self.assertIn('1 merged channel', step['state'])
 
     def test_an_example_group_is_not_a_group_of_your_own(self):
         """BUGS.md 2026-10-26: "1 channel group of your own" for the example Bloomberg group."""
@@ -362,8 +362,8 @@ class OptionalStepTests(_Case):
         db.session.commit()
         step = self.by_id(self.page())['group']
         self.assertEqual(step['status'], setup_steps.TODO)
-        self.assertIn('No channel group of your own yet', step['state'])
-        self.assertIn('The example group "Bloomberg TV (example)" shows what one is', step['state'])
+        self.assertIn('No merged channel of your own yet', step['state'])
+        self.assertIn('The example merged channel "Bloomberg TV (example)" shows what one is', step['state'])
 
     def test_a_check_on_an_example_channel_is_named_but_does_not_finish_the_step(self):
         """The examples run a health check of their own (dev/changelog/1288)."""

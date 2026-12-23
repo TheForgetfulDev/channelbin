@@ -85,7 +85,7 @@ STEP_LABELS = {
     STEP_ACCOUNT: 'Add the example account',
     STEP_SYNC: "Sync M3UPT's channels and program listings",
     STEP_GUIDE: f'Add {len(GUIDE_CHANNELS)} channels to the TV Guide',
-    STEP_GROUP: 'Make an example channel group',
+    STEP_GROUP: 'Make an example merged channel',
     STEP_TEST: f'Run a health check on {TEST_CHANNEL}',
 }
 
@@ -341,14 +341,14 @@ def _wait_for_sync(account_id) -> tuple[bool, str | None]:
         if time.monotonic() >= deadline:
             return False, ('The first sync was still running after '
                            f'{SYNC_WAIT_SECONDS // 60} minutes, so the guide channels, the '
-                           'group and the health check were not set up.')
+                           'merged channel and the health check were not set up.')
         time.sleep(_SYNC_POLL_SECONDS)
     if account.status == ACCOUNT_STATUS_OK and account.last_sync_at is not None:
         return True, None
     reason = (account.last_error or '').strip().splitlines()
     return False, ('The first sync of the example account did not succeed'
                    + (f': {reason[0]}' if reason else '.')
-                   + ' So the guide channels, the group and the health check were not set '
+                   + ' So the guide channels, the merged channel and the health check were not set '
                      'up. Delete the examples and try again later.')
 
 
@@ -409,12 +409,12 @@ def _place(account_id, problems) -> tuple[int, str] | None:
         _set(STEP_GROUP, STEP_DONE, f'Made "{GROUP_NAME}": two Bloomberg TV feeds that share '
                                     'one program listing.')
     elif not any(n in missing for n in GROUP_CHANNELS):
-        why = (f'A channel group named "{GROUP_NAME}" already exists, so the example group was '
+        why = (f'A merged channel named "{GROUP_NAME}" already exists, so the example merged channel was '
                'not made.')
         problems.append(why)
         _set(STEP_GROUP, STEP_PROBLEM, why)
     else:
-        why = 'The example channel group was not made, since it needs both Bloomberg TV feeds.'
+        why = 'The example merged channel was not made, since it needs both Bloomberg TV feeds.'
         # The list carrying none of the channels is already named above.
         if len(missing) < len(GUIDE_CHANNELS + GROUP_CHANNELS):
             problems.append(why)
@@ -484,7 +484,7 @@ def progress() -> dict | None:
                                url_for('accounts.account_detail', account_id=account_id))
         links[STEP_SYNC] = ('View the channels', account_channels_url(account_id))
     if refs.get('group_id') and db.session.get(ChannelGroup, refs['group_id']) is not None:
-        links[STEP_GROUP] = ('View the group',
+        links[STEP_GROUP] = ('View the merged channel',
                              url_for('channel_groups.group_detail', group_id=refs['group_id']))
     if (refs.get('test_id') and refs.get('test_channel_id')
             and db.session.get(Channel, refs['test_channel_id']) is not None):
@@ -641,12 +641,12 @@ def plan() -> dict:
             lines.append(f'{counted(tests, "health check result")} on example channels, '
                          'including any you ran yourself.')
     for g in dissolve:
-        lines.append(f'The channel group "{g.name}".')
+        lines.append(f'The merged channel "{g.name}".')
     for g in keep:
         lines.append(f'"{g.name}" stays, because you added a channel of your own to it. It '
                      'loses its example channels and is no longer marked as an example.')
     for g in touched:
-        lines.append(f'Your group "{g.name}" keeps its own channels and loses the example '
+        lines.append(f'Your merged channel "{g.name}" keeps its own channels and loses the example '
                      'ones.')
     if account_ids:
         lines.append('Recordings you made from example channels stay where they are.')
@@ -725,7 +725,7 @@ def keep() -> tuple[bool, str]:
             g.is_example = False
             db.session.add(ChannelGroupEvent(
                 group_id=g.id, event_type=GROUP_EXAMPLE_KEPT,
-                detail='Kept with Keep the examples. It is an ordinary channel group '
+                detail='Kept with Keep the examples. It is an ordinary merged channel '
                        'now, and Delete the examples no longer touches it.'))
         db.session.commit()
         return [a.name for a in accounts], [g.name for g in groups]
@@ -733,7 +733,7 @@ def keep() -> tuple[bool, str]:
     accounts, groups = _keep_and_commit()
     if not accounts and not groups:
         return False, 'There are no example channels to keep.'
-    log.info('Example channels: kept as the user\'s own - accounts %s, groups %s',
+    log.info('Example channels: kept as the user\'s own - accounts %s, merged channels %s',
              join_labels(accounts) or 'none', join_labels(groups) or 'none')
     return True, ('The example channels are yours now. Delete the examples no longer applies '
-                  'to them; rename or delete them like any other account or channel group.')
+                  'to them; rename or delete them like any other account or merged channel.')

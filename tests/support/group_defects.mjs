@@ -113,6 +113,40 @@ try {
   };
   out.formats_ok = await flow({ body: { success: true, formats: { 1: { resolution: '1920x1080', fps: 60 } } } });
   out.formats_failed = await flow({ status: 500, body: { error: 'boom' } });
+
+  // The whole flow for a new one, its intro first, then the last screen for each thing the
+  // health check screen can have done (that screen is stood in for: it is check-modal.js's).
+  const made = async (formatsAnswer, action, data) => {
+    const p = boot(SHELL, ['util.js', 'group-modal.js', 'group-create-flow.js'], (url) => {
+      if (url.includes('/api/channel-tests/formats')) return formatsAnswer;
+      if (url.endsWith('/api/channel-groups')) return { body: { groups: [] } };
+      return null;
+    });
+    let check = null;
+    p.w.openCreateCheckModal = (o) => { check = o; return null; };
+    let finished = 0;
+    p.w.openGroupCreateFlow({
+      channels: [{ channel_id: 1, channel_name: 'Alpha' }, { channel_id: 2, channel_name: 'Bravo' }],
+      introSeenVersion: 1, checkOpts: {}, groupDetailUrlBase: '/channel-groups/', onDone: () => { finished += 1; },
+    });
+    await settle();
+    const intro = p.dialog();
+    p.press('Continue');
+    await settle();
+    const name = p.dialog();
+    p.d.querySelector('#cg-name').value = 'Alpha feeds';
+    p.d.querySelector('#cg-name').dispatchEvent(new p.w.Event('input', { bubbles: true }));
+    p.press('Continue');
+    await settle();
+    check.onCreated(action, { group_id: 40, group_name: 'Alpha feeds', channel_count: 2, ...data });
+    await settle();
+    const last = p.dialog();
+    const link = p.d.querySelector('.modal-panel .notice-ok a')?.getAttribute('href') || null;
+    return { intro, name, last, link, errors: p.errors };
+  };
+  const KNOWN = { body: { success: true, formats: { 1: { resolution: '1920x1080', fps: 60 } } } };
+  out.made_running = await made(KNOWN, 'start', {});
+  out.made_unmeasured = await made({ body: { success: true, formats: {} } }, 'queue', {});
 } catch (e) {
   out.threw = `threw: ${e.stack || e.message}`;
 }

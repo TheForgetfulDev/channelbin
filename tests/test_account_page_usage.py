@@ -193,8 +193,8 @@ class ContentCardTests(_StatsCase):
         cur = account_stats.current_stats([acc.id], load_config())[acc.id]
         html = self.get(f'/accounts/{acc.id}')
         content, health = _card(html, 'content'), _card(html, 'health')
-        self.assertEqual(_text(_srow(content, 'In your groups')), str(cur['in_group']))
-        self.assertEqual(_text(_srow(content, 'Recording in groups')), str(cur['recording_memberships']))
+        self.assertEqual(_text(_srow(content, 'In your merged channels')), str(cur['in_group']))
+        self.assertEqual(_text(_srow(content, 'Recording in merged channels')), str(cur['recording_memberships']))
         self.assertEqual(_text(_srow(content, 'Guide rows it can feed')),
                          f"{cur['guide_rows_fed']} of {cur['guide_rows_total']}")
         # Health has a card of its own on Overview (dev/changelog/2075).
@@ -214,7 +214,7 @@ class ContentCardTests(_StatsCase):
         seed.make_group(name='G', members=[ch])
         db.session.commit()
         html = self.get(f'/accounts/{acc.id}')
-        group_row = _srow(_card(html, 'content'), 'In your groups')
+        group_row = _srow(_card(html, 'content'), 'In your merged channels')
         self.assertIn('f.group=__any__', group_row)
         self.assertIn(f'f.acct={acc.id}', group_row)
         self.assertNotIn('<a ', _srow(_card(html, 'health'), 'Failing right now'))
@@ -227,7 +227,7 @@ class ContentCardTests(_StatsCase):
         content, health = _card(html, 'content'), _card(html, 'health')
         self.assertIn('Not tested yet', health)
         self.assertIn('text-faint">-', _srow(health, 'Average health score'))
-        for label in ('In your groups', 'Recording in groups', 'Failing right now'):
+        for label in ('In your merged channels', 'Recording in merged channels', 'Failing right now'):
             row = _srow(health if label == 'Failing right now' else content, label)
             self.assertIn('text-faint">0', row, label)
             self.assertNotIn('<a ', row, label)

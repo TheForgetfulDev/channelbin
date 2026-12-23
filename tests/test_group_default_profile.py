@@ -157,7 +157,7 @@ class ProfileDeleteTests(_Fixture):
     def test_profiles_page_counts_groups(self):
         self._set(self.gp_id)
         html = self.client.get('/profiles').get_data(as_text=True)
-        self.assertIn('1 group', html)
+        self.assertIn('1 merged channel', html)
 
 
 if __name__ == '__main__':

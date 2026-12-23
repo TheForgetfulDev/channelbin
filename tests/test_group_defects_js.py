@@ -139,5 +139,29 @@ class CreateFlowFormatsTests(_Base, unittest.TestCase):
         self.assertNotIn('never health checked', o['notice'])
 
 
+class CreateFlowScreensTests(_Base, unittest.TestCase):
+    """Search's Merge into one channel, start to end (dev/changelog/2266)."""
+
+    def test_the_intro_is_shown_again_and_sends_a_set_to_test_elsewhere(self):
+        o = self.obs['made_running']
+        self.assertEqual(o['errors'], [])
+        self.assertEqual(o['intro']['title'], 'New merged channel')
+        self.assertIn('several copies of one channel', o['intro']['body'])
+        self.assertIn('use Add to a channel collection instead', o['intro']['body'])
+        self.assertNotIn('Test these channels', o['intro']['body'])
+
+    def test_the_last_screen_offers_the_tv_guide_once_it_exists(self):
+        o = self.obs['made_running']
+        self.assertIn('Alpha feeds was made from 2 channels. Its health check is running now.', o['last']['body'])
+        self.assertEqual(o['last']['buttons'], ['Not now', 'Set it up for the TV Guide'])
+        self.assertEqual(o['link'], '/channel-groups/40')
+        self.assertNotIn('None of these channels has been checked', o['last']['body'])
+
+    def test_with_nothing_measured_it_says_to_wait_for_the_first_check(self):
+        body = self.obs['made_unmeasured']['last']['body']
+        self.assertIn('None of these channels has been checked yet', body)
+        self.assertIn('Its health check has no schedule', body)
+
+
 if __name__ == '__main__':
     unittest.main()

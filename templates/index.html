@@ -61,7 +61,7 @@
 
 <section class="card band-list rec-card">
   <div class="toolbar list-bar">
-    <input class="search" id="rec-search" placeholder="Find a recording, channel or group" aria-label="Find a recording, channel or group">
+    <input class="search" id="rec-search" placeholder="Find a recording, channel or merged channel" aria-label="Find a recording, channel or merged channel">
     <div class="chips" id="filter-chips">
       <div class="menu-wrap">
         <button class="chip chip-add" data-menu>{{ icon('add') }} Filter</button>
@@ -139,7 +139,7 @@
           <div class="row-name">{{ r.name }}</div>
           <div class="row-sub pc-desk">
             {%- if ch %}<a class="row-link{% if ch.tip %} tip-plain{% endif %}" href="{{ ch.url }}"{% if ch.tip %} data-tip="{{ ch.tip }}"{% endif %}>{{ logo_tile(ch.logo_url, ch.initials, 'xs') }}{{ ch.label }}</a>{% endif %}
-            {%- if r.is_group %}{% if ch %} · {% endif %}group <a class="row-link" href="{{ r.pill.url }}">{{ r.pill.label }}</a>{% endif %}
+            {%- if r.is_group %}{% if ch %} · {% endif %}merged channel <a class="row-link" href="{{ r.pill.url }}">{{ r.pill.label }}</a>{% endif %}
             {%- if r.rule_name %}{% if ch or r.is_group %} · {% endif %}rule <a class="row-link" href="{{ url_for('auto_rules.rule_page', rule_id=r.rule_id) }}">{{ r.rule_name }}</a>{% endif %}
             {%- if not ch and not r.is_group and not r.rule_name %}<span class="muted">Channel not recorded</span>{% endif -%}
           </div>

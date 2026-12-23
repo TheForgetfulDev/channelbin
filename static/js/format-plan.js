@@ -79,15 +79,15 @@ function formatPlanCounts(entry) {
    group records is a fact about its members (one has Recording on), never a strategy
    value (dev/changelog/1077). */
 const GROUP_FORMAT_STRATEGIES = [
-  ['highest_score', "Healthiest member's format",
-   'No format is pinned. Whichever member is healthiest serves the group, and the group ' +
-   'format follows it.'],
+  ['highest_score', "Healthiest channel's format",
+   'No format is pinned. Whichever channel is healthiest serves it, and the format ' +
+   'follows.'],
   ['highest_bitrate', 'Highest bitrate',
-   'Locks to the format whose healthy members carry the highest median bitrate.'],
+   'Locks to the format whose healthy channels carry the highest median bitrate.'],
   ['highest_resolution', 'Highest resolution',
-   'Locks to the format with the largest picture among healthy members.'],
-  ['most_channels', 'Most members',
-   'Locks to the format that leaves the most healthy members eligible, with the higher ' +
+   'Locks to the format with the largest picture among healthy channels.'],
+  ['most_channels', 'Most channels',
+   'Locks to the format that leaves the most healthy channels eligible, with the higher ' +
    'resolution breaking a tie.'],
   ['balanced', 'Balanced',
    'The highest-bitrate format among those holding at least 60% as many healthy channels ' +
@@ -95,7 +95,7 @@ const GROUP_FORMAT_STRATEGIES = [
   ['manual', 'Pinned format',
    'You pin the format. Nothing moves it, and a health check never overrides it.'],
   ['unmanaged', 'No format management',
-   'Records from whichever member ranks best, whatever its format. Members may differ in ' +
+   'Records from whichever channel ranks best, whatever its format. Channels may differ in ' +
    'resolution or frame rate; a recording keeps the format it starts on.'],
 ];
 
@@ -175,10 +175,10 @@ function formatPlanSummary(plan, strategy, pin, derived, memberCount, measuredCo
   const narrowed = !!(plan && plan.rank_total != null && plan.rank_total !== plan.total);
   const total = narrowed ? plan.rank_total : (memberCount || 0);
   const measured = narrowed ? plan.rank_measured : measuredCount;
-  // Pluralized on the head noun, not on the tail: "member set to records" is what
+  // Pluralized on the head noun, not on the tail: "channel set to records" is what
   // appending an s to the whole phrase produces.
-  const members = (n) => (narrowed ? `member${n === 1 ? '' : 's'} set to record`
-                                   : `member${n === 1 ? '' : 's'}`);
+  const members = (n) => (narrowed ? `channel${n === 1 ? '' : 's'} set to record`
+                                   : `channel${n === 1 ? '' : 's'}`);
   if (strategy === 'unmanaged') {
     return `No format is enforced, so all ${total} ${members(total)} stay eligible ` +
       'whatever they measure. A failover between two formats produces one file whose format ' +
@@ -187,7 +187,7 @@ function formatPlanSummary(plan, strategy, pin, derived, memberCount, measuredCo
   const entry = formatPlanEntry(plan, strategy, pin, derived);
   if (!entry || !entry.key) {
     if (strategy === 'manual') {
-      return 'No format has been measured on this group yet, so there is nothing to pin. Run a ' +
+      return 'No format has been measured on this merged channel yet, so there is nothing to pin. Run a ' +
         'health check first, or choose a strategy that follows the data.';
     }
     // The server names the specific reason - no healthy formats, none the group records
@@ -195,7 +195,7 @@ function formatPlanSummary(plan, strategy, pin, derived, memberCount, measuredCo
     // to fix. Restating one sentence for all three here would throw that away.
     return (plan && plan.strategies && plan.strategies[strategy]
       && plan.strategies[strategy].rationale)
-      || 'No format has enough healthy channels to build a group on.';
+      || 'No format has enough healthy channels to build a merged channel on.';
   }
   // The matching count from the same population `total` counts, or the two halves of the
   // sentence describe different groups.
@@ -204,8 +204,8 @@ function formatPlanSummary(plan, strategy, pin, derived, memberCount, measuredCo
   const head = `Records from ${matched} of ${total} ${members(total)}.`;
   if (nonMatch <= 0) return head;
   if (measured == null) {
-    return `${head} The others are skipped when a recording picks a member only where ` +
-      'their measured format differs - a member that has never been tested stays ' +
+    return `${head} The others are skipped when a recording picks a channel only where ` +
+      'their measured format differs - a channel that has never been tested stays ' +
       'eligible. Nothing is turned off.';
   }
   // Split the remainder into the two groups it is actually made of. They behave
@@ -215,7 +215,7 @@ function formatPlanSummary(plan, strategy, pin, derived, memberCount, measuredCo
   const parts = [];
   if (skipped > 0) {
     parts.push(`${skipped} measure${skipped === 1 ? 's' : ''} a different format and ` +
-      `${skipped === 1 ? 'is' : 'are'} skipped when a recording picks a member`);
+      `${skipped === 1 ? 'is' : 'are'} skipped when a recording picks a channel`);
   }
   if (untested > 0) {
     parts.push(`${untested} ${untested === 1 ? 'has' : 'have'} never been tested and ` +
@@ -269,7 +269,7 @@ function formatPlanTable(plan, strategy, pin, derived) {
       const cls = [isWinner ? 'fp-winner' : '', noCandidates ? 'fp-unrankable' : '']
         .filter(Boolean).join(' ');
       const recording = noCandidates
-        ? '<span data-tip="No member the group records from measures this format, so it ' +
+        ? '<span data-tip="No channel the merged channel records from measures this format, so it ' +
           'cannot be chosen.">0</span>'
         : String(b.rank_count);
       return `<tr${cls ? ` class="${cls}"` : ''}><td>${label}</td><td>${b.count}</td>` +

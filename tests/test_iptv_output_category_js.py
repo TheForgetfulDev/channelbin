@@ -243,8 +243,8 @@ class SearchedCategoryScriptTests(unittest.TestCase):
         self.assertFalse(self.obs['has_check_card'])
         self.assertTrue(self.obs['has_source_card'] and self.obs['has_bar_card'])
         self.assertEqual(self.obs['switches'], [True, True])
-        self.assertNotIn('Channel group', self.obs['name_cells'][0])
-        self.assertIn('Channel group', self.obs['name_cells'][1], 'a group says so under its name')
+        self.assertNotIn('Merged channel', self.obs['name_cells'][0])
+        self.assertIn('Merged channel', self.obs['name_cells'][1], 'a merged channel says so under its name')
 
     def test_each_row_can_be_turned_off_and_previewed(self):
         for menu in self.obs['menus']:
@@ -254,7 +254,7 @@ class SearchedCategoryScriptTests(unittest.TestCase):
         """dev/docs/BUGS.md 2026-12-04: a channel group's card said what it is twice."""
         self.assertEqual(self.obs['phone_cards'], ['Drama', 'HBO'])
         self.assertEqual(self.obs['phone_group_says'], [0, 1])
-        self.assertIn('Channel group', self.obs['phone_lines'][1])
+        self.assertIn('Merged channel', self.obs['phone_lines'][1])
         self.assertIn('Turn off for players', self.obs['phone_menus'][1])
 
     def test_a_refresh_that_left_before_a_change_never_draws_over_it(self):

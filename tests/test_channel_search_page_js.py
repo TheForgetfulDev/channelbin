@@ -653,7 +653,7 @@ class PhoneMarksTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['card_word_chips'], 0)
 
     def test_an_airing_card_marks_its_group_first_and_says_its_recording_in_words(self):
-        self.assertEqual(self.obs['acard_marks'][:2], ['Group', '1080p'])
+        self.assertEqual(self.obs['acard_marks'][:2], ['Merged channel', '1080p'])
         self.assertEqual(self.obs['acard_words'], ['Scheduled'])
 
     def test_a_programs_cards_channel_row_draws_every_mark(self):
@@ -2745,7 +2745,7 @@ class TuckedColumnsTests(_PageJs, unittest.TestCase):
         Description go, When, Health and Channel stay, and the Record button is still on
         every row."""
         head = self.obs['narrow_head']
-        self.assertNotIn('Groups', head)
+        self.assertNotIn('Merged channels', head)
         self.assertNotIn('Description', head)
         for kept in ('Program', 'When', 'Health', 'Channel'):
             self.assertIn(kept, head, head)
@@ -2758,7 +2758,7 @@ class TuckedColumnsTests(_PageJs, unittest.TestCase):
 
     def test_the_button_and_the_picker_say_which_are_tucked(self):
         self.assertEqual(self.obs['narrow_btn']['text'], 'Columns 2 tucked')
-        self.assertIn('Groups, Description', self.obs['narrow_btn']['tip'])
+        self.assertIn('Merged channels, Description', self.obs['narrow_btn']['tip'])
         picker = {p['col']: p for p in self.obs['narrow_picker']}
         for key in ('desc', 'groups'):
             self.assertTrue(picker[key]['checked'], 'a tucked column is still on')

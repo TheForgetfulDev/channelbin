@@ -254,7 +254,7 @@ def _test_step(latest, latest_example, account_done, now):
         state = 'No channel has been checked yet.'
     return _step('test', title, TODO, state,
                  link=_link('Search', 'channels.channel_browser'),
-                 more=[_link('Channel Groups', 'channel_groups.groups_page')],
+                 more=[_link('Merged channels', 'channel_groups.groups_page')],
                  body="A health check plays a channel briefly and measures it. Use Test now on "
                       "any channel's page.")
 
@@ -262,21 +262,21 @@ def _test_step(latest, latest_example, account_done, now):
 def _group_step(groups, example_groups, account_done):
     """Done by a group of the user's own: never the automatic TV Guide health check, and
     never an example group, which `example_groups` names instead."""
-    title = 'Group channels that show the same thing'
+    title = 'Merge channels that show the same thing'
     if groups:
         return _step('group', title, DONE,
-                     f'{groups} channel {plural(groups, "group")} of your own.',
-                     link=_link('Channel Groups', 'channel_groups.groups_page'))
+                     f'{groups} merged {plural(groups, "channel")} of your own.',
+                     link=_link('Merged channels', 'channel_groups.groups_page'))
     if not account_done:
         return _step('group', title, BLOCKED, 'Needs an account first.')
-    state = 'No channel group of your own yet.'
+    state = 'No merged channel of your own yet.'
     if example_groups:
         names = join_labels(f'"{n}"' for n in example_groups)
-        state += (f' The example {plural(len(example_groups), "group")} {names} '
+        state += (f' The example {plural(len(example_groups), "merged channel")} {names} '
                   f'{plural(len(example_groups), "shows", "show")} what one is.')
     return _step('group', title, TODO, state,
-                 link=_link('Channel Groups', 'channel_groups.groups_page'),
-                 body='Group copies of one channel. A recording moves to another copy if its '
+                 link=_link('Merged channels', 'channel_groups.groups_page'),
+                 body='Merge copies of one channel. A recording moves to another copy if its '
                       'stream dies.')
 
 

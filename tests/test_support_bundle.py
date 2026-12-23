@@ -616,7 +616,7 @@ class ReadinessReportTests(_BundleTestCase):
         acc, group = self._seed_named_findings()
         report = self._report()
         self.assertIn(f'account {acc.id}', report)
-        self.assertIn(f'group {group.id}', report)
+        self.assertIn(f'merged channel {group.id}', report)
         self.assertNotIn('Zephyr Sports Group', report)
         self.assertNotIn(': Zq', report)
 
@@ -923,7 +923,7 @@ class NameSanitizationTests(_BundleTestCase):
         self.assertIn('channels.name', red['pseudonymized_fields'])
         self.assertIn('channel_groups.name', red['pseudonymized_fields'])
         self.assertGreater(red['account_name_occurrences_swept_from_free_text'], 0)
-        self.assertIn('Channel and group names', red['known_limit'])
+        self.assertIn('Channel and merged channel names', red['known_limit'])
 
     def test_opting_in_ships_the_real_names(self):
         acc, _ = self._seed_named()
@@ -1692,7 +1692,7 @@ class AddedTableTests(_BundleTestCase):
 
         content = _all_decompressed_content(sb.build_support_bundle())
         self.assertNotIn(b'Zephyr Sports Group', content)
-        self.assertEqual(self._group_row(grp.id)['name'], f'group {grp.id}')
+        self.assertEqual(self._group_row(grp.id)['name'], f'merged channel {grp.id}')
 
     def test_opting_in_ships_the_real_group_name(self):
         grp = seed.make_group(name='Zephyr Sports Group')

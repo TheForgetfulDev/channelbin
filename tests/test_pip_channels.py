@@ -564,7 +564,7 @@ class RouteTests(_Pip):
         data = self.client.get('/api/iptv-output/pip/pickers').get_json()
         self.assertEqual([(c['kind'], c['name']) for c in data['channels']],
                          [('channel', 'Alpha'), ('group', 'Game feeds'), ('channel', 'Beta')])
-        self.assertEqual(data['channels'][1]['sub'], 'Channel group, 1 channel')
+        self.assertEqual(data['channels'][1]['sub'], 'Merged channel, 1 channel')
         self.assertEqual([g['ref'] for g in data['games']], [7001], 'a game long over is not offered')
         self.assertIn('on Beta', data['games'][0]['sub'])
         self.assertFalse(data['games'][0]['live'])

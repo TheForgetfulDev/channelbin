@@ -47,7 +47,7 @@ The channels carrying this {{ one }}: {{ payload.total }}, in the order a record
   <span class="menu-wrap">
     <button class="btn btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
     <div class="menu" id="gd-kebab">
-      <button class="menu-item" data-act="make-group">Make a channel group&hellip;</button>
+      <button class="menu-item" data-act="make-collection">Make a channel collection&hellip;</button>
       <div class="sep"></div>
       <button class="menu-item" data-act="sections">Customize this page</button>
       <div class="sep"></div>
@@ -164,7 +164,6 @@ window.onScheduleSaved = () => { location.reload(); };
 <script src="{{ url_for('static', filename='js/check-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
-<script src="{{ url_for('static', filename='js/group-create-flow.js') }}"></script>
 <script src="{{ url_for('static', filename='js/game-channels.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>

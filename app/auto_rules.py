@@ -273,7 +273,7 @@ def missing_names(state, known: _Known) -> str:
     gv = gone_values(state, known)
     gone = []
     gone += [f'the tag "{n}"' for n in sorted(gv['tag'])]
-    gone += [f'the channel group "{n}"' for n in sorted(gv['group'])]
+    gone += [f'the merged channel "{n}"' for n in sorted(gv['group'])]
     gone += [f'the category "{n}"' for n in sorted(gv['cat'])]
     gone += [f'channel #{v}' for v in sorted(gv['chan'])]
     gone += [f'account #{v}' for v in sorted(gv['acct'])]
@@ -1175,7 +1175,7 @@ def _prepare_rule(rule_id, run):
             rule_id, revision,
             f'Its search matches more than {MAX_SHOWINGS:,} upcoming showings, which is too '
             'broad to be what anyone meant. Use Edit search on the rule\'s page to narrow it '
-            '(a channel, a group or a tag), then save it to the rule.', now)
+            '(a channel, a merged channel or a tag), then save it to the rule.', now)
     showings = _showings([e for e in entries if e.start is not None and e.start > now], wins)
 
     rows = [_row_snapshot(m) for m in
@@ -1628,7 +1628,7 @@ class _Judge:
         for rec, s in self.index.covering(program):
             return (RULE_MATCH_SKIPPED_EXISTING,
                     f'Recording "{rec.name}" (#{rec.id}) on the same '
-                    f'{"group" if rec.group_id == s.group_id and s.group_id else "channel"}'
+                    f'{"merged channel" if rec.group_id == s.group_id and s.group_id else "channel"}'
                     ' already covers its whole air time.')
         return None
 
@@ -2280,8 +2280,8 @@ def channel_reason(program, used) -> tuple:
         one = used.other_members == 1
         left_out = (f' {used.other_members} of its channels {"shows" if one else "show"} something else at that '
                     f'time and {"is" if one else "are"} left out.' if used.other_members else '')
-        return CHANNEL_GROUP, (f'Of the {n} channels with that listing, your channel group "{used.group_name}" goes '
-                               f'first, since a group can switch channels if one fails.{left_out}'), None, 0
+        return CHANNEL_GROUP, (f'Of the {n} channels with that listing, your merged channel "{used.group_name}" goes '
+                               f'first, since a merged channel can switch channels if one fails.{left_out}'), None, 0
     # The league's recording quality goes before health (_record_quality_first()).
     passed = getattr(program, 'passed', frozenset())
     if used.channel_id in passed:
@@ -3015,7 +3015,7 @@ def _move_anchor(m, rec, showing, rule_name, run) -> dict:
     which = f'Recording #{rec.id}' if rec is not None else 'Its recording'
     if status == REC_STATUS_ABORTED and reason == CANCEL_GROUP_CHANGE:
         kind = 'group_change'
-        why = (f'{which} was called off by a channel group change, so the rule judges the '
+        why = (f'{which} was called off by a merged channel change, so the rule judges the '
                'new time afresh.')
     elif rec is None:
         kind = 'removed'

@@ -984,7 +984,7 @@ class StrategyControlMarkupTests(unittest.TestCase):
         identical otherwise, and only one of them will still be there tomorrow."""
         js = _read('static/js/group-detail.js')
         for origin in ('pinned by you', 'not enforced', 'selected automatically by',
-                       'follows the healthiest member'):
+                       'follows the healthiest channel'):
             self.assertIn(origin, js)
 
     def test_the_banners_render_from_one_updater_called_on_refresh(self):

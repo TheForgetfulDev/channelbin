@@ -11,7 +11,7 @@ from .. import db
 from ..fmt_utils import iso_or_none
 from ..database import (
     Account, Channel, ChannelTest, OnDemandTestJob, HealthCheckProfile,
-    ChannelGroup, Recording, SportsEvent,
+    ChannelGroup, Recording,
     TEST_STATUS_COMPLETED, TEST_STATUS_CANCELLED, TEST_STATUS_FAILED,
     OD_JOB_STATUS_QUEUED, OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_RUNNING,
     OD_JOB_STATUS_CANCELLED, OD_JOB_IDLE_STATUSES,
@@ -22,7 +22,6 @@ from ..accounts import (
 )
 from ..channel_groups import (effective_score,
                               set_participation, build_group_with_members,
-                              set_delete_at, parse_delete_at, note_game_channels,
                               group_name_conflict, name_taken_text, evaluate_and_reconcile_group,
                               touch_group, schedule_is_live)
 from .. import channel_hiding, check_owner
@@ -218,21 +217,21 @@ class JobTests(dict):
     stream_keys: dict = {}
 
 
-def get_job_result_counts_batch(job_ids, channel_ids):
-    """{job_id: {channel_id: latest ChannelTest}} for every (job, channel) pair at once
-    (test_lookup.latest_tests_by_job: stream-aware, so a row a check covered through another
-    account's copy of its stream reads that copy's test).
-
-    The per-job `get_job_result_counts()` below is a fixed handful of queries per job, which
-    is an N+1 on any page listing several checks - the Groups tab reaches it once per
-    attached check (caught by tests/test_scaling_pages.py::test_groups_page_with_attached_checks).
-    """
+def latest_results_by_job(jobs, channel_ids):
+    """{job_id: {channel_id: latest finished ChannelTest}} over the channels each check tests,
+    whichever check ran each: a result belongs to the channel, so one tested an hour ago by
+    another check counts, as on the Health checks page (app/health_checks_view.py) and the
+    Channel collections list (dev/changelog/2266). A channel whose Health check is off has none
+    here. A fixed number of queries however many checks: a call per check is an N+1
+    (tests/test_scaling_pages.py::test_groups_page_with_attached_checks)."""
     from ..duplicate_streams import stream_keys
-    from ..test_lookup import latest_tests_by_job
+    from ..test_lookup import latest_finished_tests_by_channel
     out = JobTests()
-    if not job_ids or not channel_ids:
+    if not jobs or not channel_ids:
         return out
-    out.update(latest_tests_by_job(job_ids, channel_ids))
+    latest = latest_finished_tests_by_channel(channel_ids)
+    for job_id, ids in check_owner.run_ids_by_job(jobs).items():
+        out[job_id] = {i: latest[i] for i in ids if i in latest}
     out.stream_keys = stream_keys(channel_ids)
     return out
 
@@ -549,7 +548,7 @@ def _editable_job_group_or_error(job):
         return None, (jsonify({'error': 'This check tests the channels its channel collection holds. Add '
                                         'channels, or leave one out, on the collection\'s page'}), 400)
     if owner == check_owner.OWNER_NONE:
-        return None, (jsonify({'error': 'This check has no attached group'}), 409)
+        return None, (jsonify({'error': 'This check has no attached merged channel'}), 409)
     if owner != check_owner.OWNER_GROUP:
         raise ValueError(f'unknown check owner {owner!r}')
     return job.group, None
@@ -810,11 +809,11 @@ def create_on_demand_job():
     if data.get('attach_group_id') is not None:
         attach_group = db.session.get(ChannelGroup, data.get('attach_group_id'))
         if attach_group is None:
-            return jsonify({'error': 'Group not found'}), 404
+            return jsonify({'error': 'Merged channel not found'}), 404
         return jsonify({
             'error': (f'"{attach_group.name}" already carries its health check - every '
-                      'group has exactly one. Schedule or run it from the group\'s own '
-                      'page, and add channels to the group to have them tested.'),
+                      'merged channel has exactly one. Schedule or run it from its own page, and '
+                      'add channels to it to have them tested.'),
             'detail_url': url_for('channel_groups.group_detail', group_id=attach_group.id),
         }), 409
 
@@ -863,17 +862,6 @@ def create_on_demand_job():
         if err:
             return err
 
-    # A group made from the channels carrying a sports game (dev/changelog/1839): the game it came
-    # from, for its timeline, and the delete date the person chose, if any.
-    from datetime import datetime as _dt
-    from .channel_groups import _game_or_error
-    game, err = _game_or_error(data.get('event_id'))
-    if err:
-        return err
-    delete_at, why = parse_delete_at(data.get('delete_at'), _dt.utcnow())
-    if why:
-        return jsonify({'error': why}), 400
-
     # Each step below is its own retry unit rather than the whole function, so a
     # retried commit can never re-run the adds and create a duplicate row.
     @retry_on_locked()
@@ -884,19 +872,10 @@ def create_on_demand_job():
         # events on each member, the hiding recompute and the check included
         # (dev/changelog/831, 1077).
         g = build_group_with_members(group_name or name, unique_ids, profile_id=profile_id)
-        # Re-read inside the unit: a game deleted since the request was checked leaves no line.
-        event = db.session.get(SportsEvent, game[0]) if game is not None else None
-        if event is not None:
-            note_game_channels(g, event, game[1], len(unique_ids), made=True)
-        if delete_at is not None:
-            set_delete_at(g, delete_at, surface='create')
         db.session.commit()
         return g.id
 
     group = db.session.get(ChannelGroup, _create_group_and_commit())
-    if delete_at is not None:
-        from ..scheduler import schedule_group_deletes
-        schedule_group_deletes()
     job = group.check
     # Same follow-up POST /api/channel-groups runs after its own create, as its own unit
     # rather than a second commit inside the closure above.
@@ -924,7 +903,8 @@ def create_on_demand_job():
         'detail_url': url_for('channel_groups.group_detail', group_id=group.id),
         'name': job.name,
         'status': job.status,
-        'channel_count': len(unique_ids),
+        # Its channels: two rows of one stream are one.
+        'channel_count': len(group.memberships),
         'duplicate_count': duplicate_count,
         'scheduled_start_time_et': scheduled_et,
         'recurring': job.recurring,

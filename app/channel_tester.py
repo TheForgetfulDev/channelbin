@@ -1365,7 +1365,7 @@ def _settle_group_formats(app, tested_channel_ids):
                     ChannelGroupMember.provider_channel_id.in_(streams)).all()
                     if m.group is not None)
         except Exception:
-            log.exception('format strategy: could not resolve the groups for this run')
+            log.exception('format strategy: could not resolve the merged channels for this run')
             return
         for group in groups:
             try:
@@ -1376,7 +1376,7 @@ def _settle_group_formats(app, tested_channel_ids):
                 if not (plan or {}).get('moved'):
                     evaluate_and_reconcile_group(group, streak_threshold)
             except Exception:
-                log.exception('format settle failed for group %s',
+                log.exception('format settle failed for merged channel %s',
                               getattr(group, 'id', '?'))
 
 
@@ -1664,7 +1664,7 @@ def run_pre_check(app, recording_id: int):
                         channel_id = None
                 if channel_id is None:
                     if skip_reason is None:
-                        skip_reason = 'No selectable channel to pre-check (direct or via group)'
+                        skip_reason = 'No selectable channel to pre-check (direct or via merged channel)'
                     _end_run()
 
     if skip_reason is not None:
@@ -3257,7 +3257,7 @@ def _recheck_group_format(app, channel_id: int):
             for group in sorted(groups, key=lambda g: g.id):
                 evaluate_and_reconcile_group(group, streak_threshold)
         except Exception:
-            log.exception('group format re-check failed for channel %d', channel_id)
+            log.exception('merged channel format re-check failed for channel %d', channel_id)
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────

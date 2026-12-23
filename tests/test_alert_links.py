@@ -52,7 +52,7 @@ class ResolveAlertLinkTests(unittest.TestCase):
         a = self._alert(alert_type='GROUP_FORMAT_MISMATCH', source='group:3:ch:42')
         link, label = _resolve_alert_link(a)
         self.assertIn('/channel-groups/3', link)
-        self.assertEqual(label, 'Group')
+        self.assertEqual(label, 'Merged channel')
 
     def test_generic_account_source_links_to_account_detail(self):
         a = self._alert(alert_type='SYNC_EPG_COLLAPSE_REFUSED', source='account:12:epg-collapse')
@@ -100,7 +100,7 @@ class ResolveAlertLinkTests(unittest.TestCase):
                         source='group:6:guide-no-recording-member')
         link, label = _resolve_alert_link(a)
         self.assertIn('/channel-groups/6', link)
-        self.assertEqual(label, 'Group')
+        self.assertEqual(label, 'Merged channel')
 
     def test_unaddressable_source_has_no_link(self):
         for source in ('postprocessor', 'check_window', 'accounts.sync', 'auth', 'startup'):

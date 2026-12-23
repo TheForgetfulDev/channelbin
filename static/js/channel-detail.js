@@ -100,7 +100,7 @@
       settingRow({
         id: 'adjust', tier: 'advanced', label: 'Manual score adjustment',
         desc: 'Moves the computed score up or down, from -100 to 100. The adjusted score is what ranks this channel ' +
-          'against the others in its group; at -100 it is tried last everywhere.',
+          'against the others in its merged channel; at -100 it is tried last everywhere.',
         def: '0', changed: !!state.adjustment,
         control: `<input type="number" id="cd-adjust" min="-100" max="100" step="1" aria-label="Manual score adjustment" value="${state.adjustment}">`,
       }) +
@@ -604,7 +604,7 @@
 
   function openAddToGroupModal() {
     const body = document.createElement('div');
-    body.innerHTML = '<p class="text-muted small">Loading groups&hellip;</p>';
+    body.innerHTML = '<p class="text-muted small">Loading merged channels&hellip;</p>';
     let groups = [];
     let picked = null;
 
@@ -616,11 +616,11 @@
         `${g.in_guide ? ' &middot; in guide' : ''}</span></label>`
       ).join('');
       body.innerHTML =
-        '<p class="text-muted small">A channel group appears in the TV Guide as one row and records ' +
-        'the best-scoring member, failing over to the next if the stream drops.</p>' +
-        (rows || '<p class="text-muted small">You have no channel groups yet.</p>') +
-        '<div class="gd-field full"><div class="gd-field-lbl">Or create a new group</div>' +
-        '<input type="text" id="cd-new-group" class="form-control" placeholder="New group name" style="width:100%">' +
+        '<p class="text-muted small">A merged channel appears in the TV Guide as one row and records ' +
+        'the best-scoring channel, failing over to the next if the stream drops.</p>' +
+        (rows || '<p class="text-muted small">You have no merged channels yet.</p>') +
+        '<div class="gd-field full"><div class="gd-field-lbl">Or create a new merged channel</div>' +
+        '<input type="text" id="cd-new-group" class="form-control" placeholder="New merged channel name" style="width:100%">' +
         '</div><div id="cd-grp-warnings" style="margin-top:0.75rem;"></div>';
     };
 
@@ -629,7 +629,7 @@
     });
 
     const modal = buildModal({
-      title: 'Add to channel group',
+      title: 'Add to merged channel',
       body,
       footer: [
         { label: 'Cancel', class: 'btn' },
@@ -653,7 +653,7 @@
                 method: 'POST', body: JSON.stringify({ channel_ids: [C.channelId], force: !!force }),
               })
             : null);
-      if (!req) { showToast('Pick a group or name a new one.', { type: 'error' }); return; }
+      if (!req) { showToast('Pick a merged channel or name a new one.', { type: 'error' }); return; }
       req.then((data) => {
         if (data && data.success === false) {
           const wrap = body.querySelector('#cd-grp-warnings');
@@ -678,7 +678,7 @@
 
     jsonFetch('/api/channel-groups')
       .then(data => { groups = data.groups || []; draw(); })
-      .catch(() => { body.innerHTML = '<p class="text-muted small">Could not load your groups.</p>'; });
+      .catch(() => { body.innerHTML = '<p class="text-muted small">Could not load your merged channels.</p>'; });
     return modal;
   }
 

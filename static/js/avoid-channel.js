@@ -55,8 +55,8 @@ function openAvoidDialog(ctx) {
       return [`Every ${game.sport} ${game.league_one}`, followed];
     }
     if (k === 'all') return ['Every game of every sport', 'ChannelBin never takes a game from it. It still records, plays and is tested as a channel.'];
-    if (k === 'last') return ['Try it last everywhere', `A score adjustment of -100: a channel group, a game and a recording try it last, and use it only when nothing else will start, until you set it back on its page.${thisGame}`];
-    if (k === 'hide') return ['Hide it everywhere', 'Hidden, as Hide channel on its page does, and listed with your hidden channels: out of search, the pickers and every game. A channel group that already holds it keeps it, tried last; take it out on the group\'s page to stop that. Un-hide channel on its page brings it back to search and the pickers, and Undo under Kept off games on its page puts it back in games.'];
+    if (k === 'last') return ['Try it last everywhere', `A score adjustment of -100: a merged channel, a game and a recording try it last, and use it only when nothing else will start, until you set it back on its page.${thisGame}`];
+    if (k === 'hide') return ['Hide it everywhere', 'Hidden, as Hide channel on its page does, and listed with your hidden channels: out of search, the pickers and every game. A merged channel that already holds it keeps it, tried last; take it out on the merged channel\'s page to stop that. Un-hide channel on its page brings it back to search and the pickers, and Undo under Kept off games on its page puts it back in games.'];
     throw new Error(`no words for scope ${k}`);
   };
   // A game with no sport on TheSportsDB has no sport to keep a channel off.
@@ -106,7 +106,7 @@ function openAvoidDialog(ctx) {
     if (st.scope === 'play') return `${lead} Nothing else changes: "${first.name}" is still used everywhere else.`.trim();
     if (st.scope === 'last') return `${lead} ${what}${on} ${many ? 'get' : 'gets'} a score adjustment of -100, noted as "${r}".${thisGame} Change it back in Settings on the channel's page.`.trim();
     if (st.scope === 'hide') {
-      const stays = held() ? ' While a copy is in the TV Guide or a channel group it stays visible, and no game is taken from it meanwhile.' : '';
+      const stays = held() ? ' While a copy is in the TV Guide or a merged channel it stays visible, and no game is taken from it meanwhile.' : '';
       return `${lead} ${what}${on} ${many ? 'are' : 'is'} hidden, noted as "${r}", and listed with your hidden channels.${stays} Un-hide channel on its page brings it back to search and the pickers, and Undo under Kept off games puts it back in games.`.trim();
     }
     return `${lead} ${what}${on} ${many ? 'stop' : 'stops'} counting for ${avoidInline(scopeText(st.scope)[0])}, kept as "${r}". Undo it from the channel's page, or from Removed in any ${one} it reached.`.trim();
@@ -194,7 +194,7 @@ async function removeFromGame({ eventId, channelIds, wording = '', onDone = null
     send: (answer, said) => jsonFetch(`/api/sports/events/${eventId}/remove`, { method: 'POST', body: JSON.stringify(answer) })
       .then((res) => {
         const stays = (res.deferred || []).length
-          ? ` ${joinLabels(res.deferred.map((n) => `"${n}"`))} ${res.deferred.length === 1 ? 'stays' : 'stay'} visible while in the TV Guide or a channel group.` : '';
+          ? ` ${joinLabels(res.deferred.map((n) => `"${n}"`))} ${res.deferred.length === 1 ? 'stays' : 'stay'} visible while in the TV Guide or a merged channel.` : '';
         showToast(`${said}${stays}`, { type: 'success' });
         if (onDone) onDone(res);
       }),

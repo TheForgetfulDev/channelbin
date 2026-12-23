@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ page_name }} - {{ 'Health check' if not is_stored else 'Channel group' }} - ChannelBin{% endblock %}
+{% block title %}{{ page_name }} - {{ 'Health check' if not is_stored else 'Merged channel' }} - ChannelBin{% endblock %}
 {% block trail_name %}{{ page_name }}{% endblock %}
 
 {% import '_macros.html' as m %}
@@ -41,11 +41,11 @@
   {%- if is_system %}<span class="badge b-auto tip-plain" data-tip="Automatic.&#10;{{ system_check_sentence }} ChannelBin keeps its list up to date by itself, so there is nothing to edit, and it cannot be deleted.">Automatic</span>{% endif %}
   {%- if is_stored and group.health_score is not none %}
   {%- set hscore = [[group.health_score | round | int, 100] | min, 0] | max %}
-  <span class="h-mini {{ hscore | health_css(health_bands) }} tip-plain" data-tip="Group health {{ hscore }}.&#10;Total-churn recording quality across all channels, weighted toward the feeds recordings actually use. Built from {{ group.health_score_sample_count }} recording observation{{ 's' if group.health_score_sample_count != 1 else '' }}.">{{ icon('health-score') }} {{ hscore }}</span>
+  <span class="h-mini {{ hscore | health_css(health_bands) }} tip-plain" data-tip="Merged channel health {{ hscore }}.&#10;Total-churn recording quality across all channels, weighted toward the feeds recordings actually use. Built from {{ group.health_score_sample_count }} recording observation{{ 's' if group.health_score_sample_count != 1 else '' }}.">{{ icon('health-score') }} {{ hscore }}</span>
   {%- endif %}
   {%- if is_stored and group.in_guide %}
   {#- Group membership stopped hiding a member's own guide row in dev/changelog/751. #}
-  <span class="badge b-done tip-plain" data-tip="In the TV Guide.&#10;This group is one TV Guide row. A channel in it that also has its own guide row keeps it.">In the TV Guide</span>
+  <span class="badge b-done tip-plain" data-tip="In the TV Guide.&#10;This merged channel is one TV Guide row. A channel in it that also has its own guide row keeps it.">In the TV Guide</span>
   {%- endif %}
 {% endset %}
 {#- What this group is, in the model's one noun. `records` leads because it is the flag that says
@@ -61,15 +61,15 @@
   {%- endif -%}
 {% endset %}
 {#- The TV Guide's own check is reached from the TV Guide, not the groups list (dev/changelog/1967). -#}
-{% call m.page_head(page_name, extra=head_marks, lede=head_lede, back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups')), id='gd-head') %}
+{% call m.page_head(page_name, extra=head_marks, lede=head_lede, back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Merged channels')), id='gd-head') %}
   {% if not is_system %}
   <span class="menu-wrap">
     <button class="btn" data-menu>{{ icon('add') }} Add channels {{ icon('dropdown') }}</button>
     <div class="menu">
       {% if is_stored and payload.total > 0 %}
-      <button class="menu-item" data-act="suggest" data-tip="Matching channels.&#10;Looks through your channels for feeds that look like the ones already in this group (by name or guide id), to add as more failover sources.">Matching channels</button>
+      <button class="menu-item" data-act="suggest" data-tip="Matching channels.&#10;Looks through your channels for feeds that look like the ones already in this merged channel (by name or guide id), to add as more failover sources.">Matching channels</button>
       {% endif %}
-      <a class="menu-item" href="{{ url_for('channels.channel_browser', add_to_group=group.id) }}" data-tip="Search for channels.&#10;Opens Search so you can pick any channel to add to this group.">Search for channels</a>
+      <a class="menu-item" href="{{ url_for('channels.channel_browser', add_to_group=group.id) }}" data-tip="Search for channels.&#10;Opens Search so you can pick any channel to add to this merged channel.">Search for channels</a>
     </div>
   </span>
   {% endif %}
@@ -121,6 +121,9 @@
       <div class="sep"></div>
       {% if not is_system %}
       <button class="menu-item" data-act="clone">Clone</button>
+      {% if move_kind %}
+      <button class="menu-item" data-act="move">{{ 'Move to a channel collection' if move_kind == 'all' else 'Move test-only channels to a channel collection' }}&hellip;</button>
+      {% endif %}
       {% endif %}
       <button class="menu-item" data-act="dedup" id="gd-kebab-dedup"
               {{ 'disabled' if is_system or not payload.repeat_rows else '' }}>Remove duplicates&hellip;</button>
@@ -128,23 +131,23 @@
               {{ 'disabled' if not payload.missing_channels else '' }}>Delete missing channels&hellip;</button>
       {% if is_stored %}
       <div class="sep"></div>
-      <button class="menu-item danger" data-act="delete-group">Delete group</button>
+      <button class="menu-item danger" data-act="delete-group">Delete merged channel</button>
       {% endif %}
     </div>
   </span>
   {{ m.customize_btn(hidden=tab != 'channels') }}
-  {% call m.page_about('a channel group' if is_stored else 'the automatic health check') %}
+  {% call m.page_about('a merged channel' if is_stored else 'the automatic health check') %}
   {% if is_stored %}
-  <p>The channels in this group, by name, so nothing moves when you flip a switch. A recording
+  <p>The channels in this merged channel, by name, so nothing moves when you flip a switch. A recording
     starts on the best channel with Recording on and moves down the list if that one fails.</p>
   <ul>
     <li>A channel your other accounts also carry is one row. Its Account says "+1 more", and
-      opening it lists every account. When the first account cannot carry the channel, the group
+      opening it lists every account. When the first account cannot carry the channel, the merged channel
       tries those (its auto backups); when the channel itself is down, it moves straight to the
       next one.</li>
     <li>Recording and Health check are yours to set. Nothing automatic changes them. A channel
-      is dimmed only when both are off: the group neither records it nor checks it.</li>
-    <li>A channel in a format other than the group's locked one is passed over, never removed.</li>
+      is dimmed only when both are off: the merged channel neither records it nor checks it.</li>
+    <li>A channel in a format other than the merged channel's locked one is passed over, never removed.</li>
     <li>Click a channel to open it. Its Channel page button leads to the channel's own page.</li>
   </ul>
   {% else %}
@@ -164,6 +167,8 @@
 <div class="gd-statezone">
 {#- The delete date, while one is set (dev/changelog/1839). Sole updater: renderDeleteBanner(). #}
 <div class="notice-banner" id="gd-delete-banner" style="display:none;"></div>
+{#- The offer to move a set kept only to be tested to a channel collection (app/group_moves.py). #}
+<div class="notice-banner notice-banner-info" id="gd-move-banner" style="display:none;"></div>
 {#- Section 16's explainer, once above the stack rather than inside each hideable banner. #}
 <div class="gd-sub gd-bannote" id="gd-banner-explainer" style="display:none;"></div>
 <div class="notice-banner notice-banner-bad" id="gd-override-banner" style="display:none;"></div>
@@ -274,7 +279,7 @@
     </div>
     {% if not timeline_total %}
     <div class="empty-state">{{ m.icon_tile('time', 'teal') }}<strong>No activity yet</strong>
-      <span>Health tests, recordings and changes to this group show here as they happen.</span></div>
+      <span>Health tests, recordings and changes to this merged channel show here as they happen.</span></div>
     {% else %}
     <div class="toolbar list-bar">
       {{ m.history_chips(timeline_chips) }}
@@ -387,6 +392,7 @@ window.GROUP_DETAIL = {
   lockLabel: {{ payload.lock_label | tojson }},
   derivedReferenceLabel: {{ payload.derived_reference_label | tojson }},
   warnings: {{ payload.warnings | tojson }},
+  moveOffer: {{ move_offer | tojson }},
   guideListings: {{ guide_listings | tojson }},
   defaultProfile: {{ default_profile | tojson }},
   recordingProfiles: [{% for p in recording_profiles %}{ id: {{ p.id }}, name: {{ p.name | tojson }} }{{ ',' if not loop.last }}{% endfor %}],
@@ -422,6 +428,7 @@ window.GROUP_DETAIL = {
 <script src="{{ url_for('static', filename='js/missing-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-modal.js') }}"></script>
 <script src="{{ url_for('static', filename='js/group-delete.js') }}"></script>
+<script src="{{ url_for('static', filename='js/group-move.js') }}"></script>
 {# Ahead of group-detail.js, which builds its filter bar at load (DESIGN.md 3.11). #}
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
 <script src="{{ url_for('static', filename='js/column-picker.js') }}"></script>

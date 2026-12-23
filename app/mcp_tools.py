@@ -766,12 +766,12 @@ def _search_guide_tool() -> Tool:
             'provider account it is on, and the recording that covers it, if any. Use it for '
             '"when is the Rangers game on?", "find cooking shows this weekend" or "what\'s on '
             'now?". looking_for "channels" finds channels by name, for "do I have ESPN?", '
-            'and the groups of channels carrying one feed, listed apart. '
+            'and the merged channels carrying one feed, listed apart. '
             'Words match channel names, program titles, episodes and descriptions; every word '
             'must match, and a word starting with - must not. Programs that have ended are '
             'left out unless include_ended is true, and only the guide\'s own days ahead '
-            'exist. Among programs, when a group of channels carries the same feed, one row '
-            'stands for the group. The answer says how many match and whether there are more '
+            'exist. Among programs, when a merged channel carries the same feed, one row '
+            'stands for the merged channel. The answer says how many match and whether there are more '
             'pages, and '
             'gives a link that opens the same search in ChannelBin.'),
         input_schema={
@@ -881,8 +881,8 @@ def _channel_health_tool() -> Tool:
         title='Channel health',
         summary="Each channel's health score and how its last health check went.",
         description=(
-            'Whether channels are working: finds channels by name (and the groups of '
-            'channels carrying one feed, with the member serving now) and returns each one\'s '
+            'Whether channels are working: finds channels by name (and the merged channels '
+            'carrying one feed, with the channel serving now) and returns each one\'s '
             'health score, whether ChannelBin counts it as failing and why, and its latest '
             'health check: when, PASS/WARN/FAIL, how it failed and the error. Use it for "is '
             'ESPN working on any of my accounts?" or "why won\'t this channel record?". '

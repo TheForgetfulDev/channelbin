@@ -91,7 +91,7 @@ class PipSetupDialogTests(FeedCase):
         self.assertEqual((p['picking'], p['close_hidden'], p['back_hidden'], p['foot_hidden']),
                          (True, True, False, True))
         self.assertEqual(p['title'], 'Big picture: choose what it shows')
-        self.assertEqual(self.obs['picker_tabs'], ['A game', 'A channel or group', 'A search'])
+        self.assertEqual(self.obs['picker_tabs'], ['A game', 'A channel or merged channel', 'A search'])
         self.assertEqual(self.obs['picker_days'][0], 'On now')
         self.assertEqual(len(self.obs['picker_days']), 2)
 

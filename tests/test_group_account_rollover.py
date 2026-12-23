@@ -521,7 +521,7 @@ class EditReResolvesTheMemberTests(_GroupCase):
         self._edit(force='1')
 
         db.session.expire_all()
-        changed = [e for e in self._edited_events() if 'Group member changed' in e.detail]
+        changed = [e for e in self._edited_events() if 'Channel of the merged channel changed' in e.detail]
         self.assertEqual(len(changed), 1)
         self.assertIn('Strong Feed', changed[0].detail)
         self.assertIn('Spare Feed', changed[0].detail)
@@ -544,7 +544,7 @@ class EditReResolvesTheMemberTests(_GroupCase):
         rec = db.session.get(Recording, self.rid)
         self.assertEqual(rec.channel_id, self.strong_id)
         self.assertEqual(rec.url, 'http://example.test/live/u/p/1')
-        self.assertFalse(any('Group member changed' in e.detail
+        self.assertFalse(any('Channel of the merged channel changed' in e.detail
                              for e in self._edited_events()))
 
     def test_it_still_warns_when_no_member_has_room(self):

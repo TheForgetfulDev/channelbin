@@ -105,7 +105,7 @@ function openDupModal(opts) {
   const transferHtml = showTransfer
     ? `<label class="dup-transfer-label" style="margin-top:0.75rem; display:flex; align-items:center; gap:0.4rem;">
          <input type="checkbox" id="dup-transfer" checked>
-         Transfer guide listing, group membership, scheduled recordings, and health-check
+         Transfer guide listing, merged channel membership, scheduled recordings, and health-check
          enrollment from each removed channel to the one you keep
        </label>`
     : '';

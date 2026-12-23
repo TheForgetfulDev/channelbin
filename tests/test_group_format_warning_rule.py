@@ -185,7 +185,7 @@ class ClientGatingTests(unittest.TestCase):
     def test_the_unmanaged_banner_is_gone(self):
         banners = self.js[self.js.index('function renderBanners()'):
                           self.js.index('function muteWarning(')]
-        self.assertNotIn('No format management, and these members differ', banners)
+        self.assertNotIn('No format management, and these channels differ', banners)
         self.assertNotIn('plays back wrong', banners)
 
     def test_the_override_banner_needs_a_hand_pinned_format(self):

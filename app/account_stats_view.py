@@ -64,17 +64,17 @@ TIPS = {
     # user read "In a group 0" for a channel that group held (dev/changelog/1271). It is a
     # health check over the guide, not a group anyone records from, and In the TV Guide
     # already counts the channels it holds.
-    'in_group': ('In your groups.&#10;Channels of this account that belong to at least one '
-                 'channel group you made. Each channel counts once however many groups it is '
+    'in_group': ('In your merged channels.&#10;Channels of this account that belong to at least one '
+                 'merged channel you made. Each channel counts once however many of them it is '
                  'in. The TV Guide health check, which ChannelBin keeps by itself, is not '
                  'counted - In the TV Guide counts those channels.'),
-    'rec_enabled': ("Recording in groups.&#10;Group memberships of this account's channels "
-                    "with Recording on, i.e. feeds a group may actually record from. Counts "
-                    "memberships, so one channel in two groups counts twice. A channel "
-                    "recorded from its own guide row is not counted here: only a group can "
+    'rec_enabled': ("Recording in merged channels.&#10;This account's places in merged channels "
+                    "with Recording on, i.e. feeds a merged channel may actually record from. Counts "
+                    "places, so one channel in two merged channels counts twice. A channel "
+                    "recorded from its own guide row is not counted here: only a merged channel can "
                     "move a recording to another feed."),
     'guide': ("In the TV Guide.&#10;Channels whose listings reach your TV Guide - their own "
-              "row, or through a group's row."),
+              "row, or through a merged channel's row."),
     'epg': ('With EPG.&#10;Channels with an EPG id that has a program showing in the next 24 '
             'hours.'),
     'bands': ("Tested channels by health band.&#10;Of this account's channels that have ever "
@@ -93,7 +93,7 @@ WINDOW_NOTE = '&#10;&#10;Covers the window chosen at the top of this card.'
 
 def rows_tip(total):
     return (f'Guide rows it can feed.&#10;Guide rows this account has a recording-enabled '
-            f'member in, plus its own single-channel rows, out of all {total:,} guide rows. '
+            f'channel in, plus its own single-channel rows, out of all {total:,} guide rows. '
             f'A fact about reach, not a verdict.')
 
 
@@ -406,9 +406,9 @@ def section_context(window, cfg, app, account_ids=None):
         pie('In the TV Guide', 'now', accounts,
             {a.id: current[a.id]['guide_channels'] for a in accounts}, fmt_count,
             'No channel is in the TV Guide yet.'),
-        pie('In your groups', 'now', accounts,
+        pie('In your merged channels', 'now', accounts,
             {a.id: current[a.id]['in_group'] for a in accounts}, fmt_count,
-            'No channel is in a group you made yet.'),
+            'No channel is in a merged channel you made yet.'),
     ]
 
     def checks_detail(aid):

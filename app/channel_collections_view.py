@@ -183,7 +183,7 @@ def _member_items(coll, ctx: dict) -> list:
         when = member.left_out_at or member.state_since
         return {
             'member': member.id, 'name': name, 'url': url, 'is_group': is_group,
-            'kind_label': 'Channel group' if is_group else 'Channel',
+            'kind_label': 'Merged channel' if is_group else 'Channel',
             'status': status, 'why': why, 'account': account_of(ch),
             # The channel a group is checked through, for the Account cell and Preview.
             'via': ({'name': ch.name, 'url': ctx['channel_url'](ch.id)} if is_group and ch is not None else None),

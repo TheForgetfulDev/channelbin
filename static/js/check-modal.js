@@ -59,14 +59,12 @@
                      from the group it creates (dev/changelog/831).
      createGroupName - the name for the group this create will mint, sent as `group_name`
                      so it is not confused with the job's own name.
-     extraPayload  - more fields for the create's POST, for a flow whose group carries more
-                     than its channels (a game's: `event_id`, `delete_at`, dev/changelog/1839).
      submitLabel   - fixed label for the primary button, instead of one that changes with
                      When to run.
      onBack()      - draw a back button instead of Cancel, for a caller that opens this as
                      the last step of a longer flow.
-     doneToast(action, data) - returns the success toast (HTML, so it can link at what was
-                     made), for a caller whose flow created more than the check itself.
+     onCreated(action, data) - takes over from the success toast, for a flow that goes on to
+                     a screen of its own once the check is made.
      windowSettingsUrl - where the maintenance window's hours are configured, opened in a
                      new tab from the maintenance-window line.
      panelClass    - width class for the panel, for a caller opening this as one screen of
@@ -256,7 +254,7 @@ function openCreateCheckModal(opts) {
     if (!p) return '';
     const s = p.settings;
     const closing = empty
-      ? 'This group has no channels, so there is nothing to run.'
+      ? 'Nothing is selected, so there is nothing to run.'
       : `One run over ${n} channel${n === 1 ? '' : 's'} takes <strong>` +
         `${escHtml(ccDurationPhrase(ccRunSeconds(n, s.test_duration_seconds, s.wait_between_channels_seconds)))}</strong>.`;
     return ccProfileReadout(p, closing);
@@ -296,23 +294,21 @@ function openCreateCheckModal(opts) {
      could ever reach. */
   const WHEN_META = {
     schedule: 'Run the check automatically on a recurring schedule, or at a future date/time.',
-    start: 'Starts a test immediately, only runs once. You can add a schedule later from the ' +
-      'group\'s page.',
-    queue: 'The channel group is created but no tests are run. Can be scheduled or run manually ' +
-      'at any time from the group\'s page.',
+    start: 'Starts a test immediately, only runs once. You can add a schedule later from its page.',
+    queue: 'It is created but no tests are run. Can be scheduled or run manually at any time ' +
+      'from its page.',
   };
   const optionMetaInner = () => `<div class="opt-line">${WHEN_META[state.action]}</div>` + (busy
     ? '<div class="opt-line"><strong>Another health check is running</strong>ChannelBin runs one ' +
       'at a time, so a check you run now waits in line and starts by itself when that one ' +
-      'finishes. Its group\'s page shows it waiting, with a Cancel.</div>'
+      'finishes. Its page shows it waiting, with a Cancel.</div>'
     : '');
   const optionMeta = () => `<div id="cc-when-meta">${optionMetaInner()}</div>`;
 
   const notices = [
     '<div class="notice notice-info">A health check monitors the selected channels on a schedule. It ' +
     'catches a feed that stopped playing, dropped resolution or changed frame rate, before a recording ' +
-    'lands on it. The selection becomes a group, and the check is that group\'s - every group carries ' +
-    'exactly one.</div>',
+    'lands on it. What you picked is kept as a merged channel, which carries the check.</div>',
   ];
   if (empty) {
     notices.push('<div class="notice notice-warn">Nothing is selected, so there is nothing to test. ' +
@@ -420,19 +416,17 @@ function openCreateCheckModal(opts) {
       if (schedule && schedule.error) { showToast(schedule.error, { type: 'error' }); return; }
     }
     const profileId = state.profileId === '' ? null : Number(state.profileId);
-    const payload = Object.assign(ccPayload({
+    const payload = ccPayload({
       name, action: state.action, channelIds: opts.channelIds,
       groupName: opts.createGroupName, profileId, schedule,
-    }), opts.extraPayload || {});
+    });
     // Run now with the tester busy, as the option said: the check waits in line.
     if (state.action === 'start' && busy) payload.wait = true;
     const send = (p) => jsonFetch('/api/channel-tests/on-demand', { method: 'POST', body: JSON.stringify(p) });
     const created = (data) => {
-      // The response is threaded in because a caller whose flow created more than the
-      // check itself has to be able to link at the id this same request minted.
-      if (opts.doneToast) showToast(opts.doneToast(state.action, data), { html: true, durationMs: 12000 });
-      else showToast(`Health check "${name || data.name}" created.${data.waiting ? ` ${data.waiting_message}` : ''}`);
       close();
+      if (opts.onCreated) opts.onCreated(state.action, data);
+      else showToast(`Health check "${name || data.name}" created.${data.waiting ? ` ${data.waiting_message}` : ''}`);
       onDone();
     };
     sending = true;
@@ -461,7 +455,7 @@ function openCreateCheckModal(opts) {
   createBtn = modal.querySelector('.modal-foot .btn-primary');
   if (empty) {
     createBtn.disabled = true;
-    createBtn.title = 'Add channels to this group first';
+    createBtn.title = 'Pick some channels first';
   }
   paintWhen();
   return modal;

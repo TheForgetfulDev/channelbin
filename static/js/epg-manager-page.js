@@ -931,7 +931,7 @@
     const scope = a && a.sources.length > 1 && !BOOT.group ? `<select id="em-sim-scope" aria-label="Which schedules">
         <option value="mine"${STATE.simScope === 'mine' ? ' selected' : ''}>With a copy in ${escHtml(srcName(a.sources[0]))}</option>
         <option value="all"${STATE.simScope === 'all' ? ' selected' : ''}>Every source</option></select>` : '';
-    const group = BOOT.group ? `<span class="chip active">Group: ${escHtml(BOOT.group.name)} <a href="/epg-manager?tab=similar" aria-label="Show every group">${icon('close')}</a></span>` : '';
+    const group = BOOT.group ? `<span class="chip active">Merged channel: ${escHtml(BOOT.group.name)} <a href="/epg-manager?tab=similar" aria-label="Show every group">${icon('close')}</a></span>` : '';
     const c = S.counts || {};
     const multi = (c.identical || 0) + (c.details || 0);
     const clusters = S.clusters.slice(0, STATE.simShown);

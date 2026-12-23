@@ -72,9 +72,9 @@ PLAYS_ALL = 'all'
 
 #: What the IPTV Output page's mode setting says under each choice.
 MODE_HELP = {
-    output_feed.MODE_PROXY: ('ChannelBin plays the channel through itself. It can move a group to another '
+    output_feed.MODE_PROXY: ('ChannelBin plays the channel through itself. It can move a merged channel to another '
                              'channel mid-stream and say why a play stopped.'),
-    output_feed.MODE_MIXED: ('Channel groups and sports channels play through ChannelBin, so a group can '
+    output_feed.MODE_MIXED: ('Merged channels and sports channels play through ChannelBin, so a merged channel can '
                              'move to another channel mid-stream and a sports channel\'s waiting screen '
                              'turns into the game by itself. Every other channel is sent straight to your '
                              'IPTV provider\'s own stream, which ChannelBin never sees end. An Up next channel '
@@ -86,13 +86,13 @@ MODE_HELP = {
 
 #: The mode choice as the IPTV Output page and Settings offer it, in the order shown.
 MODE_LABELS = [(output_feed.MODE_PROXY, 'Proxy, everything through ChannelBin'),
-               (output_feed.MODE_MIXED, 'Mixed, groups and sports channels through ChannelBin'),
+               (output_feed.MODE_MIXED, 'Mixed, merged channels and sports channels through ChannelBin'),
                (output_feed.MODE_REDIRECT, 'Redirect, everything straight from the provider')]
 
-KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Channel group',
+KIND_TEXT = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Merged channel',
              output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
              output_feed.KIND_PIP: 'Picture-in-picture channel', output_feed.KIND_DYNAMIC: 'Channel',
-             output_feed.KIND_DYNAMIC_GROUP: 'Channel group'}
+             output_feed.KIND_DYNAMIC_GROUP: 'Merged channel'}
 _PLAY_CHIPS = {FEED_PLAY_ENDED: 'Ended', FEED_PLAY_REFUSED: 'Refused',
                FEED_PLAY_REDIRECTED: 'Tuned in', FEED_PLAY_PICTURE: 'Small picture'}
 
@@ -418,7 +418,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             # In its category through its channel collection: its On the output switch is the
             # category's, on the category's own page (DESIGN-collections.md D20).
             view['switchable'] = False
-            view['switch_tip'] = ("This group comes from its category's channel collection. Turn it off "
+            view['switch_tip'] = ("This merged channel comes from its category's channel collection. Turn it off "
                                   "on the category's page to keep it from IPTV players.")
         if row.plays is not None:
             view['plays'] = plays_from(row.plays)
@@ -426,9 +426,9 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             # once. The rows and their channels are loaded with the group.
             from .channel_groups import stream_count
             view['note'] = (f'The best of {counted(stream_count(row.members), "channel")} it can play right '
-                            f'now, of {stream_count(m.channel for m in row.row.memberships)} in the group')
+                            f'now, of {stream_count(m.channel for m in row.row.memberships)} in the merged channel')
         else:
-            view['problem'] = f'Nothing to play: {row.why_none or "no channel in the group can play right now"}.'
+            view['problem'] = f'Nothing to play: {row.why_none or "no channel in the merged channel can play right now"}.'
     elif row.kind == output_feed.KIND_SPORTS:
         served = row.row
         view['url'] = url_for('sports.league_page', league_id=served.league.id)

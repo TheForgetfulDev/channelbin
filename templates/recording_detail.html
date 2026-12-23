@@ -329,7 +329,7 @@
        touched and that had captured nothing to discard (dev/changelog/1054). #}
     <span data-cancel-reason>
     {%- if rec.cancel_reason == 'BEFORE_START' %}you called it off <b>before it started</b>, so nothing was captured
-    {%- elif rec.cancel_reason == 'GROUP_CHANGE' %}a change to its <b>channel group</b> called it off before it started - the event log names the change
+    {%- elif rec.cancel_reason == 'GROUP_CHANGE' %}a change to its <b>merged channel</b> called it off before it started - the event log names the change
     {%- elif rec.cancel_reason == 'DURING_CAPTURE' %}you stopped the capture and <b>discarded</b> what it had recorded
     {%- elif rec.cancel_reason == 'DURING_ANALYSIS' %}you stopped post-capture analysis - the recorded <b>.ts file was kept</b>
     {%- elif rec.cancel_reason == 'DURING_CONVERSION' %}you stopped the conversion - the source <b>.ts file was kept</b> and the partial output was deleted
@@ -371,7 +371,7 @@
 {% set ch_score = rec.channel.health_score if rec.channel else none %}
 {% set health_tile = tile('health-score', 'green', 'Health', health_num(ch_score),
      ('the channel it starts on' if ch_score is not none else 'its channel is not scored yet') if rec.channel
-     else 'its group picks a channel at the start',
+     else 'its merged channel picks a channel at the start',
      tip='The health score of the channel this recording starts on, from its health checks and recordings.') %}
 {% else %}
 {% set health_tile = tile('health-score', 'green', 'Health', health_num(row.health.score),
@@ -1078,8 +1078,8 @@
   'SERVICE_RESTART':          ('na',   'The segment was closed because the service restarted.'),
   'LEFT_OPEN':                ('warn', 'This segment was still marked as capturing after its recording had ended, so ChannelBin closed it at the next service restart. When it really stopped is unknown, so it shows no duration and adds no recorded time to its account.'),
   'TEARDOWN_RACE':            ('na',   'This segment was starting at the exact moment the recording was torn down, so it captured nothing. Its file was deleted and the row was closed rather than left open.'),
-  'ACCOUNT_BLOCKED':          ('na',   'You blocked the account this segment was on, so the recording moved to a member on another account and this segment was closed there. Nothing was wrong with the feed, and it was not scored for the move.'),
-  'CHANNEL_SWITCHED':         ('na',   'You switched the recording to another channel in the group, so this segment was closed here. Nothing was wrong with the feed, and it was not scored for the move.'),
+  'ACCOUNT_BLOCKED':          ('na',   'You blocked the account this segment was on, so the recording moved to a channel on another account and this segment was closed there. Nothing was wrong with the feed, and it was not scored for the move.'),
+  'CHANNEL_SWITCHED':         ('na',   'You switched the recording to another channel in the merged channel, so this segment was closed here. Nothing was wrong with the feed, and it was not scored for the move.'),
 } %}
 {% set exit_badge = {'ok': 'b-done', 'warn': 'b-warn', 'bad': 'b-fail', 'na': 'b-neutral'} %}
 {# Why a row was kept out of the final file. Keyed on RecordingSegment.excluded_reason, which

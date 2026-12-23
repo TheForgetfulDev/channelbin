@@ -162,8 +162,8 @@ def backfill_targets(cfg: dict) -> None:
             'The setting "Use another account\'s copy of the same stream" '
             '(recording.use_stream_copies) was off and no longer exists: a recording is of '
             'a channel, and every account that carries it is a way to record it. To keep '
-            'recordings off an account, block the account, or in a channel group turn the '
-            'account off for the channel on the group\'s page. The key can be removed '
+            'recordings off an account, block the account, or in a merged channel turn the '
+            'account off for the channel on the merged channel\'s page. The key can be removed '
             'from config.yaml.')
     for table, what in (('recordings', 'recording(s)'), ('rule_matches', 'rule pick(s)')):
         stamped, gone, none = counts[table]

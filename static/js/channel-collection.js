@@ -31,7 +31,7 @@
   const COL_TIPS = {
     status: 'Whether the channel is in the collection, and if not, why. Point at a badge for the reason.',
     hc: 'Whether this channel collection\'s health check tests the channel. Turned off, the channel stays in the collection and the check skips it.',
-    score: 'Its health score, 0-100, from every check and recording of it. A channel group shows the score of the channel it would play from.',
+    score: 'Its health score, 0-100, from every check and recording of it. A merged channel shows the score of the channel it would play from.',
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
     checked: 'When a health check last measured it, whichever check that was, and whether it passed.',
     account: 'The account whose copy of the channel is shown. A channel several accounts carry is one channel here.',
@@ -130,7 +130,7 @@
     if (r.channel) m.push(`<button class="menu-item" data-act="preview" data-channel="${r.channel}" data-name="${escHtml(r.via ? r.via.name : r.name)}">Preview</button>`);
     if (r.status === 'in') m.push(`<button class="menu-item" data-act="member-hc-flip" data-id="${r.member}">${r.check_on ? 'Turn its health check off here' : 'Turn its health check on here'}</button>`);
     if (m.length) m.push('<div class="sep"></div>');
-    if (r.is_group && r.by_hand && r.status !== 'leftout') m.push(`<button class="menu-item" data-act="member-remove" data-id="${r.member}">Take this group out</button>`);
+    if (r.is_group && r.by_hand && r.status !== 'leftout') m.push(`<button class="menu-item" data-act="member-remove" data-id="${r.member}">Take this merged channel out</button>`);
     m.push(r.status === 'leftout'
       ? `<button class="menu-item" data-act="member-in" data-id="${r.member}">Put back</button>`
       : `<button class="menu-item" data-act="member-out" data-id="${r.member}">Leave out</button>`);
@@ -138,7 +138,7 @@
   }
   function phoneLine(r) {
     const line = [];
-    if (r.is_group) line.push('Channel group');
+    if (r.is_group) line.push('Merged channel');
     if (r.score != null) line.push(scoreHtml(r));
     if (r.format) line.push(formatHtml(r));
     line.push(checkedHtml(r));
@@ -150,7 +150,7 @@
       case 'name': {
         const flags = [];
         if (r.by_hand) flags.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
-        const subs = r.is_group ? ['Channel group, checked through the channel it would play from'] : [];
+        const subs = r.is_group ? ['Merged channel, checked through the channel it would play from'] : [];
         return `<td class="gd-c-name row-main pc-main"><div class="gd-namecell row-name"><a class="gd-name-link" href="${escHtml(r.url)}">${escHtml(r.name)}</a>${flags.length ? `<span class="gd-flags pc-desk">${flags.join('')}</span>` : ''}</div>`
           + `${subs.map((s) => `<div class="gd-sub pc-desk">${escHtml(s)}</div>`).join('')}${phoneLine(r)}</td>`;
       }
@@ -299,17 +299,17 @@
   function addGroup() {
     const groups = B.groups || [];
     if (!groups.length) {
-      showToast('There is no channel group to add. Make one under Channel groups first, or every one you have is already here.', { type: 'info' });
+      showToast('There is no merged channel to add. Make one under Merged channels first, or every one you have is already here.', { type: 'info' });
       return;
     }
     const body = `<div class="gd-fset">${fieldRow({
-      label: 'Channel group',
-      meta: 'It is one row here, and the health check tests it through the channel the group would play from.',
-      control: `<select class="form-control" id="cl-add-group" aria-label="Channel group">${groups.map((g) => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('')}</select>`,
+      label: 'Merged channel',
+      meta: 'It is one row here, and the health check tests it through the channel the merged channel would play from.',
+      control: `<select class="form-control" id="cl-add-group" aria-label="Merged channel">${groups.map((g) => `<option value="${g.id}">${escHtml(g.name)}</option>`).join('')}</select>`,
       wide: true,
     })}</div>
       <p class="card-note">It stays in ${escHtml(coll().name)} whatever the search finds, until you take it out.</p>`;
-    const modal = buildModal({ title: `Add a channel group to ${coll().name}`, body, footer: [
+    const modal = buildModal({ title: `Add a merged channel to ${coll().name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
         const id = Number(modal.querySelector('#cl-add-group').value);
@@ -461,7 +461,7 @@
   }
   const editSchedule = () => openCheckSchedule({
     check: B.check, templateId: 'cl-schedule-fields', prefix: 'clsched',
-    note: '<p><strong>None</strong> means no automatic schedule: it runs only from Test now. <strong>Recurring</strong> in the maintenance window runs after every channel group\'s check and carries on the next night from where it stopped.</p>',
+    note: '<p><strong>None</strong> means no automatic schedule: it runs only from Test now. <strong>Recurring</strong> in the maintenance window runs after every merged channel\'s check and carries on the next night from where it stopped.</p>',
     onSaved: refresh, onError: fail,
   });
   // While the check runs, its card and the table follow it every 15 seconds. A poll that fails
@@ -494,7 +494,7 @@
     if (!open || box.dataset.loaded) return;
     try {
       const res = await jsonFetch(`${B.api_root}/changes/${row.dataset.change}`);
-      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.group ? ' <span class="text-muted">channel group</span>' : ''}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
+      const lines = res.rows.map((r) => `<div class="gd-sub"><strong>${escHtml(r.label)}:</strong> ${escHtml(r.name)}${r.group ? ' <span class="text-muted">merged channel</span>' : ''}${r.reason ? ` <span class="text-muted">(${escHtml(r.reason)})</span>` : ''}</div>`);
       if (res.total > res.rows.length) lines.push(`<div class="gd-sub text-muted">And ${res.total - res.rows.length} more. The counts above open a search of them all.</div>`);
       box.innerHTML = lines.join('');
       box.dataset.loaded = '1';

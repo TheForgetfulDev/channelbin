@@ -74,7 +74,7 @@
   {% macro nav_badges(key) -%}
     {%- if key == 'getstarted' %} <span class="nav-count nav-count-setup">{{ nav_setup.left if nav_setup else 0 }} left</span>
     {%- elif key == 'recordings' %} <span class="nav-count nav-count-recordings" data-tip="Every recording on this install, in any state: scheduled, recording, finished or failed.">{{ nav_recordings_total }}</span>
-    {%- elif key == 'replacements' %} <span class="nav-count nav-count-replacements" data-tip="Channels in your groups or guide that their account's last sync did not list."{% if not nav_replacements %} style="display:none"{% endif %}>{{ nav_replacements }}</span>
+    {%- elif key == 'replacements' %} <span class="nav-count nav-count-replacements" data-tip="Channels in your merged channels or guide that their account's last sync did not list."{% if not nav_replacements %} style="display:none"{% endif %}>{{ nav_replacements }}</span>
     {#- Readiness's counts: blocked capabilities in red, degraded in amber. Their own class
         names: .nav-count-bad/-warn were the alert counts' (dev/changelog/950). Rendered
         hidden and filled in by the /api/nav-status poll, so the first paint is the

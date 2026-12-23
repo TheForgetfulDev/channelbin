@@ -63,7 +63,7 @@
       <ul>
         <li>An account, "{{ o.account_name }}": about a thousand channels, mostly Portuguese, some English news.</li>
         <li>{{ o.guide_count }} channels in your TV Guide: {{ o.guide }}.</li>
-        <li>A group, "{{ o.group_name }}", of two Bloomberg TV feeds.</li>
+        <li>A merged channel, "{{ o.group_name }}", of two Bloomberg TV feeds.</li>
         <li>A health check on {{ o.test_channel }}.</li>
       </ul>
       <p>Delete the examples takes all of it out in one step, or keep them.</p>
@@ -83,7 +83,7 @@
         {% for a in ex.accounts %}<a href="{{ url_for('accounts.account_detail', account_id=a.id) }}">{{ a.name }}</a>
         has {{ '{:,}'.format(a.channels) }} channels{{ ', ' if not loop.last else '' }}{% endfor %}{% if ex.accounts %},
         {{ ex.guide }} of them in your TV Guide.{% endif %}
-        {% if ex.groups %}The example channel group{{ 's' if ex.groups | length != 1 }}:
+        {% if ex.groups %}The example merged channel{{ 's' if ex.groups | length != 1 }}:
         {% for g in ex.groups %}<a href="{{ url_for('channel_groups.group_detail', group_id=g.id) }}">{{ g.name }}</a>{{ ', ' if not loop.last else '.' }}{% endfor %}{% endif %}</p>
       {#- The buttons it explains are not there while a load runs. -#}
       {%- if not ex.loading %}
@@ -167,7 +167,7 @@
     <div class="card-body gs-find">
       <div>
         <h3>Search Channels</h3>
-        <p>One row per channel. Find a channel, then add it to the guide, test it or group it. It
+        <p>One row per channel. Find a channel, then add it to the guide, test it or merge it. It
           looks at channel names unless you tell it otherwise.</p>
         {{ go(search_channels_url, 'Search Channels') }}
       </div>
@@ -179,7 +179,7 @@
       </div>
       <p class="gs-tips"><b>Search in</b> picks what your words match. <b>All words</b> or
         <b>Any word</b> says how many must match. <b>+ Filter</b> narrows by account, health,
-        group and more, and <b>Saved searches</b> keeps a search.</p>
+        merged channel and more, and <b>Saved searches</b> keeps a search.</p>
     </div>
   </section>
 

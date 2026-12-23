@@ -54,7 +54,7 @@ REASON_NEVER_CHECKED = 'Never checked'
 REASON_FAILED_CHECK = 'Failed its last check'
 REASON_CHECKS_OFF = 'Its health checks are switched off'
 REASON_NO_PICTURE = 'No check that passed has measured its picture yet'
-REASON_GROUP_NOTHING = 'No channel in the group can be played'
+REASON_GROUP_NOTHING = 'No channel in the merged channel can be played'
 #: What a tune-in is told for a channel whose On the output switch is off (D20).
 REASON_OUTPUT_OFF = 'It is turned off for players in this category'
 
@@ -308,8 +308,8 @@ def add_item(item_id: int, category_id: int, login_id=None):
             already = True
     else:
         db.session.rollback()
-        raise Refused(f'"{name}" is built on a channel collection, which holds channels and channel '
-                      'groups only. This one stays where it is.')
+        raise Refused(f'"{name}" is built on a channel collection, which holds channels and merged '
+                      'channels only. This one stays where it is.')
     return {'category': name, 'added': True, 'already': already, 'collection': coll_name, 'stays': stays,
             'home': True, 'manual': False, 'sorted': True}
 

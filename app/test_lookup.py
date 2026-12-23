@@ -178,52 +178,6 @@ def latest_finished_tests_by_channel(channel_ids, passed_only: bool = False,
                                  ChannelTest.test_ended_at.isnot(None)], own_only)
 
 
-def latest_tests_by_job(job_ids, channel_ids) -> dict:
-    """{job_id: {channel_id: latest ChannelTest}} for every (job, channel) pair at once,
-    stream-aware like latest_tests_by_channel(for_job_id=...) and the same answer as one
-    call of it per job. A page listing several checks reads this once: a call per check is
-    an N+1 (tests/test_scaling_pages.py::test_groups_page_with_attached_checks)."""
-    jobs = sorted({j for j in job_ids if j is not None})
-    wanted = sorted({c for c in channel_ids if c is not None})
-    if not jobs or not wanted:
-        return {}
-    reach = stream_rows(wanted)
-
-    def _ids(rows, stream_only):
-        found = {}
-        for chunk in _chunks(sorted(rows)):
-            q = (db.session.query(ChannelTest.job_id, ChannelTest.channel_id, func.max(ChannelTest.id))
-                 .filter(ChannelTest.channel_id.in_(chunk), ChannelTest.job_id.in_(jobs)))
-            if stream_only:
-                q = q.filter(ChannelTest.scope == SCOPE_STREAM)
-            for job_id, cid, tid in q.group_by(ChannelTest.job_id, ChannelTest.channel_id):
-                found[(job_id, cid)] = tid
-        return found
-
-    # max(id) per (job, channel): one id per key by construction.
-    best = _ids(wanted, False)
-    if reach:
-        shared = _ids({c for rows in reach.values() for c in rows}, True)
-        # Keyed by the row a test ran on, which may be a copy `channel_ids` does not list
-        # (stream_tests.pick() and a second test both test one).
-        readers = {}
-        for cid, rows in reach.items():
-            for row in rows:
-                readers.setdefault(row, []).append(cid)
-        for (job_id, other), tid in shared.items():
-            for cid in readers.get(other, ()):
-                if cid != other and tid > best.get((job_id, cid), 0):
-                    best[(job_id, cid)] = tid
-    tests = {}
-    for chunk in _chunks(sorted(set(best.values()))):
-        tests.update((t.id, t) for t in ChannelTest.query.filter(ChannelTest.id.in_(chunk)))
-    out = {}
-    for (job_id, cid), tid in best.items():
-        if tid in tests:
-            out.setdefault(job_id, {})[cid] = tests[tid]
-    return out
-
-
 def one_per_stream(tests_by_channel, stream_keys, channel_ids=None) -> list:
     """The tests in a lookup's answer, one for each provider stream: the latest among the
     rows of a stream, so a check's counts say how many channels it has an answer for with

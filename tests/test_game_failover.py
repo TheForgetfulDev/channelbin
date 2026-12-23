@@ -177,7 +177,7 @@ class GroupOfTheGameTests(_Game):
         self.assertIn(rec.channel_id, {ch.id for ch in wide})
         last = RecordingEvent.query.filter_by(recording_id=rid, event_type=GROUP_FAILOVER).order_by(
             RecordingEvent.id.desc()).first()
-        self.assertIn('Group "Event 12" has no member left to move to.', last.detail)
+        self.assertIn('Merged channel "Event 12" has no channel left to move to.', last.detail)
         self.assertEqual(json.loads(last.extra_data)['group_id'], group.id)
 
 
@@ -340,7 +340,7 @@ class QualityListTests(_Quality):
         self.assertEqual((q['record']['choice'], q['record']['format']), ('highest_resolution', '1920x1080 @ 60'))
         self.assertIn('the largest picture of 2 formats', q['record']['words'])
         self.assertEqual(q['output']['choice'], 'healthiest')
-        self.assertIn('time settings card; a channel group follows its own format setting', q['settings'])
+        self.assertIn('time settings card; a merged channel follows its own format setting', q['settings'])
         passed = {c['id']: c['passed'] for c in body['channels']}
         self.assertIn('measured 1280x720 @ 60', passed[self.wide[0].id]['record'])
         self.assertNotIn('output', passed[self.wide[0].id])

@@ -516,7 +516,7 @@ FAILURE_LIST_WORDS = {
 
 CANCEL_LIST_WORDS = {
     _db.CANCEL_BEFORE_START: 'Cancelled before it started.',
-    _db.CANCEL_GROUP_CHANGE: 'Cancelled by a change to its channel group, before it started.',
+    _db.CANCEL_GROUP_CHANGE: 'Cancelled by a change to its merged channel, before it started.',
     _db.CANCEL_DURING_CAPTURE: 'Stopped while recording, and what it recorded was discarded.',
     _db.CANCEL_DURING_ANALYSIS: 'Cancelled while checking the file. The recorded file was kept.',
     _db.CANCEL_DURING_CONVERSION: 'Cancelled while converting. The source file was kept.',

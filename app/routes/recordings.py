@@ -228,12 +228,12 @@ def _apply_edit_and_reschedule(recording_id, name, url, start_utc, stop_utc,
             new_ch = db.session.get(Channel, channel_id)
             if new_ch is not None:
                 old_ch = r.channel
-                old_name = old_ch.name if old_ch else 'no member'
+                old_name = old_ch.name if old_ch else 'no channel'
                 r.channel_id = new_ch.id
                 r.url = normalize_url(new_ch.stream_url, new_ch.account)
                 add_recording_event(
                     r.id, RECORDING_EDITED,
-                    detail=(f'Group member changed for the edited window: "{old_name}" → '
+                    detail=(f'Channel of the merged channel changed for the edited window: "{old_name}" → '
                             f'"{new_ch.name}" - {member_reason}.'),
                     extra={'from_channel_id': old_ch.id if old_ch else None,
                            'to_channel_id': new_ch.id})
@@ -662,7 +662,7 @@ def _account_block_warning(ch, group_id, start_utc, stop_utc, exclude_recording_
     whole = (bool(pending_blocks) and set(pending_blocks) >= accounts) or any(
         b.start <= start_utc and b.stop >= stop_utc for b in windows)
     subject = ('this channel\'s account' if group_id is None
-               else 'every account this group can record from')
+               else 'every account this merged channel can record from')
     return {'message': (
         f'{subject[0].upper()}{subject[1:]} ({", ".join(names)}) is blocked for '
         + ('all' if whole else 'part') + ' of this window. The recording waits for the '
@@ -820,17 +820,17 @@ def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_thresho
         return channel_id, None
 
     if not supplied_is_member:
-        reason = 'it is no longer a member of this group'
+        reason = 'it is no longer a channel of this merged channel'
     elif channel_id not in {ch.id for ch in enabled}:
-        reason = 'it is no longer enabled for recording in this group'
+        reason = 'it is no longer enabled for recording in this merged channel'
     elif channel_id in shows_other:
         reason = (f'its guide shows {shows_other[channel_id]} at this time, not '
                   f'{by_game.game}')
     elif channel_id in no_guide:
-        reason = (f'its guide does not say what it shows at this time, and another member\'s '
+        reason = (f'its guide does not say what it shows at this time, and another channel\'s '
                   f'shows {by_game.game}')
     elif channel_id not in active_ids:
-        reason = "it does not match the group's format lock"
+        reason = "it does not match the merged channel's format lock"
     elif _account_of(active, channel_id) in blocked:
         reason = 'its account is blocked in this window'
     else:
@@ -1570,12 +1570,12 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
                 'acct_color': None}
         if rec.channel is not None:
             if rec.status == REC_STATUS_SCHEDULED:
-                member_tip = f'The member of "{group.name}" this recording is set to start on.'
+                member_tip = f'The channel of "{group.name}" this recording is set to start on.'
             elif rec.status in WINDOW_OPEN_STATUSES:
-                member_tip = (f'The member of "{group.name}" this recording is capturing from '
+                member_tip = (f'The channel of "{group.name}" this recording is capturing from '
                               f'right now - it changes when the recording fails over.')
             else:
-                member_tip = f'The member of "{group.name}" this recording ended on.'
+                member_tip = f'The channel of "{group.name}" this recording ended on.'
             member_pill = {
                 'label': rec.channel.shown_name,
                 'url': url_for('channels.channel_detail', channel_id=rec.channel.id),
@@ -3650,7 +3650,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True, rows=N
         if group_id is not None:
             group = groups.get(group_id)
             if group is None or not is_member(group, ch):
-                plan['reason'] = 'This showing is not on a member of that channel group.'
+                plan['reason'] = 'This showing is not on a channel of that merged channel.'
                 continue
             plan['group_name'] = group.name
 
@@ -4113,7 +4113,7 @@ def recording_switch_options(recording_id):
     if rec is None:
         return jsonify({'error': 'Recording not found.'}), 404
     if rec.status != REC_STATUS_IN_PROGRESS or rec.group_id is None:
-        return jsonify({'error': 'Only a group recording capturing right now can switch channels.'}), 400
+        return jsonify({'error': 'Only a merged channel recording capturing right now can switch channels.'}), 400
     if get_state(recording_id) is None:
         return jsonify({'error': 'This recording is not being captured by this process.'}), 400
     since = (RecordingSegment.query
@@ -4159,7 +4159,7 @@ def switch_recording_channel(recording_id):
     if rec is None:
         return jsonify({'error': 'Recording not found.'}), 404
     if rec.status != REC_STATUS_IN_PROGRESS or rec.group_id is None:
-        return jsonify({'error': 'Only a group recording capturing right now can switch channels.'}), 400
+        return jsonify({'error': 'Only a merged channel recording capturing right now can switch channels.'}), 400
     state = get_state(recording_id)
     if state is None:
         return jsonify({'error': 'This recording is not being captured by this process.'}), 400
@@ -4173,7 +4173,7 @@ def switch_recording_channel(recording_id):
         return jsonify({'error': 'leave must be keep, off or block.'}), 400
     choice = next((c for c in switch_choices(recording_id) if c.channel.id == channel_id), None)
     if choice is None:
-        return jsonify({'error': 'That channel is not one this group records from.'}), 400
+        return jsonify({'error': 'That channel is not one this merged channel records from.'}), 400
     if not choice.ok:
         return jsonify({'error': f'Not switched to "{choice.channel.name}": {choice.why}'}), 400
     old = rec.channel
@@ -4199,7 +4199,7 @@ def switch_recording_channel(recording_id):
 
             if _turn_off_and_commit():
                 left = (f'Recording is now off for "{old.name}" in "{rec.group.name}" - turn it '
-                        f'back on from the group page.')
+                        f'back on from the merged channel page.')
         elif leave == 'block':
             blocks = dict(recording_blocks(recording_id))
             blocks[old_account_id] = None

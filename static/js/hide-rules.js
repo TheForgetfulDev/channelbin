@@ -134,7 +134,7 @@ function matchesCellHtml(r) {
     if (c.parts.length > 1) tip += `: ${c.parts.map(p => `${accountLabel(p.id)} ${nf(p.matched)}`).join(', ')}`;
   }
   const kept = c.deferred > 0
-    ? `<div class="small text-warning tip-plain" data-tip="${nf(c.deferred)} of these are in your TV Guide or a channel group, so they stay visible until you remove them from there.">+${nf(c.deferred)} kept visible</div>`
+    ? `<div class="small text-warning tip-plain" data-tip="${nf(c.deferred)} of these are in your TV Guide or a merged channel, so they stay visible until you remove them from there.">+${nf(c.deferred)} kept visible</div>`
     : '';
   return `<span class="tip-plain" data-tip="${escHtml(tip)}">${nf(c.matched)}</span>${kept}`;
 }

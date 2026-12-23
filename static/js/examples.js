@@ -18,7 +18,7 @@
     const ok = await confirmModal({
       title: 'Load the example channels?',
       message: 'ChannelBin adds the M3UPT example account and syncs it now, then puts a few '
-        + 'channels in the TV Guide, makes the example channel group, and runs one health check.',
+        + 'channels in the TV Guide, makes the example merged channel, and runs one health check.',
       confirmLabel: 'Load the examples',
     });
     if (!ok) return;
@@ -83,7 +83,7 @@
   async function keep(btn) {
     const ok = await confirmModal({
       title: 'Keep the examples?',
-      message: 'The "example" flag on the M3UPT account and channel group will be removed. '
+      message: 'The "example" flag on the M3UPT account and merged channel will be removed. '
         + 'The "Get started" check counts the account as yours.',
       confirmLabel: 'Keep the examples',
     });

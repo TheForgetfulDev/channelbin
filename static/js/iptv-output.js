@@ -216,7 +216,7 @@
       if (mode) {
         const said = {
           proxy: 'Saved. Plays now go through ChannelBin.',
-          mixed: 'Saved. Channel groups and sports channels now go through ChannelBin, and the rest straight to your IPTV provider.',
+          mixed: 'Saved. Merged channels and sports channels now go through ChannelBin, and the rest straight to your IPTV provider.',
           redirect: 'Saved. An IPTV player is now sent straight to your IPTV provider.',
         };
         if (!(value in said)) throw new Error(`Unknown feed mode "${value}"`);

@@ -752,8 +752,8 @@ def _kept_said(kept) -> str:
         off = kept.kept_off if kept.choice == channel_avoids.AVOID_GAME else lower_first(kept.kept_off)
         return f'{name} is kept off {off}.'
     if kept.outcome == channel_avoids.KEPT_ADJUSTED:
-        return (f'{name} now has a score adjustment of {channel_avoids.LAST_ADJUSTMENT}, so a channel '
-                f'group, a game or a recording tries it last, until you set it back on its channel '
+        return (f'{name} now has a score adjustment of {channel_avoids.LAST_ADJUSTMENT}, so a '
+                f'merged channel, a game or a recording tries it last, until you set it back on its channel '
                 f'page.{copies}')
     if kept.outcome == channel_avoids.KEPT_ALREADY:
         return f'{name} already had a score adjustment of {channel_avoids.LAST_ADJUSTMENT}.'
@@ -762,7 +762,7 @@ def _kept_said(kept) -> str:
         if kept.deferred:
             names = join_labels([f'"{n}"' for n in kept.deferred])
             said += (f' {names} {"stays" if len(kept.deferred) == 1 else "stay"} visible while in the TV '
-                     f'Guide or a channel group.')
+                     f'Guide or a merged channel.')
         return said
     raise ValueError(f'Unknown kept outcome "{kept.outcome}"')
 

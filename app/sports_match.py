@@ -3000,7 +3000,7 @@ def members_for_game(member_ids, event_id: int, start: datetime, key: str, judge
     if with_guide and with_guide <= set(other):
         for cid in ids:
             if cid not in by_channel:
-                other[cid] = 'no guide, while every other channel of the group shows something else'
+                other[cid] = 'no guide, while every other channel of the merged channel shows something else'
     return GameMembers(frozenset(i for i in ids if i not in other), frozenset(carry), other)
 
 

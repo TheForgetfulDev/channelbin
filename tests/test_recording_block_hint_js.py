@@ -29,7 +29,7 @@ HARNESS = os.path.join(REPO, 'tests', 'support', 'recording_block_hint.mjs')
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 
 HINT = ('This recording will prevent using the account(s) you block here, even if the top '
-        'channel in the group is on that account. If there are no other accounts available, '
+        'channel in the merged channel is on that account. If there are no other accounts available, '
         'the recording waits for the block to end.')
 
 

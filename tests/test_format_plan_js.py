@@ -112,7 +112,7 @@ class OptionLabelTests(_Base):
 
     def test_strategy_missing_from_plan_also_reads_as_no_winner(self):
         got = self.evaluate(f"formatPlanOptionLabel({_PLAN}, 'most_channels')")
-        self.assertEqual(got, 'Most members - no eligible format')
+        self.assertEqual(got, 'Most channels - no eligible format')
 
 
 class TableTests(_Base):
@@ -193,7 +193,7 @@ class NonEngineEntryTests(_Base):
     def test_highest_score_follows_the_derived_reference(self):
         got = self.evaluate(
             f"formatPlanOptionLabel({_PLAN}, 'highest_score', '1280x720 @ 60')")
-        self.assertEqual(got, "Healthiest member's format - 1280x720 @ 60 (22 channels)")
+        self.assertEqual(got, "Healthiest channel's format - 1280x720 @ 60 (22 channels)")
 
     def test_the_formatless_value_has_no_entry_at_all(self):
         self.assertIsNone(self.evaluate(f"formatPlanEntry({_PLAN}, 'unmanaged')"))
@@ -212,16 +212,16 @@ class SummaryTests(_Base):
         """§4.1's whole correction: the lock filters where members are chosen and never
         mutates a participation switch."""
         got = self.evaluate(f"formatPlanSummary({_PLAN}, 'highest_bitrate', null, null, 30)")
-        self.assertIn('Records from 27 of 30 members.', got)
+        self.assertIn('Records from 27 of 30 channels.', got)
         self.assertIn('Nothing is turned off.', got)
 
     def test_a_perfect_match_offers_no_consequence_clause(self):
         got = self.evaluate(f"formatPlanSummary({_PLAN}, 'highest_bitrate', null, null, 27)")
-        self.assertEqual(got, 'Records from 27 of 27 members.')
+        self.assertEqual(got, 'Records from 27 of 27 channels.')
 
     def test_unmanaged_names_the_risk_it_accepts(self):
         got = self.evaluate(f"formatPlanSummary({_PLAN}, 'unmanaged', null, null, 30)")
-        self.assertIn('all 30 members stay eligible', got)
+        self.assertIn('all 30 channels stay eligible', got)
         self.assertIn('changes partway through', got)
 
     def test_manual_with_nothing_measured_says_so_rather_than_no_winner(self):
@@ -237,7 +237,7 @@ class SummaryTests(_Base):
         22 would be skipped; the true answer is zero."""
         got = self.evaluate(
             f"formatPlanSummary({_PLAN}, 'highest_bitrate', null, null, 30, 27)")
-        self.assertIn('Records from 27 of 30 members.', got)
+        self.assertIn('Records from 27 of 30 channels.', got)
         self.assertIn('never been tested', got)
         self.assertIn('stay eligible', got)
         self.assertNotIn('skipped', got,
@@ -367,7 +367,7 @@ class NarrowedSummaryTests(_Base):
 
     def test_the_sentence_counts_members_set_to_record(self):
         got = self.evaluate(f"formatPlanSummary({_NARROWED}, 'highest_bitrate', null, null, 105, 90)")
-        self.assertIn('Records from 26 of 29 members set to record.', got)
+        self.assertIn('Records from 26 of 29 channels set to record.', got)
 
     def test_the_split_uses_the_servers_measured_count_not_the_callers(self):
         """rank_measured is 26 of 29, so 3 are untested and none measures a different
@@ -380,7 +380,7 @@ class NarrowedSummaryTests(_Base):
         """The create/clone preview edits a kept set the server has never seen, so its own
         counts must keep winning there."""
         got = self.evaluate(f"formatPlanSummary({_PLAN}, 'highest_bitrate', null, null, 30, 27)")
-        self.assertIn('Records from 27 of 30 members.', got)
+        self.assertIn('Records from 27 of 30 channels.', got)
 
     def test_no_winner_repeats_the_servers_specific_reason(self):
         """Three situations produce no winner and take three different actions to fix, so

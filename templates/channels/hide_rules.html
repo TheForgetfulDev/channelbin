@@ -137,8 +137,8 @@
     match them with a pattern. For channels you can hide them using a pattern here, or you can
     go to a channel's page to hide a specific channel. Hide rules can apply to all accounts or
     only select ones. Hiding channels will speed up your searches and reduce the size of the
-    EPG database. If you hide a channel that already exists in your TV Guide or a channel
-    group, it will stay visible until you remove it from there. Some commonly used filters
+    EPG database. If you hide a channel that already exists in your TV Guide or a merged
+    channel, it will stay visible until you remove it from there. Some commonly used filters
     (ones that hide the divider rows providers list between sections, such as
     <code>#### US CLASSIC ####</code>) are included out of the box. You can edit, disable, or
     delete them if you wish.
@@ -163,7 +163,7 @@
 <div class="stat-row row-4" id="hr-tiles">
   <div class="mtile">{{ icon_tile('nav-hide-rules', 'violet') }}<div class="m-k">Hidden now</div><div class="m-v" id="hr-t-hidden">{{ '{:,}'.format(hidden_count) }}</div><div class="m-s" id="hr-t-hidden-s">channels on every account</div></div>
   <div class="mtile">{{ icon_tile('filter', 'blue') }}<div class="m-k">Rules enabled</div><div class="m-v"><span id="hr-t-rules-on">{{ enabled_rules }}</span> of <span id="hr-t-rules">{{ rules | length }}</span></div><div class="m-s" id="hr-t-rules-s">every rule</div></div>
-  <div class="mtile{{ ' warn' if deferred_count else '' }}" id="hr-t-deferred-tile" data-tip="Matched by a rule, but kept visible because they're in your TV Guide or a channel group.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Kept visible</div><div class="m-v" id="hr-t-deferred">{{ '{:,}'.format(deferred_count) }}</div><div class="m-s">in the guide or a group</div></div>
+  <div class="mtile{{ ' warn' if deferred_count else '' }}" id="hr-t-deferred-tile" data-tip="Matched by a rule, but kept visible because they're in your TV Guide or a merged channel.">{{ icon_tile('warning', 'amber') }}<div class="m-k">Kept visible</div><div class="m-v" id="hr-t-deferred">{{ '{:,}'.format(deferred_count) }}</div><div class="m-s">in the guide or a merged channel</div></div>
   <div class="mtile">{{ icon_tile('channel', 'green') }}<div class="m-k">Still offered</div><div class="m-v" id="hr-t-offered">{{ '{:,}'.format(total_channels - hidden_count) }}</div><div class="m-s" id="hr-t-offered-s">channels on every account</div></div>
 </div>
 

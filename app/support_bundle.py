@@ -210,7 +210,7 @@ _CHANNELS_NOTE = (
     'bundle too large to send while answering nothing (dev/changelog/841).')
 
 _CHANNELS_INCLUSION_RULE = (
-    'Referenced by a recording, a recording segment, a channel test or a channel-group '
+    'Referenced by a recording, a recording segment, a channel test or a merged channel\'s '
     'membership in this bundle, or named by id in a GROUP_MEMBER_SELECTED / '
     'GROUP_FAILOVER recording event.')
 
@@ -853,7 +853,7 @@ def _group_to_dict(group, sanitizer):
     """
     out = _row_to_dict(group)
     if not sanitizer.include_names:
-        out['name'] = f'group {group.id}'
+        out['name'] = f'merged channel {group.id}'
     return out
 
 
@@ -1254,11 +1254,11 @@ def _redaction_disclosure(sanitizer):
             'made only of digits, or that is null, true or false is not swept and is '
             'counted above.'),
         'known_limit': (
-            'Channel and group names are pseudonymized in their own columns but are not '
+            'Channel and merged channel names are pseudonymized in their own columns but are not '
             'swept out of free-text values elsewhere (alert bodies, recording names, '
             'event details). There are too many of them and most are ordinary words, so '
             'a substring sweep would corrupt the text it was meant to protect. A channel '
-            'or group name the user typed into a recording title can therefore still '
+            'or merged channel name the user typed into a recording title can therefore still '
             'appear here. The name an account had before it was renamed, and the name of '
             'an account deleted outright, are not kept anywhere, so neither is swept.'),
         **home,

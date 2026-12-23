@@ -1,11 +1,11 @@
-"""A channel group made from a game's channels, and a delete date on every channel group
-(dev/changelog/1839, mockup 73).
+"""A channel collection made from a game's channels, and a delete date on every merged channel
+(dev/changelog/1839, 2266, mockup 73).
 
-GET /api/sports/events/<id>/group is what Make a channel group opens the New channel group flow on:
-the channels carrying the game (sports_match.carrying_channel_ids(), the count the league page leads
-with), healthiest first, a name, the explainer in the sport's word and when the game ends. The flow's
-create (POST /api/channel-tests/on-demand) and its add (POST /api/channel-groups/<id>/members) carry
-the game for the group's timeline, and the create a delete date. ChannelGroup.delete_at is written
+GET /api/sports/events/<id>/collection is what Make a channel collection opens on: the channels
+carrying the game (sports_match.carrying_channel_ids(), the count the league page leads with), one
+row per provider stream, healthiest first, a name, the explainer in the sport's word and when the
+game ends. Making one (POST /api/channel-collections) and adding to one (its /channels) carry the
+game for the collection's history, and making one a delete date. ChannelGroup.delete_at is written
 only by channel_groups.set_delete_at(); channel_groups.delete_due_groups() deletes a group whose date
 has come, waits for its running check or a capture from it, and keeps one a scheduled recording needs,
 with one alert. Made-up leagues, teams and channels; throwaway temp SQLite DB - never the live dvr.db.
@@ -33,8 +33,8 @@ from app.channel_groups import (  # noqa: E402
 )
 from app.alerts import GROUP_DELETE_HELD as DELETE_HELD_ALERT  # noqa: E402
 from app.database import (  # noqa: E402
-    Alert, ChannelEvent, ChannelGroup, ChannelGroupEvent, OnDemandTestJob, SportsEvent, SportsLeague,
-    CHANNEL_UNGROUPED, GROUP_DELETE_AT_SET, GROUP_DELETE_KEPT, GROUP_GAME_CHANNELS, OD_JOB_STATUS_RUNNING,
+    Alert, ChannelCollection, OutputCategoryChange, ChannelEvent, ChannelGroup, ChannelGroupEvent, OnDemandTestJob, SportsEvent, SportsLeague,
+    CHANNEL_UNGROUPED, GROUP_DELETE_AT_SET, GROUP_DELETE_KEPT, OD_JOB_STATUS_RUNNING,
     REC_STATUS_COMPLETED, REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED,
 )
 
@@ -79,9 +79,9 @@ class Case(unittest.TestCase):
         return ch
 
 
-class GroupOfferTests(Case):
-    """GET /api/sports/events/<id>/group: the channels carrying the game, by health, and what the
-    flow starts on."""
+class CollectionOfferTests(Case):
+    """GET /api/sports/events/<id>/collection: the channels carrying the game, by health, and what
+    the dialog starts on."""
 
     def test_offers_the_carrying_channels_healthiest_first(self):
         lg = self.league()
@@ -93,7 +93,7 @@ class GroupOfferTests(Case):
         make_guide_match(ev, replay, start=self.kickoff, airing='replay')
         make_guide_match(ev, weak, start=self.kickoff, strength='weak')
         db.session.commit()
-        r = self.client.get(f'/api/sports/events/{ev.id}/group')
+        r = self.client.get(f'/api/sports/events/{ev.id}/collection')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         d = r.get_json()
         self.assertEqual([c['channel_id'] for c in d['channels']], [high.id, low.id, none.id],
@@ -102,29 +102,26 @@ class GroupOfferTests(Case):
         self.assertEqual(d['end'], (self.kickoff + timedelta(hours=3.5)).isoformat(),
                          'the delete date starts at the latest end among the carrying listings')
         self.assertTrue(d['name'].startswith('Harborview Gulls at Ironvale Bears - '), d['name'])
-        self.assertIn("You don't need to create a group to perform a one-off check, record, or stream this game.",
-                      d['why'])
-        self.assertIn('<template id="cc-schedule-fields">', d['check']['schedule_fields'])
-        self.assertIn('profiles', d['check'])
+        self.assertIn("You don't need this to check, record or stream this game once.", d['why'])
 
-    def test_names_the_streams_the_league_page_counts(self):
-        """dev/docs/BUGS.md 2026-12-04 @ 09:05:08 AM: the group takes every account's copy of a
-        stream and the league page counts the stream once, so the flow is told both numbers."""
+    def test_lists_each_stream_once_as_the_league_page_counts_it(self):
+        """dev/docs/BUGS.md 2026-12-04 @ 09:05:08 AM: the dialog named every account's copy of a
+        stream and the league page counted the stream once. A collection holds it once."""
         ev = self.game(self.league())
         a, b, c = self.channel(70), self.channel(60), self.channel(50)
         one_stream(a, b)
         for ch in (a, b, c):
             make_guide_match(ev, ch, start=self.kickoff)
         db.session.commit()
-        d = self.client.get(f'/api/sports/events/{ev.id}/group').get_json()
-        self.assertEqual((len(d['channels']), d['streams']), (3, 2))
+        d = self.client.get(f'/api/sports/events/{ev.id}/collection').get_json()
+        self.assertEqual([x['channel_id'] for x in d['channels']], [a.id, c.id])
 
     def test_the_word_is_the_sports(self):
         lg = self.league(sport='Motorsport', name='Pretend Racing Series')
         ev = self.game(lg, matchup=False)
         make_guide_match(ev, self.channel(70), start=self.kickoff)
         db.session.commit()
-        d = self.client.get(f'/api/sports/events/{ev.id}/group').get_json()
+        d = self.client.get(f'/api/sports/events/{ev.id}/collection').get_json()
         self.assertNotIn(' game', d['why'])
         self.assertEqual(d['one'], 'race')
 
@@ -132,14 +129,14 @@ class GroupOfferTests(Case):
         ev = self.game(self.league())
         make_guide_match(ev, self.channel(70), start=self.kickoff, airing='replay')
         db.session.commit()
-        r = self.client.get(f'/api/sports/events/{ev.id}/group')
+        r = self.client.get(f'/api/sports/events/{ev.id}/collection')
         self.assertEqual(r.status_code, 409)
         self.assertIn('Nothing carries this game live', r.get_json()['error'])
-        self.assertEqual(self.client.get('/api/sports/events/999999/group').status_code, 404)
+        self.assertEqual(self.client.get('/api/sports/events/999999/collection').status_code, 404)
 
 
 class CreateFromGameTests(Case):
-    """The flow's create and add carry the game, and the create its delete date."""
+    """Making a collection and adding to one carry the game, and making one its delete date."""
 
     def setUp(self):
         super().setUp()
@@ -148,44 +145,50 @@ class CreateFromGameTests(Case):
         self.a, self.b = self.channel(80), self.channel(60)
         db.session.commit()
 
-    def post_create(self, **extra):
-        body = {'action': 'queue', 'group_name': 'Gulls at Bears', 'channel_ids': [self.a.id, self.b.id],
-                'event_id': self.ev.id, **extra}
-        return self.client.post('/api/channel-tests/on-demand', json=body)
+    def make(self, **extra):
+        body = {'name': 'Gulls at Bears', 'channel_ids': [self.a.id, self.b.id], 'event_id': self.ev.id, **extra}
+        return self.client.post('/api/channel-collections', json=body)
 
-    def test_create_stores_the_delete_date_and_the_game(self):
+    def said(self, collection_id):
+        return [c.trigger_label for c in OutputCategoryChange.query.filter_by(collection_id=collection_id)
+                .order_by(OutputCategoryChange.id)]
+
+    def test_making_one_stores_the_delete_date_the_game_and_its_check(self):
         when = self.now + timedelta(hours=7)
-        r = self.post_create(delete_at=iso_z(when))
+        with mock.patch('app.scheduler.schedule_group_deletes') as armed:
+            r = self.make(delete_at=iso_z(when))
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        g = db.session.get(ChannelGroup, r.get_json()['group_id'])
-        self.assertEqual(g.delete_at, when)
-        kinds = {e.event_type: e.detail for e in ChannelGroupEvent.query.filter_by(group_id=g.id)}
-        self.assertIn('Made from the 2 channels carrying Harborview Gulls at Ironvale Bears', kinds[GROUP_GAME_CHANNELS])
-        self.assertIn('Pretend Hockey League', kinds[GROUP_GAME_CHANNELS])
-        self.assertIn('Set to be deleted', kinds[GROUP_DELETE_AT_SET])
+        d = r.get_json()
+        self.assertEqual(db.session.get(ChannelCollection, d['id']).delete_at, when)
+        armed.assert_called_once()
+        self.assertEqual(db.session.get(OnDemandTestJob, d['job_id']).collection_id, d['id'])
+        self.assertTrue(any('Harborview Gulls at Ironvale Bears' in (x or '') for x in self.said(d['id'])), self.said(d['id']))
+        self.assertEqual(ChannelGroup.query.count(), 0, 'no merged channel is made')
 
-    def test_create_without_a_delete_date_stores_none(self):
-        r = self.post_create()
-        g = db.session.get(ChannelGroup, r.get_json()['group_id'])
-        self.assertIsNone(g.delete_at)
-        self.assertEqual(ChannelGroupEvent.query.filter_by(group_id=g.id, event_type=GROUP_DELETE_AT_SET).count(), 0)
+    def test_without_a_delete_date_none_is_stored(self):
+        self.assertIsNone(db.session.get(ChannelCollection, self.make().get_json()['id']).delete_at)
 
     def test_a_past_date_or_a_missing_game_makes_nothing(self):
-        r = self.post_create(delete_at=iso_z(self.now - timedelta(minutes=1)))
+        r = self.make(delete_at=iso_z(self.now - timedelta(minutes=1)))
         self.assertEqual(r.status_code, 400)
         self.assertIn('already passed', r.get_json()['error'])
-        r = self.post_create(event_id=999999)
-        self.assertEqual(r.status_code, 404)
-        self.assertEqual(ChannelGroup.query.filter_by(name='Gulls at Bears').count(), 0)
+        self.assertEqual(self.make(event_id=999999).status_code, 404)
+        self.assertEqual(ChannelCollection.query.count(), 0)
 
-    def test_add_to_an_existing_group_names_the_game(self):
-        g = make_group(name='PHL usual', members=[self.a], in_guide=False, recording=False)
-        db.session.commit()
-        r = self.client.post(f'/api/channel-groups/{g.id}/members',
-                             json={'channel_ids': [self.a.id, self.b.id], 'event_id': self.ev.id, 'force': True})
+    def test_adding_to_one_names_the_game(self):
+        made = self.client.post('/api/channel-collections', json={'name': 'PHL usual', 'channel_ids': [self.a.id]}).get_json()
+        r = self.client.post(f"/api/channel-collections/{made['id']}/channels",
+                             json={'channel_ids': [self.a.id, self.b.id], 'event_id': self.ev.id})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
-        ev = ChannelGroupEvent.query.filter_by(group_id=g.id, event_type=GROUP_GAME_CHANNELS).one()
-        self.assertIn('Added 1 channel carrying', ev.detail, 'counts only the channels that joined')
+        self.assertEqual((r.get_json()['added'], r.get_json()['already']), (1, 1))
+        said = [x for x in self.said(made['id']) if 'carrying Harborview Gulls at Ironvale Bears' in (x or '')]
+        self.assertEqual(len(said), 1, self.said(made['id']))
+
+    def test_the_list_carries_each_ones_check_and_delete_date(self):
+        when = self.now + timedelta(days=1)
+        d = self.make(delete_at=iso_z(when)).get_json()
+        row = self.client.get('/api/channel-collections').get_json()['collections'][0]
+        self.assertEqual((row['job_id'], row['delete_at']), (d['job_id'], iso_z(when)))
 
     def test_the_groups_list_api_carries_the_delete_date(self):
         g = make_group(name='Dated', members=[self.a], in_guide=False, recording=False)
