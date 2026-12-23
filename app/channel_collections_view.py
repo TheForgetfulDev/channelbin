@@ -12,8 +12,8 @@ from flask import url_for
 
 from . import channel_collections, db
 from .channel_collections import of_collection
-from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, TEST_STATUS_COMPLETED,
-                       Account, Channel, ChannelCollection, ChannelGroup, OnDemandTestJob, OutputDynamicMember,
+from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
+                       OD_JOB_STATUS_SCHEDULED, TEST_STATUS_COMPLETED, Account, Channel, ChannelCollection, ChannelGroup, OnDemandTestJob, OutputDynamicMember,
                        ProviderChannel)
 from .fmt_utils import counted
 from .tz_utils import format_local, get_display_tz, is_24h
@@ -104,6 +104,11 @@ def list_context(cfg: dict) -> dict:
             'delete_at': format_local(coll.delete_at, 'short_datetime', none_value='', tz=tz, h24=h24),
             'job_id': jobs[coll.id].id if coll.id in jobs else None,
             'check': _schedule_words(jobs.get(coll.id), ct_cfg, tz, h24),
+            # When a check scheduled once runs: Test asks before it uses that schedule up.
+            'once_at': (format_local(job.scheduled_start_time, 'short_datetime', none_value='a time that is not known', tz=tz,
+                                     h24=h24)
+                        if (job := jobs.get(coll.id)) is not None and not job.recurring
+                        and job.status == OD_JOB_STATUS_SCHEDULED else ''),
         })
     return {
         'rows': rows,

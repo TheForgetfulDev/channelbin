@@ -95,12 +95,12 @@ class SystemPageTests(unittest.TestCase):
             self.assertIsNotNone(trail, url)
             self.assertEqual(_text(trail.group(1)).split(), ['Admin', 'System', label], url)
 
-    def test_the_system_menu_keeps_its_six_links(self):
+    def test_the_system_menu_keeps_its_seven_links(self):
         html = self.html['/jobs']
         fold = re.search(r'<div class="nav-sec[^"]*" data-fold="system".*?</div>\s*</div>', html, re.S)
         self.assertIsNotNone(fold)
         self.assertEqual(re.findall(r'<a class="nav-link[^"]*" href="([^"]+)"', fold.group(0)),
-                         ['/alerts', '/readiness', '/jobs', '/logs', '/maintenance', '/settings'])
+                         ['/channels/health-checks', '/alerts', '/readiness', '/jobs', '/logs', '/maintenance', '/settings'])
 
     def test_system_opens_the_first_tab(self):
         resp = self.client.get('/system')

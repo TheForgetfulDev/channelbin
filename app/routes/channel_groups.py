@@ -1024,7 +1024,7 @@ def _format_option_sets(group_format):
 # ── Unified group / health-check detail page ────────────────────────────────
 #
 # ONE page and ONE builder back `/channel-groups/<id>`, which
-# `/channels/health-checks/<job_id>` redirects to (dev/changelog/273). A ChannelGroup is the
+# `/channels/health-checks/<job_id>` redirects to for a group's check (dev/changelog/273). A ChannelGroup is the
 # object and its one OnDemandTestJob is the schedule it carries (dev/changelog/1077), so
 # the page's structure is driven by two booleans:
 #   is_stored = a channel group's page, as opposed to the TV Guide's own health check, which

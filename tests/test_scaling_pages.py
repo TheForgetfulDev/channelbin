@@ -2013,6 +2013,18 @@ class PageScalingTests(unittest.TestCase):
     def test_channel_collections_page(self):
         self._assert_row_independent(_seed_collections, '/channel-collections')
 
+    def test_health_checks_page(self):
+        """n channel groups and n collections, each with its check (dev/changelog/2263)."""
+        def seed_all(n):
+            _seed_pairs(n)
+            _seed_collections(n)
+        self._assert_row_independent(seed_all, '/channels/health-checks')
+
+    def test_health_checks_page_with_games(self):
+        """n games coming up, each in a league whose automatic health check is on."""
+        self._assert_row_independent(_seed_sports_leagues, '/channels/health-checks',
+                                     configure=_every_leagues_automatic_checks_on)
+
     def test_channel_collection_page(self):
         self._assert_row_independent(_seed_collection, _collection_url)
 
@@ -2488,6 +2500,7 @@ COVERED = {
     'alerts.ignored_alerts': 'test_ignored_alerts_page',
     'tags.tags_list': 'test_tags_page',
     'channel_collections.collections_page': 'test_channel_collections_page',
+    'channels.channels_health_checks': 'test_health_checks_page',
     'channel_collections.collection_page': 'test_channel_collection_page',
     'replacements.review_page': 'test_replacements_page',
     'channel_hide_rules.hide_rules_page': 'test_hide_rules_page',
@@ -2522,8 +2535,7 @@ NOT_ROW_SCALING = {
     'channel_tests.guide_channel_tests': _REDIRECT + "old URL, now the TV Guide check's page.",
     'channel_tests.on_demand_job_detail': _REDIRECT + 'old URL, now the check detail page.',
     'channels.channels_health': _REDIRECT + "old URL, now the TV Guide check's page.",
-    'channels.channels_health_checks': _REDIRECT + 'old URL, now the Groups tab.',
-    'channels.channels_test_runs': _REDIRECT + 'old URL, now the Groups tab.',
+    'channels.channels_test_runs': _REDIRECT + 'old URL, now the Health checks page.',
     'channels.test_run_detail': _REDIRECT + 'old URL, now the check detail page.',
     'channels.health_check_detail': _REDIRECT + 'a check is its group, so this is the group page (changelog/1077).',
     'guide.channel_browser': _REDIRECT + 'old URL, now the Channels hub.',

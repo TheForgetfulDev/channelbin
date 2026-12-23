@@ -293,24 +293,14 @@
       return;
     }
     if (act === 'run-check') {
-      const jobId = btn.dataset.job;
-      const startRun = (body) => jsonFetch(CFG.startJobUrlBase + jobId + '/start',
-                                           { method: 'POST', body: JSON.stringify(body) })
-        .then(() => { showToast('Health check started.'); reload(); })
-        .catch(err => showToast(err.message, { type: 'error' }));
-      // A check scheduled once for later asks, as its own page does: starting it by hand
-      // would use that schedule up (the route drops it unless told to keep it).
-      if (btn.dataset.once === '1') {
-        // Named for the group: this list never names a check (DESIGN.md 14.5).
-        const grpName = document.querySelector(`.band-row[data-group="${gid}"] .row-name`);
-        runCheckNowPrompt({
-          name: grpName ? `the health check of "${grpName.textContent.trim()}"` : null,
-          nextRun: btn.dataset.nextRun,
-          onRun: (keep) => startRun({ keep_schedule: keep }),
-        });
-        return;
-      }
-      startRun({});
+      // Named for the group: this list never names a check (DESIGN.md 14.5).
+      const row = document.querySelector(`.band-row[data-group="${gid}"] .row-name`);
+      startCheckNow({
+        jobId: btn.dataset.job,
+        name: row ? `"${row.textContent.trim()}"` : 'this group',
+        onceAt: btn.dataset.once === '1' ? (btn.dataset.nextRun || 'a time that is not known') : '',
+        done: () => refreshList().catch((err) => console.warn('Groups list refresh failed; the next poll retries.', err)),
+      });
       return;
     }
     if (act === 'clone') {

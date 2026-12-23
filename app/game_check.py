@@ -1566,20 +1566,55 @@ def game_start(event) -> Optional[datetime]:
     return event.guide_start or event.start_at
 
 
+def planned_checks(events, cfg: dict) -> list:
+    """[(event, when the first recording of it starts or None)] for those of `events` whose
+    channels ChannelBin checks on its own before the start: checks before a game are on, the game
+    is not called off or dropped by its sources (sports_times.not_checked_why()), it is followed or
+    has a scheduled or running recording, and its league's check_games answer selects it. A
+    recorded one's check is its recording's own (channel_tester.run_game_check()); the rest are the
+    sweep's (due_events()). A recording of a replay makes no such check
+    (sports_match.recording_live_game()), so it does not make a game a recorded one. A fixed
+    handful of queries."""
+    from sqlalchemy import func
+    from . import db
+    from .database import (REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, Recording,
+                           SPORTS_AIRING_REPLAY, RecordingSports, SportsLeague)
+    from .sports_feed import follow_scope
+    from .sports_times import Rules, not_checked_why
+    events = [e for e in events if not_checked_why(e) is None]
+    if not events or not settings(cfg)['enabled']:
+        return []
+    recorded = dict(db.session.query(RecordingSports.tsdb_event_id, func.min(Recording.start_time))
+                    .join(Recording, Recording.id == RecordingSports.recording_id)
+                    .filter(RecordingSports.removed_at.is_(None), RecordingSports.airing != SPORTS_AIRING_REPLAY,
+                            Recording.status.in_((REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS)),
+                            RecordingSports.tsdb_event_id.in_({e.tsdb_id for e in events}))
+                    .group_by(RecordingSports.tsdb_event_id).all())
+    scope = follow_scope()
+    events = [e for e in events if e.tsdb_id in recorded or (e.league_id in scope and (
+        scope[e.league_id][0] or e.home_team_id in scope[e.league_id][1]
+        or e.away_team_id in scope[e.league_id][1]))]
+    if not events:
+        return []
+    rules = Rules(cfg)
+    leagues = {lg.id: lg.tsdb_id for lg in SportsLeague.query.filter(
+        SportsLeague.id.in_({e.league_id for e in events}))}
+    shown = on_output_ids(events, cfg)
+    return [(e, recorded.get(e.tsdb_id)) for e in events
+            if selects(rules.of(leagues.get(e.league_id)).check_games,
+                       recorded=e.tsdb_id in recorded, on_output=e.id in shown)]
+
+
 def due_events(cfg: dict, now: datetime) -> list:
     """The games whose channels the automatic check should look at now, soonest first: followed
     (a person's or a rule's follow, a team follow narrowing it), starting within
     channel_testing.game_check.lead_minutes and more than SWEEP_TOO_LATE away, not called off or dropped
     by its sources (sports_times.not_checked_why()), not
-    checked since its lead began, with no scheduled or running recording (a recorded game is its
-    recording's own check, run_game_check), and selected by its league's check_games answer as a
+    checked since its lead began, with no scheduled or running recording of it live (a recorded
+    game is its recording's own check, run_game_check), and selected by its league's check_games answer as a
     game nobody records. Empty when checks before a game are off. A fixed handful of queries."""
     from sqlalchemy import or_
-    from . import db
-    from .database import (REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, Recording,
-                           RecordingSports, SportsEvent, SportsLeague)
-    from .sports_feed import follow_scope
-    from .sports_times import Rules
+    from .database import SportsEvent
     opts = settings(cfg)
     if not opts['enabled']:
         return []
@@ -1588,29 +1623,9 @@ def due_events(cfg: dict, now: datetime) -> list:
     events = SportsEvent.query.filter(
         or_(SportsEvent.guide_start.between(lo, hi),
             SportsEvent.guide_start.is_(None) & SportsEvent.start_at.between(lo, hi))).all()
-    from .sports_times import not_checked_why
-    events = [e for e in events if not_checked_why(e) is None and (s := game_start(e)) is not None and lo <= s <= hi
+    events = [e for e in events if (s := game_start(e)) is not None and lo <= s <= hi
               and (e.channel_check_at is None or e.channel_check_at < s - lead)]
-    if not events:
-        return []
-    scope = follow_scope()
-    events = [e for e in events if e.league_id in scope and (
-        scope[e.league_id][0] or e.home_team_id in scope[e.league_id][1]
-        or e.away_team_id in scope[e.league_id][1])]
-    recorded = {tsdb for (tsdb,) in db.session.query(RecordingSports.tsdb_event_id)
-                .join(Recording, Recording.id == RecordingSports.recording_id)
-                .filter(RecordingSports.removed_at.is_(None),
-                        Recording.status.in_((REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS)),
-                        RecordingSports.tsdb_event_id.in_({e.tsdb_id for e in events}))} if events else set()
-    events = [e for e in events if e.tsdb_id not in recorded]
-    if not events:
-        return []
-    rules = Rules(cfg)
-    leagues = {lg.id: lg.tsdb_id for lg in SportsLeague.query.filter(
-        SportsLeague.id.in_({e.league_id for e in events}))}
-    shown = on_output_ids(events, cfg)
-    out = [e for e in events if selects(rules.of(leagues.get(e.league_id)).check_games,
-                                        recorded=False, on_output=e.id in shown)]
+    out = [e for e, recorded in planned_checks(events, cfg) if recorded is None]
     return sorted(out, key=game_start)
 
 

@@ -88,17 +88,7 @@
   });
 
   const apiOf = (row) => `${B.api}/${row.dataset.coll}`;
-  const jobApi = (row, tail) => `/api/channel-tests/on-demand/${row.dataset.job}/${tail}`;
-
-  function test(row) {
-    const said = () => showToast(`The health check of ${row.dataset.label} has started.`);
-    post(jobApi(row, 'start'), {}).then(said).catch((err) => {
-      // Another check holds the tester: offer to wait in line (dev/changelog/1900).
-      if (offerCheckWait(err, () => post(jobApi(row, 'start'), { wait: true }),
-        (res) => showToast(res.waiting ? res.message : `The health check of ${row.dataset.label} has started.`))) return;
-      fail(err);
-    });
-  }
+  const test = (row) => startCheckNow({ jobId: row.dataset.job, name: row.dataset.label, onceAt: row.dataset.once });
 
   function rename(row) {
     const modal = buildModal({

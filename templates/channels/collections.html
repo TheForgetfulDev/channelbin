@@ -58,7 +58,7 @@
     {% set checked = c.passed + c.failed %}
     <div class="band-row" data-coll="{{ c.id }}" data-href="{{ c.url }}" data-name="{{ c.name | lower }}"
          data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}"
-         data-label="{{ c.name }}"{% if c.job_id %} data-job="{{ c.job_id }}"{% endif %}>
+         data-label="{{ c.name }}"{% if c.job_id %} data-job="{{ c.job_id }}"{% endif %}{% if c.once_at %} data-once="{{ c.once_at }}"{% endif %}>
       <div class="row-lead tip-plain" data-tip="{% if c.by_search %}A channel collection a search fills.&#10;Channels join and leave it as the search finds them.{% else %}A channel collection you fill by hand.{% endif %}">{{ icon_tile('collection', 'violet' if c.by_search else 'blue') }}</div>
       <div class="row-main">
         <div class="row-name">{{ c.name }}</div>
