@@ -355,6 +355,15 @@ class RefreshTests(_Case):
             (ex.HTTPError('404', response=gone), 'lists.example says the file is not there (HTTP 404).'),
             (ex.HTTPError('502', response=broken), 'lists.example had an error of its own (HTTP 502).'),
             (ex.TooManyRedirects('x'), 'lists.example kept redirecting and never sent the file.'),
+            # dev/docs/BUGS.md 2026-12-23 09:34: both connected, so neither is "could not connect".
+            (ex.ConnectionError("HTTPConnectionPool(host='lists.example', port=80): Read timed out."),
+             'lists.example stopped sending and the download timed out.'),
+            (ex.ConnectionError('[Errno 110] Connection timed out'),
+             'Could not connect to lists.example.'),
+            (ex.ChunkedEncodingError("('Connection broken: InvalidChunkLength(got length b\'\', 0 "
+                                     "bytes read)',)"),
+             'The download from lists.example was cut off before it finished.'),
+            (ex.ContentDecodingError('bad gzip'), 'lists.example sent a file that could not be unpacked.'),
             (ValueError(f'{url} is odd'), 'https://lists.example/*** is odd.'),
         ]
         for exc, want in cases:

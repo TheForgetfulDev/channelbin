@@ -118,7 +118,7 @@ class LoginFaultTests(SimSyncCase):
         for _ in range(2):
             log = self.sync(aid)
             self.assertEqual(log.status, 'ERROR')
-            self.assertIn('429 Client Error', log.error_message)
+            self.assertIn('says it was asked too often (HTTP 429)', log.error_message)
             self.assertAsked('auth')
         log = self.sync(aid)
         self.assertEqual(log.status, 'ERROR')
@@ -133,7 +133,7 @@ class LoginFaultTests(SimSyncCase):
         self.sim.inject('user_agent_refused', 'north-tv', match='Lavf')
         log = self.sync(aid)
         self.assertEqual(log.status, 'ERROR')
-        self.assertIn('403 Client Error', log.error_message)
+        self.assertIn('refused the request (HTTP 403)', log.error_message)
         self.assertEqual({r.user_agent for r in self.asked}, {'Lavf/60.16.100'})
 
         self.t.sandbox_config({'http': {'user_agent': 'VLC/3.0.18 LibVLC/3.0.18'}})
@@ -177,7 +177,7 @@ class AuthAnswerTests(SimSyncCase):
         password = self.sim.account('north-tv').password
         for kind, said in (('empty_body', 'Server returned HTTP 200 with empty body'),
                            ('html_page', 'non-JSON, non-M3U response (HTTP 200)'),
-                           ('server_error', '503 Server Error'),
+                           ('server_error', 'had an error of its own (HTTP 503)'),
                            ('nonstandard_status', 'Server returned HTTP 884 with empty body')):
             with self.subTest(kind=kind):
                 fault = self.sim.inject(kind, 'north-tv', endpoints=['auth'])
@@ -365,6 +365,40 @@ class PlaylistFaultTests(SimSyncCase):
         self.assertEqual(log.status, 'ERROR')
         self.assertTrue(names_a_cut_chunk(log.error_message), log.error_message)
         self.assertEqual(self.channels(aid), [])
+
+    def test_a_failed_download_is_stored_as_one_plain_sentence(self):
+        """dev/docs/BUGS.md 2026-12-23 09:34: the account's row, its page, the SYNC_FAILED
+        alert and the Home Assistant sensor showed the exception's own text
+        ("('Connection broken: InvalidChunkLength(got length b'', 0 bytes read)', ...")."""
+        aid = self.add_m3u()
+        self.sim.inject('truncated_chunked', 'vale-m3u', endpoints=['playlist'])
+        with self.assertLogs('app.accounts', level='ERROR') as logs:
+            log = self.sync(aid)
+        account = self.account(aid)
+        host = account.m3u_url.split('/')[2].split(':')[0]
+        want = f'The download from {host} was cut off before it finished.'
+        self.assertEqual(account.last_error, want)
+        self.assertEqual(log.error_message, want)
+        alert = self.assertAlert('SYNC_FAILED', f'account:{aid}:sync-failed')
+        self.assertEqual(alert.body, want)
+        self.assertTrue(any('Connection broken' in line or 'ended prematurely' in line
+                            for line in logs.output), 'the log keeps the raw text')
+
+    def test_a_server_error_names_the_host_and_the_status(self):
+        aid = self.add_m3u()
+        self.sim.inject('server_error', 'vale-m3u', endpoints=['playlist'])
+        self.sync(aid)
+        account = self.account(aid)
+        host = account.m3u_url.split('/')[2].split(':')[0]
+        self.assertEqual(account.last_error, f'{host} had an error of its own (HTTP 503).')
+        self.assertNotIn(account.m3u_url.split('/')[-1], account.last_error)
+
+    def test_a_refusal_in_channelbins_own_words_is_kept_as_it_is(self):
+        aid = self.add_xtream()
+        self.sim.inject('auth_refused', self.login())
+        self.sync(aid)
+        self.assertEqual(self.account(aid).last_error,
+                         'Authentication failed - check username and password')
 
     def test_a_slow_playlist_inside_the_timeout_is_read_in_full(self):
         """Characterization: a drip that never pauses as long as the read timeout is read to

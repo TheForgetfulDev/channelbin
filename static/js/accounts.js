@@ -65,6 +65,9 @@
       case 'cancel-sync':
         accountCancelSync(id, hooks);
         return;
+      case 'unqueue-sync':
+        accountUnqueueSync(id, hooks);
+        return;
       case 'force-epg':
         confirmForceEpgResync(id, hooks);
         return;

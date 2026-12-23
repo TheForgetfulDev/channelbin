@@ -343,6 +343,8 @@ def list_playlist_rows(account_id: int, host: Optional[str], pair: Optional[tupl
       not one of, it starts off: turning it on would add seats the user never set. A changed
       username or password rewrites the playlist's row and clears its refusal stamp; the
       login's own hosts stay on it, and the change names them (`hosts_kept`, §14.8).
+    - **A login's own list.** A changed host also moves any login's own list that names the
+      old one (`_follow_playlist_host()`), and the change names those logins.
     - Any change to the host list re-renders the account's stream URLs, and an active host
       that is off hands the role to the first host that is on.
 
@@ -386,7 +388,9 @@ def list_playlist_rows(account_id: int, host: Optional[str], pair: Optional[tupl
                     # Activity card must not say the new one was turned off (dev/changelog/1671).
                     cur.switched_at = None
                     on = cur.enabled
-                changes.append({'what': PLAYLIST_HOST, 'old': old, 'new': host, 'on': on})
+                change = {'what': PLAYLIST_HOST, 'old': old, 'new': host, 'on': on}
+                change.update(_follow_playlist_host(account_id, old, host, now))
+                changes.append(change)
                 relisted = True
             if relisted:
                 db.session.flush()
@@ -411,10 +415,80 @@ def list_playlist_rows(account_id: int, host: Optional[str], pair: Optional[tupl
         # warning follows. Only then, or a read warning comes back unread (dev/changelog/1732).
         from .host_checks import reassess_active
         reassess_active(account_id)
+    for change in changes:
+        # A login whose active host followed the playlist: its warning follows too.
+        for login_id in change.pop('login_ids_reassess', ()):
+            from .host_checks import reassess_login_active
+            reassess_login_active(login_id)
     if not had_logins:
         from . import connection_limits as connlim
         connlim.fold_account_pool(account_id)
     return changes
+
+
+def _follow_playlist_host(account_id: int, old: str, new: str, now: datetime) -> dict:
+    """list_playlist_rows()'s unit, no commit: the playlist's host moved from `old` to `new`,
+    so every login `account_id` holds whose own list names `old` follows it
+    (DESIGN-account-providers.md §14.8, dev/changelog/2237). A login that lists hosts goes out
+    on its own active host, so a list left on the old name keeps every new stream there. The
+    row is renamed as the account's row is; where the list already names `new`, the active
+    role moves to it when it is on. A list that never held `old` is another reseller's and is
+    left alone, and so is a login another account holds whose playlist is still on `old`.
+
+    Returns the keys the change carries: `logins_moved` and `logins_left` (names), and
+    `login_ids_reassess` (ids whose active host is now another name), which the caller pops."""
+    from .database import AccountHost, AccountLogin, LoginHost
+    held = {lg.id: lg for lg in logins_for_account(account_id)}
+    if not held:
+        return {}
+    rows = (LoginHost.query.filter(LoginHost.login_id.in_(list(held)),
+                                   LoginHost.host.in_([old, new]))
+            .order_by(LoginHost.login_id, LoginHost.position, LoginHost.id).all())
+    old_rows = {r.login_id: r for r in rows if r.host == old}
+    new_rows = {r.login_id: r for r in rows if r.host == new}
+    if not old_rows:
+        return {}
+    still_theirs = {lid for (lid,) in (
+        db.session.query(AccountLogin.login_id)
+        .join(AccountHost, AccountHost.account_id == AccountLogin.account_id)
+        .filter(AccountLogin.login_id.in_(list(old_rows)), AccountLogin.account_id != account_id,
+                AccountHost.host == old, AccountHost.from_playlist.is_(True)).all())}
+    moved, left, reassess = [], [], []
+    for login_id, row in old_rows.items():
+        name = held[login_id].name
+        if login_id in still_theirs:
+            left.append(name)
+            continue
+        other = new_rows.get(login_id)
+        if other is None:
+            row.host = new
+            row.last_resolved_at = None
+            row.last_resolve_error = None
+            # The flip was of the old host, as on the account's row (dev/changelog/1671).
+            row.switched_at = None
+            was_active = row.is_active
+        elif row.is_active and other.enabled:
+            row.is_active = False
+            other.is_active = True
+            other.activated_at = now
+            was_active = True
+        else:
+            # The list names both and streams are not on the old one, or the person turned
+            # the new one off: nothing to move.
+            if row.is_active:
+                left.append(name)
+            continue
+        moved.append(name)
+        if was_active:
+            reassess.append(login_id)
+    out = {}
+    if moved:
+        out['logins_moved'] = moved
+    if left:
+        out['logins_left'] = left
+    if reassess:
+        out['login_ids_reassess'] = reassess
+    return out
 
 
 def _active_host_name(account_id: int) -> Optional[str]:
@@ -535,10 +609,11 @@ def _release_sync_listed(login, account_id: int) -> None:
         db.session.delete(login)
 
 
-def playlist_change_line(change: dict) -> str:
-    """The Activity line for one change list_playlist_rows() reported, e.g. "The playlist's
-    login changed from k8x2expired to zz91old. It stays turned off, so streams won't use it."
-    Hosts and usernames only, never a password."""
+def playlist_change_parts(change: dict) -> tuple:
+    """(head, tail) of the line for one change list_playlist_rows() reported: the head says
+    what changed ("The playlist's login changed from k8x2expired to zz91old.") and is short
+    enough for an alert's title, the tail what it means and what to check. Hosts and
+    usernames only, never a password."""
     noun = 'host' if change['what'] == PLAYLIST_HOST else 'login'
     if change.get('password_only'):
         head = f'The playlist\'s login {change["new"]} has a new password.'
@@ -550,30 +625,56 @@ def playlist_change_line(change: dict) -> str:
         tail = 'It stays turned off, so streams won\'t use it.'
     if change.get('block_ended'):
         tail += f' The block on {change["old"]} ended with it.'
+    moved = change.get('logins_moved')
+    if moved:
+        tail += (f' {_login_words(moved)} listed {change["old"]} among {_their(moved)} own '
+                 f'hosts, and that list now names {change["new"]}.')
+    left = change.get('logins_left')
+    if left:
+        tail += (f' {_login_words(left)} still {"uses" if len(left) == 1 else "use"} '
+                 f'{change["old"]} from {_their(left)} own host list; check it under Hosts... '
+                 f'on the Logins card.')
     kept = change.get('hosts_kept')
     if kept:
         more = f' and {len(kept) - 1} more' if len(kept) > 1 else ''
         tail += (f' It keeps its own hosts ({kept[0]}{more}). The new login may be from another '
                  f'reseller, so check them under Hosts... on the Logins card.')
-    return f'{head} {tail}'
+    return head, tail
+
+
+def _login_words(names: list) -> str:
+    from .fmt_utils import join_labels
+    return ('Login ' if len(names) == 1 else 'Logins ') + join_labels(names)
+
+
+def _their(names: list) -> str:
+    return 'its' if len(names) == 1 else 'their'
+
+
+def playlist_change_line(change: dict) -> str:
+    """The whole line for one change, e.g. "The playlist's login changed from k8x2expired to
+    zz91old. It stays turned off, so streams won't use it." - what the log carries."""
+    return ' '.join(playlist_change_parts(change))
 
 
 def note_playlist_changes(account_id: int, account_name: str, changes: list) -> None:
     """One alert per change, so each lands on the account's Activity card (its source is the
     account's own). A row that is on raises the warning - new streams go out with a host or
-    login the user did not pick - and one that is off the information. Never raises: the sync
-    calling this has already written the rows."""
+    login the user did not pick - and one that is off the information. The title is the
+    account and what changed; what it means is the body, since a title is clipped at 255
+    characters (dev/changelog/2238). Never raises: the sync calling this has already written
+    the rows."""
     from .alerts import ACCOUNT_PLAYLIST_CHANGED, ACCOUNT_PLAYLIST_CHANGED_UNUSED, create_alert
     for change in changes:
-        line = playlist_change_line(change)
-        log.warning('Account %d (%s): %s', account_id, account_name, line)
+        head, tail = playlist_change_parts(change)
+        log.warning('Account %d (%s): %s %s', account_id, account_name, head, tail)
         try:
             create_alert(ACCOUNT_PLAYLIST_CHANGED if change['on'] else ACCOUNT_PLAYLIST_CHANGED_UNUSED,
-                         title=f'{account_name}: {line}',
-                         body=(f'A sync of {account_name} found its playlist\'s stream URLs on a '
-                               f'different {"host" if change["what"] == PLAYLIST_HOST else "login"}. '
-                               f'{line} The switch is where you left it; change it on the '
-                               f'account page.'),
+                         title=f'{account_name}: {head}',
+                         body=(f'{tail} A sync of {account_name} found its playlist\'s stream '
+                               f'URLs on a different '
+                               f'{"host" if change["what"] == PLAYLIST_HOST else "login"}. The '
+                               f'switch is where you left it; change it on the account page.'),
                          source=f'account:{account_id}:playlist-changed')
         except Exception:
             log.exception('Account %d: could not raise the playlist-changed alert', account_id)
@@ -2070,21 +2171,53 @@ def _validate_login_fields(name: str, username: str, password: Optional[str],
     return name, username, password, seats
 
 
-def _check_login_unique(existing, name: str, username: str, password: str) -> None:
+def _check_login_unique(existing, name: str, username: str, password: str,
+                        account_id: Optional[int] = None) -> None:
     """Refuse a login whose username AND password another login on the account already has -
     two rows for one credential would count its seats twice - or whose name one of the user's
     own logins already has. A username alone may repeat: the playlist's expired login and the
     working one the user added often share it (dev/changelog/1670). A playlist login's name is
-    its username, not the user's choice, so it never blocks a name."""
-    if any((lg.username, lg.password) == (username, password) for lg in existing):
-        raise ValueError(f'A login with the username {username} and that password is '
-                         f'already on the list.')
+    its username, not the user's choice, so it never blocks a name.
+
+    The credential refusal names the row that holds the pair, says whether it is on, and
+    what to do, so it is never read as "that username is taken" (dev/changelog/2239)."""
+    match = next((lg for lg in existing if (lg.username, lg.password) == (username, password)),
+                 None)
+    if match is not None:
+        raise ValueError(_same_credential_sentence(match, account_id))
     if any(lg.name.lower() == name.lower() and lg.playlist_account_id is None
            for lg in existing):
         raise ValueError(f'A login named {name} is already on the list.')
 
 
-def add_login(account_id: int, name: str, username: str, password: str, max_connections):
+def _same_credential_sentence(match, account_id: Optional[int]) -> str:
+    from .database import AccountLogin
+    on = None
+    if account_id is not None:
+        on = db.session.query(AccountLogin.enabled).filter_by(
+            account_id=account_id, login_id=match.id).scalar()
+    if match.playlist_account_id is not None and match.playlist_account_id == account_id:
+        which = (f'This username and password are the playlist\'s own login, already on the '
+                 f'Logins card as "From the playlist" ({match.username})')
+    else:
+        which = (f'This username and password are already on the Logins card as '
+                 f'"{match.name}"')
+    if on is None:
+        return f'{which}. A login is listed once, so nothing was added.'
+    if on:
+        return (f'{which}, and it is turned on, so streams already use it. A login is listed '
+                f'once, so nothing was added.')
+    return (f'{which}, and it is turned off. Turn it on there to use it; a login is listed '
+            f'once, so nothing was added. A login with the same username and a different '
+            f'password can be added.')
+
+
+#: "Leave the login's end date as it is", for a caller that does not carry the field.
+KEEP = object()
+
+
+def add_login(account_id: int, name: str, username: str, password: str, max_connections,
+              exp_date_override=None):
     """Append a login to the account's list. Returns the new row. Raises ValueError for a
     missing field, a bad seat count, or a credential or name already listed on this account.
 
@@ -2106,11 +2239,12 @@ def add_login(account_id: int, name: str, username: str, password: str, max_conn
     @retry_on_locked()
     def _add_and_commit():
         existing = logins_for_account(account_id)
-        _check_login_unique(existing, name, username, password)
+        _check_login_unique(existing, name, username, password, account_id)
         positions = [p for (p,) in db.session.query(AccountLogin.position)
                      .filter(AccountLogin.account_id == account_id).all()]
         now = datetime.utcnow()
         row = Login(name=name, username=username, password=password, max_connections=seats,
+                    exp_date_override=exp_date_override,
                     playlist_account_id=account_id if adopt else None,
                     home_account_id=account_id, created_at=now, updated_at=now)
         db.session.add(row)
@@ -2129,8 +2263,9 @@ def add_login(account_id: int, name: str, username: str, password: str, max_conn
 
 
 def update_login(account_id: int, login_id: int, name: str, username: str,
-                 password: Optional[str], max_connections):
-    """Edit a login the account holds. A blank password keeps the stored one (the form
+                 password: Optional[str], max_connections, exp_date_override=KEEP):
+    """Edit a login the account holds. `exp_date_override` is the person's end date for it
+    (a `date`, or None to clear), the one writer of that column besides add_login(). A blank password keeps the stored one (the form
     never shows it back, so blank means "unchanged", as on the account form). A changed
     username or password clears the refusal stamp: the server has not seen the new
     credentials yet. A holder already seated on the login keeps its seat and launches its
@@ -2147,7 +2282,7 @@ def update_login(account_id: int, login_id: int, name: str, username: str,
         if row is None:
             raise LookupError('Login not found.')
         others = [lg for lg in logins_for_account(account_id) if lg.id != login_id]
-        _check_login_unique(others, name, username, password or row.password)
+        _check_login_unique(others, name, username, password or row.password, account_id)
         credentials_changed = (row.username != username
                                or (password is not None and password != '' and row.password != password))
         if _is_sync_listed(row):
@@ -2166,9 +2301,14 @@ def update_login(account_id: int, login_id: int, name: str, username: str,
         if password:
             row.password = password
         row.max_connections = seats
+        if exp_date_override is not KEEP:
+            row.exp_date_override = exp_date_override
         if credentials_changed:
             row.last_refused_at = None
             row.last_refused_detail = None
+            # What the provider said was about the old credentials.
+            row.provider_exp_date = row.provider_status = None
+            row.provider_read_at = row.provider_read_error = None
         row.updated_at = datetime.utcnow()
         db.session.commit()
         return row

@@ -346,6 +346,13 @@
           'provider reports for the account, or the account\'s own limit.',
         control: '<input type="number" id="login-seats" min="1" step="1">',
       }) +
+      fieldRow({
+        label: 'End date', stack: true,
+        meta: 'Optional. The day this login\'s IPTV subscription ends. Used in place of ' +
+          'what the provider reports, for a provider that reports a wrong date or none. ' +
+          'A week before it, the account says so and an alert is raised.',
+        control: '<input type="date" id="login-ends">',
+      }) +
       // A login's own hosts (DESIGN-account-providers.md §14, dev/changelog/1778): given where
       // the login is typed, so the two are connected in one place. Edited afterward with
       // Hosts... on the login's row, where each one has its switch.
@@ -363,6 +370,7 @@
       $f('login-name').value = existing.name || '';
       $f('login-user').value = existing.username || '';
       $f('login-seats').value = existing.max_connections || 1;
+      $f('login-ends').value = existing.exp_date_override || '';
     } else {
       $f('login-seats').value = seatPrefill || 1;
     }
@@ -381,6 +389,7 @@
               username: $f('login-user').value.trim(),
               password: $f('login-pass').value,
               max_connections: $f('login-seats').value,
+              exp_date_override: $f('login-ends').value,
             };
             if (!edit) payload.hosts = $f('login-hosts').value.split('\n').map((h) => h.trim()).filter(Boolean);
             if (!payload.name) { showToast('Give the login a name.', { type: 'error' }); return false; }
@@ -959,6 +968,7 @@
     'login-unblock': unblockLogin,
     sync: () => confirmAccountSync(A.id, A.name, A.syncPrompt, hooks()),
     'cancel-sync': () => accountCancelSync(A.id, hooks()),
+    'unqueue-sync': () => accountUnqueueSync(A.id, hooks()),
     'force-epg': () => confirmForceEpgResync(A.id, hooks()),
     block: () => confirmBlockAccount(Object.assign(hooks(), {
       id: A.id, name: A.name, limit: A.maxConnections,
@@ -1106,6 +1116,9 @@
       settingRow({ id: 'type', tier: 'advanced', label: 'Account type',
         desc: 'A server address, a username and a password is Xtream Codes. One long playlist link is M3U playlist.',
         control: sel('as-type', [['xtream', 'Xtream Codes'], ['m3u', 'M3U playlist']], a.account_type, 'Account type') }),
+      settingRow({ id: 'ends', tier: 'advanced', label: 'IPTV subscription ends', def: 'The provider\'s date', changed: a.exp_date_override !== '',
+        desc: 'The day this IPTV subscription ends, used in place of what the provider reports. For a provider that reports a wrong date or none. A week before it, the account says so and an alert is raised. Clear it to go back to the provider\'s date.',
+        control: `<input type="date" class="form-control" id="as-ends" value="${escHtml(a.exp_date_override)}" aria-label="IPTV subscription ends">` }),
     ]);
     h += block('connection', 'Connection', [
       settingRow({ id: 'base', tier: 'basic', label: 'Server', hide: !xt,
@@ -1181,6 +1194,7 @@
       name: val('as-name'), color: readColor(), account_type: val('as-type'),
       base_url: addr('as-base', 'base_url'), username: val('as-user'), password: val('as-pass'),
       xtream_debug_override: on('as-debug'), m3u_url: addr('as-m3u', 'm3u_url'),
+      exp_date_override: val('as-ends'),
       sync_enabled: on('as-auto'), sync_interval_hours: val('as-hours'),
       max_connections: val('as-conn'), url_normalization: val('as-norm'),
       lineup_outside: SF.lineups ? on('as-lu-outside') : null,
@@ -1204,6 +1218,7 @@
       if (row) row.toggleAttribute('data-changed', !!changed);
     };
     mark('debug', v.xtream_debug_override);
+    mark('ends', v.exp_date_override !== '');
     mark('auto', !v.sync_enabled);
     mark('hours', v.sync_interval_hours !== '');
     mark('conn', v.max_connections.trim() !== '');

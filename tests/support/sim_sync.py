@@ -33,8 +33,12 @@ CUT_CHUNK_TEXTS = ("InvalidChunkLength(got length b'', 0 bytes read)",
                    'Response ended prematurely')
 
 
+# What ChannelBin stores and shows for the same cut (url_utils.fetch_failure_sentence()).
+CUT_CHUNK_SENTENCE = 'was cut off before it finished'
+
+
 def names_a_cut_chunk(text: str) -> bool:
-    return any(t in (text or '') for t in CUT_CHUNK_TEXTS)
+    return any(t in (text or '') for t in CUT_CHUNK_TEXTS + (CUT_CHUNK_SENTENCE,))
 
 
 # One provider on two Xtream panels - the second carries CUID, declares no stream origin and

@@ -135,9 +135,19 @@ function confirmSyncAnyway(id, conflicts, opts) {
       conflicts.map((c) => `<li>${escHtml(c)}</li>`).join('') + '</ul>' +
       '<p class="text-muted small" style="margin-top:8px">Syncing anyway is allowed - it ' +
       'opens one brief connection to the provider - but it happens alongside whatever is ' +
-      'listed above.</p>',
+      'listed above. Wait, then sync puts this sync in line: it starts by itself once ' +
+      'nothing above is in the way, and the account says it is queued until then.</p>',
     footer: [
       { label: 'Leave it', class: 'btn', onClick: (c) => c() },
+      {
+        label: 'Wait, then sync',
+        class: 'btn btn-primary',
+        onClick: (close) => {
+          close();
+          accountQueueSync(id, opts);
+          return false;
+        },
+      },
       {
         label: 'Sync anyway',
         class: 'btn btn-danger',
@@ -149,6 +159,20 @@ function confirmSyncAnyway(id, conflicts, opts) {
       },
     ],
   });
+}
+
+/* Put the account's sync in line behind what is running (app/sync_queue.py::add()), and
+   take it out again. */
+function accountQueueSync(id, opts = {}) {
+  return jsonFetch(`/api/accounts/${id}/sync/queue`, { method: 'POST' })
+    .then((res) => accountActionDone(res, opts))
+    .catch((e) => accountActionFailed(e.message || 'The sync could not be queued.', opts));
+}
+
+function accountUnqueueSync(id, opts = {}) {
+  return jsonFetch(`/api/accounts/${id}/sync/queue`, { method: 'DELETE' })
+    .then((res) => accountActionDone(res, opts))
+    .catch((e) => accountActionFailed(e.message || 'The sync could not be taken out of the line.', opts));
 }
 
 function accountCancelSync(id, opts = {}) {

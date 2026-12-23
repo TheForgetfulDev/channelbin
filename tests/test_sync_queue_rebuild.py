@@ -55,14 +55,20 @@ class RebuildInsideTheSyncTests(SimSyncCase):
             self.account(account_id).sync_enabled = False
         db.session.commit()
 
-        def arm(pending, total, queued_at, override, delay_seconds):
+        # No scheduler here: the stub is the store, which a step reads back when it ends.
+        stored = {}
+
+        def arm(pending, total, queued_at, override, delay_seconds, added=None):
             self.events.append(('arm', delay_seconds, list(pending)))
+            stored['job'] = {'pending': list(pending), 'total': total, 'queued_at': queued_at,
+                             'override': override, 'added': added or {}}
 
         with mock.patch('app.scheduler._app', self.t.app), \
                 mock.patch.object(sync_queue, '_arm', side_effect=arm), \
+                mock.patch.object(sync_queue, '_stored', side_effect=lambda: stored.get('job')), \
                 mock.patch('app.search_index.rebuild_search_indexes', self._rebuild_probe()):
             sync_queue.run_step([first, second], 2, datetime.utcnow())
-        return second
+        return first, second
 
     def test_a_second_sync_is_refused_while_the_rebuild_runs(self):
         self._run_step()
@@ -71,9 +77,9 @@ class RebuildInsideTheSyncTests(SimSyncCase):
         self.assertEqual(self.second_sync.blocked_by, admission.KIND_SYNC)
 
     def test_the_pause_is_armed_only_after_the_rebuild_ends(self):
-        second = self._run_step()
+        first, second = self._run_step()
         self.assertEqual(self.events, [
-            ('arm', sync_queue.RESUME_AFTER_SECONDS, [second]),
+            ('arm', sync_queue.RESUME_AFTER_SECONDS, [first, second]),
             'rebuild starts',
             'rebuild ends',
             ('arm', sync_queue.PAUSE_SECONDS, [second]),

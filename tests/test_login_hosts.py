@@ -462,6 +462,21 @@ class PlaylistLineTests(_Case):
         self.assertIn('may be from another reseller', line)
         self.assertEqual([h.host for h in links.login_hosts_for_logins([playlist])[playlist]], [A1, A2])
 
+    def test_the_alert_title_is_what_changed_and_is_never_clipped(self):
+        """dev/docs/BUGS.md 2026-12-23 09:34: the whole line went in the title, which is
+        clipped at 255 characters, so it ended "...so check them under"."""
+        playlist, _a, _b = self._logins()
+        links.add_login_host(playlist, 'a-rather-long-host-name-of-the-reseller.alpha.example')
+        links.add_login_host(playlist, A2)
+        changes = links.list_playlist_rows(self.acc_id, OLD, ('a-long-username-0123456789',
+                                                              'fpw'))
+        links.note_playlist_changes(self.acc_id, 'harbor-curated', changes)
+        alert = Alert.query.filter_by(source=f'account:{self.acc_id}:playlist-changed').one()
+        self.assertTrue(alert.title.endswith('to a-long-username-0123456789.'), alert.title)
+        self.assertLess(len(alert.title), 255)
+        self.assertIn('on the Logins card.', alert.body)
+        self.assertIn('It keeps its own hosts', alert.body)
+
     def test_a_login_with_no_hosts_of_its_own_says_nothing_about_hosts(self):
         self._logins()
         changes = links.list_playlist_rows(self.acc_id, OLD, ('fresh', 'fpw'))
@@ -597,6 +612,93 @@ class RelayRollTests(_Case):
             output_feed._roll_if_unresolved(session, 'HTTP error 404 Not Found')
         self.assertEqual(calls, [(7, 42)])
 
+
+NEW = 'new.curation.example'
+
+
+class PlaylistHostFollowedTests(_Case):
+    """dev/docs/BUGS.md 2026-12-23 09:34: the playlist's host changed, the account's row was
+    renamed, and a login whose own list held the old host kept every new stream on it."""
+
+    def _hosts(self, login_id):
+        return [(h.host, h.is_active, h.enabled)
+                for h in links.login_hosts_for_logins([login_id])[login_id]]
+
+    def test_a_list_holding_the_old_playlist_host_is_renamed_and_stays_active(self):
+        playlist, alpha, bravo = self._logins()
+        links.add_login_host(playlist, OLD)
+        links.add_login_host(playlist, A1)
+        links.add_login_host(bravo, B1)
+        changes = links.list_playlist_rows(self.acc_id, NEW, None)
+        self.assertEqual(self._hosts(playlist), [(NEW, True, True), (A1, False, True)])
+        self.assertEqual(self._hosts(bravo), [(B1, True, True)], "another reseller's list")
+        self.assertEqual(self._hosts(alpha), [])
+        change = changes[0]
+        self.assertEqual(change['logins_moved'], [db.session.get(Login, playlist).name])
+        self.assertNotIn('login_ids_reassess', change, 'ids are the caller\'s, not the line\'s')
+        self.assertIn(f'listed {OLD} among its own hosts, and that list now names {NEW}.',
+                      links.playlist_change_line(change))
+
+    def test_a_login_whose_active_host_was_renamed_has_its_warning_follow(self):
+        playlist, _alpha, bravo = self._logins()
+        links.add_login_host(playlist, OLD)
+        links.add_login_host(bravo, B1)
+        with mock.patch('app.host_checks.reassess_login_active') as reassess:
+            links.list_playlist_rows(self.acc_id, NEW, None)
+        reassess.assert_called_once_with(playlist)
+
+    def test_new_streams_on_the_login_go_out_on_the_new_host(self):
+        playlist, _a, _b = self._logins()
+        links.add_login_host(playlist, OLD)
+        links.add_login_host(playlist, A1)
+        # As a sync leaves it: the provider's rows carry the new host before the rows are listed.
+        stored = self.url.replace(OLD, NEW)
+        Channel.query.filter_by(account_id=self.acc_id, name='ch1').update(
+            {'stream_url': stored, 'raw_stream_url': stored})
+        db.session.commit()
+        links.list_playlist_rows(self.acc_id, NEW, None)
+        url, _host = links._render_login_host(stored, self.acc_id, playlist)
+        self.assertIn(f'//{NEW}/', url)
+
+    def test_a_list_already_naming_the_new_host_hands_it_the_active_role(self):
+        playlist, _a, _b = self._logins()
+        links.add_login_host(playlist, OLD)
+        links.add_login_host(playlist, NEW)
+        links.list_playlist_rows(self.acc_id, NEW, None)
+        self.assertEqual(self._hosts(playlist), [(OLD, False, True), (NEW, True, True)])
+
+    def test_a_new_host_the_person_turned_off_is_not_made_active(self):
+        playlist, _a, _b = self._logins()
+        links.add_login_host(playlist, OLD)
+        added = links.add_login_host(playlist, NEW)
+        links.set_login_host_enabled(playlist, added.id, False)
+        changes = links.list_playlist_rows(self.acc_id, NEW, None)
+        self.assertEqual(self._hosts(playlist), [(OLD, True, True), (NEW, False, False)])
+        self.assertNotIn('logins_moved', changes[0])
+        self.assertIn('still uses', links.playlist_change_line(changes[0]))
+
+    def test_a_switch_the_person_set_on_the_old_host_stays_as_set(self):
+        playlist, _a, _b = self._logins()
+        old = links.add_login_host(playlist, OLD)
+        links.add_login_host(playlist, A1)
+        links.set_login_host_enabled(playlist, old.id, False)
+        links.list_playlist_rows(self.acc_id, NEW, None)
+        self.assertEqual(self._hosts(playlist), [(NEW, False, False), (A1, True, True)])
+
+    def test_a_login_another_account_holds_on_the_old_playlist_host_is_left(self):
+        _playlist, alpha, _b = self._logins()
+        other = seed.make_account(name='harbor-direct', max_connections=1)
+        db.session.commit()
+        provider = links.create_provider('harbor', [self.acc_id, other.id])
+        self.assertIsNotNone(provider)
+        links.add_host(other.id, OLD)
+        AccountHost.query.filter_by(account_id=other.id, host=OLD).update({'from_playlist': True})
+        db.session.commit()
+        links.share_login(alpha, other.id)
+        links.add_login_host(alpha, OLD)
+        changes = links.list_playlist_rows(self.acc_id, NEW, None)
+        self.assertEqual(self._hosts(alpha), [(OLD, True, True)])
+        self.assertEqual(changes[0]['logins_left'], ['alpha'])
 
 if __name__ == '__main__':
     unittest.main()

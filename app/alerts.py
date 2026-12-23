@@ -816,6 +816,41 @@ def mark_cleared(rows, now=None) -> bool:
     return changed
 
 
+def settle_dated_alert(alert_types, prefix: str, want, source, title: str = '',
+                       body: str = '') -> None:
+    """The one alert a row holds about a date (a subscription or a guide that ends on a
+    day): `want`, one of `alert_types` or None, stands under `source`, and every other open
+    alert of those types whose source starts with `prefix` is cleared. `source` carries the
+    date, so a person's Dismiss holds for that date instead of the hourly check raising the
+    alert again, and a moved date is a new question. A standing row keeps its time and read
+    state and takes only new wording (dev/changelog/2002, dev/changelog/2242)."""
+    from . import db
+    from .database import Alert
+    from .db_utils import retry_on_locked
+
+    @retry_on_locked()
+    def _clear_others_and_refresh():
+        rows = Alert.query.filter(Alert.alert_type.in_(tuple(alert_types)),
+                                  Alert.source.like(f'{prefix}%')).all()
+        stale = [a for a in rows if a.dismissed_at is None and a.source != source]
+        # A row the app cleared (the date moved away and came back) is no answer; one a
+        # person dismissed is.
+        current = [a for a in rows if want and a.source == source and a.alert_type == want
+                   and (a.dismissed_at is None or not a.cleared_by_app)]
+        changed = mark_cleared(stale)
+        for a in current:
+            if a.dismissed_at is None and (a.title != title[:255] or a.body != body):
+                a.title, a.body = title[:255], body
+                changed = True
+        if changed:
+            db.session.commit()
+        return bool(current)
+
+    if _clear_others_and_refresh() or not want:
+        return
+    create_alert(want, title=title, body=body, source=source)
+
+
 def dismiss_open_alerts(alert_type: str, source: str):
     """Dismiss every undismissed alert of this (type, source) pair - the clear half of
     has_open_alert's pattern. A no-op when nothing stands, so it is safe to call on every

@@ -36,7 +36,7 @@ async function scenario({ prompt, clicks = [], toggle = false, conflictFirst = f
 
   const calls = [];
   w.jsonFetch = (url, opts) => {
-    calls.push({ url, body: JSON.parse(opts.body) });
+    calls.push({ url, method: opts.method, body: opts.body ? JSON.parse(opts.body) : null });
     if (conflictFirst && calls.length === 1) {
       const e = new Error('Sync not started');
       e.status = 409;
@@ -102,5 +102,7 @@ const out = {
   cancelled: await scenario({ prompt: on(), clicks: ['Cancel'] }),
   conflict: await scenario({ prompt: on(), toggle: true, conflictFirst: true,
                              clicks: ['Sync now', 'Sync anyway'] }),
+  conflict_wait: await scenario({ prompt: on(), conflictFirst: true,
+                                  clicks: ['Sync now', 'Wait, then sync'] }),
 };
 process.stdout.write(JSON.stringify(out, null, 2));

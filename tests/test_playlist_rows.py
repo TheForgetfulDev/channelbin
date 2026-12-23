@@ -318,8 +318,9 @@ class PlaylistChangeTests(_Case):
         self.assertEqual(len(alerts), 2)
         self.assertEqual({a.alert_type for a in alerts}, {ACCOUNT_PLAYLIST_CHANGED_UNUSED})
         login_alert = next(a for a in alerts if 'login' in a.title)
-        self.assertIn("The playlist's login changed from k8x2expired to zz91old. It stays turned "
-                      "off, so streams won't use it.", login_alert.title)
+        self.assertEqual(login_alert.title, "northwind-guide: The playlist's login changed from "
+                                            "k8x2expired to zz91old.")
+        self.assertIn("It stays turned off, so streams won't use it.", login_alert.body)
         for a in alerts:
             self.assertNotIn('pw-secret-9', a.title + (a.body or ''))
             self.assertNotIn('oldpw', a.title + (a.body or ''))
@@ -365,7 +366,7 @@ class PlaylistChangeTests(_Case):
         changes = self._list_playlist()
         links.note_playlist_changes(self.acc_id, 'northwind-guide', changes)
         alert = Alert.query.filter_by(alert_type=ACCOUNT_PLAYLIST_CHANGED).one()
-        self.assertIn("It's turned on, so new streams can use the new login.", alert.title)
+        self.assertIn("It's turned on, so new streams can use the new login.", alert.body)
 
 
 class FirstListingTests(_Case):

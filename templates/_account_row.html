@@ -103,6 +103,8 @@ Sync cancelled before it finished.
           in words on both forms: a chip could not say whose it is. -#}
       {%- for n in v.expiry.get(acc.id, []) %}<span class="{{ 'text-danger' if n.tone == 'bad' else 'text-warning' }}">{{ n.line }}</span>{% endfor -%}
       <span>{{ sync_words(acc) }}</span>
+      {#- Waiting in the sync queue's line (app/sync_queue.py, dev/changelog/2243). -#}
+      {%- if v.get('queued', {}).get(acc.id) %}<span data-queued-sync>{{ v.queued[acc.id] }}</span>{% endif -%}
       <span>next {{ m.account_next_sync(acc, v.next_sync[acc.id]) }}</span>
       <span class="tip-plain" data-tip="{{ '{:,}'.format(acc.hidden_channel_count or 0) }} hidden by your hide rules.">{% if acc.channel_count %}{{ '{:,}'.format(acc.channel_count) }} channels{% else %}no channels imported{% endif %}</span>
       {%- if limit %}<span class="tip-plain" data-tip="Connections your IPTV provider lets this account use at once, and how many recordings, plays, previews and tests hold right now.">{{ v.in_use.get(acc.id, 0) }} of {{ limit }} in use</span>{% endif -%}
@@ -134,6 +136,9 @@ Sync cancelled before it finished.
         <button class="menu-item danger" data-act="cancel-sync">Cancel sync</button>
         {%- else %}
         <button class="menu-item" data-act="sync">Sync now</button>
+        {%- if v.get('queued', {}).get(acc.id) %}
+        <button class="menu-item" data-act="unqueue-sync">Take out of the sync line</button>
+        {%- endif %}
         {%- endif %}
         <button class="menu-item" data-act="force-epg"{% if acc.status == ACCOUNT_STATUS.SYNCING %} disabled{% endif %}>Force EPG resync</button>
         <div class="sep"></div>

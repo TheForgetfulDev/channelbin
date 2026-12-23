@@ -11,12 +11,14 @@ from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_M
                         coerce_normalization_mode, global_normalization_mode,
                         norm_mode_example, norm_mode_label, normalize_url_with_mode,
                         resolve_normalization_mode, url_provider_stream_id,
-                        finalize_sync_state,
+                        finalize_sync_state, PROVIDER_INACTIVE_STATUSES,
                         manual_sync_restarts_schedule, next_sync_map,
                         report_source_removed, resolve_source_alerts,
                         start_source_refresh, sync_signature, update_source_expiry_alerts,
                         update_source_stale_alert)
-from .. import account_expiry, account_stats_view, lineup_conversion
+from sqlalchemy.exc import SQLAlchemyError
+
+from .. import account_expiry, account_links, account_stats_view, lineup_conversion
 from ..fmt_utils import counted, iso_or_none, join_labels, plural
 from ..account_links import (add_host, add_login, add_login_host, configured_seats,
                              copy_account_hosts_to_login, delete_hosts_for_account,
@@ -211,6 +213,25 @@ def _sync_prompts(accounts, next_sync, cfg) -> dict:
     }
 
 
+def _sync_queue_status():
+    from .. import sync_queue
+    return sync_queue.status()
+
+
+def _queued_words(queue, accounts) -> dict:
+    """{account id: "Queued to sync after Two"} for the accounts waiting in the sync queue's
+    line (app/sync_queue.py). `accounts` names the ones ahead; one read of the queue."""
+    from .. import sync_queue
+    if queue is None:
+        return {}
+    names = {a.id: a.name for a in accounts}
+    missing = [i for i in queue['pending'] + [queue['current']] if i is not None and i not in names]
+    if missing:
+        names.update(db.session.query(Account.id, Account.name).filter(Account.id.in_(missing)))
+    name_of = lambda i: names.get(i, f'account {i}')    # noqa: E731
+    return {i: sync_queue.queued_words(i, queue, name_of) for i in queue['pending']}
+
+
 @accounts_bp.route('/accounts')
 def accounts_list():
     """The Accounts list (DESIGN.md §17.1) and, below it, the account stats (§17.7). A row
@@ -276,6 +297,7 @@ def accounts_list():
         'becoming': {aid: lineup_conversion.words(conv)
                      for aid, conv in lineup_conversion.open_account_ids().items()},
         'sync_prompts': _sync_prompts(accounts, next_sync, cfg),
+        'queued': _queued_words(queue, accounts),
     }
     return render_template(
         'accounts.html',
@@ -393,6 +415,7 @@ def account_form_values(account, cfg, *, mask_urls: bool) -> dict:
         'sync_enabled': bool(account.sync_enabled),
         'max_connections': account.max_connections or '',
         'xtream_debug_override': bool(account.xtream_debug_override),
+        'exp_date_override': iso_or_none(account.exp_date_override) or '',
     }
 
 
@@ -622,8 +645,8 @@ def login_views(account_id, cfg):
     account_hosts_off = account_id in hosts_all_off([account_id])
     # The IPTV subscription each login is, when it is an Xtream account's own login
     # (app/account_expiry.py): its end date is that account's.
-    subs = account_expiry.login_subscriptions(rows, account_id)
     tz, h24 = get_display_tz(), is_24h()
+    subs = account_expiry.login_subscriptions(rows, account_id, tz)
     holders = holder_views(held, account_id, names)
     out = []
     for i, row in enumerate(rows):
@@ -665,10 +688,18 @@ def login_views(account_id, cfg):
                         else 'account' if not own and account_hosts_off else None),
             # {state, tone, text} of the subscription's end date, or None when no account
             # reports one for this login; `expiry_of` names that account unless it is this one.
-            'expiry': (account_expiry.expiry_view(subs[row.id].exp, now, tz, h24)
+            'expiry': (account_expiry.expiry_view(subs[row.id].end, now, tz, h24)
                        if row.id in subs else None),
             'expiry_of': (subs[row.id].account_name
-                          if row.id in subs and subs[row.id].account_id != account_id else None),
+                          if row.id in subs and not subs[row.id].own
+                          and subs[row.id].account_id != account_id else None),
+            'exp_date_override': iso_or_none(row.exp_date_override) or '',
+            # A login typed by hand is asked about at each sync of its home account
+            # (accounts.read_login_subscriptions()): what the provider called it, and why
+            # the last ask gave no answer.
+            'provider_status': row.provider_status,
+            'provider_inactive': (row.provider_status or '').lower() in PROVIDER_INACTIVE_STATUSES,
+            'provider_read_error': row.provider_read_error,
         })
     return out
 
@@ -766,7 +797,8 @@ def _account_detail_payload(account, cfg, stats):
         'logins': logins,
         # The banner's lines and the Expires row (app/account_expiry.py).
         'expiry_notices': account_expiry.account_notices([account.id], now, tz).get(account.id, []),
-        'own_expiry': account_expiry.expiry_view(account.provider_exp_date, now, tz, is_24h()),
+        'own_expiry': account_expiry.expiry_view(account_expiry.account_end(account, tz), now,
+                                                 tz, is_24h()),
         'own_login': own_login_view(account, logins),
         'settings': _effective_settings(account, cfg, logins),
         # Which URL form the constructed stream URLs were built in. On the banner because a
@@ -935,6 +967,7 @@ def account_detail(account_id):
         account=account,
         next_sync_at=next_sync[account.id],
         sync_prompt=_sync_prompts([account], next_sync, cfg)[account.id],
+        queued=_queued_words(_sync_queue_status(), [account]).get(account.id),
         account_type=(account.account_type or 'm3u'),
         # Effective for THIS account - global flag OR its own override - so the header's
         # menu offers the dump either way.
@@ -1747,12 +1780,21 @@ def _save_account_settings(account_id, data):
         return errors, None, None
 
     account_type = data.get('account_type', 'm3u')
+    # The person's end date: written only when the form carries the field, so a caller that
+    # does not know it never clears it (dev/changelog/2240).
+    has_end = 'exp_date_override' in data
+    try:
+        end_override = account_expiry.parse_override(data.get('exp_date_override'))
+    except ValueError as exc:
+        return [str(exc)], None, None
     dup = _find_duplicate_account(data, account_type, exclude_id=account_id)
 
     @retry_on_locked()
     def _save():
         account = db.session.get(Account, account_id)
         account.name = data['name'].strip()
+        if has_end:
+            account.exp_date_override = end_override
         account.account_type = account_type
         account.color = data.get('color') or account.color
         account.url_normalization = coerce_normalization_mode(
@@ -1772,7 +1814,19 @@ def _save_account_settings(account_id, data):
     name = _save()
     from ..scheduler import schedule_account_sync
     schedule_account_sync(current_app._get_current_object(), account_id, force_reschedule=True)
+    if has_end:
+        _settle_expiry(account_expiry.update_alerts, account_id)
     return [], dup, name
+
+
+def _settle_expiry(update, row_id) -> None:
+    """The expiry alert follows a date a person just set. A failure is logged and left to
+    the hourly check: the save itself has committed."""
+    try:
+        update(row_id)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception('The subscription expiry alert could not be updated')
 
 
 def _checkbox(value) -> bool:
@@ -2175,7 +2229,8 @@ def logins_api(account_id):
     return jsonify({
         'success': True,
         'logins': [{'id': lg['id'], 'name': lg['name'], 'username': lg['username'],
-                    'max_connections': lg['max_connections']}
+                    'max_connections': lg['max_connections'],
+                    'exp_date_override': lg['exp_date_override']}
                    for lg in login_views(account_id, load_config())],
         'seat_prefill': _login_seat_prefill(account),
     })
@@ -2184,6 +2239,13 @@ def logins_api(account_id):
 def _login_fields(data):
     return (str(data.get('name') or ''), str(data.get('username') or ''),
             str(data.get('password') or ''), data.get('max_connections'))
+
+
+def _login_end(data, default):
+    """The login dialog's end date: `default` when the body does not carry the field."""
+    if 'exp_date_override' not in data:
+        return default
+    return account_expiry.parse_override(data.get('exp_date_override'))
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/logins', methods=['POST'])
@@ -2203,11 +2265,13 @@ def add_login_api(account_id):
         return jsonify({'error': 'hosts must be a list of host names'}), 400
     try:
         hosts = list(dict.fromkeys(normalize_host(str(h)) for h in raw_hosts if str(h).strip()))
-        row = add_login(account_id, *_login_fields(data))
+        row = add_login(account_id, *_login_fields(data), _login_end(data, None))
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     for host in hosts:
         add_login_host(row.id, host)
+    if row.exp_date_override is not None:
+        _settle_expiry(account_expiry.update_login_alerts, row.id)
     message = (f'Login "{row.name}" added to {account.name} with {row.max_connections} '
                f'{plural(row.max_connections, "seat")}.')
     if hosts:
@@ -2361,11 +2425,13 @@ def update_login_api(account_id, login_id):
         return err
     data = request.get_json(silent=True) or {}
     try:
-        row = update_login(account_id, login_id, *_login_fields(data))
+        row = update_login(account_id, login_id, *_login_fields(data),
+                           _login_end(data, account_links.KEEP))
     except LookupError as exc:
         return jsonify({'error': str(exc)}), 404
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
+    _settle_expiry(account_expiry.update_login_alerts, row.id)
     return jsonify({'success': True, 'message': f'Login "{row.name}" saved.'})
 
 
@@ -2591,6 +2657,35 @@ def sync_queue_api():
         return jsonify({'error': f'No such account: {missing[0]}'}), 404
     started, message = sync_queue.start(account_ids, override=_checkbox(data.get('override')))
     if not started:
+        return jsonify({'error': message}), 409
+    return jsonify({'success': True, 'message': message})
+
+
+@accounts_bp.route('/api/accounts/<int:account_id>/sync/queue', methods=['POST'])
+def queue_sync_api(account_id):
+    """Run this account's sync when what is running now is done: the third answer to the
+    "Something else is already running" dialog (app/sync_queue.py::add())."""
+    from .. import sync_queue
+    account, err = _json_account(account_id)
+    if err:
+        return err
+    conversion = lineup_conversion.open_for(account.id)
+    if conversion is not None:
+        return jsonify({'error': f'Sync not queued. {lineup_conversion.words(conversion)}'}), 409
+    queued, message = sync_queue.add(account.id, account.name)
+    if not queued:
+        return jsonify({'error': message}), 409
+    return jsonify({'success': True, 'message': message})
+
+
+@accounts_bp.route('/api/accounts/<int:account_id>/sync/queue', methods=['DELETE'])
+def unqueue_sync_api(account_id):
+    from .. import sync_queue
+    account, err = _json_account(account_id)
+    if err:
+        return err
+    removed, message = sync_queue.remove(account.id, account.name)
+    if not removed:
         return jsonify({'error': message}), 409
     return jsonify({'success': True, 'message': message})
 

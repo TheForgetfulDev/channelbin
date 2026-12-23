@@ -6339,6 +6339,29 @@ def _m197_logo_files(conn, cur):
     conn.commit()
 
 
+def _m198_subscription_end_dates(conn, cur):
+    """accounts.exp_date_override, logins.exp_date_override: the end date a person gives an
+    IPTV subscription (dev/changelog/2240); logins.provider_exp_date, provider_status,
+    provider_read_at, provider_read_error: what the provider said about a login typed by
+    hand (dev/changelog/2241). All nullable, nothing backfilled. Guarded ADD COLUMN, so
+    the step re-runs from the top."""
+    accounts = {row[1] for row in cur.execute('PRAGMA table_info(accounts)').fetchall()}
+    if 'exp_date_override' not in accounts:
+        cur.execute('ALTER TABLE accounts ADD COLUMN exp_date_override DATE')
+    logins = {row[1] for row in cur.execute('PRAGMA table_info(logins)').fetchall()}
+    if 'exp_date_override' not in logins:
+        cur.execute('ALTER TABLE logins ADD COLUMN exp_date_override DATE')
+    if 'provider_exp_date' not in logins:
+        cur.execute('ALTER TABLE logins ADD COLUMN provider_exp_date DATETIME')
+    if 'provider_status' not in logins:
+        cur.execute('ALTER TABLE logins ADD COLUMN provider_status VARCHAR(32)')
+    if 'provider_read_at' not in logins:
+        cur.execute('ALTER TABLE logins ADD COLUMN provider_read_at DATETIME')
+    if 'provider_read_error' not in logins:
+        cur.execute('ALTER TABLE logins ADD COLUMN provider_read_error VARCHAR(255)')
+    conn.commit()
+
+
 def _m189_sports_sources(conn, cur):
     """An outside source's copy of a followed league's games beside TheSportsDB's (ESPN first,
     DESIGN-sports-data.md 19, dev/changelog/2066): its games, its teams, its own queue and its own
@@ -7098,6 +7121,9 @@ SCHEMA_MIGRATIONS = [
           'shown name: a row holds what its lineup shows it under', _m196_channel_shown_names),
     (197, 'logo_files: the logos the logo routes fetched and kept, one row per address',
      _m197_logo_files),
+    (198, 'accounts.exp_date_override, logins.exp_date_override + provider_exp_date, '
+          'provider_status, provider_read_at, provider_read_error: an IPTV subscription\'s '
+          'end date set by hand, and a typed login\'s own', _m198_subscription_end_dates),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
