@@ -330,6 +330,17 @@ def set_check(group, **fields):
     return job
 
 
+def set_guide_check(**fields):
+    """Reshape the TV Guide's own health check in place, the one create_app() makes, and
+    return it. No group owns it (app/check_owner.py)."""
+    from app.check_owner import guide_job
+    job = guide_job()
+    for k, v in fields.items():
+        setattr(job, k, v)
+    db.session.flush()
+    return job
+
+
 def make_test_job(name='Job', channels=(), disabled=(), status='QUEUED', **kw):
     """The one OnDemandTestJob of a fresh group holding `channels`, Recording off on every
     member (the group is a health check until someone records from it). `disabled` is an

@@ -122,8 +122,7 @@ class LayoutTests(_Base):
 
     def test_the_automatic_check_is_not_a_row(self):
         html = self._html()
-        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
-        self.assertNotIn(f'data-group="{sys_grp.id}"', html)
+        self.assertNotIn('class="band-row" data-group=', html)
 
     def test_the_old_lists_css_is_gone(self):
         css = _read(STYLE)
@@ -380,10 +379,9 @@ class CoverageWordsTests(_Base):
 
     def test_a_live_automatic_check_is_named_and_linked(self):
         grp = self._covered()
-        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
         row = self._row(self._html(), grp)
-        self.assertRegex(row, r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>'
-                              r'\+ TV Guide check</a>' % sys_grp.id)
+        self.assertRegex(row, r'<a class="grp-cover[^"]*" href="/channels/health-checks/guide"[^>]*>'
+                              r'\+ TV Guide check</a>')
 
     def test_an_unscheduled_automatic_check_claims_nothing(self):
         grp = self._covered()

@@ -146,23 +146,16 @@ class PagePayloadTests(_Base):
         self._profile(name='Thorough', test_duration_seconds=300)
         grp, _ = self._group(name='Detail group')
         with self.t.app.test_request_context():
-            ctx = build_group_detail_context(grp)
+            ctx = build_group_detail_context(grp, grp.check)
         names = [p['name'] for p in ctx['check_profiles']['profiles']]
         self.assertEqual(names[0], 'Global defaults (no profile)')
         self.assertIn('Thorough', names)
 
     def test_detail_page_knows_about_inherited_tv_guide_coverage(self):
         """This is the notice the detail copy of the modal never had."""
-        system = ChannelGroup(name='TV Guide Channels', is_system=True)
-        db.session.add(system)
-        db.session.commit()
-        db.session.add(OnDemandTestJob(name='TV Guide Channels', group_id=system.id,
-                                       status='SCHEDULED', recurring=True,
-                                       recur_day=1, recur_hour=3, recur_minute=0))
-        db.session.commit()
         grp, _ = self._group(name='Guide group', in_guide=True)
         with self.t.app.test_request_context():
-            ctx = build_group_detail_context(grp)
+            ctx = build_group_detail_context(grp, grp.check)
         self.assertIsNotNone(ctx['inherited_check'])
         self.assertEqual(ctx['inherited_check']['channel_count'], 2)
         self.assertTrue(ctx['inherited_check']['recur_description'])
@@ -172,32 +165,20 @@ class PagePayloadTests(_Base):
         automatic check could not be covering you; the scheduleless-group fallback means
         it covers one member of any group that carries no schedule of its own, guide row
         or no guide row. What ends inheritance now is having your own schedule."""
-        system = ChannelGroup(name='TV Guide Channels', is_system=True)
-        db.session.add(system)
-        db.session.commit()
-        db.session.add(OnDemandTestJob(name='TV Guide Channels', group_id=system.id,
-                                       status='SCHEDULED', recurring=True))
-        db.session.commit()
         grp, _ = self._group(name='Offguide group', in_guide=False)
         with self.t.app.test_request_context():
-            ctx = build_group_detail_context(grp)
+            ctx = build_group_detail_context(grp, grp.check)
         self.assertIsNotNone(ctx['inherited_check'])
         self.assertEqual(ctx['inherited_check']['channel_count'], 1,
                          'one member on the group\'s behalf, never the whole membership')
 
     def test_no_inherited_coverage_once_the_group_has_a_schedule_of_its_own(self):
-        system = ChannelGroup(name='TV Guide Channels', is_system=True)
-        db.session.add(system)
-        db.session.commit()
-        db.session.add(OnDemandTestJob(name='TV Guide Channels', group_id=system.id,
-                                       status='SCHEDULED', recurring=True))
-        db.session.commit()
         grp, _ = self._group(name='Self-scheduled group', in_guide=False)
         seed.set_check(grp, status='SCHEDULED', recurring=True,
                        recur_day=1, recur_hour=3, recur_minute=0)
         db.session.commit()
         with self.t.app.test_request_context():
-            ctx = build_group_detail_context(grp)
+            ctx = build_group_detail_context(grp, grp.check)
         self.assertIsNone(ctx['inherited_check'])
 
     def test_channels_browse_page_ships_profiles_and_tester_state(self):

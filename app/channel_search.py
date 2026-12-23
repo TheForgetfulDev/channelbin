@@ -3032,7 +3032,7 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
     `state` is read by `showmembers` alone, which needs the group-shaped filters to know
     which groups have rows on this page. It defaults to None so a caller that cannot have one
     still gets every other option's answer; with no state the fold is defined over every
-    non-system group, which is what an unfiltered search sees anyway.
+    group, which is what an unfiltered search sees anyway.
     """
     if key == 'showhidden':
         # Straight off the materialized column, which is the whole point of materializing it:
@@ -3095,17 +3095,15 @@ def _standing_reject(key: str, ctx: 'SearchContext', row_preds=(), state=None):
         #
         # THE COMMON CASE IS THE CHEAP ONE, and deliberately so: this predicate lands in
         # the row query, the standing breakdown and every facet aggregate, so it is paid
-        # many times per request. With no group-shaped filter active the only thing
-        # `_group_row_filters` says is "not the system group", and the system group stores
-        # NO membership rows at all - its membership is computed - so nothing reachable
-        # through `channel_group_members` can be one. The question is then just "is this
+        # many times per request. With no group-shaped filter active
+        # `_group_row_filters` narrows nothing. The question is then just "is this
         # channel in any group", and `ctx` already holds the answer as a bounded id list
         # (see `group_member_channel_ids`), which is both the cheapest spelling and the
         # only one allowed here - a predicate may not run a query of its own.
         if not ctx.group_member_channel_ids:
             return db.false()
         gates = _group_row_filters(state, ctx)
-        if len(gates) == 1:
+        if not gates:
             folded = and_(Channel.in_guide.is_(False),  # guide-flag-read-ok: the via-group facet is "no own row AND a member"
                           Channel.id.in_(ctx.group_member_channel_ids))
         else:
@@ -3370,12 +3368,9 @@ def _group_row_filters(state: SearchState, ctx: 'SearchContext') -> list:
 
     A context `for_recording()` holds group rows to the groups that record.
 
-    The system group is excluded everywhere and permanently. Its membership is computed from
-    `in_guide` + `test_enabled` rather than stored, so it has no `channel_group_members` rows
-    to be found through, it is not a recording target, and as a row it would fold away every
-    channel in the guide.
+    With neither a context that narrows them nor a search, every group is a row.
     """
-    preds = [ChannelGroup.is_system.is_(False)]
+    preds = []
     if ctx is not None and ctx.fold_group_ids is not None:
         preds.append(ChannelGroup.id.in_(sorted(ctx.fold_group_ids)))
     if state is None:

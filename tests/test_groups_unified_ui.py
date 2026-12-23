@@ -120,7 +120,7 @@ class CreateCheckAttachedToGroupTests(unittest.TestCase):
         # duplicate group spawned either.
         grp = db.session.get(ChannelGroup, self.grp.id)
         self.assertEqual(len(grp.memberships), 2)
-        self.assertEqual(ChannelGroup.query.count(), 2)  # the system group + this one
+        self.assertEqual(ChannelGroup.query.count(), 1)
 
     def test_attach_group_id_rejects_missing_group(self):
         resp = self.t.client.post('/api/channel-tests/on-demand', json={
@@ -175,12 +175,11 @@ class GroupsPageRenderTests(unittest.TestCase):
 
         body = self.t.client.get('/channel-groups').get_data(as_text=True)
         grp = ChannelGroup.query.filter_by(name='FS3 Group').one()
-        sys_grp = ChannelGroup.query.filter_by(is_system=True).one()
         row = body[body.index(f'class="band-row" data-group="{grp.id}"'):]
         when = row[row.index('class="row-check-when"'):row.index('class="row-chips')]
-        # The coverage words link to the automatic check's own page, a different group's.
-        link = re.search(r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>([^<]*)</a>'
-                         % sys_grp.id, when)
+        # The coverage words link to the automatic check's own page, not this group's.
+        link = re.search(r'<a class="grp-cover[^"]*" href="/channels/health-checks/guide"[^>]*>([^<]*)</a>',
+                         when)
         self.assertIsNotNone(link, 'FS3 Group has no coverage words')
         visible_label = link.group(1)
         # The tooltip may still explain the inherited job's own time - only the *visible*

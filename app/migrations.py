@@ -2562,8 +2562,9 @@ def _m071_one_check_per_group(conn, cur):
                     'strategy to highest_score; whether a group records is now read from '
                     'its members alone', rewritten)
 
-    groups = cur.execute(
-        'SELECT id, name FROM channel_groups WHERE is_system=0 ORDER BY id').fetchall()
+    # The column goes in step 199, with the one group it was ever set on (dev/changelog/2259).
+    where = 'WHERE is_system=0 ' if _has_column(cur, 'channel_groups', 'is_system') else ''
+    groups = cur.execute(f'SELECT id, name FROM channel_groups {where}ORDER BY id').fetchall()
     jobs_by_group = {}
     for row in cur.execute(
             'SELECT id, group_id, status, recurring, recur_paused, completed_at, '
@@ -3254,6 +3255,8 @@ def _m100_rename_system_check(conn, cur):
     when it shipped. Re-runnable from the top: an UPDATE by predicate over rows still
     carrying the old name matches nothing a second time."""
     for table in ('channel_groups', 'on_demand_test_jobs'):
+        if not _has_column(cur, table, 'is_system'):
+            continue  # channel_groups lost it in step 199 (dev/changelog/2259)
         cur.execute(f'UPDATE {table} SET name = ? WHERE is_system = 1 AND name = ?',
                     ('TV Guide health check', 'TV Guide Channels'))
         if cur.rowcount:
@@ -6726,6 +6729,36 @@ def _m187_list_accounts(conn, cur):
     conn.commit()
 
 
+def _m199_guide_check_owns_itself(conn, cur):
+    """The TV Guide's health check stops being a channel group with no members
+    (dev/changelog/2259): its job, the one with on_demand_test_jobs.is_system set, points at
+    no group, the group is deleted and channel_groups.is_system goes with it. The job row is
+    kept, so its schedule, its tests (channel_tests.job_id) and its run history
+    (job_runs.job_id 'od_job_<id>') are untouched.
+
+    One transaction, opened here so the DROP COLUMN is inside it: a run stopped anywhere
+    leaves the group, the link and the column all as they were, and the step is done again
+    from the top. The column is therefore the record that the step ran, not a side effect of
+    half of it."""
+    if not _has_column(cur, 'channel_groups', 'is_system'):
+        return
+    if not conn.in_transaction:
+        cur.execute('BEGIN IMMEDIATE')
+    groups = cur.execute('SELECT id, name FROM channel_groups WHERE is_system = 1').fetchall()
+    for gid, name in groups:
+        # The page was headed by the group's name, which its rename route never refused.
+        cur.execute('UPDATE on_demand_test_jobs SET name = ?, group_id = NULL '
+                    'WHERE is_system = 1 AND group_id = ?', (name, gid))
+        for table in ('channel_group_events', 'channel_group_members'):
+            cur.execute(f'DELETE FROM {table} WHERE group_id = ?', (gid,))
+        cur.execute('DELETE FROM channel_groups WHERE id = ?', (gid,))
+    cur.execute('ALTER TABLE channel_groups DROP COLUMN is_system')
+    conn.commit()
+    if groups:
+        log.info('Migration 199: the TV Guide health check belongs to the TV Guide now, and the '
+                 'channel group that stood in for it is gone')
+
+
 SCHEMA_MIGRATIONS = [
     (1,'baseline: pre-versioning additive migrations + backfills', _m001_baseline),
     (2, 'recordings: program_title/program_sub_title snapshot columns + backfill', _m002_program_title),
@@ -7124,6 +7157,8 @@ SCHEMA_MIGRATIONS = [
     (198, 'accounts.exp_date_override, logins.exp_date_override + provider_exp_date, '
           'provider_status, provider_read_at, provider_read_error: an IPTV subscription\'s '
           'end date set by hand, and a typed login\'s own', _m198_subscription_end_dates),
+    (199, 'the TV Guide health check belongs to the TV Guide: its memberless channel group and '
+          'channel_groups.is_system are gone', _m199_guide_check_owns_itself),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

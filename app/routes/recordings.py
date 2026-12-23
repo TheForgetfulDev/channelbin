@@ -3386,11 +3386,6 @@ def new_recording_json():
         group = db.session.get(ChannelGroup, group_id)
         if group is None:
             group_id = None
-        elif group.is_system:
-            # The pinned TV Guide health check's group has computed membership and is not a
-            # recording source (server-side enforcement, not just UI).
-            return jsonify({'error': 'The TV Guide health check cannot back a '
-                                     'recording.'}), 400
         else:
             # The channel_id the modal supplies for a group row is the guide's serving
             # member - the app's own ranking, not a feed the user picked by hand - so a
@@ -3654,8 +3649,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True, rows=N
         group = None
         if group_id is not None:
             group = groups.get(group_id)
-            if (group is None or group.is_system
-                    or not is_member(group, ch)):
+            if group is None or not is_member(group, ch):
                 plan['reason'] = 'This showing is not on a member of that channel group.'
                 continue
             plan['group_name'] = group.name
@@ -3918,7 +3912,7 @@ def edit_recording_json(recording_id):
     # A group recording's member was chosen for its old window; ask the same question
     # of the new one, exactly as create does (dev/changelog/1025).
     channel_id, member_reason = rec.channel_id, None
-    if rec.group is not None and not rec.group.is_system:
+    if rec.group is not None:
         streak_threshold = load_config().get('channel_testing', {}).get(
             'failing_streak_threshold', DEFAULT_FAILING_STREAK_THRESHOLD)
         resolved, reason = _resolve_group_member(

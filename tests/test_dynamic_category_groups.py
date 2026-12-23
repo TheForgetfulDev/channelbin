@@ -216,7 +216,7 @@ class ByHandTests(_GroupCase):
         self.assertIn('Locals', self.names())
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]), [(DYNAMIC_CHANGE_JOINED, 'Locals', None)])
 
-    def test_adding_it_twice_a_missing_group_and_the_system_group_are_refused(self):
+    def test_adding_it_twice_and_a_missing_group_are_refused(self):
         cat_id = self.make()
         dc.add_group(cat_id, self.locals_id)
         with self.assertRaises(output_arrangement.Refused) as again:
@@ -225,12 +225,6 @@ class ByHandTests(_GroupCase):
         with self.assertRaises(output_arrangement.Refused) as missing:
             dc.add_group(cat_id, 999_999)
         self.assertEqual(missing.exception.status, 404)
-        system = ChannelGroup(name='TV Guide', is_system=True, in_guide=False, guide_sort_order=1)
-        db.session.add(system)
-        db.session.commit()
-        with self.assertRaises(output_arrangement.Refused):
-            dc.add_group(cat_id, system.id)
-        self.assertNotIn(system.id, [gid for gid, _n in dc.addable_groups(cat_id)])
 
     def test_taking_it_out_leaves_the_row_and_adding_it_again_gives_the_same_feed_id(self):
         cat_id = self.make()

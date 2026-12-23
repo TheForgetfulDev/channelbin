@@ -23,7 +23,7 @@ from ..accounts import (
 from ..channel_groups import (effective_score,
                               set_participation, build_group_with_members,
                               set_delete_at, parse_delete_at, note_game_channels,
-                              group_name_conflict, evaluate_and_reconcile_group,
+                              group_name_conflict, name_taken_text, evaluate_and_reconcile_group,
                               touch_group, schedule_is_live)
 from .. import channel_hiding, check_owner
 from ..config import load_config, config_default
@@ -289,7 +289,7 @@ def _tally(tests):
 def get_active_run_summary():
     """Summary of the currently active channel-test run, for the Live Dashboard widget.
     Returns None if no run is active. run_kind names which kind: an OnDemandTestJob run
-    (the automatic guide run is the is_system job), a pre-recording health check
+    (the automatic guide run is the TV Guide's own check), a pre-recording health check
     (DESIGN-prerecord-checks.md §3), which belongs to no job at all, or an account's stream
     check (app/stream_check.py). A one-off Test now is shown on its channel page only."""
     from ..channel_tester import get_status
@@ -360,7 +360,7 @@ def get_active_run_summary():
 
     return {
         'active': True,
-        'kind': 'guide' if job.is_system else 'on_demand',
+        'kind': 'guide' if check_owner.kind(job) == check_owner.OWNER_GUIDE else 'on_demand',
         'name': job.name,
         'detail_url': url_for('channels.health_check_detail', job_id=job.id),
         'completed_channels': status['completed_channels'],
@@ -532,17 +532,19 @@ def serve_screenshot(filename):
 
 def job_channel_lists(job):
     """(ordered channel list, disabled-id set) for a job's display/run bookkeeping: its
-    group's membership (computed live for the system group, stored rows otherwise) or what
+    group's membership, what the guide shows right now for the TV Guide's own check, or what
     its dynamic IPTV output category's search matches, as check_owner.target_lists()
-    answers. A job with neither lists empty."""
+    answers. A job with no owner lists empty."""
     return check_owner.target_lists(job)
 
 
 def _editable_job_group_or_error(job):
     """(group, None) when a job's channel list may be edited through the job routes,
-    else (None, (json, status)). The system group is the one exclusion: its membership is
-    computed from the guide rather than stored, so there is no row here to edit."""
+    else (None, (json, status)). Only a group's may: the TV Guide's and a category's are
+    worked out rather than stored, so there is no row here to edit."""
     owner = check_owner.kind(job)
+    if owner == check_owner.OWNER_GUIDE:
+        return None, (jsonify({'error': 'The TV Guide health check tests whatever is in the guide - manage channels from the guide instead'}), 400)
     if owner == check_owner.OWNER_CATEGORY:
         return None, (jsonify({'error': 'This check tests the channels its category\'s search finds. Change '
                                         'the search, or leave a channel out, on the category\'s page'}), 400)
@@ -550,10 +552,7 @@ def _editable_job_group_or_error(job):
         return None, (jsonify({'error': 'This check has no attached group'}), 409)
     if owner != check_owner.OWNER_GROUP:
         raise ValueError(f'unknown check owner {owner!r}')
-    group = job.group
-    if group.is_system:
-        return None, (jsonify({'error': 'The TV Guide health check tests whatever is in the guide - manage channels from the guide instead'}), 400)
-    return group, None
+    return job.group, None
 
 
 # ── On-demand job routes ──────────────────────────────────────────────────────
@@ -846,7 +845,7 @@ def create_on_demand_job():
     # POST /api/channel-groups refuses one - not silently allowed to make a second group
     # with a name that already means something else.
     if group_name_conflict(group_name or name):
-        return jsonify({'error': f'A group named "{group_name or name}" already exists'}), 409
+        return jsonify({'error': name_taken_text(group_name or name)}), 409
 
     # Deliberately not _run_preflight(): this request is creating the check as well as
     # running it, so a recording conflict must not leave a half-made object behind. A busy
@@ -1470,8 +1469,7 @@ def toggle_job_channel_enabled(job_id, channel_id):
     """Enable/disable a channel within a job without removing it or its history.
 
     For the system TV Guide health check job this flips Channel.test_enabled - the same flag
-    the group's computed membership reads - rather than a membership row (the system
-    group has none). Otherwise it flips the membership's own test_enabled, through
+    the check's own channel list reads - rather than a membership row (it has none). Otherwise it flips the membership's own test_enabled, through
     channel_groups.py::set_participation() so the move reaches the group's Activity
     Timeline: this route wrote the column directly for one commit, which is the whole
     reason that helper exists (dev/changelog/748)."""
@@ -1481,7 +1479,7 @@ def toggle_job_channel_enabled(job_id, channel_id):
     if job.status == OD_JOB_STATUS_RUNNING:
         return jsonify({'error': 'Cannot modify a running job'}), 409
 
-    if job.group is not None and job.group.is_system:
+    if check_owner.kind(job) == check_owner.OWNER_GUIDE:
         ch = db.session.get(Channel, channel_id)
         if ch is None or not ch.in_guide:
             return jsonify({'error': 'Channel is not part of this job'}), 404

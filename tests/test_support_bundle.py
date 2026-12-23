@@ -1663,8 +1663,7 @@ class AddedTableTests(_BundleTestCase):
         return _unzip(sb.build_support_bundle(**kw)).namelist()
 
     def _group_row(self, group_id, **kw):
-        """By id, not by position: every app carries the pinned 'TV Guide Channels'
-        system group, so the seeded group is never the first row."""
+        """By id, not by position: a test may seed more than one group."""
         rows = json.loads(
             _unzip(sb.build_support_bundle(**kw)).read('channel_groups.json'))
         return next(r for r in rows if r['id'] == group_id)

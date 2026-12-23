@@ -128,12 +128,6 @@ class GroupRowTests(_GroupSearchTestCase):
         here" explainable rather than a guess."""
         self.assertIn('G:Charlie Group', self.labels(q='alpha feed'))
 
-    def test_the_system_group_is_never_a_row(self):
-        """Its membership is computed rather than stored, it is not a recording target, and
-        as a row it would fold away every channel in the guide."""
-        db.session.add(ChannelGroup(name='TV Guide Channels', is_system=True, in_guide=True))
-        db.session.commit()
-        self.assertNotIn('G:TV Guide Channels', self.labels())
 
     def test_a_group_with_no_members_is_not_reached_by_a_member_search(self):
         seed.make_group(name='Empty Group', members=[], in_guide=False)

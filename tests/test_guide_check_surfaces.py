@@ -10,7 +10,7 @@ itself invisible or miscounted everywhere outside Channel Groups:
   * Readiness said nothing was set up to survive a feed dropping, minutes after a recording
     reconnected through one, and its empty rows gave no way to set anything up.
   * The account page counted "In a group 0" for a channel that group held, without saying
-    the automatic group is not counted.
+    the TV Guide's own check is not counted.
 
 Runs against a throwaway temp SQLite DB - never the live dvr.db.
   python3 -m unittest tests.test_guide_check_surfaces

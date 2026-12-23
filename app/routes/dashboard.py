@@ -19,7 +19,7 @@ from ..database import (
     WINDOW_OPEN_STATUSES, ACCOUNT_STATUS_SYNCING,
 )
 from .. import events as ev
-from .. import account_expiry, account_stats_view, setup_steps
+from .. import account_expiry, account_stats_view, check_owner, setup_steps
 from ..config import load_config
 from ..tz_utils import UTC, get_display_tz, is_24h, to_local, to_naive_utc, format_local, relative
 from ..accounts import get_sync_progress, next_sync_map, sync_signature
@@ -624,8 +624,7 @@ def dashboard():
     health_check = get_active_run_summary()
     now = datetime.utcnow()
     guide_check = None
-    from ..database import OnDemandTestJob
-    sys_job = OnDemandTestJob.query.filter_by(is_system=True).first()
+    sys_job = check_owner.guide_job()
     if sys_job is not None:
         guide_check = (sys_job.name, schedule_phrase(sys_job, cfg.get('channel_testing', {})))
     checks = _check_runs(cfg, now, health_check)
@@ -809,7 +808,6 @@ def _tester_run_href(ct: dict) -> str:
     (design/standard.md §4.16). A check its owner's page (check_owner.page()), a game's check
     the game, a pre-recording check its recording, a stream check its account. A one-off test
     of a channel goes to that channel. Anything else, or an owner that is gone, the Jobs page."""
-    from .. import check_owner
     from ..database import OnDemandTestJob
     kind = ct.get('run_kind')
     if kind == 'job' and ct.get('current_job_id') is not None:
@@ -1074,8 +1072,7 @@ def _activity_status_dict():
             # link like every other one, so each entry owns its own destination rather
             # than every scheduled job landing on the same generic list. System jobs are
             # named from the table /jobs names them from.
-            from ..database import OnDemandTestJob
-            sys_job = OnDemandTestJob.query.filter_by(is_system=True).first()
+            sys_job = check_owner.guide_job()
             jobs_url = url_for('jobs.jobs_page')
 
             def _bg_label(job_id):

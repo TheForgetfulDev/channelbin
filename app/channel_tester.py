@@ -814,8 +814,7 @@ def monitored_channel_ids(system_targets=None):
     Which of the three a job is comes from check_owner, never from its columns.
 
     Single batched computation - call once and membership-test against the returned set.
-    `system_targets` is channel_groups.check_target_channels() of the TV Guide check's group
-    when the caller already holds it: working it out ranks every group's members, and a page
+    `system_targets` is check_owner.target_lists() of the TV Guide's check when the caller already holds it: working it out ranks every group's members, and a page
     that needs both asks once.
     Must be called inside an app context."""
     from . import check_owner
@@ -823,8 +822,7 @@ def monitored_channel_ids(system_targets=None):
 
     monitored: set[int] = set()
     for job in active_recurring_jobs():
-        if (system_targets is not None and check_owner.kind(job) == check_owner.OWNER_GROUP
-                and job.group.is_system):
+        if system_targets is not None and check_owner.kind(job) == check_owner.OWNER_GUIDE:
             channels, skipped = system_targets
             monitored.update(ch.id for ch in channels if ch.id not in skipped)
         else:
@@ -1242,7 +1240,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             test_duration_sec = job_settings['test_duration_seconds']
 
             if check_owner.kind(job) == check_owner.OWNER_NONE:
-                log.error('run_on_demand_test_job: job %d has no group and no category', job_id)
+                log.error('run_on_demand_test_job: job %d has no owner', job_id)
             listed, skipped_ids = check_owner.target_lists(job)
             candidates = [ch for ch in listed if ch.id not in skipped_ids]
             subset_set = set(channel_id_subset) if channel_id_subset is not None else None
@@ -1320,8 +1318,8 @@ def _settle_group_formats(app, tested_channel_ids):
 
     **Keyed on the channels actually tested, not on the job's own group.** The automatic
     "TV Guide health check" job probes one member of each guide row and one member of each
-    scheduleless group (dev/changelog/752), so its `job.group` is the system group, which
-    has no strategy of its own - reading that instead would starve exactly the groups the
+    scheduleless group (dev/changelog/752), so it has no
+    group of its own - reading `job.group` instead would starve exactly the groups the
     fallback exists to serve.
 
     **Once per run, over a complete test map.** Mid-run half a group's members carry this

@@ -41,9 +41,9 @@ DEFAULT_BITRATE_WINDOW_DAYS = 14
 MATCH_REASON_STRENGTH = {'epg_id+name': 0, 'epg_id': 1, 'name': 2}
 FORMAT_STATUS_STRENGTH = {'confirmed': 0, 'unverified': 1, 'different': 2}
 
-# The automatic group's name and the one sentence every page that names it uses, so no page
+# The TV Guide check's name and the one sentence every page that names it uses, so no page
 # explains it as a group of identical feeds or as the TV Guide itself (dev/changelog/1289).
-# The stored rows carry the name; migration 100 renamed the old "TV Guide Channels" ones.
+# The stored job carries the name; migration 100 renamed the old "TV Guide Channels" ones.
 SYSTEM_CHECK_NAME = 'TV Guide health check'
 SYSTEM_CHECK_SENTENCE = ('Automatic health check: it tests all channels that you have added '
                          'to your TV Guide.')
@@ -831,15 +831,31 @@ _UNSET = object()
 
 
 def group_name_conflict(name, exclude_group_id=None) -> bool:
-    """Case-insensitive name collision check, including the pinned system group - its
-    name is taken like any other group's. `exclude_group_id` lets a rename keep its own
+    """Case-insensitive name collision check. The TV Guide's own health check keeps its name to
+    itself, so no group is called what that check is. `exclude_group_id` lets a rename keep its own
     current name (any case)."""
     from . import db
     from .database import ChannelGroup
+    if name.lower() == SYSTEM_CHECK_NAME.lower():
+        return True
     q = ChannelGroup.query.filter(db.func.lower(ChannelGroup.name) == name.lower())
     if exclude_group_id is not None:
         q = q.filter(ChannelGroup.id != exclude_group_id)
     return q.first() is not None
+
+
+def name_taken_text(name) -> str:
+    """What every refusal over group_name_conflict() says. It names no group: the name may be the
+    TV Guide's own check's, and no group is called that."""
+    return f'The name "{name}" is already taken. Pick another'
+
+
+def taken_group_names() -> list:
+    """Every name group_name_conflict() refuses, for a dialog that says so before it asks. One
+    query, names only."""
+    from . import db
+    from .database import ChannelGroup
+    return [n for (n,) in db.session.query(ChannelGroup.name)] + [SYSTEM_CHECK_NAME]
 
 
 def build_group_with_members(name, channel_ids, strategy=None, profile_id=None, **group_kw):
@@ -1793,8 +1809,7 @@ def delete_due_groups(now) -> dict:
     from .database import ChannelGroup
     from .routes.channel_groups import dissolve_group
     out = {DELETE_CLEAR: [], DELETE_WAIT_CHECK: [], DELETE_WAIT_RECORDING: [], DELETE_HELD: [], 'failed': []}
-    due = (ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None), ChannelGroup.delete_at <= now,
-                                     ChannelGroup.is_system.is_(False))
+    due = (ChannelGroup.query.filter(ChannelGroup.delete_at.isnot(None), ChannelGroup.delete_at <= now)
            .order_by(ChannelGroup.delete_at, ChannelGroup.id).all())
     for group in due:
         state, holds = delete_hold(group)
@@ -2090,8 +2105,7 @@ def guide_groups_missing_recording_member():
     groups = (ChannelGroup.query
               .options(selectinload(ChannelGroup.memberships)
                        .selectinload(ChannelGroupMember.account_offs))
-              .filter(ChannelGroup.in_guide.is_(True),
-                      ChannelGroup.is_system.is_(False))
+              .filter(ChannelGroup.in_guide.is_(True))
               .order_by(ChannelGroup.name).all())
     # One recording_rows() over every group's members: it reads other carriers only for
     # the members whose shown row is on an account turned off for them.
@@ -2124,7 +2138,7 @@ def report_orphaned_guide_groups(group_ids, cause='A channel it could record fro
     reported = []
     for gid in ids:
         group = db.session.get(ChannelGroup, gid)
-        if group is None or not group.in_guide or group.is_system:
+        if group is None or not group.in_guide:
             continue
         if recording_rows(group.memberships):
             continue
@@ -2727,7 +2741,7 @@ def schedule_is_live(job):
             and not job.recur_paused)
 
 
-def active_recurring_jobs(include_system=True):
+def active_recurring_jobs():
     """The health-check jobs that constitute ongoing monitoring, newest-id last.
 
     "Active recurring" is `recurring AND status IN (SCHEDULED, RUNNING) AND NOT
@@ -2744,19 +2758,16 @@ def active_recurring_jobs(include_system=True):
     q = (OnDemandTestJob.query
          .filter(OnDemandTestJob.status.in_([OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_RUNNING]))
          .filter_by(recurring=True, recur_paused=False))
-    if not include_system:
-        q = q.filter(OnDemandTestJob.is_system.is_(False))
     return q.order_by(OnDemandTestJob.id).all()
 
 
 def groups_with_own_schedule_ids():
     """Ids of the groups that carry an active recurring health-check schedule of their own.
 
-    The pinned system job is excluded: it IS the fallback, so counting it would make every
-    group look scheduled and the fallback would then cover nothing.
+    The TV Guide's own check and a category's have no group, so neither is any group's schedule.
 
     Must be called inside an app context."""
-    return {job.group_id for job in active_recurring_jobs(include_system=False)
+    return {job.group_id for job in active_recurring_jobs()
             if job.group_id is not None}
 
 
@@ -2807,7 +2818,6 @@ def system_check_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
     from .test_lookup import latest_tests_by_channel
 
     groups = (ChannelGroup.query
-              .filter(ChannelGroup.is_system.is_(False))
               .options(*member_eager_options())
               .order_by(ChannelGroup.name).all())
     # One batched fetch spanning every candidate member, never a query per group in the
@@ -2841,24 +2851,25 @@ def system_check_targets(streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD):
     return channels
 
 
-def check_target_channels(group):
-    """(ordered channel list, excluded-id set) for a health check over `group` - the ONE
-    place that resolves the system group's computed membership
-    (DESIGN-groups-unification.md: is_system membership is never stored).
+def guide_check_targets():
+    """(ordered channel list, excluded-id set) for the TV Guide's own health check:
+    system_check_targets() - one probe per guide row plus one per scheduleless group, NOT
+    every in-guide channel and never every member of every group (dev/changelog/752).
+    Excluded means Channel.test_enabled=False; all are listed so an excluded one stays
+    visible and can be switched back on, as a group lists its own.
 
-    - is_system ("TV Guide health check"): system_check_targets() - one probe per guide row
-      plus one per scheduleless group, NOT every in-guide channel and never every member
-      of every group (dev/changelog/752). Excluded means Channel.test_enabled=False (all
-      are listed so excluded ones stay visible/toggleable, mirroring how stored groups
-      list theirs).
-    - stored groups: memberships in position order; excluded means the membership's
-      test_enabled is off, OR the channel-wide Channel.test_enabled is - the latter is an
-      off switch and wins (DESIGN-channel-groups-model.md 4.2).
+    Asked through check_owner.target_lists(). Must be called inside an app context."""
+    channels = system_check_targets()
+    return channels, {ch.id for ch in channels if not ch.test_enabled}
+
+
+def check_target_channels(group):
+    """(ordered channel list, excluded-id set) for `group`'s own health check: memberships in
+    position order; excluded means the membership's test_enabled is off, OR the channel-wide
+    Channel.test_enabled is - the latter is an off switch and wins
+    (DESIGN-channel-groups-model.md 4.2).
 
     Must be called inside an app context."""
-    if group.is_system:
-        channels = system_check_targets()
-        return channels, {ch.id for ch in channels if not ch.test_enabled}
     memberships = group.memberships
     tested = test_member_ids(memberships)
     channels = member_channels(memberships)
@@ -2867,12 +2878,8 @@ def check_target_channels(group):
 
 
 def group_channel_ids(group):
-    """This group's target channel ids. Stored membership, except for is_system, whose
-    membership is computed rather than stored (check_target_channels()). Used to scope
-    the missing-channel delete preview/action to one group's own channels."""
-    if group.is_system:
-        channels, _excluded_ids = check_target_channels(group)
-        return [ch.id for ch in channels]
+    """This group's channel ids. Used to scope the missing-channel delete preview/action to
+    one group's own channels."""
     return [ch.id for ch in member_channels(list(group.memberships))]
 
 
@@ -3391,7 +3398,7 @@ def apply_format_strategy(group, streak_threshold=None, window_days=None):
 
     Called after a health check run over the group's members and when the user changes the
     setting. Returns the strategy_lock_plan() dict with an added 'moved' bool, or None for
-    a missing/system group. `window_days` is `channel_testing.bitrate_window_days`; a
+    a missing group. `window_days` is `channel_testing.bitrate_window_days`; a
     caller looping over groups passes it (and `streak_threshold`) so the config is read
     once, and a single-group caller leaves both None.
 
@@ -3402,7 +3409,7 @@ def apply_format_strategy(group, streak_threshold=None, window_days=None):
     The lock and its explanation are written in one retry_on_locked closure, so neither
     can exist without the other, and the reconcile pass runs afterward so a moved lock's
     new mismatches are logged and alerted the same way a hand-set one's are."""
-    if group is None or group.is_system:
+    if group is None:
         return None
     from . import db
     from .database import (ChannelGroup, ChannelGroupEvent, GROUP_FORMAT_MANUAL,

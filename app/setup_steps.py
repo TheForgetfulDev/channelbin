@@ -372,7 +372,7 @@ def state_key(sync_sig=None, recordings=None):
     guide = ((db.session.query(func.count(Channel.id))
               .filter(own_guide_row_expr()).scalar() or 0)
              + (db.session.query(func.count(ChannelGroup.id))
-                .filter(ChannelGroup.in_guide.is_(True), ChannelGroup.is_system.is_(False))
+                .filter(ChannelGroup.in_guide.is_(True))
                 .scalar() or 0))
     return (sync_sig, accounts, recordings, guide)
 
@@ -496,7 +496,7 @@ def page() -> dict:
         return tuple(row) if row else None
 
     groups = (db.session.query(func.count(ChannelGroup.id))
-              .filter(ChannelGroup.is_system.is_(False), ChannelGroup.is_example.is_(False))
+              .filter(ChannelGroup.is_example.is_(False))
               .scalar() or 0)
     example_groups = [n for (n,) in db.session.query(ChannelGroup.name)
                       .filter(ChannelGroup.is_example.is_(True)).order_by(ChannelGroup.id)]

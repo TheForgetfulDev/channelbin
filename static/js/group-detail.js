@@ -1,7 +1,7 @@
 // Unified group / health-check detail page (templates/channels/group_detail.html).
 // Design: dev/changelog/272 (mockups 14 desktop + 15 mobile); rollout: dev/changelog/273.
 //
-// One page, two states: a stored group and the automatic system group. Every group
+// One page, two states: a channel group and the TV Guide's own health check. Every group
 // carries exactly one health check (dev/changelog/1077), so `G.hasChannel` alone gates
 // the facet-specific columns, actions and sections.
 //
@@ -54,7 +54,7 @@
   let BRINGS = !!G.bringsCopies;
   // Everything section 16's banners are gated and counted on, decided server-side in
   // routes/channel_groups.py::_banner_facts and re-read on every refresh. Null on the
-  // system group, which has no memberships and therefore nothing to warn about.
+  // TV Guide's check, which has no memberships and therefore nothing to warn about.
   let WARN = G.warnings;
 
   const strategyValue = () => (WARN && WARN.strategy) || 'highest_score';
@@ -62,7 +62,7 @@
   // The status options a row can be filtered by. Order = display order. TESTING is
   // deliberately absent: it is transient, and a row under test is filtered by the status
   // it is being re-measured FROM (see filterStatus()).
-  // `DISABLED` only exists on the system group, whose membership is computed and whose
+  // `DISABLED` only exists on the TV Guide's check, whose membership is computed and whose
   // rows carry Channel.test_enabled instead of the two participation switches. On a
   // stored group nothing is "disabled" any more (DECIDED 3), so offering the option
   // would be a filter that can never match a row.
@@ -218,7 +218,7 @@
   }
 
   // ── Section layout (order + hidden), persisted server-side ────────────────
-  // Stored separately per page state: the automatic group has no settings of its own to
+  // Stored separately per page state: the TV Guide's own check has no settings of its own to
   // order, so a shared layout would advertise sections that cannot appear. A key saved
   // before a section was removed is dropped by initSectionLayout, never rendered.
 
@@ -318,7 +318,7 @@
       by.get(k).push(r);
     });
     streamsMemo = Array.from(by.entries()).map(([key, rows]) => {
-      // Never a row switched off here while another is not (the automatic group's
+      // Never a row switched off here while another is not (the TV Guide check's
       // "Disable here"): the lead's facts are the row's.
       const lead = rows.find(r => r.recording_enabled) || rows.find(r => !r.disabled) || rows[0];
       // A game's page lists each stream's rows on other accounts too: the copies a recording
@@ -2381,7 +2381,7 @@
     if (kebab) kebab.disabled = G.isSystem || !repeats;
     if (!repeats) { el.style.display = 'none'; return; }
     const where = G.hasChannel ? 'in this group' : 'in this health check';
-    // An automatic group computes its own membership, so there is nothing to remove
+    // The TV Guide's check works out its own channels, so there is nothing to remove
     // here - the fix is in Browse, where the channels themselves live.
     const action = G.isSystem
       ? `<a class="btn btn-sm" href="${escHtml(G.browseUrl)}">Manage in Browse</a>`
@@ -2547,9 +2547,9 @@
     openMissingModal({
       title: 'Delete Missing Channels',
       scopeText: G.hasChannel ? 'in this group' : 'in this health check',
-      previewUrl: `${G.missingPreviewUrl}?group_id=${G.groupId}`,
+      previewUrl: `${G.missingPreviewUrl}?${new URLSearchParams(G.missingScope)}`,
       deleteUrl: G.missingDeleteUrl,
-      deleteBody: { group_id: G.groupId },
+      deleteBody: { ...G.missingScope },
       onDone: () => refreshRows(),
     });
   }
@@ -2578,9 +2578,9 @@
       title: 'Delete Missing Channels',
       scopeText: 'from your selection',
       emptyText: 'None of the selected channels can be deleted right now.',
-      previewUrl: `${G.missingPreviewUrl}?group_id=${G.groupId}&channel_ids=${ids.join(',')}`,
+      previewUrl: `${G.missingPreviewUrl}?${new URLSearchParams(G.missingScope)}&channel_ids=${ids.join(',')}`,
       deleteUrl: G.missingDeleteUrl,
-      deleteBody: { group_id: G.groupId, channel_ids: ids },
+      deleteBody: { ...G.missingScope, channel_ids: ids },
       onDone: () => { selected.clear(); refreshRows(); },
     });
   }
@@ -2723,7 +2723,7 @@
     h += setBlock('check', 'Health check', 'basic',
       settingRow({
         id: 'sched', tier: 'basic', label: 'Schedule',
-        desc: 'When this group\'s channels are tested: no automatic run (start it yourself from Test now), ' +
+        desc: `When ${G.isSystem ? 'the TV Guide' : 'this group'}'s channels are tested: ` + 'no automatic run (start it yourself from Test now), ' +
           'once at a date and time, or on a day and time each week. Runs are queued, so a check never ' +
           'competes with a recording for the same feed.',
         def: 'None', changed: s.mode !== 'manual',
@@ -3206,7 +3206,7 @@
       return;
     }
     if (act === 'toggle') {
-      // Only ever offered on the system group / a check's own channel list now - a stored
+      // Only ever offered on the TV Guide's check / a check's own channel list now - a stored
       // group's member is switched in its own row (openRowMenu says why).
       jsonFetch(jobApi(`channels/${r.channel_id}/toggle`), { method: 'POST' })
         .then(() => { showToast(r.disabled ? `"${r.channel_name}" re-enabled.` : `"${r.channel_name}" disabled here.`); refreshRows(); })
@@ -3217,7 +3217,7 @@
   }
 
   // One row or a selection, one dialog and one request. Only a stored group offers Remove:
-  // every health check is a group's (dev/changelog/1077), and the system group's channels
+  // a stored check is a group's (dev/changelog/1077), and the TV Guide's own check's channels
   // leave it through "Disable here" instead.
   // The name a set of rows goes by when they are one channel: the channel's own when they
   // are every row of it, the row's when it is one copy.
@@ -3762,7 +3762,7 @@
   // ── Bulk selection ────────────────────────────────────────────────────────
 
   // Nothing on a stored group is unselectable any more - `disabled` survives only on the
-  // system group, whose rows carry Channel.test_enabled rather than a membership.
+  // TV Guide's check, whose rows carry Channel.test_enabled rather than a membership.
   function selectableVisible() { return visibleRows().filter(r => !r.disabled); }
 
   // Selection is by channel: a channel is selected when every one of its rows is, and the
@@ -3824,8 +3824,7 @@
   // ── Live status polling ───────────────────────────────────────────────────
 
   function refreshRows() {
-    const url = isGame ? G.rowsUrl : api('detail-rows') + (G.jobId ? `?job_id=${G.jobId}` : '');
-    return jsonFetch(url)
+    return jsonFetch(G.rowsUrl)
       .then(data => {
         ROWS = data.rows;
         streamsFor = [];      // the streams are rebuilt from what was just read

@@ -1,4 +1,4 @@
-"""The automatic group is named and explained the same way on every page that shows it
+"""The TV Guide's own check is named and explained the same way on every page that shows it
 (dev/changelog/1289).
 
 Two first-time users met "TV Guide Channels" as a group of identical feeds on Channel
@@ -23,15 +23,14 @@ from app.channel_groups import SYSTEM_CHECK_NAME, SYSTEM_CHECK_SENTENCE  # noqa:
 from app.database import ChannelGroup, OnDemandTestJob  # noqa: E402
 
 
-def _system_group():
-    return ChannelGroup.query.filter_by(is_system=True).one()
+GUIDE_PAGE = '/channels/health-checks/guide'
 
 
 class SeedNameTests(unittest.TestCase):
-    def test_a_fresh_install_makes_both_rows_under_the_new_name(self):
+    def test_a_fresh_install_makes_the_check_and_no_group(self):
         t = make_test_app(fresh_schema=True)
         try:
-            self.assertEqual(_system_group().name, SYSTEM_CHECK_NAME)
+            self.assertEqual(ChannelGroup.query.count(), 0)
             self.assertEqual(OnDemandTestJob.query.filter_by(is_system=True).one().name,
                              SYSTEM_CHECK_NAME)
         finally:
@@ -95,7 +94,7 @@ class GroupsListTests(unittest.TestCase):
 
     def test_the_automatic_check_is_not_a_row_of_the_list(self):
         body = self._body()
-        self.assertNotIn(f'data-group="{_system_group().id}"', body)
+        self.assertNotIn('class="band-row" data-group=', body)
         card = body[body.index('id="grp-card"'):body.index('window.GROUPS_CONFIG')]
         self.assertNotIn(SYSTEM_CHECK_NAME, card)
 
@@ -103,10 +102,10 @@ class GroupsListTests(unittest.TestCase):
         seed.make_channel(seed.make_account(), name='Fox One', in_guide=True)
         db.session.commit()
         body = self._body('/guide?tab=check')
-        self.assertIn('href="/channel-groups/%d" id="guide-check-full"' % _system_group().id, body)
+        self.assertIn(f'href="{GUIDE_PAGE}" id="guide-check-full"', body)
 
     def test_the_automatic_checks_page_leads_back_to_the_tv_guide(self):
-        body = self._body(f'/channel-groups/{_system_group().id}')
+        body = self._body(GUIDE_PAGE)
         head = body[body.index('class="page-head"'):]
         self.assertRegex(head[:600], r'class="ph-back" href="/guide">.*TV Guide</a>')
 
@@ -132,7 +131,7 @@ class OtherSurfacesTests(unittest.TestCase):
         self.t.cleanup()
 
     def test_group_page_explains_it_and_does_not_claim_a_user_created_it(self):
-        body = self.t.client.get(f'/channel-groups/{_system_group().id}').get_data(as_text=True)
+        body = self.t.client.get(GUIDE_PAGE).get_data(as_text=True)
         lead = body[body.index('class="page-lede"'):]
         lead = lead[:lead.index('</p>')]
         self.assertIn(SYSTEM_CHECK_SENTENCE, lead)

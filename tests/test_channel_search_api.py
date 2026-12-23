@@ -651,7 +651,8 @@ class PagingAndFacetTests(_ApiTestCase):
     def test_pages_do_not_overlap(self):
         first = self.get('per_page=2&page=1&' + SHOW_ALL)['rows']
         second = self.get('per_page=2&page=2&' + SHOW_ALL)['rows']
-        self.assertFalse({r['id'] for r in first} & {r['id'] for r in second})
+        # A group and a channel may share an id; the kind tells them apart.
+        self.assertFalse({(r['kind'], r['id']) for r in first} & {(r['kind'], r['id']) for r in second})
 
     def test_facets_absent_counts_every_visible_dimension(self):
         payload = self.get()

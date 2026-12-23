@@ -58,7 +58,7 @@ class LongJobTests(unittest.TestCase):
         self.assertEqual(resp.get_json(), {'success': True, 'deleted_count': 0})
 
     def test_a_slow_body_hands_back_a_job_that_reports_progress_and_its_answer(self):
-        def slow(*_a):
+        def slow(*_a, **_kw):
             long_jobs.report(done=1, total=3)
             self.release.wait(5)
             return jsonify({'success': True, 'deleted_count': 3})
@@ -83,7 +83,7 @@ class LongJobTests(unittest.TestCase):
                                                  'body': {'success': True, 'deleted_count': 3}})
 
     def test_a_refusal_keeps_its_status(self):
-        def refuse(*_a):
+        def refuse(*_a, **_kw):
             self.release.wait(5)
             return jsonify({'error': 'An account sync is already running'}), 409
 
@@ -95,7 +95,7 @@ class LongJobTests(unittest.TestCase):
         self.assertIn('sync', done['job']['result']['body']['error'])
 
     def test_a_body_that_raises_is_answered_in_words(self):
-        def boom(*_a):
+        def boom(*_a, **_kw):
             self.release.wait(5)
             raise ValueError('nope')
 
@@ -110,7 +110,7 @@ class LongJobTests(unittest.TestCase):
                       result['body']['error'])
 
     def test_the_score_replays_a_job_owes_are_run_at_its_end(self):
-        def queues(*_a):
+        def queues(*_a, **_kw):
             g.health_rescore_queued = True
             self.release.wait(5)
             return jsonify({'success': True})

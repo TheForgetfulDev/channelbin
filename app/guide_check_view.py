@@ -1,28 +1,23 @@
 """The TV Guide's Health check tab (mockup 105, dev/changelog/2118): the automatic check
 that tests one channel of every guide row, drawn beside the grid it serves.
 
-A fixed number of queries whatever the guide or the check's history holds: the system group
-and its job, its last runs (`JobRun`), the tests those runs made, and the lineup names of the
-last run's channels. Its full page stays the system group's page (`full_url`), which the
-Channel groups list does not draw (dev/changelog/1967)."""
+A fixed number of queries whatever the guide or the check's history holds: the check's job, its
+last runs (`JobRun`), the tests those runs made, and the lineup names of the last run's
+channels. `full_url` is the check's own full page (check_owner.page()), which the Channel
+groups list does not draw (dev/changelog/1967)."""
 from datetime import datetime
 
 from flask import url_for
 
-from .database import (ChannelGroup, ChannelTest, Channel, HealthCheckProfile, JobRun,
-                       JOB_RUN_SUCCESS, OnDemandTestJob, TEST_STATUS_COMPLETED, db)
+from . import check_owner
+from .database import (ChannelTest, Channel, HealthCheckProfile, JobRun,
+                       JOB_RUN_SUCCESS, TEST_STATUS_COMPLETED, db)
 from .fmt_utils import fmt_duration, initials
 from .logo_cache import resolve_logo_url
 from .tz_utils import day_label, format_local
 
 # How many runs "Last runs" lists.
 RUN_COUNT = 6
-
-
-def system_job():
-    """The guide check's job, or None before the system group exists."""
-    return (OnDemandTestJob.query.join(ChannelGroup, OnDemandTestJob.group_id == ChannelGroup.id)
-            .filter(ChannelGroup.is_system.is_(True)).first())
 
 
 def _runs(job):
@@ -51,12 +46,12 @@ def _runs(job):
 
 
 def check_view(cfg: dict, row_count: int, tz, h24: bool) -> dict | None:
-    """Everything the Health check tab draws, or None before the system group exists."""
+    """Everything the Health check tab draws, or None before the check exists."""
     from .check_window import format_window_label
     from .channel_tester import get_status
     from .routes.channel_groups import BAR_RUNNING, _action_bar_state, _schedule_ctx
     from . import provider_lineups
-    job = system_job()
+    job = check_owner.guide_job()
     if job is None:
         return None
     ct_cfg = cfg.get('channel_testing', {})
@@ -110,7 +105,7 @@ def check_view(cfg: dict, row_count: int, tz, h24: bool) -> dict | None:
         'profile_id': job.profile_id,
         'profiles': [{'id': p.id, 'name': p.name}
                      for p in HealthCheckProfile.query.order_by(HealthCheckProfile.name)],
-        'full_url': url_for('channel_groups.group_detail', group_id=job.group_id),
+        'full_url': check_owner.page(job),
         'last': lines[0] if lines else None,
         'last_day': day_label(last_at, now, tz) if last_at else None,
         'last_clock': format_local(last_at, 'clock', tz=tz, h24=h24) if last_at else None,

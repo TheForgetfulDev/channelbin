@@ -296,7 +296,6 @@ class Context:
                       db.session.query(ChannelGroupMember.channel_id)
                       .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
                       .filter(ChannelGroup.in_guide.is_(True),
-                              ChannelGroup.is_system.is_(False),
                               ChannelGroupMember.recording_enabled.is_(True))
                       .distinct().all()]
         self.recording_members = len(member_ids)

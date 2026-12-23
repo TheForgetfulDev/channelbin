@@ -1,18 +1,19 @@
 {% extends "base.html" %}
-{% block title %}{{ group.name }} - {{ 'Health check' if not is_stored else 'Channel group' }} - ChannelBin{% endblock %}
-{% block trail_name %}{{ group.name }}{% endblock %}
+{% block title %}{{ page_name }} - {{ 'Health check' if not is_stored else 'Channel group' }} - ChannelBin{% endblock %}
+{% block trail_name %}{{ page_name }}{% endblock %}
 
 {% import '_macros.html' as m %}
 
 {#  Unified group detail page (dev/changelog/273, design 272 + dev/mockups/14 desktop +
     dev/mockups/15 mobile).
 
-    ONE page serves `/channel-groups/<id>`; `/channels/health-checks/<job_id>` redirects
-    here. A ChannelGroup is the object and `job` is its one health check - every group
+    ONE template serves `/channel-groups/<id>` and `/channels/health-checks/guide`, the TV
+    Guide's own check, which has no group: `group` is None there. On a group's page the
+    ChannelGroup is the object and `job` is its one health check - every group
     carries exactly one, so nothing is gated on whether a check exists
     (dev/changelog/1077). Everything below is gated on two booleans from the route:
-      is_stored - an ordinary group, with stored membership: everything except the
-                  pinned system group, whose membership is computed at display time.
+      is_stored - a channel group's page. False (and `is_system` True) on the TV
+                  Guide's check, whose channels are worked out at display time.
                   Structural only - what may be renamed, dissolved, cloned, added to
                   the guide. It says nothing about what the group does (dev/changelog/741)
       records   - at least one member has Recording on, so a recording can actually
@@ -60,7 +61,7 @@
   {%- endif -%}
 {% endset %}
 {#- The TV Guide's own check is reached from the TV Guide, not the groups list (dev/changelog/1967). -#}
-{% call m.page_head(group.name, extra=head_marks, lede=head_lede, back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups')), id='gd-head') %}
+{% call m.page_head(page_name, extra=head_marks, lede=head_lede, back=((url_for('guide.guide'), 'TV Guide') if is_system else (url_for('channel_groups.groups_page'), 'Channel groups')), id='gd-head') %}
   {% if not is_system %}
   <span class="menu-wrap">
     <button class="btn" data-menu>{{ icon('add') }} Add channels {{ icon('dropdown') }}</button>
@@ -92,7 +93,7 @@
   <span class="menu-wrap">
     <button class="btn btn-icon" data-menu aria-label="More actions">{{ icon('more') }}</button>
     <div class="menu" id="gd-kebab">
-      {% if is_stored and not is_system %}
+      {% if is_stored %}
       <button class="menu-item" data-act="rename">Rename</button>
       {% endif %}
       {% if is_stored %}
@@ -125,7 +126,7 @@
               {{ 'disabled' if is_system or not payload.repeat_rows else '' }}>Remove duplicates&hellip;</button>
       <button class="menu-item" data-act="delete-missing" id="gd-kebab-missing"
               {{ 'disabled' if not payload.missing_channels else '' }}>Delete missing channels&hellip;</button>
-      {% if is_stored and not is_system %}
+      {% if is_stored %}
       <div class="sep"></div>
       <button class="menu-item danger" data-act="delete-group">Delete group</button>
       {% endif %}
@@ -319,11 +320,12 @@
       <p class="card-note">A change is saved as you make it.</p>
     </div>
     <div id="gd-settings-body"></div>
-    {#- The same two lines, in the same formats, as the channel and account pages. The automatic
-        group is made at first start, so it does not claim a person made it (dev/changelog/1289). #}
+    {#- The same two lines, in the same formats, as the channel and account pages. The TV Guide's
+        check is made at first start, so it does not claim a person made it (dev/changelog/1289),
+        and keeps no date of its last change. #}
     <p class="set-foot">
-      {% if is_system %}Made by ChannelBin {{ group.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}{% endif %}
-      &middot; Updated {{ group.updated_at | local_time }}
+      {% if is_system %}Made by ChannelBin {{ job.created_at | local_date }}{% else %}Added {{ group.created_at | local_date }}
+      &middot; Updated {{ group.updated_at | local_time }}{% endif %}
       {%- if cloned_from %} &middot;
       {% if cloned_from.detail_url %}Cloned from <a href="{{ cloned_from.detail_url }}">{{ cloned_from.name }}</a>{% else %}Cloned from {{ cloned_from.name }} (deleted){% endif %}
       {%- endif %}
@@ -342,8 +344,10 @@
 {% block scripts %}
 <script>
 window.GROUP_DETAIL = {
-  groupId: {{ group.id }},
-  groupName: {{ group.name | tojson }},
+  groupId: {{ (group.id if is_stored else none) | tojson }},
+  rowsUrl: {{ rows_url | tojson }},
+  missingScope: {{ missing_scope | tojson }},
+  groupName: {{ page_name | tojson }},
   jobId: {{ job.id }},
   jobName: {{ job.name | tojson }},
   autoRules: {{ auto_rules | tojson }},
@@ -353,7 +357,7 @@ window.GROUP_DETAIL = {
   jobRecurring: {{ 'true' if job.recurring else 'false' }},
   hasChannel: {{ 'true' if is_stored else 'false' }},
   isSystem: {{ 'true' if is_system else 'false' }},
-  inGuide: {{ 'true' if group.in_guide else 'false' }},
+  inGuide: {{ 'true' if (is_stored and group.in_guide) else 'false' }},
   groupHealth: {{ ([[group.health_score | round | int, 100] | min, 0] | max) if (is_stored and group.health_score is not none) else 'null' }},
   secKey: {{ sec_key | tojson }},
   colKey: {{ col_key | tojson }},
@@ -376,7 +380,7 @@ window.GROUP_DETAIL = {
   stranded: {{ payload.stranded | tojson }},
   others: {{ payload.others | tojson }},
   bringsCopies: {{ 'true' if payload.brings_copies else 'false' }},
-  replacementsUrl: {{ url_for('replacements.review_page', group=group.id) | tojson }},
+  replacementsUrl: {{ url_for('replacements.review_page', group=(group.id if is_stored else none)) | tojson }},
   missingPreviewUrl: {{ url_for('channels.missing_delete_preview') | tojson }},
   missingDeleteUrl: {{ url_for('channels.missing_delete') | tojson }},
   referenceLabel: {{ payload.reference_label | tojson }},

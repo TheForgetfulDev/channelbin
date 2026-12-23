@@ -907,7 +907,7 @@ _DEFAULTS = {
     },
     'channel_testing': {
         # Enable/schedule for the automatic guide run live on the 'TV Guide health check'
-        # system health-check row (OnDemandTestJob.is_system), not in config.
+        # system health-check row (check_owner.guide_job()), not in config.
         # Both guards DEFER rather than skip since dev/changelog/941 - the occurrence is
         # retried at the first gap long enough to finish the run in. The keys keep their
         # historical names; renaming a live config leaf breaks every existing config.yaml.

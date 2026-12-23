@@ -344,10 +344,8 @@ class OptionalStepTests(_Case):
         self.assertIn('Classic Movies East', step['state'])
 
     def test_only_a_group_of_your_own_counts(self):
-        """The automatic TV Guide Channels group is the app's, not the user's."""
+        """The TV Guide's own health check is the app's, and is no group."""
         acc = self.synced_account()
-        sysgrp = make_group(name='TV Guide Channels')
-        sysgrp.is_system = True
         db.session.commit()
         self.assertEqual(self.by_id(self.page())['group']['status'], setup_steps.TODO)
         make_group(name='News feeds', members=[make_channel(acc, name='News HD')])

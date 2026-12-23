@@ -35,15 +35,14 @@ from tests.support import make_test_app  # noqa: E402
 from tests.support.seed import (  # noqa: E402
     make_account, make_channel, make_channel_test, make_group, set_check,
 )
-from app import db  # noqa: E402
+from app import check_owner, db  # noqa: E402
 from app.database import GROUP_FORMAT_HIGHEST_SCORE, OnDemandTestJob  # noqa: E402
 
 
-def _system_group():
-    from app.database import ChannelGroup
-    grp = ChannelGroup.query.filter_by(is_system=True).first()
-    assert grp is not None, 'create_app must have made the pinned system group'
-    return grp
+def _guide_job():
+    job = check_owner.guide_job()
+    assert job is not None, "create_app must have made the TV Guide's own check"
+    return job
 
 
 def _schedule(group, recurring=True, paused=False, status='SCHEDULED'):
@@ -67,11 +66,8 @@ class SystemCheckTargetTests(unittest.TestCase):
         self.t.cleanup()
 
     def _target_ids(self):
-        # Through check_target_channels, the production entry point every caller uses -
-        # not the new helper behind it, so these assert on behavior rather than on a
-        # symbol existing (CLAUDE.md Testing: an ImportError is not evidence).
-        from app.channel_groups import check_target_channels
-        return [ch.id for ch in check_target_channels(_system_group())[0]]
+        # Through check_owner, the production entry point every caller uses.
+        return [ch.id for ch in check_owner.target_lists(_guide_job())[0]]
 
     def test_standalone_guide_channel_is_probed(self):
         solo = make_channel(self.acct, name='Solo', in_guide=True)
@@ -179,16 +175,14 @@ class SystemCheckTargetTests(unittest.TestCase):
         db.session.commit()
         self.assertEqual(self._target_ids(), [])
 
-    def test_the_system_group_is_never_its_own_fallback(self):
-        # It IS the fallback; counting it as a group would be circular.
-        # The system group has no membership rows and its pinned job is recurring +
-        # SCHEDULED, so a fallback that counted it would probe it recursively or refuse to
-        # probe anything. One standalone channel in, one probe out.
+    def test_the_check_is_never_its_own_fallback(self):
+        # It IS the fallback, and it is recurring + SCHEDULED: counting it as a schedule some
+        # group carries would be circular. One standalone channel in, one probe out.
         make_channel(self.acct, name='Solo', in_guide=True)
         db.session.commit()
         self.assertEqual(len(self._target_ids()), 1)
         from app.channel_groups import groups_with_own_schedule_ids
-        self.assertNotIn(_system_group().id, groups_with_own_schedule_ids())
+        self.assertEqual(groups_with_own_schedule_ids(), set())
 
     def test_a_channel_is_probed_once_however_many_rows_reach_it(self):
         shared = make_channel(self.acct, name='Shared', in_guide=True)
@@ -199,17 +193,16 @@ class SystemCheckTargetTests(unittest.TestCase):
         self.assertEqual(self._target_ids(), [shared.id])
 
     def test_channel_wide_test_enabled_off_excludes_but_still_lists(self):
-        from app.channel_groups import check_run_channels, check_target_channels
         listed = make_channel(self.acct, name='Listed', in_guide=True)
         untested = make_channel(self.acct, name='Untested', in_guide=True,
                                 test_enabled=False)
         db.session.commit()
 
-        channels, excluded = check_target_channels(_system_group())
+        channels, excluded = check_owner.target_lists(_guide_job())
         self.assertEqual([c.id for c in channels], [listed.id, untested.id],
                          'an excluded channel stays listed, so it stays toggleable')
         self.assertEqual(excluded, {untested.id})
-        self.assertEqual([c.id for c in check_run_channels(_system_group())], [listed.id])
+        self.assertEqual([c.id for c in check_owner.run_channels(_guide_job())], [listed.id])
 
 
 class MonitoredCoverageTests(unittest.TestCase):
@@ -274,7 +267,7 @@ class InheritedCoverageNoticeTests(unittest.TestCase):
         from app.routes.channel_groups import build_group_detail_context
         # The builder calls url_for for the detail links, so it needs a request context.
         with self.t.app.test_request_context('/'):
-            ctx = build_group_detail_context(group)
+            ctx = build_group_detail_context(group, group.check)
         return ctx['inherited_check']
 
     def test_a_scheduleless_group_outside_the_guide_is_reported_as_covered(self):

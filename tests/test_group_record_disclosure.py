@@ -29,7 +29,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
-from app.database import ChannelGroup  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -162,15 +161,6 @@ class GroupRecordContextApiTests(unittest.TestCase):
         _, data = self._get(grp.id)
         self.assertIsNone(data['serving'])
 
-    def test_system_group_is_refused(self):
-        grp = ChannelGroup(name='TV Guide Channels', is_system=True, in_guide=False,
-                           guide_sort_order=0)
-        db.session.add(grp)
-        db.session.commit()
-
-        status, data = self._get(grp.id)
-        self.assertEqual(status, 400)
-        self.assertIn('error', data)
 
     def test_missing_group_is_404(self):
         status, data = self._get(9999)

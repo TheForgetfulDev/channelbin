@@ -1,7 +1,7 @@
 """Tier 2 - joining a channel group costs a channel nothing.
 
 Guards the subtraction `dev/changelog/751` made. Until it landed, holding one membership in
-any non-system group silently removed that channel's own TV Guide row while leaving
+any group a person made silently removed that channel's own TV Guide row while leaving
 `Channel.in_guide` set to True, and four separate code paths were built on top of that:
 
   * the guide grid excluded every member from its channel rows,

@@ -26,7 +26,7 @@ Guards the four things `dev/changelog/741` introduced that nothing else asserts:
     §14 says a group is created with nothing recording-enabled (`dev/changelog/743`).
   * **No page tells a group it records when nothing does.** The detail page's description
     of itself is gated on the recording-enabled members - the set the recorder and the
-    guide actually draw from - not on "this is not the system group"
+    guide actually draw from - not on "this is a stored group"
     (`dev/changelog/750`).
 """
 import json
@@ -83,8 +83,8 @@ class SchemaDefaultsTests(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             db.session.execute(db.text(
                 'INSERT INTO channel_groups (name, in_guide, format_strategy, '
-                'health_score_sample_count, is_system) '
-                "VALUES ('Null strategy', 0, NULL, 0, 0)"))
+                'health_score_sample_count) '
+                "VALUES ('Null strategy', 0, NULL, 0)"))
             db.session.commit()
         db.session.rollback()
 
@@ -605,7 +605,7 @@ class JobChannelToggleLoggingTests(unittest.TestCase):
         self.assertIn(str(escape(detail)), timeline)
         self.assertIn('Participation changed', timeline)
 
-    def test_the_system_group_branch_still_writes_the_channel_wide_switch(self):
+    def test_the_guide_checks_branch_still_writes_the_channel_wide_switch(self):
         """Characterization, not a defect guard: it passes either way and is here so the
         membership fix cannot leak into the branch beside it. The TV Guide Channels check
         has no membership rows to write - its channel list is computed - so it flips
@@ -626,8 +626,8 @@ class JobChannelToggleLoggingTests(unittest.TestCase):
 
 class DetailPageSelfDescriptionTests(unittest.TestCase):
     """dev/docs/BUGS.md 2026-08-19 12:26 - the group detail page described every
-    non-system group as "A channel group. Records the best-scoring channel and fails
-    over...", because the copy was gated on `is_stored` (= not the system group) rather
+    group a person made as "A channel group. Records the best-scoring channel and fails
+    over...", because the copy was gated on `is_stored` (= any group a person made) rather
     than on anything about recording. §14 says a group is created with nothing
     recording-enabled, so the page told every new group it records when the recorder and
     the guide both draw from `recording_members()` and would find nobody.

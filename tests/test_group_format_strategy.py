@@ -25,7 +25,7 @@ The rules with teeth, each of which is a separate way to get this wrong:
   * **Zero survivors is an override, never a skip** (§15.2). The recording runs from the
     best-ranked member anyway, and says so three times over.
   * The re-evaluation is keyed on the **channels tested**, not on the job's own group -
-    the automatic TV Guide job's group is the system group, which has no strategy, so
+    the automatic TV Guide job has no group and so no strategy, and
     reading that would starve every scheduleless group the fallback exists to serve
     (`dev/changelog/752`).
   * It is **silent when nothing moved**, and logs the no-winner state once rather than
@@ -361,11 +361,6 @@ class ApplyFormatStrategyTests(_GroupCase):
         self.assertEqual(HD, grp.locked_format_key)
         self.assertEqual(1, len(self._events(grp, GROUP_FORMAT_STRATEGY_APPLIED)))
 
-    def test_the_system_group_has_no_strategy_to_apply(self):
-        grp, _chans = self._group('most_channels', [HD])
-        grp.is_system = True
-        db.session.commit()
-        self.assertIsNone(apply_format_strategy(grp))
 
 
 class StrategyRouteTests(_GroupCase):

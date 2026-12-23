@@ -683,8 +683,8 @@ def airing_record_context_api(epg_id):
     there would schedule a single member off a row that says "group", which is the opposite
     defect.
 
-    The parameter is validated rather than trusted: the group must exist, must not be the
-    system group, and the showing's channel must actually be a member of it.
+    The parameter is validated rather than trusted: the group must exist,
+    and the showing's channel must actually be a member of it.
 
     It answers with the group's **id only**, never its name or its serving member. This
     response is built once per Record click on ONE page, while the modal it feeds is opened
@@ -751,8 +751,7 @@ def airing_record_context_api(epg_id):
     asked_group = request.args.get('group', type=int)
     chosen_group = None
     if asked_group is not None:
-        chosen_group = next((g for g in groups if g.id == asked_group and not g.is_system),
-                            None)
+        chosen_group = next((g for g in groups if g.id == asked_group), None)
         if chosen_group is None:
             return jsonify({'error': 'That showing is not on a member of that channel '
                                      'group.'}), 400
@@ -803,7 +802,6 @@ def channel_search_catalog_api():
     accounts = Account.query.order_by(Account.created_at).all()
     tags = Tag.query.order_by(Tag.name).all()
     groups = (ChannelGroup.query
-              .filter_by(is_system=False)
               .order_by(db.func.lower(ChannelGroup.name)).all())
     # Distinct, non-empty, sorted - the rail's own vocabulary for the category facet. Every
     # value, even one the current search counts zero of: the page folds those behind a line

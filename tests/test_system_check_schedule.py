@@ -119,9 +119,8 @@ class SystemCheckUnscheduleTests(_Base):
         self.assertEqual(404, resp.status_code)
         self.assertIsNotNone(self._system_job())
 
-    def test_the_system_group_page_offers_unschedule_while_scheduled(self):
-        sys_group = ChannelGroup.query.filter_by(is_system=True).first()
-        html = self.client.get(f'/channel-groups/{sys_group.id}').data.decode()
+    def test_the_guide_checks_page_offers_unschedule_while_scheduled(self):
+        html = self.client.get('/channels/health-checks/guide').data.decode()
         self.assertIn('data-act="unschedule"', html)
 
 
@@ -151,9 +150,8 @@ class InheritedCoverageHonestyTests(_Base):
         gid = self._group_id(group_name)
         row = html[html.index(f'class="band-row" data-group="{gid}"'):]
         row = row[:row.index('class="row-chips')]
-        sys_gid = ChannelGroup.query.filter_by(is_system=True).one().id
-        m = re.search(r'<a class="grp-cover[^"]*" href="/channel-groups/%d"[^>]*>([^<]*)</a>'
-                      % sys_gid, row)
+        m = re.search(r'<a class="grp-cover[^"]*" href="/channels/health-checks/guide"[^>]*>([^<]*)</a>',
+                      row)
         return m.group(1) if m else None
 
     def _group_id(self, group_name):

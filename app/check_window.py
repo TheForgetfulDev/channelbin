@@ -153,7 +153,8 @@ def _day_matches(job, day_num: int) -> bool:
 
 
 def _after_groups(job) -> int:
-    """0 for a group's check, 1 for a dynamic category's, which the window runs last."""
+    """0 for the TV Guide's check and a group's, 1 for a dynamic category's, which the window
+    runs last."""
     from . import check_owner
     return 1 if check_owner.kind(job) == check_owner.OWNER_CATEGORY else 0
 
