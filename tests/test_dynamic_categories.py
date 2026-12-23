@@ -727,6 +727,17 @@ class PageTests(_Case):
         loose = cc.make_collection('Loose', MOVIES)['id']
         loose_member = OutputDynamicMember.query.filter_by(collection_id=loose).first().id
         self.assertEqual(self.post(f'/members/{loose_member}/on-output', on=False).status_code, 404)
+        # Nothing moves on a switch (dev/changelog/2265): the page lists its channels in the
+        # category's own sort, sent or not, so a row turned off keeps its place.
+        before = [r['name'] for r in self.boot(cat_id)[0]['items']]
+        self.assertEqual(before, ['Action', 'Cinema', 'Drama'])
+        self.post(f'/members/{member_id}/on-output', on=False)
+        rows = self.boot(cat_id)[0]['items']
+        self.assertEqual([r['name'] for r in rows], before)
+        self.assertEqual([r['num'] for r in rows], ['', '2', '3'])
+        self.post(f'/categories/{cat_id}/sort', sort='name', dir=-1)
+        self.assertEqual([r['name'] for r in self.boot(cat_id)[0]['items']], before[::-1])
+        self.post(f'/members/{member_id}/on-output', on=True)
         for gone in (f'/members/{member_id}/left-out', f'/categories/{cat_id}/refresh',
                      f'/categories/{cat_id}/search', f'/categories/{cat_id}/groups'):
             self.assertEqual(self.post(gone).status_code, 404, gone)
@@ -800,12 +811,13 @@ class PageScriptTests(_Case):
         self.assertEqual([e for e in obs['errors'] if 'navigation' not in e], [])
         self.assertEqual(obs['heads'], ['#', '', 'Channel', 'Status', 'On the output', 'Score', 'Format', 'Last checked',
                                         'Account', 'Since', ''])
-        self.assertEqual(obs['names'], ['Cinema', 'Action'])
-        self.assertEqual(obs['statuses'], ['Included', 'Off'])
-        self.assertEqual(obs['numbers'], ['2', '-'])
+        # In the category's own sort, by name: Action, turned off, keeps its place with no number.
+        self.assertEqual(obs['names'], ['Action', 'Cinema'])
+        self.assertEqual(obs['statuses'], ['Off', 'Included'])
+        self.assertEqual(obs['numbers'], ['-', '2'])
         # No arrows: its sort orders it. A switch per channel, the category's own answer.
         self.assertEqual(obs['arrows'], 0)
-        self.assertEqual(obs['switches'], [[self.members['Cinema'], True, False], [self.members['Action'], False, False]])
+        self.assertEqual(obs['switches'], [[self.members['Action'], False, False], [self.members['Cinema'], True, False]])
         self.assertEqual(obs['menu_on'], ['Turn off for players', 'Preview'])
         self.assertEqual(obs['menu_off'], ['Turn on for players', 'Preview'])
         self.assertEqual(obs['tabs'], ['channels', 'settings'])
