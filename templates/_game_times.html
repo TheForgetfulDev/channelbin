@@ -13,7 +13,7 @@
 <div class="card-settings">
   <div class="frow"><div class="fl"><div class="fl-label"><span class="fl-name">Go by</span></div>
     <div class="fl-desc">
-      {%- if rule.go_by == t.go.TSDB %}A {{ one }}'s listing starts at {{ tsdb_link }}'s time, and ends that much later, or when it is listed to end if that is later.
+      {%- if rule.go_by == t.go.TSDB %}A {{ one }}'s listing starts at {{ tsdb_link }}'s time, and ends that much later, or when it is listed to end if that is later. A block that opens early for the pregame and runs four hours or more past that time keeps its own end.
       {%- elif rule.go_by == t.go.GUIDE %}A {{ one }}'s listing is recorded and played at the time your guide lists.
       {%- elif rule.go_by == t.go.BOTH %}From the earlier of the two starts to the later end. Two times more than {{ rule.cover_both_minutes }} minutes apart are covered separately, unless the two would overlap anyway.
       {%- endif %}</div>

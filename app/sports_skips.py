@@ -44,8 +44,11 @@ BUILTIN_WORDS = {
     # (`Next Game: Orlando Magic @ Philadelphia 76ers on 2026-12-12 at 07:30PM EST` from 11 AM on
     # prod's NBA team channels), which matched as the game and gave it the slate's start
     # (dev/docs/BUGS.md 2026-12-18 @ 07:39:41 AM, the slate entry; dev/changelog/2083).
-    KIND_GAME: ('highlight', 'highlights', 'preview', 'pre game', 'post game', 'betting', 'odds', 'recap',
-                'condensed', 'countdown', 'in game', 'analysis', 'next game'),
+    # `hlts` and the two `match` shows: `BBL Brisbane.H v Sydney.S Hlts` on 218 channels and `Soccer
+    # Saturday Pre-Match` in prod's guide, each naming a game's teams or league (dev/changelog/2219).
+    KIND_GAME: ('highlight', 'highlights', 'hlts', 'preview', 'pre game', 'post game', 'pre match',
+                'post match', 'betting', 'odds', 'recap', 'condensed', 'countdown', 'in game', 'analysis',
+                'next game'),
     # The shows around a session (`Formula 1 Pre Qualifying`, `Las Vegas F1 GP: Qualifying Hlts`); a
     # race's side feeds, never its main one, which is what is recorded and played, as prod's providers
     # name them (`IT: F1 TV PIT LANE`, `Live | Onboard | Formel 1 ...`, `Driver Tracker`, `F1 DATA

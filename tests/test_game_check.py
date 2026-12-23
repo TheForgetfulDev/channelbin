@@ -1465,6 +1465,21 @@ class DueEventsTests(_Game):
             db.session.commit()
             self.assertEqual(self.due(), [], start)
 
+    def test_a_game_its_sources_dropped_or_called_off_is_not_due(self):
+        """dev/changelog/2226: only TheSportsDB's postponed mark kept a game out."""
+        self.supercars()
+        self.event.guide_start = self.now + timedelta(minutes=90)
+        self.event.missing_since = self.now
+        db.session.commit()
+        self.assertEqual(self.due(), [])
+        self.event.missing_since = None
+        self.event.espn_called_off, self.event.espn_called_off_at = 'postponed', self.now
+        db.session.commit()
+        self.assertEqual(self.due(), [])
+        self.event.espn_called_off = self.event.espn_called_off_at = None
+        db.session.commit()
+        self.assertEqual(self.due(), [self.event.id])
+
     def test_a_recorded_game_is_its_recordings_own_check(self):
         lone, _wide = self.supercars()
         self.event.guide_start = self.now + timedelta(minutes=90)

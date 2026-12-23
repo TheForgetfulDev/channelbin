@@ -382,5 +382,31 @@ class GroupFormatOrderTests(_Game):
         self.assertTrue({small.id, big.id} <= found.group_ids)
 
 
+
+class RigClockTests(unittest.TestCase):
+    """The rig's race is a field event 20 minutes off, and a field event at exactly 00:00 UTC has
+    no time at all (TheSportsDB's placeholder), so a suite run at 23:40 UTC lost the game's start
+    and four plays picked other channels (dev/docs/BUGS.md 2026-12-23)."""
+
+    def test_a_run_at_2340_utc_does_not_seed_the_race_at_the_placeholder_time(self):
+        import datetime as dt
+        from unittest import mock
+        import tests.support.game_rig as rig
+
+        class At2340(dt.datetime):
+            @classmethod
+            def utcnow(cls):
+                return dt.datetime(2026, 12, 20, 23, 40, 12)
+
+        case = _Game('setUp')
+        with mock.patch.object(rig, 'datetime', At2340):
+            case.setUp()
+        try:
+            self.assertNotEqual(case.race.time(), dt.time.min)
+            self.assertEqual(case.race - case.now, timedelta(minutes=20))
+        finally:
+            case.doCleanups()
+
+
 if __name__ == '__main__':
     unittest.main()

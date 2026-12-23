@@ -15,6 +15,7 @@ retry_on_locked closure.
 import json
 import logging
 import random
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -409,6 +410,25 @@ def _season_kind(event: dict):
     return _SEASON_KINDS.get(season.get('type'))
 
 
+#: A note that is a bowl's name and nothing else: words, then `Bowl`, at the end. A playoff note
+#: (`East 1st Round - Game 3 (Series tied 1-1)`) carries a series score and never has this shape.
+_BOWL_NAME = re.compile(r"[^\W_][\w .&'’-]* Bowl")
+_SCORE_LIKE = re.compile(r'\d\s*-\s*\d')
+
+
+def bowl_name(comp: dict):
+    """The bowl a game's note names, or None. The only thing ever read out of `notes` (19.7): a
+    headline is kept only when the whole of it is a bowl's name, so a note that says anything more
+    (a round, a series score) is dropped whole and never trimmed down to a name."""
+    notes = comp.get('notes')
+    for note in notes if isinstance(notes, list) else ():
+        headline = note.get('headline') if isinstance(note, dict) else None
+        text = ' '.join(headline.split()) if isinstance(headline, str) else ''
+        if text and len(text) <= 80 and _BOWL_NAME.fullmatch(text) and not _SCORE_LIKE.search(text):
+            return text
+    return None
+
+
 def _venue(comp: dict, event: dict) -> tuple:
     venue = comp.get('venue') if isinstance(comp.get('venue'), dict) else {}
     circuit = event.get('circuit') if isinstance(event.get('circuit'), dict) else {}
@@ -439,8 +459,9 @@ def _drop(parsed: Parsed, why: str):
 
 def parse(data, racing: bool) -> Parsed:
     """The fields kept from one answer. The parser reads ids, dates, names, venue, the status's
-    `name`, `state` and `completed`, the networks and the season, and nothing else: never a score,
-    linescores, leaders, odds, notes, `detail`, `period` or `clock` (19.7), so a score-bearing field
+    `name`, `state` and `completed`, the networks, the season and a bowl's name (bowl_name()), and
+    nothing else: never a score, linescores, leaders, odds, the rest of a note, `detail`, `period` or
+    `clock` (19.7), so a score-bearing field
     ESPN adds later is never stored either. A game with no id, no date that reads, or (in a team
     sport) not exactly two teams with ids is dropped and counted (19.2)."""
     parsed = Parsed()
@@ -489,7 +510,7 @@ def parse(data, racing: bool) -> Parsed:
                     'source_id': source_id, 'session': session_word(*_SESSIONS[abbreviation]), 'start_at': start,
                     'name': name, 'home_team_id': None, 'away_team_id': None, 'home_name': None, 'away_name': None,
                     'venue': venue, 'city': city, 'state': state, 'raw_status': raw,
-                    'networks': _networks(comp), 'season_kind': _season_kind(event)})
+                    'networks': _networks(comp), 'season_kind': _season_kind(event), 'bowl': None})
             continue
         comp = comps[0]
         sides = {}
@@ -519,7 +540,7 @@ def parse(data, racing: bool) -> Parsed:
             'home_team_id': sides['home'][0], 'away_team_id': sides['away'][0],
             'home_name': sides['home'][1], 'away_name': sides['away'][1],
             'venue': venue, 'city': city, 'state': state, 'raw_status': raw,
-            'networks': _networks(comp), 'season_kind': _season_kind(event)})
+            'networks': _networks(comp), 'season_kind': _season_kind(event), 'bowl': bowl_name(comp)})
     return parsed
 
 
@@ -869,7 +890,7 @@ def _store(row, league, parsed: Parsed, now: datetime) -> dict:
             game.on_first_seen = game.on_first_seen or now
             game.on_last_seen = now
         for name in ('start_at', 'name', 'home_team_id', 'away_team_id', 'home_name', 'away_name', 'venue',
-                     'city', 'state', 'raw_status', 'season_kind'):
+                     'city', 'state', 'raw_status', 'season_kind', 'bowl'):
             setattr(game, name, fields[name])
         game.networks = json.dumps(fields['networks'])
         game.league_id = league.id

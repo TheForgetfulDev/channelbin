@@ -611,6 +611,60 @@ class LongPlayedAndSlateTests(MatchCase):
         self.assertIsNone(event.guide_start)
 
 
+class BowlTests(MatchCase):
+    """A listing that titles a bowl by its name alone matches its game, from the bowl an outside source
+    names for it (dev/changelog/2221): `NCAA Football: Union Home Mortgage Gasparilla Bowl (ESP)`."""
+
+    def bowl(self, event, name, source_id='1'):
+        from app.database import SportsSourceGame
+        db.session.add(SportsSourceGame(
+            source='espn', source_id=source_id, league_id=event.league_id, start_at=event.start_at, name='x',
+            state='scheduled', state_seen_at=NOW, first_seen=NOW, last_seen=NOW, tsdb_event_id=event.tsdb_id,
+            bowl=name))
+        db.session.commit()
+
+    def test_a_listing_naming_only_the_bowl_is_a_strong_match(self):
+        event = self.game(2, 1)
+        self.bowl(event, 'Pretend Mortgage Harbor Bowl')
+        self.row('PFL Football: Pretend Mortgage Harbor Bowl (PSP)')
+        self.row('PFL Football: Harbor Bowl')
+        self.row('PFL Football: Lakeside Bowl')
+        self.run_match()
+        got = {m.program_title: m for m in self.matches(event)}
+        self.assertEqual(set(got), {'PFL Football: Pretend Mortgage Harbor Bowl (PSP)', 'PFL Football: Harbor Bowl'})
+        for m in got.values():
+            self.assertEqual(m.strength, SPORTS_MATCH_STRONG)
+            self.assertIn('the bowl by name, which ESPN gives for this game', m.reason)
+
+    def test_without_the_bowl_s_name_the_listing_matches_nothing(self):
+        event = self.game(2, 1)
+        self.row('PFL Football: Pretend Mortgage Harbor Bowl (PSP)')
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_a_showing_hours_from_the_game_is_not_it(self):
+        event = self.game(2, 1)
+        self.bowl(event, 'Harbor Bowl')
+        self.row('PFL Football: Harbor Bowl', start=KICKOFF + timedelta(hours=4))
+        self.row('PFL Football: Harbor Bowl', start=KICKOFF - timedelta(hours=2))
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+
+    def test_a_name_two_games_share_names_neither(self):
+        one, two = self.game(2, 1), self.game(3, 4, start=KICKOFF + timedelta(minutes=30))
+        self.bowl(one, 'Harbor Bowl', '1')
+        self.bowl(two, 'First Bank Harbor Bowl', '2')
+        self.row('PFL Football: Harbor Bowl')
+        self.run_match()
+        self.assertEqual(self.matches(one) + self.matches(two), [])
+
+    def test_the_phrase_is_the_word_before_bowl(self):
+        self.assertEqual(sports_match.bowl_phrase("Duke's Mayo Bowl"), 'mayo bowl')
+        self.assertEqual(sports_match.bowl_phrase('Union Home Mortgage Gasparilla Bowl'), 'gasparilla bowl')
+        for name in (None, '', 'Bowl', 'The LA Bowl Game', 'A1 Bowl'):
+            self.assertEqual(sports_match.bowl_phrase(name), '', name)
+
+
 class TimeTests(MatchCase):
     """The time sets strength and airing, never which game a row is (design 6.3, 2026-11-07)."""
 
@@ -1399,6 +1453,87 @@ class SessionTests(MatchCase):
     def titles(self, event):
         return {(m.program_title, m.strength, m.airing) for m in self.matches(event)}
 
+    def test_two_live_marked_channels_do_not_make_a_pre_session_block_live(self):
+        """Abu Dhabi Qualifying (dev/docs/BUGS.md 2026-12-23): 2 marked channels of a pre-session block
+        on many more made the whole block live, and it outranked the marked listings at the start."""
+        ev = self.weekend()
+        early, start = datetime(2099, 11, 21, 3, 20), datetime(2099, 11, 21, 4, 0)
+        for _ in range(8):
+            self.row('Live Harbor PSCS GP: Qualifying', start=early, minutes=160)
+        for _ in range(2):
+            self.row('Harbor PSCS GP: Qualifying ᴸᶦᵛᵉ', start=early, minutes=160)
+        for _ in range(5):
+            self.row('Harbor PSCS GP: Qualifying ᴸᶦᵛᵉ', start=start, minutes=90)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual(db.session.get(SportsEvent, ev['q'].id).guide_start, start)
+
+    def test_a_start_mostly_marked_live_still_beats_a_bigger_unmarked_one(self):
+        ev = self.weekend()
+        early, start = datetime(2099, 11, 21, 3, 20), datetime(2099, 11, 21, 4, 0)
+        for _ in range(8):
+            self.row('Live Harbor PSCS GP: Qualifying', start=early, minutes=160)
+        self.row('Harbor PSCS GP: Qualifying', start=start, minutes=90)
+        for _ in range(3):
+            self.row('Harbor PSCS GP: Qualifying ᴸᶦᵛᵉ', start=start, minutes=90)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual(db.session.get(SportsEvent, ev['q'].id).guide_start, start)
+
+    def test_a_listing_that_shortens_the_weekend_s_name_is_a_strong_match(self):
+        """`Formula 1 : Las Vegas Practice 2` for the Las Vegas Grand Prix's Practice 2
+        (dev/changelog/2220): the place without `Grand Prix`, and `FIA ... World` as filler."""
+        ev = self.weekend()
+        self.row('PSCS : Harbor Practice 2', start=datetime(2099, 11, 20, 3, 45), minutes=100)
+        self.row('FIA PSCS World Championship: Harbor P2', start=datetime(2099, 11, 20, 3, 45), minutes=100)
+        self.row('PSCS : Lakeside Practice 2', start=datetime(2099, 11, 20, 3, 45), minutes=100)
+        self.row('PSCS : Harbor', start=datetime(2099, 11, 22, 3, 55), minutes=125)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual({(t, s) for t, s, _a in self.titles(ev['p2'])},
+                         {('PSCS : Harbor Practice 2', SPORTS_MATCH_STRONG),
+                          ('FIA PSCS World Championship: Harbor P2', SPORTS_MATCH_STRONG),
+                          ('PSCS : Lakeside Practice 2', SPORTS_MATCH_WEAK)})
+        self.assertEqual({(t, s) for t, s, _a in self.titles(ev['race'])}, {('PSCS : Harbor', SPORTS_MATCH_STRONG)})
+
+    def test_a_race_a_guide_split_in_two_matches_from_the_first_piece(self):
+        """Adelaide's Race 35 (dev/docs/BUGS.md 2026-12-23): a 15-minute listing over the start and a
+        second one after it under the same title matched neither half."""
+        ev = self.weekend()
+        ch = self.channel()
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 3, 45), minutes=15, channel=ch)
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 4, 0), minutes=125, channel=ch)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        (m,) = self.matches(ev['race'])
+        self.assertEqual((m.program_start_time, m.program_stop_time),
+                         (datetime(2099, 11, 22, 3, 45), datetime(2099, 11, 22, 6, 5)))
+        self.assertEqual(m.strength, SPORTS_MATCH_STRONG)
+
+    def test_half_hour_blocks_under_one_title_are_not_joined_into_a_race(self):
+        ev = self.weekend()
+        ch = self.channel()
+        for i in range(6):
+            self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 3, 0) + timedelta(minutes=30 * i),
+                     minutes=30, channel=ch)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual(self.matches(ev['race']), [])
+
+    def test_a_pre_race_show_longer_than_a_split_piece_is_not_joined(self):
+        """A 45-minute block before the race under the same title is a show of its own: the race
+        keeps the start it matched at."""
+        ev = self.weekend()
+        ch = self.channel()
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 3, 10), minutes=45, channel=ch)
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 3, 55), minutes=125, channel=ch)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual([m.program_start_time for m in self.matches(ev['race'])], [datetime(2099, 11, 22, 3, 55)])
+
+    def test_a_race_and_its_replay_under_one_title_stay_two_listings(self):
+        ev = self.weekend()
+        ch = self.channel()
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 3, 55), minutes=125, channel=ch)
+        self.row('Live Harbor PSCS Grand Prix', start=datetime(2099, 11, 22, 6, 0), minutes=125, channel=ch)
+        self.run_match(now=datetime(2099, 11, 19, 12))
+        self.assertEqual([m.program_start_time for m in self.matches(ev['race'])],
+                         [datetime(2099, 11, 22, 3, 55), datetime(2099, 11, 22, 6, 0)])
+
     def test_each_session_matches_its_own_event_and_never_the_race(self):
         ev = self.weekend()
         self.row('Live Harbor PSCS GP: Practice 1', start=datetime(2099, 11, 20, 0, 0), minutes=115)
@@ -1712,6 +1847,28 @@ class StorageTests(MatchCase):
         self.run_match()
         (m,) = self.matches(event)
         self.assertIsNotNone(m.gone_since)
+
+    def test_a_game_past_the_end_of_a_shorter_guide_loses_its_matches(self):
+        """The whole guide got shorter and a game past its new end kept its matches on listings that
+        were gone (dev/docs/BUGS.md 2026-12-23)."""
+        near, far = self.game(2, 1), self.game(3, 4, start=KICKOFF + timedelta(days=5))
+        self.row('PFL Football', sub_title='Harborview Gulls at Ironvale Bears')
+        _, entry = self.row('PFL Football', sub_title='Saint-Rémy Comets at Northgate Panthers',
+                            start=KICKOFF + timedelta(days=5))
+        self.run_match()
+        (m,) = self.matches(far)
+        self.assertIsNone(m.gone_since)
+        db.session.delete(db.session.get(EPGEntry, entry.id))
+        db.session.commit()
+        note = self.run_match()
+        (m,) = self.matches(far)
+        self.assertIsNotNone(m.gone_since)
+        self.assertIn('Marked 1 match gone on listings past the end of the guide.', note)
+        self.assertIsNone(db.session.get(SportsEvent, far.id).guide_start, 'the start those listings gave goes too')
+        self.assertIsNotNone(db.session.get(SportsEvent, near.id).guide_start)
+        (kept,) = self.matches(near)
+        self.assertIsNone(kept.gone_since)
+        self.assertNotIn('past the end of the guide', self.run_match())
 
     def test_a_rejected_match_stays_rejected(self):
         event = self.game(2, 1)

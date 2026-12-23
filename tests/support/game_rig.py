@@ -7,7 +7,7 @@ and teams; a throwaway temp SQLite database.
 """
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from app import db, recorder
 from app import connection_limits as connlim
@@ -31,6 +31,11 @@ class GameCase(unittest.TestCase):
                                'recording': {'live_thumbnail': {'enabled': False}}})
         self.now = datetime.utcnow().replace(second=0, microsecond=0)
         self.race = self.now + timedelta(minutes=20)
+        if self.race.time() == time.min:
+            # A field event at exactly 00:00 UTC is TheSportsDB's placeholder for "no time yet"
+            # (DESIGN-sports-data.md 7), so a run at 23:40 UTC would seed a race with no start.
+            self.now -= timedelta(minutes=1)
+            self.race -= timedelta(minutes=1)
         league = SportsLeague(tsdb_id=9101, name='Pretend Racing', sport='Motorsport', current_season='2099',
                               match_terms=json.dumps(['PFL']))
         db.session.add(league)

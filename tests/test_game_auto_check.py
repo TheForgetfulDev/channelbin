@@ -254,6 +254,23 @@ class DueTests(_Rig):
         db.session.commit()
         self.assertEqual(self.due_ids(), [], 'it has started')
 
+    def test_a_game_its_sources_dropped_or_called_off_is_not_due(self):
+        """TheSportsDB cancels a game by deleting it, and ESPN keeps it listed as canceled
+        (dev/changelog/2226): the checks went on testing channels for a game not being played."""
+        self.channel()
+        self.answer({'rule': 'checks', 'count': 2})
+        self.assertEqual(self.due_ids(), [self.event.id])
+        self.event.missing_since = datetime.utcnow()
+        db.session.commit()
+        self.assertEqual(self.due_ids(), [], "TheSportsDB's latest answer no longer lists it")
+        self.event.missing_since = None
+        self.event.espn_called_off, self.event.espn_called_off_at = 'canceled', datetime.utcnow()
+        db.session.commit()
+        self.assertEqual(self.due_ids(), [], 'ESPN says it is canceled')
+        self.event.espn_called_off = self.event.espn_called_off_at = None
+        db.session.commit()
+        self.assertEqual(self.due_ids(), [self.event.id])
+
     def test_a_game_already_at_its_count_is_not_walked_again(self):
         a, b = self.channel(), self.channel()
         self.earlier_check(a, for_game=True)

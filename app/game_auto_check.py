@@ -448,7 +448,8 @@ def answer_now(event_id: int, cfg: dict):
 
 def due(cfg: dict, now: datetime) -> list:
     """The games the sweep passes over now, soonest first: followed, in a league with an
-    automatic health check on (the league's or a team's), not postponed, not started (with
+    automatic health check on (the league's or a team's), not called off or dropped by its sources
+    (sports_times.not_checked_why()), not started (with
     game_check.SWEEP_TOO_LATE to spare), listed in the guide, going by an answer that is on, not
     already at what it asks for, and not looked at since its last look unless the guide listed a
     new channel for it or its wake came. A fixed handful of queries, and no walk."""
@@ -469,9 +470,10 @@ def due(cfg: dict, now: datetime) -> list:
         SportsEvent.league_id.in_(list(leagues)), SportsEvent.postponed.is_(False),
         or_(SportsEvent.guide_start > lo,
             SportsEvent.guide_start.is_(None) & (SportsEvent.start_at > lo))).all()
+    from .sports_times import not_checked_why
     picked = []
     for e in events:
-        if not in_scope(e, scope):
+        if not in_scope(e, scope) or not_checked_why(e) is not None:
             continue
         answer, team = resolve(e, leagues[e.league_id][1])
         if is_on(answer):

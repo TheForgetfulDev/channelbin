@@ -64,6 +64,10 @@ EARLY_CARRY = timedelta(minutes=30)
 #: A guide start further than this from TheSportsDB's start: its time disagrees. A start inside it
 #: always wins over one outside it (_guide_start).
 DISAGREE = timedelta(minutes=90)
+#: A start counts as marked live when at least this share of the streams listing it are. One marked
+#: listing once made a whole start live: 2 marked channels of a 162-channel pre-session block at
+#: 8:15 AM outranked the 100 marked channels at Abu Dhabi Qualifying's 8:55 AM (dev/changelog/2218).
+LIVE_SHARE = 0.25
 #: A start that far off is believed only when it is marked live or listed on at least this many
 #: streams: one unmarked listing hours away is an event channel's placeholder (dev/changelog/1620),
 #: however many accounts carry that channel (dev/changelog/1881).
@@ -100,7 +104,7 @@ RETRY_MINUTES = 5
 
 #: Words that say nothing about which race a row is (6.4).
 _RACE_FILLER = frozenset('live new race series cup championship the at from in on of and coverage motor '
-                         'motorsport motorsports racing nascar'.split())
+                         'motorsport motorsports racing nascar fia world'.split())
 
 #: What a field event, or a listing of one, is: the race itself or one of the sessions TheSportsDB
 #: lists as its own event on the race weekend (dev/changelog/1633). Every value is named where it is
@@ -265,6 +269,9 @@ class LeagueText:
     #: Every name and city of a team in another followed league's stored games: a full name that is
     #: one of these never says this league (PairListings.foreign_to()).
     foreign: frozenset = frozenset()
+    #: {event id: the bowl's short name, normalized (`gasparilla bowl`)} for this run's games an
+    #: outside source names a bowl for (_load_bowls).
+    bowls: dict = field(default_factory=dict)
     _longer: dict = field(default_factory=dict)
 
     @property
@@ -779,6 +786,8 @@ _OPENING_LINE = re.compile(r'^\s*(?P<a>[^,;:!?@]+?)\s+(?:at|@|vs\.?|v\.?)\s+(?P<
 OPENING_SENTENCE = 'sentence'
 OPENING_LINE = 'line'
 OPENING_WORDS = {OPENING_SENTENCE: "in its description's first sentence", OPENING_LINE: "in its description's first line"}
+#: A hit's `described` when the listing names no team and names the game's bowl (_bowl_games).
+NAMED_BY_BOWL = 'bowl'
 
 
 def _flat(text: str) -> str:
@@ -972,6 +981,8 @@ def _identify_matchups(lt: LeagueText, events: list, rows: list, pair_rows=(), n
             if opening is not None:
                 found = _row_games(lt, pairs, row, lambda home, away: _teams_in_opening(opening, home, away, lt))
                 described = opening[2]
+        if not found and lt.bowls:
+            found, described = _bowl_games(lt, by_id, row), NAMED_BY_BOWL
         for event_id, got_home, got_away in found:
             out[event_id].append((row, league, got_home, got_away, described))
     by_word = _full_name_index(lt) if pair_rows else {}
@@ -989,6 +1000,42 @@ def _identify_matchups(lt: LeagueText, events: list, rows: list, pair_rows=(), n
             if _pair_fits(lt, row, by_id[event_id], now or datetime.utcnow()):
                 out[event_id].append((row, 'teams', got_home, got_away, ''))
     return out
+
+
+def bowl_phrase(name: str | None) -> str:
+    """The words a listing must say to name a bowl: the word before `Bowl` and `bowl`, so a guide
+    that drops the sponsor still names it (`Union Home Mortgage Gasparilla Bowl` and `Gasparilla
+    Bowl` are both `gasparilla bowl`). '' when the name has no word of its own before `bowl`."""
+    words = normalize(name or '').split()
+    if len(words) < 2 or words[-1] != 'bowl' or len(words[-2]) < 3:
+        return ''
+    return ' '.join(words[-2:])
+
+
+def _load_bowls(lt: LeagueText, events: list):
+    """lt.bowls for this run's matchups, from the games an outside source ties to them. A phrase two
+    games share names neither. One query."""
+    from .database import SportsSourceGame
+    by_tsdb = {e.tsdb_id: e.id for e in events if e.home_team_id or e.away_team_id}
+    if not by_tsdb:
+        return
+    phrases = defaultdict(set)
+    for tsdb_id, name in db.session.query(SportsSourceGame.tsdb_event_id, SportsSourceGame.bowl).filter(
+            SportsSourceGame.league_id == lt.league.id, SportsSourceGame.bowl.isnot(None),
+            SportsSourceGame.missing_since.is_(None), SportsSourceGame.tsdb_event_id.in_(list(by_tsdb))):
+        phrase = bowl_phrase(name)
+        if phrase:
+            phrases[phrase].add(by_tsdb[tsdb_id])
+    lt.bowls = {next(iter(ids)): phrase for phrase, ids in phrases.items() if len(ids) == 1}
+
+
+def _bowl_games(lt: LeagueText, by_id: dict, row) -> list:
+    """[(event id, 'name', 'name')] for a row that names no team and names a game's bowl, within
+    OFF_LIMIT of the game: `NCAA Football: Union Home Mortgage Gasparilla Bowl (ESP)`. A bowl's name
+    is the game's own, so it counts as both teams by name; the time keeps a replay days later out
+    (dev/changelog/2221)."""
+    return [(event_id, 'name', 'name') for event_id, phrase in lt.bowls.items()
+            if _has(row.text, phrase) and abs(row.start - _anchor(by_id[event_id])) <= OFF_LIMIT]
 
 
 def _row_games(lt: LeagueText, pairs: dict, row, named) -> list:
@@ -1021,12 +1068,16 @@ def _anchor(event) -> datetime:
 
 
 def _starts(rows: list) -> tuple:
-    """({start: {streams}}, {start: whether any row there is marked live}). Every count of a start's
-    listings is of streams (Row.voter)."""
-    by_start, live = defaultdict(set), defaultdict(bool)
+    """({start: {streams}}, {start: whether it is marked live}). Every count of a start's listings
+    is of streams (Row.voter), and a start is marked live when LIVE_SHARE of its streams are."""
+    by_start, marked = defaultdict(set), defaultdict(set)
     for row in rows:
         by_start[row.start].add(row.voter)
-        live[row.start] |= row.is_live
+        if row.is_live:
+            marked[row.start].add(row.voter)
+    live = defaultdict(bool)
+    for start, streams in by_start.items():
+        live[start] = bool(marked[start]) and len(marked[start]) >= LIVE_SHARE * len(streams)
     return by_start, live
 
 
@@ -1216,7 +1267,9 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
         else:
             strength = SPORTS_MATCH_WEAK
             evidence = 'the teams by city' if home == away == 'city' else 'one team by name and one by city'
-        if described:
+        if described == NAMED_BY_BOWL:
+            evidence = 'the bowl by name, which ESPN gives for this game'
+        elif described:
             evidence += ' ' + OPENING_WORDS[described]
         if league == 'teams':
             evidence = 'named side by side'
@@ -1410,6 +1463,10 @@ def _race_hit(row, lt: LeagueText, events: list, kinds: dict, weekends: dict):
         if not words:
             return (event, SPORTS_MATCH_STRONG,
                     'Matched on the series and the date. The listing names no race, and this is the only one that day.')
+        if words <= _race_words(normalize(event.name), lt):
+            return (event, SPORTS_MATCH_STRONG,
+                    'Matched on the series and the date. The listing shortens the name of this race, the only '
+                    'one that day.')
         return (event, SPORTS_MATCH_WEAK,
                 f'Matched on the series and the date, but the guide calls it "{strip_marks(row.sub_title or row.title)}" '
                 f'and TheSportsDB calls it "{event.name}".')
@@ -1440,6 +1497,10 @@ def _session_hit(row, said: Session, lt: LeagueText, events: list, kinds: dict):
     label = SESSION_LABELS[said.kind]
     words = _session_words(row.text, lt)
     agreeing = [e for e in in_band if (core := _session_words(normalize(e.name), lt)) and core <= words]
+    if not agreeing and words:
+        # A listing that shortens the weekend's name: `Las Vegas Practice 2` for the Las Vegas
+        # Grand Prix's. Only when no event is named in full.
+        agreeing = [e for e in in_band if words <= _session_words(normalize(e.name), lt)]
     pool = agreeing or in_band
     event = pool[0] if len(pool) == 1 else _nearest_alone(pool, row.start)
     if event is None:
@@ -1472,6 +1533,51 @@ def _race_start(items: list, event) -> tuple:
     return best, len(by_start[best])
 
 
+#: Two listings of one channel this close together are back to back.
+_SPLIT_GAP = timedelta(minutes=1)
+#: The longest first piece that is a split and not a show of its own before the race: Adelaide's was
+#: 15 minutes. A longer pre-race block under the series' title stays its own listing, so the race
+#: after it keeps the start it has always matched at.
+_SPLIT_PIECE_MAX = timedelta(minutes=30)
+
+
+def _join_split(rows: list, lt: LeagueText, short: bool) -> list:
+    """`rows` with a listing a guide split in two read as one: a listing too short to be a race (or
+    the session it names), directly followed on the same stream by one with the same title and
+    sub-title that is long enough by itself, is the start of that one. 49 channels listed Adelaide's
+    Race 35 as `Supercars Championship` 05:45-06:00 and again 06:00-07:00: the first was under the
+    race length floor and the second started after the race, so neither matched (dev/docs/BUGS.md
+    2026-12-23, dev/changelog/2225). One short piece and one full one, never a chain: a channel that
+    fills its day with half-hour blocks under one title is not listing a race. A race followed by
+    its replay under the same title stays two listings, since the race is long enough by itself.
+    The joined row keeps the short piece's start, which is the listing a match is stored on, and the
+    full piece's end."""
+    by_key = defaultdict(list)
+    for r in rows:
+        by_key[(r.voter, r.keys, r.start)].append(r)
+
+    def floor(row):
+        kind = session_of(row.text, short=short).kind
+        return lt.skips.minutes(sports_skips.LENGTH_RACE if kind == SESSION_RACE else sports_skips.LENGTH_SESSION)
+
+    joined, used = [], set()
+    for row in sorted(rows, key=lambda r: r.start):
+        if id(row) in used:
+            continue
+        need = floor(row)
+        if row.minutes < need and row.stop - row.start <= _SPLIT_PIECE_MAX:
+            # Unique by the list's length: two rows of one stream with one title at one start
+            # give nothing to key a join on.
+            after = [by_key.get((row.voter, row.keys, row.stop + gap)) or [] for gap in (timedelta(0), _SPLIT_GAP)]
+            nxt = next((found[0] for found in after if len(found) == 1), None)
+            if nxt is not None and nxt is not row and id(nxt) not in used and nxt.minutes >= need:
+                used.add(id(nxt))
+                row = Row(row.channel_id, row.category, row.title, row.sub_title, row.start, nxt.stop,
+                          row.is_live or nxt.is_live, row.text, row.opening, row.stream)
+        joined.append(row)
+    return joined
+
+
 def _judge_field_events(lt: LeagueText, events: list, rows: list, trusted: bool, now: datetime,
                         weekends: dict, rejected=frozenset()) -> dict:
     """{event id: ([Found], guide start, channels)} for a league's races and their sessions. A
@@ -1481,7 +1587,7 @@ def _judge_field_events(lt: LeagueText, events: list, rows: list, trusted: bool,
     kinds = {e.id: event_session(e) for e in events}
     short = lt.league.sport in sports_words.RACE_SPORTS
     hits = defaultdict(list)
-    for row in rows:
+    for row in _join_split(rows, lt, short):
         if lt.skips.says(sports_skips.KIND_RACE, row.text):
             continue
         said = session_of(row.text, short=short)
@@ -2189,12 +2295,14 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     # datetime.max, and its stored games can all be over (the NBA's round 0, dev/changelog/1550).
     capped = [(max(lo, now - LOOKBACK), min(hi, max(guide_end, now) + WINDOW)) for lo, hi in capped_spans(league_id)]
     capped = [(lo, hi) for lo, hi in capped if lo <= hi]
+    retired = _retire_past_guide(league_id, guide_end, now)
     if not events and not name_events and not capped:
-        return empty
+        return {**empty, 'retired': retired}
     leagues = SportsLeague.query.all()
     lt = _league_text(league, [o for o in leagues if o.id != league.id], SportsLeagueCategory.query.all(),
                       skip_rules or sports_skips.SkipRules())
     _load_teams(lt, list({e.id: e for e in events + name_events}.values()), every_team=bool(capped))
+    _load_bowls(lt, events)
     pairs = pairs or PairListings(now)
     lt.foreign = pairs.foreign_to(league_id)
     trusted = league_trusted(league)
@@ -2261,7 +2369,32 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     return {'events': len(events), 'matched': matched, 'rows': rows_matched,
             'named': sum(1 for items in named.values() if items),
             'channels': len({f.channel.voter for items in named.values() for f in items}),
-            'lookups': lookups, 'behind': behind, 'kept': kept}
+            'lookups': lookups, 'behind': behind, 'kept': kept, 'retired': retired}
+
+
+@retry_on_locked()
+def _retire_past_guide(league_id: int, guide_end: datetime, now: datetime) -> int:
+    """Mark gone this league's guide matches on listings that start after the guide's last start;
+    how many. A run judges only the games the guide can still hold, and _store_event() marks a match
+    gone only for a game it judges, so when the whole guide gets shorter (a source stopped on every
+    account that read it) a game past the new end kept matches on listings that no longer exist and
+    was counted as carried (dev/docs/BUGS.md 2026-12-23, dev/changelog/2222). No listing starts after
+    `guide_end`, the latest start in the guide, so nothing a run could find is touched; the game is
+    matched again when the guide grows back to it."""
+    of_league = db.session.query(SportsEvent.id).filter(SportsEvent.league_id == league_id)
+    n = (SportsMatch.query.filter(SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE, SportsMatch.gone_since.is_(None),
+                                  SportsMatch.program_start_time > guide_end,
+                                  SportsMatch.event_id.in_(of_league))
+         .update({SportsMatch.gone_since: now}, synchronize_session=False))
+    # The start such a game was given came from those listings, so it goes with them, as
+    # _store_event() clears a start the guide no longer gives.
+    (SportsEvent.query.filter(SportsEvent.league_id == league_id, SportsEvent.guide_start > guide_end)
+     .update({SportsEvent.guide_start: None, SportsEvent.guide_channels: None}, synchronize_session=False))
+    db.session.commit()
+    if n:
+        log.info('Sports match: league %d had %d match(es) on listings past the end of the guide, marked gone',
+                 league_id, n)
+    return n
 
 
 def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
@@ -2326,6 +2459,9 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
                      + (f', added {counted(followed["added"], "second recording")}' if followed.get('added') else '')
                      + (f', removed {counted(followed["removed"], "second recording")}' if followed.get('removed') else '')
                      + '.')
+        if totals['retired']:
+            note += (f' Marked {counted(totals["retired"], "match", "matches")} gone on listings past the end of '
+                     f'the guide.')
         if totals['lookups']:
             note += (f' Queued {counted(totals["lookups"], "lookup")} by name for games the guide lists where '
                      f"TheSportsDB's schedule came back cut at {ROUND_ROW_CAP} games.")
@@ -2444,6 +2580,7 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
         out.followed.update(ahead)
         lt = _league_text(league, [o for o in leagues if o.id != league.id], categories, skip_rules)
         _load_teams(lt, events)
+        _load_bowls(lt, events)
         trusted = league_trusted(league)
         matchup_lo = min((_anchor(e) for e in events if e.home_team_id or e.away_team_id), default=None)
         matchups = [e for e in events if e.home_team_id or e.away_team_id]
@@ -2996,7 +3133,11 @@ def provider_counts(event_ids: list) -> list:
     # NULL when no listing is left, 0 when the listing has no source.
     source = (db.session.query(db.func.max(db.func.coalesce(EPGEntry.source_id, 0)))
               .filter(EPGEntry.provider_channel_id == SportsMatch.provider_channel_id,
-                      EPGEntry.stop_time == SportsMatch.program_stop_time,
+                      # Inside the match's times, not at its exact end: a match on a listing a guide
+                      # split in two ends with the second piece (_join_split()). Bounded on both
+                      # sides so the read stays a seek on the channel's stop index.
+                      EPGEntry.stop_time > SportsMatch.program_start_time,
+                      EPGEntry.stop_time <= SportsMatch.program_stop_time,
                       EPGEntry.start_time.op('||')('') == SportsMatch.program_start_time)
               .correlate(SportsMatch).scalar_subquery())
     for chunk in chunked(sorted(set(event_ids)), 900):
