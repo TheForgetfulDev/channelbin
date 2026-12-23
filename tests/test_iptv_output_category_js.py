@@ -193,8 +193,9 @@ class CategoryScriptTests(unittest.TestCase):
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class SearchedCategoryScriptTests(unittest.TestCase):
-    """Films, a category a search fills (DESIGN-output-feed.md 17): Drama, a channel, and HBO, a
-    channel group the search brought in (its channels Cinema and Action), sorted by name."""
+    """Films, a category built on a channel collection a search fills (DESIGN-output-feed.md
+    17, dev/changelog/2262): Drama, a channel, and HBO, a channel group the search brought in
+    (its channels Cinema and Action), sorted by name."""
 
     def setUp(self):
         if _DYNAMIC:
@@ -236,33 +237,35 @@ class SearchedCategoryScriptTests(unittest.TestCase):
 
     def test_the_table_lists_the_channel_and_the_group(self):
         self.assertEqual(self.obs['names'], ['Drama', 'HBO'])
-        self.assertEqual(self.obs['heads'], ['#', '', 'Channel', 'Status', 'Score', 'Format', 'Last checked',
-                                             'Account', 'Since', ''])
-        self.assertTrue(self.obs['has_check_card'] and self.obs['has_bar_card'])
+        self.assertEqual(self.obs['heads'], ['#', '', 'Channel', 'Status', 'On the output', 'Score', 'Format',
+                                             'Last checked', 'Account', 'Since', ''])
+        # The health check is the collection's, on its page; the bar is the category's.
+        self.assertFalse(self.obs['has_check_card'])
+        self.assertTrue(self.obs['has_source_card'] and self.obs['has_bar_card'])
+        self.assertEqual(self.obs['switches'], [True, True])
         self.assertNotIn('Channel group', self.obs['name_cells'][0])
         self.assertIn('Channel group', self.obs['name_cells'][1], 'a group says so under its name')
 
-    def test_each_row_can_be_left_out_and_previewed(self):
+    def test_each_row_can_be_turned_off_and_previewed(self):
         for menu in self.obs['menus']:
-            self.assertIn('Preview', menu)
-            self.assertIn('Leave out of Films', menu)
+            self.assertEqual(menu, ['Turn off for players', 'Preview'])
 
     def test_a_groups_phone_card_names_its_kind_once(self):
         """dev/docs/BUGS.md 2026-12-04: a channel group's card said what it is twice."""
         self.assertEqual(self.obs['phone_cards'], ['Drama', 'HBO'])
         self.assertEqual(self.obs['phone_group_says'], [0, 1])
         self.assertIn('Channel group', self.obs['phone_lines'][1])
-        self.assertIn('Leave out of Films', self.obs['phone_menus'][1])
+        self.assertIn('Turn off for players', self.obs['phone_menus'][1])
 
-    def test_a_poll_that_left_before_a_change_never_draws_over_it(self):
-        """dev/docs/BUGS.md 2026-12-07: while the category's check ran, a poll's older page
-        could arrive after a saved change's own refresh and put the older rows back."""
-        self.assertEqual(self.obs['race_polls'], 1, 'the running check is polled')
+    def test_a_refresh_that_left_before_a_change_never_draws_over_it(self):
+        """dev/docs/BUGS.md 2026-12-07: an older page could arrive after a saved change's own
+        refresh and put the older rows back. The page no longer polls a check
+        (dev/changelog/2262), so the race is between two changes' refreshes."""
         self.assertTrue(self.obs['race_fresh_differs'], 'the stand-in for the changed page differs')
-        self.assertEqual(len(self.obs['race_posts']), 1, self.obs['race_posts'])
-        self.assertIn('/left-out', self.obs['race_posts'][0])
+        self.assertEqual(len(self.obs['race_posts']), 2, self.obs['race_posts'])
+        self.assertTrue(all(p.endswith('/on-output') for p in self.obs['race_posts']))
         self.assertEqual(self.obs['race_gets_before_release'], 1,
-                         'the refresh waits for the poll that is already out')
+                         'the second refresh waits for the one that is already out')
         self.assertEqual(self.obs['race_gets'], 2)
         self.assertEqual(self.obs['race_names'], ['Drama (after the change)', 'HBO'])
 

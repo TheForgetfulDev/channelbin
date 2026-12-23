@@ -3,8 +3,8 @@ D10, D11, D17, D18, dev/changelog/2260; drawn as mockup 111).
 
 Everything here reads. A collection's rows, search, history and check are
 app/channel_collections.py's, and a member's measurements, the history's lines and the Health
-check card are the ones a dynamic category's page shows (app/output_arrangement_view.py), read
-through the same helpers so the two pages cannot say different things about one channel.
+check card are built by app/output_arrangement_view.py's helpers, which the page of a category
+built on the collection reads too, so the two pages cannot say different things about one channel.
 
 Must be called inside a request: the addresses are url_for()'s."""
 
@@ -33,10 +33,11 @@ STATUS_WORDS = {
 COLUMNS_PREF = 'collection_columns'
 
 
-def _status(member) -> tuple:
+def _status(member, on_output: bool = True) -> tuple:
     """(STATUS_*, the reason in words) of one member. One the owner left out is Left out
-    whatever its state, and every state is named: a collection has no bar, so a member the
-    engine holds as under a bar or waiting is one nothing here could have written."""
+    whatever its state, and every state is named. One the IPTV output's bar holds back (under
+    it, or waiting for a check) is in the collection all the same: whether IPTV players get
+    it is the category's to say (DESIGN-collections.md D20), and its row says so in its tip."""
     if member.left_out_at is not None:
         return STATUS_LEFT_OUT, STATUS_WORDS[STATUS_LEFT_OUT][2]
     if member.state == DYNAMIC_NO_MATCH:
@@ -45,7 +46,13 @@ def _status(member) -> tuple:
         return STATUS_IN, ('You added it by hand, so it stays whatever the search finds.' if member.added_at is not None
                            else STATUS_WORDS[STATUS_IN][2])
     if member.state in (DYNAMIC_UNDER_BAR, DYNAMIC_WAITING):
-        raise ValueError(f'collection member {member.id} is held as {member.state!r}, which only a bar writes')
+        if not on_output:
+            # A verdict of a bar that went with its category: the refresh that clears it is
+            # waiting its turn (output_arrangement.delete_category()). It is simply in.
+            return STATUS_IN, STATUS_WORDS[STATUS_IN][2]
+        why = member.reason or ('Under the bar' if member.state == DYNAMIC_UNDER_BAR else 'Not checked yet')
+        return STATUS_IN, (f'It is in the channel collection. IPTV players are not sent it from its '
+                           f'category right now: {why[:1].lower()}{why[1:]}.')
     raise ValueError(f'unknown dynamic member state {member.state!r}')
 
 
@@ -82,7 +89,7 @@ def list_context(cfg: dict) -> dict:
                                                  OutputDynamicMember.group_id)
                                 .outerjoin(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
                                 .filter(OutputDynamicMember.collection_id.isnot(None),
-                                        OutputDynamicMember.sent.is_(True))):
+                                        channel_collections.held_filter())):
         if cid not in held:
             continue
         if group_id is not None:
@@ -90,6 +97,9 @@ def list_context(cfg: dict) -> dict:
         elif lead is not None:
             held[cid].append(lead)
     last = latest_finished_tests_by_channel(sorted({i for rows in held.values() for i in rows}))
+    # The category each one is on the IPTV output as, when it is on it (one query).
+    from .dynamic_categories import categories_by_collection
+    on_output = categories_by_collection()
     rows = []
     for coll in colls:
         mine = held[coll.id]
@@ -109,12 +119,16 @@ def list_context(cfg: dict) -> dict:
                                      h24=h24)
                         if (job := jobs.get(coll.id)) is not None and not job.recurring
                         and job.status == OD_JOB_STATUS_SCHEDULED else ''),
+            'category': ({'id': on_output[coll.id][0], 'name': on_output[coll.id][1],
+                          'url': url_for('iptv_output.arrange_category_page', category_id=on_output[coll.id][0])}
+                         if coll.id in on_output else None),
         })
     return {
         'rows': rows,
         'stats': {'collections': len(rows), 'by_search': sum(1 for r in rows if r['by_search']),
                   'channels': sum(r['n'] for r in rows), 'failed': sum(r['failed'] for r in rows),
-                  'failing': sum(1 for r in rows if r['failed'])},
+                  'failing': sum(1 for r in rows if r['failed']),
+                  'on_output': sum(1 for r in rows if r['category'])},
         'name_max': channel_collections.NAME_MAX,
         'search_url': url_for('channels.channel_browser'),
     }
@@ -125,10 +139,11 @@ def _member_items(coll, ctx: dict) -> list:
     then by name. One query for the channels, two per 900 of them for their latest checks, and
     a fixed number more when it holds a group."""
     from .channel_collections import serving_channels, unchecked_in_groups
-    from .dynamic_categories import Bar, check_time_words
+    from .dynamic_categories import Bar, category_of, check_time_words
     from .output_arrangement_view import _account, _measured
     from .test_lookup import latest_finished_tests_by_channel
     owner = of_collection(coll.id)
+    on_output = category_of(coll.id) is not None
     found = (db.session.query(OutputDynamicMember, Channel)
              .join(ProviderChannel, ProviderChannel.id == OutputDynamicMember.provider_channel_id)
              .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
@@ -164,7 +179,7 @@ def _member_items(coll, ctx: dict) -> list:
         return account_views[ch.account_id]
 
     def item(member, name, url, ch, is_group, checks_off=False):
-        status, why = _status(member)
+        status, why = _status(member, on_output)
         when = member.left_out_at or member.state_since
         return {
             'member': member.id, 'name': name, 'url': url, 'is_group': is_group,
@@ -260,12 +275,28 @@ def detail_context(collection_id: int, cfg: dict):
     fills = _fills(coll, ctx)
     if not items:
         lead = 'Nothing is in it yet.'
+    elif fills['by_search'] and counts['by_hand']:
+        lead = (f"{counted(counts['held'], 'channel')}. A search fills it, and "
+                f"{counted(counts['by_hand'], 'channel')} you added by hand "
+                f"{'stays' if counts['by_hand'] == 1 else 'stay'} whatever it finds.")
     else:
         lead = f"{counted(counts['held'], 'channel')}. " + (
             'A search fills it: channels join and leave as the search finds them.' if fills['by_search']
             else 'Filled by hand: it holds the channels you added.')
+    from .dynamic_categories import category_of
+    on = category_of(coll.id)
+    used = None
+    if on is not None:
+        cat, dyn = on
+        from .dynamic_categories import bar_of, sent_filter
+        from .database import OutputDynamicMember as _Member
+        used = {'id': cat.id, 'name': cat.name or '', 'follows': bool(dyn.name_follows), 'hidden': bool(cat.hidden),
+                'url': url_for('iptv_output.arrange_category_page', category_id=cat.id),
+                'sent': _Member.query.filter(_Member.collection_id == coll.id, sent_filter()).count(),
+                'bar': ', '.join(bar_of(dyn).words())}
     api = url_for('channel_collections.collection_api', collection_id=coll.id)
     view = {'id': coll.id, 'name': coll.name, 'by_search': fills['by_search'],
+            'category': ({'id': used['id'], 'name': used['name']} if used else None),
             'delete_at': format_local(coll.delete_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
             'delete_at_value': local_input_value(coll.delete_at) if coll.delete_at else '',
             'delete_at_utc': f'{coll.delete_at.isoformat()}Z' if coll.delete_at else ''}
@@ -277,8 +308,9 @@ def detail_context(collection_id: int, cfg: dict):
                                          'check_profiles')} if check else None),
         'columns_pref': COLUMNS_PREF, 'name_max': channel_collections.NAME_MAX,
         'api': api, 'api_root': url_for('channel_collections.collections_list_api'),
+        'output_api': url_for('channel_collections.collection_output', collection_id=coll.id),
         'list_url': url_for('channel_collections.collections_page'), 'fill_url': fills['add_url'],
     }
-    return {'collection': view, 'lead': lead, 'counts': counts, 'fills': fills, 'check': check,
+    return {'collection': view, 'lead': lead, 'counts': counts, 'fills': fills, 'check': check, 'used': used,
             'history': history_view(owner, ctx), 'window_label': check['window_label'] if check else '',
             'has_items': bool(items), 'boot': boot}

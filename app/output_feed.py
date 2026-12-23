@@ -541,14 +541,16 @@ def members_by_category(category_ids) -> dict:
     its tune-in is answered by the rule for a channel that left (_left_dynamic), not as a
     channel outside its list. One query."""
     from . import db
-    from .database import OutputDynamicMember
-    q = db.session.query(OutputDynamicMember.category_id, OutputDynamicMember.id,
-                         OutputDynamicMember.group_id).filter(OutputDynamicMember.category_id.isnot(None))
+    from .database import OutputDynamicCategory, OutputDynamicMember
+    # A member row is its collection's; the category is the one that collection is on the
+    # output as (dev/changelog/2262).
+    q = (db.session.query(OutputDynamicCategory.category_id, OutputDynamicMember.id, OutputDynamicMember.group_id)
+         .join(OutputDynamicCategory, OutputDynamicCategory.collection_id == OutputDynamicMember.collection_id))
     if category_ids is not None:
         ids = sorted(set(category_ids))
         if not ids:
             return {}
-        q = q.filter(OutputDynamicMember.category_id.in_(ids))
+        q = q.filter(OutputDynamicCategory.category_id.in_(ids))
     out = {}
     for category_id, member_id, group_id in q:
         out.setdefault(category_id, []).append(feed_id_for_dynamic(member_id, group=group_id is not None))
@@ -1902,9 +1904,12 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
              .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
              .filter(sent_filter()).all())
     group_members = OutputDynamicMember.query.filter(OutputDynamicMember.group_id.isnot(None), sent_filter()).all()
+    # A member row is its collection's; its category is the one the collection is on the
+    # output as.
+    cat_of = {dyn.collection_id: cat.id for dyn, cat in settings}
     by_cat = {}
     for member, ch in found:
-        by_cat.setdefault(member.category_id, []).append((member, ch))
+        by_cat.setdefault(cat_of.get(member.collection_id), []).append((member, ch))
     allowed = play_accounts(fcfg, accounts)
     carried_by = carrier_accounts(
         db.session.query(OutputDynamicMember.provider_channel_id).filter(sent_filter())) if found else {}
@@ -1930,7 +1935,7 @@ def _dynamic_rows(fcfg: dict, accounts: Optional[frozenset] = None, plays: bool 
         for member in group_members:
             # A member row whose group is gone is the teardown's to take (sweep_gone()).
             if member.group_id in groups:
-                by_cat.setdefault(member.category_id, []).append((member, groups[member.group_id]))
+                by_cat.setdefault(cat_of.get(member.collection_id), []).append((member, groups[member.group_id]))
 
     def group_score(group):
         scores = [m.channel.health_score for m in group.memberships

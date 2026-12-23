@@ -206,17 +206,7 @@
       <button class="btn btn-sm" id="rule-x" type="button">{{ icon('close') }}</button>
     </div>
 
-    {# The FOURTH action context (dev/changelog/1869): making an IPTV output category a search
-       fills, or changing one category's search. Served hidden; renderOutcatBar() draws it from
-       the server's own resolution of the category. A Channels search only: a category is never
-       filled by a Programs search. #}
-    <div class="cs-replace-bar" id="outcat-bar" style="display:none">
-      <span class="cs-replace-lbl" id="outcat-lbl"></span>
-      <button class="btn btn-sm btn-primary" id="outcat-save" type="button" style="display:none">Save to category</button>
-      <button class="btn btn-sm" id="outcat-x" type="button">{{ icon('close') }}</button>
-    </div>
-
-    {# The FIFTH action context (DESIGN-collections.md D18, dev/changelog/2260): filling a channel
+    {# The FOURTH action context (DESIGN-collections.md D18, dev/changelog/2260): filling a channel
        collection, or changing the search that fills one. Served hidden; renderCollBar() draws it
        from the server's own resolution of the collection. A Channels search only. #}
     <div class="cs-replace-bar" id="coll-bar" style="display:none">
@@ -242,10 +232,6 @@
            bar offers Save to rule instead). The same action as the Saved searches menu's. #}
         <button class="btn btn-sm" id="sel-mkrule" type="button" style="display:none"
                 data-tip="Create rule from this search.&#10;Records each upcoming program this search finds, once, now and whenever the guide refreshes.">Create rule from this search&#8230;</button>
-        {# Channels only, and never while changing an existing category's search (that
-           errand's bar offers Save to category instead). #}
-        <button class="btn btn-sm" id="sel-mkcat" type="button" style="display:none"
-                data-tip="Make an IPTV output category.&#10;A category on the IPTV output that this search keeps filled: channels join and leave it as the search finds them, after every account sync and guide import.">Make an IPTV output category&#8230;</button>
         {# Channels only. On a `coll=` visit it fills that collection in place of making one. #}
         <button class="btn btn-sm" id="sel-mkcoll" type="button" style="display:none"
                 data-tip="Make a channel collection.&#10;A set of channels this search keeps filled, with a health check of its own: channels join and leave it as the search finds them, after every account sync and guide import.">Make a channel collection&#8230;</button>
@@ -411,22 +397,15 @@ window.CHANNEL_SEARCH_CONFIG = {
   {# The rule action context, RESOLVED - null when `rule` named a rule that no longer exists,
      which drops the context exactly as a stale replace_rec is dropped. #}
   ruleCtx: {{ rule_ctx | tojson }},
-  {# The lines of a dynamic IPTV output category's history a link narrowed to (f.catchange),
+  {# The lines of a channel collection's history a link narrowed to (f.catchange),
      named from the database, with how many of each line's channels no longer exist. #}
   catchangeLabels: {{ catchange_labels | tojson }},
-  {# The IPTV output category action context, resolved the same way. #}
-  outCatCtx: {{ outcat_ctx | tojson }},
   {# The channel collection action context, resolved the same way, and where collections are
      made and listed. #}
   collCtx: {{ coll_ctx | tojson }},
   coll: {
     api: {{ url_for('channel_collections.collections_list_api') | tojson }},
     nameMax: {{ coll_name_max | tojson }},
-  },
-  outCat: {
-    createUrl: {{ url_for('iptv_output.arrange_category_make') | tojson }},
-    apiBase: '/api/iptv-output/arrange/categories/',
-    nameMax: {{ outcat_name_max | tojson }},
   },
   {# The games a league page's Search programs narrowed to (f.event), named from the database:
      the chip's words, and why a rule cannot be made from the search (dev/changelog/1539). #}

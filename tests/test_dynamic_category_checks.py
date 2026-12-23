@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import channel_collections as cc  # noqa: E402
 
 from tests.support.seed import make_channel, make_channel_test, make_test_job  # noqa: E402
-from tests.test_dynamic_categories import _Case, USER, PASS  # noqa: E402,F401
+from tests.test_dynamic_categories import _Case, USER, PASS, coll_of  # noqa: E402,F401
 
 from app import check_owner, check_window, db, dynamic_categories as dc, output_arrangement  # noqa: E402
 from app.database import (DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,  # noqa: E402
@@ -27,7 +27,7 @@ from app.database import (DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,  # noqa: E4
                           DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OD_JOB_STATUS_QUEUED, OD_JOB_STATUS_RUNNING,
                           OD_JOB_STATUS_SCHEDULED, TEST_STATUS_CANCELLED, TEST_STATUS_COMPLETED,
                           TEST_STATUS_FAILED, Channel, ChannelTest, OnDemandTestJob,
-                          OutputDynamicCategory, OutputDynamicMember)
+                          OutputCategory, OutputDynamicCategory, OutputDynamicMember)
 
 NOW = datetime(2026, 12, 3, 12, 0)
 
@@ -137,7 +137,7 @@ class RefreshWithABarTests(_BarCase):
         dc.set_bar(cat_id, True, None, None)
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_UNDER_BAR)
         self.check('Action', ago_minutes=1)
-        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[cc.of_category(cat_id)]
+        out = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[dc.owner_of_category(cat_id)]
         self.assertEqual((out.joined, out.left), (1, 0))
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_IN)
         self.assertIn('Action', self.names())
@@ -155,7 +155,7 @@ class RefreshWithABarTests(_BarCase):
         ch = db.session.get(Channel, self.ids['Drama'])
         make_channel_test(ch, status=TEST_STATUS_FAILED, test_ended_at=None)
         db.session.commit()
-        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[cc.of_category(cat_id)]
+        out = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[dc.owner_of_category(cat_id)]
         self.assertFalse(out.changed)
         self.assertEqual(set(self.states(cat_id).values()), {DYNAMIC_IN})
         self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
@@ -169,7 +169,7 @@ class RefreshWithABarTests(_BarCase):
         db.session.commit()
         self.ids['Western'], self.ids['Noir'] = new.id, failed.id
         self.check('Noir', TEST_STATUS_FAILED)
-        out = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[cc.of_category(cat_id)]
+        out = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[dc.owner_of_category(cat_id)]
         self.assertEqual((out.joined, out.waiting, out.under_bar), (0, 1, 1))
         lines = self.lines(cat_id)
         self.assertEqual(len(lines), before + 1)
@@ -200,7 +200,7 @@ class RefreshWithABarTests(_BarCase):
         before = len(self.lines(cat_id))
         since = self.member(cat_id, 'Cinema').state_since
         self.score('Cinema', 39)
-        out = cc.refresh([cc.of_category(cat_id)])[cc.of_category(cat_id)]
+        out = cc.refresh([dc.owner_of_category(cat_id)])[dc.owner_of_category(cat_id)]
         self.assertFalse(out.changed)
         member = self.member(cat_id, 'Cinema')
         self.assertEqual((member.reason, member.state_since), ('Score 39, the bar is 60', since))
@@ -251,7 +251,7 @@ class RefreshWithABarTests(_BarCase):
 class CheckJobTests(_BarCase):
     def job(self, cat_id):
         db.session.remove()
-        return OnDemandTestJob.query.filter_by(output_category_id=cat_id).one()
+        return OnDemandTestJob.query.filter_by(collection_id=coll_of(cat_id)).one()
 
     def test_a_category_is_made_with_a_daily_check_in_the_maintenance_window(self):
         cat_id = self.make('Films')
@@ -260,50 +260,65 @@ class CheckJobTests(_BarCase):
         self.assertTrue(job.recurring and job.recur_use_window and not job.recur_paused)
         self.assertEqual((job.recur_day, job.status_before_schedule), (0, OD_JOB_STATUS_QUEUED))
         self.assertGreater(job.scheduled_start_time, datetime.utcnow())
-        self.assertEqual(check_owner.kind(job), check_owner.OWNER_CATEGORY)
+        self.assertEqual(check_owner.kind(job), check_owner.OWNER_COLLECTION)
         self.assertEqual(check_owner.owner_name(job), 'Films')
 
-    def test_its_page_path_is_the_category_pages_route(self):
+    def test_its_page_path_is_the_collections_page(self):
         cat_id = self.make()
         job = self.job(cat_id)
         with self.t.app.test_request_context():
             from flask import url_for
-            self.assertEqual(check_owner.page(job), url_for('iptv_output.arrange_category_page', category_id=cat_id))
+            self.assertEqual(check_owner.page(job),
+                             url_for('channel_collections.collection_page', collection_id=coll_of(cat_id)))
             group_job = make_test_job('Grp', channels=[db.session.get(Channel, self.ids['News'])])
             db.session.commit()
             self.assertEqual(check_owner.page(group_job),
                              url_for('channel_groups.group_detail', group_id=group_job.group_id))
         self.assertEqual(self.client.get(f'/channels/health-checks/{job.id}').headers['Location'],
-                         f'/iptv-output/arrange/{cat_id}')
+                         f'/channel-collections/{coll_of(cat_id)}')
 
-    def test_renaming_the_category_renames_its_check(self):
+    def test_the_check_is_named_for_the_collection_and_a_category_name_of_its_own_leaves_it(self):
+        """dev/changelog/2262: the check is the collection's. A name the category is given for
+        itself is not the collection's name; a rename of the collection renames both."""
         cat_id = self.make('Films')
         output_arrangement.rename_category(cat_id, 'Movies at night')
-        self.assertEqual(self.job(cat_id).name, 'Movies at night - health check')
+        self.assertEqual(self.job(cat_id).name, 'Films - health check')
+        dc.set_name_follows(cat_id)
+        cc.rename_collection(coll_of(cat_id), 'Cinema club')
+        db.session.remove()
+        self.assertEqual(self.job(cat_id).name, 'Cinema club - health check')
+        self.assertEqual(db.session.get(OutputCategory, cat_id).name, 'Cinema club')
 
-    def test_deleting_the_category_deletes_its_check_and_its_tests(self):
+    def test_deleting_the_category_keeps_the_collections_check_and_its_tests_even_mid_run(self):
+        """dev/changelog/2262: taking a collection off the output deletes nothing of the
+        collection's, so a check that is running is no reason to refuse it."""
         cat_id = self.make()
-        job_id = self.job(cat_id).id
+        job = self.job(cat_id)
+        job_id = job.id
         ch = db.session.get(Channel, self.ids['Cinema'])
         make_channel_test(ch, status=TEST_STATUS_COMPLETED, job_id=job_id)
+        job.status = OD_JOB_STATUS_RUNNING
         db.session.commit()
         output_arrangement.delete_category(cat_id)
         db.session.remove()
-        self.assertIsNone(db.session.get(OnDemandTestJob, job_id))
-        self.assertEqual(ChannelTest.query.filter_by(job_id=job_id).count(), 0)
+        self.assertEqual(db.session.get(OnDemandTestJob, job_id).status, OD_JOB_STATUS_RUNNING)
+        self.assertEqual(ChannelTest.query.filter_by(job_id=job_id).count(), 1)
 
-    def test_a_running_check_refuses_the_delete_and_nothing_is_half_deleted(self):
+    def test_a_running_check_refuses_deleting_the_collection_and_the_category_stays(self):
         cat_id = self.make()
         job = self.job(cat_id)
         job.status = OD_JOB_STATUS_RUNNING
         db.session.commit()
         with self.assertRaises(output_arrangement.Refused) as refused:
-            output_arrangement.delete_category(cat_id)
+            cc.delete_collection(coll_of(cat_id), off_output=True)
         self.assertEqual(refused.exception.status, 409)
         self.assertIn('health check is running', refused.exception.message)
+        db.session.remove()
+        self.assertIsNotNone(db.session.get(OutputCategory, cat_id))
+        self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
         db.session.rollback()
         db.session.remove()
-        self.assertEqual(OutputDynamicMember.query.filter_by(category_id=cat_id).count(), 3)
+        self.assertEqual(OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id)).count(), 3)
         self.assertIsNotNone(dc.check_job(cat_id))
 
     def test_targets_are_never_checked_first_then_oldest_and_skip_what_cannot_be_checked(self):
@@ -333,7 +348,7 @@ class CheckJobTests(_BarCase):
         dc.set_bar(cat_id, True, None, None)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         names = sorted(c.name for c in check_owner.run_channels(self.job(cat_id)))
         self.assertEqual(names, ['Action', 'Cinema'])
 
@@ -367,7 +382,7 @@ class CheckJobTests(_BarCase):
         db.session.commit()
         res = self.client.post(f'/api/channel-tests/on-demand/{job.id}/channels/{self.ids["Cinema"]}/toggle', json={})
         self.assertEqual(res.status_code, 400)
-        self.assertIn("category's page", res.get_json()['error'])
+        self.assertIn("collection's page", res.get_json()['error'])
         self.assertTrue(db.session.get(Channel, self.ids['Cinema']).test_enabled)
 
     def test_the_schedule_routes_work_on_a_categorys_check(self):
@@ -384,7 +399,7 @@ class WindowTests(_BarCase):
     def setUp(self):
         super().setUp()
         self.cat_id = self.make()
-        self.cat_job_id = OnDemandTestJob.query.filter_by(output_category_id=self.cat_id).one().id
+        self.cat_job_id = OnDemandTestJob.query.filter_by(collection_id=coll_of(self.cat_id)).one().id
         news = db.session.get(Channel, self.ids['News'])
         group_job = make_test_job('Group check', channels=[news], status=OD_JOB_STATUS_SCHEDULED,
                                   recurring=True, recur_use_window=True, recur_day=0,
@@ -459,9 +474,12 @@ class PageTests(_BarCase):
                                json={'alive': True, 'min_score': 60, 'min_height': 1080})
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         html = self.page(cat_id)
-        for text in ('The bar', 'At least 60', '1080p or higher', 'Health check', 'Edit schedule', 'Check now',
-                     'Every day in the maintenance window', '2 are under the bar', '1 is waiting'):
+        for text in ('The bar', 'At least 60', '1080p or higher', 'Health check', "The collection's: Every day in the "
+                     'maintenance window', '2 are under the bar', '1 is waiting'):
             self.assertIn(text, html)
+        # The check is run and scheduled on the collection's page (dev/changelog/2262).
+        for text in ('Edit schedule', 'Check now'):
+            self.assertNotIn(text, html)
         items = {it['name']: it for it in self.boot(cat_id)['items']}
         self.assertEqual(items['Cinema']['status'], 'under')
         self.assertEqual(items['Cinema']['miss'], {'score': 'Score 41, the bar is 60', 'picture': '720p, the bar is 1080p'})
@@ -472,9 +490,10 @@ class PageTests(_BarCase):
     def test_a_category_with_no_bar_says_so_and_still_has_its_check(self):
         cat_id = self.make()
         html = self.page(cat_id)
-        self.assertIn('No bar: every channel the search finds is in the category', html)
+        self.assertIn('No bar: every channel of the collection is sent, working or not', html)
         self.assertIn('3 channels', html)
-        self.assertIsNotNone(self.boot(cat_id)['check']['job_id'])
+        self.assertNotIn('check', self.boot(cat_id))
+        self.assertIsNotNone(dc.check_job(cat_id))
 
     def test_a_plain_category_has_neither_card(self):
         made = output_arrangement.make_category('Mine')

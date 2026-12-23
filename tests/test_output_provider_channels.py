@@ -72,8 +72,22 @@ class _Case(FeedCase):
         db.session.flush()
         return cat
 
+    def coll(self, cat):
+        """The id of the channel collection `cat` is built on (dev/changelog/2262), made with
+        its settings row on first use."""
+        from app.database import ChannelCollection, OutputDynamicCategory
+        dyn = OutputDynamicCategory.query.filter_by(category_id=cat.id).first()
+        if dyn is None:
+            held = ChannelCollection(name=f'{cat.name} channels', created_at=datetime.utcnow())
+            db.session.add(held)
+            db.session.flush()
+            dyn = OutputDynamicCategory(category_id=cat.id, collection_id=held.id)
+            db.session.add(dyn)
+            db.session.flush()
+        return dyn.collection_id
+
     def dyn(self, cat, ch, state=DYNAMIC_IN, **kw):
-        m = OutputDynamicMember(category_id=cat.id, provider_channel_id=ch.provider_channel_id,
+        m = OutputDynamicMember(collection_id=self.coll(cat), provider_channel_id=ch.provider_channel_id,
                                 state=state, sent=state == DYNAMIC_IN, **kw)
         db.session.add(m)
         db.session.flush()
@@ -207,7 +221,7 @@ class DynamicTests(_Case):
 
     def test_a_member_takes_no_channel_row_id(self):
         with self.assertRaises(TypeError):
-            OutputDynamicMember(category_id=1, channel_id=self.alpha.id, state=DYNAMIC_IN)
+            OutputDynamicMember(collection_id=1, channel_id=self.alpha.id, state=DYNAMIC_IN)
 
     def test_it_stays_when_one_accounts_row_goes_and_another_still_carries_it(self):
         cat = self.category()
@@ -264,7 +278,7 @@ class DynamicTests(_Case):
         from app.database import OD_JOB_STATUS_SCHEDULED, OnDemandTestJob
         cat = self.category()
         self.dyn(cat, self.alpha)
-        db.session.add(OnDemandTestJob(name='c', output_category_id=cat.id, status=OD_JOB_STATUS_SCHEDULED))
+        db.session.add(OnDemandTestJob(name='c', collection_id=self.coll(cat), status=OD_JOB_STATUS_SCHEDULED))
         db.session.commit()
         self.assertEqual(len(cc.check_jobs_for_channel(self.twin)), 1, 'another account\'s row of it')
         self.assertEqual(cc.check_jobs_for_channel(self.beta), [])
@@ -485,7 +499,7 @@ class BackfillTests(_Case):
                                 'channel_id INTEGER, group_id INTEGER)'))
         made = []
         for channel_id, fields in rows:
-            m = OutputDynamicMember(category_id=cat.id, state=fields.pop('state', DYNAMIC_IN), **fields)
+            m = OutputDynamicMember(collection_id=self.coll(cat), state=fields.pop('state', DYNAMIC_IN), **fields)
             m.sent = m.state == DYNAMIC_IN and m.left_out_at is None
             db.session.add(m)
             db.session.flush()
@@ -637,7 +651,8 @@ class StepTests(unittest.TestCase):
     def test_the_members_are_rebuilt_with_the_old_table_kept_and_no_id_is_ever_issued_twice(self):
         migrations._m179_output_provider_channels(self.conn, self.cur)
         cols = {r[1] for r in self.cur.execute('PRAGMA table_info(output_dynamic_members)')}
-        self.assertEqual(cols, {c.name for c in OutputDynamicMember.__table__.columns})
+        # As the step leaves it: migration 201 takes category_id away and adds output_off_at.
+        self.assertEqual(cols, {c.name for c in OutputDynamicMember.__table__.columns} - {'output_off_at'} | {'category_id'})
         self.assertIn('on_output', {r[1] for r in self.cur.execute('PRAGMA table_info(provider_channels)')})
         rows = self.cur.execute('SELECT id, provider_channel_id, group_id FROM output_dynamic_members ORDER BY id').fetchall()
         self.assertEqual(rows, [(1, None, None), (2, None, 5)])

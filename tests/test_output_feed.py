@@ -1333,15 +1333,19 @@ class PlainChannelCopyPickTests(_FeedCase):
     def test_a_dynamic_categorys_channel_takes_a_copy_the_same_way(self):
         """A dynamic member is a provider channel shown as its lead carrier, the copy the fold
         keeps: the better-scored row on Second here (dev/changelog/2036)."""
-        from app.database import (DYNAMIC_IN, OUTPUT_CATEGORY_MADE, OutputCategory, OutputDynamicMember,
-                                  ProviderChannel)
+        from app.database import (DYNAMIC_IN, OUTPUT_CATEGORY_MADE, ChannelCollection, OutputCategory,
+                                  OutputDynamicCategory, OutputDynamicMember, ProviderChannel)
         from app import channel_answers
         channel_answers.take_guide_row(self.ch)
         self.ch.health_score = 10.0
         cat = OutputCategory(origin=OUTPUT_CATEGORY_MADE, name='Movies')
         db.session.add(cat)
         db.session.flush()
-        member = OutputDynamicMember(category_id=cat.id, provider_channel_id=self.ch.provider_channel_id,
+        held = ChannelCollection(name='Movies', created_at=datetime.utcnow())
+        db.session.add(held)
+        db.session.flush()
+        db.session.add(OutputDynamicCategory(category_id=cat.id, collection_id=held.id))
+        member = OutputDynamicMember(collection_id=held.id, provider_channel_id=self.ch.provider_channel_id,
                                      state=DYNAMIC_IN)
         db.session.add(member)
         db.session.commit()

@@ -2979,8 +2979,8 @@ OUTPUT_CATEGORIES_HOURLY_JOB_ID = 'output_categories_hourly'
 
 
 def queue_output_categories_refresh(trigger: str, label: str = '', delay_seconds: int = 30) -> bool:
-    """Arm the one-shot that refreshes every dynamic category on the IPTV output
-    (DESIGN-output-feed.md 17.6). A fixed id and replace_existing, so a sync that imports four
+    """Arm the one-shot that refreshes every channel collection, on the IPTV output or not
+    (DESIGN-output-feed.md 17.6, dev/changelog/2260). A fixed id and replace_existing, so a sync that imports four
     EPG sources refreshes once; the run carries the last ask's trigger and label. False, and
     nothing queued, when no scheduler is running. max_instances=2 for
     queue_auto_rule_evaluation()'s reason: a second instance is refused by admission and queues
@@ -3018,7 +3018,7 @@ def _output_categories_refresh_job(trigger: str, label: str = '', reason: str = 
 def _output_categories_hourly_job():
     """The hourly refresh: a search can read a health score or a tag that a recording, a check
     or the owner moved, and none of those is a trigger of its own (17.6). One read and no
-    ticket when there is no dynamic category."""
+    ticket when there is no channel collection."""
     with _app.app_context():
         from .database import DYNAMIC_TRIGGER_HOURLY
         from .channel_collections import refresh
@@ -3752,9 +3752,9 @@ def _db_maintenance_sweep():
             from .channel_collections import prune_history
             pruned = prune_history()
             if pruned:
-                log.info('DB maintenance: %d old lines of collection and IPTV output category history deleted', pruned)
+                log.info('DB maintenance: %d old lines of channel collection history deleted', pruned)
     except Exception:
-        log.exception('DB maintenance: collection and IPTV output category history cleanup failed')
+        log.exception('DB maintenance: channel collection history cleanup failed')
     try:
         _wal_maintenance(_app)
     except Exception:

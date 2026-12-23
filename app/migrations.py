@@ -4490,8 +4490,6 @@ def _m167_output_dynamic_categories(conn, cur):
             new_waiting INTEGER NOT NULL DEFAULT 0,
             no_longer_match INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS ix_output_category_changes_category_at
-            ON output_category_changes (category_id, at);
         CREATE INDEX IF NOT EXISTS ix_output_category_changes_collection_at
             ON output_category_changes (collection_id, at);
         CREATE TABLE IF NOT EXISTS output_category_change_rows (
@@ -4506,6 +4504,10 @@ def _m167_output_dynamic_categories(conn, cur):
         CREATE INDEX IF NOT EXISTS ix_output_category_change_rows_change
             ON output_category_change_rows (change_id, kind);
     """)
+    if _has_column(cur, 'output_category_changes', 'category_id'):
+        # Not on a database built after migration 201, where a history line names a collection.
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_output_category_changes_category_at '
+                    'ON output_category_changes (category_id, at)')
     conn.commit()
 
 
@@ -4525,6 +4527,10 @@ def _m168_dynamic_category_checks(conn, cur):
     skipped, and no web UI write can happen before this step finishes."""
     cols = {r[1] for r in cur.execute('PRAGMA table_info(on_demand_test_jobs)').fetchall()}
     if not cols:
+        return
+    if 'output_category_id' not in cols and 'collection_id' in cols:
+        # A database built after migration 201 took the column away: a category's check is
+        # its channel collection's, and there is nothing of this step's to add.
         return
     added = 'output_category_id' not in cols
     if added:
@@ -4988,13 +4994,12 @@ def _m179_output_provider_channels(conn, cur):
     cur.execute(_DYNAMIC_MEMBERS_179_DDL)
     cur.execute('CREATE INDEX ix_output_dynamic_members_provider_channel '
                 'ON output_dynamic_members (provider_channel_id)')
-    cur.execute(f"""
-        INSERT INTO output_dynamic_members
-            (id, category_id, group_id, state, reason, state_since, first_matched_at,
-             last_matched_at, left_out_at, sent, added_at)
-        SELECT id, category_id, group_id, state, reason, state_since, first_matched_at,
-               last_matched_at, left_out_at, sent, added_at
-        FROM {OUTPUT_DYNAMIC_MEMBERS_BEFORE_179}""")
+    # The table is the one this step just built from its own DDL, where a member still names
+    # its category; the model's shape came later (migrations 200 and 201).
+    kept_cols = ('id, category_id, group_id, state, reason, state_since, first_matched_at, '
+                 'last_matched_at, left_out_at, sent, added_at')
+    cur.execute('INSERT INTO output_dynamic_members ({0}) SELECT {0} FROM {1}'.format(
+        kept_cols, OUTPUT_DYNAMIC_MEMBERS_BEFORE_179))
     copied = cur.rowcount
     if high is not None and high[0] is not None:
         cur.execute("DELETE FROM sqlite_sequence WHERE name = 'output_dynamic_members'")
@@ -6479,6 +6484,245 @@ def _m200_channel_collections(conn, cur):
     conn.commit()
 
 
+#: (table, column) a step removed by rebuilding the table, where ALTER TABLE cannot (a column a
+#: foreign key names). tests/test_migration_parity.py reads this beside the DROP COLUMN
+#: statements it finds, so an earlier step's CREATE TABLE may still carry the column.
+REBUILT_WITHOUT_COLUMNS = (
+    ('output_dynamic_members', 'category_id'),
+    ('output_category_changes', 'category_id'),
+    ('on_demand_test_jobs', 'output_category_id'),
+)
+
+#: The three tables migration 201 rebuilds, each in the model's shape: the table, its CREATE
+#: TABLE, and the column the rebuild leaves behind.
+_CATEGORY_OWNER_TABLES_201 = (
+    ('output_dynamic_members', """
+        CREATE TABLE output_dynamic_members (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            collection_id INTEGER REFERENCES channel_collections (id),
+            provider_channel_id INTEGER,
+            group_id INTEGER,
+            state VARCHAR(16) NOT NULL,
+            reason VARCHAR(255),
+            state_since DATETIME NOT NULL,
+            first_matched_at DATETIME NOT NULL,
+            last_matched_at DATETIME,
+            left_out_at DATETIME,
+            sent BOOLEAN NOT NULL DEFAULT 0,
+            added_at DATETIME,
+            check_off_at DATETIME,
+            output_off_at DATETIME,
+            CONSTRAINT uq_collection_member_provider_channel UNIQUE (collection_id, provider_channel_id),
+            CONSTRAINT uq_collection_member_group UNIQUE (collection_id, group_id)
+        )""", 'category_id'),
+    ('output_category_changes', """
+        CREATE TABLE output_category_changes (
+            id INTEGER NOT NULL PRIMARY KEY,
+            collection_id INTEGER REFERENCES channel_collections (id),
+            at DATETIME NOT NULL,
+            "trigger" VARCHAR(16) NOT NULL,
+            trigger_label VARCHAR(255),
+            joined INTEGER NOT NULL DEFAULT 0,
+            "left" INTEGER NOT NULL DEFAULT 0,
+            new_waiting INTEGER NOT NULL DEFAULT 0,
+            no_longer_match INTEGER NOT NULL DEFAULT 0
+        )""", 'category_id'),
+    ('on_demand_test_jobs', """
+        CREATE TABLE on_demand_test_jobs (
+            id INTEGER NOT NULL PRIMARY KEY,
+            name VARCHAR(512) NOT NULL,
+            is_system BOOLEAN NOT NULL DEFAULT 0,
+            status VARCHAR(32) NOT NULL,
+            created_at DATETIME,
+            scheduled_start_time DATETIME,
+            completed_at DATETIME,
+            recurring BOOLEAN NOT NULL DEFAULT 0,
+            recur_day INTEGER,
+            recur_hour INTEGER,
+            recur_minute INTEGER,
+            recur_paused BOOLEAN NOT NULL DEFAULT 0,
+            status_before_schedule VARCHAR(32),
+            recur_use_window BOOLEAN NOT NULL DEFAULT 0,
+            last_full_run_at DATETIME,
+            window_skip_until DATETIME,
+            group_id INTEGER REFERENCES channel_groups (id),
+            collection_id INTEGER REFERENCES channel_collections (id),
+            scheduler_job_id VARCHAR(255),
+            profile_id INTEGER REFERENCES health_check_profiles (id)
+        )""", 'output_category_id'),
+)
+
+
+def _rebuild_without_201(conn, cur, table: str, ddl: str, gone: str) -> None:
+    """Rebuild `table` into `ddl` without its column `gone`, in one transaction: every other
+    column copied by name with its id, the AUTOINCREMENT high-water mark kept, and every index
+    that does not name the column made again. The new table is built under a temporary name
+    and renamed into place (SQLite's documented order), so no other table's reference to it is
+    rewritten. Refuses, changing nothing, while any row still has a value in `gone`."""
+    old_cols = [r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()]
+    if gone not in old_cols:
+        return
+    tmp = f'{table}_m201'
+    if not conn.in_transaction:
+        cur.execute('BEGIN')
+    left = cur.execute(f'SELECT COUNT(*) FROM {table} WHERE {gone} IS NOT NULL').fetchone()[0]
+    if left:
+        conn.rollback()
+        raise RuntimeError(f'Migration 201: {left} row(s) of {table} still name a category in {gone}; '
+                           'nothing was rebuilt')
+    index_sql = [r[0] for r in cur.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL "
+        "ORDER BY name", (table,)) if not re.search(rf'\b{gone}\b', r[0])]
+    high = cur.execute('SELECT seq FROM sqlite_sequence WHERE name = ?', (table,)).fetchone() \
+        if 'AUTOINCREMENT' in ddl else None
+    before = cur.execute(f'SELECT COUNT(*), MAX(id) FROM {table}').fetchone()
+    cur.execute(f'DROP TABLE IF EXISTS {tmp}')
+    cur.execute(ddl.replace(f'CREATE TABLE {table} (', f'CREATE TABLE {tmp} (', 1))
+    new_cols = {r[1] for r in cur.execute(f'PRAGMA table_info({tmp})').fetchall()}
+    names = ', '.join(f'"{c}"' for c in old_cols if c in new_cols)
+    cur.execute(f'INSERT INTO {tmp} ({names}) SELECT {names} FROM {table}')
+    copied = cur.rowcount
+    after = cur.execute(f'SELECT COUNT(*), MAX(id) FROM {tmp}').fetchone()
+    if tuple(before) != tuple(after):
+        conn.rollback()
+        raise RuntimeError(f'Migration 201: {table} did not copy whole ({before} before, {after} '
+                           'after); nothing was changed')
+    cur.execute(f'DROP TABLE {table}')
+    cur.execute(f'ALTER TABLE {tmp} RENAME TO {table}')
+    if high is not None and high[0] is not None:
+        cur.execute('DELETE FROM sqlite_sequence WHERE name IN (?, ?)', (table, tmp))
+        cur.execute('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)', (table, high[0]))
+    for sql in index_sql:
+        cur.execute(sql)
+    conn.commit()
+    log.info('Migration 201: %s rebuilt without %s; %d row(s) copied, every id kept', table, gone, copied)
+
+
+def _m201_categories_on_collections(conn, cur):
+    """A category on the IPTV output that a search fills becomes a channel collection put on
+    the output (DESIGN-collections.md D5, 6, dev/changelog/2262). For each such category, in
+    one transaction: a collection is made with the category's name and saved search, and the
+    category's member rows, history lines and health check are pointed at it. No row is
+    copied, so no member id changes: a member's id is a feed id an IPTV player has cached.
+    Then the columns that named a category are removed, and the search and refresh columns
+    leave output_dynamic_categories, which keeps the bar, the sort, which collection, and how
+    the category is named. output_dynamic_members gains output_off_at (D20).
+
+    What is left to do is read from the rows themselves: a settings row with no collection_id
+    has not been moved, and a table is rebuilt only once no row of it names a category. Each
+    category's move is one commit, so a crash leaves it moved or not, and the step re-runs
+    from the top (dev/changelog/686)."""
+    dyn_cols = {r[1] for r in cur.execute('PRAGMA table_info(output_dynamic_categories)').fetchall()}
+    member_cols = {r[1] for r in cur.execute('PRAGMA table_info(output_dynamic_members)').fetchall()}
+    if not dyn_cols or not member_cols:
+        return
+    if 'collection_id' not in dyn_cols:
+        cur.execute('ALTER TABLE output_dynamic_categories ADD COLUMN collection_id INTEGER '
+                    'REFERENCES channel_collections (id)')
+    if 'name_follows' not in dyn_cols:
+        cur.execute('ALTER TABLE output_dynamic_categories ADD COLUMN name_follows BOOLEAN NOT NULL DEFAULT 1')
+    if 'output_off_at' not in member_cols:
+        cur.execute('ALTER TABLE output_dynamic_members ADD COLUMN output_off_at DATETIME')
+    conn.commit()
+
+    if 'search_params' in dyn_cols and 'category_id' in member_cols:
+        waiting = cur.execute(
+            'SELECT d.id, d.category_id, d.search_params, d.refreshed_at, d.refresh_trigger, '
+            'd.refresh_waiting, d.refresh_error, c.id, COALESCE(c.name, c.source_name), c.created_at, '
+            'c.changed_at FROM output_dynamic_categories d '
+            'LEFT JOIN output_categories c ON c.id = d.category_id '
+            'WHERE d.collection_id IS NULL ORDER BY d.id').fetchall()
+        for (dyn_id, category_id, params, refreshed_at, trigger, waiting_why, error, cat_id, name,
+             created_at, changed_at) in waiting:
+            if not conn.in_transaction:
+                cur.execute('BEGIN')
+            if cat_id is None:
+                # Settings with no category row beside them: no page and no player could reach
+                # them or what they held, so the settings row goes here and its rows go with
+                # the strays below. Said out loud, since they are deleted.
+                cur.execute('DELETE FROM output_dynamic_categories WHERE id = ?', (dyn_id,))
+                conn.commit()
+                log.warning('Migration 201: the settings of IPTV output category %s had no category '
+                            'beside them and were deleted', category_id)
+                continue
+            taken = {r[0].lower() for r in cur.execute('SELECT name FROM channel_collections')}
+            base = (name or 'Category').strip()[:255] or 'Category'
+            coll_name, n = base, 1
+            while coll_name.lower() in taken:
+                n += 1
+                suffix = ' (IPTV output)' if n == 2 else f' (IPTV output {n - 1})'
+                coll_name = base[:255 - len(suffix)] + suffix
+            now = datetime.utcnow().isoformat(sep=' ')
+            # The column list is read from the table as it is (the file's header): create_all()
+            # may have built it in a later model's shape, and a NOT NULL column that model
+            # added, with no SQL default, is given an empty value so the step still runs.
+            row = {'name': coll_name, 'search_params': params, 'refreshed_at': refreshed_at,
+                   'refresh_trigger': trigger, 'refresh_waiting': waiting_why, 'refresh_error': error,
+                   'created_at': created_at or now, 'changed_at': changed_at}
+            info = cur.execute('PRAGMA table_info(channel_collections)').fetchall()
+            for _cid, col, ctype, notnull, default, pk in info:
+                if col not in row and notnull and default is None and not pk:
+                    row[col] = '' if any(t in (ctype or '').upper() for t in ('CHAR', 'TEXT')) else 0
+            cols = [c for c in row if c in {r[1] for r in info}]
+            cur.execute(f"INSERT INTO channel_collections ({', '.join(cols)}) "
+                        f"VALUES ({', '.join('?' for _ in cols)})", [row[c] for c in cols])
+            coll_id = cur.lastrowid
+            moved = {}
+            for table, col in (('output_dynamic_members', 'category_id'),
+                               ('output_category_changes', 'category_id'),
+                               ('on_demand_test_jobs', 'output_category_id')):
+                cur.execute(f'UPDATE {table} SET collection_id = ?, {col} = NULL WHERE {col} = ?',
+                            (coll_id, category_id))
+                moved[table] = cur.rowcount
+            # Its name was the collection's from the start, so it follows a rename (D12).
+            cur.execute('UPDATE output_dynamic_categories SET collection_id = ?, name_follows = ? '
+                        'WHERE id = ?', (coll_id, 1 if coll_name == base else 0, dyn_id))
+            conn.commit()
+            log.info('Migration 201: the IPTV output category "%s" is built on the channel collection '
+                     '"%s" now; %d channel(s), %d history line(s) and %d health check moved to it, '
+                     'every channel id kept', base, coll_name, moved['output_dynamic_members'],
+                     moved['output_category_changes'], moved['on_demand_test_jobs'])
+        # A row that names a category with no settings belongs to nothing a page or a player
+        # can reach. Said out loud, since it is deleted.
+        for table, col in (('output_dynamic_members', 'category_id'), ('output_category_changes', 'category_id')):
+            stray = cur.execute(f'SELECT COUNT(*) FROM {table} WHERE collection_id IS NULL').fetchone()[0]
+            if stray:
+                if table == 'output_category_changes':
+                    cur.execute('DELETE FROM output_category_change_rows WHERE change_id IN '
+                                f'(SELECT id FROM {table} WHERE collection_id IS NULL)')
+                cur.execute(f'DELETE FROM {table} WHERE collection_id IS NULL')
+                log.warning('Migration 201: %d row(s) of %s named a category that has no settings and '
+                            'were deleted', stray, table)
+        cur.execute('DELETE FROM on_demand_test_jobs WHERE output_category_id IS NOT NULL AND id NOT IN '
+                    '(SELECT job_id FROM channel_tests WHERE job_id IS NOT NULL)')
+        cur.execute('UPDATE on_demand_test_jobs SET output_category_id = NULL WHERE output_category_id IS NOT NULL')
+        conn.commit()
+
+    # The two indexes on the columns about to go, named here so a reader, and the index parity
+    # test, can see where each ends; the rebuild would not carry them either.
+    cur.execute('DROP INDEX IF EXISTS uq_on_demand_test_jobs_output_category')
+    cur.execute('DROP INDEX IF EXISTS ix_output_category_changes_category_at')
+    conn.commit()
+    for table, ddl, gone in _CATEGORY_OWNER_TABLES_201:
+        _rebuild_without_201(conn, cur, table, ddl, gone)
+
+    dyn_cols = {r[1] for r in cur.execute('PRAGMA table_info(output_dynamic_categories)').fetchall()}
+    unmoved = cur.execute('SELECT COUNT(*) FROM output_dynamic_categories WHERE collection_id IS NULL').fetchone()[0]
+    if unmoved:
+        raise RuntimeError(f'Migration 201: {unmoved} IPTV output category settings row(s) have no '
+                           'channel collection; the search columns were left in place')
+    for col, drop in (('search_params', 'ALTER TABLE output_dynamic_categories DROP COLUMN search_params'),
+                      ('refreshed_at', 'ALTER TABLE output_dynamic_categories DROP COLUMN refreshed_at'),
+                      ('refresh_trigger', 'ALTER TABLE output_dynamic_categories DROP COLUMN refresh_trigger'),
+                      ('refresh_waiting', 'ALTER TABLE output_dynamic_categories DROP COLUMN refresh_waiting'),
+                      ('refresh_error', 'ALTER TABLE output_dynamic_categories DROP COLUMN refresh_error')):
+        if col in dyn_cols:
+            cur.execute(drop)
+    cur.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_output_dynamic_categories_collection '
+                'ON output_dynamic_categories (collection_id)')
+    conn.commit()
+
+
 def _m189_sports_sources(conn, cur):
     """An outside source's copy of a followed league's games beside TheSportsDB's (ESPN first,
     DESIGN-sports-data.md 19, dev/changelog/2066): its games, its teams, its own queue and its own
@@ -7276,6 +7520,10 @@ SCHEMA_MIGRATIONS = [
     (200, 'channel collections: output_dynamic_members and output_category_changes belong to a '
           'category or a collection, output_dynamic_members.check_off_at, '
           'on_demand_test_jobs.collection_id', _m200_channel_collections),
+    (201, 'an IPTV output category a search fills is a channel collection put on the output: its '
+          'members, history and health check move to the collection with every id kept; '
+          'output_dynamic_categories.collection_id + name_follows, '
+          'output_dynamic_members.output_off_at', _m201_categories_on_collections),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

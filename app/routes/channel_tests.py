@@ -533,21 +533,18 @@ def serve_screenshot(filename):
 def job_channel_lists(job):
     """(ordered channel list, disabled-id set) for a job's display/run bookkeeping: its
     group's membership, what the guide shows right now for the TV Guide's own check, or what
-    its dynamic IPTV output category's search matches, as check_owner.target_lists()
+    its channel collection holds, as check_owner.target_lists()
     answers. A job with no owner lists empty."""
     return check_owner.target_lists(job)
 
 
 def _editable_job_group_or_error(job):
     """(group, None) when a job's channel list may be edited through the job routes,
-    else (None, (json, status)). Only a group's may: the TV Guide's and a category's are
+    else (None, (json, status)). Only a group's may: the TV Guide's and a channel collection's are
     worked out rather than stored, so there is no row here to edit."""
     owner = check_owner.kind(job)
     if owner == check_owner.OWNER_GUIDE:
         return None, (jsonify({'error': 'The TV Guide health check tests whatever is in the guide - manage channels from the guide instead'}), 400)
-    if owner == check_owner.OWNER_CATEGORY:
-        return None, (jsonify({'error': 'This check tests the channels its category\'s search finds. Change '
-                                        'the search, or leave a channel out, on the category\'s page'}), 400)
     if owner == check_owner.OWNER_COLLECTION:
         return None, (jsonify({'error': 'This check tests the channels its channel collection holds. Add '
                                         'channels, or leave one out, on the collection\'s page'}), 400)

@@ -1081,14 +1081,12 @@ class SearchState:
     #: other two - it narrows nothing and is dismissable - and like them it is never part of a
     #: rule's stored spelling or a saved search's identity (dev/changelog/1189).
     rule: str | None = None
-    #: The fourth action context: `new` ("you came here to make an IPTV output category a
-    #: search fills") or a dynamic category's id ("you came here to change that category's
-    #: search"). Same rules as the other three, and never part of a category's stored
-    #: spelling (app/dynamic_categories.py, dev/changelog/1869).
-    outcat: str | None = None
-    #: The fifth action context: a channel collection's id ("you came here to fill that
-    #: collection, or to change its search"). Same rules as the other four, and never part of a
-    #: collection's stored spelling (app/channel_collections.py, dev/changelog/2260).
+    #: The fourth action context: a channel collection's id ("you came here to fill that
+    #: collection, or to change its search"). Same rules as the other three, and never part of a
+    #: collection's stored spelling (app/channel_collections.py, dev/changelog/2260). It took
+    #: the place of `outcat`, an IPTV output category's errand, when a category became a
+    #: collection put on the output (dev/changelog/2262); an old `outcat=` address is sent on
+    #: to `coll=` by the page's route.
     coll: int | None = None
 
     def __post_init__(self):
@@ -1215,7 +1213,6 @@ class SearchState:
             add_to_group=_optional_int(one('add_to_group')),
             replace_rec=_optional_int(one('replace_rec')),
             rule=rule_context_value(one('rule')),
-            outcat=rule_context_value(one('outcat')),
             coll=_optional_int(one('coll')),
         )
 
@@ -1265,8 +1262,6 @@ class SearchState:
             out.append(('replace_rec', str(self.replace_rec)))
         if self.rule is not None:
             out.append(('rule', self.rule))
-        if self.outcat is not None:
-            out.append(('outcat', self.outcat))
         if self.coll is not None:
             out.append(('coll', str(self.coll)))
         return out
@@ -1361,7 +1356,7 @@ def describe_value(key: str, value: str, *, account_names=None, channel_names=No
     if key == 'event':
         return f'TheSportsDB event #{value}'
     if key == 'catchange':
-        return f'IPTV output category change #{value}'
+        return f'Channel collection change #{value}'
     return value
 
 
@@ -3838,8 +3833,8 @@ class SearchContext:
     def for_recording(self) -> 'SearchContext':
         """This context folding channels only into the groups that record
         (`channel_groups.recording_group_ids()`): what a search that picks where a recording
-        or a play is taken from runs on - a game's sources, an auto-record rule, an IPTV output
-        category a search fills. A group with no member set to Recording is a health check,
+        or a play is taken from runs on - a game's sources, an auto-record rule, a channel
+        collection's search. A group with no member set to Recording is a health check,
         and standing in for its channels there names a source that cannot record or play
         (dev/changelog/2185). Its members are then rows of their own. Two queries."""
         from .channel_groups import recording_group_ids

@@ -33,6 +33,7 @@
   <div class="mtile" data-quick="all" data-tip="Every channel collection you have made.&#10;Click to show them all.">{{ icon_tile('collection', 'violet') }}<div class="m-k">Channel collections</div><div class="m-v">{{ stats.collections }}</div><div class="m-s">{{ stats.by_search }} filled by a search</div></div>
   <div class="mtile" data-tip="The channels your collections hold right now.&#10;A channel in two channel collections is counted in each.">{{ icon_tile('channel', 'green') }}<div class="m-k">Channels they hold</div><div class="m-v">{{ stats.channels }}</div><div class="m-s">A channel in two is counted in each</div></div>
   <div class="mtile{% if stats.failed %} warn{% endif %}" data-quick="attn" data-tip="Channels whose latest health check failed, whichever check ran it.&#10;Click to show the channel collections that hold one.">{{ icon_tile('failed', 'amber') }}<div class="m-k">Failed their last check</div><div class="m-v">{{ stats.failed }}</div><div class="m-s">In {{ stats.failing }} channel collection{{ '' if stats.failing == 1 else 's' }}</div></div>
+  <div class="mtile" data-quick="out" data-tip="Channel collections that are on the IPTV output as a category.&#10;Click to show them.">{{ icon_tile('nav-iptv-output', 'blue') }}<div class="m-k">On the IPTV output</div><div class="m-v">{{ stats.on_output }}</div><div class="m-s">Each as one category</div></div>
 </div>
 
 <section class="card band-list" id="coll-card">
@@ -42,7 +43,7 @@
       <input class="search" id="coll-q" type="search" placeholder="Find a channel collection" aria-label="Find a channel collection">
     </span>
     <div class="chips" id="coll-quick">
-      {%- for key, label, n in (('all', 'All', stats.collections), ('search', 'Filled by a search', stats.by_search), ('attn', 'Needs attention', stats.failing)) %}
+      {%- for key, label, n in (('all', 'All', stats.collections), ('search', 'Filled by a search', stats.by_search), ('out', 'On the IPTV output', stats.on_output), ('attn', 'Needs attention', stats.failing)) %}
       <button type="button" class="chip{% if key == 'all' %} active{% endif %}" data-quick="{{ key }}" aria-pressed="{{ 'true' if key == 'all' else 'false' }}">{{ label }} <span class="chip-n">{{ n }}</span></button>
       {%- endfor %}
     </div>
@@ -57,12 +58,13 @@
     {% for c in rows %}
     {% set checked = c.passed + c.failed %}
     <div class="band-row" data-coll="{{ c.id }}" data-href="{{ c.url }}" data-name="{{ c.name | lower }}"
-         data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}"
+         data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}" data-out="{{ '1' if c.category else '0' }}" data-category="{{ c.category.name if c.category else '' }}"
          data-label="{{ c.name }}"{% if c.job_id %} data-job="{{ c.job_id }}"{% endif %}{% if c.once_at %} data-once="{{ c.once_at }}"{% endif %}>
       <div class="row-lead tip-plain" data-tip="{% if c.by_search %}A channel collection a search fills.&#10;Channels join and leave it as the search finds them.{% else %}A channel collection you fill by hand.{% endif %}">{{ icon_tile('collection', 'violet' if c.by_search else 'blue') }}</div>
       <div class="row-main">
         <div class="row-name">{{ c.name }}</div>
         <div class="row-sub"><span>{{ c.count if c.n else 'No channels yet' }}</span> · <span>{{ 'Filled by a search' if c.by_search else 'Added by hand' }}</span>
+          {%- if c.category %} · <a class="tip-plain" href="{{ c.category.url }}" data-tip="On the IPTV output.&#10;IPTV players get its channels as the category {{ c.category.name }}. Whether a player gets a channel is that category's to say.">{{ icon('nav-iptv-output') }} On the IPTV output{% if c.category.name != c.name %} as {{ c.category.name }}{% endif %}</a>{% endif %}
           {%- if c.delete_at %} · <span class="tip-plain" data-tip="Deletes {{ c.delete_at }}.&#10;This channel collection and its health check are deleted then. Its channels stay in ChannelBin.">{{ icon('time') }} Deletes {{ c.delete_at }}</span>{% endif %}</div>
       </div>
       <div class="row-check pc-desk">
@@ -92,6 +94,10 @@
             <div class="sep"></div>
             <a href="{{ c.url }}?tab=settings">Schedule health check</a>
             {% if c.job_id %}<button class="menu-item" data-act="test">Test now</button>{% endif %}
+            <div class="sep"></div>
+            {% if c.category %}<a href="{{ c.category.url }}">Open its category on the IPTV output</a>
+            <button class="menu-item" data-act="off-output">Take off the IPTV output</button>
+            {% else %}<button class="menu-item" data-act="on-output">Put on the IPTV output</button>{% endif %}
             <div class="sep"></div>
             <button class="menu-item danger" data-act="delete">Delete channel collection</button>
           </div>

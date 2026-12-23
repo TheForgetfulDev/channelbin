@@ -464,9 +464,10 @@ def _fullest_category_url():
 
 
 def _seed_dynamic(n):
-    """_seed_arrange with a category a search fills (dev/changelog/1869): `n` channels outside
-    the TV Guide that its search finds, the first left out by the owner and the second no longer
-    matching, so its page draws every status from one read."""
+    """_seed_arrange with a category built on a channel collection a search fills
+    (dev/changelog/1869, dev/changelog/2262): `n` channels outside the TV Guide that its search
+    finds, the first left out of the collection, the second no longer matching and the third
+    turned off for players on the category's page."""
     from app import dynamic_categories
     from app.database import OutputDynamicMember
     _seed_arrange(n)
@@ -474,12 +475,14 @@ def _seed_dynamic(n):
     seed.make_channels(account, [f'Film {i:04d}' for i in range(n)], category_name='Scaling Films')
     db.session.commit()
     made = dynamic_categories.make('Films by search', 'f.cat=Scaling+Films')
-    members = OutputDynamicMember.query.filter_by(category_id=made['id']).order_by(OutputDynamicMember.id).all()
-    cc.set_left_out(members[0].id, True)
+    owner = cc.of_collection(made['collection_id'])
+    members = OutputDynamicMember.query.filter_by(collection_id=owner.id).order_by(OutputDynamicMember.id).all()
+    cc.set_left_out(members[0].id, True, cc.OF_COLLECTION)
+    dynamic_categories.set_output_off(members[2].id, True)
     stray = db.session.get(Channel, members[1].channel_id)
     stray.category_name = 'Elsewhere'
     db.session.commit()
-    cc.refresh([cc.of_category(made['id'])], 'sync')
+    cc.refresh([owner], 'sync')
     db.session.remove()
 
 
@@ -489,14 +492,16 @@ def _dynamic_category_url():
 
 
 def _seed_collections(n):
-    """n channel collections, half filled by a search and half by hand, each holding two
-    channels (the Channel collections list, dev/changelog/2260)."""
+    """n channel collections, half filled by a search and on the IPTV output as a category
+    (dev/changelog/2262) and half by hand, each holding two channels (the Channel collections
+    list, dev/changelog/2260)."""
+    from app import dynamic_categories
     account = seed.make_account('Collections')
     ids = [ch.id for ch in seed.make_channels(account, [f'Set {i:04d}' for i in range(2)], category_name='Scaling Sets')]
     db.session.commit()
     for i in range(n):
         if i % 2:
-            cc.make_collection(f'By search {i:04d}', 'f.cat=Scaling+Sets')
+            dynamic_categories.make(f'By search {i:04d}', 'f.cat=Scaling+Sets')
         else:
             cc.make_collection(f'By hand {i:04d}', None, ids)
     db.session.remove()
@@ -2031,6 +2036,19 @@ class PageScalingTests(unittest.TestCase):
     def test_channel_collection_settings_tab(self):
         self._assert_row_independent(_seed_collection, lambda: f'{_collection_url()}?tab=settings')
 
+    def test_channel_collection_page_on_the_output_with_a_bar(self):
+        """A collection that is on the IPTV output, whose category has a bar that holds most
+        of it back (dev/changelog/2262): its Where it is used card and its statuses."""
+        def seeded(n):
+            from app import dynamic_categories
+            from app.database import ChannelCollection
+            _seed_collection(n)
+            on = dynamic_categories.put_on_output(ChannelCollection.query.one().id)
+            dynamic_categories.set_bar(on['id'], True, None, None)
+            db.session.remove()
+        self._assert_row_independent(seeded, _collection_url)
+        self._assert_row_independent(seeded, lambda: f'{_collection_url()}?tab=settings')
+
     def test_replacements_page(self):
         self._assert_row_independent(_seed_replacements, '/channels/replacements')
 
@@ -2207,11 +2225,13 @@ class PageScalingTests(unittest.TestCase):
                                      configure=_enable_output_feed_wide)
 
     def test_iptv_output_pages_with_a_dynamic_category(self):
-        """A category a search fills, on the list and on its own page, which lists every channel
-        its search has matched and counts what the search finds (dev/changelog/1869): its
-        members are read once, never one at a time."""
+        """A category built on a channel collection, on the list and on both tabs of its own
+        page, which lists every channel the collection holds (dev/changelog/1869,
+        dev/changelog/2262): its members are read once, never one at a time."""
         self._assert_row_independent(_seed_dynamic, '/iptv-output/arrange', configure=_enable_output_feed_wide)
         self._assert_row_independent(_seed_dynamic, _dynamic_category_url, configure=_enable_output_feed_wide)
+        self._assert_row_independent(_seed_dynamic, lambda: f'{_dynamic_category_url()}?tab=settings',
+                                     configure=_enable_output_feed_wide)
 
     def test_output_feed_with_a_dynamic_category(self):
         """The three answers a player gets, with a dynamic category's channels in them: two

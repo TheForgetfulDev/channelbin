@@ -41,6 +41,18 @@ def delete_channels(ids):
     Channel.query.filter(Channel.id.in_(ids)).delete(synchronize_session=False)
 
 
+def coll_of(cat_id):
+    """The id of the channel collection a category is built on (dev/changelog/2262): what its
+    members, its history and its health check belong to."""
+    return OutputDynamicCategory.query.filter_by(category_id=cat_id).one().collection_id
+
+
+def coll_row(cat_id):
+    """That collection's row: its saved search and how its last refresh went."""
+    from app.database import ChannelCollection
+    return db.session.get(ChannelCollection, coll_of(cat_id))
+
+
 USER, PASS = 'tv', 'tv-secret'
 FEED_ON = {'integrations': {'output_feed': {'enabled': True, 'reserve_seconds': 0}}}
 MOVIES = 'f.cat=Movies'
@@ -89,7 +101,7 @@ class _Case(unittest.TestCase):
 
     def member(self, cat_id, name):
         db.session.remove()
-        return OutputDynamicMember.query.filter_by(category_id=cat_id, channel_id=self.ids[name]).one()
+        return OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id), channel_id=self.ids[name]).one()
 
     def pc(self, name):
         """The provider channel id of one of the rig's channels."""
@@ -100,7 +112,7 @@ class _Case(unittest.TestCase):
 
     def lines(self, cat_id):
         db.session.remove()
-        return OutputCategoryChange.query.filter_by(category_id=cat_id).order_by(OutputCategoryChange.id).all()
+        return OutputCategoryChange.query.filter_by(collection_id=coll_of(cat_id)).order_by(OutputCategoryChange.id).all()
 
     def rows_of(self, line):
         return sorted((r.kind, r.name, r.reason) for r in
@@ -115,14 +127,14 @@ class MakeAndRefreshTests(_Case):
         self.assertEqual(OutputDynamicCategory.query.filter_by(category_id=cat_id).count(), 1)
         item = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_DYNAMIC, item_id=cat_id).one()
         self.assertEqual(item.category_id, cat_id)
-        members = OutputDynamicMember.query.filter_by(category_id=cat_id).all()
+        members = OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id)).all()
         self.assertEqual(sorted(m.channel_id for m in members),
                          sorted(self.ids[n] for n in ('Cinema', 'Action', 'Drama')))
         self.assertTrue(all(m.state == DYNAMIC_IN and m.sent for m in members))
 
     def test_the_stored_search_is_explicit_and_never_shows_hidden_or_duplicates(self):
         cat_id = self.make(params=MOVIES + '&standing=showhidden&standing=showdup&standing=shownoepg&page=3')
-        stored = OutputDynamicCategory.query.filter_by(category_id=cat_id).one().search_params
+        stored = coll_row(cat_id).search_params
         state = cc.parse_search(stored)
         self.assertNotIn('showhidden', state.standing)
         self.assertNotIn('showdup', state.standing)
@@ -131,14 +143,20 @@ class MakeAndRefreshTests(_Case):
         self.assertIn('standing=', stored)
         self.assertIn('in=', stored)
 
-    def test_a_programs_search_and_an_empty_search_are_refused(self):
+    def test_a_programs_search_a_search_of_everything_and_a_taken_name_make_nothing(self):
+        from app.database import ChannelCollection
         with self.assertRaises(output_arrangement.Refused) as programs:
             dc.make('Films', 'q=film&grain=airings')
         self.assertIn('Channels search', programs.exception.message)
         with self.assertRaises(output_arrangement.Refused) as empty:
-            dc.make('Films', '')
+            dc.make('Films', 'standing=shownoepg')
         self.assertIn('filter', empty.exception.message)
+        # A name a category already has is refused before the collection is made.
+        with self.assertRaises(output_arrangement.Refused):
+            dc.make('News', MOVIES)
+        db.session.remove()
         self.assertEqual(OutputCategory.query.filter_by(origin=OUTPUT_CATEGORY_DYNAMIC).count(), 0)
+        self.assertEqual(ChannelCollection.query.count(), 0)
 
     def test_the_first_refresh_writes_one_history_line_naming_each_channel(self):
         cat_id = self.make()
@@ -149,19 +167,18 @@ class MakeAndRefreshTests(_Case):
     def test_a_refresh_that_changes_nothing_writes_no_line_and_touches_no_member(self):
         cat_id = self.make()
         before = self.member(cat_id, 'Cinema').state_since
-        done = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')[cc.of_category(cat_id)]
+        done = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')[dc.owner_of_category(cat_id)]
         self.assertFalse(done.changed)
         self.assertEqual(len(self.lines(cat_id)), 1)
         self.assertEqual(self.member(cat_id, 'Cinema').state_since, before)
-        dyn = OutputDynamicCategory.query.filter_by(category_id=cat_id).one()
-        self.assertEqual(dyn.refresh_trigger, DYNAMIC_TRIGGER_SYNC)
+        self.assertEqual(coll_row(cat_id).refresh_trigger, DYNAMIC_TRIGGER_SYNC)
 
     def test_a_channel_the_search_stops_finding_leaves_and_keeps_its_row_and_comes_back_on_it(self):
         cat_id = self.make()
         member_id = self.member(cat_id, 'Drama').id
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        done = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')[cc.of_category(cat_id)]
+        done = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')[dc.owner_of_category(cat_id)]
         self.assertEqual((done.joined, done.left), (0, 1))
         member = self.member(cat_id, 'Drama')
         self.assertEqual((member.id, member.state, member.reason, member.sent),
@@ -172,7 +189,7 @@ class MakeAndRefreshTests(_Case):
         self.assertNotIn('Drama', self.names())
         db.session.get(Channel, self.ids['Drama']).category_name = 'Movies'
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.member(cat_id, 'Drama')
         self.assertEqual((member.id, member.state, member.sent), (member_id, DYNAMIC_IN, True))
         self.assertIn('Drama', self.names())
@@ -190,7 +207,7 @@ class MakeAndRefreshTests(_Case):
         new.last_seen_at = now - timedelta(days=1)
         new_id = new.id
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.member(cat_id, 'Drama')
         self.assertEqual((member.state, member.reason), (DYNAMIC_NO_MATCH, cc.REASON_UNLISTED))
         # One that was never matched while listed gets no row at all.
@@ -208,11 +225,11 @@ class MakeAndRefreshTests(_Case):
             db.session.get(Channel, self.ids[name]).last_seen_at = now
         db.session.get(Channel, self.ids['Drama']).last_seen_at = now - timedelta(days=1)
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertEqual(self.member(cat_id, 'Drama').reason, cc.REASON_UNLISTED)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         member = self.member(cat_id, 'Drama')
         self.assertEqual((member.state, member.reason), (DYNAMIC_NO_MATCH, cc.REASON_UNLISTED))
 
@@ -220,7 +237,7 @@ class MakeAndRefreshTests(_Case):
         cat_id = self.make()
         self.ids['Western'] = make_channel(self.acct(), name='Western', category_name='Movies').id
         db.session.commit()
-        done = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[cc.of_category(cat_id)]
+        done = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[dc.owner_of_category(cat_id)]
         self.assertEqual(done.joined, 1)
         self.assertIn('Western', self.names())
 
@@ -228,18 +245,17 @@ class MakeAndRefreshTests(_Case):
         hidden_id = make_channel(self.acct(), name='Hidden Film', category_name='Movies', hidden=True).id
         db.session.commit()
         cat_id = self.make()
-        self.assertIsNone(OutputDynamicMember.query.filter_by(category_id=cat_id, channel_id=hidden_id).first())
+        self.assertIsNone(OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id), channel_id=hidden_id).first())
 
     def test_a_search_that_cannot_be_read_moves_nothing_and_says_so(self):
         cat_id = self.make()
-        dyn = OutputDynamicCategory.query.filter_by(category_id=cat_id).one()
-        dyn.search_params = 'f.nosuchdimension=1'
+        coll_row(cat_id).search_params = 'f.nosuchdimension=1'
         db.session.commit()
-        done = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[cc.of_category(cat_id)]
+        done = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[dc.owner_of_category(cat_id)]
         self.assertIn('cannot be run', done.error)
         db.session.remove()
-        self.assertIn('cannot be run', OutputDynamicCategory.query.filter_by(category_id=cat_id).one().refresh_error)
-        self.assertEqual(OutputDynamicMember.query.filter_by(category_id=cat_id, state=DYNAMIC_IN).count(), 3)
+        self.assertIn('cannot be run', coll_row(cat_id).refresh_error)
+        self.assertEqual(OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id), state=DYNAMIC_IN).count(), 3)
         self.assertEqual(len(self.lines(cat_id)), 1)
 
     def test_a_refused_refresh_records_what_it_waits_for_and_changes_nothing(self):
@@ -249,31 +265,30 @@ class MakeAndRefreshTests(_Case):
         ticket = admission.try_start(admission.KIND_SYNC, 'Account 1')
         self.addCleanup(admission.release, ticket)
         with mock.patch('app.scheduler.queue_output_categories_refresh') as queued:
-            outcome = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')
+            outcome = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')
         self.assertIsInstance(outcome, admission.Refusal)
         queued.assert_called_once()
         db.session.remove()
-        dyn = OutputDynamicCategory.query.filter_by(category_id=cat_id).one()
-        self.assertEqual(dyn.refresh_waiting, 'an account sync')
+        self.assertEqual(coll_row(cat_id).refresh_waiting, 'an account sync')
         self.assertEqual(self.member(cat_id, 'Drama').state, DYNAMIC_IN)
         admission.release(ticket)
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         db.session.remove()
-        self.assertIsNone(OutputDynamicCategory.query.filter_by(category_id=cat_id).one().refresh_waiting)
+        self.assertIsNone(coll_row(cat_id).refresh_waiting)
         self.assertEqual(self.member(cat_id, 'Drama').state, DYNAMIC_NO_MATCH)
 
     def test_the_ticket_is_released_when_a_refresh_raises(self):
         cat_id = self.make()
         with mock.patch('app.channel_collections._refresh_one', side_effect=RuntimeError('boom')):
             with self.assertRaises(RuntimeError):
-                cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+                cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertNotIn(admission.KIND_OUTPUT_CATEGORIES, admission.active_kinds())
 
     def test_a_tag_or_group_rename_follows_into_the_stored_search(self):
         cat_id = self.make(params='f.tag=Old')
         self.assertEqual(cc.rename_in_searches('tag', 'Old', 'New'), 1)
         db.session.commit()
-        state = cc.parse_search(OutputDynamicCategory.query.filter_by(category_id=cat_id).one().search_params)
+        state = cc.parse_search(coll_row(cat_id).search_params)
         self.assertEqual(state.filter_for('tag').values, ('New',))
 
 
@@ -353,18 +368,29 @@ class ServedTests(_Case):
         output_arrangement.set_hidden(cat_id, True)
         self.assertEqual(self.names(), ['News'])
 
-    def test_nothing_is_moved_into_or_out_of_it(self):
+    def test_move_to_adds_a_channel_to_its_collection_and_nothing_moves_out_of_it(self):
+        """dev/changelog/2262: "Move to", into a category built on a collection, adds the channel
+        to the collection by hand, and the channel stays in the category it arrived in too."""
         cat_id = self.make()
         item = OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_DYNAMIC, item_id=cat_id).one()
         news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
+        news_id, home_id = news.id, news.category_id
         with self.assertRaises(output_arrangement.Refused):
-            output_arrangement.move_item(item.id, news.category_id, output_arrangement.PLACE_BOTTOM)
-        with self.assertRaises(output_arrangement.Refused):
-            output_arrangement.move_item(news.id, cat_id, output_arrangement.PLACE_BOTTOM)
-        with self.assertRaises(output_arrangement.Refused):
-            output_arrangement.move_item(news.id, cat_id, output_arrangement.PLACE_BOTTOM, login_id=self.login_id)
+            output_arrangement.move_item(item.id, home_id, output_arrangement.PLACE_BOTTOM)
+        with self.assertRaises(output_arrangement.Refused) as per_login:
+            output_arrangement.move_item(news_id, cat_id, output_arrangement.PLACE_BOTTOM, login_id=self.login_id)
+        self.assertIn('same for every login', per_login.exception.message)
         with self.assertRaises(output_arrangement.Refused):
             output_arrangement.rename_item(item.id, 'Anything')
+        done = output_arrangement.move_item(news_id, cat_id, output_arrangement.PLACE_BOTTOM)
+        self.assertEqual((done['added'], done['already'], done['collection']), (True, False, 'Films'))
+        db.session.remove()
+        self.assertEqual(db.session.get(OutputItem, news_id).category_id, home_id)
+        self.assertIsNotNone(self.member(cat_id, 'News').added_at)
+        streams = [(s['name'], s['category_id']) for s in self.streams() if s['name'] == 'News']
+        self.assertEqual(sorted(streams), sorted([('News', str(home_id)), ('News', str(cat_id))]))
+        again = output_arrangement.move_item(news_id, cat_id, output_arrangement.PLACE_BOTTOM)
+        self.assertTrue(again['already'])
 
     def test_reconcile_keeps_an_empty_dynamic_categorys_item(self):
         cat_id = self.make(params='f.cat=Nothing Here')
@@ -379,7 +405,7 @@ class ServedTests(_Case):
         self.t.sandbox_config({'integrations': {'output_feed': {
             'enabled': True, 'reserve_seconds': 0, 'accounts': [self.account_id]}}})
         cat_id = self.make()
-        self.assertEqual(OutputDynamicMember.query.filter_by(category_id=cat_id, state=DYNAMIC_IN).count(), 4)
+        self.assertEqual(OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id), state=DYNAMIC_IN).count(), 4)
         self.assertNotIn('Elsewhere', self.names())
 
 
@@ -404,7 +430,7 @@ class PlayTests(_Case):
         self.assertEqual(feed.head_status(fid, None, self.login), 200)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
         db.session.remove()
         self.assertEqual(feed.head_status(fid, None, self.login), 200)
         self.streams()                                  # the player reloads: Drama is not on it
@@ -429,14 +455,14 @@ class PlayTests(_Case):
         self.streams()                                  # a list without Drama
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)     # and now it does not match either
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)     # and now it does not match either
         db.session.remove()
         self.assertEqual(feed.head_status(fid, None, self.login), 409)
         # The other way round: dropped by the search, a list without it, then left out.
         fid = self.feed_id(self.cat_id, 'Action')
         db.session.get(Channel, self.ids['Action']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.streams()
         cc.set_left_out(self.member(self.cat_id, 'Action').id, True)
         db.session.remove()
@@ -460,7 +486,7 @@ class LeaveOutTests(_Case):
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]), [(DYNAMIC_CHANGE_LEFT, 'Action', cc.REASON_LEFT_OUT)])
         self.assertNotIn('Action', self.names())
         # A refresh never puts it back or clears the column.
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertIsNotNone(self.member(cat_id, 'Action').left_out_at)
         self.assertEqual(len(self.lines(cat_id)), 2)
         cc.set_left_out(member_id, False)
@@ -472,7 +498,7 @@ class LeaveOutTests(_Case):
         cc.set_left_out(self.member(cat_id, 'Action').id, True)
         db.session.get(Channel, self.ids['Action']).category_name = 'Series'
         db.session.commit()
-        done = cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[cc.of_category(cat_id)]
+        done = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)[dc.owner_of_category(cat_id)]
         self.assertEqual((done.left, done.no_longer_match), (0, 1))
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]),
                          [(DYNAMIC_CHANGE_NO_MATCH, 'Action', cc.REASON_NO_MATCH)])
@@ -504,7 +530,7 @@ class TeardownTests(_Case):
         db.session.commit()
         make_channel(self.acct(), stream_id=99, name='Newcomer', category_name='Movies')
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
         db.session.remove()
         newest = OutputDynamicMember.query.order_by(OutputDynamicMember.id.desc()).first()
         self.assertGreater(newest.id, last)
@@ -516,7 +542,7 @@ class TeardownTests(_Case):
         with self.assertLogs('app.channel_collections', level='WARNING'):
             output_arrangement.reconcile()
         db.session.remove()
-        self.assertEqual(OutputDynamicMember.query.filter_by(category_id=cat_id).count(), 2)
+        self.assertEqual(OutputDynamicMember.query.filter_by(collection_id=coll_of(cat_id)).count(), 2)
 
     def test_a_replaced_channels_row_goes_to_its_successor_with_its_feed_id(self):
         cat_id = self.make()
@@ -538,27 +564,46 @@ class TeardownTests(_Case):
         # A player was sent the row that went, so the history says it left and why.
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]), [(DYNAMIC_CHANGE_LEFT, 'Action', cc.REASON_REPLACED)])
 
-    def test_deleting_the_category_deletes_everything_its_create_path_made(self):
+    def test_deleting_the_category_takes_the_collection_off_the_output_and_keeps_it(self):
+        """dev/changelog/2262: the category's own rows go (its settings, its item, each
+        channel's On the output answer); the collection, its channels with their ids, its
+        history and its health check stay."""
+        from app.database import ChannelCollection, OnDemandTestJob
         cat_id = self.make()
+        collection_id = coll_of(cat_id)
         fid = self.feed_id(cat_id, 'Drama')
+        member_ids = sorted(m.id for m in OutputDynamicMember.query.filter_by(collection_id=collection_id))
+        lines = len(self.lines(cat_id))
+        job_id = dc.check_job(cat_id).id
+        dc.set_output_off(self.member(cat_id, 'Action').id, True)
+        self.assertEqual(sorted(self.names()), ['Cinema', 'Drama', 'News'])
         output_arrangement.rename_category(cat_id, 'Mine', login_id=self.login_id)
         done = output_arrangement.delete_category(cat_id)
-        self.assertEqual(done['channels'], 3)
+        self.assertEqual(done['channels'], 2)
         db.session.remove()
         self.assertIsNone(db.session.get(OutputCategory, cat_id))
         self.assertEqual(OutputDynamicCategory.query.count(), 0)
-        self.assertEqual(OutputDynamicMember.query.count(), 0)
-        self.assertEqual(OutputCategoryChange.query.count(), 0)
-        self.assertEqual(OutputCategoryChangeRow.query.count(), 0)
         self.assertEqual(OutputItem.query.filter_by(item_kind=OUTPUT_ITEM_DYNAMIC).count(), 0)
+        self.assertIsNotNone(db.session.get(ChannelCollection, collection_id))
+        kept = OutputDynamicMember.query.filter_by(collection_id=collection_id).all()
+        self.assertEqual(sorted(m.id for m in kept), member_ids)
+        self.assertTrue(all(m.output_off_at is None for m in kept))
+        self.assertEqual(OutputCategoryChange.query.filter_by(collection_id=collection_id).count(), lines)
+        self.assertEqual(db.session.get(OnDemandTestJob, job_id).collection_id, collection_id)
         self.assertEqual(self.names(), ['News'])
         self.assertIsNone(feed.resolve_play(fid))
+        # On the output again, every channel is sent under the id it had.
+        again = dc.put_on_output(collection_id)['id']
+        db.session.remove()
+        self.assertEqual(feed.feed_id_for_dynamic(member_ids[0]) in [s['stream_id'] for s in self.streams()], True)
+        self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
+        self.assertEqual(coll_of(again), collection_id)
         with self.assertRaises(output_arrangement.Refused):
             output_arrangement.forget_category(self.make('Again'))
 
 
 class PageTests(_Case):
-    """The routes and the two pages, for a category a search fills."""
+    """The routes and the two pages, for a category built on a channel collection."""
     API = '/api/iptv-output/arrange'
 
     def post(self, path, **body):
@@ -573,75 +618,81 @@ class PageTests(_Case):
         return json.loads(found.group(1)), html
 
     def test_the_make_route_makes_fills_and_answers_with_the_page(self):
-        res = self.post('/categories', name='Films', search=MOVIES)
+        """dev/changelog/2262: New category picks a channel collection; with no name the
+        category takes the collection's and follows it."""
+        collection_id = cc.make_collection('Films', MOVIES)['id']
+        res = self.post('/categories', collection_id=collection_id)
         self.assertEqual(res.status_code, 200, res.get_json())
         body = res.get_json()
-        self.assertEqual(body['refresh'], {'queued': False, 'joined': 3, 'left': 0, 'no_longer_match': 0, 'under_bar': 0,
-                                           'waiting': 0, 'error': ''})
+        self.assertEqual((body['name'], body['follows'], body['collection_id']), ('Films', True, collection_id))
         self.assertEqual(body['url'], f"/iptv-output/arrange/{body['id']}")
-        again = self.post('/categories', name='Films', search=MOVIES)
+        self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
+        again = self.post('/categories', collection_id=collection_id)
         self.assertEqual(again.status_code, 409)
-        bad = self.post('/categories', name='Shows', search='grain=airings&q=x')
-        self.assertEqual(bad.status_code, 400)
-        self.assertIn('Channels search', bad.get_json()['error'])
+        self.assertIn('already on the IPTV output', again.get_json()['error'])
+        self.assertEqual(self.post('/categories', collection_id=999999).status_code, 404)
+        self.assertEqual(self.post('/categories', collection_id='1').status_code, 400)
+        other = cc.make_collection('Other', MOVIES)['id']
+        clash = self.post('/categories', collection_id=other, name='Films')
+        self.assertEqual(clash.status_code, 409)
+        own = self.post('/categories', collection_id=other, name='Second films')
+        self.assertEqual((own.get_json()['name'], own.get_json()['follows']), ('Second films', False))
 
     def test_the_list_page_draws_it_as_a_row_with_what_it_sends(self):
         cat_id = self.make()
         cc.set_left_out(self.member(cat_id, 'Action').id, True)
+        dc.set_output_off(self.member(cat_id, 'Drama').id, True)
         html = self.client.get('/iptv-output/arrange').get_data(as_text=True)
         self.assertIn(f'data-cat="{cat_id}"', html)
         self.assertIn('data-dynamic="1"', html)
-        self.assertIn('2 channels', html)
-        self.assertIn('1 left out', html)
-        self.assertIn('A category a search fills', html)
-        self.assertIn('data-act="cat-delete"', html)
+        self.assertIn('data-collection="Films"', html)
+        self.assertIn('data-follows="1"', html)
+        self.assertIn('1 channel', html)
+        self.assertIn('From a channel collection', html)
+        self.assertIn('1 turned off for players on this page', self.boot(cat_id)[1])
+        self.assertIn('Take off the IPTV output', html)
 
     def test_its_page_lists_every_channel_the_search_matched_with_its_status(self):
         cat_id = self.make()
         cc.set_left_out(self.member(cat_id, 'Action').id, True)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        news = self.ids['News']
+        cc.add_channels(dc.owner_of_category(cat_id), [news])
+        dc.set_output_off(self.member(cat_id, 'News').id, True)
         boot, html = self.boot(cat_id)
         self.assertTrue(boot['category']['dynamic'])
         rows = {r['name']: r for r in boot['items']}
-        self.assertEqual({n: r['status'] for n, r in rows.items()},
-                         {'Cinema': 'in', 'Action': 'leftout', 'Drama': 'nomatch'})
+        # What the collection left out or no longer finds is the collection's page's to show.
+        self.assertEqual({n: r['status'] for n, r in rows.items()}, {'Cinema': 'in', 'News': 'off'})
         self.assertEqual(boot['items'][0]['name'], 'Cinema')
         self.assertEqual(rows['Cinema']['num'], '2')
-        self.assertEqual(rows['Action']['member'], self.member(cat_id, 'Action').id)
+        self.assertEqual(rows['News']['member'], self.member(cat_id, 'News').id)
+        self.assertEqual((rows['Cinema']['out_off'], rows['News']['out_off']), (False, True))
         self.assertEqual(rows['Cinema']['id'], 0)
-        self.assertIn('The search no longer finds it', rows['Drama']['why'])
-        self.assertEqual(set(boot['status_words']) >= {'in', 'leftout', 'nomatch', 'under', 'waiting'}, True)
+        self.assertEqual(set(boot['status_words']) >= {'in', 'off', 'under', 'waiting'}, True)
+        self.assertNotIn('leftout', boot['status_words'])
         self.assertEqual([k for k, _w in boot['item_sort']['keys']], ['name', 'added', 'score'])
-        self.assertIn('What fills it', html)
-        self.assertIn('The search finds 2 channels right now', html)
-        self.assertIn(f'outcat={cat_id}', html)
-        self.assertIn('Filled by a search', html)
+        self.assertIn('Where its channels come from', html)
+        self.assertIn(f'href="/channel-collections/{coll_of(cat_id)}"', html)
+        self.assertIn('filled by a search', html)
+        self.assertNotIn('outcat=', html)
+        self.assertNotIn('id="ct-history"', html)
         self.assertEqual(boot['columns_pref'], 'iptv_output_dynamic_columns')
-
-    def test_its_page_counts_the_copies_and_hidden_channels_the_search_leaves_out(self):
-        make_channel(self.acct(), name='Hidden Film', category_name='Movies', hidden=True)
-        db.session.commit()
-        cat_id = self.make()
-        _boot, html = self.boot(cat_id)
-        self.assertIn('1 more is a hidden channel', html)
 
     def test_its_page_says_when_its_refresh_waits_or_its_search_cannot_run(self):
         cat_id = self.make()
-        dyn = OutputDynamicCategory.query.filter_by(category_id=cat_id).one()
-        dyn.refresh_waiting = 'an account sync'
+        coll_row(cat_id).refresh_waiting = 'an account sync'
         db.session.commit()
         self.assertIn('Waiting to refresh: an account sync is running', self.boot(cat_id)[1])
-        dyn = OutputDynamicCategory.query.filter_by(category_id=cat_id).one()
-        dyn.search_params, dyn.refresh_waiting = 'f.nosuchdimension=1', None
+        coll = coll_row(cat_id)
+        coll.search_params, coll.refresh_waiting = 'f.nosuchdimension=1', None
         db.session.commit()
-        cc.refresh([cc.of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
-        self.assertIn('Its search could not be run', self.boot(cat_id)[1])
-
-    def test_a_search_naming_something_that_is_gone_says_so(self):
-        cat_id = self.make(params='f.tag=Nope')
-        self.assertIn('which no longer exists', self.boot(cat_id)[1])
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        html = self.boot(cat_id)[1]
+        self.assertIn("Its channel collection's search could not be run", html)
+        self.assertIn(f'/channel-collections/{coll_of(cat_id)}?tab=settings', html)
 
     def test_the_sort_route_sets_a_dynamic_categorys_own_sort(self):
         cat_id = self.make()
@@ -651,22 +702,34 @@ class PageTests(_Case):
         self.assertEqual(self.post(f'/categories/{cat_id}/sort', sort='manual').status_code, 400)
         self.assertEqual(self.post(f'/categories/{cat_id}/sort', sort='name', login=self.login_id).status_code, 409)
 
-    def test_the_left_out_refresh_and_search_routes(self):
+    def test_the_on_the_output_switch_is_the_categorys_and_no_refresh_writes_it(self):
+        """dev/changelog/2262 (DESIGN-collections.md D20): off, players stop getting the
+        channel from this category; it stays in the collection, and a refresh leaves the answer
+        alone. The routes that changed what is in it are the collection's now."""
         cat_id = self.make()
         member_id = self.member(cat_id, 'Action').id
-        res = self.post(f'/members/{member_id}/left-out', left_out=True)
+        res = self.post(f'/members/{member_id}/on-output', on=False)
         self.assertEqual(res.status_code, 200, res.get_json())
         self.assertNotIn('Action', self.names())
-        self.assertEqual(self.post(f'/members/{member_id}/left-out', left_out=False, login=self.login_id).status_code, 409)
-        self.assertEqual(self.post('/members/999999/left-out', left_out=True).status_code, 404)
-        res = self.post(f'/categories/{cat_id}/refresh')
-        self.assertEqual(res.get_json()['queued'], False)
-        news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
-        self.assertEqual(self.post(f'/categories/{news.category_id}/refresh').status_code, 400)
-        res = self.post(f'/categories/{cat_id}/search', search='f.cat=News')
-        self.assertEqual(res.status_code, 200, res.get_json())
-        self.assertEqual(res.get_json()['refresh']['joined'], 1)
-        self.assertEqual(sorted(self.names()), ['News', 'News'])
+        # Refused at once, whatever list the player has: a person turned it off.
+        self.assertIn('turned off', dc.why_not_sent(member_id, datetime.utcnow() - timedelta(hours=1)).lower())
+        self.assertTrue(dc.why_not_sent(member_id, None))
+        member = self.member(cat_id, 'Action')
+        self.assertEqual((member.state, member.left_out_at), (DYNAMIC_IN, None))
+        cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_SYNC)
+        self.assertIsNotNone(self.member(cat_id, 'Action').output_off_at)
+        self.assertNotIn('Action', self.names())
+        self.assertEqual(self.post(f'/members/{member_id}/on-output', on='yes').status_code, 400)
+        self.assertEqual(self.post('/members/999999/on-output', on=False).status_code, 404)
+        self.assertEqual(self.post(f'/members/{member_id}/on-output', on=True).status_code, 200)
+        self.assertIn('Action', self.names())
+        # A channel of a collection that is not on the output has no such switch.
+        loose = cc.make_collection('Loose', MOVIES)['id']
+        loose_member = OutputDynamicMember.query.filter_by(collection_id=loose).first().id
+        self.assertEqual(self.post(f'/members/{loose_member}/on-output', on=False).status_code, 404)
+        for gone in (f'/members/{member_id}/left-out', f'/categories/{cat_id}/refresh',
+                     f'/categories/{cat_id}/search', f'/categories/{cat_id}/groups'):
+            self.assertEqual(self.post(gone).status_code, 404, gone)
 
     def test_the_delete_route_deletes_it_and_a_members_switch_is_refused(self):
         cat_id = self.make()
@@ -678,18 +741,25 @@ class PageTests(_Case):
         self.assertEqual(res.get_json()['channels'], 3)
         self.assertEqual(self.client.get(f'/iptv-output/arrange/{cat_id}').status_code, 404)
 
-    def test_search_channels_carries_the_category_errand(self):
+    def test_an_old_category_errand_address_goes_to_the_collections_errand(self):
+        """dev/changelog/2262: Search's category errand is gone; a saved link to it lands on
+        the same search as the collection's errand, or on the plain search."""
         cat_id = self.make()
-        html = self.client.get(f'/channels?outcat={cat_id}&{MOVIES}').get_data(as_text=True)
-        self.assertIn('"mode": "edit"', html)
-        self.assertIn('id="outcat-bar"', html)
-        self.assertIn('id="sel-mkcat"', html)
-        gone = self.client.get(f'/channels?outcat=999999&{MOVIES}').get_data(as_text=True)
-        self.assertIn('outCatCtx: null', gone)
+        res = self.client.get(f'/channels?outcat={cat_id}&{MOVIES}')
+        self.assertEqual(res.status_code, 302)
+        self.assertTrue(res.headers['Location'].endswith(f'/channels?f.cat=Movies&coll={coll_of(cat_id)}'))
+        for value in ('999999', 'new', 'x'):
+            res = self.client.get(f'/channels?outcat={value}&{MOVIES}')
+            self.assertEqual(res.status_code, 302)
+            self.assertTrue(res.headers['Location'].endswith('/channels?f.cat=Movies'), res.headers['Location'])
+        html = self.client.get(f'/channels?{MOVIES}').get_data(as_text=True)
+        self.assertNotIn('outcat', html)
+        self.assertIn('Also put it on the IPTV output', open(
+            os.path.join(REPO, 'static', 'js', 'channel-search.js'), encoding='utf-8').read())
         from app.channel_search import SearchState
         from werkzeug.datastructures import MultiDict
         state = SearchState.from_params(MultiDict([('outcat', 'new')]))
-        self.assertIn(('outcat', 'new'), state.to_params())
+        self.assertNotIn(('outcat', 'new'), state.to_params())
 
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -700,16 +770,17 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class PageScriptTests(_Case):
     """The category's page in jsdom (tests/support/iptv_output_dynamic_page.mjs): Cinema is
-    sent, Action left out, Drama no longer matches."""
+    sent, Action is turned off for players on this page, Drama left the collection and is the
+    collection's page's to show (dev/changelog/2262)."""
 
     def setUp(self):
         super().setUp()
         self.cat_id = self.make()
         self.members = {n: self.member(self.cat_id, n).id for n in ('Cinema', 'Action', 'Drama')}
-        cc.set_left_out(self.members['Action'], True)
+        dc.set_output_off(self.members['Action'], True)
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
         url = f'/iptv-output/arrange/{self.cat_id}'
         html = self.client.get(url).get_data(as_text=True)
         with tempfile.TemporaryDirectory() as tmp:
@@ -725,39 +796,50 @@ class PageScriptTests(_Case):
 
     def test_the_page_draws_and_acts(self):
         obs = self.obs
-        # The delete ends by going to the list, which jsdom reports as navigation it does not do.
+        # Taking it off ends by going to the list, which jsdom reports as navigation it does not do.
         self.assertEqual([e for e in obs['errors'] if 'navigation' not in e], [])
-        self.assertEqual(obs['heads'], ['#', '', 'Channel', 'Status', 'Score', 'Format', 'Last checked', 'Account', 'Since', ''])
-        self.assertEqual(obs['names'], ['Cinema', 'Action', 'Drama'])
-        self.assertEqual(obs['statuses'], ['Included', 'Left out', 'No longer matches'])
-        self.assertEqual(obs['numbers'], ['2', '-', '-'])
-        # No arrows and no On the output switch: a search fills it.
-        self.assertEqual((obs['arrows'], obs['switches']), (0, 0))
-        self.assertEqual(obs['menu_in'], ['Preview', 'Leave out of Films'])
-        self.assertEqual(obs['menu_left_out'], ['Preview', 'Put back in Films'])
+        self.assertEqual(obs['heads'], ['#', '', 'Channel', 'Status', 'On the output', 'Score', 'Format', 'Last checked',
+                                        'Account', 'Since', ''])
+        self.assertEqual(obs['names'], ['Cinema', 'Action'])
+        self.assertEqual(obs['statuses'], ['Included', 'Off'])
+        self.assertEqual(obs['numbers'], ['2', '-'])
+        # No arrows: its sort orders it. A switch per channel, the category's own answer.
+        self.assertEqual(obs['arrows'], 0)
+        self.assertEqual(obs['switches'], [[self.members['Cinema'], True, False], [self.members['Action'], False, False]])
+        self.assertEqual(obs['menu_on'], ['Turn off for players', 'Preview'])
+        self.assertEqual(obs['menu_off'], ['Turn on for players', 'Preview'])
+        self.assertEqual(obs['tabs'], ['channels', 'settings'])
+        self.assertEqual((obs['panel_first'], obs['panel_settings'], obs['panel_back']),
+                         (['channels'], ['settings'], ['channels']))
+        self.assertIn('tab=settings', obs['settings_address'])
+        self.assertIn('Films, 2 channels, filled by a search', obs['source_card'])
+        self.assertIn('Open the channel collection', obs['source_card'])
         api = '/api/iptv-output/arrange'
-        self.assertEqual(obs['leave_out'], [{'method': 'POST', 'path': f"{api}/members/{self.members['Cinema']}/left-out",
-                                             'body': {'left_out': True}}])
-        self.assertIn('one watching it now keeps watching', obs['leave_out_toast'])
-        self.assertEqual(obs['put_back'], [{'method': 'POST', 'path': f"{api}/members/{self.members['Action']}/left-out",
-                                            'body': {'left_out': False}}])
+        self.assertEqual(obs['turn_off'], [{'method': 'POST', 'path': f"{api}/members/{self.members['Cinema']}/on-output",
+                                            'body': {'on': False}}])
+        self.assertIn('It stays in the channel collection', obs['turn_off_toast'])
+        self.assertEqual(obs['turn_on'], [{'method': 'POST', 'path': f"{api}/members/{self.members['Action']}/on-output",
+                                           'body': {'on': True}}])
         self.assertEqual(obs['preview'], [{'method': 'PREVIEW', 'path': f"channel:{self.ids['Cinema']}", 'body': None}])
-        self.assertEqual(obs['run_now'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/refresh', 'body': {}}])
-        self.assertEqual(obs['run_now_toast'], 'The search ran: 2 joined, 1 left.')
-        # The bar's dialog and the health check's card (17.7, 17.8, dev/changelog/1871).
+        # The bar's dialog (17.7, dev/changelog/1871).
         self.assertIn('Score at least', obs['bar_dialog'])
         self.assertEqual(obs['bar_saved'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/bar',
                                              'body': {'alive': True, 'min_score': 60, 'min_height': 1080}}])
-        self.assertEqual(obs['bar_toast'], 'The bar is saved: 0 joined, 2 left.')
+        self.assertEqual(obs['bar_toast'], 'The bar is saved: 0 now sent, 2 no longer sent.')
         self.assertTrue(obs['bar_dialog_closed'])
         self.assertEqual(obs['bar_bad'], [])
         self.assertIn('whole number from 0 to 100', obs['bar_bad_toast'])
-        self.assertIn('Every day in the maintenance window', obs['check_card'])
-        job = '/api/channel-tests/on-demand/%d' % dc.check_job(self.cat_id).id
-        self.assertEqual(obs['check_started'], [{'method': 'POST', 'path': f'{job}/start', 'body': {}}])
-        self.assertEqual(obs['schedule_modes'], ['None', 'One time', 'Recurring*'])
-        self.assertEqual(obs['unscheduled'], [{'method': 'POST', 'path': f'{job}/unschedule', 'body': {}}])
-        self.assertIn('Films and its search are deleted', obs['delete_text'])
+        # Rename is one field (D12): it starts the same as the collection, greyed.
+        self.assertIn('it follows a rename of the collection', obs['name_dialog'])
+        self.assertEqual(obs['name_starts'], ['match', 'Films', True])
+        self.assertFalse(obs['name_freed'])
+        self.assertEqual(obs['name_empty'], [])
+        self.assertEqual(obs['name_own'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/name',
+                                            'body': {'name': 'Movie night'}}])
+        self.assertEqual(obs['name_follows'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/name',
+                                                'body': {'follows': True}}])
+        self.assertIn('The channel collection Films, its channels and its health check stay as they are',
+                      obs['delete_text'])
         self.assertIn('lose the 1 channel they get from it', obs['delete_text'])
         self.assertEqual(obs['deleted'], [{'method': 'POST', 'path': f'{api}/categories/{self.cat_id}/delete',
                                            'body': {'to': 'home'}}])
@@ -771,7 +853,7 @@ class HistoryTests(_Case):
         self.cat_id = self.make()
         db.session.get(Channel, self.ids['Drama']).category_name = 'Series'
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC, 'the sync of account 1')
         self.first, self.second = self.lines(self.cat_id)
         self.first_id, self.second_id = self.first.id, self.second.id
 
@@ -781,17 +863,19 @@ class HistoryTests(_Case):
         state = SearchState.from_params(MultiDict(catchange_url_params(change_id, kind)))
         return sorted(ch.name for ch in search(state, want_counts=False, want_facets=False).rows)
 
-    def test_the_page_lists_each_change_with_a_link_per_count(self):
-        html = self.client.get(f'/iptv-output/arrange/{self.cat_id}').get_data(as_text=True)
-        self.assertIn('id="ct-history"', html)
+    def test_the_collections_page_lists_each_change_with_a_link_per_count(self):
+        """dev/changelog/2262: the history is the collection's, on its page; the category's
+        page links there and draws no history of its own."""
+        html = self.client.get(f'/channel-collections/{coll_of(self.cat_id)}?tab=history').get_data(as_text=True)
+        self.assertIn('id="cl-history"', html)
         self.assertIn(f'data-change="{self.second_id}"', html)
         self.assertIn('>1 left</a>', html)
         self.assertIn('>3 joined</a>', html)
         self.assertIn('after the sync of account 1', html)
         self.assertIn(f'f.catchange={self.second_id}.left', html)
-        # An ordinary category has no history card.
-        news = OutputItem.query.filter_by(item_id=feed.feed_id_of(db.session.get(Channel, self.ids['News']))).one()
-        self.assertNotIn('id="ct-history"', self.client.get(f'/iptv-output/arrange/{news.category_id}').get_data(as_text=True))
+        page = self.client.get(f'/iptv-output/arrange/{self.cat_id}').get_data(as_text=True)
+        self.assertNotIn('id="ct-history"', page)
+        self.assertIn(f'/channel-collections/{coll_of(self.cat_id)}?tab=history', page)
 
     def test_a_count_links_to_a_search_of_exactly_those_channels(self):
         self.assertEqual(self.found(self.first_id, DYNAMIC_CHANGE_JOINED), ['Action', 'Cinema', 'Drama'])
@@ -802,7 +886,7 @@ class HistoryTests(_Case):
     def test_the_link_finds_a_channel_that_left_because_it_was_hidden(self):
         db.session.get(Channel, self.ids['Cinema']).hidden = True
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertEqual(self.found(self.lines(self.cat_id)[-1].id, DYNAMIC_CHANGE_LEFT), ['Cinema'])
 
     def test_a_value_that_is_not_a_line_and_a_kind_matches_nothing_and_is_not_an_error(self):
@@ -841,10 +925,10 @@ class HistoryTests(_Case):
         self.assertIn('90 days', refused.exception.message)
 
     def test_a_line_opens_to_name_each_channel_with_its_reason(self):
-        body = self.client.get(f'/api/iptv-output/arrange/changes/{self.second_id}').get_json()
+        body = self.client.get(f'/api/channel-collections/changes/{self.second_id}').get_json()
         self.assertEqual(body['rows'], [{'name': 'Drama', 'kind': DYNAMIC_CHANGE_LEFT, 'reason': cc.REASON_NO_MATCH,
                                          'label': 'Left', 'group': False}])
-        self.assertEqual(self.client.get('/api/iptv-output/arrange/changes/999999').status_code, 404)
+        self.assertEqual(self.client.get('/api/channel-collections/changes/999999').status_code, 404)
 
     def test_lines_older_than_ninety_days_are_pruned_with_their_rows(self):
         old = db.session.get(OutputCategoryChange, self.first_id)
@@ -889,7 +973,7 @@ class LineupTests(_Case):
         self.assertEqual(self.names(), ['Action', 'Cinema', 'Drama'])
         make_channel(self.acct(), name='Western', category_name='Movies')
         db.session.commit()
-        cc.refresh([cc.of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
+        cc.refresh([dc.owner_of_category(self.cat_id)], DYNAMIC_TRIGGER_SYNC)
         self.assertEqual(self.names(), ['Action', 'Cinema', 'Drama', 'Western'])
 
     def test_a_login_can_leave_the_whole_category_out(self):
@@ -925,7 +1009,7 @@ class LineupTests(_Case):
         mine = [c for c in choices['rows'] if c['id'] == self.pick]
         self.assertEqual(len(mine), 1)
         self.assertEqual(mine[0]['name'], 'Films')
-        self.assertIn('3 channels a search fills it with', mine[0]['league'])
+        self.assertIn('3 channels from its channel collection', mine[0]['league'])
         self.assertEqual(choices['picked'], [self.pick])
         self.assertFalse([c for c in choices['rows'] if c['id'] >= feed.DYNAMIC_FEED_BASE and c['id'] < feed.PIP_FEED_BASE])
 
@@ -1001,7 +1085,7 @@ class WiringTests(_Case):
         res = self.client.post(f'/api/channel-groups/{group_id}/rename', json={'name': 'New'})
         self.assertEqual(res.status_code, 200, res.get_json())
         db.session.remove()
-        state = cc.parse_search(OutputDynamicCategory.query.filter_by(category_id=cat_id).one().search_params)
+        state = cc.parse_search(coll_row(cat_id).search_params)
         self.assertEqual(state.filter_for('group').values, ('New',))
         self.assertIn("rename_in_searches('tag', tag.name, values['name'])",
                       open(os.path.join(REPO, 'app', 'routes', 'tags.py'), encoding='utf-8').read())
@@ -1014,20 +1098,216 @@ class WiringTests(_Case):
         self.assertLess(source.index('_move_memberships('), source.index('carry_member('))
 
 
+# The four tables as a database at schema version 200 holds them, from a real one.
+_BEFORE_201 = """
+CREATE TABLE output_categories (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, name VARCHAR(100),
+    source_name VARCHAR(255), origin VARCHAR(16), created_at DATETIME, changed_at DATETIME);
+CREATE TABLE channel_collections (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, name VARCHAR(255) NOT NULL,
+    search_params TEXT, refreshed_at DATETIME, refresh_trigger VARCHAR(16), refresh_waiting VARCHAR(255),
+    refresh_error VARCHAR(255), created_at DATETIME NOT NULL, changed_at DATETIME, delete_at DATETIME);
+CREATE TABLE channel_groups (id INTEGER NOT NULL PRIMARY KEY);
+CREATE TABLE health_check_profiles (id INTEGER NOT NULL PRIMARY KEY);
+INSERT INTO channel_groups (id) VALUES (12);
+CREATE TABLE channel_tests (id INTEGER NOT NULL PRIMARY KEY, job_id INTEGER REFERENCES on_demand_test_jobs (id));
+CREATE TABLE output_category_change_rows (id INTEGER NOT NULL PRIMARY KEY,
+    change_id INTEGER NOT NULL REFERENCES output_category_changes (id), name VARCHAR(255));
+CREATE TABLE on_demand_test_jobs (id INTEGER NOT NULL, name VARCHAR(512) NOT NULL, is_system BOOLEAN DEFAULT 0 NOT NULL,
+    status VARCHAR(32) NOT NULL, created_at DATETIME, scheduled_start_time DATETIME, completed_at DATETIME,
+    recurring BOOLEAN DEFAULT 0 NOT NULL, recur_day INTEGER, recur_hour INTEGER, recur_minute INTEGER,
+    recur_paused BOOLEAN DEFAULT 0 NOT NULL, status_before_schedule VARCHAR(32),
+    recur_use_window BOOLEAN DEFAULT 0 NOT NULL, last_full_run_at DATETIME, window_skip_until DATETIME,
+    group_id INTEGER, scheduler_job_id VARCHAR(255), profile_id INTEGER,
+    output_category_id INTEGER REFERENCES output_categories (id),
+    collection_id INTEGER REFERENCES channel_collections (id), PRIMARY KEY (id));
+CREATE UNIQUE INDEX uq_on_demand_test_jobs_group ON on_demand_test_jobs (group_id);
+CREATE UNIQUE INDEX uq_on_demand_test_jobs_output_category ON on_demand_test_jobs (output_category_id);
+CREATE UNIQUE INDEX uq_on_demand_test_jobs_collection ON on_demand_test_jobs (collection_id);
+CREATE TABLE output_dynamic_categories (id INTEGER NOT NULL, category_id INTEGER NOT NULL,
+    search_params TEXT NOT NULL, bar_alive BOOLEAN DEFAULT 0 NOT NULL, bar_min_score INTEGER,
+    bar_min_height INTEGER, sort VARCHAR(16) DEFAULT 'name' NOT NULL, sort_dir INTEGER DEFAULT 1 NOT NULL,
+    refreshed_at DATETIME, refresh_trigger VARCHAR(16), refresh_waiting VARCHAR(255),
+    refresh_error VARCHAR(255), PRIMARY KEY (id), UNIQUE (category_id),
+    FOREIGN KEY(category_id) REFERENCES output_categories (id));
+CREATE TABLE output_dynamic_members (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    category_id INTEGER REFERENCES output_categories (id),
+    collection_id INTEGER REFERENCES channel_collections (id), provider_channel_id INTEGER, group_id INTEGER,
+    state VARCHAR(16) NOT NULL, reason VARCHAR(255), state_since DATETIME NOT NULL,
+    first_matched_at DATETIME NOT NULL, last_matched_at DATETIME, left_out_at DATETIME,
+    sent BOOLEAN NOT NULL DEFAULT 0, added_at DATETIME, check_off_at DATETIME,
+    CONSTRAINT uq_output_dynamic_member_provider_channel UNIQUE (category_id, provider_channel_id),
+    CONSTRAINT uq_output_dynamic_member_group UNIQUE (category_id, group_id),
+    CONSTRAINT uq_collection_member_provider_channel UNIQUE (collection_id, provider_channel_id),
+    CONSTRAINT uq_collection_member_group UNIQUE (collection_id, group_id));
+CREATE INDEX ix_output_dynamic_members_provider_channel ON output_dynamic_members (provider_channel_id);
+CREATE TABLE output_category_changes (id INTEGER NOT NULL PRIMARY KEY,
+    category_id INTEGER REFERENCES output_categories (id),
+    collection_id INTEGER REFERENCES channel_collections (id), at DATETIME NOT NULL,
+    "trigger" VARCHAR(16) NOT NULL, trigger_label VARCHAR(255), joined INTEGER NOT NULL DEFAULT 0,
+    "left" INTEGER NOT NULL DEFAULT 0, new_waiting INTEGER NOT NULL DEFAULT 0,
+    no_longer_match INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX ix_output_category_changes_category_at ON output_category_changes (category_id, at);
+CREATE INDEX ix_output_category_changes_collection_at ON output_category_changes (collection_id, at);
+"""
+
+
 class MigrationTests(unittest.TestCase):
-    def test_migration_167_builds_the_tables_the_models_describe_and_runs_twice(self):
-        from app.migrations import _m167_output_dynamic_categories
+    """Migration 201 (dev/changelog/2262): a category a search filled becomes a channel
+    collection put on the output. Nothing is copied row by row into a new id: a member's id is
+    a feed id an IPTV player has cached, so every id and the AUTOINCREMENT mark are pinned."""
+    T = '2026-12-01 00:00:00'
+
+    def build(self, tmp):
+        conn = sqlite3.connect(os.path.join(tmp, 'm.db'))
+        cur = conn.cursor()
+        cur.executescript(_BEFORE_201)
+        t = self.T
+        cur.executemany('INSERT INTO output_categories (id, name, source_name, origin, created_at) VALUES (?, ?, ?, ?, ?)',
+                        [(3, 'Films', None, 'dynamic', t), (4, 'Sports', None, 'dynamic', t), (5, 'By hand', None, 'made', t)])
+        # A collection of its own already called Sports, with a member, a line and a check.
+        cur.execute("INSERT INTO channel_collections (id, name, search_params, created_at) VALUES (7, 'sports', 'q=a', ?)", (t,))
+        cur.executemany('INSERT INTO output_dynamic_categories (id, category_id, search_params, bar_alive, bar_min_score, '
+                        'sort, sort_dir, refreshed_at, refresh_trigger, refresh_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        [(1, 3, 'f.cat=Movies', 1, 60, 'score', -1, t, 'sync', None),
+                         (2, 4, 'f.cat=Sports', 0, None, 'name', 1, None, None, 'broken'),
+                         (3, 99, 'f.cat=Gone', 0, None, 'name', 1, None, None, None)])
+        cur.executemany('INSERT INTO output_dynamic_members (id, category_id, collection_id, provider_channel_id, group_id, '
+                        'state, state_since, first_matched_at, left_out_at, sent, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        [(5, 3, None, 100, None, 'in', t, t, None, 1, None),
+                         (9, 3, None, 101, None, 'in', t, t, t, 0, None),
+                         (11, 3, None, None, 40, 'under_bar', t, t, None, 0, t),
+                         (12, 4, None, 100, None, 'in', t, t, None, 1, None),
+                         (13, None, 7, 100, None, 'in', t, t, None, 1, None),
+                         (14, 99, None, 100, None, 'in', t, t, None, 1, None),
+                         (15, 77, None, 100, None, 'in', t, t, None, 1, None)])
+        # The next id it would hand out is past a deleted row's: never reused.
+        cur.execute("UPDATE sqlite_sequence SET seq = 40 WHERE name = 'output_dynamic_members'")
+        cur.executemany('INSERT INTO output_category_changes (id, category_id, collection_id, at, "trigger", joined) '
+                        'VALUES (?, ?, ?, ?, ?, ?)', [(1, 3, None, t, 'made', 3), (2, None, 7, t, 'made', 1),
+                                                      (3, 77, None, t, 'made', 1)])
+        cur.executemany('INSERT INTO output_category_change_rows (id, change_id, name) VALUES (?, ?, ?)',
+                        [(1, 1, 'Cinema'), (2, 2, 'Game'), (3, 3, 'Stray')])
+        cur.executemany('INSERT INTO on_demand_test_jobs (id, name, status, recurring, output_category_id, collection_id, '
+                        'group_id) VALUES (?, ?, ?, 1, ?, ?, ?)',
+                        [(2, 'Films - health check', 'SCHEDULED', 3, None, None), (3, 'Sports', 'SCHEDULED', 4, None, None),
+                         (4, 'sports', 'QUEUED', None, 7, None), (5, 'A group', 'QUEUED', None, None, 12),
+                         (6, 'Plain', 'COMPLETED', None, None, None)])
+        cur.execute('INSERT INTO channel_tests (id, job_id) VALUES (1, 2)')
+        conn.commit()
+        return conn, cur
+
+    def test_migration_201_moves_each_category_onto_a_collection_and_keeps_every_id(self):
+        from app.migrations import _m201_categories_on_collections
         with tempfile.TemporaryDirectory() as tmp:
-            conn = sqlite3.connect(os.path.join(tmp, 'm.db'))
-            cur = conn.cursor()
-            cur.execute('CREATE TABLE output_categories (id INTEGER PRIMARY KEY)')
-            _m167_output_dynamic_categories(conn, cur)
-            _m167_output_dynamic_categories(conn, cur)
-            for model in (OutputDynamicCategory, OutputDynamicMember, OutputCategoryChange, OutputCategoryChangeRow):
-                have = {r[1] for r in cur.execute(f'PRAGMA table_info({model.__tablename__})')}
+            conn, cur = self.build(tmp)
+            q = lambda sql: cur.execute(sql).fetchall()   # noqa: E731
+            others = q("SELECT name, sql FROM sqlite_master WHERE tbl_name IN "
+                       "('output_categories', 'channel_tests', 'output_category_change_rows') ORDER BY name")
+            _m201_categories_on_collections(conn, cur)
+            first = q('SELECT name, sql FROM sqlite_master ORDER BY name')
+            _m201_categories_on_collections(conn, cur)
+            self.assertEqual(q('SELECT name, sql FROM sqlite_master ORDER BY name'), first)
+            colls = dict(q('SELECT name, id FROM channel_collections'))
+            # Settings with no category beside them are unreachable: they and their rows go.
+            self.assertEqual(sorted(colls), ['Films', 'Sports (IPTV output)', 'sports'])
+            films, sports = colls['Films'], colls['Sports (IPTV output)']
+            self.assertEqual(q(f'SELECT search_params, refresh_trigger, refreshed_at FROM channel_collections WHERE id = {films}'),
+                             [('f.cat=Movies', 'sync', self.T)])
+            self.assertEqual(q(f'SELECT refresh_error FROM channel_collections WHERE id = {sports}'), [('broken',)])
+            # Every member keeps its id, its facts and its answers; the stray one is gone.
+            self.assertEqual(q('SELECT id, collection_id, provider_channel_id, group_id, state, sent, left_out_at, added_at, '
+                               'output_off_at FROM output_dynamic_members ORDER BY id'),
+                             [(5, films, 100, None, 'in', 1, None, None, None),
+                              (9, films, 101, None, 'in', 0, self.T, None, None),
+                              (11, films, None, 40, 'under_bar', 0, None, self.T, None),
+                              (12, sports, 100, None, 'in', 1, None, None, None),
+                              (13, 7, 100, None, 'in', 1, None, None, None)])
+            self.assertEqual(q("SELECT seq FROM sqlite_sequence WHERE name = 'output_dynamic_members'"), [(40,)])
+            self.assertIn('AUTOINCREMENT', q("SELECT sql FROM sqlite_master WHERE name = 'output_dynamic_members'")[0][0])
+            self.assertEqual(q('SELECT id, collection_id FROM output_category_changes ORDER BY id'), [(1, films), (2, 7)])
+            self.assertEqual(q('SELECT id FROM output_category_change_rows ORDER BY id'), [(1,), (2,)])
+            self.assertEqual(q('SELECT id, name, status, collection_id, group_id FROM on_demand_test_jobs ORDER BY id'),
+                             [(2, 'Films - health check', 'SCHEDULED', films, None), (3, 'Sports', 'SCHEDULED', sports, None),
+                              (4, 'sports', 'QUEUED', 7, None), (5, 'A group', 'QUEUED', None, 12),
+                              (6, 'Plain', 'COMPLETED', None, None)])
+            # The settings keep the bar and the sort; the one whose name was taken has a name of
+            # its own, and the one with no category beside it is gone.
+            self.assertEqual(q('SELECT id, category_id, collection_id, name_follows, bar_alive, bar_min_score, sort, sort_dir '
+                               'FROM output_dynamic_categories ORDER BY id'),
+                             [(1, 3, films, 1, 1, 60, 'score', -1), (2, 4, sports, 0, 0, None, 'name', 1)])
+            for model in (OutputDynamicCategory, OutputDynamicMember, OutputCategoryChange):
+                have = {r[1] for r in q(f'PRAGMA table_info({model.__tablename__})')}
                 self.assertEqual(have, {c.name for c in model.__table__.columns}, model.__tablename__)
-            sql = cur.execute("SELECT sql FROM sqlite_master WHERE name = 'output_dynamic_members'").fetchone()[0]
-            self.assertIn('AUTOINCREMENT', sql)
+            jobs = {r[1] for r in q('PRAGMA table_info(on_demand_test_jobs)')}
+            self.assertNotIn('output_category_id', jobs)
+            indexes = {r[0] for r in q("SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'")}
+            self.assertEqual(indexes, {'uq_on_demand_test_jobs_group', 'uq_on_demand_test_jobs_collection',
+                                       'ix_output_dynamic_members_provider_channel',
+                                       'ix_output_category_changes_collection_at',
+                                       'uq_output_dynamic_categories_collection'})
+            self.assertEqual(q("SELECT name FROM sqlite_master WHERE name LIKE '%m201%'"), [])
+            self.assertEqual(q("SELECT name, sql FROM sqlite_master WHERE tbl_name IN "
+                               "('output_categories', 'channel_tests', 'output_category_change_rows') ORDER BY name"), others)
+            self.assertEqual(q('PRAGMA foreign_key_check'), [])
+            conn.close()
+
+    def test_migration_201_stopped_between_two_rebuilds_finishes_the_same(self):
+        """Found by the fresh-context review (dev/changelog/2262): a stop after one table was
+        rebuilt and before the next. The second run ends where an unbroken run does."""
+        from app import migrations
+        with tempfile.TemporaryDirectory() as whole, tempfile.TemporaryDirectory() as broken:
+            conn, cur = self.build(whole)
+            migrations._m201_categories_on_collections(conn, cur)
+            want = [cur.execute(f'SELECT * FROM {t} ORDER BY id').fetchall() for t in
+                    ('output_dynamic_members', 'output_category_changes', 'on_demand_test_jobs',
+                     'output_dynamic_categories')]
+            want_sql = cur.execute('SELECT name, sql FROM sqlite_master ORDER BY name').fetchall()
+            conn.close()
+            for stop_at in (1, 2, 3):
+                where = os.path.join(broken, str(stop_at))
+                os.makedirs(where)
+                conn, cur = self.build(where)
+                real, calls = migrations._rebuild_without_201, []
+
+                def stopping(*args, _real=real, _calls=calls, _stop=stop_at):
+                    _calls.append(1)
+                    if len(_calls) == _stop:
+                        raise RuntimeError('power cut')
+                    return _real(*args)
+                with mock.patch.object(migrations, '_rebuild_without_201', stopping):
+                    with self.assertRaises(RuntimeError):
+                        migrations._m201_categories_on_collections(conn, cur)
+                conn.rollback()
+                migrations._m201_categories_on_collections(conn, cur)
+                got = [cur.execute(f'SELECT * FROM {t} ORDER BY id').fetchall() for t in
+                       ('output_dynamic_members', 'output_category_changes', 'on_demand_test_jobs',
+                        'output_dynamic_categories')]
+                self.assertEqual(got, want, stop_at)
+                self.assertEqual(cur.execute('SELECT name, sql FROM sqlite_master ORDER BY name').fetchall(),
+                                 want_sql, stop_at)
+                self.assertEqual(cur.execute("SELECT seq FROM sqlite_sequence WHERE name = 'output_dynamic_members'").fetchone(),
+                                 (40,), stop_at)
+                conn.close()
+
+    def test_migration_201_picks_up_where_a_stopped_run_left_off(self):
+        """One category moved and committed, then the process died before the next: the step
+        runs again from the top and moves only what is left (dev/changelog/686)."""
+        from app.migrations import _m201_categories_on_collections
+        with tempfile.TemporaryDirectory() as tmp:
+            conn, cur = self.build(tmp)
+            cur.execute('ALTER TABLE output_dynamic_categories ADD COLUMN collection_id INTEGER REFERENCES channel_collections (id)')
+            cur.execute("INSERT INTO channel_collections (id, name, search_params, created_at) VALUES (8, 'Films', 'f.cat=Movies', ?)",
+                        (self.T,))
+            cur.execute('UPDATE output_dynamic_members SET collection_id = 8, category_id = NULL WHERE category_id = 3')
+            cur.execute('UPDATE output_category_changes SET collection_id = 8, category_id = NULL WHERE category_id = 3')
+            cur.execute('UPDATE on_demand_test_jobs SET collection_id = 8, output_category_id = NULL WHERE output_category_id = 3')
+            cur.execute('UPDATE output_dynamic_categories SET collection_id = 8 WHERE id = 1')
+            conn.commit()
+            _m201_categories_on_collections(conn, cur)
+            self.assertEqual(cur.execute("SELECT COUNT(*) FROM channel_collections WHERE name = 'Films'").fetchone()[0], 1)
+            self.assertEqual(cur.execute('SELECT id, collection_id FROM output_dynamic_members WHERE id IN (5, 9, 11) ORDER BY id').fetchall(),
+                             [(5, 8), (9, 8), (11, 8)])
+            self.assertEqual(cur.execute('SELECT collection_id FROM output_dynamic_categories WHERE id = 1').fetchone(), (8,))
+            self.assertEqual(cur.execute('SELECT COUNT(*) FROM output_dynamic_categories WHERE collection_id IS NULL').fetchone()[0], 0)
             conn.close()
 
 

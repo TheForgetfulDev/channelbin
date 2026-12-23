@@ -59,6 +59,13 @@ class CollectionScriptTests(unittest.TestCase):
                     fh.write(page.get_data(as_text=True))
                 with open(os.path.join(tmp, 'url.txt'), 'w', encoding='utf-8') as fh:
                     fh.write(url)
+                # The same page once the collection is on the IPTV output, its category named
+                # Late films (dev/changelog/2262).
+                from app import dynamic_categories
+                dynamic_categories.put_on_output(coll_id, 'Late films')
+                db.session.remove()
+                with open(os.path.join(tmp, 'on.html'), 'w', encoding='utf-8') as fh:
+                    fh.write(t.client.get(f'{url}?tab=settings').get_data(as_text=True))
                 proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO], capture_output=True,
                                       text=True, timeout=120)
             self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
@@ -74,6 +81,21 @@ class CollectionScriptTests(unittest.TestCase):
     def test_the_page_draws_with_no_script_error(self):
         # Rename reloads the page and Delete goes to the list, neither of which jsdom can do.
         self.assertEqual([e for e in self.obs['errors'] if 'navigation to another Document' not in e], [])
+
+    def test_it_goes_on_the_iptv_output_and_comes_off_asked_first(self):
+        """dev/changelog/2262: Where it is used. Taking it off, and deleting it while it is on,
+        both say which category goes."""
+        api = f"/api/channel-collections/{self.obs['coll_id']}"
+        self.assertIn('IPTV players get its channels as a category called Films', self.obs['on_output_text'])
+        self.assertEqual(self.obs['on_output'], [{'method': 'POST', 'path': f'{api}/output', 'body': {'on': True}}])
+        self.assertEqual([e for e in self.obs['on_errors'] if 'navigation to another Document' not in e], [])
+        self.assertIn('The category Late films', self.obs['used_card'])
+        self.assertIn('A name of its own', self.obs['used_card'])
+        self.assertIn('The category Late films is removed. Films, its channels and its health check stay',
+                      self.obs['off_output_text'])
+        self.assertEqual(self.obs['off_output'], [{'method': 'POST', 'path': f'{api}/output', 'body': {'on': False}}])
+        self.assertIn('Late films', self.obs['on_delete_text'])
+        self.assertEqual(self.obs['on_deleted'], [{'method': 'DELETE', 'path': api, 'body': {'off_output': True}}])
 
     def test_the_table_has_a_column_per_fact_with_health_check_among_them(self):
         self.assertEqual(self.obs['heads'], ['Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',
@@ -136,7 +158,7 @@ class CollectionScriptTests(unittest.TestCase):
         self.assertIn('keeps the channels you added by hand', self.obs['clear_text'])
         self.assertEqual(self.obs['clear_cancelled'], [])
         self.assertIn('its search, its health check and its history are deleted', self.obs['delete_text'])
-        self.assertEqual(self.obs['deleted'], [{'method': 'DELETE', 'path': api, 'body': {}}])
+        self.assertEqual(self.obs['deleted'], [{'method': 'DELETE', 'path': api, 'body': {'off_output': False}}])
 
 
 if __name__ == '__main__':

@@ -38,7 +38,8 @@
     <li>A channel's Health check switch says whether this collection's health check tests it. Off, the channel stays in the collection and the check skips it. Another health check that holds the channel still tests it.</li>
     <li>What a row says about a channel's score, picture and last check comes from its latest check, whichever health check ran it. A channel several of your accounts carry is tested once.</li>
     <li>History lists every run of the search that changed something, and every change you made by hand. A count opens Search Channels on exactly those channels.</li>
-    <li>Settings says what fills it and when its health check runs. ChannelBin runs the search again after every account sync and guide import, and every hour.</li>
+    <li>A collection can be put on the IPTV output as a category. The category keeps its own name, place, sort and bar, and says whether IPTV players get each channel; a channel the bar holds back is still in the collection and still checked.</li>
+    <li>Settings says what fills it, when its health check runs and where it is used. ChannelBin runs the search again after every account sync and guide import, and every hour.</li>
   </ul>
   {% endcall %}
 {% endcall %}
@@ -167,7 +168,7 @@
           {% else %}
           <div class="srow"><span class="sk">Search</span><span class="sv">None. It holds only what you add by hand.</span></div>
           {% endif %}
-          <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if counts.by_hand %}{{ counts.by_hand }}. {% else %}None. {% endif %}A channel or a channel group you add stays whatever the search finds.</span></div>
+          <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if counts.by_hand %}{{ counts.by_hand }} added. {% else %}None. {% endif %}A channel or a channel group you add stays whatever the search finds.</span></div>
           <div class="srow"><span class="sk">Left out by hand</span><span class="sv">{% if counts.left_out %}{{ counts.left_out }}. {% else %}None. {% endif %}Leave one out from its row's menu and it stays out.</span></div>
         </div>
         <p class="card-note">
@@ -236,6 +237,29 @@
         <button class="btn btn-sm" data-act="check-schedule">Edit schedule</button>
       </div>
       {% endif %}
+    </section>
+    <section class="card oc-small" id="cl-used">
+      <div class="card-head"><h2>{{ m.icon_tile('nav-iptv-output', 'blue') }}Where it is used</h2></div>
+      <div class="card-body">
+        {% if used %}
+        <div class="statlist rl-search-lines">
+          <div class="srow"><span class="sk">IPTV output</span><span class="sv">The category <a href="{{ used.url }}">{{ used.name }}</a>{{ ', hidden from players' if used.hidden else '' }}</span></div>
+          <div class="srow"><span class="sk">Category name</span><span class="sv">{{ 'The same as this channel collection' if used.follows else 'A name of its own' }}</span></div>
+          <div class="srow"><span class="sk">Players get</span><span class="sv">{{ used.sent }} of its {{ counts.held }} channel{{ '' if counts.held == 1 else 's' }}{% if used.bar %}. The bar: {{ used.bar }}{% endif %}</span></div>
+        </div>
+        <p class="card-note">The category has its own place, sort and bar, and takes this collection's name unless you give it one. Whether IPTV players get a channel is the category's to say, on its page. Hiding it from players, or taking it off the output, leaves this collection as it is.</p>
+        {% else %}
+        <p class="card-note">Nothing but its own health check uses it. Put it on the IPTV output and IPTV players get its channels as a category that takes its name.</p>
+        {% endif %}
+      </div>
+      <div class="card-foot">
+        {% if used %}
+        <button class="btn btn-sm" data-act="off-output">Take it off the IPTV output</button>
+        <a class="card-foot-link" href="{{ used.url }}">Open the category {{ icon('forward') }}</a>
+        {% else %}
+        <button class="btn btn-sm" data-act="on-output">Put on the IPTV output</button>
+        {% endif %}
+      </div>
     </section>
   </div>
 </div>

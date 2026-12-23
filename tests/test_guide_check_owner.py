@@ -34,7 +34,7 @@ class OwnerTests(unittest.TestCase):
 
     def test_the_guide_is_an_owner_of_its_own(self):
         self.assertEqual(check_owner.kind(self.job), check_owner.OWNER_GUIDE)
-        self.assertEqual((self.job.group_id, self.job.output_category_id), (None, None))
+        self.assertEqual((self.job.group_id, self.job.collection_id), (None, None))
         self.assertEqual(check_owner.owner_name(self.job), SYSTEM_CHECK_NAME)
         self.assertEqual(ChannelGroup.query.count(), 0)
 

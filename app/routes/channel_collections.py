@@ -54,24 +54,32 @@ def collection_page(collection_id):
 
 @channel_collections_bp.route('/api/channel-collections', methods=['GET'])
 def collections_list_api():
-    """Every collection by name with how many channels it holds, for Search's Add to a channel
-    collection. Two queries."""
+    """Every collection by name with how many channels it holds and the category it is on the
+    IPTV output as, for Search's Add to a channel collection and the output's New category.
+    Three queries."""
     from .. import db
     from ..database import ChannelCollection, OutputDynamicMember
+    from ..dynamic_categories import categories_by_collection
+    on_output = categories_by_collection()
     held = dict(db.session.query(OutputDynamicMember.collection_id, db.func.count(OutputDynamicMember.id))
-                .filter(OutputDynamicMember.collection_id.isnot(None), OutputDynamicMember.sent.is_(True))
+                .filter(OutputDynamicMember.collection_id.isnot(None), cc.held_filter())
                 .group_by(OutputDynamicMember.collection_id).all())
     rows = ChannelCollection.query.order_by(db.func.lower(ChannelCollection.name), ChannelCollection.id).all()
     return jsonify({'success': True, 'collections': [
         {'id': c.id, 'name': c.name, 'channels': held.get(c.id, 0), 'by_search': bool(c.search_params),
-         'url': url_for('channel_collections.collection_page', collection_id=c.id)}
+         'url': url_for('channel_collections.collection_page', collection_id=c.id),
+         'category': on_output[c.id][1] if c.id in on_output else None}
         for c in rows]})
 
 
 @channel_collections_bp.route('/api/channel-collections', methods=['POST'])
 def collection_make():
     """Make a collection: empty, filled by `search` (a channel search's parameters), by the
-    channel rows in `channel_ids` added by hand, or both. Answered with its page's address."""
+    channel rows in `channel_ids` added by hand, or both. With `on_output` true it is also put
+    on the IPTV output as a category that takes its name (Search's tick box): a name a category
+    already has is refused before anything is made, and if the second step is refused the
+    collection stays and the answer says why (`output_error`). Answered with its page's
+    address."""
     data = request.get_json(silent=True) or {}
     search, channel_ids = data.get('search'), data.get('channel_ids')
     if not isinstance(data.get('name'), str):
@@ -80,11 +88,23 @@ def collection_make():
         return jsonify({'error': 'Send the search as text'}), 400
     if channel_ids is not None and _ids(channel_ids) is None:
         return jsonify({'error': 'Send channel_ids as a list of channel ids'}), 400
+    on_output = data.get('on_output') is True
     try:
+        if on_output:
+            from .. import dynamic_categories
+            dynamic_categories.check_name_free(data['name'])
         made = cc.make_collection(data['name'], search or None, channel_ids or ())
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
     log.info('Channel collections: "%s" was made (id %s)', made['name'], made['id'])
+    if on_output:
+        try:
+            on = dynamic_categories.put_on_output(made['id'])
+            made['category'] = {'id': on['id'], 'name': on['name'],
+                                'url': url_for('iptv_output.arrange_category_page', category_id=on['id'])}
+            log.info('Channel collections: "%s" is on the IPTV output as a category', made['name'])
+        except Refused as exc:
+            made['output_error'] = exc.message
     return jsonify({'success': True, **made,
                     'url': url_for('channel_collections.collection_page', collection_id=made['id']),
                     'fill_url': url_for('channels.channel_browser', coll=made['id'])})
@@ -96,7 +116,9 @@ def collection_api(collection_id):
     (`delete_at`, an ISO instant or null); DELETE deletes it with its health check."""
     if request.method == 'DELETE':
         from ..scheduler import schedule_group_deletes
-        answer = _answer(cc.delete_collection, collection_id, said='"{name}" was deleted')
+        # `off_output` is the page's word that the person was told which category goes too.
+        off_output = (request.get_json(silent=True) or {}).get('off_output') is True
+        answer = _answer(cc.delete_collection, collection_id, off_output, said='"{name}" was deleted')
         schedule_group_deletes()
         return answer
     data = request.get_json(silent=True) or {}
@@ -114,6 +136,32 @@ def collection_api(collection_id):
         schedule_group_deletes()
         return answer
     return jsonify({'error': 'Send a name or a delete_at'}), 400
+
+
+@channel_collections_bp.route('/api/channel-collections/<int:collection_id>/output', methods=['POST'])
+def collection_output(collection_id):
+    """Put a collection on the IPTV output as a category (`on` true; `name` for a name of the
+    category's own, absent to take the collection's), or take it off (`on` false), which
+    removes the category and keeps the collection and its health check (DESIGN-collections.md
+    6)."""
+    from .. import dynamic_categories
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get('on'), bool):
+        return jsonify({'error': 'Say whether it is on the IPTV output: on is true or false'}), 400
+    if not data['on']:
+        return _answer(dynamic_categories.take_off_output, collection_id,
+                       said=f'collection {collection_id} was taken off the IPTV output (category ' + '"{category}")')
+    name = data.get('name')
+    if name is not None and not isinstance(name, str):
+        return jsonify({'error': 'Send the name as text, or leave it out to take the collection\'s'}), 400
+    try:
+        done = dynamic_categories.put_on_output(collection_id, name)
+    except Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    log.info('Channel collections: collection %d is on the IPTV output as the category "%s"',
+             collection_id, done['name'])
+    return jsonify({'success': True, **done,
+                    'url': url_for('iptv_output.arrange_category_page', category_id=done['id'])})
 
 
 @channel_collections_bp.route('/api/channel-collections/<int:collection_id>/search', methods=['POST'])

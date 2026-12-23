@@ -238,7 +238,7 @@
     swaps = run.catch(() => {});
     return run;
   };
-  const SWAPPED = ['#cl-head', '#cl-bar', '#cl-note', '#cl-history', '#cl-fills', '#cl-check'];
+  const SWAPPED = ['#cl-head', '#cl-bar', '#cl-note', '#cl-history', '#cl-fills', '#cl-check', '#cl-used'];
   const refresh = () => inTurn(() => swapPage());
   async function swapPage(only) {
     let doc;
@@ -380,20 +380,54 @@
     if (coll().delete_at_utc) field.set(new Date(coll().delete_at_utc));
   }
   const clearDeleteDate = () => saved(B.api, { delete_at: null }, `${coll().name} stays until you delete it.`);
+  // Deleting one that is on the IPTV output takes its category off too, so the question
+  // names the category first (DESIGN-collections.md 6).
   async function askDelete() {
+    const on = coll().category;
     const yes = await confirmModal({
       title: `Delete ${coll().name}`,
-      message: `${coll().name}, its search, its health check and its history are deleted.`,
-      consequence: 'The channels themselves stay in ChannelBin.', confirmLabel: 'Delete', danger: true,
+      message: `${coll().name}, its search, its health check and its history are deleted.${on ? ` It is on the IPTV output as the category ${on.name}, which is taken off the output with it.` : ''}`,
+      consequence: `${on ? 'IPTV players lose its channels the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
+      confirmLabel: 'Delete', danger: true,
     });
     if (!yes) return;
     try {
-      const done = await post(B.api, {}, 'DELETE');
+      const done = await post(B.api, { off_output: !!on }, 'DELETE');
       showToastAfterLoad(`${done.name} was deleted.`);
       followHref(null, B.list_url);
     } catch (err) {
       fail(err);
     }
+  }
+
+  // On the IPTV output and off again (DESIGN-collections.md 6): the category is made or
+  // removed, and the collection, its channels and its health check stay as they are.
+  async function onOutput() {
+    const yes = await confirmModal({
+      title: `Put ${coll().name} on the IPTV output`,
+      message: `IPTV players get its channels as a category called ${coll().name}, at the end of the list. The category takes the collection's name, and you can give it one of its own on its page.`,
+      confirmLabel: 'Put it on',
+    });
+    if (!yes) return;
+    try {
+      const done = await post(B.output_api, { on: true });
+      showToastAfterLoad(`${coll().name} is on the IPTV output as the category ${done.name}.`);
+      followHref(null, done.url);
+    } catch (err) {
+      fail(err);
+    }
+  }
+  async function offOutput() {
+    const on = coll().category;
+    if (!on) return;
+    const yes = await confirmModal({
+      title: `Take ${coll().name} off the IPTV output`,
+      message: `The category ${on.name} is removed. ${coll().name}, its channels and its health check stay as they are.`,
+      consequence: 'IPTV players lose its channels the next time they refresh their channel list.',
+      confirmLabel: 'Take it off', danger: true,
+    });
+    if (!yes) return;
+    await saved(B.output_api, { on: false }, `${coll().name} is off the IPTV output. The category ${on.name} is gone, and the collection is as it was.`);
   }
 
   /* ---- The health check -------------------------------------------------------------------- */
@@ -483,6 +517,8 @@
     'delete-date': () => askDeleteDate(),
     'delete-date-clear': () => clearDeleteDate(),
     delete: () => askDelete(),
+    'on-output': () => onOutput(),
+    'off-output': () => offOutput(),
     refresh: () => runSearchNow(),
     'search-clear': () => clearSearch(),
     'check-start': (t) => startCheck(t),

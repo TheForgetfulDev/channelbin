@@ -629,23 +629,28 @@ later goes where its list's sort puts it, or to the end. If your IPTV provider s
 category, nothing moves: the page says so, and once nothing is in it you can **Forget this
 category**. A league's numbered sports channels move as one row.
 
-A category can also be filled by a search. On **Search Channels**, search for the channels you
-want (the movie channels of one provider category, say), then use **Make an IPTV output
-category**. ChannelBin runs that search again after every account sync and guide import, every
-hour and whenever you change it, so a channel your IPTV provider adds joins the category and one
-it drops leaves, without any of them needing to be in your TV Guide. Each channel plays as itself.
-The category's page shows the search with **Edit search**, how many channels it finds, and every
-channel it has matched with its status: Included, Left out or No longer matches. **Leave out of
-...** in a channel's menu keeps one channel out, and **Put back in ...** returns it. A category
-keeps one copy of each stream and never holds a hidden channel. A channel that leaves while someone
-is watching keeps playing, and drops off the IPTV player's list the next time the player refreshes
-it; one that comes back later is the same channel to the player. **Players get them by** orders
-its channels by name, date added or health score, and the category itself can be renamed, moved
-and hidden like any other. Its **History** card has a line for each time the search ran and
-something changed: how many channels joined, left or stopped matching, and after which sync or
-guide import. A count opens Search Channels on exactly those channels, and the arrow lists them
-with the reason for each. In **Choose channels**, a category a search fills is one choice, so a
-login that has it also gets the channels that join later.
+A category can also get its channels from a channel collection, which is a named set of channels
+with a health check of its own (**Channel collections** in the menu). On **Search Channels**,
+search for the channels you want (the movie channels of one provider category, say), use **Make a
+channel collection** and tick **Also put it on the IPTV output**. ChannelBin runs that search
+again after every account sync and guide import and every hour, so a channel your IPTV provider
+adds joins and one it drops leaves, without any of them needing to be in your TV Guide. **New
+category** on the IPTV output picks a collection you already have, and a collection's own page
+puts it on the output or takes it off.
+
+The two pages split the work. The collection's page has the search with **Edit search**, the
+channels you added or left out by hand, the health check and the **History** of what joined and
+left. The category's page has its name, its place, **Players get them by**, the bar, and an **On
+the output** switch for each channel: turn one off and IPTV players stop getting that channel,
+while it stays in the collection and keeps being checked. The category takes the collection's name
+unless you give it one of its own with **Rename**. Taking the category off the IPTV output leaves
+the collection as it is; deleting a collection that is on the output asks first and names the
+category.
+
+Each channel plays as itself. A channel that leaves while someone is watching keeps playing, and
+drops off the IPTV player's list the next time the player refreshes it; one that comes back later
+is the same channel to the player. In **Choose channels**, a category built on a collection is one
+choice, so a login that has it also gets the channels that join later.
 
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
 for the IPTV player, and when a recording needs it a group or sports channel moves to another of its
