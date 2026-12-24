@@ -558,6 +558,9 @@ class MoveTests(_PlayerCase):
         got = self.api('/plays/play-1/move-options').get_json()
         self.assertEqual(got['play_account']['name'], 'Acct')
         self.assertTrue(got['streams'] and got['reasons'])
+        # No game, so the one answer that keeps nothing comes first (dev/changelog/2296).
+        self.assertEqual(got['keep_default'], 'play')
+        self.assertEqual(got['channel_id'], s.channel_id)
         self.assertTrue(self.api('/plays/play-1').get_json()['move_offered'])
 
     def test_a_login_not_told_whole_reasons_is_not_told_the_owners_accounts_either(self):
@@ -566,7 +569,8 @@ class MoveTests(_PlayerCase):
         self.login.full_refusals = False
         db.session.commit()
         got = self.api('/plays/play-1/move-options').get_json()
-        self.assertEqual(sorted(got), ['game', 'reasons'])
+        self.assertEqual(sorted(got), ['channel_id', 'game', 'keep_default', 'reasons'])
+        self.assertEqual(got['channel_id'], s.channel_id)
         self.assertNotIn('Acct', json.dumps(got))
         with mock.patch.object(play_moves, 'move', return_value=({'moved': True}, 200)) as move:
             self.send('/plays/play-1/move', {'keep': 'play'})

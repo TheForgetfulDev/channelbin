@@ -26,7 +26,17 @@ const OPTIONS = {
   play_account: { id: 1, name: 'Account One' },
   reasons: [{ code: 'wrong_show', label: 'Not what it should show', sub: 'It is on, but not what this play is for.', reach: 'stream' },
     { code: 'picture', label: 'Poor picture or keeps dropping', sub: 'This can be the account.', reach: 'one' }],
+  keep_default: 'play',
 };
+// The same play carrying a game: the server says to start on this game (dev/changelog/2296).
+const GAME_OPTIONS = {
+  ...OPTIONS, game_note: '',
+  game: { name: 'Bruins at Leafs', one: 'game', league: 'NHL', league_one: 'game', sport: 'Ice Hockey', leagues: ['NHL'] },
+  reasons: [{ code: 'wrong_game', label: 'Not this game', sub: 'The listing names this game.', reach: 'stream' },
+    { code: 'picture', label: 'Poor picture or keeps dropping', sub: 'This can be the account.', reach: 'one' }],
+  keep_default: 'game',
+};
+let options = OPTIONS;
 
 const errors = [];
 const vc = new VirtualConsole();
@@ -45,7 +55,7 @@ w.fetch = async (url, opts = {}) => {
   const method = (opts.method || 'GET').toUpperCase();
   if (method === 'GET') {
     gets.push(url);
-    return { ok: true, status: 200, statusText: '200', json: async () => OPTIONS };
+    return { ok: true, status: 200, statusText: '200', json: async () => options };
   }
   posts.push({ call: `${method} ${url}`, body: opts.body ? JSON.parse(opts.body) : null });
   const [status, body] = answers.shift();
@@ -118,6 +128,9 @@ out.refused = await run([409, { error: 'No other channel can play it right now.'
 out.past = await run([200, { success: true, message: '"Feed a" is hidden, and listed with your hidden channels.' }],
   true, { keep: 'hide', open: past });
 out.pastRefused = await run([404, { error: 'The channel it played is no longer stored.' }], true, { keep: 'last', open: past });
+options = GAME_OPTIONS;
+out.game = await run([200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }], true);
+options = OPTIONS;
 out.gets = gets;
 out.errors = errors;
 process.stdout.write(JSON.stringify(out));

@@ -392,7 +392,9 @@ everywhere, or hide it), and whether every account's copy of the stream goes or 
 account's. It never records, cancels or deletes anything. The answer shows under **Removed** in
 any game it reached and on the channel's page, under **Kept off games**, each with an **Undo**.
 **Move to another channel** on Watching now asks the same questions about the channel a player
-leaves, and starts on **Just this play**, which keeps nothing.
+leaves. For a game it starts on **This game**, so flipping back does not land you on the same bad
+channel; otherwise it starts on **Just this play**, which keeps nothing. Every choice is still
+there to pick.
 
 **Event channels.** Some providers have numbered channels that are renamed for each game, such
 as "NHL 02: Bruins @ Rangers", with no guide listings of their own. ChannelBin reads
