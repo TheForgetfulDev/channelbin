@@ -1,7 +1,8 @@
 """A person's answer that a channel stays off games, with why (dev/changelog/1889).
 
 Three buttons say "not this channel": Remove on a game's listings (the game's dialog, its page),
-Move on Watching now, and Stop using on a finished play in the IPTV output's history. All open
+"Problem with this channel?" on a live play (Watching now's menu or a paired TV's panel,
+dev/changelog/2302), and the same question on a finished play in the IPTV output's history. All open
 one dialog that asks why, how far or how long, and which
 copies of the provider stream, and the answers that reach past one play are kept here, in
 `channel_avoids`, as ChannelAvoid rows. This module is the one writer of that table and,
@@ -84,8 +85,11 @@ def default_keep(game: bool) -> str:
 
 SOURCE_REMOVE = 'remove'
 SOURCE_MOVE = 'move'
+SOURCE_TV = 'tv'            # a move asked from a paired TV's panel (dev/changelog/2302)
 SOURCE_HISTORY = 'history'  # a finished play in the IPTV output's history (dev/changelog/2018)
-SOURCES = (SOURCE_REMOVE, SOURCE_MOVE, SOURCE_HISTORY)
+SOURCES = (SOURCE_REMOVE, SOURCE_MOVE, SOURCE_TV, SOURCE_HISTORY)
+#: The sources with a live play to move, which Just this play needs.
+MOVE_SOURCES = (SOURCE_MOVE, SOURCE_TV)
 
 # What keep_off_channel() wrote, one per answer it keeps (Just this play keeps none).
 KEPT_OFF = 'kept_off'       # an answer keeps the channel off games
@@ -132,6 +136,69 @@ def reason_options(game: bool) -> list:
     return out
 
 
+# What the dialog is open on, which decides the answers it offers and how they read.
+MODE_MOVE = 'move'          # a live play, on the website or a TV
+MODE_PAST = 'past'          # a finished play: nothing is playing, so Just this play drops out
+MODE_REMOVE = 'remove'      # a game's channels
+MODES = (MODE_MOVE, MODE_PAST, MODE_REMOVE)
+
+
+def keep_options(mode: str, game: dict | None) -> list:
+    """The answers the dialog offers for how far, in its order, each {code (one of KEEPS), label,
+    sub (the sentence saying what it does)}: the one list the website's dialog and a TV's panel
+    both draw (dev/changelog/2302). `game` is game_context()'s, None for a play with no game, which
+    is offered no game answer; a game whose sport is not known has no sport to keep a channel off.
+    A play's two widest answers finish the sentence "Avoid this channel for"."""
+    if mode not in MODES:
+        raise ValueError(f'Unknown dialog mode "{mode}"')
+    if mode == MODE_REMOVE and game is None:
+        raise ValueError('Remove is always about a game')
+    play = mode != MODE_REMOVE
+    out = []
+
+    def offer(code, label, sub):
+        out.append({'code': code, 'label': label, 'sub': sub})
+
+    if mode == MODE_MOVE:
+        offer(KEEP_PLAY, 'Just this play', 'This play does not go back to it. Nothing is kept, so a new '
+              'play, a recording or a game may still use it.')
+    if game is not None:
+        name, one = game['name'], game['league_one']
+        for scope in AVOID_SCOPES:
+            if scope == AVOID_SPORT and not game['sport']:
+                continue
+            # No game name given, so a game reads as the dialog says it: "This race".
+            label = scope_label(scope, league_name=game['league'], league_sport=game['sport'] or None,
+                                sport=game['sport'], one=game['one'])
+            if scope == AVOID_GAME:
+                said_so = (f'ChannelBin does not take {name} from it again: not '
+                           f'{"this play" if mode == MODE_MOVE else "a play"}, a recording, a rule or a '
+                           f'sports channel.' if play else f'Its listings of {name} count nowhere.')
+            elif scope == AVOID_LEAGUE:
+                said_so = (f'Now and later: its listings of any {game["league"]} {one} count nowhere, and '
+                           f'no {game["league"]} {one} is taken from it.')
+            elif scope == AVOID_SPORT:
+                said_so = (f'Every league of this sport you follow ({join_labels(game["leagues"])}), and '
+                           f'any you follow later.' if game['leagues']
+                           else 'Every league of this sport you follow later.')
+            elif scope == AVOID_ALL:
+                said_so = ('ChannelBin never takes a game from it. It still records, plays and is tested '
+                           'as a channel.')
+            else:
+                raise ValueError(f'No words for scope "{scope}"')
+            offer(scope, label, said_so)
+    also = '' if play else f' It also stops counting for {game["name"]}.'
+    offer(KEEP_LAST, 'Everything, unless nothing else works' if play else 'Try it last everywhere',
+          f'A score adjustment of {LAST_ADJUSTMENT}: a merged channel, a game and a recording try it last, '
+          f'and use it only when nothing else will start, until you set it back on its page.{also}')
+    offer(KEEP_HIDE, 'Everything, and hide it' if play else 'Hide it everywhere',
+          'Hidden, as Hide channel on its page does, and listed with your hidden channels: out of search, '
+          'the pickers and every game. A merged channel that already holds it keeps it, tried last; take it '
+          'out on the merged channel\'s page to stop that. Un-hide channel on its page brings it back to '
+          'search and the pickers, and Undo under Kept off games on its page puts it back in games.')
+    return out
+
+
 def clean_answer(reason, note) -> str:
     """The reminder to keep, after checking the reason and the reminder; raises AvoidRefused."""
     if reason not in REASONS:
@@ -148,10 +215,12 @@ def clean_answer(reason, note) -> str:
 
 def set_from(source: str, game_name: str = '') -> str:
     """Where an answer was given, as the channel page's Kept off games card and a game's Removed
-    section say it: "a move from Watching now", "a past play on IPTV Output" (dev/changelog/2018),
+    section say it: "a move from Watching now", "a move from a TV", "a past play on IPTV Output" (dev/changelog/2018),
     or a game's listings (named when `game_name` is given)."""
     if source == SOURCE_MOVE:
         return 'a move from Watching now'
+    if source == SOURCE_TV:
+        return 'a move from a TV'
     if source == SOURCE_HISTORY:
         return 'a past play on IPTV Output'
     if source == SOURCE_REMOVE:
@@ -707,8 +776,8 @@ def check(choice: str, reach: str, reason: str, note, source: str, has_game: boo
         raise AvoidRefused(f'"{choice}" is not something a channel can be kept off.')
     if reach not in REACHES:
         raise AvoidRefused('Say which copies of the stream.')
-    if source != SOURCE_MOVE and choice == KEEP_PLAY:
-        raise AvoidRefused('Just this play is for a move from Watching now.')
+    if source not in MOVE_SOURCES and choice == KEEP_PLAY:
+        raise AvoidRefused('Just this play is only for a play that is on now.')
     if not has_game and choice in AVOID_SCOPES:
         raise AvoidRefused('This play is not of a game, so there is no game to keep it off.', 409)
     if source not in SOURCES:
@@ -750,14 +819,14 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
     rows = _rows_for(channel_ids, reach, skip)
     if choice == KEEP_LAST:
         from .health_score import set_manual_adjustment
-        text = (f'Try it last everywhere, from {where}: {said(reason, note)}. Set the score '
+        text = (f'Tried last everywhere, from {where}: {said(reason, note)}. Set the score '
                 f'adjustment back to 0 in Settings on this page to rank it normally again.')
         done.kind = KEEP_LAST
         for ch in rows:
             # One already at -100 keeps the reason it was given then (dev/changelog/1876).
             if (ch.manual_health_adjustment or 0) == LAST_ADJUSTMENT:
                 continue
-            if set_manual_adjustment(ch, LAST_ADJUSTMENT, text, why=f'Try it last everywhere, from {where}',
+            if set_manual_adjustment(ch, LAST_ADJUSTMENT, text, why=f'Tried last everywhere, from {where}',
                                      extra=extra):
                 done.touched.append(ch.id)
         if source == SOURCE_REMOVE:
@@ -804,7 +873,7 @@ def keep_off_channel(choice: str, channel_id: int, reach: str, reason: str, note
     has nothing to keep. A kept answer queues a match run, as Remove does."""
     from .db_utils import retry_on_locked
     if choice == KEEP_PLAY:
-        raise AvoidRefused('Just this play is for a move from Watching now.')
+        raise AvoidRefused('Just this play is only for a play that is on now.')
 
     @retry_on_locked()
     def _keep_and_commit():
@@ -1236,7 +1305,7 @@ def take_back(kind: str, channel_ids, where: str = 'Kept off on the Sports page'
     if kind == KEEP_LAST:
         from .health_score import set_manual_adjustment
         for c in held:
-            set_manual_adjustment(c, 0, None, why=f'Undo of Try it last everywhere, from {where}')
+            set_manual_adjustment(c, 0, None, why=f'No longer tried last everywhere, from {where}')
         was_hidden = False
     else:
         from . import channel_hiding

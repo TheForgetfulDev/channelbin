@@ -368,6 +368,52 @@ class ReadersTests(Case):
         self.assertEqual(after.get('epg_id'), entry[poor.id], after)
 
 
+class KeepOptionsTests(unittest.TestCase):
+    """The one list of answers for how far, which the website's dialogs and a TV's panel all draw
+    (dev/changelog/2302)."""
+    GAME = {'name': 'Gulls at Bears', 'one': 'race', 'league': 'PFL', 'league_one': 'game', 'sport': 'Pretend Ball',
+            'leagues': ['PFL', 'PBL']}
+
+    def codes(self, mode, game):
+        return [k['code'] for k in channel_avoids.keep_options(mode, game)]
+
+    def test_each_mode_offers_only_answers_it_can_keep(self):
+        for mode in channel_avoids.MODES:
+            source = {channel_avoids.MODE_MOVE: channel_avoids.SOURCE_TV,
+                      channel_avoids.MODE_PAST: channel_avoids.SOURCE_HISTORY,
+                      channel_avoids.MODE_REMOVE: channel_avoids.SOURCE_REMOVE}[mode]
+            for game in (self.GAME, None):
+                if mode == channel_avoids.MODE_REMOVE and game is None:
+                    continue
+                want = [k for k in channel_avoids.KEEPS
+                        if (k != 'play' or mode == channel_avoids.MODE_MOVE)
+                        and (game or k not in channel_avoids.AVOID_SCOPES)]
+                with self.subTest(mode=mode, game=bool(game)):
+                    self.assertEqual(self.codes(mode, game), want)
+                    for code in want:
+                        channel_avoids.check(code, 'one', channel_avoids.REASON_LANGUAGE, '', source, bool(game))
+
+    def test_a_game_with_no_known_sport_offers_no_sport(self):
+        self.assertNotIn('sport', self.codes(channel_avoids.MODE_MOVE, {**self.GAME, 'sport': '', 'leagues': []}))
+
+    def test_the_words_fit_what_the_dialog_is_open_on(self):
+        play = {k['code']: k for k in channel_avoids.keep_options(channel_avoids.MODE_MOVE, self.GAME)}
+        remove = {k['code']: k for k in channel_avoids.keep_options(channel_avoids.MODE_REMOVE, self.GAME)}
+        self.assertEqual((play['game']['label'], play['league']['label']), ('This race', 'Every PFL game'))
+        self.assertEqual((play['last']['label'], remove['last']['label']),
+                         ('Everything, unless nothing else works', 'Try it last everywhere'))
+        self.assertEqual((play['hide']['label'], remove['hide']['label']),
+                         ('Everything, and hide it', 'Hide it everywhere'))
+        self.assertIn('It also stops counting for Gulls at Bears.', remove['last']['sub'])
+        self.assertNotIn('stops counting', play['last']['sub'])
+        self.assertIn('PFL and PBL', play['sport']['sub'])
+
+    def test_every_source_says_where_it_was_given(self):
+        said = [channel_avoids.set_from(s) for s in channel_avoids.SOURCES]
+        self.assertEqual(len(set(said)), len(channel_avoids.SOURCES))
+        self.assertIn('a move from a TV', said)
+
+
 class ActTests(Case):
     def act(self, choice, ids, reach=channel_avoids.REACH_STREAM, source=channel_avoids.SOURCE_REMOVE,
             event='game', skip=()):

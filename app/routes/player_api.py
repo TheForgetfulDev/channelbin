@@ -21,7 +21,7 @@ import re
 
 from flask import Blueprint, Response, current_app, g, jsonify, request
 
-from .. import db, output_feed, play_moves, player_api, proxy_trust
+from .. import channel_avoids, db, output_feed, play_moves, player_api, proxy_trust
 from ..config import load_config
 from ..version import __version__
 from .output_feed import wrong_login, logo_response, sports_logo_response
@@ -253,7 +253,7 @@ def play_move_options(play_id):
     if status == 200 and not g.device.login.full_refusals:
         # Which account a play is on and where its copies are is the owner's to see, as a
         # refusal's whole sentence is. The channel's id names neither, and move needs it.
-        body = {key: body[key] for key in ('game', 'reasons', 'keep_default', 'channel_id')}
+        body = {key: body[key] for key in ('game', 'reasons', 'keeps', 'keep_default', 'channel_id', 'channel')}
     return jsonify(body), status
 
 
@@ -263,7 +263,8 @@ def play_move(play_id):
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
     body, status = play_moves.move(session, request.get_json(silent=True) or {},
-                                   f'the TV "{g.device.name}"', whole=g.device.login.full_refusals)
+                                   f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
+                                   whole=g.device.login.full_refusals)
     return jsonify(body), status
 
 

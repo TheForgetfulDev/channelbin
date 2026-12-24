@@ -391,8 +391,11 @@ how far it goes (this game, every game of its league or its sport, every game, t
 everywhere, or hide it), and whether every account's copy of the stream goes or only one
 account's. It never records, cancels or deletes anything. The answer shows under **Removed** in
 any game it reached and on the channel's page, under **Kept off games**, each with an **Undo**.
-**Move to another channel** on Watching now asks the same questions about the channel a player
-leaves. For a game it starts on **This game**, so flipping back does not land you on the same bad
+When a channel someone is watching has the wrong game, the wrong language or a bad picture, choose
+**Problem with this channel?** in its menu on Watching now, or on the TV if you use the ChannelBin
+TV app. Say what is wrong and what to avoid the channel for, and ChannelBin moves the player to
+another channel showing the same thing. This works for a merged channel or a sports channel; a
+single channel has no other one to switch to. For a game it starts on **This game**, so flipping back does not land you on the same bad
 channel; otherwise it starts on **Just this play**, which keeps nothing. Every choice is still
 there to pick.
 

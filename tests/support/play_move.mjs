@@ -5,16 +5,17 @@
    options (one answer for a live and a finished play alike), then each post answered from a
    queue the run sets.
 
-   argv: <repo root>. */
+   argv: <repo root> <JSON {move, past, game}: channel_avoids.keep_options()'s lists>. */
 import fs from 'fs';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const [, , REPO] = process.argv;
+const [, , REPO, KEEPS_JSON] = process.argv;
+const KEEPS = JSON.parse(KEEPS_JSON);
 const JS = ['util.js', 'avoid-channel.js', 'play-move.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></head><body>
   <button id="move" data-act="move-play" data-id="s/1" data-client="10.0.0.9"
-          data-name="Game feeds" data-channel="Feed a">Move to another channel</button>
+          data-name="Game feeds" data-channel="Feed a">Problem with this channel?</button>
 </body></html>`;
 
 // A group's play with no game, on one stream carried by two accounts.
@@ -26,7 +27,7 @@ const OPTIONS = {
   play_account: { id: 1, name: 'Account One' },
   reasons: [{ code: 'wrong_show', label: 'Not what it should show', sub: 'It is on, but not what this play is for.', reach: 'stream' },
     { code: 'picture', label: 'Poor picture or keeps dropping', sub: 'This can be the account.', reach: 'one' }],
-  keep_default: 'play',
+  keep_default: 'play', keeps: KEEPS.move,
 };
 // The same play carrying a game: the server says to start on this game (dev/changelog/2296).
 const GAME_OPTIONS = {
@@ -34,8 +35,9 @@ const GAME_OPTIONS = {
   game: { name: 'Bruins at Leafs', one: 'game', league: 'NHL', league_one: 'game', sport: 'Ice Hockey', leagues: ['NHL'] },
   reasons: [{ code: 'wrong_game', label: 'Not this game', sub: 'The listing names this game.', reach: 'stream' },
     { code: 'picture', label: 'Poor picture or keeps dropping', sub: 'This can be the account.', reach: 'one' }],
-  keep_default: 'game',
+  keep_default: 'game', keeps: KEEPS.game,
 };
+const PAST_OPTIONS = { ...OPTIONS, keeps: KEEPS.past };
 let options = OPTIONS;
 
 const errors = [];
@@ -85,6 +87,7 @@ async function run(answer, confirm, { reason = 'picture', keep = null, open = ()
     intro: text('.notice'),
     keep: ov.querySelector('select[data-av="scope"]').value,
     keeps: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.value),
+    labels: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.textContent),
     what: text('[data-av-what]'),
     note: text('.modal-foot-note'),
     confirm: Array.from(ov.querySelectorAll('.modal-foot .btn')).pop().textContent,
@@ -125,6 +128,7 @@ out.keptNotMoved = await run([200, { success: true, moved: false, warning: true,
 true, { keep: 'hide' });
 out.unsaved = await run([503, { error: 'What you chose could not be saved, so nothing changed.' }], true, { keep: 'hide' });
 out.refused = await run([409, { error: 'No other channel can play it right now.' }], true);
+options = PAST_OPTIONS;
 out.past = await run([200, { success: true, message: '"Feed a" is hidden, and listed with your hidden channels.' }],
   true, { keep: 'hide', open: past });
 out.pastRefused = await run([404, { error: 'The channel it played is no longer stored.' }], true, { keep: 'last', open: past });

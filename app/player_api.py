@@ -663,6 +663,7 @@ def play_view(session, whole: bool) -> dict:
     view = {'play': session.play_id, 'feed_id': session.feed_id, 'state': state.lower(),
             'channel': session.channel_name, 'moves': len(session.failovers),
             'move_offered': output_feed.move_offer(session) == output_feed.MOVE_OFFERED,
+            'move_why': output_feed.move_why(session),
             'text': ''}
     if state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING):
         pass
@@ -707,9 +708,10 @@ class _PlayWatch:
             if first or (before is not None and before == (state, len(moves))):
                 continue
             was_state, was_moves = before if before is not None else (None, 0)
-            for from_name, to_name, reason in moves[was_moves:]:
+            for move in moves[was_moves:]:
+                from_name, to_name, reason = move[:3]
                 events.append(('play-moved', {**view, 'from': from_name, 'to': to_name, 'reason': reason,
-                                              'text': output_feed.move_text(from_name, to_name, reason)}))
+                                              'text': output_feed.move_text(*move, whole=self.whole)}))
             if state == was_state:
                 continue
             on_channel = (output_feed.STATE_STARTING, output_feed.STATE_STREAMING)

@@ -464,7 +464,7 @@ CHANNEL_HEALTH_HISTORY_CARRIED = 'CHANNEL_HEALTH_HISTORY_CARRIED'
 # (app/watchdog.py::_check_format_pin, dev/changelog/1885).
 CHANNEL_COPY_FORMAT_DIFFERS = 'CHANNEL_COPY_FORMAT_DIFFERS'
 # A person kept this channel off games (a ChannelAvoid row set on it), or took that answer back:
-# Remove on a game's listings or Move on Watching now (app/channel_avoids.py, dev/changelog/1889).
+# Remove on a game's listings or "Problem with this channel?" on a play (app/channel_avoids.py, dev/changelog/1889).
 # extra_data['action'] is 'set', 'undone' or 'moved' (an every-copy answer moved here from a copy
 # that was deleted, with from_channel_id), with the answer's id, scope, reach, reason, note, source
 # and target. One type for all three: the same answer at its ends and in between.
@@ -5809,8 +5809,8 @@ SportsMatch.channel_id = db.column_property(
 
 
 class ChannelAvoid(db.Model):
-    """A person's answer that a channel stays off games: Remove on a game's listings, Move on
-    Watching now, or Stop using on a finished play in the IPTV output's history (dev/changelog/2018),
+    """A person's answer that a channel stays off games: Remove on a game's listings, or "Problem
+    with this channel?" on a play, live or in the IPTV output's history (dev/changelog/2018),
     with why (app/channel_avoids.py, dev/changelog/1889). The one writer is channel_avoids.py.
 
     `reach` says which rows it covers: REACH_STREAM is every copy of the channel's provider

@@ -14,15 +14,15 @@
     and Home draw the same row (design/standard.md 4.9), so the two cannot disagree. -#}
 {% macro play_menu(s) -%}
 <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ s.name }}">{{ icon('more') }}</button>
-  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Move to another channel</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
+  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Problem with this channel?</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
 {%- endmacro %}
 
-{#- A finished play's row menu (dev/changelog/2018): Stop using each channel it was on, through the
+{#- A finished play's row menu (dev/changelog/2018): "Problem with ...?" for each channel it was on, through the
     stop-using dialog (static/js/avoid-channel.js::stopUsingPast). `p` is a Recent plays line;
     nothing is drawn when it names no channel (a refused play, a channel deleted since). -#}
 {% macro past_play_menu(p) -%}
 {%- if p.stop %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ p.name }}">{{ icon('more') }}</button>
-  <div class="menu pop-left">{% for c in p.stop %}<button class="menu-item" data-act="stop-using" data-play="{{ p.id }}" data-channel="{{ c.id }}" data-client="{{ p.client }}" data-name="{{ p.name }}">Stop using "{{ c.name }}"</button>{% endfor %}</div></span>
+  <div class="menu pop-left">{% for c in p.stop %}<button class="menu-item" data-act="stop-using" data-play="{{ p.id }}" data-channel="{{ c.id }}" data-client="{{ p.client }}" data-name="{{ p.name }}">Problem with "{{ c.name }}"?</button>{% endfor %}</div></span>
 {%- endif %}
 {%- endmacro %}
 

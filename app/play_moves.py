@@ -1,7 +1,7 @@
 """Moving a live IPTV output play off the channel it is on, at a person's word: what the
 stop-using dialog offers for it and what its answer does.
 
-One implementation for everything that asks: Watching now's "Move to another channel"
+One implementation for everything that asks: Watching now's "Problem with this channel?"
 (app/routes/iptv_output.py) and a paired TV's Move panel (app/routes/player_api.py), so the
 website and the TV cannot give different answers or keep an answer differently
 (dev/changelog/1675, 1889, 2018, 2292). Each function returns `(body, status)`: a body with an
@@ -19,8 +19,9 @@ log = logging.getLogger(__name__)
 def options(session) -> tuple:
     """What the stop-using dialog needs to move `session` (static/js/avoid-channel.js): the
     play's game, if it plays one, the channel it is on as a provider stream with every
-    account's copy, the play's account, the reasons it offers, and the "Keep it off" answer it
-    starts on (`keep_default`, channel_avoids.default_keep(), dev/changelog/2296), and the
+    account's copy, the play's account, the reasons it offers, the answers for
+    how far (`keeps`, channel_avoids.keep_options(), dev/changelog/2302) and the one it starts on
+    (`keep_default`, channel_avoids.default_keep(), dev/changelog/2296), and the
     channel it is opened on (`channel_id`). `session` is
     None for a play no longer held."""
     from . import channel_avoids
@@ -35,23 +36,26 @@ def options(session) -> tuple:
     streams = channel_avoids.streams_of([session.channel_id]) if session.channel_id is not None else []
     if not streams:
         return {'error': 'The channel it plays is no longer stored.'}, 404
-    return {'game': channel_avoids.game_context(event) if event is not None else None,
+    game = channel_avoids.game_context(event) if event is not None else None
+    return {'game': game,
             'streams': streams,
             'play_account': {'id': session.account_id, 'name': account.name if account else ''},
             'reasons': channel_avoids.reason_options(event is not None),
+            'keeps': channel_avoids.keep_options(channel_avoids.MODE_MOVE, game),
             'keep_default': channel_avoids.default_keep(event is not None),
             # The channel the dialog is opened on, for move's `channel_id`: a play that moved by
             # itself meanwhile is then not moved off a channel nobody judged.
-            'channel_id': session.channel_id}, 200
+            'channel_id': session.channel_id, 'channel': session.channel_name}, 200
 
 
-def kept_said(kept) -> str:
+def kept_said(kept, whole: bool = True) -> str:
     """The sentence the stop-using dialog's toast says for what channel_avoids.keep_off_channel()
-    kept: the live Move's and a finished play's alike (dev/changelog/2018)."""
+    kept: the live Move's and a finished play's alike (dev/changelog/2018). Which other copies there
+    are is the owner's to know, so `whole` False leaves them out, as `move-options` does."""
     from . import channel_avoids
     name = f'"{kept.name}"'
     copies = ''
-    if kept.copies_marked:
+    if kept.copies_marked and whole:
         copies = (f' {counted(kept.copies_marked, "other copy", "other copies")} of its stream '
                   f'{"was" if kept.copies_marked == 1 else "were"} given the same.')
     if kept.outcome == channel_avoids.KEPT_OFF:
@@ -66,7 +70,7 @@ def kept_said(kept) -> str:
         return f'{name} already had a score adjustment of {channel_avoids.LAST_ADJUSTMENT}.'
     if kept.outcome == channel_avoids.KEPT_HIDDEN:
         said = f'{name} is hidden, and listed with your hidden channels.{copies}'
-        if kept.deferred:
+        if kept.deferred and whole:
             names = join_labels([f'"{n}"' for n in kept.deferred])
             said += (f' {names} {"stays" if len(kept.deferred) == 1 else "stay"} visible while in the TV '
                      f'Guide or a merged channel.')
@@ -104,11 +108,32 @@ def requested_channel(data, default):
         return None
 
 
-def move(session, data: dict, where: str, whole: bool = True) -> tuple:
+def _move_reason(source: str) -> str:
+    """The REASON_* a play's move is kept under, for who asked (channel_avoids.MOVE_SOURCES)."""
+    from . import channel_avoids
+    if source == channel_avoids.SOURCE_MOVE:
+        return output_feed.REASON_MOVED_BY_HAND
+    if source == channel_avoids.SOURCE_TV:
+        return output_feed.REASON_MOVED_BY_TV
+    raise ValueError(f'"{source}" does not move a play')
+
+
+def _moved_to(done, whole: bool) -> str:
+    """Where a move went, for its toast and the TV's line: two copies under one name are told
+    apart by the account, which only an asker told whole sentences is told (dev/changelog/2302)."""
+    if done.from_name != done.to_name:
+        return f'Moved to "{done.to_name}".'
+    if whole and done.to_account and done.to_account != done.from_account:
+        return f'Moved to "{done.to_name}" on {done.to_account}.'
+    return f'Moved to another copy of "{done.to_name}".'
+
+
+def move(session, data: dict, where: str, source: str, whole: bool = True) -> tuple:
     """Move `session` with the stop-using dialog's answer (output_feed.move_by_hand,
     dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
     `channel_id`, the channel the dialog was opened on. `where` is where the person asked from,
-    as a kept answer's own text says it ("Watching now", a TV's name). `session` is None for a
+    as a kept answer's own text says it ("Watching now", a TV's name), and `source` which of
+    channel_avoids.MOVE_SOURCES that is. `session` is None for a
     play no longer held. `whole` is whether the asker is told a refusal's whole sentence, which
     is written for the owner: False (a TV on a login without full_refusals) gets its kind only.
 
@@ -123,7 +148,7 @@ def move(session, data: dict, where: str, whole: bool = True) -> tuple:
         if data.get('keep') in (None, channel_avoids.KEEP_PLAY):
             return {'error': 'That play has already ended.'}, 404
         return {'error': 'That play has already ended and is no longer held here, so nothing was '
-                         'saved. Stop using the channel from the play\'s line under Recent plays.'}, 404
+                         'saved. Say what is wrong with the channel from the play\'s line under Recent plays.'}, 404
     offer = output_feed.move_offer(session) if session.live else output_feed.MOVE_NO_CHANNEL
     if offer in (output_feed.MOVE_NOWHERE, output_feed.MOVE_TWO_PICTURES):
         # Never offered the dialog: nothing it could have asked is kept.
@@ -141,15 +166,15 @@ def move(session, data: dict, where: str, whole: bool = True) -> tuple:
     answer = output_feed.MoveAnswer(choice, data.get('reach'), data.get('reason'), data.get('note'))
     try:
         answer.note = channel_avoids.check(choice, answer.reach, answer.reason, answer.note,
-                                           channel_avoids.SOURCE_MOVE, event_id is not None)
+                                           source, event_id is not None)
     except channel_avoids.AvoidRefused as exc:
         return {'error': exc.message}, exc.status
     kept = None
     if choice != channel_avoids.KEEP_PLAY:
-        kept, failed = keep_answer(choice, channel_id, data, channel_avoids.SOURCE_MOVE, event_id, where)
+        kept, failed = keep_answer(choice, channel_id, data, source, event_id, where)
         if failed:
             return failed
-    saved = kept_said(kept) if kept else ''
+    saved = kept_said(kept, whole) if kept else ''
 
     def kept_but(why):
         log.info('IPTV output: play %s kept channel %d off (%s, %s, %s) but did not move: %s',
@@ -163,7 +188,8 @@ def move(session, data: dict, where: str, whole: bool = True) -> tuple:
             return {'error': why}, 409
         return kept_but(why)
     try:
-        done = output_feed.move_by_hand(session.id, answer, expect_channel=channel_id)
+        done = output_feed.move_by_hand(session.id, answer, expect_channel=channel_id,
+                                        reason=_move_reason(source))
     except output_feed.FeedRefused as exc:
         why_not = exc.message if whole else exc.short_message
         if kept is None:
@@ -187,4 +213,4 @@ def move(session, data: dict, where: str, whole: bool = True) -> tuple:
              kept.copies_marked if kept else 0)
     return {'moved': True, 'moved_to': done.to_name, 'left': done.from_name,
             'left_channel_id': done.from_id, 'kept': kept.outcome if kept else None,
-            'warning': False, 'message': f'Moved to "{done.to_name}". {said}'}, 200
+            'warning': False, 'message': f'{_moved_to(done, whole)} {said}'}, 200
