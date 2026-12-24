@@ -194,9 +194,9 @@ class _EpgFixture(unittest.TestCase):
 
 
 class ImportCancelTests(_EpgFixture):
-    """The delete inside `import_source` is the line the cancel story turns on."""
+    """A cancel during `import_source` leaves each channel its old listings or its new ones."""
 
-    def test_cancel_before_the_delete_keeps_the_previous_epg(self):
+    def test_cancel_before_the_import_keeps_the_previous_epg(self):
         self._seed_old_epg()
         ev = threading.Event()
         ev.set()
@@ -208,38 +208,53 @@ class ImportCancelTests(_EpgFixture):
 
         db.session.rollback()
         self.assertEqual(len(self._epg_titles()), 3,
-                          'stopping before the delete must leave the old guide intact')
+                          'stopping before anything is written must leave the old guide intact')
         self.assertIn('its previous listings were kept', str(caught.exception))
 
-    def test_cancel_inside_the_batch_loop_salvages_what_was_parsed(self):
-        # Fired from the progress checkpoint, which the import loop reaches every 500
-        # entries - so the cancel lands after the delete has already committed.
+    def _cancel_at_first_checkpoint(self, xml):
+        """Import `xml` with the cancel arriving at the progress checkpoint the import loop
+        reaches every 500 entries, so partway through the listings. Returns the reason."""
         ev = threading.Event()
         import app.accounts as accounts_mod
         real_set_progress = accounts_mod._set_sync_progress
 
-        def _cancel_at_first_epg_checkpoint(account_id, phase, done, total):
+        def _cancel(account_id, phase, done, total):
             real_set_progress(account_id, phase, done, total)
             if phase == 'epg':
                 ev.set()
 
-        xml = _many_programs(1, 1400)
-        with mock.patch.object(accounts_mod, '_set_sync_progress',
-                               side_effect=_cancel_at_first_epg_checkpoint):
+        with mock.patch.object(accounts_mod, '_set_sync_progress', side_effect=_cancel), \
+                mock.patch.object(accounts_mod, 'SWAP_ROWS', 100):
             with self.assertRaises(SyncCancelled) as caught:
                 import_source(make_epg_source(self.account), xml, epg_days=3,
                               cfg={'sync': {'epg_collapse_threshold_percent': 0}},
                               stop_event=ev)
-
         db.session.expire_all()
-        stored = EPGEntry.query.filter_by(provider_channel_id=pc(self.channel)).count()
-        self.assertGreater(stored, 0, 'entries parsed before the cancel must be kept')
-        self.assertLess(stored, 1400, 'the import must actually have stopped early')
-        # The reason names the count, and the count must match what is really on disk -
-        # `synced` counts rows appended to the pending batch, so a cancel that did not
-        # salvage the buffer would report entries that were never inserted.
-        self.assertIn(f'only the {stored} entries', str(caught.exception))
-        self.assertIn('cleared', str(caught.exception))
+        return str(caught.exception)
+
+    def test_cancel_partway_keeps_the_guide_of_a_channel_it_had_not_reached(self):
+        """The import replaces a channel's listings once it has read them all, so a cancel
+        leaves the rest as they were (dev/changelog/2284)."""
+        self._seed_old_epg()
+        reason = self._cancel_at_first_checkpoint(_many_programs(1, 1400))
+        self.assertEqual(self._epg_titles(), {'Old 0', 'Old 1', 'Old 2'})
+        self.assertIn('had written 0 new entries', reason)
+
+    def test_cancel_partway_keeps_what_was_written_and_counts_it(self):
+        self._seed_old_epg()
+        other = Channel(account_id=self.account.id, stream_id=2, name='Ch2',
+                        stream_url='http://provider.test/stream2.ts', epg_channel_id='ch2.test')
+        db.session.add(other)
+        db.session.commit()
+        # ch2's 400 come first and are all read by the checkpoint; ch1's are not.
+        xml = _xmltv([('ch2.test', 60 + i * 5, 5) for i in range(400)]
+                     + [('ch1.test', 60 + i * 5, 5) for i in range(800)])
+        reason = self._cancel_at_first_checkpoint(xml)
+        self.assertEqual(self._epg_titles(), {'Old 0', 'Old 1', 'Old 2'})
+        stored = EPGEntry.query.filter_by(provider_channel_id=pc(other)).count()
+        self.assertEqual(stored, 400)
+        self.assertIn(f'had written {stored} new entries', reason)
+        self.assertIn('keep the listings they had', reason)
 
     def test_unset_stop_event_imports_normally(self):
         self._seed_old_epg()
@@ -368,15 +383,16 @@ class DoSyncCancelTests(unittest.TestCase):
         return (AccountSyncLog.query.filter_by(account_id=self.account_id)
                 .order_by(AccountSyncLog.id.desc()).first())
 
-    def _sync_cancelling_in(self, phase, playlist, xml):
-        """Run a real sync, setting its stop event from the first checkpoint of `phase`."""
+    def _sync_cancelling_in(self, phase, playlist, xml, after=1):
+        """Run a real sync, setting its stop event from the first checkpoint of `phase` past
+        `after`."""
         ev = threading.Event()
         import app.accounts as accounts_mod
         real_set_progress = accounts_mod._set_sync_progress
 
         def _cancel_in_phase(account_id, phase_name, done, total):
             real_set_progress(account_id, phase_name, done, total)
-            if phase_name == phase and done > 1:
+            if phase_name == phase and done > after:
                 ev.set()
 
         with mock.patch('app.accounts.requests.get',
@@ -398,14 +414,16 @@ class DoSyncCancelTests(unittest.TestCase):
         self.assertEqual(Channel.query.filter_by(account_id=self.account_id).count(), 0)
 
     def test_cancel_during_epg_import_finishes_cancelled_and_names_the_partial_guide(self):
-        self._sync_cancelling_in('epg', _playlist(1), _many_programs(1, 1400))
+        # Three channels, so some are written before the cancel and some are not.
+        self._sync_cancelling_in('epg', _playlist(3), _many_programs(3, 1400), after=3000)
 
         log_row = self._latest_log()
         self.assertEqual(log_row.status, 'CANCELLED',
                           'a cancel inside the EPG phase must not report SUCCESS')
-        self.assertIn('entries imported before the cancel', log_row.error_message)
+        self.assertIn('new entries before the cancel', log_row.error_message)
+        self.assertNotIn('had written 0 new', log_row.error_message)
         # The channel phase committed before the EPG phase started, so those rows stay.
-        self.assertEqual(Channel.query.filter_by(account_id=self.account_id).count(), 1)
+        self.assertEqual(Channel.query.filter_by(account_id=self.account_id).count(), 3)
 
     def test_cancel_skips_the_search_index_rebuild(self):
         # A rebuild would answer a cancellation with seconds of held write lock; the

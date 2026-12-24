@@ -435,6 +435,10 @@ CHANNEL_EPG_SOURCE_CHANGED = 'CHANNEL_EPG_SOURCE_CHANGED'
 # latest one per source to say a key is waiting for that source's next refresh
 # (dev/changelog/1102).
 CHANNEL_EPG_KEY_CHANGED = 'CHANNEL_EPG_KEY_CHANGED'
+# The user moved one source's listings for this channel earlier or later, or stopped
+# (EpgChannelOffset, written only by app/epg_sources.py::set_channel_offset). extra_data
+# carries source_id, minutes and previous (dev/changelog/2289).
+CHANNEL_EPG_OFFSET_CHANGED = 'CHANNEL_EPG_OFFSET_CHANGED'
 # The user set or cleared this channel's EPG source override
 # (ProviderChannel.epg_source_override_id, written only by app/epg_sources.py::set_source_override). extra_data carries source_id and
 # previous; detail says where the guide comes from after it (dev/changelog/1107).
@@ -706,6 +710,7 @@ EVENT_LABELS = {
     CHANNEL_EPG_SOURCE_CHANGED: 'Guide source changed',
     CHANNEL_EPG_KEY_CHANGED: 'Guide id changed',
     CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED: 'Guide source chosen by hand',
+    CHANNEL_EPG_OFFSET_CHANGED: 'Guide times moved by hand',
     CHANNEL_EPG_FILL_CHANGED: 'Guide continued from another source',
     CHANNEL_REPLACED: 'One channel took another\'s place',
     CHANNEL_HEALTH_HISTORY_CARRIED: 'Health history carried over',
@@ -4181,7 +4186,7 @@ EPG_SOURCE_KINDS = (EPG_SOURCE_PROVIDER, EPG_SOURCE_URL)
 EPG_STATUS_OK        = 'OK'
 EPG_STATUS_FAILED    = 'FAILED'      # the fetch raised; old rows kept
 EPG_STATUS_REFUSED   = 'REFUSED'     # the collapse guard refused; old rows kept
-EPG_STATUS_TRUNCATED = 'TRUNCATED'   # the parse stopped after the delete
+EPG_STATUS_TRUNCATED = 'TRUNCATED'   # the parse stopped partway; the rest is missing
 
 EPG_KEY_ORIGIN_MANUAL     = 'manual'
 EPG_KEY_ORIGIN_NAME_MATCH = 'name_match'
@@ -4394,6 +4399,26 @@ class EpgChannelKey(db.Model):
     )
 
 
+class EpgChannelOffset(db.Model):
+    """How many minutes later one source's listings for one channel are moved, below zero for
+    earlier (dev/changelog/2289): the user's answer to a source whose times are wrong for it.
+    No sync or refresh writes it, and the one writer is epg_sources.set_channel_offset(). The
+    stored listings are already moved, by the import and by that writer, so no reader ever
+    adds it. A row is there only while the offset is not zero."""
+    __tablename__ = 'epg_channel_offsets'
+
+    id         = db.Column(db.Integer, primary_key=True)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
+    source_id  = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
+    minutes    = db.Column(db.Integer, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint('provider_channel_id', 'source_id', name='uq_epg_channel_offset'),
+    )
+
+
 #: Refreshes kept per source for the scorecard's reliability numbers.
 EPG_REFRESH_HISTORY_LIMIT = 50
 
@@ -4429,7 +4454,7 @@ class EpgSourceAgreement(db.Model):
     provider_channel_id = db.Column(db.Integer, nullable=False)
     source_id       = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
     other_source_id = db.Column(db.Integer, db.ForeignKey('epg_sources.id'), nullable=False)
-    verdict         = db.Column(db.String(16), nullable=False)   # epg_sources.CMP_*
+    verdict         = db.Column(db.String(16), nullable=False)   # epg_sources.CMP_* or epg_scorecard.AGREE_OFFSET
     compared        = db.Column(db.Integer, nullable=False, default=0)
     paired          = db.Column(db.Integer, nullable=False, default=0)
     checked_at      = db.Column(db.DateTime, nullable=False)
@@ -4441,17 +4466,18 @@ class EpgSourceAgreement(db.Model):
 
 
 # What the resolver decided for a source after a channel's first one (DESIGN-epg-sources.md
-# §14.5, dev/changelog/1722). Every branch over an outcome names all seven.
+# §14.5, dev/changelog/1722). Every branch over an outcome names all eight.
 EPG_STRETCH_FILLS            = 'fills'             # continues the guide past the stretch before it
 EPG_STRETCH_NOTHING_PAST_END = 'nothing_past_end'  # lists nothing starting after the guide ends
 EPG_STRETCH_UNRELATED        = 'unrelated'         # its listings are not the earlier source's schedule
+EPG_STRETCH_OFFSET           = 'offset'            # the earlier source's schedule, all of it earlier or later
 EPG_STRETCH_NO_OVERLAP       = 'no_overlap'        # too little listed by both to judge
 EPG_STRETCH_NO_SCHEDULE      = 'no_schedule'       # one program all day, behind a real schedule
 EPG_STRETCH_WAITING          = 'waiting'           # covers the channel; its listings are not here yet
 EPG_STRETCH_SHARED_ID        = 'shared_id'         # the channel reads an id unrelated channels share
 EPG_STRETCH_OUTCOMES = (EPG_STRETCH_FILLS, EPG_STRETCH_NOTHING_PAST_END, EPG_STRETCH_UNRELATED,
                         EPG_STRETCH_NO_OVERLAP, EPG_STRETCH_NO_SCHEDULE, EPG_STRETCH_WAITING,
-                        EPG_STRETCH_SHARED_ID)
+                        EPG_STRETCH_SHARED_ID, EPG_STRETCH_OFFSET)
 
 
 class EpgChannelStretch(db.Model):

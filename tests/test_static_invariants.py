@@ -1881,6 +1881,35 @@ class EpgKeyWriteBypassTests(unittest.TestCase):
             'not that column:\n' + '\n'.join(offenders))
 
 
+class EpgOffsetWriteBypassTests(unittest.TestCase):
+    """A channel's time offset in a source is written by `epg_sources.set_channel_offset()`
+    and nothing else (dev/changelog/2289). The stored listings are already moved by it, so a
+    second writer that set the row alone would leave every listing held at the old times
+    until the next import, with no CHANNEL_EPG_OFFSET_CHANGED event saying why they then
+    moved. A merge re-points a row and a teardown deletes one; neither is a new answer.
+    app/ only. Escape hatch: `# epg-offset-write-ok: <reason>`."""
+
+    _MARKER = 'epg-offset-write-ok'
+    _PATTERN = re.compile(r'\bEpgChannelOffset\s*\(|\b(?:update|insert)\(\s*EpgChannelOffset\b')
+
+    def test_the_offset_has_one_writer(self):
+        offenders = []
+        for path in _walk(APP_DIR, '.py'):
+            text = _read(path)
+            raw_lines = text.splitlines()
+            code_lines = _mask_comments_and_strings(text).splitlines()
+            for i, line in enumerate(code_lines):
+                if (not self._PATTERN.search(line) or line.lstrip().startswith('class ')
+                        or _marked_at(raw_lines, i, self._MARKER)):
+                    continue
+                enclosing = ConfigReadBypassTests._enclosing_def(code_lines, i)
+                if (_rel(path), enclosing) != ('app/epg_sources.py', 'set_channel_offset'):
+                    offenders.append(f'{_rel(path)}:{i + 1}: {raw_lines[i].strip()}')
+        self.assertEqual(offenders, [], 'set an offset through epg_sources.set_channel_offset(), '
+                                        'which moves the listings already held:\n'
+                                        + '\n'.join(offenders))
+
+
 class LoginHostWriteBypassTests(unittest.TestCase):
     """A login's own host list (`login_hosts`, DESIGN-account-providers.md §14.3,
     dev/changelog/1778) is written by `app/account_links.py` and by nothing else: no

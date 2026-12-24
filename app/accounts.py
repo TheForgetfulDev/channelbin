@@ -20,6 +20,7 @@ import traceback
 import zlib
 import defusedxml.ElementTree as ET
 from defusedxml.common import DefusedXmlException
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from typing import NamedTuple
@@ -51,17 +52,19 @@ from .database import (
 )
 from .db_utils import chunked, current_wal_size_bytes, retry_on_locked
 from .epg_sources import (
+    channel_offsets,
     DISTINCT_TITLE_CAP, EXPIRY_PASSED, EXPIRY_SOON, UPCOMING_TITLES, Coverage, DirectoryRow,
     key_answers,
     IgnoredId, account_pc_ids, lineup_only_pc_ids, apply_winners, lead_row_ids, case_sensitive_matching, demote_others, ignores,
     load_units, settle_owed_guides, unit_candidates, unit_key,
     directory_coverage, drop_alternates, expiry_state, owner_label,
-    ensure_provider_source, file_id_for, held_coverage, holding_rows, make_room_for_first,
-    norm_key, pick_listed_id, place_stretches, promote,
+    ensure_provider_source, file_id_for, held_coverage, holding_rows, make_room_rows, start_guides_now,
+    norm_key, of_source, pick_listed_id, place_stretches, promote,
     retire_expired_listings,
     provider_xmltv_url, prune_refresh_history, refresh_source_counts, resolve_row,
     sources_refreshed_by_sync,
-    subscriber_ids, subscriptions_for, sources_without_directory, write_directory,
+    subscriber_ids, subscriptions_for, sources_without_directory, take_write_lock,
+    unrefreshed_sources_in_use, write_directory,
 )
 from .fmt_utils import fmt_bytes, plural
 from .tz_utils import (format_local, full_date_label, get_display_tz, is_24h, parse_epoch_utc,
@@ -3447,7 +3450,7 @@ def _refresh_source(source: EpgSource, timeout: int, epg_days: int, cfg: dict | 
     PARTIAL instead of plain SUCCESS with a silently-stale guide (DESIGN-sync-resilience.md
     §2). 'import refused:' means the collapse guard (§4) refused the import -
     force_epg_resync bypasses that guard for this one call - and 'import truncated:' means
-    the payload stopped parsing after the delete had committed. Every prefix this returns
+    the payload stopped parsing partway and what came before the break was imported. Every prefix this returns
     must have an entry in EPG_DEGRADATION_ALERT_TYPES. The source's own alerts and status
     are written before this returns.
     """
@@ -3918,6 +3921,256 @@ class _ImportResult(NamedTuple):
     guided_before: int = 0
 
 
+class _ListingSwap:
+    """Writes one import's listings a group of channels at a time: a channel's new listings
+    go in and its old ones in the window go out in one transaction, so a guide read while
+    the import runs shows the old schedule or the new one, never none and never both
+    (dev/changelog/2284). The import used to delete the source's whole window first, which left
+    a large guide's channels empty for minutes.
+
+    Programs are held until every one the scan pass counted for their file id has been
+    read, which in a file grouped by channel (every one on prod) is one id's at a time. A
+    file sorted by time would hold all of it, so past SWAP_MAX_HELD_PROGRAMS the longest
+    held ids are written with what they have and the rest of their programs are added as
+    they come: those channels are short while the import runs, never doubled.
+
+    A channel whose guide moves to this source (`arriving`) moves in the transaction that
+    writes its listings, never before: moved first, it had nothing until the file reached it,
+    and for good after a cancel.
+
+    New rows are inserted before anything is deleted: a deleted top id would be given out
+    again, and the search index tells whether it is current by the highest id."""
+
+    def __init__(self, source_id: int, window_start: datetime, winners: dict, new_ends: dict,
+                 feed_map: dict, expected: dict, window_end: datetime, offsets: dict,
+                 arriving: dict | None = None, names: dict | None = None,
+                 reasons: dict | None = None):
+        # {channel id: (its first source until now, this one)}; one goes as it is moved.
+        self.arriving = dict(arriving or {})
+        self.names, self.reasons = names or {}, reasons or {}
+        self.window_end = window_end
+        # {channel id: how much later a person moved this source's listings for it}. An id
+        # such a channel reads is read past both ends of the window by the furthest move, and
+        # each channel's own times are what decide (_rows_of()).
+        self.offsets = {cid: timedelta(minutes=m) for cid, m in offsets.items()}
+        self.moved_fids = {fid for fid, ids in feed_map.items()
+                           if any(cid in self.offsets for cid in ids)}
+        self.reach_back = max([timedelta(0), *self.offsets.values()])
+        self.reach_on = max([timedelta(0), *(-d for d in self.offsets.values())])
+        self.source_id, self.window_start = source_id, window_start
+        self.winners, self.new_ends = winners, new_ends
+        self.feed_map, self.expected = feed_map, expected
+        self.synced = 0       # rows written to epg_entries
+        self.moved_ids = 0    # channels whose ended listings were another id's
+        self._held: dict[str, list] = {}
+        self._held_programs = 0
+        self._read: dict[str, int] = {}
+        self._begun: set[str] = set()     # ids whose channels' old listings are gone
+        self._ready: list = []            # [(channel id, programs, first write)]
+        self._ready_rows = 0
+
+    def _targets(self, fid: str) -> list[int]:
+        return [cid for cid in self.feed_map.get(fid, ()) if self.winners.get(cid) is not None]
+
+    def clear_unlisted(self) -> None:
+        """Delete the source's window for every channel the file gives nothing to: one it no
+        longer lists, a hidden one, one with no source left."""
+        written = {cid for fid in self.feed_map if self.expected.get(fid)
+                   for cid in self._targets(fid)}
+        for model in (EPGEntry, EpgAlternateEntry):
+            gone = sorted({cid for (cid,) in db.session.query(model.provider_channel_id).filter(
+                model.source_id == self.source_id,
+                model.stop_time >= self.window_start).distinct()} - written)
+            ids = sorted(row_id for chunk in chunked(gone, SWAP_CLEAR_CHANNELS)
+                         for (row_id,) in db.session.query(model.id).filter(
+                             of_source(model, self.source_id),
+                             model.provider_channel_id.in_(chunk),
+                             model.stop_time >= self.window_start))
+            db.session.rollback()     # no read transaction held open across the deletes
+            for run in _id_runs(ids):
+                self._clear_run_and_commit(model, run)
+
+    @retry_on_locked()
+    def _clear_run_and_commit(self, model, ids) -> None:
+        db.session.execute(sa_delete(model).where(
+            model.id.in_(ids), (model.source_id + 0) == self.source_id,
+            model.stop_time >= self.window_start).execution_options(synchronize_session=False))
+        db.session.commit()
+
+    def add(self, fid: str, program: dict) -> None:
+        self._held.setdefault(fid, []).append(program)
+        self._held_programs += 1
+        self._read[fid] = self._read.get(fid, 0) + 1
+        # The scan pass counted the plain window, so an id read past it is held to the end.
+        if fid not in self.moved_fids and self._read[fid] >= self.expected.get(fid, 0):
+            self._release(fid)
+            if self._ready_rows >= SWAP_ROWS:
+                self._write_ready()
+        elif self._held_programs > SWAP_MAX_HELD_PROGRAMS:
+            for other in sorted(self._held, key=lambda f: -len(self._held[f])):
+                self._release(other)
+                if self._held_programs <= SWAP_MAX_HELD_PROGRAMS // 2:
+                    break
+            self._write_ready()
+
+    def finish(self) -> None:
+        """Write what is still held, then move the channels that were to come to this source
+        and that the file gave nothing."""
+        for fid in list(self._held):
+            self._release(fid)
+        self._write_ready()
+        for ids in chunked(list(self.arriving), SWAP_CLEAR_CHANNELS):
+            self._move_and_commit(ids)
+            for cid in ids:
+                del self.arriving[cid]
+
+    @retry_on_locked()
+    def _move_and_commit(self, ids) -> None:
+        start_guides_now({cid: self.arriving[cid] for cid in ids}, self.source_id, self.names,
+                         self.reasons)
+        db.session.commit()
+
+    def _release(self, fid: str) -> None:
+        programs = self._held.pop(fid)
+        self._held_programs -= len(programs)
+        first = fid not in self._begun
+        self._begun.add(fid)
+        for cid in self._targets(fid):
+            self._ready.append((cid, programs, first))
+            self._ready_rows += len(programs)
+
+    def _write_ready(self) -> None:
+        ready, self._ready, self._ready_rows = self._ready, [], 0
+        group, rows = [], 0
+        for item in ready:
+            group.append(item)
+            rows += len(item[1])
+            if rows >= SWAP_ROWS:
+                self._write_group(group)
+                group, rows = [], 0
+        if group:
+            self._write_group(group)
+
+    def window_of(self, fid: str) -> tuple[datetime, datetime]:
+        """The hours of the file read for one id."""
+        if fid not in self.moved_fids:
+            return self.window_start, self.window_end
+        return self.window_start - self.reach_back, self.window_end + self.reach_on
+
+    def _rows_of(self, cid: int, programs) -> list:
+        """One channel's programs at the times it lists them, inside the window."""
+        by = self.offsets.get(cid, timedelta(0))
+        return [{'provider_channel_id': cid, 'source_id': self.source_id, **p,
+                 'start_time': p['start_time'] + by, 'stop_time': p['stop_time'] + by}
+                for p in programs if p['stop_time'] + by >= self.window_start
+                and p['start_time'] + by <= self.window_end]
+
+    def _write_group(self, group) -> None:
+        moved, synced = self._swap_and_commit(group)
+        self.moved_ids += moved
+        self.synced += synced
+        for cid, _programs, _first in group:
+            self.arriving.pop(cid, None)
+
+    @retry_on_locked()
+    def _swap_and_commit(self, group) -> tuple[int, int]:
+        """One group's new listings in, its old ones out. Returns (the channels found reading
+        another schedule than before, the listings written to the guide)."""
+        group = [(cid, self._rows_of(cid, programs), is_first)
+                 for cid, programs, is_first in group]
+        synced = 0
+        take_write_lock()
+        first = [cid for cid, _programs, is_first in group if is_first]
+        old = {model: self._old_window(model, first) for model in (EPGEntry, EpgAlternateEntry)}
+        for model, wanted in ((EPGEntry, True), (EpgAlternateEntry, False)):
+            rows = [row for cid, its_rows, _first in group
+                    if (self.winners[cid] == self.source_id) is wanted for row in its_rows]
+            if rows:
+                db.session.bulk_insert_mappings(model, rows)
+            synced += len(rows) if wanted else 0
+        moved = [cid for cid, its_rows, is_first in group if is_first and reads_another_schedule(
+            [(start, title) for held in old.values() for _id, start, title in held.get(cid, ())],
+            [(row['start_time'], row['title']) for row in its_rows])]
+        for model, held in old.items():
+            for ids in chunked([row[0] for rows in held.values() for row in rows], 500):
+                db.session.execute(sa_delete(model).where(model.id.in_(ids))
+                                   .execution_options(synchronize_session=False))
+            if moved:
+                db.session.execute(sa_delete(model).where(
+                    of_source(model, self.source_id), model.provider_channel_id.in_(moved),
+                    model.stop_time < self.window_start)
+                    .execution_options(synchronize_session=False))
+        coming = {cid: self.arriving[cid] for cid in first if cid in self.arriving}
+        if coming:
+            start_guides_now(coming, self.source_id, self.names, self.reasons)
+        # A moved channel is read past the end the scan pass measured, so its rows say too.
+        make_room_rows(self.source_id, {
+            cid: max([self.new_ends[cid], *(row['stop_time'] for row in its_rows)])
+            for cid, its_rows, _first in group if cid in self.new_ends and cid not in coming})
+        db.session.commit()
+        return len(moved), synced
+
+    def _old_window(self, model, channel_ids) -> dict[int, list]:
+        """{channel id: [(row id, start, title)]} the source holds in the window now."""
+        out: dict[int, list] = {}
+        for chunk in chunked(channel_ids, 500):
+            for row_id, cid, start, title in db.session.query(
+                    model.id, model.provider_channel_id, model.start_time, model.title).filter(
+                    of_source(model, self.source_id), model.provider_channel_id.in_(chunk),
+                    model.stop_time >= self.window_start):
+                out.setdefault(cid, []).append((row_id, start, title))
+        return out
+
+
+#: Fewer listings than this in the hours two refreshes share say nothing about whether a
+#: channel still reads the same schedule.
+SAME_SCHEDULE_MIN_JUDGED = 4
+#: The share of them that must be listed again, same start and title. Between two saves of
+#: prod's guide 94 to 98% of channels keep nine tenths or more and 0.5 to 3.3% keep under one
+#: tenth, those reading another id of the file (dev/changelog/2285).
+SAME_SCHEDULE_MIN_SHARE = 0.25
+
+
+def _id_runs(ids: list) -> list[list]:
+    """Sorted row ids in pieces to delete one transaction each: no more than
+    EPG_IMPORT_DELETE_ID_SPAN rows, and near one another unless they are few, since what a
+    delete costs is the table pages it touches."""
+    runs, run = [], []
+    for row_id in ids:
+        if run and (len(run) >= EPG_IMPORT_DELETE_ID_SPAN
+                    or (row_id - run[0] >= EPG_IMPORT_DELETE_ID_SPAN
+                        and len(run) >= SWAP_SCATTERED_ROWS)):
+            runs.append(run)
+            run = []
+        run.append(row_id)
+    return runs + ([run] if run else [])
+
+
+def reads_another_schedule(old, new) -> bool:
+    """Whether a channel's listings from one source changed to another channel's schedule
+    between two refreshes, `old` and `new` being [(start, title)] in the window. A provider
+    channel can be keyed on several ids of a file, and when the one it reads changes, its
+    ended listings are the other id's: BBC's evening stayed on ABC News
+    (dev/changelog/2285). Judged by the listings, since no table says which id wrote a
+    row. Pure."""
+    if not old or not new:
+        return False
+    lo = max(min(old)[0], min(new)[0])
+    hi = min(max(s for s, _t in old), max(s for s, _t in new))
+    judged = {x for x in old if lo <= x[0] <= hi}
+    if len(judged) < SAME_SCHEDULE_MIN_JUDGED:
+        return False
+    need = SAME_SCHEDULE_MIN_SHARE * len(judged)
+    if len(judged & set(new)) >= need:
+        return False
+    # The same programs all moved by one amount is a source that corrected its clock.
+    at: dict[str, list] = {}
+    for start, title in set(new):
+        at.setdefault(title, []).append(start)
+    gaps = Counter(there - start for start, title in judged for there in at.get(title, ()))
+    return max(gaps.values(), default=0) < need
+
+
 def import_source(source: EpgSource, xml_bytes: bytes, epg_days: int,
                   case_sensitive: bool = False, cfg: dict | None = None,
                   force_epg_resync: bool = False,
@@ -3929,10 +4182,9 @@ def import_source(source: EpgSource, xml_bytes: bytes, epg_days: int,
 
     Returns (entries_imported, degradation_reason), None = healthy. A reason starting
     'import refused:' means the collapse guard (DESIGN-sync-resilience.md §4) skipped the
-    delete and import entirely, keeping the source's listings in both tables untouched;
-    force_epg_resync bypasses the guard. One starting 'import truncated:' means the delete
-    had already committed when the payload stopped parsing, so the source holds only what
-    was imported. The two need opposite wording in front of the user (dev/changelog/719).
+    import entirely, keeping the source's listings in both tables untouched;
+    force_epg_resync bypasses the guard. One starting 'import truncated:' means the
+    payload stopped parsing partway, so the source holds only what came before the break. The two need opposite wording in front of the user (dev/changelog/719).
 
     Accepts gzipped XMLTV, decompressed here so the Xtream dump path gets it too and the
     scan pass reads the same bytes the import loop does.
@@ -4162,10 +4414,10 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
             and c.lead_channel_id is not None]
     guided_before = sum(1 for c in channels if not c.hidden and c.epg_source_id is not None)
 
-    # A change of winner is a move between the two tables, never a re-fetch (§5.4). Done
-    # before the delete and the inserts, so a cancel partway through the inserts leaves no
-    # channel with two sources' listings in epg_entries at once. A channel that lost its
-    # last source keeps what it has: this source's in-window rows go in the delete below.
+    # A change of winner is a move between the two tables, never a re-fetch (§5.4). One to
+    # another source is made before the new listings are written, so a cancel partway leaves
+    # no channel with two sources' listings in epg_entries at once. A channel that lost its
+    # last source keeps what it has: this source's in-window rows go in clear_unlisted().
     touched_sources = {source_id}
     by_new: dict[int, list[int]] = {}
     for ch_id, (old, new) in changes.items():
@@ -4173,7 +4425,9 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
             continue
         if old is not None:
             touched_sources.add(old)
-        by_new.setdefault(new, []).append(ch_id)
+        # One that comes to this source is moved as its listings are written (_ListingSwap).
+        if new != source_id:
+            by_new.setdefault(new, []).append(ch_id)
     # Out before in: the old first source's rows and those of the sources that continued
     # its guide (§14) leave epg_entries before the new first source's arrive, so a restart
     # between the two leaves a short guide, never two sources' programs side by side.
@@ -4181,51 +4435,33 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
         demote_others(ids, sid)
         promote(ids, sid)
         touched_sources.add(sid)
-    if changes:
-        names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(
-            EpgSource.id.in_({s for pair in changes.values() for s in pair if s})))
-        apply_winners(changes, names, reasons)
+    names = dict(db.session.query(EpgSource.id, EpgSource.name).filter(
+        EpgSource.id.in_({s for pair in changes.values() for s in pair if s}))) if changes else {}
+    arriving = {cid: pair for cid, pair in changes.items() if pair[1] == source_id}
+    leaving = {cid: pair for cid, pair in changes.items() if cid not in arriving}
+    if leaving:
+        apply_winners(leaving, names, reasons)
 
-    # Where this source starts a guide other sources continue (§14), their listings inside
-    # the stretch the new file reaches go back to the alternates before a row is written,
-    # so the hours the file grew by never show two sources' programs while the import runs.
+    # Where the new file ends for each channel this source starts the guide of: another
+    # source continuing that guide (§14) gives up the hours before it, in the same
+    # transaction as the channel's new listings.
+    offsets = {cid: m for (cid, _sid), m in channel_offsets([source_id]).items()}
     new_ends = {}
-    file_ends = {r.xml_id: r.horizon_until for r in (count.directory or [])
-                 if r.horizon_until is not None}
+    per_id = {r.xml_id: r for r in (count.directory or [])}
     for fid, ids in feed_map.items():
-        if fid in file_ends:
-            new_ends.update((cid, file_ends[fid]) for cid in ids
-                            if winners.get(cid) == source_id)
-    if new_ends:
-        make_room_for_first(source_id, new_ends)
+        if fid in per_id and per_id[fid].horizon_until is not None:
+            new_ends.update(
+                (cid, per_id[fid].horizon_until + timedelta(minutes=offsets.get(cid, 0)))
+                for cid in ids if winners.get(cid) == source_id)
     placeable = [c.id for c in channels if not c.hidden]
 
-    # Delete scope = this source's rows in the window, both tables (§8.2). No channel join:
-    # a channel hidden since the last refresh has its rows cleared by the same statement.
-    for model in (EPGEntry, EpgAlternateEntry):
-        _delete_source_window(model, source_id, window_start)
+    writer = _ListingSwap(source_id, window_start, winners, new_ends, feed_map,
+                          {fid: per_id[fid].entry_count for fid in feed_map if fid in per_id},
+                          window_end, offsets, arriving, names, reasons)
 
-    @retry_on_locked()
-    def _save_epg_batch_and_commit(active_rows, alternate_rows):
-        if active_rows:
-            db.session.bulk_insert_mappings(EPGEntry, active_rows)
-        if alternate_rows:
-            db.session.bulk_insert_mappings(EpgAlternateEntry, alternate_rows)
-        db.session.commit()
-
-    synced = 0
     handled = 0
     last_checkpoint = 0
-    active_batch: list = []
-    alternate_batch: list = []
-    batch_size = 2000
     truncated_reason: str | None = None
-
-    def _flush():
-        nonlocal active_batch, alternate_batch
-        if active_batch or alternate_batch:
-            _save_epg_batch_and_commit(active_batch, alternate_batch)
-            active_batch, alternate_batch = [], []
 
     try:
         # start+end events so a <programme>'s children are not cleared before its own end
@@ -4243,7 +4479,8 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
                 continue
             in_program = False
 
-            match = _match_program(elem, feed_map, window_start, window_end)
+            match = _match_program(elem, feed_map,
+                                   *writer.window_of(elem.get('channel', '')))
             if match is None:
                 elem.clear()
                 continue
@@ -4251,56 +4488,47 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
             title, description, sub_title, category, rating, is_live, is_new = \
                 _program_fields(elem)
 
-            for channel_id in channel_ids:
-                winner = winners.get(channel_id)
-                if winner is None:
-                    continue
-                row = {'provider_channel_id': channel_id, 'source_id': source_id, 'title': title,
-                       'description': description, 'sub_title': sub_title,
-                       'start_time': start_dt, 'stop_time': stop_dt,
-                       'category': category, 'rating': rating,
-                       'is_live': is_live, 'is_new': is_new}
-                if winner == source_id:
-                    active_batch.append(row)
-                    synced += 1
-                else:
-                    alternate_batch.append(row)
-                handled += 1
+            handled += len(channel_ids)
+            writer.add(elem.get('channel', ''), {
+                'title': title, 'description': description, 'sub_title': sub_title,
+                'start_time': start_dt, 'stop_time': stop_dt, 'category': category,
+                'rating': rating, 'is_live': is_live, 'is_new': is_new})
             elem.clear()
 
             if handled - last_checkpoint >= 500:
                 time.sleep(0)  # yield GIL so Flask request threads can run
                 if progress_id is not None:
-                    _set_sync_progress(progress_id, 'epg', synced, None)
+                    # Read, not written: a small file is all held until its end.
+                    _set_sync_progress(progress_id, 'epg', handled, None)
                 last_checkpoint = handled
                 if stop_event is not None and stop_event.is_set():
-                    # Salvage before stopping: `synced` counts rows appended to the batch,
-                    # so anything still buffered would be reported as imported without
-                    # ever having been inserted.
-                    _flush()
-                    # What did land is placed, so a cancel leaves one timeline (§14.4).
+                    # A channel whose programs had not all been read keeps the listings it
+                    # had. What did land is placed, so a cancel leaves one timeline (§14.4).
                     place_stretches(placeable, case_sensitive)
                     raise SyncCancelled(
-                        f'the import of EPG source "{source_name}" had already cleared its '
-                        f'previous listings, so it holds only the {synced} entries imported '
-                        'before the cancel, until its next successful refresh.')
+                        f'the import of EPG source "{source_name}" had written '
+                        f'{writer.synced} new entries before the cancel. Channels it had not '
+                        'reached keep the listings they had, until its next successful '
+                        'refresh.')
 
-            if len(active_batch) + len(alternate_batch) >= batch_size:
-                _flush()
-
-        _flush()
+        writer.finish()
 
     except (ET.ParseError, DefusedXmlException) as exc:
-        _flush()
+        writer.finish()
         detail = mask_creds_in_text(str(exc))
         log.warning('XMLTV parse error for EPG source %d (%s): %s - partial EPG imported',
                     source_id, source_name, detail)
-        # Not None, and deliberately not silent: the delete above has already committed,
-        # so the source now holds only what parsed (dev/changelog/719).
-        truncated_reason = (f'import truncated: the XMLTV feed stopped parsing after {synced} '
+        # Not None, and deliberately not silent: the scan pass broke at the same place, so
+        # a channel past the break is in no directory and its old listings were cleared
+        # (dev/changelog/719).
+        truncated_reason = (f'import truncated: the XMLTV feed stopped parsing after {writer.synced} '
                             f'entries were imported ({detail}). The source\'s old EPG data '
                             'had already been cleared, so the guide holds only those entries '
                             'until the next successful sync.')
+
+    # After the new listings, for the same reason a channel's old rows go after its new ones:
+    # row ids must only grow.
+    writer.clear_unlisted()
 
     # Alternates are kept only for channels with an active source (§4).
     orphaned = [ch for ch, (old, new) in changes.items() if new is None and old is not None]
@@ -4325,16 +4553,21 @@ def _import_source(source: EpgSource, xml_bytes: bytes, epg_days: int, case_sens
     _refresh_counts_and_commit()
 
     if progress_id is not None:
-        _set_sync_progress(progress_id, 'epg', synced, None)
-    log.info('Imported %d EPG entries from EPG source %d (%s)', synced, source_id, source_name)
-    return _ImportResult(synced, truncated_reason, lost, guided_before)
+        _set_sync_progress(progress_id, 'epg', handled, None)
+    log.info('Imported %d EPG entries from EPG source %d (%s)', writer.synced, source_id,
+             source_name)
+    if writer.moved_ids:
+        log.info('EPG source %d (%s): %d channel(s) now read a different schedule in it, so '
+                 'the ended listings of the old one were dropped', source_id, source_name,
+                 writer.moved_ids)
+    return _ImportResult(writer.synced, truncated_reason, lost, guided_before)
 
 
 def report_refresh_interrupted(source_id: int) -> None:
     """The outcome a refresh never got to write because the service restarted under it,
     written by the startup clear of `refresh_started_at` (scheduler). The import may have
-    committed its window delete and stopped partway through the inserts, so the source may
-    hold part of its file - the same state the parse-error path reports, under the same
+    replaced some channels' listings and not others', so the source may
+    hold part of its new file - the same state the parse-error path reports, under the same
     status and alert, worded for what is known: it MAY be short, since a restart during the
     fetch lost nothing (dev/docs/BUGS.md 2026-10-26). The next successful refresh clears
     both, as it clears any truncation."""
@@ -4547,7 +4780,8 @@ def _delete_ended_listings(model, cutoff: datetime) -> int:
             return total
 
 
-#: Ids an import's window delete covers per transaction. One transaction for a whole source
+#: Ids one transaction covers when a source's listings are deleted: all of them
+#: (_delete_source_window()), or those of the channels a file dropped (_id_runs()). One transaction for a whole source
 #: held the write lock long enough on prod to outlast retry_on_locked's five 10 s waits and
 #: fail a scheduler pass (dev/docs/BUGS.md 2026-11-20 @ 06:44 PM). Measured on a copy of that
 #: database on the dev box, 917,034 rows of one source: 38.2 s held in one transaction;
@@ -4556,6 +4790,14 @@ def _delete_ended_listings(model, cutoff: datetime) -> int:
 #: because index order scatters each chunk across table pages that the next chunk rewrites.
 #: A source's window is close to one contiguous id run, since each import writes it anew.
 EPG_IMPORT_DELETE_ID_SPAN = 5_000
+
+# How an import writes (_ListingSwap): listings per transaction, channels per statement and
+# scattered rows per transaction when clearing the ones the file dropped, and the programs
+# held in memory for a file not grouped by channel.
+SWAP_ROWS = 2_000
+SWAP_CLEAR_CHANNELS = 500
+SWAP_SCATTERED_ROWS = 500
+SWAP_MAX_HELD_PROGRAMS = 100_000
 
 
 def _delete_source_window(model, source_id: int, window_start: datetime) -> int:
@@ -4617,6 +4859,12 @@ def cleanup_old_epg_entries(app):
 
             if deleted or deleted_alt:
                 _recount_and_commit()
+        # A source that has never refreshed has no failed refresh to notice that its
+        # listings ran out, and may never get one with syncing off (dev/changelog/2286).
+        for source_id in unrefreshed_sources_in_use():
+            name = db.session.query(EpgSource.name).filter_by(id=source_id).scalar()
+            _report_ran_out(source_id, name, cfg)
+        if keep_days > 0:
             if deleted:
                 log.info('EPG cleanup: deleted %d entries older than %d day(s)', deleted,
                          keep_days)

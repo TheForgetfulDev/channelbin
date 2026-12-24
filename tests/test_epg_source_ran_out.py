@@ -26,7 +26,8 @@ from app.accounts import import_source, refresh_source  # noqa: E402
 from app.database import (Alert, Channel, ChannelEvent, EPGEntry, EpgAlternateEntry,  # noqa: E402
                           EpgSource, EpgSourceChannel, CHANNEL_EPG_SOURCE_CHANGED,
                           EPG_STATUS_FAILED)
-from app.epg_sources import retire_expired_listings, set_source_override  # noqa: E402
+from app.epg_sources import (reresolve_channels, retire_expired_listings,  # noqa: E402
+                             set_source_override)
 from tests.test_epg_source_priority import OTHER, _TwoSources  # noqa: E402
 from tests.test_epg_sources import CFG, REAL, _schedule, _xmltv  # noqa: E402
 
@@ -206,6 +207,52 @@ class RanOutTests(_RanOut):
                       _xmltv(_schedule('both.test', OTHER) + _schedule('ext.test', OTHER)
                              + _schedule('banner.test', OTHER)), epg_days=3, cfg=CFG)
         self.assertEqual(self._winner(self.both), self.src.id)
+
+
+class NeverRefreshedTests(_RanOut):
+    """The same, for a source that holds listings and has no directory: one migrated in, or
+    whose every refresh has failed (dev/changelog/2286)."""
+
+    def setUp(self):
+        super().setUp()
+        EpgSourceChannel.query.filter_by(source_id=self.src.id).delete()
+        db.session.commit()
+
+    def _cleanup(self):
+        from app.accounts import cleanup_old_epg_entries
+        with mock.patch('app.accounts.load_config', return_value={
+                'sync': {'epg_keep_days': 0, 'epg_coverage_lost_alert_percent': 10}}):
+            cleanup_old_epg_entries(self.t.app)
+        db.session.expire_all()
+
+    def test_a_failed_refresh_moves_the_channels_it_has_nothing_left_for(self):
+        self._days_pass(self.src)
+        self._failed_refresh(self.src, {'sync': {'epg_coverage_lost_alert_percent': 10}})
+        self.assertEqual(self._winner(self.both), self.ext.id)
+        self.assertEqual({t for _s, t in self._active(self.both)}, set(OTHER))
+        self.assertIsNone(self._winner(self.src_only))
+        self.assertIn('Src Only', self._alert(self.src).body)
+
+    def test_the_daily_cleanup_does_it_when_no_refresh_ever_comes(self):
+        self._days_pass(self.src)
+        self._cleanup()
+        self.assertEqual(self._winner(self.both), self.ext.id)
+        self.assertIsNone(self._winner(self.src_only))
+        self.assertIsNotNone(self._alert(self.src))
+
+    def test_listings_still_ahead_change_nothing(self):
+        self._failed_refresh(self.src)
+        self._cleanup()
+        self.assertEqual(self._winner(self.both), self.src.id)
+        self.assertEqual(self._winner(self.src_only), self.src.id)
+        self.assertIsNone(self._alert(self.src))
+
+    def test_a_resolve_does_not_choose_a_source_with_only_ended_listings(self):
+        self._days_pass(self.src)
+        reresolve_channels([pc(self.both), pc(self.src_only)], False)
+        db.session.expire_all()
+        self.assertEqual(self._winner(self.both), self.ext.id)
+        self.assertIsNone(self._winner(self.src_only))
 
 
 class RanOutPageTests(_RanOut):

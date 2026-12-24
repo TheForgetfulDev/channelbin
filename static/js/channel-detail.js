@@ -729,6 +729,85 @@
     });
   }
 
+  // Set time offset / Clear time offset (dev/changelog/2289). `minutes` is how much later the
+  // source's listings are moved, below zero for earlier.
+  function saveEpgOffset(sourceId, minutes) {
+    return jsonFetch(C.urls.epgOffset, {
+      method: 'POST', body: JSON.stringify({ source_id: sourceId, minutes }),
+    }).then(data => {
+      showToast(data.message);
+      if (data.changed) setTimeout(() => location.reload(), 1500);
+    });
+  }
+
+  function clearEpgOffset(el) {
+    el.disabled = true;
+    saveEpgOffset(Number(el.dataset.sourceId), 0).catch(e => {
+      el.disabled = false;
+      showToast(e.message || 'Could not clear the offset.', { type: 'error' });
+    });
+  }
+
+  function openEpgOffsetModal(el) {
+    const sourceId = Number(el.dataset.sourceId);
+    const body = document.createElement('div');
+    body.innerHTML =
+      `<p class="text-muted small">Moves every listing <strong>${escHtml(el.dataset.sourceName)}</strong> ` +
+      'gives this channel, for a source whose times are wrong here. It applies now to the listings ' +
+      'already held, and to every refresh after.</p>' +
+      '<div id="cd-off-hint"></div>' +
+      fieldRow({
+        label: 'Move listings',
+        control: '<select id="cd-off-dir" class="form-control" aria-label="Move listings"><option value="-1">Earlier</option><option value="1">Later</option></select>',
+      }) +
+      fieldRow({
+        label: 'Hours',
+        control: '<input type="number" id="cd-off-h" class="form-control" min="0" max="24" step="1" inputmode="numeric" aria-label="Hours">',
+      }) +
+      fieldRow({
+        label: 'Minutes',
+        control: '<input type="number" id="cd-off-m" class="form-control" min="0" max="59" step="1" inputmode="numeric" aria-label="Minutes">',
+      }) +
+      '<p class="text-muted small">Recordings you scheduled by hand keep their times. A recording made by an ' +
+      'auto-record rule moves with the guide the next time the rule runs, unless you edited it.</p>';
+    const hours = body.querySelector('#cd-off-h');
+    const mins = body.querySelector('#cd-off-m');
+    const dir = body.querySelector('#cd-off-dir');
+    const fill = (minutes) => {
+      hours.value = Math.floor(Math.abs(minutes) / 60);
+      mins.value = Math.abs(minutes) % 60;
+      dir.value = minutes > 0 ? '1' : '-1';
+    };
+    fill(Number(el.dataset.minutes) || 0);
+    // Pointed out, never set: which of the two guides is right is the person's to say.
+    jsonFetch(`${C.urls.epgOffset}?source_id=${sourceId}`).then(data => {
+      const s = data.suggestion;
+      if (!s) return;
+      const hint = body.querySelector('#cd-off-hint');
+      hint.innerHTML = `<p class="small">It runs the same schedule as <strong>${escHtml(s.against)}</strong>, ` +
+        `${escHtml(s.gap_words)}. If ${escHtml(s.against)} is right, the offset is ${escHtml(s.words)}. ` +
+        '<button type="button" class="btn btn-sm">Fill that in</button></p>';
+      hint.querySelector('button').addEventListener('click', () => fill(s.minutes));
+    }).catch(e => console.warn('Set time offset: no suggestion', e));
+
+    buildModal({
+      title: 'Set time offset',
+      body,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+          if (!hours.reportValidity() || !mins.reportValidity()) return false;
+          const minutes = (Number(hours.value) * 60 + Number(mins.value)) * Number(dir.value);
+          saveEpgOffset(sourceId, minutes || 0)
+            .then(close)
+            .catch(e => showToast(e.message || 'Could not save the offset.', { type: 'error' }));
+          return false;
+        } },
+      ],
+    });
+    hours.focus();
+  }
+
   function openEpgKeyModal(el) {
     const sourceId = Number(el.dataset.sourceId);
     const body = document.createElement('div');
@@ -1012,6 +1091,8 @@
       case 'epg-key-set': openEpgKeyModal(el); return;
       case 'epg-key-clear': clearEpgKey(el); return;
       case 'epg-override': setEpgOverride(el); return;
+      case 'epg-offset-set': openEpgOffsetModal(el); return;
+      case 'epg-offset-clear': clearEpgOffset(el); return;
       case 'delete-channel': deleteChannel(); return;
       case 'hide-channel': setHideOverride(el); return;
       case 'health-reset': rollbackHealth('reset'); return;

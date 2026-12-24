@@ -33,7 +33,7 @@ from app.database import (Channel, EPGEntry, EpgAlternateEntry, EpgSource,  # no
                           EpgSourceAgreement, EpgSourceChannel, EpgSourceRefresh,
                           EpgSourceSubscription, EPG_REFRESH_HISTORY_LIMIT, EPG_STATUS_FAILED,
                           EPG_STATUS_OK, EPG_STATUS_REFUSED)
-from app.epg_scorecard import (ChannelSource, account_scorecard, best_source,  # noqa: E402
+from app.epg_scorecard import (AGREE_OFFSET, ChannelSource, account_scorecard, best_source,  # noqa: E402
                                card_line, outvoted, reliability, run_check)
 from app.epg_sources import (CMP_IDENTICAL, CMP_MOSTLY, CMP_UNRELATED,  # noqa: E402
                              delete_url_source, last_local_day)
@@ -201,11 +201,20 @@ class RuleTests(unittest.TestCase):
                                     {1: 'A', 2: 'B'}, _day)
         self.assertEqual((best, reasons), (1, ["A is first in this account's order"]))
 
-    def test_doubles_then_reach_then_detail_then_order(self):
+    def test_a_source_running_an_hour_out_is_outvoted(self):
+        """Two that agree outvote one with every time wrong (dev/changelog/2287)."""
+        v = {(1, 2): AGREE_OFFSET, (1, 3): AGREE_OFFSET, (2, 3): CMP_IDENTICAL}
+        self.assertEqual(outvoted(v, [1, 2, 3]), {1})
+        self.assertEqual(outvoted({(1, 2): AGREE_OFFSET}, [1, 2]), set())
+
+    def test_doubles_then_detail_then_reach_then_order(self):
         names = {1: 'A', 2: 'B'}
         self.assertEqual(best_source([_cs(1, doubled=2), _cs(2)], {}, names, _day)[0], 2)
         longer = _cs(2, until=datetime(2026, 11, 29, 12))
+        # Detail decides before reach, and reach only between sources that describe alike.
         best, reasons = best_source([_cs(1, described=10), longer], {}, names, _day)
+        self.assertEqual((best, reasons), (1, ['A describes 100% of its listings, B 50%']))
+        best, reasons = best_source([_cs(1), longer], {}, names, _day)
         self.assertEqual((best, reasons), (2, ['B runs to 2026-11-29, A stops sooner']))
         best, reasons = best_source([_cs(1, described=2), _cs(2, described=9)], {}, names, _day)
         self.assertEqual((best, reasons), (2, ['B describes 90% of its listings, A 20%']))
@@ -315,12 +324,12 @@ class AccountScorecardTests(_TwoSources):
         card = account_scorecard(self.acct.id, ET, case_sensitive=False, with_channels=True)
         self.assertEqual([c.channel_id for c in card.channels], [self.both.id])
         c = card.channels[0]
-        # B reaches two days further. A lists two programs at once here, but B's doubles were
-        # not counted, so that is not a reason either way.
-        self.assertEqual(c.best, self.b.id)
+        # B reaches two days further and describes far less. A lists two programs at once
+        # here, but B's doubles were not counted, so that is not a reason either way.
+        self.assertEqual(c.best, self.a.id)
         self.assertEqual(c.current, self.a.id)
         self.assertEqual(len(c.reasons), 1)
-        self.assertIn('Bfile runs to', c.reasons[0])
+        self.assertIn('Afile describes 50% of its listings', c.reasons[0])
 
 
 class _Listings(_TwoSources):
@@ -355,6 +364,15 @@ class CheckTests(_Listings):
         self.assertEqual(self._rows(), {(pc(self.both), self.a.id, self.b.id): CMP_UNRELATED})
         card = account_scorecard(self.acct.id, ET, case_sensitive=False)
         self.assertEqual((card.sources[0].compared, card.sources[0].disagree), (1, 1))
+
+    def test_two_sources_an_hour_apart_are_stored_as_an_offset(self):
+        titles = [f'Show {chr(65 + i)}' for i in range(8)]
+        self._listings(self.both, self.a, titles, active=True)
+        self._listings(self.both, self.b, ['Early', 'Bird'] + titles, active=False)
+        run_check()
+        self.assertEqual(self._rows(), {(pc(self.both), self.a.id, self.b.id): AGREE_OFFSET})
+        card = account_scorecard(self.acct.id, ET, case_sensitive=False)
+        self.assertEqual((card.sources[0].agree, card.sources[0].disagree), (0, 1))
 
     def test_a_channel_hidden_since_keeps_no_verdict(self):
         titles = ['News', 'Film', 'Sport']
@@ -423,7 +441,7 @@ class SurfaceTests(_Listings):
         self.assertEqual(body['sources'][0]['covered'], 3)
         self.assertIn('name_matches', body['sources'][0])
         self.assertEqual([c['channel_id'] for c in body['channels']], [self.both.id])
-        self.assertEqual(body['channels'][0]['best'], self.b.id)
+        self.assertEqual(body['channels'][0]['best'], self.a.id)
         self.assertEqual(self.client.get('/api/accounts/9999/epg-scorecard').status_code, 404)
 
     def test_the_card_view_carries_the_lines_and_the_days_as_text(self):

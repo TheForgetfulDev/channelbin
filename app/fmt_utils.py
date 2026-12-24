@@ -261,6 +261,14 @@ def fmt_duration_phrase(seconds):
     return f'about {unit(h, "hour")} {unit(m, "minute")}' if m else f'about {unit(h, "hour")}'
 
 
+def fmt_gap_words(minutes) -> str:
+    """60 -> '1 hour', -90 -> '1 hour 30 minutes', 12 -> '12 minutes': the size of a guide's
+    time offset in words, never rounded, its direction the caller's ("earlier" / "later")."""
+    h, m = divmod(abs(int(minutes)), 60)
+    parts = [f'{n} {plural(n, word)}' for n, word in ((h, 'hour'), (m, 'minute')) if n]
+    return ' '.join(parts) or '0 minutes'
+
+
 def fmt_job_duration_line(avg_seconds, runs: int) -> str:
     """The Scheduled Jobs page's estimated-runtime line for one job, from
     (avg_seconds, runs) as returned by database.get_job_duration_estimate() /
