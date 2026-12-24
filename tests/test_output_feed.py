@@ -1966,7 +1966,8 @@ class RelayFailoverTests(_Relay):
         self.assertEqual((session.channel_id, session.account_id), (b.id, other.id))
         self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
         self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
-        self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_FOR_RECORDING)])
+        self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_FOR_RECORDING,
+                                              self.account.name, other.name)])
         self.assertIn('a recording needed the connection', feed.move_text(*session.failovers[0]))
         before = session.bytes_sent
         self._read(resp, 2)
@@ -2721,7 +2722,7 @@ class SettleAndScoreRuleTests(_FeedCase):
         self.assertIn('its stream had sent nothing for 20s when the play left it', why)
         for session, reason in ((self._stretch(bytes_in=0), feed.REASON_CLIENT_GONE),
                                 (self._stretch(preview=True), feed.REASON_CLIENT_GONE),
-                                (self._stretch(), feed.REASON_MOVED_BY_HAND),
+                                (self._stretch(), feed.REASON_MOVED_BY_HAND), (self._stretch(), feed.REASON_MOVED_BY_TV),
                                 (self._stretch(_stretch=None), feed.REASON_CLIENT_GONE)):
             self.assertEqual(self._credit(session, reason), (None, None), reason)
 
@@ -2883,7 +2884,7 @@ class HandMoveTests(_Relay):
         self.assertEqual((session.channel_id, session.account_id), (b.id, other.id))
         self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
-        self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_BY_HAND)])
+        self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_BY_HAND, self.account.name, 'Other')])
         self.assertEqual(feed.move_text(*session.failovers[0]),
                          'Moved from "Feed a" to "Feed b" by hand, from Watching now.')
         self.assertIn(a.id, session.failed_ids)
@@ -2893,7 +2894,7 @@ class HandMoveTests(_Relay):
         db.session.expire_all()
         left = db.session.get(Channel, a.id)
         self.assertEqual(left.manual_health_adjustment, -100)
-        self.assertIn('Try it last everywhere, from Watching now: I don\'t like the broadcast', left.manual_health_note)
+        self.assertIn('Tried last everywhere, from Watching now: I don\'t like the broadcast', left.manual_health_note)
         event = ChannelEvent.query.filter_by(channel_id=a.id,
                                              event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).one()
         self.assertIn('-100', event.detail)
@@ -2902,6 +2903,65 @@ class HandMoveTests(_Relay):
         group_event = ChannelGroupEvent.query.filter_by(group_id=group.id,
                                                         event_type=GROUP_VIEWER_FAILOVER).one()
         self.assertIn('by hand', group_event.detail)
+
+    def test_a_tvs_move_says_so_and_names_the_account_when_both_copies_have_one_name(self):
+        """dev/changelog/2302: a move asked from a paired TV was worded as one from Watching now,
+        and a move between two copies of one name said "Moved from X to X"."""
+        from app import play_moves
+        from app.database import Channel, ChannelEvent, CHANNEL_HEALTH_OVERRIDE_CHANGED
+        _other, a, b, group = self._group()
+        b.name = 'Feed a'
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        body, status = play_moves.move(session, dict(self.LAST), 'the TV "Den"', channel_avoids.SOURCE_TV)
+        self.assertEqual((status, body['moved']), (200, True), body)
+        self.assertTrue(body['message'].startswith('Moved to "Feed a" on Other. '), body['message'])
+        self.assertEqual(feed.move_text(*session.failovers[0]),
+                         f'Moved from "Feed a" on {self.account.name} to "Feed a" on Other by hand, from the TV.')
+        self.assertEqual(session.stretches[0].left_reason, feed.REASON_MOVED_BY_TV)
+        self.assertEqual(feed.stretch_left_text(feed.REASON_MOVED_BY_TV),
+                         'Moved to another channel by hand, from the TV.')
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Channel, b.id).manual_health_adjustment, 0)
+        event = ChannelEvent.query.filter_by(channel_id=a.id, event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).one()
+        self.assertEqual(json.loads(event.extra_data)['source'], 'tv')
+        timeline = ChannelGroupEvent.query.filter_by(group_id=group.id, event_type=GROUP_VIEWER_FAILOVER).one()
+        self.assertIn(f'moved from "Feed a" on {self.account.name} to "Feed a" on Other: the copy it left was left '
+                      f'by hand, from the TV.', timeline.detail)
+
+    def test_a_tv_not_told_whole_reasons_hears_no_account_and_no_other_copies(self):
+        """Which account a play is on and where its copies are is the owner's to see
+        (dev/changelog/2292, 2302): a kept answer's reply counted and named them."""
+        from app import play_moves
+        _other, a, b, group = self._group()
+        b.name = 'Feed a'
+        third = self._clip_channel('Third copy', clip='a.ts', account=make_account('Third', max_connections=1))
+        one_stream(a, third)
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        body, _status = play_moves.move(self._session(), {**self.LAST, 'keep': 'hide'}, 'the TV "Den"',
+                                        channel_avoids.SOURCE_TV, whole=False)
+        self.assertTrue(body['moved'], body)
+        db.session.expire_all()
+        self.assertTrue(db.session.get(type(a), third.id).hidden_override, 'the copy was hidden, and not said')
+        self.assertEqual(body['message'], 'Moved to another copy of "Feed a". "Feed a" is hidden, and listed with '
+                                          'your hidden channels.')
+
+    def test_only_the_words_tell_a_tvs_move_from_the_websites(self):
+        """A branch naming one of MOVED_BY_PERSON and not the other treats a TV's move as a failure:
+        the waiting screen, the copies with no connection free."""
+        import ast
+        import inspect
+        one_only = set()
+        for fn in [n for n in ast.walk(ast.parse(inspect.getsource(feed))) if isinstance(n, ast.FunctionDef)]:
+            for cmp in [n for n in ast.walk(fn) if isinstance(n, ast.Compare)]:
+                if any(isinstance(n, ast.Name) and n.id in ('REASON_MOVED_BY_HAND', 'REASON_MOVED_BY_TV')
+                       for n in ast.walk(cmp)):
+                    one_only.add(fn.name)
+        self.assertEqual(one_only, {'_died_phrase', 'move_text'})
 
     def test_the_next_play_of_the_group_starts_on_the_channel_it_did_not_leave(self):
         _other, a, b, group = self._group()
@@ -3149,7 +3209,7 @@ class HandMoveTests(_Relay):
         self.assertEqual(copy.manual_health_adjustment, -100)
         event = ChannelEvent.query.filter_by(channel_id=a_copy.id,
                                              event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).one()
-        self.assertIn('Try it last everywhere', event.detail)
+        self.assertIn('Tried last everywhere', event.detail)
         self.assertEqual(ChannelEvent.query.filter_by(
             channel_id=a_marked.id, event_type=CHANNEL_HEALTH_OVERRIDE_CHANGED).count(), 0,
             'one already marked is written nothing')

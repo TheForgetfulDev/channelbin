@@ -731,10 +731,11 @@ def move_play_options(session_id):
 
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/move', methods=['POST'])
 def move_play(session_id):
-    """Watching now's "Move to another channel", on the dashboard and this page: play_moves.move(),
+    """Watching now's "Problem with this channel?", on the dashboard and this page: play_moves.move(),
     which a paired TV's Move panel asks too, so the page and the TV cannot answer differently."""
-    return _answered(play_moves.move(output_feed.get_session(session_id),
-                                     request.get_json(silent=True) or {}, 'Watching now'))
+    from .. import channel_avoids
+    return _answered(play_moves.move(output_feed.get_session(session_id), request.get_json(silent=True) or {},
+                                     'Watching now', channel_avoids.SOURCE_MOVE))
 
 
 def _past_play(play_id: int, channel_id):
@@ -780,9 +781,11 @@ def past_play_options(play_id):
     note = ('The game it played is no longer stored, so only the answers that need no game are offered.'
             if event_id is not None and event is None else '')
     account = db.session.get(Account, channel.account_id)
-    return jsonify({'success': True, 'game': channel_avoids.game_context(event) if event is not None else None,
+    game = channel_avoids.game_context(event) if event is not None else None
+    return jsonify({'success': True, 'game': game,
                     'game_note': note, 'streams': streams,
                     'play_account': {'id': channel.account_id, 'name': account.name if account else ''},
+                    'keeps': channel_avoids.keep_options(channel_avoids.MODE_PAST, game),
                     'reasons': channel_avoids.reason_options(event is not None)})
 
 

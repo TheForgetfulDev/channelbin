@@ -66,14 +66,14 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | Event | Data | Meaning |
 |---|---|---|
 | `play-started` | a play | The play is on a channel: at its start, and when it comes back to one from a waiting screen |
-| `play-moved` | a play, plus `from`, `to`, `reason`, `text` | It moved to another channel. `text` says it in a sentence |
+| `play-moved` | a play, plus `from`, `to`, `reason`, `text` | It moved to another channel. `text` says it in a sentence, naming the accounts when both channels have the same name ("another copy" for a login that is not told whole reasons). `reason` is `moved_by_tv` when this TV asked for it, so an app that already showed the answer to its `move` can stay quiet |
 | `play-waiting` | a play | It is on a waiting screen or a card. `text` says what it waits for |
 | `play-showing` | a play | It is showing an Up next picture |
 | `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
 
-A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "text"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
+A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
 
 Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off or the API was turned off.
 
@@ -83,7 +83,7 @@ Events say that something changed; the routes say what is true. Nothing is repla
 |---|---|
 | `GET /plays/<play>` | The play's state, as above |
 | `POST /plays/<play>/readings` | Every 10 seconds, what the app is drawing. Answers `{"kept": [the keys kept]}`. Any of: `fps`, `dropped_frames`, `buffered_seconds`, `stalls`, `stall_seconds`, `first_picture_seconds`, `width`, `height`, `speed`, `position_seconds` (numbers) and `decoder`, `audio_decoder`, `state`, `video`, `audio` (text). Shown on the IPTV Output page beside the relay's own numbers. Nothing acts on them |
-| `GET /plays/<play>/move-options` | What a Move panel offers: `game`, `reasons` and `keep_default`, the `keep` answer to start on (`game` when the play has a game, so flipping back does not land on the same bad channel; `play` when it has none), `channel_id`, the channel the panel is opened on, to send back with `move`, and for a login that is told whole reasons `streams` (every account's copy of the channel) and `play_account`. `409` with a sentence when the play has nowhere to go |
+| `GET /plays/<play>/move-options` | What the "Problem with this channel?" panel offers: `game`, `reasons`, `keeps` (the answers for how far to avoid the channel, in order, each `{"code", "label", "sub"}`: send `code` back as `keep`, and show `label` after "Avoid this channel for" with `sub` under it) and `keep_default`, the `keep` answer to start on (`game` when the play has a game, so flipping back does not land on the same bad channel; `play` when it has none), `channel_id` and `channel`, the channel the panel is opened on and its name, the first to send back with `move`, and for a login that is told whole reasons `streams` (every account's copy of the channel) and `play_account`. `409` with a sentence when the play has nowhere to go |
 | `POST /plays/<play>/move` | Move it. Body: `keep` (`play` for just this play, or `game`, `league`, `sport`, `all`, `last`, `hide`), `reach` (`stream` or `one`), `reason`, `note`, and optionally `channel_id`, the channel the panel was opened on, so a play that has moved by itself since is not moved again. Answers `moved`, `moved_to`, `message`. The same answers the website's dialog gives and keeps |
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 

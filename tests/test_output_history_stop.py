@@ -218,7 +218,7 @@ class PastPlayMenuTests(_Base):
         html = self.page()
         want = [str(self.alpha.id), str(self.member.id)]
         self.assertEqual(self.items(html, play.id), want * 2, 'the Overview row, then the Activity table')
-        self.assertIn('Stop using "Alpha"</button>', html)
+        self.assertIn('Problem with "Alpha"?</button>', html)
 
     def test_a_refused_play_and_a_deleted_channel_offer_nothing(self):
         refused = self.add_play([], kind=FEED_PLAY_REFUSED, channel_id=None, channel_name=None, account_id=None,

@@ -647,7 +647,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 </section>
 {%- endset %}{% set _ = cards.update({'health': card}) %}
 
-{#- Kept off games: the answers given with Remove on a game or Move on Watching now, and a -100
+{#- Kept off games: the answers given with Remove on a game or "Problem with this channel?" on a play, and a -100
     or a hide set from that dialog (app/channel_avoids.py::channel_card, dev/changelog/1889).
     Drawn only when something stands. An answer that reaches this channel only through another
     account's copy is dimmed, as an inactive row is. -#}
@@ -656,12 +656,12 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 <section class="card band-list" data-section="games" id="cd-games">
   <div class="card-head">
     <h2>{{ m.icon_tile('kept-off', 'amber') }}Kept off games{% if kept_off.rows %} <span class="cnt">{{ kept_off.rows | length }}</span>{% endif %}</h2>
-    <p class="card-note">Answers you gave with Remove on a game or Move on Watching now. While one stands, ChannelBin takes none of those games from this channel, and its listings of them count nowhere.</p>
+    <p class="card-note">Answers you gave with Remove on a game or Problem with this channel? on a play. While one stands, ChannelBin takes none of those games from this channel, and its listings of them count nowhere.</p>
     {% if kept_off.last %}
-    <p class="card-note">Its score adjustment is -100, set with Try it last everywhere ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Merged channels, games and recordings try it last. <a href="?tab=settings" data-tab-go="settings" data-set-focus="adjust">Change it in Settings</a> to set it back.</p>
+    <p class="card-note">Its score adjustment is -100, set when you said what was wrong with it ("{{ kept_off.last.reason_label }}"{% if kept_off.last.note %}, "{{ kept_off.last.note }}"{% endif %}). Merged channels, games and recordings try it last. <a href="?tab=settings" data-tab-go="settings" data-set-focus="adjust">Change it in Settings</a> to set it back.</p>
     {% endif %}
     {% if kept_off.hidden %}
-    <p class="card-note">Hidden with Hide it everywhere ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
+    <p class="card-note">Hidden when you said what was wrong with it ("{{ kept_off.hidden.reason_label }}"{% if kept_off.hidden.note %}, "{{ kept_off.hidden.note }}"{% endif %}): out of search, the pickers and every game, and listed with your hidden channels. Un-hide channel in the page's menu brings it back to search and the pickers; Undo on its Every game of every sport row puts it back in games.</p>
     {% endif %}
   </div>
   {% if kept_off.rows %}

@@ -155,7 +155,7 @@ OWN_PICTURE_STATES = (STATE_WAITING, STATE_SHOWING, STATE_CARD)
 
 # Why a session ended. Every terminal path names one, and REASON_TEXT is what the dashboard
 # shows for it - a stream that stops says why, or it is a number nobody can explain
-# (CLAUDE.md principle 1). FAILED_OVER, MOVED_FOR_RECORDING and MOVED_BY_HAND are the non-terminal
+# (CLAUDE.md principle 1). FAILED_OVER, MOVED_FOR_RECORDING and MOVED_BY_* are the non-terminal
 # entries: each is recorded in the session's history (its moves) while the session goes on.
 REASON_CLIENT_GONE = 'client_gone'
 REASON_CLIENT_TOO_SLOW = 'client_too_slow'
@@ -187,6 +187,10 @@ REASON_LAUNCH_FAILED = 'launch_failed'
 REASON_FAILED_OVER = 'failed_over'
 REASON_MOVED_FOR_RECORDING = 'moved_for_recording'
 REASON_MOVED_BY_HAND = 'moved_by_hand'
+REASON_MOVED_BY_TV = 'moved_by_tv'
+#: A person asked for the move, on Watching now or from the paired TV the play is on
+#: (dev/changelog/2302): one thing to every branch but the words.
+MOVED_BY_PERSON = (REASON_MOVED_BY_HAND, REASON_MOVED_BY_TV)
 REASON_NO_MEMBER = 'no_member'
 REASON_SHUTDOWN = 'shutdown'
 REASON_DISABLED = 'disabled'
@@ -238,6 +242,7 @@ REASON_TEXT = {
     REASON_FAILED_OVER: 'Moved to another channel in the merged channel.',
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
     REASON_MOVED_BY_HAND: 'Moved to another channel by hand, from Watching now.',
+    REASON_MOVED_BY_TV: 'Moved to another channel by hand, from the TV.',
     REASON_NO_MEMBER: 'Nothing left to play - every channel in the merged channel failed or is unavailable.',
     REASON_SHUTDOWN: 'Cut - the app is restarting.',
     REASON_DISABLED: 'Cut - the IPTV output was turned off.',
@@ -3475,7 +3480,7 @@ class RelaySession:
     # Whether it went back to its waiting screen after playing a game (_put_on_screen), for its
     # line in Recent plays.
     returned_to_screen: bool = False
-    failovers: list = field(default_factory=list)    # [(from name, to name, why)]
+    failovers: list = field(default_factory=list)    # [FeedMove]
     # Each channel the play was on, oldest first (PlayStretch), and the one whose ffmpeg is being
     # timed now, closed with the phase (_close_phase_locked). `_skips` is what the walk under way
     # passed over, handed to the next stretch that opens (_note_skip).
@@ -3686,8 +3691,7 @@ class RelaySession:
             'left_screen_at': self.left_screen_at,
             'screen_seconds': round(self._screen_seconds(now), 1),
             'move_offered': move_offer(self) == MOVE_OFFERED,
-            'move_why': {MOVE_NOWHERE: MOVE_NOWHERE_TEXT,
-                         MOVE_TWO_PICTURES: MOVE_TWO_PICTURES_TEXT}.get(move_offer(self), ''),
+            'move_why': move_why(self),
         }
 
     def elapsed_seconds(self, now: float) -> float:
@@ -3710,12 +3714,12 @@ class RelaySession:
         return self.screen_seconds
 
 
-# What Watching now offers a play for "Move to another channel" (move_by_hand, dev/changelog/1675).
+# What Watching now and a TV offer a play for "Problem with this channel?" (move_by_hand, dev/changelog/1675).
 MOVE_OFFERED = 'offered'          # a group or a sports channel playing a channel: there is somewhere to go
 MOVE_NOWHERE = 'nowhere'          # a single channel: nothing else plays it, and the menu says so
 MOVE_NO_CHANNEL = 'no_channel'    # ChannelBin's own picture, or ended: no channel to move off
 MOVE_TWO_PICTURES = 'two_pictures'    # two pictures combined: moving one by hand is not offered
-MOVE_NOWHERE_TEXT = 'A single channel, so there is nowhere to move it'
+MOVE_NOWHERE_TEXT = 'This is a single channel, so there is no other one to switch to'
 MOVE_TWO_PICTURES_TEXT = 'It plays two pictures, and each moves to another channel by itself when it drops'
 
 
@@ -3731,6 +3735,19 @@ def move_offer(session: 'RelaySession') -> str:
     if session.state not in (STATE_STARTING, STATE_STREAMING):
         raise ValueError(f'Unknown play state "{session.state}"')
     return MOVE_OFFERED if session.fails_over else MOVE_NOWHERE
+
+
+def move_why(session: 'RelaySession') -> str:
+    """Why a play on a channel is offered no move, said where the offer would be; '' when it is
+    offered one, or is on no channel to move off."""
+    offer = move_offer(session)
+    if offer == MOVE_NOWHERE:
+        return MOVE_NOWHERE_TEXT
+    if offer == MOVE_TWO_PICTURES:
+        return MOVE_TWO_PICTURES_TEXT
+    if offer in (MOVE_OFFERED, MOVE_NO_CHANNEL):
+        return ''
+    raise ValueError(f'Unknown move offer "{offer}"')
 
 
 _lock = threading.Lock()
@@ -6177,7 +6194,7 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
     the play. A channel that will not start is passed over for the next, as at a failover."""
     from .config import load_config
     cfg = load_config()
-    from_name = session.channel_name
+    from_name, from_account = session.channel_name, session.account_name
     why = f'no other channel that can play {session.label} has a connection free'
     refused = []
     _start_walk(session)
@@ -6225,15 +6242,16 @@ def _move_play(session: RelaySession, recording_id: int) -> tuple:
             return None, why
         session.state = STATE_STARTING
         session.last_data_mono = None
-        session.failovers.append((from_name, member.name, REASON_MOVED_FOR_RECORDING))
+        session.failovers.append(FeedMove(from_name, member.name, REASON_MOVED_FOR_RECORDING,
+                                          from_account, session.account_name))
     log.warning('Viewer %s: recording %d took the connection - %s moved from "%s" to "%s" on '
                 'account %d', session.id, recording_id, session.label, from_name, member.name,
                 member.account_id)
     if session.group_id is not None:
+        route, left = _move_route(from_name, member.name, from_account, session.account_name)
         _log_viewer_move(session.group_id, member.id,
-                         f'An IPTV player watching through the IPTV output was moved from "{from_name}" '
-                         f'to "{member.name}": recording {recording_id} needed the connection '
-                         f'"{from_name}" was using.')
+                         f'An IPTV player watching through the IPTV output was moved {route}: recording '
+                         f'{recording_id} needed the connection {left} was using.')
     return member, ''
 
 
@@ -6513,7 +6531,7 @@ CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON
 #: handler), a play that never got going, the move or end that follows a verdict already scored,
 #: the ends of ChannelBin's own pictures, which are no channel's stream, and a burst bigger than
 #: the buffer, which cut the stream and is a cousin of the too-fast verdict.
-UNCREDITED_ENDS = (REASON_BUFFER_TOO_SMALL, REASON_MOVED_BY_HAND, REASON_SHUTDOWN, REASON_LAUNCH_FAILED, REASON_FAILED_OVER,
+UNCREDITED_ENDS = (REASON_BUFFER_TOO_SMALL, *MOVED_BY_PERSON, REASON_SHUTDOWN, REASON_LAUNCH_FAILED, REASON_FAILED_OVER,
                    REASON_NO_MEMBER, REASON_SCREEN_FAILED, REASON_SCREEN_GONE, REASON_WINDOW_OPENED,
                    REASON_PICTURE_FAILED, REASON_CARD_FAILED)
 #: How long a play must stay on a channel for the stretch to raise its score: a flip through the
@@ -6857,12 +6875,12 @@ def _failover(session: RelaySession, reason: str, detail: str,
             held = (_held_for(session, cfg, busy)
                     if (play is not None and play.member is None and play.sports
                         and play.served is not None and play.event_id is not None
-                        and session.picture is None and reason != REASON_MOVED_BY_HAND)
+                        and session.picture is None and reason not in MOVED_BY_PERSON)
                     else None)
             if held is not None and _put_on_screen(session, play, cfg, failed_name, reason, held):
                 return None
             if (play is not None and play.member is None and play.copies and busy
-                    and session.copies and reason != REASON_MOVED_BY_HAND):
+                    and session.copies and reason not in MOVED_BY_PERSON):
                 # A plain channel whose copies were passed over for want of a seat, not because
                 # they died: the play ends as the channel alone would have, with no alert, and
                 # says the copies had no connection free.
@@ -6914,7 +6932,8 @@ def _failover(session: RelaySession, reason: str, detail: str,
             session.last_data_mono = None
             if same_stream and copy_note not in session.notes:
                 session.notes.append(copy_note)
-            session.failovers.append((failed_name, member.name, reason))
+            session.failovers.append(FeedMove(failed_name, member.name, reason,
+                                              failed_account_name, session.account_name))
         why = _died_phrase(reason) + (f' ({detail})' if detail else '')
         log.warning('Viewer %s: "%s" %s - moved to "%s"%s', session.id, failed_name, why,
                     member.name, ', another copy of the same provider stream' if same_stream else '')
@@ -6922,9 +6941,9 @@ def _failover(session: RelaySession, reason: str, detail: str,
         if session.group_id is not None:
             # A sports channel has no group whose timeline could carry this. The move is in
             # the session's own history, which the dashboard shows, and in the log above.
+            route, left = _move_route(failed_name, member.name, failed_account_name, session.account_name)
             _log_viewer_move(session.group_id, member.id,
-                             f'An IPTV player watching through the IPTV output was moved from '
-                             f'"{failed_name}" to "{member.name}": "{failed_name}" {why}.')
+                             f'An IPTV player watching through the IPTV output was moved {route}: {left} {why}.')
         return member
 
 
@@ -7234,18 +7253,46 @@ def _died_phrase(reason: str) -> str:
         return 'sent the provider\'s "channel offline" clip'
     if reason == REASON_MOVED_BY_HAND:
         return 'was left by hand, from Watching now'
+    if reason == REASON_MOVED_BY_TV:
+        return 'was left by hand, from the TV'
     raise ValueError(f'No words for why a play left a channel: "{reason}"')
 
 
-def move_text(from_name: str, to_name: str, reason: str) -> str:
-    """One of a play's moves as a sentence. RelaySession.failovers keeps each move's reason as a
-    REASON_* code, which is never shown as it is (dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM)."""
+class FeedMove(NamedTuple):
+    """One of a play's moves (RelaySession.failovers): the channels' names, why (a REASON_*) and
+    the accounts' names as they were."""
+    from_name: str
+    to_name: str
+    reason: str
+    from_account: str = ''
+    to_account: str = ''
+
+
+def _move_route(from_name: str, to_name: str, from_account: str, to_account: str, whole: bool = True) -> tuple:
+    """(the words after "moved", what to call the channel left) for one move: move_text()'s, and
+    the merged channel's timeline's."""
+    if from_name != to_name:
+        return f'from "{from_name}" to "{to_name}"', f'"{from_name}"'
+    if whole and from_account and to_account and from_account != to_account:
+        return f'from "{from_name}" on {from_account} to "{to_name}" on {to_account}', 'the copy it left'
+    return f'to another copy of "{to_name}"', 'the copy it left'
+
+
+def move_text(from_name: str, to_name: str, reason: str, from_account: str = '', to_account: str = '',
+              whole: bool = True) -> str:
+    """One of a play's moves (a FeedMove's fields) as a sentence. The reason is a REASON_* code,
+    which is never shown as it is (dev/docs/BUGS.md 2026-11-15 @ 03:51:40 PM). Two copies with one
+    name are told apart by their accounts, which are the owner's to see: `whole` False (a TV on a
+    login without full_refusals) is told "another copy" (dev/changelog/2302)."""
+    route, left = _move_route(from_name, to_name, from_account, to_account, whole)
+    lead = f'Moved {route}'
     if reason == REASON_MOVED_FOR_RECORDING:
-        return (f'Moved from "{from_name}" to "{to_name}": a recording needed the connection '
-                f'"{from_name}" was using.')
+        return f'{lead}: a recording needed the connection {left} was using.'
     if reason == REASON_MOVED_BY_HAND:
-        return f'Moved from "{from_name}" to "{to_name}" by hand, from Watching now.'
-    return f'Moved from "{from_name}" to "{to_name}": "{from_name}" {_died_phrase(reason)}.'
+        return f'{lead} by hand, from Watching now.'
+    if reason == REASON_MOVED_BY_TV:
+        return f'{lead} by hand, from the TV.'
+    return f'{lead}: {left} {_died_phrase(reason)}.'
 
 
 # What a move by hand did with the play (MoveResult.outcome). What the stop-using dialog's answer
@@ -7266,11 +7313,13 @@ class MoveAnswer:
 
 class MoveResult:
     """What move_by_hand() did: the channel the play left, the name of the one it is on now ('' for
-    MOVE_ENDED), and one of the MOVE_* outcomes above."""
+    MOVE_ENDED), one of the MOVE_* outcomes above, and the two channels' accounts' names."""
 
-    def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str):
+    def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str,
+                 from_account: str = '', to_account: str = ''):
         self.from_id, self.from_name, self.to_name = from_id, from_name, to_name
         self.outcome = outcome
+        self.from_account, self.to_account = from_account, to_account
 
 
 def played_channels(session: 'RelaySession') -> dict:
@@ -7292,7 +7341,8 @@ def moved_off_text(now_on: str) -> str:
 
 
 def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
-                 expect_channel: Optional[int] = None) -> MoveResult:
+                 expect_channel: Optional[int] = None,
+                 reason: str = REASON_MOVED_BY_HAND) -> MoveResult:
     """Take a live play off the channel it is playing and onto the next best one that plays what
     it asked for, as a failover does, at a person's word from Watching now (dev/changelog/1675).
     The channel it leaves is never returned to for the rest of the play (failed_ids); an answer
@@ -7303,7 +7353,8 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
     context.
 
     `expect_channel` is the channel the person asked to leave: a play that has moved off it by
-    itself since is refused, never moved again off a channel nobody judged.
+    itself since is refused, never moved again off a channel nobody judged. `reason` is which of
+    MOVED_BY_PERSON asked.
 
     Raises FeedRefused, with the play left exactly as it was, when there is nowhere to go: a
     single channel, ChannelBin's own picture, a play already changing what it plays, or no
@@ -7316,7 +7367,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
     if offer == MOVE_NO_CHANNEL:
         raise FeedRefused('That play is showing ChannelBin\'s own picture, not a channel.', 409)
     if offer == MOVE_NOWHERE:
-        raise FeedRefused(f'{session.label} is a single channel, so there is nowhere to move it.', 409)
+        raise FeedRefused(f'{session.label} is a single channel, so there is no other one to switch to.', 409)
     if offer == MOVE_TWO_PICTURES:
         raise FeedRefused(f'{session.label} plays two pictures, and each moves to another channel by '
                           f'itself when it drops.', 409)
@@ -7347,7 +7398,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
             raise FeedRefused(moved_off_text(now_on), 409)
         if not free:
             raise busy
-        from_id, from_name = session.channel_id, session.channel_name
+        from_id, from_name, from_account = session.channel_id, session.channel_name, session.account_name
         # An answer kept for every copy of the stream says the stream itself is not wanted, so the
         # play does not move to another account's copy of it either (dev/changelog/1889): the
         # copies join the channels it never returns to, and leave again if the move is refused.
@@ -7359,7 +7410,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
             _next_channel_or_refuse(session)
             # The channel _failover() returns belongs to a session it has closed: the play's
             # own fields carry the name.
-            moved = _failover(session, REASON_MOVED_BY_HAND, '') is not None
+            moved = _failover(session, reason, '') is not None
         except FeedRefused:
             with _lock:
                 session.failed_ids -= added
@@ -7381,7 +7432,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
         session._swap_lock.release()
     if not moved:
         return MoveResult(from_id, from_name, '', MOVE_TO_CARD if session.live and session.on_card else MOVE_ENDED)
-    return MoveResult(from_id, from_name, session.channel_name, MOVE_MOVED)
+    return MoveResult(from_id, from_name, session.channel_name, MOVE_MOVED, from_account, session.account_name)
 
 
 def _copies_avoided(from_id: int, answer: Optional[MoveAnswer]) -> set:
@@ -7477,7 +7528,7 @@ def stretch_left_text(reason: Optional[str]) -> str:
 def _moves_note(session: 'RelaySession') -> str:
     """What a play's line in Recent plays says about its moves, or ''. A sports channel has no
     group timeline to keep them in, so the line is where each move's reason outlives the play."""
-    return ' '.join(move_text(a, b, why) for a, b, why in session.failovers)
+    return ' '.join(move_text(*move) for move in session.failovers)
 
 
 def _note_once(session: 'RelaySession', sentence: str) -> None:

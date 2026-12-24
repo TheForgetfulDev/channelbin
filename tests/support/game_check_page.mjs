@@ -28,6 +28,8 @@ const REMOVE_OPTIONS = {
     copies: [{ account: { id: 1, name: 'Account One', color: null }, channel_ids: [META.done.channel_ids[1]], held: false }] }],
   reasons: [{ code: 'wrong_game', label: 'Not this game', sub: 'The listing names this game.', reach: 'stream' },
     { code: 'other', label: 'Something else', sub: 'Say what in the reminder.', reach: 'one' }],
+  keeps: [{ code: 'game', label: 'This game', sub: 'Its listings count nowhere.' },
+    { code: 'league', label: 'Every Pretend Football League game', sub: 'Now and later.' }],
 };
 
 function boot(page) {

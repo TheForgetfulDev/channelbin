@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import app.output_feed as feed
-from app import db, play_moves, player_api
+from app import channel_avoids, db, play_moves, player_api
 from app.database import EPG_SOURCE_KINDS, EPGEntry, EpgSource, OutputFeedLogin, PlayerDevice
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
@@ -542,6 +542,8 @@ class MoveTests(_PlayerCase):
         self.assertEqual(tv_options, {'streams': []})
         self.assertEqual(page_options, {'success': True, 'streams': []})
         self.assertEqual([c.args[2] for c in move.call_args_list], ['the TV "Living room"', 'Watching now'])
+        self.assertEqual([c.args[3] for c in move.call_args_list],
+                         [channel_avoids.SOURCE_TV, channel_avoids.SOURCE_MOVE])
         self.assertEqual(move.call_args_list[0].kwargs, {'whole': True})
         self.assertEqual(tv_move, {'moved': True})
         self.assertEqual(page_move, {'success': True, 'moved': True})
@@ -551,6 +553,8 @@ class MoveTests(_PlayerCase):
         r = self.api('/plays/play-1/move-options')
         self.assertEqual((r.status_code, r.get_json()), (409, {'error': feed.MOVE_NOWHERE_TEXT}))
         self.assertEqual(self.send('/plays/play-1/move', {'keep': 'play'}).status_code, 409)
+        play = self.api('/plays/play-1').get_json()
+        self.assertEqual((play['move_offered'], play['move_why']), (False, feed.MOVE_NOWHERE_TEXT))
 
     def test_a_group_play_offers_the_dialogs_answer_to_the_tv(self):
         s = self.tv_play()
@@ -561,7 +565,9 @@ class MoveTests(_PlayerCase):
         # No game, so the one answer that keeps nothing comes first (dev/changelog/2296).
         self.assertEqual(got['keep_default'], 'play')
         self.assertEqual(got['channel_id'], s.channel_id)
-        self.assertTrue(self.api('/plays/play-1').get_json()['move_offered'])
+        self.assertEqual([k['code'] for k in got['keeps']], ['play', 'last', 'hide'])
+        play = self.api('/plays/play-1').get_json()
+        self.assertEqual((play['move_offered'], play['move_why']), (True, ''))
 
     def test_a_login_not_told_whole_reasons_is_not_told_the_owners_accounts_either(self):
         s = self.tv_play()
@@ -569,7 +575,7 @@ class MoveTests(_PlayerCase):
         self.login.full_refusals = False
         db.session.commit()
         got = self.api('/plays/play-1/move-options').get_json()
-        self.assertEqual(sorted(got), ['channel_id', 'game', 'keep_default', 'reasons'])
+        self.assertEqual(sorted(got), ['channel', 'channel_id', 'game', 'keep_default', 'keeps', 'reasons'])
         self.assertEqual(got['channel_id'], s.channel_id)
         self.assertNotIn('Acct', json.dumps(got))
         with mock.patch.object(play_moves, 'move', return_value=({'moved': True}, 200)) as move:
@@ -582,8 +588,8 @@ class MoveTests(_PlayerCase):
         refusal = feed.FeedRefused('Names a setting on a page.', 409)
         data = {'keep': 'play', 'reach': 'one', 'reason': 'other', 'note': 'x'}
         with mock.patch.object(feed, 'move_by_hand', side_effect=refusal):
-            whole = play_moves.move(s, dict(data), 'Watching now')
-            short = play_moves.move(s, dict(data), 'the TV "Den"', whole=False)
+            whole = play_moves.move(s, dict(data), 'Watching now', channel_avoids.SOURCE_MOVE)
+            short = play_moves.move(s, dict(data), 'the TV "Den"', channel_avoids.SOURCE_TV, whole=False)
         self.assertEqual(whole, ({'error': 'Names a setting on a page.'}, 409))
         self.assertEqual(short, ({'error': feed.SHORT_REFUSALS[409]}, 409))
 
@@ -655,6 +661,16 @@ class EventTests(_PlayerCase):
         s.failovers.append(('Alpha', 'Beta', feed.REASON_NO_DATA))
         feed.stop_session(s.id, feed.REASON_NO_MEMBER)
         self.assertEqual([self.event(gen)[0], self.event(gen)[0]], ['play-moved', 'play-ended'])
+
+    def test_two_copies_with_one_name_are_told_apart_only_to_a_login_told_whole_reasons(self):
+        s = self.tv_play()
+        watches = {whole: player_api._PlayWatch(self.device_id, whole) for whole in (True, False)}
+        s.failovers.append(feed.FeedMove('Alpha', 'Alpha', feed.REASON_MOVED_BY_TV, 'Acct', 'Other'))
+        told = {whole: watch.look()[0][1] for whole, watch in watches.items()}
+        self.assertEqual(told[True]['text'], 'Moved from "Alpha" on Acct to "Alpha" on Other by hand, from the TV.')
+        self.assertEqual(told[False]['text'], 'Moved to another copy of "Alpha" by hand, from the TV.')
+        self.assertEqual(told[False]['reason'], 'moved_by_tv')
+        self.assertNotIn('Other', json.dumps(told[False]))
 
     def test_every_play_state_has_an_event_or_a_stated_silence(self):
         device = player_api.device_for(self._cfg(), self.token)

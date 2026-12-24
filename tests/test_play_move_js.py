@@ -1,4 +1,4 @@
-"""Watching now's "Move to another channel" in the browser (static/js/play-move.js), driven in
+"""Watching now's "Problem with this channel?" in the browser (static/js/play-move.js), driven in
 jsdom by tests/support/play_move.mjs: it opens the stop-using dialog (avoid-channel.js), which
 waits for a reason and starts on the server's keep_default (This game for a play with a game,
 Just this play without one, dev/changelog/2296), posts the answer once to the play's own address
@@ -6,7 +6,7 @@ with the channel it was opened on, and shows the server's sentence. dev/changelo
 
 The dialog stays open with the error when the server could not keep the answer, and closes when
 it was kept even though the play did not move (dev/docs/BUGS.md 2026-12-13 @ 07:17:52 PM, a
-refused move that lost "Hide it everywhere"). A finished play's Stop using opens the same dialog
+refused move that lost "Hide it everywhere"). A finished play opens the same dialog
 with nothing to move (dev/changelog/2018).
   python3 -m unittest tests.test_play_move_js
 """
@@ -15,6 +15,8 @@ import os
 import shutil
 import subprocess
 import unittest
+
+from app import channel_avoids
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'play_move.mjs')
@@ -26,7 +28,13 @@ _OBSERVED = {}
 class PlayMoveScriptTests(unittest.TestCase):
     def setUp(self):
         if not _OBSERVED:
-            proc = subprocess.run([shutil.which('node'), HARNESS, REPO], capture_output=True,
+            game = {'name': 'Bruins at Leafs', 'one': 'game', 'league': 'NHL', 'league_one': 'game',
+                    'sport': 'Ice Hockey', 'leagues': ['NHL']}
+            # The server's own lists, so the dialog is driven with the words it really gets.
+            keeps = {'move': channel_avoids.keep_options(channel_avoids.MODE_MOVE, None),
+                     'past': channel_avoids.keep_options(channel_avoids.MODE_PAST, None),
+                     'game': channel_avoids.keep_options(channel_avoids.MODE_MOVE, game)}
+            proc = subprocess.run([shutil.which('node'), HARNESS, REPO, json.dumps(keeps)], capture_output=True,
                                   text=True, cwd=REPO, timeout=60)
             if proc.returncode != 0:
                 raise AssertionError(f'harness failed:\n{proc.stdout}\n{proc.stderr[-4000:]}')
@@ -38,18 +46,19 @@ class PlayMoveScriptTests(unittest.TestCase):
 
     def test_it_asks_why_first_and_starts_on_just_this_play(self):
         shown = self.obs['cancelled']['shown']
-        self.assertEqual(shown['title'], 'Move off "Feed a"')
-        self.assertIn('moves off "Feed a"', shown['intro'])
-        self.assertIn('plays Game feeds', shown['intro'])
+        self.assertEqual(shown['title'], 'Problem with "Feed a"?')
+        self.assertIn('what is wrong with "Feed a"', shown['intro'])
+        self.assertIn('next best channel showing the same thing', shown['intro'])
         self.assertEqual(shown['keep'], 'play')
         self.assertEqual(shown['note'], 'Pick a reason first.')
         self.assertIn('Pick a reason', shown['what'])
-        self.assertEqual(shown['confirm'], 'Move')
+        self.assertEqual(shown['confirm'], 'Move to another channel')
 
     def test_a_play_with_a_game_starts_on_this_game_and_still_offers_just_this_play(self):
         game = self.obs['game']
         self.assertEqual(game['shown']['keep'], 'game')
-        self.assertEqual(game['shown']['keeps'][:2], ['play', 'game'])
+        self.assertEqual(game['shown']['keeps'], ['play', 'game', 'league', 'sport', 'all', 'last', 'hide'])
+        self.assertEqual(game['shown']['labels'][1:3], ['This game', 'Every NHL game'], "the server's words")
         self.assertEqual(game['posts'][0]['body']['keep'], 'game')
 
     def test_cancel_posts_nothing(self):
@@ -85,7 +94,7 @@ class PlayMoveScriptTests(unittest.TestCase):
     def test_a_finished_play_opens_the_same_dialog_with_nothing_to_move(self):
         past = self.obs['past']
         shown = past['shown']
-        self.assertEqual(shown['title'], 'Stop using "Feed a"')
+        self.assertEqual(shown['title'], 'Problem with "Feed a"?')
         self.assertEqual(shown['confirm'], 'Save')
         self.assertNotIn('play', shown['keeps'], 'Just this play: nothing is playing')
         self.assertIn('Nothing is playing now, so nothing moves', shown['intro'])

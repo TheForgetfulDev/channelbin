@@ -466,7 +466,7 @@ class WatchingTests(_PageCase):
         group_play.fails_over = True
         watching = _region(self.page(), 'of-watching')
         self.assertRegex(watching, rf'data-act="move-play" data-id="{group_play.id}"[^>]*'
-                                   r'data-channel="Alpha">Move to another channel</button>')
+                                   r'data-channel="Alpha">Problem with this channel\?</button>')
         self.assertNotIn(feed.MOVE_NOWHERE_TEXT, watching)
         self.assertIn('js/play-move.js', self.page())
         feed._finish(group_play, feed.REASON_STOPPED)
@@ -499,7 +499,7 @@ class WatchingTests(_PageCase):
         group_play.fails_over = True
         html = self.client.get('/').get_data(as_text=True)
         self.assertRegex(html, rf'data-act="move-play" data-id="{group_play.id}"[^>]*'
-                               r'>Move to another channel</button>')
+                               r'>Problem with this channel\?</button>')
         self.assertIn('js/play-move.js', html)
         group_play.fails_over = False
         html = self.client.get('/').get_data(as_text=True)

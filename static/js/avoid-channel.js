@@ -1,6 +1,6 @@
 /* The stop-using dialog (app/channel_avoids.py, mockup 78, dev/changelog/1889): one dialog for a
-   game's Remove... (the listings dialog, the game page), Watching now's Move and a finished
-   play's Stop using (dev/changelog/2018), asking why, how far or how long, and which copies of
+   game's Remove... (the listings dialog, the game page), "Problem with this channel?" on
+   Watching now and on a finished play (dev/changelog/2018), asking why, how far or how long, and which copies of
    the provider stream. Loaded by the pages that use it: Sports, a game's page, the dashboard and
    the IPTV Output page.
 
@@ -32,51 +32,33 @@ function openAvoidDialog(ctx) {
   const multiCopy = streams.some((s) => s.copies.length > 1);
   const reasons = ctx.reasons;
   const reasonOf = (code) => reasons.find((r) => r.code === code);
-  const gameScopes = ['game', 'league', 'sport', 'all'];
-  const scopes = move ? ['play', ...(game ? gameScopes : []), 'last', 'hide']
-    : past ? [...(game ? gameScopes : []), 'last', 'hide'] : [...gameScopes, 'last', 'hide'];
+  // The answers for how far, with their words, are the server's (channel_avoids.keep_options()),
+  // so a TV's panel offers the same list (dev/changelog/2302).
+  const { keeps } = ctx;
+  const keepOf = (code) => keeps.find((k) => k.code === code);
   const accounts = [];
   streams.forEach((s) => s.copies.forEach((cp) => { if (!accounts.some((a) => a.id === cp.account.id)) accounts.push(cp.account); }));
   // A live play starts on the server's keep_default (this game when it has one,
   // dev/changelog/2296); every other answer stays in the list.
-  const startScope = scopes.includes(ctx.keepDefault) ? ctx.keepDefault : scopes[0];
+  const startScope = keepOf(ctx.keepDefault) ? ctx.keepDefault : keeps[0].code;
   const st = { reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
   const one = game ? game.one : 'game';
   const what = many ? counted(streams.length, 'channel') : `"${first.name}"`;
   const thisGame = !play ? ` It also stops counting for ${game.name}.` : '';
   const held = () => copiesChosen().some((cp) => cp.held);
 
-  const scopeText = (k) => {
-    if (k === 'play') return ['Just this play', 'This play does not go back to it. Nothing is kept, so a new play, a recording or a game may still use it.'];
-    if (k === 'game') {
-      if (!play) return [`This ${one}`, `Its listings of ${game.name} count nowhere.`];
-      return [`This ${one}`, `ChannelBin does not take ${game.name} from it again: not ${move ? 'this play' : 'a play'}, a recording, a rule or a sports channel.`];
-    }
-    if (k === 'league') return [`Every ${game.league} ${game.league_one}`, `Now and later: its listings of any ${game.league} ${game.league_one} count nowhere, and no ${game.league} ${game.league_one} is taken from it.`];
-    if (k === 'sport') {
-      const followed = game.leagues.length ? `Every league of this sport you follow (${joinLabels(game.leagues)}), and any you follow later.` : 'Every league of this sport you follow later.';
-      return [`Every ${game.sport} ${game.league_one}`, followed];
-    }
-    if (k === 'all') return ['Every game of every sport', 'ChannelBin never takes a game from it. It still records, plays and is tested as a channel.'];
-    if (k === 'last') return ['Try it last everywhere', `A score adjustment of -100: a merged channel, a game and a recording try it last, and use it only when nothing else will start, until you set it back on its page.${thisGame}`];
-    if (k === 'hide') return ['Hide it everywhere', 'Hidden, as Hide channel on its page does, and listed with your hidden channels: out of search, the pickers and every game. A merged channel that already holds it keeps it, tried last; take it out on the merged channel\'s page to stop that. Un-hide channel on its page brings it back to search and the pickers, and Undo under Kept off games on its page puts it back in games.'];
-    throw new Error(`no words for scope ${k}`);
-  };
-  // A game with no sport on TheSportsDB has no sport to keep a channel off.
-  const offered = scopes.filter((k) => k !== 'sport' || (game && game.sport));
-
   const intro = move
-    ? `The IPTV player at ${ctx.client} moves off "${first.name}" to the next best channel that plays ${ctx.playName}. Say why, and how long ChannelBin should keep it off "${first.name}".`
+    ? `Tell ChannelBin what is wrong with "${first.name}" and it switches the player at ${ctx.client} to the next best channel showing the same thing.`
     : past
-      ? `The IPTV player at ${ctx.client} played ${ctx.playName} on "${first.name}". Nothing is playing now, so nothing moves: say why, and how long ChannelBin should keep it off "${first.name}".${ctx.gameNote ? ` ${ctx.gameNote}` : ''}`
+      ? `The IPTV player at ${ctx.client} played ${ctx.playName} on "${first.name}". Nothing is playing now, so nothing moves: say what was wrong, and what ChannelBin should avoid "${first.name}" for.${ctx.gameNote ? ` ${ctx.gameNote}` : ''}`
       : `${many ? `The ${counted(streams.length, 'channel')}${ctx.wording ? ` listing it as "${ctx.wording}"` : ''}` : `"${first.name}"`} ${many ? 'stop' : 'stops'} counting for ${game.name}. Say why, and how far that should go.`;
 
   const body = document.createElement('div');
   const modal = buildModal({
-    title: move ? `Move off "${first.name}"` : past ? `Stop using "${first.name}"` : `Remove ${what} from this ${one}`,
+    title: play ? `Problem with "${first.name}"?` : `Remove ${what} from this ${one}`,
     body,
     footer: [{ label: 'Cancel', class: 'btn' },
-      { label: move ? 'Move' : past ? 'Save' : 'Remove', class: play ? 'btn btn-primary' : 'btn btn-danger', onClick: (close) => submit(close) }],
+      { label: move ? 'Move to another channel' : past ? 'Save' : 'Remove', class: play ? 'btn btn-primary' : 'btn btn-danger', onClick: (close) => submit(close) }],
     footNote: true,
   });
 
@@ -112,7 +94,7 @@ function openAvoidDialog(ctx) {
       const stays = held() ? ' While a copy is in the TV Guide or a merged channel it stays visible, and no game is taken from it meanwhile.' : '';
       return `${lead} ${what}${on} ${many ? 'are' : 'is'} hidden, noted as "${r}", and listed with your hidden channels.${stays} Un-hide channel on its page brings it back to search and the pickers, and Undo under Kept off games puts it back in games.`.trim();
     }
-    return `${lead} ${what}${on} ${many ? 'stop' : 'stops'} counting for ${avoidInline(scopeText(st.scope)[0])}, kept as "${r}". Undo it from the channel's page, or from Removed in any ${one} it reached.`.trim();
+    return `${lead} ${what}${on} ${many ? 'stop' : 'stops'} counting for ${avoidInline(keepOf(st.scope).label)}, kept as "${r}". Undo it from the channel's page, or from Removed in any ${one} it reached.`.trim();
   }
   const draw = () => {
     if (!st.reachTouched) st.reach = st.reason ? reasonOf(st.reason).reach : (play ? 'one' : 'stream');
@@ -122,15 +104,15 @@ function openAvoidDialog(ctx) {
       : `<select data-av="reach">${avoidOpt('stream', many ? 'Every account\'s copy of each' : 'Every account\'s copy', st.reach === 'stream')}${accounts.map((a) => avoidOpt(`one:${a.id}`, `Only on ${a.name}`, st.reach === 'one' && st.account === a.id)).join('')}</select>`;
     const needNote = st.reason === 'other';
     body.innerHTML = `<div class="notice notice-info">${escHtml(intro)}</div>
-      <fieldset class="gd-fset"><div class="gd-fset-head">Why</div>
+      <fieldset class="gd-fset"><div class="gd-fset-head">${play ? 'What\'s wrong?' : 'Why'}</div>
         ${fieldRow({ label: 'Reason', meta: r ? escHtml(r.sub) : 'Kept with the answer, so the channel\'s page can say why later.', wide: true,
     control: `<select data-av="reason">${avoidOpt('', 'Pick a reason', !st.reason)}${reasons.map((x) => avoidOpt(x.code, x.label, st.reason === x.code)).join('')}</select>` })}
         ${fieldRow({ label: 'Reminder', meta: needNote ? 'A note for yourself on why. Something else needs one.' : 'A note for yourself on why. Optional.', stack: true,
     control: `<textarea class="form-control" data-av="note" rows="2" maxlength="500" placeholder="${needNote ? 'What is wrong with it?' : 'For example: Polish commentary'}">${escHtml(st.note)}</textarea>` })}
       </fieldset>
-      <fieldset class="gd-fset"><div class="gd-fset-head">${play ? 'How long' : 'How far'}</div>
-        ${fieldRow({ label: 'Keep it off', meta: escHtml(scopeText(st.scope)[1]), wide: true,
-    control: `<select data-av="scope">${offered.map((k) => avoidOpt(k, scopeText(k)[0], st.scope === k)).join('')}</select>` })}
+      <fieldset class="gd-fset"><div class="gd-fset-head">${play ? 'What to do about it' : 'How far'}</div>
+        ${fieldRow({ label: play ? 'Avoid this channel for' : 'Keep it off', meta: escHtml(keepOf(st.scope).sub), wide: true,
+    control: `<select data-av="scope">${keeps.map((k) => avoidOpt(k.code, k.label, st.scope === k.code)).join('')}</select>` })}
         ${reachShown() ? fieldRow({ label: 'Which copies', meta: reachMeta(), wide: true, control: reachCtl }) : ''}
         ${fieldRow({ full: true, label: 'What this will do', meta: `<span data-av-what>${escHtml(summary())}</span>` })}
       </fieldset>`;
@@ -193,7 +175,7 @@ async function removeFromGame({ eventId, channelIds, wording = '', onDone = null
     return;
   }
   openAvoidDialog({
-    mode: 'remove', streams: opts.streams, game: opts.game, reasons: opts.reasons, wording,
+    mode: 'remove', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, wording,
     send: (answer, said) => jsonFetch(`/api/sports/events/${eventId}/remove`, { method: 'POST', body: JSON.stringify(answer) })
       .then((res) => {
         const stays = (res.deferred || []).length
@@ -204,7 +186,7 @@ async function removeFromGame({ eventId, channelIds, wording = '', onDone = null
   });
 }
 
-/* Watching now's Move to another channel, on the dashboard and the IPTV Output page. The server
+/* Watching now's "Problem with this channel?", on the dashboard and the IPTV Output page. The server
    keeps the answer before it asks the play to move (dev/changelog/2018): kept, the dialog closes
    and the toast says what was kept and what came of the move, a warning when the play did not
    move. Not kept, the dialog stays open with why. Just this play keeps nothing, so a refused move
@@ -221,7 +203,7 @@ async function moveOffPlay({ id, client, name }) {
   return new Promise((resolve) => {
     let asked = false;
     const modal = openAvoidDialog({
-      mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, client, playName: name,
+      mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, client, playName: name,
       playAccount: opts.play_account, keepDefault: opts.keep_default,
       send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
         { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
@@ -243,7 +225,7 @@ async function moveOffPlay({ id, client, name }) {
   });
 }
 
-/* Stop using a channel a finished play was on, from Recent plays and the Activity tab
+/* "Problem with ...?" for a channel a finished play was on, from Recent plays and the Activity tab
    (dev/changelog/2018): the same dialog with nothing to move. `play` is the stored play's id,
    `channel` the channel's. */
 async function stopUsingPast({ play, channel, client, name }) {
@@ -255,7 +237,7 @@ async function stopUsingPast({ play, channel, client, name }) {
     return;
   }
   openAvoidDialog({
-    mode: 'past', streams: opts.streams, game: opts.game, gameNote: opts.game_note, reasons: opts.reasons,
+    mode: 'past', streams: opts.streams, game: opts.game, gameNote: opts.game_note, reasons: opts.reasons, keeps: opts.keeps,
     client, playName: name, playAccount: opts.play_account,
     send: (answer) => jsonFetch(`/api/iptv-output/history/${play}/stop`,
       { method: 'POST', body: JSON.stringify({ ...answer, channel_id: Number(channel) }) })

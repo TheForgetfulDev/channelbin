@@ -3,7 +3,7 @@
    (data-client) and what it asked for (data-name). Each resolves true when the action was asked
    for, whatever came of it, so the page redraws its Watching now either way. */
 
-/* "Move to another channel" (app/output_feed.py::move_by_hand, dev/changelog/1675). The
+/* "Problem with this channel?" (app/output_feed.py::move_by_hand, dev/changelog/1675). The
    stop-using dialog (avoid-channel.js, dev/changelog/1889) asks why and how long to keep it off
    the channel it leaves. A refused move leaves the play as it was, an ended one is gone. */
 function movePlay(el) {

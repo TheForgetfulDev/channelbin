@@ -1066,7 +1066,9 @@ def remove_options(event_id):
     streams = channel_avoids.streams_of(ids)
     if not streams:
         return jsonify({'error': 'Those channels are no longer stored.'}), 404
-    return jsonify({'success': True, 'game': channel_avoids.game_context(event), 'streams': streams,
+    game = channel_avoids.game_context(event)
+    return jsonify({'success': True, 'game': game, 'streams': streams,
+                    'keeps': channel_avoids.keep_options(channel_avoids.MODE_REMOVE, game),
                     'reasons': channel_avoids.reason_options(True)})
 
 

@@ -38,8 +38,8 @@
       <li><strong>Events</strong>: this week's events, how many your guide lists, what is recording soon,
       the leagues with nothing this week, and how many of the events each of your IPTV providers found,
       and from which guide.</li>
-      <li><strong>Kept off</strong>: every channel you kept off games with Remove on an event or Stop using
-      on a play, newest first, with why and how far, and the channels that dialog set to be tried last
+      <li><strong>Kept off</strong>: every channel you kept off games with Remove on an event or Problem
+      with this channel? on a play, newest first, with why and how far, and the channels that dialog set to be tried last
       or hid. Undo takes one back.</li>
       <li><strong>Settings</strong>: which time an event goes by, which channels are checked before it, and
       the quality it is recorded and played at, for every league that does not choose its own.</li>
@@ -192,7 +192,7 @@
     answer, filtered by why and by what it keeps the channel off, each with its Undo. -#}
 <section class="card band-list" id="sp-kept" data-filter="{{ kept_filter | tojson | forceescape }}">
   <div class="card-head"><h2>{{ icon_tile('kept-off', 'red') }}Channels kept off{% if kept %} <span class="cnt">{{ kept | length }}</span>{% endif %}</h2></div>
-  <p class="card-note side-note">What you answered with Remove on an event, or Move or Stop using on a play on your IPTV output. While one stands, ChannelBin takes none of those events from the channel, tries it last, or keeps it hidden.</p>
+  <p class="card-note side-note">What you answered with Remove on an event, or Problem with this channel? on a play on your IPTV output. While one stands, ChannelBin takes none of those events from the channel, tries it last, or keeps it hidden.</p>
   {%- if kept %}
   <div class="toolbar list-bar">
     <div class="chips" id="kept-chips">
@@ -228,7 +228,7 @@
   </div>
   <div class="empty-state" id="kept-nomatch" hidden>{{ icon_tile('kept-off', 'red') }}<p><strong>Nothing matches this filter</strong></p><p class="text-muted small">Remove a filter chip to see the rest.</p></div>
   {%- else %}
-  <div class="empty-state">{{ icon_tile('kept-off', 'red') }}<p><strong>No channel is kept off</strong></p><p class="text-muted small">When an event's listing or a play is on the wrong channel, Remove on the event or Stop using on the play can keep that channel off games for good. Each answer you keep is listed here, where you can take it back.</p></div>
+  <div class="empty-state">{{ icon_tile('kept-off', 'red') }}<p><strong>No channel is kept off</strong></p><p class="text-muted small">When an event's listing or a play is on the wrong channel, Remove on the event or Problem with this channel? on the play can keep that channel off games for good. Each answer you keep is listed here, where you can take it back.</p></div>
   {%- endif %}
 </section>
 </div>
