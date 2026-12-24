@@ -543,7 +543,9 @@
     { k: 'status',
       label: 'Status',
       values: STATUS_FILTER.map(([v, label]) => ({ v, label })),
-      match: (r, v) => filterStatus(r) === v,
+      // The channel's own status, the one its line and the Work and Failed numbers read,
+      // never that of a copy on another account (dev/changelog/2281).
+      match: (r, v) => filterStatus(streamOfRow(r.channel_id).lead) === v,
       available: () => true },
     // Format and FPS are two dimensions for the same reason Recording and Health check
     // are: one combined bucket cannot answer "every 60fps member, whatever its
@@ -773,43 +775,16 @@
 
   // Where the row's test came from, when it is not this check's: a row showing another
   // check's result must never read the same as one showing this check's
-  // (dev/changelog/1887). The server names the source (`test_source`); each kind is named.
-  function testSourceWords(s) {
-    if (!s) return null;
-    if (s.kind === 'check') {
-      return s.job_name
-        ? { label: `From ${s.job_name}`, who: `the "${s.job_name}" health check` }
-        : { label: 'From another check', who: 'another health check' };
-    }
-    // A game's health check names the game (ChannelTest.game_check_event_id, dev/changelog/1888).
-    if (s.kind === 'game') {
-      return s.game_name
-        ? { label: `From the check of ${s.game_name}`, who: `the health check of ${s.game_name}` }
-        : { label: 'From a game\'s check', who: 'a game\'s health check' };
-    }
-    if (s.kind === 'pre_check') return { label: 'From a pre-check', who: 'a recording\'s pre-check' };
-    if (s.kind === 'alone') {
-      return { label: 'From a test on its own',
-        who: 'a test run on its own (a single-channel test, an account check, or a game\'s health check from before checks named their game)' };
-    }
-    return null;
-  }
-
-  function testSourceLabel(s) {
-    const w = testSourceWords(s);
-    return w ? w.label : '';
-  }
-
+  // (dev/changelog/1887). `test_source` is app/test_sources.py's, in words.
   function testSourceNote(r, card) {
     const s = r.test_source;
-    const w = testSourceWords(s);
-    if (!w) return '';
+    if (!s) return '';
     const when = s.tested_at ? ` on ${s.tested_at}` : '';
     const tip = `Not this check's result.&#10;${escHtml(
-      `This channel's latest finished test came from ${w.who}${when}. This check has no finished test of it ` +
+      `This channel's latest finished test came from ${s.who}${when}. This check has no finished test of it ` +
       'newer than that one, so the row shows that result. A test result belongs to the channel, whichever check ran it.')}`;
-    // A game's check links to its page, where the rest of that check is.
-    const label = s.game_url ? `<a href="${escHtml(s.game_url)}">${escHtml(w.label)}</a>` : escHtml(w.label);
+    // Linked to the page the rest of that check is on.
+    const label = s.url ? `<a href="${escHtml(s.url)}">${escHtml(s.label)}</a>` : escHtml(s.label);
     return card
       ? `<span class="gd-note tip-plain" data-tip="${tip}">${label}</span>`
       : `<div class="gd-sub tip-plain" data-tip="${tip}">${label}</div>`;
@@ -893,11 +868,8 @@
   function formatSourceNote(r) {
     const src = r.format_source;
     if (!src) return '';
-    // The same words as the row's source line, from the same classifier on the server.
-    const w = testSourceWords(src);
-    const who = w ? w.who : 'another test';
     const when = src.tested_at ? ` on ${src.tested_at}` : '';
-    return ` This channel's newest test is from ${who}${when}, which measured`
+    return ` This channel's newest test is from ${src.who}${when}, which measured`
       + ` ${src.measured} (${src.status}) but did not finish; the table is showing its latest finished test instead.`;
   }
 
@@ -1292,7 +1264,7 @@
     const shot = t && t.screenshot_filename && !t.screenshot_pruned
       ? `<div class="gd-q-shot"><img class="gd-shot-lg" src="/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}" alt="Last test screenshot" data-shot="/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}">` +
         `<div class="gd-shot-cap">Last test${t.started_et ? ' - ' + escHtml(t.started_et) : ''}` +
-        `${r.test_source ? ' - ' + escHtml(testSourceLabel(r.test_source)) : ''}</div></div>`
+        `${r.test_source ? ' - ' + escHtml(r.test_source.label) : ''}</div></div>`
       : `<div class="gd-q-shot"><div class="gd-shot-lg none">No screenshot</div>` +
         `<div class="gd-shot-cap">${rowStatus(r) === 'FAIL' ? 'Feed never produced video.' : 'Not captured on the last test.'}</div></div>`;
 
@@ -2770,8 +2742,8 @@
         desc: 'How long each channel is watched and how strict the pass thresholds are. Longer profiles catch ' +
           `stalls a short one misses, at the cost of a longer run. Profiles are edited under <a href="${escHtml(G.profilesUrl)}">` +
           'Health check profiles</a>.',
-        def: 'Default settings', changed: G.profileId != null,
-        control: '<select id="gd-profile" aria-label="Test profile"><option value="">Default settings</option>' +
+        def: G.noProfile, changed: G.profileId != null,
+        control: '<select id="gd-profile" aria-label="Test profile"><option value="">' + escHtml(G.noProfile) + '</option>' +
           G.profiles.map((p) => `<option value="${p.id}"${p.id === G.profileId ? ' selected' : ''}>${escHtml(p.name)}</option>`).join('') +
           '</select>',
       }));

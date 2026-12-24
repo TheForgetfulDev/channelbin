@@ -408,7 +408,7 @@ class ParticipationFilterTests(unittest.TestCase):
         fn = js[js.index('function filterStatus(r)'):js.index('function canExpand(')]
         self.assertNotIn('TESTING', fn)
         dims = js[js.index('const FILTER_DIMS = ['):js.index('const filterBar = createFilterBar(')]
-        self.assertIn('filterStatus(r) === v', dims)
+        self.assertIn('filterStatus(streamOfRow(r.channel_id).lead) === v', dims)
 
 
 # ── dev/changelog/756 - the format strategy control and the banner stack ─────

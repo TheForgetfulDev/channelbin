@@ -922,6 +922,8 @@ _DEFAULTS = {
         'connect_retries': 2,                   # extra connection attempts after first failure
         'connect_timeout_seconds': 15,          # seconds to wait for first byte per attempt
         'connect_retry_delay_seconds': 10,      # seconds to wait between retry attempts
+        # The health check profile every check that names none runs on; None = the numbers above.
+        'default_profile_id': None,
         'bitrate_fail_720p_kbps': 1000,         # fail if height ≤720 and bitrate ≤ this (kbps)
         'bitrate_fail_1080p_kbps': 2000,        # fail if 720 < height ≤1080 and bitrate ≤ this (kbps)
         'bitrate_fail_4k_kbps': 3000,           # fail if height >1080 and bitrate ≤ this (kbps)
@@ -1001,7 +1003,7 @@ _DEFAULTS = {
             'lead_minutes': 120,          # first pass this long before recording start
             'passing_wanted': 2,          # stop once this many have worked, each on its own account
             'max_checks': 6,              # the most checks one pass makes
-            # The HealthCheckProfile id each check runs on, None for the global settings. A
+            # The HealthCheckProfile id each check runs on, None for default_profile_id. A
             # league page can choose its own profile and numbers (dev/changelog/1840).
             'profile_id': None,
         },

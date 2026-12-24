@@ -808,8 +808,8 @@
   function openCreateCheck() {
     openCreateCheckModal({
       channelIds: [C.channelId],
-      groupName: C.channelName,
-      defaultName: `${C.channelName} - health check`,
+      modalTitle: 'Test this channel',
+      defaultName: C.channelName,
       memberCount: 1,
       profiles: C.checkProfiles || [],
       profilesUrl: C.checkProfilesUrl,
@@ -817,8 +817,8 @@
       windowSettingsUrl: C.windowSettingsUrl,
       scheduleTemplateId: 'cc-schedule-fields',
       schedulePrefix: 'ccsched',
-      // Deliberately NOT nameless: an ad hoc test of one channel has no group to derive a
-      // job name from, so this is the one caller that still asks for one.
+      // The page reloads to list the new check, so the toast goes with it.
+      onCreated: (_action, data) => showToastAfterLoad(ccCreatedHtml(data), { html: true }),
       onDone: () => location.reload(),
     });
   }

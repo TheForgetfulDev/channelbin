@@ -2,19 +2,19 @@ import logging
 
 from flask import Blueprint, render_template, request, jsonify
 
-from .. import db
-from ..channel_tester import resolve_health_check_settings
+from .. import check_skip, db
+from ..channel_tester import default_health_check_profile, global_test_settings
 from ..config import load_config
 from ..database import HealthCheckProfile, OnDemandTestJob
 from ..db_utils import retry_on_locked
-from ..profile_forms import (BOOL, INT, TEXT, ProfileField, default_summary,
+from ..profile_forms import (BOOL, INT, SKIP, TEXT, ProfileField, default_summary,
                              nullable_overrides, parse_profile_body, profile_payload)
 
 log = logging.getLogger(__name__)
 
 health_check_profiles_bp = Blueprint('health_check_profiles', __name__)
 
-# Every editable field, in the order the modal renders them. Each label matches the
+# Every editable field. Each label matches the
 # field's on-screen label so a validation error reads the same on both sides. Every
 # override here is nullable - blank means "inherit the channel_testing.* config value" -
 # so none of them declares a blank_value. See app/profile_forms.py for what that means.
@@ -26,6 +26,7 @@ _FIELDS = (
     ProfileField('connect_retries', 'Connect retries', INT),
     ProfileField('connect_timeout_seconds', 'Connect timeout', INT),
     ProfileField('connect_retry_delay_seconds', 'Retry delay', INT),
+    ProfileField('skip_checked', 'Skip channels already checked', SKIP),
 )
 
 
@@ -52,6 +53,8 @@ _OVERRIDE_ROWS = (
     ('connect_retries', 'Connect retries', str),
     ('connect_timeout_seconds', 'Connect timeout', lambda v: f'{v}s'),
     ('connect_retry_delay_seconds', 'Retry delay', lambda v: f'{v}s'),
+    # Blank skips nothing and follows no setting, so the Defaults card has no line for it.
+    ('skip_checked', 'Skips channels', check_skip.which),
 )
 
 
@@ -66,16 +69,18 @@ def health_check_profiles_list():
     )
     cfg = load_config()
     global_ct = cfg.get('channel_testing', {})
-    # The modal's "Default (N)" hints and the list's defaults line read the same resolved
-    # dict, so the two surfaces cannot disagree about what unset means.
-    # resolve_health_check_settings is the one place those fallbacks are spelled.
-    defaults = resolve_health_check_settings(global_ct, None)
+    # The modal's "Default (N)" hints and the list's defaults line read the same dict, so the
+    # two surfaces cannot disagree about what unset means: the numbers in Settings, never the
+    # default profile's, which stands in only for a check that names no profile.
+    defaults = global_test_settings(global_ct)
+    default_profile = default_health_check_profile(global_ct)
     return render_template(
         'health_check_profiles.html',
         profiles=profiles,
         job_counts=job_counts,
         global_ct=global_ct,
         defaults=defaults,
+        default_profile=default_profile,
         # Built here rather than in the template: the "did the user set this" test is
         # `is not None`, and a Jinja conditional written per field is where that quietly
         # becomes truthiness and starts hiding a profile's 0 or False
@@ -192,8 +197,8 @@ def delete_health_check_profile(profile_id):
             db.session.delete(p)
             db.session.commit()
 
-    # The game check's default and any league that chose it go back to the global settings and the
-    # default, as a job's profile_id does below (dev/changelog/1840). First, and refusing the delete
+    # The default profile, the game check's default and any league that chose it are cleared in
+    # config.yaml, as a job's profile_id is below (dev/changelog/1840). First, and refusing the delete
     # when config.yaml cannot be written: a profile id left there would name the next profile made
     # with that id. Before the commits, since the config lock is never held across a database write.
     from ..game_check import forget_profile
@@ -201,7 +206,7 @@ def delete_health_check_profile(profile_id):
         changed = forget_profile(profile_id)
     except OSError as exc:
         log.warning('Health check profile %s not deleted: config.yaml could not be updated: %s', name, exc)
-        return jsonify({'error': f'"{name}" was not deleted: config.yaml, where the checks before a game name '
+        return jsonify({'error': f'"{name}" was not deleted: config.yaml, which names '
                                  f'it, could not be written ({exc}).'}), 500
     if changed:
         log.info('Health check profile %s being deleted: %s go back to the default', name, ' and '.join(changed))

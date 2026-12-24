@@ -6106,9 +6106,8 @@
      guide add endpoint and the shared group modal. */
   /* The ad hoc test of ONE channel, from the phone's row sheet. It is the only caller
      left: the bulk "Test selected" that used to sit on the selection bar is gone, merged
-     into the group-create flow (dev/changelog/831). A single channel has no group to
-     derive a name from, so this keeps the named ad hoc path - the same one
-     channel-detail.js's "Test this channel" uses. */
+     into the group-create flow (dev/changelog/831). It makes a channel collection, as
+     channel-detail.js's "Test this channel" does. */
   function testChannels(ids) {
     if (!ids.length) { showToast('Select some channels first.', { type: 'error' }); return; }
     const now = new Date();

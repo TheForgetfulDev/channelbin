@@ -1321,11 +1321,13 @@ def get_collection(collection_id: int):
 
 
 def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: datetime = None,
-                    carrying: str = '') -> dict:
+                    carrying: str = '', profile_id: int = None, daily: bool = True) -> dict:
     """Make a channel collection and its one health check: filled by the search `raw_params`,
     by the channel rows `channel_ids` added by hand, both, or neither (an empty one a person
     fills from Search next, DESIGN-collections.md D18). `carrying` names the game the channels
-    were picked for, for the history. The collection and its check are made in one unit; the
+    were picked for, for the history. Its check runs on the health check profile `profile_id`
+    (None is the default), every day in the maintenance window unless `daily` is False: then it
+    has no schedule until one is set. The collection and its check are made in one unit; the
     first refresh runs right after, in the request. Raises Refused."""
     from .check_window import next_occurrence_start
     from .config import load_config
@@ -1343,13 +1345,16 @@ def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: d
                                  delete_at=delete_at)
         db.session.add(coll)
         db.session.flush()
-        # Its one health check, made with it and deleted with it: every day in the maintenance
-        # window, which needs no scheduler entry (check_window's dispatcher starts it), so the
-        # whole of it is this row.
-        job = OnDemandTestJob(name=check_name(cleaned), collection_id=coll.id,
-                              status=OD_JOB_STATUS_SCHEDULED, status_before_schedule=OD_JOB_STATUS_QUEUED,
-                              recurring=True, recur_use_window=True, recur_day=0, recur_paused=False)
-        job.scheduled_start_time = next_occurrence_start(ct_cfg, job, now)
+        # Its one health check, made with it and deleted with it. Every day in the maintenance
+        # window needs no scheduler entry (check_window's dispatcher starts it), so the whole
+        # of it is this row.
+        job = OnDemandTestJob(name=check_name(cleaned), collection_id=coll.id, profile_id=profile_id,
+                              status=OD_JOB_STATUS_QUEUED)
+        if daily:
+            job.status, job.status_before_schedule = OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_QUEUED
+            job.recurring = job.recur_use_window = True
+            job.recur_day, job.recur_paused = 0, False
+            job.scheduled_start_time = next_occurrence_start(ct_cfg, job, now)
         db.session.add(job)
         db.session.commit()
         return coll.id, cleaned, job.id

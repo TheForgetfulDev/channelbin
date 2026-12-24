@@ -367,6 +367,28 @@ result.fold_filter = await run('fold', {
     obs.chips = Array.from(c.d.querySelectorAll('#gd-filter-chips .chip.active-filter')).map(text);
   },
 });
+result.failed_filter = await run('fold', {
+  // Zed's own row passed while its row on another account failed; Solo failed. The Failed
+  // number and the filter it sets count the same channels (dev/changelog/2281).
+  failed_number: async (c, obs) => {
+    const row = (id) => c.rows.rows.find((r) => r.channel_id === id);
+    const zed = row(F.zed);
+    zed.last_test = { status: 'COMPLETED' };
+    row(F.solo).last_test = { status: 'FAILED' };
+    c.rows.rows.push({ ...zed, channel_id: F.zed_b, recording_enabled: false, position: 99, last_test: { status: 'FAILED' } });
+    await reread(c);
+    const tile = c.d.querySelector('#gd-stats .mtile[data-quick="failed"]');
+    obs.tile = text(tile);
+    const menu = c.d.getElementById('gd-filter-menu');
+    c.click(menu.querySelector('[data-fdim="status"]'));
+    await c.settle();
+    obs.counts = Object.fromEntries(Array.from(menu.querySelectorAll('.fb-val-row')).map((el) => (
+      [text(el.querySelector('.fb-lbl')), text(el.querySelector('.fb-n'))])));
+    c.click(c.d.querySelector('#gd-stats .mtile[data-quick="failed"]'));
+    await c.settle();
+    obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-c-name .gd-name-link')).map(text);
+  },
+});
 result.fold_phone = await run('fold', {
   cards: async (c, obs) => {
     obs.names = Array.from(c.d.querySelectorAll('#gd-tbody tr.gd-row .gd-name-link')).map(text);

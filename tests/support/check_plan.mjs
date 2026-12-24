@@ -35,7 +35,8 @@ const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
     checked_ago: [null, 3600, 100000, 7200, null, 50000, 90000, 5000] },
   skip_hours: 24,
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
-    { id: 7, name: 'Quick check', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: [] }],
+    { id: 7, name: 'Quick check', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: [] },
+    { id: 8, name: 'New ones', settings: SETTINGS, from_default: [], skip_checked: 'ever', skip_words: 'that were ever checked' }],
   profiles_url: '/health-check-profiles',
   defaults: { rule: 'working', count: 3, accounts: 1, max_checks: 9, profile_id: 7 },
   opens_on: "It opens on NFL's own settings for its check before a game.",
@@ -98,6 +99,8 @@ const dialog = () => {
     rules: Array.from(ov.querySelectorAll('#gk-rule option')).map((o) => [o.value, o.textContent]),
     shown: Object.fromEntries(Array.from(ov.querySelectorAll('[data-frow]'))
       .map((r) => [r.dataset.frow, r.style.display !== 'none'])),
+    skip: q('#gk-skip')?.value ?? null,
+    hoursShown: q('#gk-skip-hours') ? !q('#gk-skip-hours').closest('.skip-hours').hidden : null,
     meta: q('#gk-rule-meta')?.textContent || '',
     readout: q('#gk-readout')?.textContent.replace(/\s+/g, ' ').trim() || '',
     allText: q('[data-gk="all"]')?.textContent || null,
@@ -110,9 +113,9 @@ const dialog = () => {
   };
 };
 const close = () => d.querySelectorAll('.modal').forEach((m) => m.remove());
-const toggle = (sel, on) => {
+const choose = (sel, value) => {
   const el = d.querySelector(`.modal ${sel}`);
-  el.checked = on;
+  el.value = String(value);
   el.dispatchEvent(new w.Event('change', { bubbles: true }));
 };
 const start = async () => {
@@ -184,7 +187,7 @@ await wait(20);
 out.skipOpened = dialog();
 set('#gk-rule', 'checks');
 out.skipChecks = dialog();
-toggle('#gk-skip', true);
+choose('#gk-skip', 'hours');
 out.skipOn = dialog();
 set('#gk-skip-hours', 1);
 out.skipHour = dialog();
@@ -198,7 +201,7 @@ close();
 await w.openGameCheck(9);
 await wait(20);
 set('#gk-rule', 'checks');
-toggle('#gk-skip', true);
+choose('#gk-skip', 'hours');
 click(d.querySelector('.modal [data-gk="all"]'));
 out.skipAllButton = dialog();
 out.skipAllButtonStart = await start();
@@ -207,10 +210,28 @@ close();
 await w.openGameCheck(9);
 await wait(20);
 set('#gk-rule', 'checks');
-toggle('#gk-skip', true);
+choose('#gk-skip', 'hours');
 set('#gk-rule', 'working');
 out.skipWorking = dialog();
 out.skipWorkingStart = await start();
+close();
+// Ever checked, and a profile's own answer, which the control starts on when it is picked and a
+// person can still turn off.
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+choose('#gk-profile', 8);
+out.skipProfile = dialog();
+click(d.querySelector('.modal [data-gk="all"]'));
+out.skipEverStart = await start();
+close();
+await w.openGameCheck(9);
+await wait(20);
+set('#gk-rule', 'checks');
+choose('#gk-profile', 8);
+choose('#gk-skip', '');
+set('#gk-checks', 4);
+out.skipProfileOffStart = await start();
 close();
 // Off again: a number of channels sends no skip.
 await w.openGameCheck(9);

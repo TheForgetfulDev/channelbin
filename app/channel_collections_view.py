@@ -10,7 +10,7 @@ Must be called inside a request: the addresses are url_for()'s."""
 
 from flask import url_for
 
-from . import channel_collections, db
+from . import channel_collections, db, test_sources
 from .channel_collections import of_collection
 from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
                        OD_JOB_STATUS_SCHEDULED, TEST_STATUS_COMPLETED, Account, Channel, ChannelCollection, ChannelGroup, OnDemandTestJob, OutputDynamicMember,
@@ -64,6 +64,8 @@ def _schedule_words(job, ct_cfg: dict, tz, h24) -> dict:
     sched = _schedule_ctx(job, ct_cfg)
     last = format_local(job.completed_at, 'short_datetime', none_value='', tz=tz, h24=h24)
     ran = f'Last run {last}.' if last else 'It has not run yet.'
+    if job.last_run_note:
+        ran = f'{ran} {job.last_run_note}'
     if sched['mode'] == 'manual':
         return {'k': 'manual', 'word': 'No schedule', 'tip': f'It runs when you press Test. {ran}'}
     if job.recurring and job.recur_paused:
@@ -167,6 +169,9 @@ def _member_items(coll, ctx: dict) -> list:
     for start in range(0, len(others), 900):
         names.update(db.session.query(Channel.id, Account.name).join(Account, Account.id == Channel.account_id)
                      .filter(Channel.id.in_(others[start:start + 900])).all())
+    # And one another check ran names that check; this one's own goes without saying.
+    own_job = db.session.query(OnDemandTestJob.id).filter_by(collection_id=coll.id).scalar()
+    ran_by = test_sources.foreign(ctx['dyn_last'], lambda t: own_job is not None and t.job_id == own_job)
     ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
     accounts = {a.id: a for a in Account.query.all()}
     account_views = {}
@@ -189,6 +194,7 @@ def _member_items(coll, ctx: dict) -> list:
             'via': ({'name': ch.name, 'url': ctx['channel_url'](ch.id)} if is_group and ch is not None else None),
             'channel': ch.id if ch is not None else None,
             **_measured(member, ch, ctx, checks_off=checks_off),
+            'ran_by': ran_by.get(ch.id) if ch is not None else None,
             'check_on': member.check_off_at is None, 'by_hand': member.added_at is not None,
             'since': format_local(when, 'date', none_value='', tz=ctx['tz'], h24=False),
             'since_sort': when.isoformat() if when is not None else None,
@@ -304,7 +310,7 @@ def detail_context(collection_id: int, cfg: dict):
         'collection': view, 'items': items, 'counts': counts,
         'status_words': {k: list(v) for k, v in STATUS_WORDS.items()},
         'groups': [{'id': gid, 'name': name} for gid, name in channel_collections.addable_groups(owner)],
-        'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles',
+        'check': ({k: check[k] for k in ('job_id', 'name', 'state', 'schedule', 'profile_id', 'profiles', 'no_profile',
                                          'check_profiles')} if check else None),
         'columns_pref': COLUMNS_PREF, 'name_max': channel_collections.NAME_MAX,
         'api': api, 'api_root': url_for('channel_collections.collections_list_api'),

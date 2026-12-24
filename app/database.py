@@ -3,6 +3,7 @@ import logging
 from datetime import datetime
 
 from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.types import TypeDecorator
 
 from . import db
 from .ui_constants import DEFAULT_COLOR
@@ -829,6 +830,18 @@ class RecordingProfile(db.Model):
     updated_at                = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class SkipChecked(TypeDecorator):
+    """app/check_skip.py's answer in one text column: None, a whole number of hours, or 'ever'."""
+    impl = db.String(16)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else str(value)
+
+    def process_result_value(self, value, dialect):
+        return int(value) if value is not None and value.isdecimal() else value
+
+
 class HealthCheckProfile(db.Model):
     """Named preset of channel-test execution settings, selectable when creating
     an on-demand test job. Each field is nullable: None = fall back to the
@@ -844,6 +857,9 @@ class HealthCheckProfile(db.Model):
     connect_retries                = db.Column(db.Integer)
     connect_timeout_seconds        = db.Column(db.Integer)
     connect_retry_delay_seconds    = db.Column(db.Integer)
+    # Which already checked channels a check over a list leaves out (app/check_skip.py): None
+    # skips nothing, and nothing in channel_testing.* stands behind it.
+    skip_checked                   = db.Column(SkipChecked)
     created_at                     = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at                     = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -3721,6 +3737,9 @@ class ChannelTest(db.Model):
     # foreign key: a game can be deleted before its tests, which stay the channel's history and
     # are then named "a game's health check". NULL for every other test, and for any before it.
     game_check_event_id = db.Column(db.Integer, nullable=True, index=True)
+    # channel_tester.RunState.run_kind while it ran, which tells apart the tests that name no
+    # check, game or recording (app/test_sources.py). NULL on a test from before it was kept.
+    run_kind        = db.Column(db.String(16))
     test_started_at = db.Column(db.DateTime, nullable=False)   # naive UTC
     test_ended_at   = db.Column(db.DateTime)                   # naive UTC; null while in progress
     # COMPLETED | FAILED | CANCELLED - see TEST_STATUS_* above
@@ -4041,6 +4060,9 @@ class OnDemandTestJob(db.Model):
     last_full_run_at    = db.Column(db.DateTime)
     # "Skip next run" for a window job, which has no APScheduler job to modify_job.
     window_skip_until   = db.Column(db.DateTime)
+    # What the last run left out and why (channel_tester.skip_note()), None when it tested
+    # everything it was asked to. Cleared when a run starts.
+    last_run_note       = db.Column(db.Text)
     # Groups unification 3/4: the job's channel list IS its group's membership
     # (channel_group_members, ordered by position). NULL on the TV Guide's own check and on
     # a channel collection's. Exactly ONE job per
@@ -4057,7 +4079,7 @@ class OnDemandTestJob(db.Model):
     # itself: app/check_owner.py answers whose a job is and what it tests.
     collection_id        = db.Column(db.Integer, db.ForeignKey('channel_collections.id'))
     scheduler_job_id     = db.Column(db.String(255))            # APScheduler job ID if SCHEDULED
-    profile_id           = db.Column(db.Integer, db.ForeignKey('health_check_profiles.id'))  # None = use global channel_testing.* config
+    profile_id           = db.Column(db.Integer, db.ForeignKey('health_check_profiles.id'))  # None = channel_testing.default_profile_id, else its numbers
 
     tests = db.relationship('ChannelTest', backref='job', lazy='dynamic',
                             foreign_keys='ChannelTest.job_id')

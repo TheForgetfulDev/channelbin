@@ -5,7 +5,7 @@ own shows the rows a game's health check uses, a plan the server would refuse ho
 the reason, Save sends the whole plan in one PUT, a refusal keeps the dialog open and says why,
 and Use the default saves null. Run a health check on a game opens on the league's own profile
 and numbers, and says so; with a number of channels it can skip the ones checked lately
-(dev/changelog/1947). No dev/docs/BUGS.md entry: a feature.
+or ever (dev/changelog/1947), starting on the profile's own answer. No dev/docs/BUGS.md entry: a feature.
 
   python3 -m unittest tests.test_check_plan_js
 """
@@ -112,7 +112,7 @@ class CheckPlanScriptTests(unittest.TestCase):
     def test_all_eligible_channels_hides_every_number_and_counts_them_all(self):
         g = self.obs['gameAll']
         self.assertEqual(g['shown'], {'checks': False, 'count': False, 'accounts': False, 'max': False,
-                                      'skip': True, 'skip-hours': False})
+                                      'skip': True})
         self.assertEqual(g['meta'], 'Checks all 8 channels that can be checked, whatever they find.')
         self.assertIn('It makes 8 checks', g['readout'])
         self.assertFalse(g['save']['disabled'])
@@ -129,9 +129,8 @@ class CheckPlanScriptTests(unittest.TestCase):
     def test_skip_is_offered_only_with_a_number_of_channels(self):
         self.assertFalse(self.obs['skipOpened']['shown']['skip'], 'Enough work at the quality offers no skip')
         self.assertTrue(self.obs['skipChecks']['shown']['skip'])
-        self.assertFalse(self.obs['skipChecks']['shown']['skip-hours'], 'the hours show once it is on')
+        self.assertFalse(self.obs['skipChecks']['hoursShown'], 'the hours show once they count')
         self.assertFalse(self.obs['skipWorking']['shown']['skip'])
-        self.assertFalse(self.obs['skipWorking']['shown']['skip-hours'])
 
     def test_skip_starts_off_on_24_hours(self):
         self.assertEqual(self.obs['skipChecks']['values']['skip-hours'], '24')
@@ -139,7 +138,7 @@ class CheckPlanScriptTests(unittest.TestCase):
 
     def test_turned_on_it_says_how_many_it_skips_and_all_counts_the_rest(self):
         o = self.obs['skipOn']
-        self.assertTrue(o['shown']['skip-hours'])
+        self.assertTrue(o['hoursShown'])
         self.assertEqual(o['skipMeta'], '4 of the 8 channels were checked in the last 24 hours and are skipped.')
         self.assertEqual(o['allText'], 'All 4')
 
@@ -166,6 +165,17 @@ class CheckPlanScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['skipAllStart'], want)
         self.assertEqual(self.obs['skipAllButton']['values']['checks'], '4')
         self.assertEqual(self.obs['skipAllButtonStart'], want)
+
+    def test_a_profile_starts_the_skip_on_its_own_answer(self):
+        o = self.obs['skipProfile']
+        self.assertEqual((o['skip'], o['hoursShown']), ('ever', False))
+        self.assertEqual(o['skipMeta'], '6 of the 8 channels were checked before and are skipped.')
+        self.assertEqual(self.obs['skipEverStart'], [{'url': '/api/sports/events/9/check', 'body': {
+            'rule': 'checks', 'count': 2, 'profile_id': 8, 'skip_checked_hours': 'ever'}}])
+
+    def test_a_person_can_turn_a_profiles_skip_off_for_one_check(self):
+        self.assertEqual(self.obs['skipProfileOffStart'], [{'url': '/api/sports/events/9/check', 'body': {
+            'rule': 'checks', 'count': 4, 'profile_id': 8}}])
 
     def test_enough_work_never_sends_a_skip(self):
         self.assertEqual(self.obs['skipWorkingStart'],

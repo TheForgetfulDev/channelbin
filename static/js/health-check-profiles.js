@@ -4,7 +4,7 @@
    share. This file owns the page's triggers (Add, Edit from a row or its menu, Delete) and nothing else.
 
    The delete confirm names the health checks that will be affected, because unlinking is
-   silent otherwise - the checks keep running, they just fall back to the global defaults,
+   silent otherwise - the checks keep running, they just fall back to the default,
    and that is exactly the kind of invisible behavior change the app is supposed to say
    out loud (CLAUDE.md - nothing silent). */
 (() => {
@@ -21,18 +21,21 @@
     const fallout = used
       ? `<p style="font-size:.9rem" class="text-muted">${used} health check${used === 1 ? '' : 's'} ` +
         `use${used === 1 ? 's' : ''} it right now. ${used === 1 ? 'It' : 'They'} will keep running, ` +
-        'but fall back to your global defaults.</p>'
+        'but go by the default in Settings.</p>'
       : '';
-    // The checks before a game that run on it fall back too: a league to the default, the
-    // default to the global settings (dev/changelog/1840).
+    const isDefault = CFG.defaultId === profile.id
+      ? '<p style="font-size:.9rem" class="text-muted">It is the default, so every check that names no profile ' +
+        'runs on it. They will go by the numbers in Settings.</p>'
+      : '';
+    // The checks before a game that run on it fall back too (dev/changelog/1840).
     const games = (CFG.gameCheckUses || {})[profile.id] || [];
     const gameFallout = games.length
       ? `<p style="font-size:.9rem" class="text-muted">${escHtml(joinLabels(games).replace(/^./, (c) => c.toUpperCase()))} ${games.length === 1 ? 'runs' : 'run'} on it. ` +
-        'A league goes back to the default in Settings, and the default to your global defaults.</p>'
+        'A league goes back to the default for games in Settings, and that one to the default for every check.</p>'
       : '';
     buildModal({
       title: 'Delete profile',
-      body: `<p style="font-size:.9rem">"${escHtml(profile.name)}" will be deleted.</p>${fallout}${gameFallout}`,
+      body: `<p style="font-size:.9rem">"${escHtml(profile.name)}" will be deleted.</p>${isDefault}${fallout}${gameFallout}`,
       footer: [
         { label: 'Cancel', class: 'btn', onClick: (c) => c() },
         { label: 'Delete profile', class: 'btn btn-danger', onClick: (close) => {

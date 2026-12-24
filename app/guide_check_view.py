@@ -48,7 +48,7 @@ def _runs(job):
 def check_view(cfg: dict, row_count: int, tz, h24: bool) -> dict | None:
     """Everything the Health check tab draws, or None before the check exists."""
     from .check_window import format_window_label
-    from .channel_tester import get_status
+    from .channel_tester import get_status, no_profile_label
     from .routes.channel_groups import BAR_RUNNING, _action_bar_state, _schedule_ctx
     from . import provider_lineups
     job = check_owner.guide_job()
@@ -103,6 +103,8 @@ def check_view(cfg: dict, row_count: int, tz, h24: bool) -> dict | None:
         'paused': bool(job.recurring and job.recur_paused),
         'window_label': format_window_label(ct_cfg),
         'profile_id': job.profile_id,
+        'no_profile': no_profile_label(ct_cfg),
+        'last_run_note': job.last_run_note,
         'profiles': [{'id': p.id, 'name': p.name}
                      for p in HealthCheckProfile.query.order_by(HealthCheckProfile.name)],
         'full_url': check_owner.page(job),

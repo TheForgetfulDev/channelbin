@@ -33,7 +33,7 @@ from ..db_utils import chunked, retry_on_locked
 from ..logo_cache import resolve_logo_url, serve_logo
 from ..long_jobs import long_job
 from ..storage_dirs import manual_screenshot_paths
-from .. import fmt_utils
+from .. import fmt_utils, test_sources
 from ..fmt_utils import counted, plural
 from ..health_score import set_manual_adjustment
 
@@ -828,9 +828,10 @@ def _build_channel_timeline(channel_id):
     entries = []
     tests = ChannelTest.query.filter_by(channel_id=channel_id).all()
     before_game = game_words(tests)
+    ran_by = test_sources.sources(tests)
     for t in tests:
         entries.append({
-            'kind': 'test', 'ts': t.test_started_at, 'obj': t,
+            'kind': 'test', 'ts': t.test_started_at, 'obj': t, 'ran_by': ran_by[t.id],
             'before_game': before_game.get(t.id),
             'quality_breakdown': json.loads(t.quality_breakdown) if t.quality_breakdown else None,
             'blend_breakdown': json.loads(t.blend_breakdown) if t.blend_breakdown else None,
@@ -1484,6 +1485,7 @@ def channel_detail(channel_id):
     # Both are pure formatting over rows already fetched above - no extra queries, so Show more
     # and a sort still cost the same queries at any size (test_scaling_pages).
     quality_stats = _quality_profile_stats(latest_test)
+    test_ran_by = test_sources.sources(test_history)
     test_profiles = {t.id: fmt_utils.profile_summary(
         t.video_codec, t.bit_depth, t.chroma_subsampling, t.interlaced, t.is_vfr,
         resolution=t.resolution) for t in test_history}
@@ -1688,6 +1690,7 @@ def channel_detail(channel_id):
         hc_sig=hc_sig,
         quality_stats=quality_stats,
         test_profiles=test_profiles,
+        test_ran_by=test_ran_by,
         coded_tip=fmt_utils.CODED_TIP,
         final_health_score=final_health_score,
         health_rollback=health_rollback,
@@ -2380,7 +2383,8 @@ def test_channel_now(channel_id):
     explanation.
 
     An optional `profile_id` in the body runs the test on that health check profile's
-    settings instead of the global ones (dev/changelog/2204)."""
+    settings instead of the default ones (dev/changelog/2204). It tests the channel whatever a
+    profile skips."""
     from ..channel_tester import get_status, resolve_health_check_settings, run_single_channel_test
     from .. import connection_limits as connlim
 

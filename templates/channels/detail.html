@@ -1137,6 +1137,9 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
           <tr{% if from_name or copy %} class="cd-elsewhere"{% endif %}>
             <td class="pc-main">
               <div class="row-name">{{ t.test_started_at | local_time }}</div>
+              {#- What ran it: a health check, a game's, a recording's, or Test now. -#}
+              {% set by = test_ran_by[t.id] %}
+              <div class="row-sub" data-test-ran-by>By {% if by.url %}<a href="{{ by.url }}">{{ by.by }}</a>{% else %}{{ by.by }}{% endif %}</div>
               {% if from_name %}<div class="row-sub tip-plain" data-tip="Inherited.&#10;A test of {{ from_name }} before this channel replaced it. It counts toward this channel's score while Count its history is on; delete it from that channel's page.">On {{ from_name }}</div>
               {% elif copy %}<div class="row-sub"><a class="tip-plain" href="{{ url_for('channels.channel_detail', channel_id=t.channel_id) }}" data-tip="Another account's copy.&#10;A health check tested this stream on {{ copy.account or 'another account' }}'s copy, &quot;{{ copy.name }}&quot;. What it found about the stream counts on every account's copy; delete it from that copy's page.">On {{ copy.account or copy.name }}</a></div>{% endif %}
               {#- What the test was opened through (dev/changelog/2028), so a failure can be read

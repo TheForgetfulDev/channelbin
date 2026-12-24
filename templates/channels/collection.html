@@ -207,7 +207,7 @@
           {% elif st == 'stuck' %}
           <div class="srow"><span class="sk">Running now</span><span class="sv">Marked as running, but nothing is running it. Force cancel lets it run again.</span></div>
           {% endif %}
-          <div class="srow"><span class="sk">Last run</span><span class="sv">{% if check.last_run %}{{ check.last_run }}{% else %}It has not run yet{% endif %}{% if check.last_full and check.last_full != check.last_run %}. Last full pass in the maintenance window {{ check.last_full }}{% endif %}</span></div>
+          <div class="srow"><span class="sk">Last run</span><span class="sv">{% if check.last_run %}{{ check.last_run }}{% else %}It has not run yet{% endif %}{% if check.last_full and check.last_full != check.last_run %}. Last full pass in the maintenance window {{ check.last_full }}{% endif %}{% if check.last_run_note %}. {{ check.last_run_note }}{% endif %}</span></div>
         </div>
         <p class="card-note">
           {%- if s.mode == 'manual' %}It has no schedule, so it runs only when you press Test now.

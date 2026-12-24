@@ -32,7 +32,8 @@
      key         - the API field name, and the input's id suffix
      label       - on-screen label; also what a validation error names
      meta        - the explanatory line under the label
-     type        - 'text' | 'int' | 'tristate' | 'template' (a filename template, edited in
+     type        - 'text' | 'int' | 'tristate' | 'skip' (util.js::checkSkipHtml, never
+                   inherits: blank skips nothing) | 'template' (a filename template, edited in
                    the filename designer - see pmTemplateHtml)
      required    - text only; blocks submit when empty
      inheritable - blank/unset falls back to the global default (adds the hint sentence)
@@ -60,6 +61,11 @@ const HEALTH_CHECK_PROFILE_SECTIONS = [
       { key: 'screenshots_enabled', tier: 'advanced', label: 'Capture screenshots', type: 'tristate',
         inheritable: true, trueLabel: 'Always capture', falseLabel: 'Never capture',
         meta: 'Grab a still frame during each channel test.' },
+      { key: 'skip_checked', tier: 'advanced', label: 'Skip channels already checked', type: 'skip',
+        meta: 'For a check of a list of channels: leaves out each one whose latest check, by anything, ' +
+          'passed or failed, is recent enough, or each one ever checked. Test now on a channel\'s own page, Test ' +
+          'selected and the check before a recording test the channel anyway. A check of a game that stops once enough ' +
+          'channels work ignores it, since a channel checked lately is the one most worth counting.' },
     ],
   },
   {
@@ -317,7 +323,7 @@ function pmImageRequest(id, role, state) {
    separate because it is the one piece of copy that has to stay true to the server's
    resolved defaults - it renders whatever `defaults` actually says rather than a literal
    repeated in the template (app/routes/health_check_profiles.py hands over
-   resolve_health_check_settings(ct_cfg, None), the single source for those fallbacks). */
+   channel_tester.global_test_settings(), the single source for those fallbacks). */
 function pmHintText(f, defaults) {
   if (!f.inheritable) return '';
   const d = (defaults || {})[f.key];
@@ -346,6 +352,9 @@ function pmFirstInvalid(fields, values) {
       const raw = v == null ? '' : String(v).trim();
       if (raw === '') continue;
       if (!/^\d+$/.test(raw)) return { field: f, message: `${f.label} must be a non-negative whole number.` };
+    } else if (f.type === 'skip') {
+      const why = checkSkipProblem(v);
+      if (why) return { field: f, message: why };
     }
   }
   return null;
@@ -377,6 +386,8 @@ function pmPayload(fields, values) {
     } else if (f.type === 'tristate') {
       const raw = v == null ? '' : String(v);
       body[f.key] = raw === '' ? blank : raw === 'true';
+    } else if (f.type === 'skip') {
+      body[f.key] = v === undefined ? null : v;
     }
   }
   return body;
@@ -413,6 +424,7 @@ function pmTemplateHtml(f, value, defaults, cleanup) {
 function pmControlHtml(f, value, defaults, cleanup) {
   const id = `pm-${f.key}`;
   if (f.type === 'template') return pmTemplateHtml(f, value, defaults, cleanup);
+  if (f.type === 'skip') return `<div data-pm-skip>${checkSkipHtml(id, value)}</div>`;
   if (f.type === 'tristate') {
     const d = (defaults || {})[f.key];
     const dLabel = d === undefined || d === null
@@ -512,7 +524,7 @@ function openProfileModal(opts) {
     const out = {};
     fields.forEach((f) => {
       const el = body.querySelector(`#pm-${f.key}`);
-      out[f.key] = el ? el.value : null;
+      out[f.key] = f.type === 'skip' ? checkSkipRead(body, `pm-${f.key}`) : (el ? el.value : null);
     });
     return out;
   };
@@ -526,6 +538,8 @@ function openProfileModal(opts) {
     if (opts.extraPayload) Object.assign(out, opts.extraPayload());
     return out;
   };
+
+  fields.filter((f) => f.type === 'skip').forEach((f) => checkSkipWire(body, `pm-${f.key}`));
 
   let saving = false;
   function submit(close) {
@@ -637,7 +651,7 @@ function openHealthCheckProfileModal(opts) {
       ? '<div class="notice notice-info">Changes apply to every health check using this ' +
         'profile, including one that is queued, scheduled, or running right now.</div>'
       : '<div class="notice notice-info">A profile bundles the settings a health check runs ' +
-        'with. Anything you leave blank falls back to your global defaults, so a profile only ' +
+        'with. Anything you leave blank falls back to the numbers in Settings, so a profile only ' +
         'has to spell out what it changes.</div>',
     submitUrl: p ? `/api/health-check-profiles/${p.id}` : '/api/health-check-profiles',
     method: p ? 'PUT' : 'POST',

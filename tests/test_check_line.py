@@ -266,7 +266,8 @@ class DispatchTests(_Base):
         self.assertEqual(check_line.dispatch(self.t.app), check_line.STARTED)
         kwargs = self.thread.call_args.kwargs
         self.assertEqual(kwargs['args'][1], self.job_id)
-        self.assertEqual(kwargs['kwargs'], {'channel_id_subset': [self.chans[0].id], 'claimed': True})
+        self.assertEqual(kwargs['kwargs'], {'channel_id_subset': [self.chans[0].id], 'claimed': True,
+                                            'asked_for': []})
         self.assertEqual(channel_tester.get_status()['current_job_id'], self.job_id)
         self.assertEqual([e.job_id for e in self._entries()], [second.id])
 

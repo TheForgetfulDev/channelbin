@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import List, NamedTuple, Optional
 
-from . import admission
+from . import admission, check_skip
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, render_held_login,
                             roll_host_for_channel)
@@ -29,6 +29,7 @@ from .config import config_default
 from .fmt_utils import counted, iso_or_none, plural
 from .postprocessor import EtaSmoother
 from .proc_utils import GrowthMonitor, terminate_or_kill, wait_for_file_data
+from .request_memo import once
 from .storage_dirs import SCREENSHOTS, image_dir
 from .toolchain import ffprobe_missing
 from .url_utils import mask_creds, mask_creds_in_text
@@ -694,9 +695,52 @@ _HEALTH_CHECK_SETTINGS = tuple(
 )
 
 
+class DefaultProfile(NamedTuple):
+    """The default health check profile's stored values, plain so one request can share them."""
+    id: int
+    name: str
+    skip_checked: object
+    test_duration_seconds: Optional[int]
+    wait_between_channels_seconds: Optional[int]
+    screenshots_enabled: Optional[bool]
+    connect_retries: Optional[int]
+    connect_timeout_seconds: Optional[int]
+    connect_retry_delay_seconds: Optional[int]
+
+
+def default_health_check_profile(ct_cfg: dict) -> Optional[DefaultProfile]:
+    """The profile every check that names none runs on (channel_testing.default_profile_id), or
+    None when none is chosen or the chosen one no longer exists. One query, once a request."""
+    pid = ct_cfg.get('default_profile_id')
+    if pid is None:
+        return None
+
+    def read():
+        from . import db
+        from .database import HealthCheckProfile
+        p = db.session.get(HealthCheckProfile, pid)
+        return None if p is None else DefaultProfile(**{f: getattr(p, f) for f in DefaultProfile._fields})
+    return once(('default_health_check_profile', pid), read)
+
+
+def no_profile_label(ct_cfg: dict) -> str:
+    """What a list of profiles calls choosing none."""
+    default = default_health_check_profile(ct_cfg)
+    return 'Global defaults (no profile)' if default is None else f'The default ({default.name})'
+
+
+def global_test_settings(ct_cfg: dict) -> dict:
+    """The channel_testing.* numbers alone: what a field a profile leaves unset falls back to."""
+    return {field: ct_cfg.get(key, default) for field, key, default in _HEALTH_CHECK_SETTINGS}
+
+
 def resolve_health_check_settings(ct_cfg: dict, profile) -> dict:
     """Effective channel-test execution settings: a HealthCheckProfile field
-    overrides the channel_testing.* config default when set, per field."""
+    overrides the channel_testing.* config default when set, per field. A check with no profile
+    (None) runs on the default profile when there is one."""
+    if profile is None:
+        profile = default_health_check_profile(ct_cfg)
+
     def pick(field, key, default):
         if profile is not None:
             val = getattr(profile, field)
@@ -762,6 +806,31 @@ def short_capture_verdict(actual: float, requested: float):
     return None, None
 
 
+def effective_profile(job, ct_cfg: dict):
+    """The profile a health check job's run goes by: its own, else the default one, else None."""
+    return job.profile or default_health_check_profile(ct_cfg)
+
+
+def job_skip(job, ct_cfg: dict):
+    """Which already checked channels a run of `job`'s whole list leaves out (app/check_skip.py)."""
+    profile = effective_profile(job, ct_cfg)
+    return profile.skip_checked if profile is not None else None
+
+
+def skip_note(n: int, total: int, skip) -> str:
+    """What a run says about the channels its profile left out."""
+    if n == total:
+        what = 'its one channel' if total == 1 else f'every one of its {total} channels'
+        return f'It had nothing to test: {what} {check_skip.was(skip)}, and its health check profile skips those.'
+    return (f'It left out {n} of its {total} channels: {"it" if n == 1 else "each"} {check_skip.was(skip)}, '
+            f'and its health check profile skips those.')
+
+
+def _skip_payload(profile) -> dict:
+    skip = profile.skip_checked if profile is not None else None
+    return {'skip_checked': skip, 'skip_words': check_skip.which(skip) if skip is not None else ''}
+
+
 def health_check_profile_payload(ct_cfg: dict, profiles) -> dict:
     """Everything the Create-health-check modal's "What this will do" readout renders,
     for every profile at once: each profile's *effective* settings plus the list of
@@ -776,21 +845,25 @@ def health_check_profile_payload(ct_cfg: dict, profiles) -> dict:
     A profile field set to a falsy-but-real value (screenshots_enabled=False) is a
     profile value, not an unset one: `from_default` tests `is None`, never truthiness.
     """
+    default = default_health_check_profile(ct_cfg)
     entries = [{
         'id': None,
-        'name': 'Global defaults (no profile)',
+        'name': no_profile_label(ct_cfg),
         'settings': resolve_health_check_settings(ct_cfg, None),
-        'from_default': [field for field, _key, _d in _HEALTH_CHECK_SETTINGS],
+        **_skip_payload(default),
+        'from_default': [field for field, _key, _d in _HEALTH_CHECK_SETTINGS
+                         if default is None or getattr(default, field) is None],
     }]
     for p in profiles:
         entries.append({
             'id': p.id,
             'name': p.name,
             'settings': resolve_health_check_settings(ct_cfg, p),
+            **_skip_payload(p),
             'from_default': [field for field, _key, _d in _HEALTH_CHECK_SETTINGS
                              if getattr(p, field) is None],
         })
-    return {'defaults': resolve_health_check_settings(ct_cfg, None), 'profiles': entries}
+    return {'defaults': global_test_settings(ct_cfg), 'profiles': entries}
 
 
 def monitored_channel_ids(system_targets=None):
@@ -883,7 +956,8 @@ def _after_unplaced_run(job) -> str:
 
 def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
                               channel_id_subset: Optional[List[int]] = None,
-                              after: str = AFTER_SCHEDULE) -> Optional[datetime]:
+                              after: str = AFTER_SCHEDULE,
+                              asked_for: Optional[List[int]] = None) -> Optional[datetime]:
     """A recording blocks this scheduled run: queue one retry at the first gap long enough to
     finish it, and say so on the run log and the last-skip reason every other skip path here
     already writes to.
@@ -910,7 +984,8 @@ def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
     from .tz_utils import format_local
 
     retry_at = defer_health_check_past_recording(job_id, ct_cfg, reason,
-                                                 channel_id_subset=channel_id_subset)
+                                                 channel_id_subset=channel_id_subset,
+                                                 asked_for=asked_for)
     partial = channel_id_subset is not None
     what = (f'this run of {counted(len(channel_id_subset), "channel")}' if partial
             else 'this run')
@@ -1042,7 +1117,8 @@ def _record_skipped_for_busy_tester(app, job_id: int, running_kind: str,
 
 
 def _wait_in_line_for_busy_tester(app, job_id: int, running: tuple,
-                                  channel_id_subset: Optional[List[int]]):
+                                  channel_id_subset: Optional[List[int]],
+                                  asked_for: Optional[List[int]] = None):
     """An unclaimed run found the tester busy with something else: it waits in line and starts
     when the tester is free (app/check_line.py), rather than being skipped. Named on the run log
     with what holds the tester. Called with _lock released."""
@@ -1057,24 +1133,26 @@ def _wait_in_line_for_busy_tester(app, job_id: int, running: tuple,
         name = job.name
         running_desc = _describe_run(*running)
         # A scheduled fire keeps whatever schedule it has: nothing about waiting changes it.
-        add_job(job_id, channel_id_subset, keep_schedule=True)
+        add_job(job_id, channel_id_subset, keep_schedule=True, asked_for=asked_for)
     log.info('Health check job %d is waiting in line - %s is using the tester', job_id, running_desc)
     _append_log('WARN', f'Health check "{name}" is waiting in line: {running_desc} is using the '
                         'tester. It starts by itself when the tester is free.')
 
 
-def _drop_covered_line_entry(app, job_id: int):
+def _drop_covered_line_entry(app, job_id: int) -> List[int]:
     """A run of a check's whole list has started: the same check waiting in line has nothing
-    left to do (check_line.covered_by_run()). Best-effort: the entry would only run the check once
-    more."""
+    left to do (check_line.covered_by_run()). Returns the channels a person picked for it, which
+    this run then tests whatever its profile skips. Best-effort: the entry would only run the
+    check once more."""
     from sqlalchemy.exc import SQLAlchemyError
     from .check_line import covered_by_run
     try:
         with app.app_context():
-            covered_by_run(job_id)
+            return covered_by_run(job_id)
     except SQLAlchemyError:
         log.warning('Could not take health check job %d out of the line as its run started', job_id,
                     exc_info=True)
+        return []
 
 
 def _revert_job_status_after_busy_skip(app, job_id: int, deferred_until: Optional[datetime] = None):
@@ -1124,7 +1202,8 @@ def _revert_job_status_after_busy_skip(app, job_id: int, deferred_until: Optiona
 
 
 def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[int]] = None,
-                            force: bool = False, claimed: bool = False):
+                            force: bool = False, claimed: bool = False,
+                            asked_for: Optional[List[int]] = None):
     """Test the channels of the job's owner (check_owner.run_channels: a group's stored
     membership in position order, the live in-guide+test_enabled set for the system 'TV Guide
     health check' group, which also honors channel_testing.skip_if_recording_active, or what a
@@ -1133,6 +1212,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     Called from a background thread. Only one run can be active at a time.
     channel_id_subset: if provided, only test channels whose IDs appear in this list
     (in the original channel order). Used by resume/restart routes.
+    asked_for: channels a person picked that this run of the whole list also answers for (the
+    ones a new check was made with, or a Test selected it was merged with): tested whatever
+    the check's profile skips.
     claimed: the caller already holds the tester for this job (claim_for_job()) - every manual
     route and the check line do, so what they told a person is what happens. Unclaimed callers
     (a schedule's trigger, a deferral's retry, the window, startup) claim here, and one that
@@ -1161,13 +1243,14 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             _record_skipped_for_busy_tester(app, job_id, running_kind, running_job_id,
                                              running_pre_check_recording_id)
             return
-        _wait_in_line_for_busy_tester(app, job_id, running, channel_id_subset)
+        _wait_in_line_for_busy_tester(app, job_id, running, channel_id_subset, asked_for)
         _revert_job_status_after_busy_skip(app, job_id)
         return
 
     channels = []
     streams = []
     skipped_ids = set()
+    note = None
     wait_sec = 180
     completed = False
     skipped = False
@@ -1176,7 +1259,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
 
     try:
         if channel_id_subset is None:
-            _drop_covered_line_entry(app, job_id)
+            asked_for = sorted({*(asked_for or ()), *_drop_covered_line_entry(app, job_id)})
         # ── Phase 1: load data, set RUNNING (short-lived context) ─────────────
         with app.app_context():
             from . import db
@@ -1211,7 +1294,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                 log.info('Deferring TV Guide health check run - %s', msg)
                 deferred_until = _defer_run_past_recording(
                     job_id, ct_cfg, msg, channel_id_subset=channel_id_subset,
-                    after=_after_unplaced_run(job))
+                    after=_after_unplaced_run(job), asked_for=asked_for)
                 skipped = True
                 return
 
@@ -1221,7 +1304,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                     log.info('Deferring on-demand job %d - %s', job_id, conflict_reason)
                     deferred_until = _defer_run_past_recording(
                         job_id, ct_cfg, conflict_reason, channel_id_subset=channel_id_subset,
-                        after=_after_unplaced_run(job))
+                        after=_after_unplaced_run(job), asked_for=asked_for)
                     skipped = True
                     return
 
@@ -1230,6 +1313,8 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                 j = db.session.get(OnDemandTestJob, job_id)
                 if j is not None:
                     j.status = OD_JOB_STATUS_RUNNING
+                    if channel_id_subset is None:
+                        j.last_run_note = None
                     db.session.commit()
                 return j
 
@@ -1246,6 +1331,15 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             subset_set = set(channel_id_subset) if channel_id_subset is not None else None
             channels = [ch for ch in candidates
                         if subset_set is None or ch.id in subset_set]
+            # A run of the whole list leaves out what its profile skips. A subset was named by a
+            # person or is what an earlier run still owes, so it is tested whole.
+            skip = job_skip(job, ct_cfg) if channel_id_subset is None else None
+            if skip is not None and channels:
+                gone = check_skip.skipped_ids({ch.id for ch in channels} - set(asked_for or ()), skip,
+                                              datetime.utcnow())
+                if gone:
+                    note = skip_note(len(gone), len(channels), skip)
+                    channels = [ch for ch in channels if ch.id not in gone]
             # One test per provider stream (DESIGN-provider-streams.md 6.1). Folded after
             # the subset: a resume names the rows still owed, and a row whose stream was
             # answered through another copy is not among them.
@@ -1254,7 +1348,12 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         # Phase 1 context closed - connection released; channel objects are now
         # detached but their column attributes (id, name, stream_url) are intact.
 
-        if not channels:
+        if note:
+            log.info('Health check job %d: %s', job_id, note)
+            _append_log('INFO', note)
+        if not channels and note:
+            completed = True    # every channel was left out on purpose: a finished run, not a failure
+        elif not channels:
             log.info('On-demand job %d: no valid channels found', job_id)
             if is_system:
                 _append_log('WARN', 'No testable guide channels found - check Guide and Test Enabled flags')
@@ -1275,7 +1374,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         # status to record - just clear the module state.
         try:
             if not skipped:
-                _save_job_final_status(app, job_id, completed)
+                _save_job_final_status(app, job_id, completed, note, whole=channel_id_subset is None)
             else:
                 # A manual start marks the row RUNNING before its thread runs; a run that then
                 # stepped aside (a recording running or about to start) never reaches the save
@@ -1380,7 +1479,8 @@ def _settle_group_formats(app, tested_channel_ids):
                               getattr(group, 'id', '?'))
 
 
-def _save_job_final_status(app, job_id: int, completed: bool):
+def _save_job_final_status(app, job_id: int, completed: bool, note: Optional[str] = None,
+                           whole: bool = True):
     with app.app_context():
         from . import db
         from .database import OnDemandTestJob
@@ -1393,6 +1493,8 @@ def _save_job_final_status(app, job_id: int, completed: bool):
             job = db.session.get(OnDemandTestJob, job_id)
             if job is None:
                 return None
+            if whole:    # a part's note is its route's: it knows what was left out
+                job.last_run_note = note
             kind = finalize_on_demand_job_status(job, completed)
             if kind == 'recurring':
                 is_window_job = job.recur_use_window
@@ -1466,7 +1568,7 @@ def _pre_check_skip(app, recording_id: int, rec_name: Optional[str], reason: str
 def _plan_test_settings(plan, ct_cfg: dict) -> dict:
     """The health check settings a game check's tests run on: its plan's profile
     (game_check.Plan.profile_id) over the global settings, or the global settings alone. Reads
-    the profile; one gone since the plan was made runs on the global settings."""
+    the profile; one gone since the plan was made runs on what a check with no profile does."""
     profile = None
     if plan.profile_id is not None:
         from . import db
@@ -1480,13 +1582,14 @@ def _pre_check_budget(ct_cfg: dict, test: Optional[dict] = None) -> tuple:
     slack required beyond it before the recording starts, and the tester-busy retry cadence.
     Shared by run_pre_check and run_game_check (DESIGN-prerecord-checks.md §3). The length is
     `test`'s (resolve_health_check_settings(), the profile a game's check runs on,
-    dev/changelog/1840) or the global settings' (a pre-check has no profile)."""
+    dev/changelog/1840) or what a check with no profile runs on (a pre-check has none). Needs an
+    app context."""
     pc_cfg = ct_cfg.get('pre_check', {})
-    src = test if test is not None else ct_cfg
-    connect_retries = src.get('connect_retries', 2)
-    connect_timeout = src.get('connect_timeout_seconds', 15)
-    retry_delay = src.get('connect_retry_delay_seconds', 10)
-    test_duration = src.get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
+    src = test if test is not None else resolve_health_check_settings(ct_cfg, None)
+    connect_retries = src['connect_retries']
+    connect_timeout = src['connect_timeout_seconds']
+    retry_delay = src['connect_retry_delay_seconds']
+    test_duration = src['test_duration_seconds']
     worst_case = ((1 + connect_retries) * connect_timeout
                   + connect_retries * retry_delay
                   + test_duration + _PRE_CHECK_OVERHEAD_SECONDS)
@@ -1579,8 +1682,8 @@ def run_pre_check(app, recording_id: int):
             return
 
         # Step 3: margin guard - must provably vacate the connection slot before
-        # rec.start_time. Worst-case test duration from the resolved global settings
-        # (a pre-check has no HealthCheckProfile of its own).
+        # rec.start_time. Worst-case test duration from what a check with no
+        # profile runs on (a pre-check has none of its own).
         worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg)
 
         now = datetime.utcnow()
@@ -2164,6 +2267,12 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             from .database import HealthCheckProfile
             if db.session.get(HealthCheckProfile, plan.profile_id) is None:
                 return GameCheckRefusal('That health check profile no longer exists.')
+        if not own_plan and auto is None and rec is None and plan.rule == gc.RULE_CHECKS and plan.profile_id is not None:
+            # Its league's plan is a list of channels to check, so it skips what its profile does.
+            # A plan that stops at enough working channels never skips one that works, and a check
+            # before a recording is about the channels it may use.
+            from .database import HealthCheckProfile
+            plan = replace(plan, skip_checked_hours=db.session.get(HealthCheckProfile, plan.profile_id).skip_checked)
         test_settings = _plan_test_settings(plan, ct_cfg)
         # Each test reads the global settings itself unless a profile replaces them.
         walk_settings = test_settings if plan.profile_id is not None else None
@@ -2242,8 +2351,8 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                     'checks, on an account that is blocked or switched off, or no longer carries the game.')
             if plan.skipped:
                 return GameCheckRefusal(
-                    f'Every channel carrying {game} that can be checked was checked in the last '
-                    f'{counted(plan.skip_checked_hours, "hour")}, so none was left to check.')
+                    f'Every channel carrying {game} that can be checked {check_skip.was(plan.skip_checked_hours)}, '
+                    f'so none was left to check.')
             return GameCheckRefusal(gc.skip_words(gc.Pass()))
         with _lock:
             _state.total_channels = min(len(cands), plan.ceiling)
@@ -2671,11 +2780,15 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
 
         from .db_utils import retry_on_locked
 
+        with _lock:
+            run_kind = _state.run_kind if _state.is_running else None
+
         @retry_on_locked()
         def _create_test_row_and_commit():
             test = ChannelTest(
                 channel_id=channel_id,
                 job_id=job_id,
+                run_kind=run_kind,
                 test_started_at=test_started,
                 status=TEST_STATUS_FAILED,
                 drop_count=0,

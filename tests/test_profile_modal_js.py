@@ -190,7 +190,7 @@ class SpecTests(_Base):
         self.assertEqual(sorted(keys), sorted([
             'name', 'test_duration_seconds', 'wait_between_channels_seconds',
             'screenshots_enabled', 'connect_retries', 'connect_timeout_seconds',
-            'connect_retry_delay_seconds',
+            'connect_retry_delay_seconds', 'skip_checked',
         ]))
 
     def test_recording_spec_covers_every_editable_field(self):

@@ -240,6 +240,7 @@
         {%- else %}This check is in a state ChannelBin does not recognize ({{ job.status }}). Nothing is running; report this if it persists.{% endif -%}
       </p>
       {%- if bar_state not in ('completed', 'cancelled') and last_run_et %}<p class="gd-check-when">Last run {{ last_run_et }}.</p>{% endif %}
+      {%- if last_run_note %}<p class="gd-check-when">{{ last_run_note }}</p>{% endif %}
       <div class="gd-sum-lbl" id="gd-sum-lbl-run">Latest results</div>
       <div class="stackbar" id="gd-sum-track"></div>
       <div class="stackbar-legend" id="gd-sum-legend"></div>
@@ -404,7 +405,8 @@ window.GROUP_DETAIL = {
   settingsView: {{ settings_view | tojson }},
   profiles: [{% for p in health_check_profiles %}{ id: {{ p.id }}, name: {{ p.name | tojson }} }{{ ',' if not loop.last }}{% endfor %}],
   profileId: {{ job.profile_id | tojson }},
-  profileName: {{ (job.profile.name if job.profile else 'Default settings') | tojson }},
+  noProfile: {{ no_profile_label | tojson }},
+  profileName: {{ (job.profile.name if job.profile else no_profile_label) | tojson }},
   profilesUrl: {{ url_for('health_check_profiles.health_check_profiles_list') | tojson }},
   checkProfiles: {{ check_profiles | tojson }},
   inheritedCheck: {{ inherited_check | tojson }},

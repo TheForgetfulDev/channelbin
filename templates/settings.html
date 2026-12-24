@@ -559,6 +559,9 @@
       </div>
       <div class="set-block" data-sub="test-execution">
         <div class="band"><span class="band-name">Test execution</span><span class="band-n" data-blk-n></span></div>
+        {{ field_select('channel_testing.default_profile_id', 'Default health check profile',
+           'What every check that names no profile runs on: a health check, Test now, the check before a recording and a game\'s check. The numbers below fill in anything the profile leaves blank.',
+           ct.get('default_profile_id') if ct.get('default_profile_id') is not none else '', default_profile_options, tier='advanced') }}
         {{ field_number('channel_testing.test_duration_seconds', 'Test duration (seconds)',
            'How long to test each channel.', ct.get('test_duration_seconds', 30), overridable_by='health_check_profile', tier='advanced') }}
         {{ field_number('channel_testing.wait_between_channels_seconds', 'Wait between channels (seconds)',

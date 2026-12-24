@@ -7,7 +7,6 @@
 
 const AC_OFF = 'off';
 const acIsOn = (a) => a !== null && a !== undefined && a !== AC_OFF;
-const acWhole = (v) => (Number.isInteger(v) && v >= 1 ? v : null);
 
 // How many checks an answer asks of a game, over `avail` streams it can check.
 function acTarget(a, avail) {
@@ -43,13 +42,16 @@ async function openAutoCheck(card, teamId, adding, done) {
   const cur = isTeam ? (teams[teamId] || {}).answer : data.league_answer;
   const base = acIsOn(cur) ? cur : (acIsOn(data.league_answer) ? data.league_answer : null);
   const d = data.defaults;
-  const start = base || { rule: d.rule, count: d.count, accounts: d.accounts, max_checks: d.max_checks, skip: null, profile: null };
+  const start = base || { rule: d.rule, count: d.count, accounts: d.accounts, max_checks: d.max_checks, profile: null };
   const st = {
     use: isTeam || adding ? (adding || cur !== AC_OFF ? 'own' : 'off') : (acIsOn(cur) ? 'on' : 'off'),
     team: adding ? (data.pickable[0] || {}).id : teamId,
-    skip: !!start.skip, hours: start.skip || data.skip_hours,
+    skip: null,
     profile: start.profile === null || start.profile === undefined ? '' : String(start.profile),
   };
+  const profileById = (v) => data.profiles.find((p) => (p.id === null ? '' : String(p.id)) === v) || data.profiles[0];
+  // An answer keeps the skip it was saved with; a new one starts on its profile's.
+  st.skip = (base ? base.skip : profileById(st.profile).skip_checked) ?? null;
   const plan = gkPlanFields({ rule: start.rule, count: start.count || d.count, accounts: start.accounts || 1,
     max_checks: start.max_checks || d.max_checks }, { quality: data.quality, every: true,
     everyWords: `Checks every channel carrying each ${one}, as your guide lists them, whatever they find.` });
@@ -81,14 +83,12 @@ async function openAutoCheck(card, teamId, adding, done) {
       `<option value="${t.id}"${t.id === st.team ? ' selected' : ''}>${escHtml(t.name)}</option>`).join('')}</select>` }) : '') +
     radios() +
     `<div id="ac-own"><fieldset class="gd-fset"><div class="gd-fset-head">${escHtml(`How far it goes, for each ${one}`)}</div>${plan.html}` +
-    fieldRow({ id: 'skip', label: 'Skip channels checked lately', meta: '<span id="ac-skip-meta"></span>',
-      control: `<label class="switch"><input type="checkbox" id="ac-skip"${st.skip ? ' checked' : ''}><span class="knob"></span></label>` }) +
-    fieldRow({ id: 'skip-hours', sub: true, label: 'Checked in the last this many hours',
-      control: `<input type="number" id="ac-skip-hours" min="1" step="1" inputmode="numeric" value="${st.hours}" aria-label="Checked in the last this many hours">` }) +
+    fieldRow({ id: 'skip', label: 'Skip channels already checked', meta: '<span id="ac-skip-meta"></span>',
+      control: checkSkipHtml('ac-skip', st.skip, data.skip_hours) }) +
     '</fieldset>' +
     '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
     fieldRow({ label: 'Profile',
-      meta: 'How long each channel is watched and how hard a check tries to connect. Unset options fall back to your global defaults. ' +
+      meta: 'How long each channel is watched and how hard a check tries to connect. Unset options fall back to the numbers in Settings. ' +
         `Profiles are made under <a href="${escHtml(data.profiles_url)}" target="_blank" rel="noopener">Health Check Profiles</a>.`,
       control: `<select id="ac-profile">${profiles}</select>` }) +
     fieldRow({ full: true, label: 'What this will do', meta: '<div id="ac-readout"></div>' }) +
@@ -100,11 +100,12 @@ async function openAutoCheck(card, teamId, adding, done) {
   const byCount = () => pst.rule === GK_ALL || pst.rule === GK_CHECKS;
   const answer = () => ({ rule: pst.rule, count: pst.rule === GK_ALL ? null : pst.count,
     accounts: pst.rule === GK_ACCOUNTS ? pst.accounts : 1, max_checks: byCount() ? null : pst.max,
-    skip: st.skip && byCount() ? st.hours : null, profile: st.profile === '' ? null : Number(st.profile) });
+    skip: byCount() ? st.skip : null, profile: st.profile === '' ? null : Number(st.profile) });
   const ownOn = () => st.use === 'on' || st.use === 'own';
   const problem = () => {
     if (!ownOn()) return '';
-    if (st.skip && byCount() && st.hours === null) return 'The hours must be a whole number of 1 or more.';
+    const why = byCount() ? checkSkipProblem(st.skip) : '';
+    if (why) return why;
     return plan.problem(pst);
   };
   // The games on the page an answer for `team` (null: the league) would decide if saved: those it
@@ -122,7 +123,7 @@ async function openAutoCheck(card, teamId, adding, done) {
       listed++;
       let order = g.order;
       if (a.skip) {
-        const keep = order.filter((_x, i) => !(g.checked_ago[i] !== null && g.checked_ago[i] < a.skip * 3600));
+        const keep = order.filter((_x, i) => !checkSkips(a.skip, g.checked_ago[i]));
         skipped += order.length - keep.length;
         order = keep;
       }
@@ -132,7 +133,6 @@ async function openAutoCheck(card, teamId, adding, done) {
     });
     return { checks, secs, listed, waiting, started, skipped };
   };
-  const profileById = (v) => data.profiles.find((p) => (p.id === null ? '' : String(p.id)) === v) || data.profiles[0];
   const closing = () => {
     const a = answer();
     const list = governed(isTeam || adding ? st.team : null);
@@ -143,7 +143,8 @@ async function openAutoCheck(card, teamId, adding, done) {
     out += e.checks
       ? `It still has up to ${escHtml(counted(e.checks, 'check'))} to make on them: <strong>${escHtml(ccDurationPhrase(e.secs))}</strong> of watching and pauses, more with connecting, spread over the time before each ${escHtml(one)} while the tester is free.`
       : 'They already have what this asks for, so it makes no check until a new channel is listed for one.';
-    if (a.skip) out += escHtml(` ${counted(e.skipped, 'channel')} checked in the last ${counted(a.skip, 'hour')} ${e.skipped === 1 ? 'waits' : 'wait'} until that check is ${counted(a.skip, 'hour')} old.`);
+    if (a.skip === 'ever') out += escHtml(` ${counted(e.skipped, 'channel')} checked before ${e.skipped === 1 ? 'is' : 'are'} skipped.`);
+    else if (a.skip) out += escHtml(` ${counted(e.skipped, 'channel')} checked in the last ${counted(a.skip, 'hour')} ${e.skipped === 1 ? 'waits' : 'wait'} until that check is ${counted(a.skip, 'hour')} old.`);
     if (e.waiting) out += escHtml(` ${counted(e.waiting, one)} ${e.waiting === 1 ? 'is' : 'are'} not in your guide yet; ${e.waiting === 1 ? 'its' : 'their'} channels are checked once it lists them.`);
     if (e.started) out += escHtml(` ${counted(e.started, one)} ${e.started === 1 ? 'has' : 'have'} started, so ${e.started === 1 ? 'it is' : 'they are'} not checked.`);
     if (a.rule === GK_ALL) out += escHtml(` Every channel means every one: a ${one} carried on hundreds of channels takes hundreds of checks.`);
@@ -154,17 +155,16 @@ async function openAutoCheck(card, teamId, adding, done) {
     if ($('#ac-team')) st.team = Number($('#ac-team').value);
     body.querySelectorAll('[data-ac-who]').forEach((n) => { n.textContent = who(); });
     st.use = $('input[name="ac-use"]:checked').value;
-    st.skip = $('#ac-skip').checked;
-    st.hours = acWhole(Number($('#ac-skip-hours').value));
+    st.skip = checkSkipRead(body, 'ac-skip');
     st.profile = $('#ac-profile').value;
     pst = plan.read($);
     plan.show($, pst);
     if (pst.rule === GK_WORKING) $('#gk-rule-meta').textContent = `${data.quality} If a channel that worked fails a later check, it looks for another within the hour, while it has checks left.`;
     $('#ac-own').style.display = ownOn() ? '' : 'none';
     $('[data-frow="skip"]').style.display = byCount() ? '' : 'none';
-    $('[data-frow="skip-hours"]').style.display = st.skip && byCount() ? '' : 'none';
     $('#ac-skip-meta').textContent = byCount()
-      ? 'Leaves out each channel whose latest check, by anything, passed or failed, ended within the hours you set. It gets its turn once that check is older.'
+      ? (st.skip === 'ever' ? 'Leaves out each channel any check has already covered, passed or failed, so only channels never checked are.'
+        : 'Leaves out each channel whose latest check, by anything, passed or failed, ended within the hours you set. It gets its turn once that check is older.')
       : '';
     const offWhy = $('#ac-off-why');
     offWhy.textContent = st.use === 'off' && !isTeam && !adding
@@ -176,6 +176,8 @@ async function openAutoCheck(card, teamId, adding, done) {
     if (saveBtn) saveBtn.disabled = !!why;
     if (note) note.textContent = why;
   };
+  checkSkipWire(body, 'ac-skip');
+  $('#ac-profile').addEventListener('change', () => checkSkipSet(body, 'ac-skip', profileById($('#ac-profile').value).skip_checked ?? null));
   body.addEventListener('input', paint);
   body.addEventListener('change', paint);
 

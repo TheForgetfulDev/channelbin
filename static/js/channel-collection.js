@@ -103,7 +103,9 @@
     // The check ran on another account's copy of the same stream, which is tested once.
     const on = r.checked_on ? ` <span class="text-faint tip-plain" data-tip="${escHtml(
       `Same stream, tested once.\nThe health check tested this stream on account "${r.checked_on}". What a test learns about the stream is the same on every account that carries it.`)}">on ${escHtml(r.checked_on)}</span>` : '';
-    return (r.checked_ok ? `<span class="text-muted">${text}</span>` : `<span class="text-danger">${text}</span>`) + on;
+    // Another check's result says which: a result belongs to the channel, whichever check ran it.
+    const by = r.ran_by ? `<div class="row-sub">${r.ran_by.url ? `<a href="${escHtml(r.ran_by.url)}">${escHtml(r.ran_by.label)}</a>` : escHtml(r.ran_by.label)}</div>` : '';
+    return (r.checked_ok ? `<span class="text-muted">${text}</span>` : `<span class="text-danger">${text}</span>`) + on + by;
   }
   function scoreHtml(r) {
     if (r.score == null) return '<span class="text-muted tip-plain" data-tip="No score.&#10;A score needs at least one completed test or recording.">-</span>';

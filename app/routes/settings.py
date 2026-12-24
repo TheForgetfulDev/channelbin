@@ -33,7 +33,9 @@ from ..normalize import AUDIO_CHANNELS_CHOICES, MAX_HEIGHT_CHOICES, VIDEO_CODECS
 from ..postprocessor import VIDEO_ENCODERS
 from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
+from ..channel_tester import no_profile_label
 from ..fmt_utils import plural
+from ..game_check import settings as game_check_settings
 from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVERITY_CHIPS,
                       SEVERITY_ORDER, routing_row)
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
@@ -324,21 +326,22 @@ def _render_settings(yaml_text=None, yaml_problems=None):
                 (unmasked_cfg.get('integrations') or {}).get('output_feed') or {}).items())],
         suggested_public_port=public_listener.SUGGESTED_PUBLIC_PORT,
         mcp_key_max_failures=KEY_MAX_FAILURES,
-        game_check_profile_options=_game_check_profile_options(unmasked_cfg),
+        default_profile_options=_profile_options(
+            unmasked_cfg.get('channel_testing', {}).get('default_profile_id'), 'None: use the numbers below'),
+        game_check_profile_options=_profile_options(
+            game_check_settings(unmasked_cfg)['profile_id'], no_profile_label(unmasked_cfg.get('channel_testing', {}))),
     )
 
 
-def _game_check_profile_options(cfg: dict) -> list:
-    """[(value, label)] for Game check profile: the global settings, then every health check
-    profile (dev/changelog/1840), and the stored one named as deleted when no profile has its id
-    any more, so the row does not quietly show the global settings. One query."""
+def _profile_options(stored, none_label: str) -> list:
+    """[(value, label)] for a setting that names a health check profile: no profile, then every
+    profile (dev/changelog/1840), and the `stored` one named as deleted when no profile has its id
+    any more, so the row does not quietly show no profile. One query."""
     from ..database import HealthCheckProfile
-    from ..game_check import settings
-    out = [('', 'Global defaults (no profile)')] + [
+    out = [('', none_label)] + [
         (str(p.id), p.name) for p in HealthCheckProfile.query.order_by(HealthCheckProfile.name)]
-    stored = settings(cfg)['profile_id']
     if stored is not None and str(stored) not in {v for v, _ in out}:
-        out.append((str(stored), 'A deleted profile (checks run on the global defaults)'))
+        out.append((str(stored), 'A deleted profile (checks run without it)'))
     return out
 
 
@@ -441,8 +444,8 @@ def api_settings_field():
         problem = proxies_problem(value)
         if problem:
             return jsonify({'error': problem}), 400
-    if path == 'channel_testing.game_check.profile_id':
-        # '' is the global settings, anything else a profile's id that must still exist
+    if path in ('channel_testing.game_check.profile_id', 'channel_testing.default_profile_id'):
+        # '' is no profile, anything else a profile's id that must still exist
         # (dev/changelog/1840). The page's select sends a numeric choice as a number.
         if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
             value = str(value)

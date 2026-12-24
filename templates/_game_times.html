@@ -75,7 +75,7 @@
   {%- if league %}
   <div class="frow" data-tier="advanced"><div class="fl"><div class="fl-label"><span class="fl-name">Health check profile</span> <span class="tier-badge">Advanced</span></div>
     <div class="fl-desc">What each check before a {{ one }} runs on: how long a channel is watched, how long an account rests between checks, and how hard a check tries to connect.
-      {%- if hc.profile_gone %} <span class="text-warning">The profile chosen for it was deleted, so its checks run on the global health check settings.</span>{% endif %} {{ hc.profile_words }}</div>
+      {%- if hc.profile_gone %} <span class="text-warning">The profile chosen for it was deleted, so its checks run on what a check with no profile does.</span>{% endif %} {{ hc.profile_words }}</div>
     <div class="fl-default">
       {%- if hc.own_profile %}Default: {{ hc.default_profile_phrase }}, set in {{ hc_link }}.
       {%- else %}The default for every league is in {{ hc_link }}.{% endif %} Profiles are made under <a href="{{ url_for('health_check_profiles.health_check_profiles_list') }}">Health Check Profiles</a>.</div>

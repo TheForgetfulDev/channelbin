@@ -1906,7 +1906,7 @@ class LeaguePlanRouteTests(_Game):
     def test_settings_names_a_default_profile_that_is_gone(self):
         self.t.sandbox_config({'channel_testing': {'game_check': {'profile_id': 999}}})
         page = self.client.get('/settings').get_data(as_text=True)
-        self.assertIn('<option value="999" selected>A deleted profile (checks run on the global defaults)</option>',
+        self.assertIn('<option value="999" selected>A deleted profile (checks run without it)</option>',
                       page)
         sports = self.client.get('/sports').get_data(as_text=True)
         self.assertIn('since the profile chosen in Settings was deleted', sports)

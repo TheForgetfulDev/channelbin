@@ -531,6 +531,9 @@ channel_testing:
   connect_retries: 2
   connect_timeout_seconds: 15
   connect_retry_delay_seconds: 10
+  # The id of the health check profile every check that names none runs on; the numbers above fill
+  # in what it leaves blank. null = just the numbers. Chosen in Settings, under Health checks.
+  default_profile_id: null
   bitrate_fail_720p_kbps: 1000
   bitrate_fail_1080p_kbps: 2000
   bitrate_fail_4k_kbps: 3000

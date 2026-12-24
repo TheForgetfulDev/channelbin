@@ -12,7 +12,7 @@ choice reads, and the checks a person or the check before the game made count to
 An answer is a dict: `rule` (RULES), `count`, `accounts` (RULE_ACCOUNTS), `max_checks` (the
 working rules: a ceiling over the game's whole life), `skip` (hours: leave out a channel whose
 latest check ended that recently, until it is that old; only with RULE_ALL and RULE_CHECKS) and
-`profile` (a health check profile's id, absent for the global settings). A league's is absent when
+`profile` (a health check profile's id, absent for what a check with no profile runs on). A league's is absent when
 it is off; a team's is an answer, OFF (off for its games whatever the league says) or absent (its
 games go by the league's). A game between two teams with their own answer goes by the home
 team's. Stored by app/sports_times.py, the one writer of a league's game settings.
@@ -28,15 +28,13 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Optional
 
-from . import game_check as gc
+from . import check_skip, game_check as gc
 from .fmt_utils import counted
 
 OFF = 'off'
 RULE_ALL = 'all'
 #: What an answer looks for. Every rule is named wherever one is read.
 RULES = (RULE_ALL, gc.RULE_CHECKS, gc.RULE_WORKING, gc.RULE_ACCOUNTS)
-#: The hours Skip channels checked lately starts on in the dialog.
-SKIP_HOURS_DEFAULT = 24
 #: How long a game that has enough working channels waits before it is looked at again, in case
 #: one of them failed a later check (it then resumes).
 RECHECK_WORKING = timedelta(hours=1)
@@ -81,13 +79,13 @@ def clean_answer(raw) -> tuple:
             out['accounts'] = numbers['accounts']
         if _working_rule(rule):
             out['max_checks'] = numbers['max_checks']
-    skip = raw.get('skip')
+    skip, why = check_skip.parse(raw.get('skip'))
+    if why:
+        return None, why
     if skip is not None:
         if _working_rule(rule):
-            return None, ('Skipping channels checked lately goes only with checking a number of channels or '
+            return None, ('Skipping channels already checked goes only with checking a number of channels or '
                           'every channel.')
-        if _whole(skip) is None:
-            return None, 'The hours must be a whole number of 1 or more.'
         out['skip'] = skip
     profile = raw.get('profile')
     if profile is not None:
@@ -135,12 +133,20 @@ def in_scope(event, scope: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 def profile_words(pid, names: dict) -> str:
-    """The profile an answer runs on, as the object of "on". `names` is {profile id: name}."""
-    if pid is None:
-        return 'the global health check settings'
-    if pid not in names:
-        return 'the global health check settings, since the profile chosen for it was deleted'
-    return f'the health check profile "{names[pid]}"'
+    """The profile an answer runs on, as the object of "on". `names` is profile_names()."""
+    name = names.get(pid) or names.get(None)
+    on = f'the health check profile "{name}"' if name else 'the global health check settings'
+    return f'{on}, since the profile chosen for it was deleted' if pid is not None and pid not in names else on
+
+
+def profile_names(cfg: dict) -> dict:
+    """{profile id: name} for profile_words(), with the default profile's under None when there is
+    one. Two queries at most."""
+    from .channel_tester import default_health_check_profile
+    from .database import HealthCheckProfile
+    names = {p.id: p.name for p in HealthCheckProfile.query.all()}
+    default = default_health_check_profile(cfg.get('channel_testing', {}))
+    return names if default is None else {**names, None: default.name}
 
 
 def _own(word: str) -> str:
@@ -168,8 +174,7 @@ def answer_words(answer, one: str, names: dict) -> str:
     """An answer in a sentence, for a row of the league page's card and the dialog."""
     if not is_on(answer):
         return 'Off.'
-    skip = (f", skipping channels checked in the last {counted(answer['skip'], 'hour')}"
-            if answer.get('skip') else '')
+    skip = f", skipping channels {check_skip.which(answer['skip'])}" if answer.get('skip') else ''
     return (f'Checks {per_game_words(answer, one)} as your guide lists them{skip}, on '
             f"{profile_words(answer.get('profile'), names)}.")
 
@@ -268,13 +273,13 @@ class Look:
     """The last look at a game: when its channels were read (`at`), the answer it was made under
     (`answer`: a look under another answer counts for nothing), when it is worth looking again with
     nothing new listed (`wake`, None for only once the guide lists a new channel for it), how many
-    channels a skip held back then (`held`, with the hours), and `stalled`: the game is short of its
+    channels a skip held back then (`held`, and `skip` the choice), and `stalled`: the game is short of its
     answer and nothing it could check was left (RELOOK)."""
     at: datetime
     answer: object = None
     wake: Optional[datetime] = None
     held: int = 0
-    hours: int = 0
+    skip: object = None
     stalled: bool = False
 
 
@@ -361,7 +366,8 @@ class AutoGame:
         game_check.event_candidates()): each stream is checked once for the game, so a stream
         already checked for it is left out, and under the working rules a stream that already works
         too (it is counted); under a skip, a channel checked by anything within the hours waits, and
-        the game is looked at again when the first of those is old enough. Checked afresh under
+        the game is looked at again when the first of those is old enough (one skipped for ever having
+        been checked is left out for good). Checked afresh under
         RULE_ALL and RULE_CHECKS: a pass within game_check.RECENT_PASS is not counted for them, since
         they count checks made for the game."""
         a, p = self.answer, self.progress
@@ -372,15 +378,16 @@ class AutoGame:
         out = gc.CandidateList(kept)
         out.judge = getattr(cands, 'judge', None)
         if a.get('skip'):
-            hours = a['skip']
-            ended = gc.last_checked([c.channel_id for c in out])
-            since = now - timedelta(hours=hours)
-            held = [ended[c.channel_id] for c in out if c.channel_id in ended and ended[c.channel_id] >= since]
-            out, skipped = gc.skip_checked(out, hours, now)
-            plan = replace(plan, skipped=skipped)
-            self.held = skipped
-            if held:
-                self.wake = min(held) + timedelta(hours=hours)
+            ids = [c.channel_id for c in out]
+            ended = check_skip.last_checked(ids)
+            gone = check_skip.skipped_ids(ids, a['skip'], now, ended)
+            out = gc.CandidateList(c for c in kept if c.channel_id not in gone)
+            out.judge = getattr(cands, 'judge', None)
+            plan = replace(plan, skipped=len(kept) - len(out))
+            self.held = len(kept) - len(out)
+            # A channel skipped for having been checked at all never comes back for this game.
+            if gone and a['skip'] != check_skip.SKIP_EVER:
+                self.wake = min(ended[i] for i in gone) + timedelta(hours=a['skip'])
         if working:
             again = self.looked_at + RECHECK_WORKING
             self.wake = again if self.wake is None else min(self.wake, again)
@@ -430,7 +437,7 @@ def note_look(g: AutoGame, refusal=None, raised: bool = False) -> None:
         pass     # its most checks were spent before this pass: nothing more to do
     else:
         raise ValueError(f'a stop note_look() does not name: {r.stop!r}')
-    _note_look(g.event_id, Look(g.looked_at, g.answer, wake, g.held, g.answer.get('skip') or 0, stalled))
+    _note_look(g.event_id, Look(g.looked_at, g.answer, wake, g.held, g.answer.get('skip'), stalled))
 
 
 def answer_now(event_id: int, cfg: dict):
@@ -495,7 +502,7 @@ def due(cfg: dict, now: datetime) -> list:
         waiting.append((e, answer, team))
     if not waiting:
         return []
-    from .database import (REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, HealthCheckProfile, Recording,
+    from .database import (REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, Recording,
                            RecordingSports, SportsTeam)
     # A recorded game's check before it starts is the recording's own (channel_tester.run_game_check);
     # its window is left to it, so this one never writes over what that check kept on the game.
@@ -509,9 +516,8 @@ def due(cfg: dict, now: datetime) -> list:
     team_ids = {t for _e, _a, t in waiting if t}
     names = dict(db.session.query(SportsTeam.tsdb_id, SportsTeam.full_name)
                  .filter(SportsTeam.tsdb_id.in_(team_ids)).all()) if team_ids else {}
-    profiles = {p.id: p.name for p in HealthCheckProfile.query.all()}
     from .sports_view import event_many
-    out, starts = [], {}
+    out, starts, profiles = [], {}, {}
     for e, answer, team in waiting:
         start = gc.game_start(e)
         stop_at = start - (lead if e.tsdb_id in recorded else gc.SWEEP_TOO_LATE)
@@ -525,8 +531,9 @@ def due(cfg: dict, now: datetime) -> list:
             continue
         league = leagues[e.league_id][0]
         pid = answer.get('profile')
-        profile = (None, '', False) if pid is None else ((pid, profiles[pid], False) if pid in profiles
-                                                         else (None, '', True))
+        if pid not in profiles:
+            profiles[pid] = gc.profile_of(pid, cfg)
+        profile = profiles[pid]
         starts[e.id] = start
         out.append(AutoGame(e.id, answer, names.get(team) or (f'team {team}' if team else league.name),
                             event_many(league, e), p, now, start=start, stop_at=stop_at, profile=profile))
@@ -557,8 +564,9 @@ def game_line(answer, team_name: str, prog: Progress, started: bool, look: Optio
     working = _working_rule(answer['rule'])
     held = ''
     if look is not None and look.held:
-        held = (f" {counted(look.held, 'channel')} checked in the last {counted(look.hours, 'hour')} "
-                f"{'waits' if look.held == 1 else 'wait'} until that check is {counted(look.hours, 'hour')} old.")
+        n = counted(look.held, 'channel')
+        held = (f" {n} checked before {'is' if look.held == 1 else 'are'} skipped." if look.skip == check_skip.SKIP_EVER else
+                f" {n} {check_skip.which(look.skip)} {'waits' if look.held == 1 else 'wait'} until that check is {counted(look.skip, 'hour')} old.")
     stalled = ''
     if look is not None and look.stalled:
         stalled = (' The rest cannot be checked now: switched off for health checks, or on an account that '
@@ -613,9 +621,8 @@ def card(league, rule, follows, team_names: dict, events, cfg: dict, now: dateti
     """What the league page's Automatic health checks card draws, and each game's line
     (`lines`, {event id: words}) for `events`, the games on the page. One config read is the
     caller's (`rule`); a fixed handful of queries whatever the count. `sums` as progress() takes it."""
-    from .database import HealthCheckProfile
     from .sports_data import is_followed
-    names = {p.id: p.name for p in HealthCheckProfile.query.all()}
+    names = profile_names(cfg)
     whole = any(f.team_tsdb_id == 0 for f in follows)
     followed_teams = {f.team_tsdb_id for f in follows if f.team_tsdb_id}
     if whole:

@@ -74,11 +74,11 @@ class RetryCarriesTheSubsetTests(_Base):
 
     def test_a_partial_deferral_never_narrows_a_pending_whole_run(self):
         self._defer(None)
-        self.assertEqual(list(self._defer(self.ids[:1]).args), [self.job_id])
+        self.assertEqual(list(self._defer(self.ids[:1]).args), [self.job_id, None, self.ids[:1]])
 
     def test_a_whole_deferral_replaces_a_pending_partial_one(self):
         self._defer(self.ids[:1])
-        self.assertEqual(list(self._defer(None).args), [self.job_id])
+        self.assertEqual(list(self._defer(None).args), [self.job_id, None, self.ids[:1]])
 
     def test_two_partial_deferrals_are_both_owed(self):
         self._defer(self.ids[:2])
@@ -110,8 +110,9 @@ class RetryCarriesTheSubsetTests(_Base):
                 mock.patch.object(channel_tester, 'run_on_demand_test_job') as run:
             sched._on_demand_job_trigger(self.job_id, self.ids[:2])
             sched._on_demand_job_trigger(self.job_id)
-        self.assertEqual([c.kwargs for c in run.call_args_list],
-                         [{'channel_id_subset': self.ids[:2]}, {'channel_id_subset': None}])
+            sched._on_demand_job_trigger(self.job_id, None, self.ids[:1])
+        self.assertEqual([(c.kwargs['channel_id_subset'], c.kwargs['asked_for']) for c in run.call_args_list],
+                         [(self.ids[:2], None), (None, None), (None, self.ids[:1])])
 
 
 class RunHandsItsSubsetToTheDeferralTests(_Base):
@@ -137,13 +138,13 @@ class RunHandsItsSubsetToTheDeferralTests(_Base):
     def test_a_partial_run_defers_as_a_partial_run(self):
         retry_at = (datetime.utcnow() + timedelta(hours=2)).replace(microsecond=0)
         defer, said = self._run(self.ids[:2], retry_at)
-        self.assertEqual(defer.call_args.kwargs, {'channel_id_subset': self.ids[:2]})
+        self.assertEqual(defer.call_args.kwargs['channel_id_subset'], self.ids[:2])
         self.assertIn('this run of 2 channels was deferred: they will be tested at', said)
 
     def test_a_whole_run_defers_as_a_whole_run(self):
         retry_at = (datetime.utcnow() + timedelta(hours=2)).replace(microsecond=0)
         defer, said = self._run(None, retry_at)
-        self.assertEqual(defer.call_args.kwargs, {'channel_id_subset': None})
+        self.assertIsNone(defer.call_args.kwargs['channel_id_subset'])
         self.assertIn('this run was deferred and will retry at', said)
 
     def test_a_check_with_no_schedule_is_not_promised_a_later_run(self):

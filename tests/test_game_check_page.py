@@ -406,7 +406,7 @@ class GroupSourceTests(_Game):
         src = data['rows'][0]['test_source']
         self.assertEqual(src['kind'], 'game')
         self.assertEqual(src['game_name'], 'Pretend Grand Final Race 35')
-        self.assertEqual(src['game_url'], f'/sports/events/{self.event.id}/check')
+        self.assertEqual(src['url'], f'/sports/events/{self.event.id}/check')
 
 
 class MigrationTests(unittest.TestCase):

@@ -6598,6 +6598,18 @@ def _rebuild_without_201(conn, cur, table: str, ddl: str, gone: str) -> None:
     log.info('Migration 201: %s rebuilt without %s; %d row(s) copied, every id kept', table, gone, copied)
 
 
+def _m202_skip_checked(conn, cur):
+    """health_check_profiles.skip_checked (app/check_skip.py), on_demand_test_jobs.last_run_note and
+    channel_tests.run_kind (app/test_sources.py). All start empty: no profile skips anything until
+    a person says so, and what ran an earlier test was never kept, so it is not guessed."""
+    for table, column, kind in (('health_check_profiles', 'skip_checked', 'VARCHAR(16)'),
+                                ('on_demand_test_jobs', 'last_run_note', 'TEXT'),
+                                ('channel_tests', 'run_kind', 'VARCHAR(16)')):
+        if column not in {r[1] for r in cur.execute(f'PRAGMA table_info({table})')}:
+            cur.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+    conn.commit()
+
+
 def _m201_categories_on_collections(conn, cur):
     """A category on the IPTV output that a search fills becomes a channel collection put on
     the output (DESIGN-collections.md D5, 6, dev/changelog/2262). For each such category, in
@@ -7524,6 +7536,8 @@ SCHEMA_MIGRATIONS = [
           'members, history and health check move to the collection with every id kept; '
           'output_dynamic_categories.collection_id + name_follows, '
           'output_dynamic_members.output_off_at', _m201_categories_on_collections),
+    (202, 'health_check_profiles.skip_checked + on_demand_test_jobs.last_run_note: a check can leave '
+          'out channels already checked, and says so; channel_tests.run_kind: what ran a test', _m202_skip_checked),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

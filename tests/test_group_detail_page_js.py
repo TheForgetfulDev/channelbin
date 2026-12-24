@@ -289,6 +289,17 @@ class OneRowPerChannelTests(unittest.TestCase):
                 self.assertNotIn('threw', o, name)
                 self.assertEqual(o['errors'], [], name)
 
+    def test_the_failed_number_and_its_filter_count_the_same_channels(self):
+        """dev/docs/BUGS.md 2026-12-23: the number read each channel's own row and the filter
+        any row of it, so a copy that failed on another account put a working channel in the
+        list. The filter reads the channel's own row too."""
+        o = _observe()['obs']['failed_filter']['failed_number']
+        self.assertNotIn('threw', o)
+        self.assertEqual(o['errors'], [])
+        self.assertIn('1 failed', o['tile'])
+        self.assertEqual(o['names'], ['Apex Solo'])
+        self.assertEqual(o['counts'].get('Fail'), '1', o['counts'])
+
     def test_one_row_per_channel_sorted_by_name_and_counted_in_channels(self):
         o = self.obs['list']
         self.assertEqual(o['names'], ['Apex Solo', 'FOX 1 HD', 'News', 'Zed TV'])
