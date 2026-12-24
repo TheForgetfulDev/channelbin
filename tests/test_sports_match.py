@@ -1882,6 +1882,72 @@ class StorageTests(MatchCase):
         self.assertIsNotNone(m.rejected_at)
 
 
+class OffInBothTests(MatchCase):
+    """A game TheSportsDB's latest answer leaves out and ESPN calls off is left out of the matcher;
+    either one alone is not enough (dev/changelog/2267)."""
+
+    SUB = 'Harborview Gulls at Ironvale Bears'
+
+    def mark(self, event, missing=False, off=None):
+        event = db.session.get(SportsEvent, event.id)
+        event.missing_since = NOW if missing else None
+        event.espn_called_off, event.espn_called_off_at = off, (NOW if off else None)
+        db.session.commit()
+
+    def test_a_game_both_dropped_loses_its_matches_and_its_start(self):
+        event = self.game(2, 1)
+        self.row('PFL Football', sub_title=self.SUB)
+        self.run_match()
+        (m,) = self.matches(event)
+        self.assertIsNone(m.gone_since)
+        self.assertIsNotNone(db.session.get(SportsEvent, event.id).guide_start)
+        self.mark(event, missing=True, off='canceled')
+        note = self.run_match()
+        (m,) = self.matches(event)
+        self.assertIsNotNone(m.gone_since)
+        self.assertIsNone(db.session.get(SportsEvent, event.id).guide_start)
+        self.assertIn('Left out 1 game that TheSportsDB no longer lists and ESPN calls off.', note)
+
+    def test_missing_alone_keeps_its_matches(self):
+        event = self.game(2, 1)
+        self.row('PFL Football', sub_title=self.SUB)
+        self.mark(event, missing=True)
+        note = self.run_match()
+        (m,) = self.matches(event)
+        self.assertIsNone(m.gone_since)
+        self.assertNotIn('Left out', note)
+
+    def test_espn_alone_keeps_its_matches(self):
+        event = self.game(2, 1)
+        self.row('PFL Football', sub_title=self.SUB)
+        self.mark(event, off='postponed')
+        self.run_match()
+        (m,) = self.matches(event)
+        self.assertIsNone(m.gone_since)
+
+    def test_the_other_copy_of_the_game_takes_the_listing(self):
+        """Two TheSportsDB events for one game: the copy both sources dropped gives up the listing
+        and the one still listed gets it."""
+        gone, kept = self.game(2, 1), self.game(2, 1)
+        self.row('PFL Football', sub_title=self.SUB)
+        self.mark(gone, missing=True, off='canceled')
+        self.run_match()
+        self.assertEqual(self.matches(gone), [])
+        (m,) = self.matches(kept)
+        self.assertIsNone(m.gone_since)
+
+    def test_a_game_listed_again_is_matched_again(self):
+        event = self.game(2, 1)
+        self.row('PFL Football', sub_title=self.SUB)
+        self.mark(event, missing=True, off='canceled')
+        self.run_match()
+        self.assertEqual(self.matches(event), [])
+        self.mark(event, off='canceled')
+        self.run_match()
+        (m,) = self.matches(event)
+        self.assertIsNone(m.gone_since)
+
+
 class TeardownTests(MatchCase):
     """Channel ids are re-issued and foreign keys are off, so a match left behind would be inherited."""
 
