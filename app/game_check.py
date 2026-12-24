@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
 
+from . import check_skip
 from .fmt_utils import counted, iso_or_none
 from .sports_times import QUALITY_FORMAT
 
@@ -53,10 +54,6 @@ RULE_CHECKS = 'checks'           # check `count` channels
 RULE_WORKING = 'working'         # until `count` work, in the league's recording quality when it has one
 RULE_ACCOUNTS = 'accounts'       # until `count` work, on at least `accounts` different accounts
 RULES = (RULE_CHECKS, RULE_WORKING, RULE_ACCOUNTS)
-
-#: The hours a person's check of a number of channels starts on when asked to skip the channels
-#: checked lately (Plan.skip_checked_hours, dev/changelog/1947).
-SKIP_CHECKED_HOURS_DEFAULT = 24
 
 
 @dataclass
@@ -165,8 +162,8 @@ def settings(cfg: dict) -> dict:
             for k in ('enabled', 'lead_minutes', 'passing_wanted', 'max_checks', 'profile_id')}
 
 
-#: A league's own answer for the profile its checks run on that means the global health check
-#: settings on purpose, apart from "the default" (no answer), which follows Settings
+#: A league's own answer for the profile its checks run on that means what a check with no
+#: profile runs on (the default profile, else the numbers in Settings), apart from "the default" (no answer), which follows Settings
 #: (dev/changelog/1840).
 PROFILE_GLOBAL = 'global'
 
@@ -180,10 +177,10 @@ class Plan:
     it can only rank what it has measured; own numbers - a person's, or a league's
     (dev/changelog/1840) - turn it off, so the pass stops at what was asked for, and `own` says the
     numbers are such a choice. `profile_id`/`profile_name` name the health check profile its checks
-    run on, None and '' for the global settings; `profile_gone` says the profile chosen for it no
-    longer exists, so it runs on the global settings. `skip_checked_hours`, a person's choice
-    under RULE_CHECKS only, leaves out every channel whose latest finished check (passed or
-    failed, another account's copy of its stream included) ended within that many hours, and
+    run on (the default profile when nothing chose one), None and '' for the global settings;
+    `profile_gone` says the profile chosen for it no longer exists, so it runs on what a check with
+    no profile does. `skip_checked_hours`, under RULE_CHECKS only, is which already checked channels
+    it leaves out (app/check_skip.py: hours, or SKIP_EVER for a channel checked at any time), and
     `skipped` is how many that left out when the check started (dev/changelog/1947).
 
     A game's automatic health check (app/game_auto_check.py) carries what the game already has:
@@ -200,7 +197,7 @@ class Plan:
     profile_name: str = ''
     own: bool = False
     profile_gone: bool = False
-    skip_checked_hours: Optional[int] = None
+    skip_checked_hours: object = None
     skipped: int = 0
     prior_checked: int = 0
     prior_working: int = 0
@@ -269,15 +266,12 @@ class Plan:
         """The channels it skipped, as a clause to follow how far it goes, '' when it skips none."""
         if self.skip_checked_hours is None:
             return ''
-        return f', skipping channels checked in the last {counted(self.skip_checked_hours, "hour")}'
+        return f', skipping channels {check_skip.which(self.skip_checked_hours)}'
 
     def profile_words(self) -> str:
         """The profile it runs on, as the object of "on": a profile's name, or the global settings."""
-        if self.profile_gone:
-            return 'the global health check settings, since the profile chosen for it was deleted'
-        if self.profile_name:
-            return f'the health check profile "{self.profile_name}"'
-        return 'the global health check settings'
+        on = f'the health check profile "{self.profile_name}"' if self.profile_name else 'the global health check settings'
+        return f'{on}, since the profile chosen for it was deleted' if self.profile_gone else on
 
     def setup_words(self) -> str:
         """The choices in a sentence, for the summary of a check that ran on them."""
@@ -350,26 +344,34 @@ def plan_numbers(data: dict) -> tuple:
 
 def plan_from(data: dict) -> tuple:
     """(Plan, None) for a person's choices, or (None, why) when one is not usable: plan_numbers()'s
-    `data` and `profile_id` (None for the global settings). Reads the profile."""
+    `data`, `profile_id` (None for what a check with no profile runs on) and `skip_checked_hours`.
+    The skip is the request's alone: the dialog starts it on the profile's and the person's answer
+    wins, no skip included. Reads the profile."""
     from . import db
+    from .channel_tester import default_health_check_profile
+    from .config import load_config
     from .database import HealthCheckProfile
     numbers, why = plan_numbers(data)
     if numbers is None:
         return None, why
-    skip = data.get('skip_checked_hours')
+    skip, why = check_skip.parse(data.get('skip_checked_hours'))
+    if why:
+        return None, why
     if skip is not None:
         # Under "Enough work" a channel checked lately is the one most worth counting, so the
         # skip goes only with checking a number of channels.
         if numbers['rule'] != RULE_CHECKS:
-            return None, 'Skipping channels checked lately goes only with checking a number of channels.'
-        if _whole(skip) is None:
-            return None, 'The hours to skip channels checked in must be a whole number of 1 or more.'
+            return None, 'Skipping channels already checked goes only with checking a number of channels.'
     pid, name = data.get('profile_id'), ''
     if pid is not None:
         profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
         if profile is None:
             return None, 'That health check profile no longer exists.'
         name = profile.name
+    else:
+        default = default_health_check_profile(load_config().get('channel_testing', {}))
+        if default is not None:
+            pid, name = default.id, default.name
     return Plan(**numbers, profile_id=pid, profile_name=name, own=True, skip_checked_hours=skip), None
 
 
@@ -421,17 +423,18 @@ def check_request(event_id: int, data: dict) -> tuple:
     return {'recording_id': rid, 'plan': plan, 'channel_ids': picked}, None
 
 
-def profile_of(pid) -> tuple:
-    """(profile id, name, gone) for a stored profile choice: (None, '', False) for the global
-    settings, and (None, '', True) for an id no profile has any more. One query."""
+def profile_of(pid, cfg: dict) -> tuple:
+    """(profile id, name, gone) for a stored profile choice: the profile, or for None and for an
+    id no profile has any more (`gone`) what a check with no profile runs on: the default profile,
+    else (None, '') for the global settings. Two queries at most."""
     from . import db
+    from .channel_tester import default_health_check_profile
     from .database import HealthCheckProfile
-    if pid is None:
-        return None, '', False
-    profile = db.session.get(HealthCheckProfile, pid) if _whole(pid) else None
+    profile = db.session.get(HealthCheckProfile, pid) if pid is not None and _whole(pid) else None
+    gone = pid is not None and profile is None
     if profile is None:
-        return None, '', True
-    return profile.id, profile.name, False
+        profile = default_health_check_profile(cfg.get('channel_testing', {}))
+    return (None, '', gone) if profile is None else (profile.id, profile.name, gone)
 
 
 def default_numbers(cfg: dict) -> dict:
@@ -444,8 +447,8 @@ def default_numbers(cfg: dict) -> dict:
 
 def default_plan(cfg: dict) -> Plan:
     """The plan a league with no choices of its own runs on: default_numbers() on Settings'
-    channel_testing.game_check.profile_id (None for the global settings). Reads one profile."""
-    pid, name, gone = profile_of(settings(cfg)['profile_id'])
+    channel_testing.game_check.profile_id (None for what a check with no profile runs on). Reads one profile."""
+    pid, name, gone = profile_of(settings(cfg)['profile_id'], cfg)
     return Plan(**default_numbers(cfg), compare_formats=True, profile_id=pid, profile_name=name,
                 profile_gone=gone)
 
@@ -458,16 +461,16 @@ def league_plan(rule, cfg: dict) -> Plan:
     own = rule.check_plan if rule is not None else None
     choice = rule.check_profile if rule is not None else None
     if choice == PROFILE_GLOBAL:
-        pid, name, gone = None, '', False
+        pid, name, gone = profile_of(None, cfg)
     else:
-        pid, name, gone = profile_of(choice if choice is not None else settings(cfg)['profile_id'])
+        pid, name, gone = profile_of(choice if choice is not None else settings(cfg)['profile_id'], cfg)
     return Plan(**(own or default_numbers(cfg)), compare_formats=own is None, profile_id=pid,
                 profile_name=name, own=own is not None, profile_gone=gone)
 
 
 def forget_profile(profile_id: int) -> list:
     """A deleted health check profile's place in config.yaml cleared, as a health check job's
-    profile_id is (dev/changelog/1840): Settings' default goes back to the global settings and
+    profile_id is (dev/changelog/1840): the default profile and the game check's go back to none and
     each league that chose it follows the default again. Returns what changed, in words, for the
     log. One read-modify-write under config_write_lock."""
     from .config import config_write_lock, load_for_edit, save_config
@@ -475,7 +478,11 @@ def forget_profile(profile_id: int) -> list:
     changed = []
     with config_write_lock:
         _cfg, file_cfg = load_for_edit()
-        gc = (file_cfg.get('channel_testing') or {}).get('game_check') or {}
+        testing = file_cfg.get('channel_testing') or {}
+        if testing.get('default_profile_id') == profile_id:
+            testing.pop('default_profile_id')
+            changed.append('the default health check profile')
+        gc = testing.get('game_check') or {}
         if gc.get('profile_id') == profile_id:
             gc.pop('profile_id')
             changed.append("the game check's default profile")
@@ -602,7 +609,7 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
         note = start_note(one)
     else:
         note = walk_note(found, event, now, one)
-    ended = last_checked([c.channel_id for c in cands])
+    ended = check_skip.last_checked([c.channel_id for c in cands])
     return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
             'order': [c.account_id for c in cands],
             'checked_ago': [int((now - ended[c.channel_id]).total_seconds()) if c.channel_id in ended else None
@@ -611,21 +618,11 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
             'note': note, 'at_start': walk.at_start}
 
 
-def last_checked(channel_ids) -> dict:
-    """{channel id: when its latest finished check ended}, passed or failed, a check of another
-    account's copy of its stream that was about the stream included (test_lookup). A channel never
-    checked has no key. A fixed number of grouped queries."""
-    from .test_lookup import latest_finished_tests_by_channel
-    return {cid: t.test_ended_at for cid, t in latest_finished_tests_by_channel(channel_ids).items()}
-
-
-def skip_checked(cands, hours: int, now: datetime) -> tuple:
-    """(the CandidateList of `cands` left once every channel whose latest finished check ended
-    within `hours` of `now` is taken out, how many were taken out), for a person's check that skips
-    the channels checked lately (Plan.skip_checked_hours). The order and the judge are kept."""
-    since = now - timedelta(hours=hours)
-    ended = last_checked([c.channel_id for c in cands])
-    out = CandidateList(c for c in cands if c.channel_id not in ended or ended[c.channel_id] < since)
+def skip_checked(cands, skip, now: datetime) -> tuple:
+    """(the CandidateList of `cands` left once every channel `skip` leaves out is taken out
+    (app/check_skip.py), how many were taken out). The order and the judge are kept."""
+    gone = check_skip.skipped_ids([c.channel_id for c in cands], skip, now)
+    out = CandidateList(c for c in cands if c.channel_id not in gone)
     out.judge = getattr(cands, 'judge', None)
     return out, len(cands) - len(out)
 

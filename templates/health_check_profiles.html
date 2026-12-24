@@ -11,6 +11,7 @@
 window.HCP_CONFIG = {
   profiles: {{ profiles_json | tojson }},
   defaults: {{ defaults | tojson }},
+  defaultId: {{ (default_profile.id if default_profile else none) | tojson }},
   jobCounts: {{ job_counts | tojson }},
   gameCheckUses: {{ game_check_uses | tojson }},
 };

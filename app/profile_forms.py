@@ -29,9 +29,12 @@ pages render what a profile SET and leave what it inherits off the row entirely,
 """
 from typing import NamedTuple
 
+from . import check_skip
+
 TEXT = 'text'
 INT = 'int'
 BOOL = 'bool'
+SKIP = 'skip'
 
 
 class ProfileField(NamedTuple):
@@ -40,7 +43,8 @@ class ProfileField(NamedTuple):
     key         - model attribute and JSON key
     label       - what a validation error calls it; matches the modal's on-screen label
                   so the message reads the same on both sides
-    kind        - TEXT | INT | BOOL (BOOL is tri-state: True / False / None)
+    kind        - TEXT | INT | BOOL (tri-state: True / False / None) | SKIP (which already
+                  checked channels a check leaves out, app/check_skip.py; blank skips none)
     required    - TEXT only; an empty value is rejected rather than stored
     blank_value - what an empty or absent value stores. None (inherit) for every
                   nullable column; 0 for the NOT NULL padding columns.
@@ -86,6 +90,14 @@ def parse_profile_body(fields, data):
                 values[field.key] = raw.strip() == 'true'
             else:
                 return None, f'{field.label} must be on, off, or left unset.'
+            continue
+
+        if field.kind == SKIP:
+            text = '' if raw is None else str(raw).strip()
+            answer, why = check_skip.parse(int(text) if text.isdecimal() else (text or None))
+            if why:
+                return None, why
+            values[field.key] = answer
             continue
 
         # INT

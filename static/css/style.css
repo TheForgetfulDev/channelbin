@@ -3062,6 +3062,11 @@ th.gd-c-part { text-align: center; }
 .gd-field-meta a { text-decoration: underline; }
 .gd-field-ctl { flex-shrink: 0; width: 220px; display: flex; align-items: center; justify-content: flex-end; }
 .gd-field-ctl.wide { width: 320px; }
+/* util.js::checkSkipHtml: the choice, with its hours under it while they count. */
+.skip-ctl { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.skip-hours { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-muted); }
+.skip-hours[hidden] { display: none; }
+.skip-ctl .skip-hours input[type=number] { flex: 0 0 70px; width: 70px; }
 /* The chosen strategy's one sentence of help, under the picker's own description.
    `.none` colours it as a warning for the two values that enforce no format at all -
    the one thing about this control a user can get wrong quietly. */

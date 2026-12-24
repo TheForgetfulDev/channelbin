@@ -7,15 +7,15 @@
 
     Context in:
       entries            - list of dicts {kind, ts, obj, [quality_breakdown], [blend_breakdown],
-                           [source], [source_url], [run_label], [scope], [excluded],
+                           [source], [source_url], [ran_by], [scope], [excluded],
                            [correction_excluded], [channel_links]}; kind is test, recording,
                            recording_event, channel_event, group_event, copy_observation (a
                            fact about the stream observed on another account's copy:
                            {label, copy_channel_id}, no obj) or play (a channel's own stretch
                            of an IPTV output play: {play}, no obj, output_feed_view.channel_plays()).
                            `scope` on an entry that moved the health score is {short, long},
-                           whose fact it was (app/stream_outcome.py); `run_label` on a test is
-                           the run that produced it, set by the group page alone.
+                           whose fact it was (app/stream_outcome.py); `ran_by` on a test is
+                           what ran it (app/test_sources.py).
       show_source        - render each row's `source` (the member or recording it came from).
       in_progress_test_id - optional: the ChannelTest a health check is running against now.
     A test or a recording carries its own status as the chip; every other entry is a Change,
@@ -80,9 +80,8 @@
         {% if src | trim %}<span>Health test</span>{% endif %}
         <span>score {{ entry.obj.quality_score if entry.obj.quality_score is not none else '-' }}
           {{ icon('forward') }} lifetime {{ entry.obj.lifetime_score_after if entry.obj.lifetime_score_after is not none else '-' }}</span>
-        {#- Which run produced that score: a group gathers several checks and the pre-recording
-            checks its own recordings ran (dev/changelog/790). #}
-        {% if entry.run_label %}<span>{{ entry.run_label }}</span>{% endif %}
+        {#- What ran it: a test counts for the channel whichever check that was. #}
+        {% if entry.ran_by %}<span>by {% if entry.ran_by.url %}<a href="{{ entry.ran_by.url }}">{{ entry.ran_by.by }}</a>{% else %}{{ entry.ran_by.by }}{% endif %}</span>{% endif %}
       {% elif entry.kind == 'recording' %}
       <div class="row-name"><a href="{{ url_for('recordings.recording_detail', recording_id=entry.obj.id) }}">{{ entry.obj.name }}</a>{{ after_name }}</div>
       <div class="row-sub">

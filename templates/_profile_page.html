@@ -20,8 +20,8 @@
     default. Anything a profile leaves blank follows Settings.
     {% else %}
     A profile bundles test duration, wait time, screenshots and connection retries, so you can
-    pick them by name when you create a health check. Having none is normal: every check uses the
-    defaults in Settings until you give it a profile.
+    pick them by name when you create a health check. Having none is normal: a check without one
+    uses the numbers in Settings, or the profile you make the default there.
     {% endif %}
   {% endcall %}
 {% endcall %}
@@ -61,7 +61,7 @@
         <div class="band-row pf-row" data-profile="{{ p.id }}">
           <div class="row-lead">{{ m.icon_tile(tile, tone) }}</div>
           <div class="row-main">
-            <div class="row-name"><a class="rl-name" href="#" data-act="edit" data-profile="{{ p.id }}">{{ p.name }}</a></div>
+            <div class="row-name"><a class="rl-name" href="#" data-act="edit" data-profile="{{ p.id }}">{{ p.name }}</a>{% if not rec and default_profile and default_profile.id == p.id %} <span class="badge b-neutral tip-plain" data-tip="The default.&#10;Every check that names no profile runs on it. Chosen in Settings, under Health checks.">Default</span>{% endif %}</div>
             {% set pairs = overrides.get(p.id, []) %}
             {% if rec and p.filename_template %}
             <div class="row-sub"><span><span class="pf-k">Filename</span> <code>{{ p.filename_template }}</code></span>{% if cleanup_text.get(p.id) %}<span><span class="pf-k">Cleanup</span> {{ cleanup_text[p.id] }}</span>{% endif %}</div>
@@ -95,7 +95,7 @@
         <div class="card-head-actions"><a class="btn btn-sm" href="{{ url_for('settings.settings') }}">Settings <span class="arw">{{ icon('forward') }}</span></a></div>
       </div>
       <div class="card-body">
-        <p class="card-note">Anything a profile does not set follows your global settings.</p>
+        <p class="card-note">Anything a profile does not set follows your global settings.{% if not rec %} A check that names no profile runs on {% if default_profile %}{{ default_profile.name }}, the default{% else %}these numbers{% endif %}; <a href="{{ url_for('settings.settings') }}#sec-channel-testing">choose the default in Settings</a>.{% endif %}</p>
         <div class="statlist single">
           {% for d in default_summary %}
           <div class="srow"><span class="sk">{{ d.label }}</span><span class="sv">{{ d.value }}</span></div>

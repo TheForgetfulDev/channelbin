@@ -180,7 +180,7 @@ class FormatSourceDisclosureTests(unittest.TestCase):
         self.assertEqual(row['last_test']['resolution'], '1920x1080')
         self.assertTrue(row['format_blocked'])
         self.assertEqual(row['format_source']['label'], '1280x720 @ 30')
-        self.assertEqual(row['format_source']['job_name'], 'TV Guide Channels')
+        self.assertEqual(row['format_source']['who'], 'the "TV Guide Channels" health check')
 
     def test_a_newer_cancelled_check_with_a_reading_is_named_but_blocks_nobody(self):
         """4137's shape: a newer test carrying numbers that are not a format (it did not
@@ -214,9 +214,7 @@ class FormatSourceDisclosureTests(unittest.TestCase):
         self._seed(None, 'COMPLETED', '1280x720', 30.0, ended=False,
                    pre_check_recording_id=rec.id)
         src = self._row()['format_source']
-        self.assertTrue(src['pre_check'])
-        self.assertEqual(src['kind'], 'pre_check')
-        self.assertIsNone(src['job_name'])
+        self.assertEqual(src['who'], f'the pre-check of recording "{rec.name}"')
 
     def test_a_test_with_no_job_and_no_recording_is_not_called_a_pre_check(self):
         """A single test, a game's check or an account's check also has no job: the note
@@ -225,8 +223,7 @@ class FormatSourceDisclosureTests(unittest.TestCase):
         self._seed(self.job, 'COMPLETED', '1920x1080', 59.94, minutes_ago=10)
         self._seed(None, 'COMPLETED', '1280x720', 30.0, ended=False)
         src = self._row()['format_source']
-        self.assertFalse(src['pre_check'])
-        self.assertEqual(src['kind'], 'alone')
+        self.assertIn('a test run on its own', src['who'])
 
 
 if __name__ == '__main__':

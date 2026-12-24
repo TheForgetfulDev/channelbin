@@ -4,7 +4,7 @@ from datetime import datetime
 
 from flask import (
     Blueprint, request, jsonify, redirect,
-    send_from_directory, current_app, url_for,
+    send_from_directory, current_app, make_response, url_for,
 )
 
 from .. import db
@@ -711,7 +711,7 @@ def apply_job_schedule(job, sched, prior_status):
     return aps_job_id, next_run
 
 
-def _start_job_run(job_id, subset=None, force=False, keep_schedule=True):
+def _start_job_run(job_id, subset=None, force=False, keep_schedule=True, asked_for=None):
     """Start a run of an on-demand job whose tester the caller already claimed
     (channel_tester.claim_for_job()): drop a one-off schedule unless kept, mark it RUNNING and
     spawn its background test thread with the claim handed over. Anything that raises before
@@ -742,7 +742,7 @@ def _start_job_run(job_id, subset=None, force=False, keep_schedule=True):
         threading.Thread(
             target=run_on_demand_test_job,
             args=(app, job_id),
-            kwargs={'channel_id_subset': subset, 'force': force, 'claimed': True},
+            kwargs={'channel_id_subset': subset, 'force': force, 'claimed': True, 'asked_for': asked_for},
             daemon=True,
             name=f'od-test-job-{job_id}',
         ).start()
@@ -751,7 +751,8 @@ def _start_job_run(job_id, subset=None, force=False, keep_schedule=True):
         raise
 
 
-def _start_or_wait(job_id, data, subset=None, force=False, keep_schedule=True, extra=None):
+def _start_or_wait(job_id, data, subset=None, force=False, keep_schedule=True, extra=None,
+                   asked_for=None):
     """The shared tail of every run route once its own preconditions passed: take the tester and
     start the run, or - when something else holds it - answer busy_refusal(), or with
     `wait: true` in the body put the run in line (app/check_line.py) to start by itself when the
@@ -764,9 +765,9 @@ def _start_or_wait(job_id, data, subset=None, force=False, keep_schedule=True, e
         words = describe_running(running)
         if not data.get('wait'):
             return busy_refusal(words)
-        entry_id = check_line.add_job(job_id, subset, keep_schedule=keep_schedule)
+        entry_id = check_line.add_job(job_id, subset, keep_schedule=keep_schedule, asked_for=asked_for)
         return waiting_answer(words, entry_id)
-    _start_job_run(job_id, subset=subset, force=force, keep_schedule=keep_schedule)
+    _start_job_run(job_id, subset=subset, force=force, keep_schedule=keep_schedule, asked_for=asked_for)
     return jsonify({'success': True, 'job_id': job_id, **(extra or {})})
 
 
@@ -783,14 +784,17 @@ def cancel_check_line_entry(entry_id):
 
 @channel_tests_bp.route('/api/channel-tests/on-demand', methods=['POST'])
 def create_on_demand_job():
-    """Create a group with its health check, and optionally start or schedule the check.
+    """Make a merged channel or a channel collection with its health check, and optionally
+    start or schedule the check.
 
     Two request shapes, and only two (dev/changelog/1077):
       - `group_name` + `channel_ids`: the create flow's own screen, minting a real user
         group named by the user. The check is the group's, named `<group> - health check`.
-      - `name` + `channel_ids` with no group name: the ad hoc "Test this channel" on a
-        channel's own page (dev/changelog/831), which mints a group named after the job.
-    A health check is a schedule its group carries, so there is no shape that creates a
+      - `name` + `channel_ids` with no group name: "Test this channel" on a channel's own page
+        and in the search, which makes a channel collection called that. A merged channel
+        is copies of one channel that record as one, and a channel somebody only wants
+        tested is not that (dev/changelog/2280).
+    A health check is a schedule its owner carries, so there is no shape that creates a
     check on its own or attaches a second one to an existing group - every group already
     has its one, and a request that asks for another (`attach_group_id`) is told where to
     find it rather than silently given a duplicate."""
@@ -837,14 +841,14 @@ def create_on_demand_job():
         return jsonify({'error': 'None of the specified channels exist'}), 400
 
     if not group_name and not name:
-        return jsonify({'error': 'Job name is required'}), 400
+        return jsonify({'error': 'A name is required'}), 400
 
     # The group this request is about to mint is a real user group, named by the user on
     # the create flow's own screen, so a collision is refused here the same way
     # POST /api/channel-groups refuses one - not silently allowed to make a second group
     # with a name that already means something else.
-    if group_name_conflict(group_name or name):
-        return jsonify({'error': name_taken_text(group_name or name)}), 409
+    if group_name and group_name_conflict(group_name):
+        return jsonify({'error': name_taken_text(group_name)}), 409
 
     # Deliberately not _run_preflight(): this request is creating the check as well as
     # running it, so a recording conflict must not leave a half-made object behind. A busy
@@ -862,6 +866,9 @@ def create_on_demand_job():
         if err:
             return err
 
+    if not group_name:
+        return _create_collection_and_check(name, unique_ids, profile_id, action, sched, duplicate_count)
+
     # Each step below is its own retry unit rather than the whole function, so a
     # retried commit can never re-run the adds and create a duplicate row.
     @retry_on_locked()
@@ -871,7 +878,7 @@ def create_on_demand_job():
         # minted here is the same object POST /api/channel-groups mints - CHANNEL_GROUPED
         # events on each member, the hiding recompute and the check included
         # (dev/changelog/831, 1077).
-        g = build_group_with_members(group_name or name, unique_ids, profile_id=profile_id)
+        g = build_group_with_members(group_name, unique_ids, profile_id=profile_id)
         db.session.commit()
         return g.id
 
@@ -881,38 +888,76 @@ def create_on_demand_job():
     # rather than a second commit inside the closure above.
     evaluate_and_reconcile_group(group)
 
-    waiting = None
-    if action == 'start':
-        answer = _start_or_wait(job.id, {'wait': True})
-        waiting = answer.get_json() if answer.get_json().get('waiting') else None
-    elif action == 'schedule':
-        apply_job_schedule(job, sched, OD_JOB_STATUS_QUEUED)
-    # action == 'queue' -> job stays QUEUED, nothing else to do
-
-    scheduled_et = None
-    if job.scheduled_start_time:
-        scheduled_et = _fmt_et(job.scheduled_start_time)
-
+    waiting = _start_or_schedule(job, action, sched)
     return jsonify({
-        'success': True,
-        'job_id': job.id,
+        **_created_answer(job, duplicate_count, waiting),
         # The group this request minted. The create flow's closing toast links at it, and
         # the id is only knowable here - the same request made it.
         'group_id': group.id,
         'group_name': group.name,
         'detail_url': url_for('channel_groups.group_detail', group_id=group.id),
-        'name': job.name,
-        'status': job.status,
         # Its channels: two rows of one stream are one.
         'channel_count': len(group.memberships),
+    })
+
+
+def _start_or_schedule(job, action, sched):
+    """What the create dialog's When to run asked of a check just made: run it now, or in line
+    when the tester is busy, put `sched` on it, or neither ('queue'). Returns the answer of a
+    run that waits, None otherwise."""
+    if action == 'start':
+        # Every channel on it was picked just now, so none is skipped for being checked lately.
+        answer = _start_or_wait(job.id, {'wait': True}, asked_for=check_owner.run_ids(job)).get_json()
+        return answer if answer.get('waiting') else None
+    if action == 'schedule':
+        apply_job_schedule(job, sched, OD_JOB_STATUS_QUEUED)
+    return None
+
+
+def _created_answer(job, duplicate_count, waiting) -> dict:
+    """The part of a create's answer that is about the check itself."""
+    return {
+        'success': True,
+        'job_id': job.id,
+        'name': job.name,
+        'status': job.status,
         'duplicate_count': duplicate_count,
-        'scheduled_start_time_et': scheduled_et,
+        'scheduled_start_time_et': _fmt_et(job.scheduled_start_time) if job.scheduled_start_time else None,
         'recurring': job.recurring,
         'recur_description': _recur_label(job),
         # Run now with the tester busy: the check is in line (app/check_line.py), and the
-        # create flow's closing toast says so rather than "is running now".
+        # toast says so rather than "is running now".
         'waiting': bool(waiting),
         'waiting_message': waiting['message'] if waiting else None,
+    }
+
+
+def _create_collection_and_check(name, channel_ids, profile_id, action, sched, duplicate_count):
+    """The "Test this channel" half of create_on_demand_job(): a channel collection called
+    `name` holding `channel_ids`, its check on `profile_id`, started or scheduled as asked."""
+    from .. import channel_collections as cc
+    # A collection holds provider channels, which a row gets from the sync that stored it.
+    if not any(pc for (pc,) in db.session.query(Channel.provider_channel_id).filter(Channel.id.in_(channel_ids))):
+        return jsonify({'error': 'ChannelBin has not finished adding this channel. Sync its account, then '
+                                 'try again.'}), 409
+    try:
+        made = cc.make_collection(name, channel_ids=channel_ids, profile_id=profile_id, daily=False)
+    except cc.Refused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    job = db.session.get(OnDemandTestJob, made['job_id'])
+    refresh = made['refresh']
+    if action == 'start' and refresh.get('queued'):
+        # Its channels join at a refresh, which yields to a sync: a run now would find none.
+        waiting = {'message': f'Its channels join once {refresh["waiting_for"]} is done, so nothing ran yet. '
+                              'Run it from its page then.'}
+    else:
+        waiting = _start_or_schedule(job, action, sched)
+    return jsonify({
+        **_created_answer(job, duplicate_count, waiting),
+        'collection_id': made['id'],
+        'collection_name': made['name'],
+        'detail_url': url_for('channel_collections.collection_page', collection_id=made['id']),
+        'channel_count': made['added']['added'],
     })
 
 
@@ -956,14 +1001,14 @@ def on_demand_job_detail(job_id):
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/results')
 def on_demand_job_results(job_id):
     """Per-channel results for an on-demand job (for live refresh)."""
-    from ..channel_tester import get_status
+    from ..channel_tester import get_status, resolve_health_check_settings
 
     job = db.session.get(OnDemandTestJob, job_id)
     if job is None:
         return jsonify({'error': 'Job not found'}), 404
 
     cfg = load_config()
-    test_duration_seconds = cfg.get('channel_testing', {}).get('test_duration_seconds', config_default('channel_testing.test_duration_seconds'))
+    test_duration_seconds = resolve_health_check_settings(cfg.get('channel_testing', {}), job.profile)['test_duration_seconds']
 
     channels, disabled_ids = job_channel_lists(job)
     channel_ids = [ch.id for ch in channels]
@@ -1279,17 +1324,45 @@ def resume_on_demand_job(job_id):
     # deliberately keeps prior rows, so a history-wide set meant that once a job had completed
     # once, every later cancelled re-run resumed to an empty subset and the route answered
     # "All channels are already completed" for a run that had barely started.
-    completed_ids = {
-        cid for cid, t in _latest_tests_by_channel(all_ids, for_job_id=job_id).items()
-        if t.status == TEST_STATUS_COMPLETED
-    }
+    latest = _latest_tests_by_channel(all_ids, for_job_id=job_id)
+    completed_ids = {cid for cid, t in latest.items() if t.status == TEST_STATUS_COMPLETED}
     subset = [cid for cid in all_ids if cid not in completed_ids and cid not in disabled_ids]
 
     if not subset:
         return jsonify({'error': 'All channels are already completed'}), 400
+    # A resume finishes the run its profile started, so of the channels this check has no result
+    # for it leaves out what that run would. One it tried and could not finish is owed another
+    # try, however recent the failure.
+    from .. import check_skip
+    from ..channel_tester import job_skip, skip_note
+    skip = job_skip(job, load_config().get('channel_testing', {}))
+    gone = check_skip.skipped_ids([cid for cid in subset if cid not in latest], skip, datetime.utcnow())
+    subset = [cid for cid in subset if cid not in gone]
+    if not subset:
+        return jsonify({'error': f'Nothing is left to test: every channel it did not finish {check_skip.was(skip)}, '
+                                 f'and its health check profile skips those.'}), 400
 
-    return _start_or_wait(job_id, data, subset=subset, force=force,
-                          extra={'channels_to_test': len(subset)})
+    # The run being finished said what it left out, and that still stands.
+    note = job.last_run_note or (skip_note(len(gone), len(all_ids) - len(disabled_ids), skip) if gone else None)
+    return _start_part(job_id, data, subset, force, note)
+
+
+def _start_part(job_id, data, subset, force, note):
+    """Start (or put in line) a run of a part of a check's list, and put `note` on the check when
+    it was taken: a part's run leaves the note alone, since only its route knows what it is a
+    part of."""
+    answer = make_response(_start_or_wait(job_id, data, subset=subset, force=force,
+                                          extra={'channels_to_test': len(subset)}))
+    if answer.status_code == 200:
+        @retry_on_locked()
+        def _note_and_commit():
+            j = db.session.get(OnDemandTestJob, job_id)
+            if j is not None and j.last_run_note != note:
+                j.last_run_note = note
+                db.session.commit()
+
+        _note_and_commit()
+    return answer
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/test-selected', methods=['POST'])
@@ -1325,8 +1398,7 @@ def test_selected_on_demand_job(job_id):
     if not subset:
         return jsonify({'error': 'None of the selected channels can be tested in this health check'}), 400
 
-    return _start_or_wait(job_id, data, subset=subset, force=force,
-                          extra={'channels_to_test': len(subset)})
+    return _start_part(job_id, data, subset, force, None)
 
 
 @channel_tests_bp.route('/api/channel-tests/on-demand/<int:job_id>/remove-duplicates', methods=['POST'])

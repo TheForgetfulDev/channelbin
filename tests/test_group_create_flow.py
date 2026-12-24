@@ -96,13 +96,12 @@ class NamelessCreateTests(_Base):
         self.assertEqual(resp.status_code, 400)
         self.assertIn('name', resp.get_json()['error'].lower())
 
-    def test_an_explicit_name_names_the_group_when_there_is_no_group_name(self):
-        """The ad hoc "Test this channel" path has no group to derive from and still sends
-        its own name: that name becomes the minted group's, and the check is named after
-        the group like every check (dev/changelog/1077)."""
+    def test_a_name_with_no_group_name_makes_no_merged_channel(self):
+        """"Test this channel" sends its own name and no group's: that makes a channel
+        collection (dev/changelog/2280, tests/test_test_this_channel.py)."""
         resp = self._create(name='2026-08-27 09:15 - fox', group_name=None)
         self.assertEqual(resp.status_code, 200)
-        self.assertIsNotNone(ChannelGroup.query.filter_by(name='2026-08-27 09:15 - fox').first())
+        self.assertEqual(ChannelGroup.query.count(), 0)
         self.assertEqual(self._jobs()[0].name, '2026-08-27 09:15 - fox - health check')
 
     def test_the_group_name_wins_over_an_explicit_name(self):

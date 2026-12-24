@@ -18,7 +18,7 @@ from ..database import (
     CHANNEL_FAILOVER_HEALTH_OBSERVATION, CHANNEL_STALL_DEMOTION_HEALTH_OBSERVATION,
     CHANNEL_PLACEHOLDER_HEALTH_OBSERVATION, CHANNEL_FAST_DELIVERY_HEALTH_OBSERVATION,
     CHANNEL_PLAY_HEALTH_OBSERVATION, CHANNEL_PLAY_CLEAN_HEALTH_OBSERVATION,
-    ChannelGroupEvent, PIP_SOURCE_GROUP, SportsEvent,
+    ChannelGroupEvent, PIP_SOURCE_GROUP,
     GROUP_FORMAT_STRATEGIES,
     GROUP_FORMAT_HIGHEST_SCORE, GROUP_FORMAT_MANUAL,
     GROUP_WARNING_KINDS,
@@ -58,7 +58,7 @@ from ..channel_groups import (
     is_member, member_of, members_by_channel_id, new_members, remove_uncarried_members,
     set_account_off, shown_as, uncarried_members,
 )
-from .. import check_owner, provider_channels, provider_lineups
+from .. import check_owner, provider_channels, provider_lineups, test_sources
 from ..alerts import GROUP_DELETE_HELD, dismiss_open_alerts
 from ..channel_successors import group_stranded_view, stranded_match_counts
 from ..config import load_config
@@ -398,6 +398,10 @@ def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
         counts = get_job_result_counts(job.id, channel_ids)
     else:
         counts = tally_tests(tests_by_job.get(job.id, {}), channel_ids, tests_by_job.stream_keys)
+    if ct_cfg is None:
+        ct_cfg = load_config().get('channel_testing', {})
+    from ..channel_tester import effective_profile
+    profile = effective_profile(job, ct_cfg)
     return {
         'job_id': job.id,
         'name': job.name,
@@ -417,7 +421,8 @@ def _check_ctx(job, channel_ids, inherited, tests_by_job=None, ct_cfg=None):
         # which state a check is in.
         'state': _check_state(job),
         'inherited': inherited,
-        'profile_name': job.profile.name if job.profile else None,
+        'profile_name': profile.name if profile is not None else None,
+        'last_run_note': job.last_run_note,
         'detail_url': url_for('channels.health_check_detail', job_id=job.id),
         'channel_count': len(channel_ids),
         **counts,
@@ -946,6 +951,7 @@ def _build_group_timeline(group, job):
 
     from ..event_channels import game_words
     before_game = game_words(tests)
+    ran_by = test_sources.sources(tests)
     for t in tests:
         src = names.get(t.channel_id) or ge_names.get(t.channel_id)
         entries.append({
@@ -954,7 +960,7 @@ def _build_group_timeline(group, job):
             'source': src,
             'source_url': (url_for('channels.channel_detail', channel_id=t.channel_id)
                            if src else None),
-            'run_label': job.name if t.job_id is not None else 'Pre-recording check',
+            'ran_by': ran_by[t.id],
             'quality_breakdown': json.loads(t.quality_breakdown) if t.quality_breakdown else None,
             'blend_breakdown': json.loads(t.blend_breakdown) if t.blend_breakdown else None,
         })
@@ -1114,93 +1120,21 @@ def _format_source_map(latest, latest_any):
                  and _reading(t) != _reading(latest.get(cid))}
     if not differing:
         return {}
-    # The check's or the game's name, as the row's source line has it (test_source_map()).
-    names = test_source_map(differing, lambda t: False)
+    # What ran it, in the words of the row's source line (app/test_sources.py).
+    names = test_sources.foreign(differing, lambda t: False)
     return {
         cid: {
-            'game_name': names[cid]['game_name'],
+            'who': names[cid]['who'],
             'label': format_label(format_key(t)) if format_key(t) else None,
             # What the newer check measured even when it does not count as a format -
             # "it failed, and these were the numbers" is the honest sentence, and a bare
             # "unknown" would hide the black-placeholder reading that raised the question.
             'measured': f'{t.resolution} @ {round(t.fps)}',
             'status': _test_status_label(t),
-            # Named by the same classifier as the row's source line (_test_source_kind): a
-            # test with no job is a recording's pre-check only when it names the recording,
-            # and otherwise a test run on its own (a single test, a game's check, an
-            # account's check). "Another check" would send the user looking for a
-            # scheduled check that does not exist.
-            'kind': _test_source_kind(t),
-            'pre_check': _test_source_kind(t) == TEST_SOURCE_PRE_CHECK,
-            'tested_at': _fmt_et(t.test_started_at),
-            'job_name': names[cid]['job_name'],
+            'tested_at': names[cid]['tested_at'],
         }
         for cid, t in differing.items()
     }
-
-
-# Where a row's test came from when it is not the page's own check: another health check
-# (named), a game's health check (named, ChannelTest.game_check_event_id, dev/changelog/1888),
-# a recording's pre-check, or a test run on its own - a single-channel test or an account's
-# stream check, which store nothing that tells them apart. A game's tests from before
-# dev/changelog/1888 stored no game and read as a test on its own.
-TEST_SOURCE_CHECK = 'check'
-TEST_SOURCE_GAME = 'game'
-TEST_SOURCE_PRE_CHECK = 'pre_check'
-TEST_SOURCE_ALONE = 'alone'
-
-
-def _test_source_kind(t):
-    """Which of the four a test is - the one classifier, so a row's source line and its
-    format note can never name one test two ways. A recording's own check of its game is the
-    game's check, ahead of the recording it was stamped for."""
-    if t.job_id is not None:
-        return TEST_SOURCE_CHECK
-    if t.game_check_event_id is not None:
-        return TEST_SOURCE_GAME
-    if t.pre_check_recording_id is not None:
-        return TEST_SOURCE_PRE_CHECK
-    return TEST_SOURCE_ALONE
-
-
-def _test_source_map(latest, job):
-    """{channel_id: {...}} naming the source of each row's test that `job` did not run, for
-    the row to say so (dev/changelog/1887): a row showing another check's result must never
-    read the same as one showing this check's. Empty with no check to compare against."""
-    if job is None:
-        return {}
-    return test_source_map(latest, lambda t: t.job_id == job.id)
-
-
-def test_source_map(latest, is_own):
-    """{channel_id: {...}} naming the source of each test in `latest` that `is_own(test)` says
-    is not the page's own check's: the group page's rows and a game's check page's
-    (app/game_check_view.py) alike. One batched query each for the check names and the game
-    names; nothing per row."""
-    from ..sports_data import event_game_name
-    foreign = {cid: t for cid, t in latest.items() if t is not None and not is_own(t)}
-    if not foreign:
-        return {}
-    job_ids = {t.job_id for t in foreign.values() if t.job_id is not None}
-    names = dict(db.session.query(OnDemandTestJob.id, OnDemandTestJob.name)
-                 .filter(OnDemandTestJob.id.in_(job_ids)).all()) if job_ids else {}
-    event_ids = {t.game_check_event_id for t in foreign.values() if t.game_check_event_id is not None}
-    games = ({e.id: event_game_name(e) for e in SportsEvent.query.filter(SportsEvent.id.in_(event_ids))}
-             if event_ids else {})
-    out = {}
-    for cid, t in foreign.items():
-        kind = _test_source_kind(t)
-        out[cid] = {
-            'kind': kind,
-            # None for a check deleted since: the row then says "another health check".
-            'job_name': names.get(t.job_id),
-            # None for a game deleted since: the row then says "a game's health check".
-            'game_name': games.get(t.game_check_event_id) if kind == TEST_SOURCE_GAME else None,
-            'game_url': (url_for('sports.game_check_page', event_id=t.game_check_event_id)
-                         if kind == TEST_SOURCE_GAME and t.game_check_event_id in games else None),
-            'tested_at': _fmt_et(t.test_started_at),
-        }
-    return out
 
 
 def _auto_backups(group, channels, latest_any, cfg, streak_threshold):
@@ -1376,7 +1310,8 @@ def group_detail_rows(group, job):
     # job names and nothing per row.
     format_source_by_channel = _format_source_map(latest, latest_any) if stored else {}
     # Which check produced each row's test, for the rows whose test is not this check's.
-    test_source_by_channel = _test_source_map(latest, job)
+    test_source_by_channel = (test_sources.foreign(latest, lambda t: t.job_id == job.id)
+                              if job is not None else {})
 
     monitored_ids = monitored_channel_ids() if stored else set()
     # Computed once here and handed to _serialize_dup_groups (never recomputed there) -
@@ -1778,7 +1713,7 @@ def build_group_detail_context(group, job):
     `job` is `group.check` - every group carries exactly one, so there is nothing to pin
     and the Activity Timeline is always the group's (dev/changelog/1077)."""
     from .channels import _ListPagination, CHANNEL_HEALTH_PAGE_SIZES
-    from ..channel_tester import get_status, health_check_profile_payload
+    from ..channel_tester import get_status, health_check_profile_payload, no_profile_label
 
     cfg = load_config()
     ct_cfg = cfg.get('channel_testing', {})
@@ -1983,6 +1918,7 @@ def build_group_detail_context(group, job):
         'health_check_profiles': profiles,
         # Folded once for the page - see the note in groups_page().
         'check_profiles': health_check_profile_payload(ct_cfg, profiles),
+        'no_profile_label': no_profile_label(ct_cfg),
         'inherited_check': inherited_check,
         'cloned_from': cloned_from,
         'guide_listings': _guide_listings_ctx(group) if is_stored else None,
@@ -1995,6 +1931,7 @@ def build_group_detail_context(group, job):
         'tester_status': tester_status,
         'in_progress_test_id': in_progress_test_id,
         'last_run_et': _fmt_et(job.completed_at) if job.completed_at else None,
+        'last_run_note': job.last_run_note,
         'sec_key': sec_key,
         'col_key': col_key,
         'section_pref': json.loads(sec_pref.value) if sec_pref and sec_pref.value else None,

@@ -45,7 +45,7 @@ def rows(event, cfg: dict, now: datetime) -> dict:
     from .channel_groups import memberships_of_channels_q
     from .database import Account, Channel, ChannelGroup, ChannelGroupMember
     from .game_check import event_walk
-    from .routes.channel_groups import test_source_map
+    from . import test_sources
     from .routes.channel_tests import _channel_result_row
     from .stream_tests import coverage
     from .test_lookup import latest_finished_tests_by_channel
@@ -68,7 +68,7 @@ def rows(event, cfg: dict, now: datetime) -> dict:
                                .order_by(ChannelGroupMember.group_id)):
             groups.setdefault(cid, {'id': gid, 'name': name, 'url': f'/channel-groups/{gid}'})
     latest = latest_finished_tests_by_channel(ids)
-    sources = test_source_map(latest, lambda t: t.game_check_event_id == event.id)
+    sources = test_sources.foreign(latest, lambda t: t.game_check_event_id == event.id)
     covered = coverage(channels, latest)
     duration = resolve_health_check_settings(cfg.get('channel_testing', {}), None)['test_duration_seconds']
     star, differs = _star(event.id, cfg) if ids else ({}, '')

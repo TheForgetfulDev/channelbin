@@ -731,7 +731,7 @@ def check_view(job, cfg: dict, ctx: dict) -> dict:
     asked to do now. None when it has no check, which the card says. A fixed number of
     queries."""
     from . import check_line, check_owner
-    from .channel_tester import get_status, health_check_profile_payload
+    from .channel_tester import get_status, health_check_profile_payload, no_profile_label
     from .check_window import format_window_label
     from .database import HealthCheckProfile
     from .routes.channel_groups import _action_bar_state, _schedule_ctx
@@ -747,6 +747,8 @@ def check_view(job, cfg: dict, ctx: dict) -> dict:
         'schedule': _schedule_ctx(job, ct_cfg),
         'window_label': format_window_label(ct_cfg),
         'profile_id': job.profile_id,
+        'no_profile': no_profile_label(ct_cfg),
+        'last_run_note': job.last_run_note,
         'profiles': [{'id': p.id, 'name': p.name} for p in profiles],
         'check_profiles': health_check_profile_payload(ct_cfg, profiles),
         'estimate': _check_estimate(job, ct_cfg, check_owner.run_count(job)),

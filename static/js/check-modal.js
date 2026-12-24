@@ -1,11 +1,11 @@
 /* Shared "Add a health check schedule" modal (approved design: dev/changelog/321).
-   A health check is a schedule a group carries, never a second object you create
-   alongside it (DESIGN-channel-groups-model.md DECIDED 2) - the copy here says so, and
-   there is no longer any flow that turns one into a channel group (dev/changelog/752).
-   It only ever CREATES, and only ever for a selection with no group yet
-   (opts.channelIds), where the route mints the group and its check together: the last
-   screen of the channel search's group-create flow (group-create-flow.js), and the ad
-   hoc "Test this channel" on a channel's own page and the search's phone row sheet.
+   A health check is a schedule its owner carries, never a second object you create
+   alongside it (DESIGN-channel-groups-model.md DECIDED 2) - the copy here says so.
+   It only ever CREATES, and only ever for a selection with no owner yet
+   (opts.channelIds), where the route makes the owner and its check together. The last
+   screen of the channel search's group-create flow (group-create-flow.js) names a group
+   (createGroupName) and gets a merged channel; "Test this channel" on a channel's own page
+   and the search's phone row sheet names none and gets a channel collection.
    The Groups pages no longer open it at all - an existing group already has its check,
    so scheduling it is its own Settings (dev/changelog/1078), and `attach_group_id` is
    answered with a 409 saying where to find it.
@@ -41,15 +41,16 @@
    dateToTzInputValue) and schedule-fields.js (mountScheduleFields).
 
    opts:
-     channelIds    - the selected channel ids. The server mints a group around them and
-                     that group's one check; there is no shape that attaches to a group
-                     that already exists.
+     channelIds    - the selected channel ids. The server makes a group or a collection of
+                     them and its one check; there is no shape that attaches to one that
+                     already exists.
      modalTitle    - the dialog title. Required in practice - there is no group to name.
-     defaultName   - overrides the `Health check` Name value (ignored under `nameless`,
-                     which renders no Name field at all)
+     defaultName   - overrides the `Health check` Name value, the name of the channel
+                     collection it makes (ignored under `nameless`, which renders no Name
+                     field at all)
      memberCount   - how many channels a run would test (0 = nothing selected)
      profiles      - [{id, name, settings, from_default}] from health_check_profile_payload;
-                     entry 0 is the id:null "Global defaults (no profile)" pseudo-profile
+                     entry 0 is the id:null pseudo-profile, what a check with no profile runs on
      profilesUrl   - Health Check Profiles page, opened in a new tab from the meta copy
      testerBusy    - a health check is running right now, so Run now waits in line
      scheduleTemplateId / schedulePrefix - the <template> holding the rendered
@@ -166,8 +167,8 @@ function ccWindowRecommendLine(plan, recurDay, addSeconds, settingsUrl) {
    the route reads `profile_id_raw not in (None, '')`, but a bare '' travelling as a
    string is the kind of thing that quietly becomes a 0 somewhere later. `schedule` is
    mountScheduleFields().payload() and is merged verbatim, so the recurring vs one-off
-   shape has exactly one author. `channel_ids` is always the shape: the route mints a
-   group around the selection and mints that group's one check with it. */
+   shape has exactly one author. `channel_ids` is always the shape: with a `group_name` the
+   route makes a group of them, without one a channel collection called `name`. */
 function ccPayload(o) {
   const body = {
     action: o.action,
@@ -177,9 +178,8 @@ function ccPayload(o) {
   // is attached to or about to create, and sending '' would be a name it has to reject.
   if (o.name) body.name = o.name;
   body.channel_ids = o.channelIds;
-  // The group this request creates around the selection, named by the user. Distinct from
-  // `name`, which is the JOB's - the ad hoc path used one string for both, so a nameless
-  // caller would otherwise have created a group called "X - health check".
+  // The group this request makes, named by the user. Its absence is what makes a channel
+  // collection of the selection instead.
   if (o.groupName) body.group_name = o.groupName;
   if (o.action === 'schedule' && o.schedule) Object.assign(body, o.schedule);
   return body;
@@ -189,8 +189,9 @@ function ccPayload(o) {
    setting, with a grey `default` pill on any value that fell through to the global defaults.
    The connect row folds three fields into one sentence, so it only claims "default" when all
    three of them are. Shared with a game's health check (game-channels.js, dev/changelog/1835).
-   `closing` is the HTML line under the rows. Needs util.js's escHtml. */
-function ccProfileReadout(p, closing) {
+   `closing` is the HTML line under the rows; `skips` adds what the profile skips, for a check
+   over a list (a game's dialog has its own choice). Needs util.js's escHtml. */
+function ccProfileReadout(p, closing, skips = false) {
   if (!p) return '';
   const s = p.settings;
   const from = new Set(p.from_default || []);
@@ -204,9 +205,16 @@ function ccProfileReadout(p, closing) {
       `${s.connect_retries + 1} tries, ${s.connect_timeout_seconds}s timeout, ${s.connect_retry_delay_seconds}s apart`,
       pill('connect_retries', 'connect_timeout_seconds', 'connect_retry_delay_seconds')],
   ];
+  if (skips && p.skip_words) rows.push(['Skips', `channels ${p.skip_words}`, '']);
   return '<div class="pfx">' +
     rows.map(([k, v, tag]) => `<div class="pfx-k">${k}</div><div class="pfx-v">${escHtml(v)}${tag}</div>`).join('') +
     `</div><div class="pfx-sum">${closing}</div>`;
+}
+
+/* The toast for a check made on a channel collection, as HTML: it links to the collection. */
+function ccCreatedHtml(data) {
+  return `Channel collection <a href="${escHtml(data.detail_url)}">${escHtml(data.collection_name)}</a> was made with ` +
+    `its health check.${data.waiting ? ` ${escHtml(data.waiting_message)}` : ''}`;
 }
 
 function openCreateCheckModal(opts) {
@@ -256,8 +264,9 @@ function openCreateCheckModal(opts) {
     const closing = empty
       ? 'Nothing is selected, so there is nothing to run.'
       : `One run over ${n} channel${n === 1 ? '' : 's'} takes <strong>` +
-        `${escHtml(ccDurationPhrase(ccRunSeconds(n, s.test_duration_seconds, s.wait_between_channels_seconds)))}</strong>.`;
-    return ccProfileReadout(p, closing);
+        `${escHtml(ccDurationPhrase(ccRunSeconds(n, s.test_duration_seconds, s.wait_between_channels_seconds)))}</strong>` +
+        `${p.skip_words ? ', less when it skips some' : ''}.`;
+    return ccProfileReadout(p, closing, true);
   }
 
   function firstRunHtml() {
@@ -308,7 +317,8 @@ function openCreateCheckModal(opts) {
   const notices = [
     '<div class="notice notice-info">A health check monitors the selected channels on a schedule. It ' +
     'catches a feed that stopped playing, dropped resolution or changed frame rate, before a recording ' +
-    'lands on it. What you picked is kept as a merged channel, which carries the check.</div>',
+    `lands on it. What you picked is kept as a ${opts.createGroupName ? 'merged channel' : 'channel collection'}, ` +
+    'which carries the check.</div>',
   ];
   if (empty) {
     notices.push('<div class="notice notice-warn">Nothing is selected, so there is nothing to test. ' +
@@ -340,11 +350,12 @@ function openCreateCheckModal(opts) {
     '</fieldset>' +
     '<fieldset class="gd-fset"><div class="gd-fset-head">Health check</div>' +
     (opts.nameless ? '' : fieldRow({ label: 'Name', wide: true,
-      meta: 'How it shows up in the health checks list, in alerts and in notifications.',
+      meta: 'This makes a channel collection with this name, and its health check. It is on the ' +
+        'Channel collections page, where channels can be added to it.',
       control: `<input type="text" id="cc-name" value="${escHtml(defaultCheckName)}">` })) +
     fieldRow({ label: 'Profile',
       meta: 'Profiles control how long each channel is monitored for during a test, and how hard the test ' +
-        'tries to (re)connect if needed. Unset options fall back to your global defaults. Profiles ' +
+        'tries to (re)connect if needed. Unset options fall back to the numbers in Settings. Profiles ' +
         `are created and edited under <a href="${escHtml(opts.profilesUrl || '#')}" target="_blank" ` +
         'rel="noopener">Health Check Profiles</a>.',
       control: `<select id="cc-profile">${profileOptions}</select>` }) +
@@ -409,7 +420,7 @@ function openCreateCheckModal(opts) {
     // the group, so `name` is left out of the payload entirely rather than guessed at here.
     const nameEl = body.querySelector('#cc-name');
     const name = nameEl ? nameEl.value.trim() : '';
-    if (nameEl && !name) { showToast('Give the health check a name.', { type: 'error' }); return; }
+    if (nameEl && !name) { showToast('Give the channel collection a name.', { type: 'error' }); return; }
     let schedule = null;
     if (state.action === 'schedule') {
       schedule = sched.payload();
@@ -426,7 +437,7 @@ function openCreateCheckModal(opts) {
     const created = (data) => {
       close();
       if (opts.onCreated) opts.onCreated(state.action, data);
-      else showToast(`Health check "${name || data.name}" created.${data.waiting ? ` ${data.waiting_message}` : ''}`);
+      else showToast(ccCreatedHtml(data), { html: true });
       onDone();
     };
     sending = true;

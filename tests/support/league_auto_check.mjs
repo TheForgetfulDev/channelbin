@@ -78,7 +78,6 @@ const q = (s) => d.querySelector(`.modal ${s}`);
 const set = (sel, value) => { const el = q(sel); el.value = String(value); el.dispatchEvent(new w.Event('input', { bubbles: true })); };
 const choose = (sel, value) => { const el = q(sel); el.value = String(value); el.dispatchEvent(new w.Event('change', { bubbles: true })); };
 const use = (value) => { const el = q(`input[name="ac-use"][value="${value}"]`); el.checked = true; el.dispatchEvent(new w.Event('change', { bubbles: true })); };
-const toggle = (sel, on) => { const el = q(sel); el.checked = on; el.dispatchEvent(new w.Event('change', { bubbles: true })); };
 const shown = (sel) => { const el = q(sel); return !!el && el.style.display !== 'none'; };
 const dialog = () => {
   const ov = d.querySelector('.modal');
@@ -92,7 +91,7 @@ const dialog = () => {
     rules: Array.from(ov.querySelectorAll('#gk-rule option')).map((o) => o.value),
     all: !!ov.querySelector('[data-gk="all"]'),
     skipShown: shown('[data-frow="skip"]'),
-    hoursShown: shown('[data-frow="skip-hours"]'),
+    hoursShown: !q('#ac-skip-hours').closest('.skip-hours').hidden,
     meta: q('#gk-rule-meta')?.textContent || '',
     readout: q('#ac-readout')?.textContent.replace(/\s+/g, ' ').trim() || '',
     teams: Array.from(ov.querySelectorAll('#ac-team option')).map((o) => o.textContent),
@@ -115,7 +114,9 @@ const out = {};
   use('on');
   choose('#gk-rule', 'all');
   out.all = dialog();
-  toggle('#ac-skip', true);
+  choose('#ac-skip', 'ever');
+  out.skipEver = dialog();
+  choose('#ac-skip', 'hours');
   out.skip = dialog();
   choose('#gk-rule', 'working');
   out.working = dialog();

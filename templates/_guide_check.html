@@ -4,7 +4,7 @@
 {% import '_macros.html' as m %}
 <div class="guide-check-pane" id="guide-check-pane"{{ ' hidden' if guide_tab != 'check' }}
      data-job-id="{{ gc.job_id }}" data-state="{{ gc.state }}">
-  <script type="application/json" id="guide-check-boot">{{ {'job_id': gc.job_id, 'name': gc.name, 'state': gc.state, 'schedule': gc.schedule, 'profile_id': gc.profile_id, 'profiles': gc.profiles} | tojson }}</script>
+  <script type="application/json" id="guide-check-boot">{{ {'job_id': gc.job_id, 'name': gc.name, 'state': gc.state, 'schedule': gc.schedule, 'profile_id': gc.profile_id, 'profiles': gc.profiles, 'no_profile': gc.no_profile} | tojson }}</script>
   <template id="gc-schedule-fields">{{ m.recur_schedule_fields('gcsched', 'Start Time', gc.window_label) }}</template>
   {%- set when = (gc.last_day ~ ', ' ~ gc.last_clock) if gc.last_day else none %}
   {%- if gc.paused %}
@@ -52,6 +52,9 @@
 
   <section class="card">
     <div class="card-head"><h2>{{ m.icon_tile('health-check', 'blue') }}Last runs</h2></div>
+    {%- if gc.last_run_note %}
+    <div class="card-body"><p class="card-note">The latest run: {{ gc.last_run_note }}</p></div>
+    {%- endif %}
     {%- if gc.runs %}
     <div class="guide-check-rows">
       {%- for r in gc.runs %}

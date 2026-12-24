@@ -145,7 +145,7 @@ function mountScheduleFields(opts) {
 /* A health check's schedule dialog: Schedule (None, One time, Recurring) and its fields, and
    the Test profile. Shared by a dynamic category's page and the TV Guide's Health check tab.
    check: { job_id, name, schedule (routes/channel_groups.py::_schedule_ctx), profile_id,
-   profiles: [{id, name}] }; templateId/prefix as for mountScheduleFields; note: the Schedule
+   profiles: [{id, name}], no_profile: what choosing none is called }; templateId/prefix as for mountScheduleFields; note: the Schedule
    row's explanation (HTML); onSaved() after a save, onError(err) when a request is refused. */
 function openCheckSchedule({ check, templateId, prefix, note = '', onSaved = () => {}, onError = () => {} }) {
   const jobApi = (tail) => `/api/channel-tests/on-demand/${check.job_id}/${tail}`;
@@ -162,8 +162,8 @@ function openCheckSchedule({ check, templateId, prefix, note = '', onSaved = () 
     control: `<select class="form-control" id="${modeId}" aria-label="Schedule">${mode('manual', 'None')}${mode('once', 'One time')}${mode('recur', 'Recurring')}</select>`,
   })}<div data-sched-fields></div>${fieldRow({
     label: 'Test profile',
-    meta: 'How long each channel is tested and what counts as a pass. The default is Settings, Channel Testing.',
-    control: `<select class="form-control" id="${profileId}" aria-label="Test profile"><option value="">Default</option>${profiles}</select>`,
+    meta: 'How long each channel is watched, how hard a test tries to connect, and whether a run skips channels already checked. With no profile it runs on the default in Settings, under Health checks.',
+    control: `<select class="form-control" id="${profileId}" aria-label="Test profile"><option value="">${escHtml(check.no_profile)}</option>${profiles}</select>`,
     wide: true,
   })}</div>`;
   const fields = mountScheduleFields({ host: body.querySelector('[data-sched-fields]'), templateId, prefix });

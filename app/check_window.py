@@ -128,19 +128,21 @@ def next_occurrence_start(ct_cfg: dict, job, now_utc: datetime) -> datetime:
 def estimate_terms(job, ct_cfg: dict) -> dict:
     """What a check's settings say a run takes and why: {'seconds', 'channels', 'test_seconds',
     'wait_seconds', 'profile'}, seconds being n*duration + (n-1)*wait over the tests a run makes,
-    honoring any profile override. 'profile' is the profile's name, None for the defaults.
+    honoring any profile override. 'profile' is the profile's name, None for the global settings.
+    What the profile skips is not known until it runs, so a check that skips takes this or less.
     duplicated from static/js/check-modal.js::ccRunSeconds - the modal needs a live
     estimate without a round trip."""
     from . import check_owner
-    from .channel_tester import resolve_health_check_settings
+    from .channel_tester import effective_profile, resolve_health_check_settings
 
     n = check_owner.run_count(job)
-    settings = resolve_health_check_settings(ct_cfg, job.profile)
+    profile = effective_profile(job, ct_cfg)
+    settings = resolve_health_check_settings(ct_cfg, profile)
     duration = settings['test_duration_seconds']
     wait = settings['wait_between_channels_seconds']
     return {'seconds': n * duration + (n - 1) * wait if n else 0, 'channels': n,
             'test_seconds': duration, 'wait_seconds': wait,
-            'profile': job.profile.name if job.profile is not None else None}
+            'profile': profile.name if profile is not None else None}
 
 
 def estimate_job_seconds(job, ct_cfg: dict) -> int:

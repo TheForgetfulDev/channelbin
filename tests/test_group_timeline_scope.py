@@ -108,7 +108,7 @@ class GroupTimelineScopeTests(unittest.TestCase):
     # ── Entered by group ────────────────────────────────────────────────────
     def test_group_page_lists_the_checks_own_runs(self):
         html = self._group_page()
-        self.assertIn('Nightly check', html)
+        self.assertIn('the health check of merged channel "G"', html.replace('&#34;', '"'))
 
     def test_another_groups_check_on_a_shared_feed_is_not_this_groups_work(self):
         html = self._group_page()
@@ -125,15 +125,14 @@ class GroupTimelineScopeTests(unittest.TestCase):
         self.assertIn('Departed Feed', self._group_page())
 
     def test_a_pre_recording_check_for_the_groups_own_recording_is_listed(self):
-        self.assertIn('Pre-recording check', self._group_page())
+        self.assertIn('the check before recording', self._group_page())
 
     def test_every_test_entry_names_the_run_that_produced_it(self):
         html = self._group_page()
         # One label per test entry, so a reader can tell a check's result from a
         # pre-check's without inferring it from the numbers.
         self.assertEqual(html.count('Health test'), 4, html.count('Health test'))
-        for label in ('Nightly check', 'Pre-recording check'):
-            self.assertIn(f'<span>{label}</span>', html)
+        self.assertEqual(html.count('<span>by <a href='), 4)
 
     # ── Entered by check ────────────────────────────────────────────────────
     def test_the_check_url_is_the_groups_page(self):

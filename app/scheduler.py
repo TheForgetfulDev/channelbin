@@ -1815,11 +1815,12 @@ def cancel_on_demand_job_schedule(job):
         job.scheduler_job_id = None
 
 
-def _on_demand_job_trigger(job_id, channel_id_subset=None):
+def _on_demand_job_trigger(job_id, channel_id_subset=None, asked_for=None):
     """`channel_id_subset` is passed only by a deferred retry of a partial run
-    (defer_health_check_past_recording()); a schedule's own trigger tests the whole check."""
+    (defer_health_check_past_recording()), and `asked_for` by one of the whole check that also owes
+    channels a person picked; a schedule's own trigger tests the whole check."""
     from .channel_tester import run_on_demand_test_job
-    run_on_demand_test_job(_app, job_id, channel_id_subset=channel_id_subset)
+    run_on_demand_test_job(_app, job_id, channel_id_subset=channel_id_subset, asked_for=asked_for)
 
 
 #: The one-shot that asks the health check line again (app/check_line.py). Not a row of its own
@@ -2731,30 +2732,33 @@ def health_check_retry_job_id(job_id: int) -> str:
 
 
 def _pending_retry(job_id: int) -> tuple:
-    """(whether a deferred retry of this check is waiting, the channels it carries). The
-    channels are None for a retry of the whole check, and when none is waiting."""
+    """(whether a deferred retry of this check is waiting, the channels it carries, the ones
+    among a whole check's that a person picked). The channels are None for a retry of the whole
+    check, and when none is waiting."""
     pending = (_scheduler.get_job(health_check_retry_job_id(job_id))
                if _scheduler is not None else None)
     if pending is None:
-        return False, None
-    return True, (pending.args[1] if len(pending.args) > 1 else None)
+        return False, None, None
+    args = [*pending.args, None, None]    # a retry stored before a part or a pick has fewer
+    return True, args[1], args[2]
 
 
-def _merged_retry_subset(job_id: int, channel_id_subset):
-    """The channels a check's one deferred retry should test once this deferral joins it. A
+def _merged_retry(job_id: int, channel_id_subset, asked_for=None) -> tuple:
+    """(channels, asked_for) of a check's one deferred retry once this deferral joins it. A
     check has a single retry slot, so a new deferral must not narrow or drop what a pending one
     already owes: the whole check (None) wins over any part of it, and two parts are both
-    tested, in the order they were asked for."""
-    pending, owed = _pending_retry(job_id)
+    tested, in the order they were asked for. A part the whole check takes in becomes its
+    `asked_for`, so a profile that skips channels checked lately does not skip those."""
+    pending, owed, owed_asked = _pending_retry(job_id)
     if not pending:
-        return channel_id_subset
+        return channel_id_subset, list(asked_for or ())
     if owed is None or channel_id_subset is None:
-        return None
-    return list(dict.fromkeys(list(owed) + list(channel_id_subset)))
+        return None, sorted({*(owed or ()), *(owed_asked or ()), *(channel_id_subset or ()), *(asked_for or ())})
+    return list(dict.fromkeys(list(owed) + list(channel_id_subset))), []
 
 
 def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
-                                      channel_id_subset=None):
+                                      channel_id_subset=None, asked_for=None):
     """A recording blocks this scheduled health-check run: queue one retry at the first gap
     long enough to finish it. Returns the retry time, or None when there is no such gap.
 
@@ -2768,7 +2772,8 @@ def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
     is asked again fresh.
 
     `channel_id_subset`: the channels of a partial run, carried on the retry so it does not
-    come back as the whole check (dev/changelog/1934); None is the whole check.
+    come back as the whole check (dev/changelog/1934); None is the whole check. `asked_for` is
+    run_on_demand_test_job()'s, carried the same way.
     """
     from .database import get_job_duration_estimate
 
@@ -2792,12 +2797,17 @@ def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
                     job_id, reason, MAX_DEFERRAL_HORIZON_HOURS)
         return None
 
-    subset = _merged_retry_subset(job_id, channel_id_subset)
+    subset, asked = _merged_retry(job_id, channel_id_subset, asked_for)
+    args = [job_id]
+    if subset is not None:
+        args.append([int(c) for c in subset])
+    elif asked:
+        args += [None, [int(c) for c in asked]]
     _add_job(
         func=_on_demand_job_trigger,
         trigger='date',
         run_date=run_date,
-        args=[job_id] if subset is None else [job_id, [int(c) for c in subset]],
+        args=args,
         id=health_check_retry_job_id(job_id),
         replace_existing=True,
     )

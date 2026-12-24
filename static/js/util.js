@@ -2353,6 +2353,52 @@ function fieldRow(o) {
     (o.control ? `<div class="gd-field-ctl${o.wide ? ' wide' : ''}">${o.control}</div>` : '') + '</div>';
 }
 
+// "Skip channels already checked": which channels a check leaves out, one choice with three
+// answers (app/check_skip.py is the server's half). A value is null (none), a number of hours
+// (each channel whose latest finished check ended within them) or 'ever' (each one with a
+// finished check at all). checkSkipHtml() draws the select and its hours, checkSkipWire() shows
+// the hours only while they count, checkSkipRead() answers the value, NaN for hours that are not
+// a whole number of 1 or more, and checkSkipSet() moves the control to another value.
+function checkSkipHtml(id, skip, hours = 24) {
+  const n = typeof skip === 'number' ? skip : hours;
+  const on = skip === 'ever' ? 'ever' : (typeof skip === 'number' ? 'hours' : '');
+  const opt = (v, label) => `<option value="${v}"${v === on ? ' selected' : ''}>${label}</option>`;
+  return `<div class="skip-ctl"><select id="${id}" aria-label="Skip channels already checked">` +
+    `${opt('', 'No')}${opt('hours', 'Checked lately')}${opt('ever', 'Ever checked')}</select>` +
+    `<span class="skip-hours"${on === 'hours' ? '' : ' hidden'}>in the last <input type="number" id="${id}-hours" min="1" step="1" ` +
+    `inputmode="numeric" value="${n}" aria-label="Checked in the last this many hours"> hours</span></div>`;
+}
+function checkSkipShowHours(root, id) {
+  root.querySelector(`#${id}-hours`).closest('.skip-hours').hidden = root.querySelector(`#${id}`).value !== 'hours';
+}
+function checkSkipWire(root, id) {
+  root.querySelector(`#${id}`).addEventListener('change', () => checkSkipShowHours(root, id));
+}
+function checkSkipSet(root, id, skip) {
+  root.querySelector(`#${id}`).value = skip === 'ever' ? 'ever' : (typeof skip === 'number' ? 'hours' : '');
+  if (typeof skip === 'number') root.querySelector(`#${id}-hours`).value = String(skip);
+  checkSkipShowHours(root, id);
+}
+function checkSkipRead(root, id) {
+  const on = root.querySelector(`#${id}`).value;
+  if (on !== 'hours') return on === 'ever' ? 'ever' : null;
+  const raw = root.querySelector(`#${id}-hours`).value.trim();
+  return /^\d+$/.test(raw) && Number(raw) >= 1 ? Number(raw) : NaN;
+}
+// Why a value cannot be used, or ''.
+function checkSkipProblem(skip) {
+  return Number.isNaN(skip) ? 'The hours must be a whole number of 1 or more.' : '';
+}
+// Whether `skip` leaves out a channel whose latest finished check ended `ago` seconds ago (null: never).
+function checkSkips(skip, ago) {
+  if (skip === null || skip === undefined || ago === null || ago === undefined) return false;
+  return skip === 'ever' || ago < skip * 3600;
+}
+// What is true of a channel it leaves out, to follow "was" or "were".
+function checkSkipWas(skip) {
+  return skip === 'ever' ? 'checked before' : `checked in the last ${counted(skip, 'hour')}`;
+}
+
 // One row of a Settings list (design/standard.md 4.14): the field_shell macro's markup
 // (`.frow`) drawn in JS, for a list a script builds. Its name, what it does, its default, its
 // Advanced tag, and the control on the right with "Changed from default" under it while

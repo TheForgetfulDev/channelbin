@@ -1,7 +1,7 @@
 """static/js/league-auto-check.js, a league page's Automatic health checks dialog (mockup 80),
 driven in jsdom over the shipped util.js, check-modal.js and game-channels.js. The league's dialog
 offers Off and On; On shows game-channels.js's plan rows with a stored "every channel" choice and
-no All N button, Skip channels checked lately only with a number of channels or every channel, a
+no All N button, Skip channels already checked only with a number of channels or every channel, a
 readout of the checks still to make over the games on the page, Save held back on a plan the
 server would refuse, and one PUT of the whole answer. A team's dialog offers the league's, its own
 and off; Add a team picks among the teams without one; Remove asks first. No dev/docs/BUGS.md
@@ -60,6 +60,12 @@ class LeagueAutoCheckScriptTests(unittest.TestCase):
         self.assertTrue(o['hoursShown'])
         self.assertIn('up to 2 checks', o['readout'])
         self.assertIn('2 channels checked in the last 24 hours wait until that check is 24 hours old.', o['readout'])
+
+    def test_ever_checked_leaves_them_out_for_good_and_shows_no_hours(self):
+        o = self.obs['skipEver']
+        self.assertFalse(o['hoursShown'])
+        self.assertIn('up to 2 checks', o['readout'])
+        self.assertIn('2 channels checked before are skipped.', o['readout'])
 
     def test_enough_working_has_no_skip_and_says_a_later_failure_is_replaced(self):
         o = self.obs['working']

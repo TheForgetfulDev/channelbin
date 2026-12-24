@@ -76,26 +76,34 @@ def _merge_channels(old, new):
     return sorted(set(old) | set(new))
 
 
-def add_job(job_id: int, channel_ids=None, keep_schedule: bool = False) -> int:
+def _picked(request: dict) -> set:
+    """The channels a person picked in a waiting request: tested whatever the check's profile
+    skips, also once it is merged into a run of the whole list."""
+    return {*(request.get('channel_ids') or ()), *(request.get('asked_for') or ())}
+
+
+def add_job(job_id: int, channel_ids=None, keep_schedule: bool = False, asked_for=None) -> int:
     """Put a check's run in line, or merge it into the run already waiting. `channel_ids` is a
     part of its list (Resume, Test selected), None for all of it. `keep_schedule` is a one-off
     check's "Run and keep it": when it starts, its schedule is kept rather than dropped, as the
-    start route does; a merge keeps it when either request asked. Commits. Returns the entry's id."""
+    start route does; a merge keeps it when either request asked. `asked_for` is
+    run_on_demand_test_job()'s. Commits. Returns the entry's id."""
     channels = sorted(set(channel_ids)) if channel_ids is not None else None
+    asked = {'channel_ids': channels, 'keep_schedule': bool(keep_schedule), 'asked_for': sorted(asked_for or ())}
 
     @retry_on_locked()
     def _add_and_commit():
         entry = for_job(job_id)
         if entry is None:
             entry = CheckLineEntry(kind=CHECK_LINE_JOB, job_id=job_id, queued_at=datetime.utcnow(),
-                                   request=json.dumps({'channel_ids': channels,
-                                                       'keep_schedule': bool(keep_schedule)}))
+                                   request=json.dumps(asked))
             db.session.add(entry)
         else:
             old = _request(entry)
             entry.request = json.dumps({
                 'channel_ids': _merge_channels(old.get('channel_ids'), channels),
                 'keep_schedule': bool(old.get('keep_schedule')) or bool(keep_schedule),
+                'asked_for': sorted(_picked(old) | _picked(asked)),
             })
         db.session.commit()
         return entry.id
@@ -178,16 +186,22 @@ def forget_events(event_ids) -> None:
             synchronize_session=False)
 
 
-def covered_by_run(job_id: int) -> None:
+def covered_by_run(job_id: int) -> list:
     """A run of a check's whole list has the tester: a waiting run of the same check has nothing
-    left to do. Commits."""
+    left to do. Returns the channels a person picked for it, which the run must test whatever
+    its profile skips. Commits."""
     @retry_on_locked()
     def _drop_and_commit():
-        if CheckLineEntry.query.filter_by(job_id=job_id).delete(synchronize_session=False):
-            db.session.commit()
-            log.info('Health check job %d started its whole list; its waiting run left the line', job_id)
+        entry = for_job(job_id)
+        if entry is None:
+            return []
+        picked = sorted(_picked(_request(entry)))
+        db.session.delete(entry)
+        db.session.commit()
+        log.info('Health check job %d started its whole list; its waiting run left the line', job_id)
+        return picked
 
-    _drop_and_commit()
+    return _drop_and_commit()
 
 
 def _take(entry_id: int) -> bool:
@@ -271,7 +285,8 @@ def _start_job(app, entry: CheckLineEntry) -> str:
         threading.Thread(
             target=channel_tester.run_on_demand_test_job,
             args=(app, job.id),
-            kwargs={'channel_id_subset': request.get('channel_ids'), 'claimed': True},
+            kwargs={'channel_id_subset': request.get('channel_ids'), 'claimed': True,
+                    'asked_for': request.get('asked_for')},
             daemon=True,
             name=f'od-line-job-{job.id}',
         ).start()

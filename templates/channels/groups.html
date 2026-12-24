@@ -41,12 +41,13 @@
 {% macro check_words(c) %}
 {% set profile = '. Profile: ' ~ c.profile_name if c.profile_name else '' %}
 {% set ran = 'Last run ' ~ c.completed_et if c.completed_et else 'It has never run' %}
+{% set note = '&#10;' | safe ~ c.last_run_note if c.last_run_note else '' %}
 {% if c.state == 'running' %}
 <span class="badge b-running grp-when tip-plain" data-check-state="running" data-tip="Health check running now.&#10;Testing {{ c.channel_count }} channel{{ 's' if c.channel_count != 1 else '' }}{{ profile }}. Open the merged channel for live results."><span class="pulse"></span>Running</span>
 {% elif c.state == 'cancelled' %}
 <span class="grp-when tip-plain" data-check-state="cancelled" data-tip="Health check cancelled.&#10;The last run was stopped before it finished, and nothing is scheduled. {{ ran }}{{ profile }}.">{{ icon('time') }}<span>Health check cancelled</span></span>
 {% elif c.state == 'recur' %}
-<span class="grp-when tip-plain" data-check-state="recur" data-tip="Health check scheduled.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.">{{ icon('time') }}<span>Health check scheduled</span></span>
+<span class="grp-when tip-plain" data-check-state="recur" data-tip="Health check scheduled.&#10;{{ c.recur_description }}. Next run {{ c.scheduled_et or 'unknown' }}{{ profile }}.{{ note }}">{{ icon('time') }}<span>Health check scheduled</span></span>
 {% elif c.state == 'paused' %}
 {# The row says only the state; the schedule itself is in the tooltip, where a long label
    cannot be cut off. The label carries "(Paused)" already - _recur_label() appends it - so
@@ -55,7 +56,7 @@
 {% elif c.state == 'once' %}
 <span class="grp-when tip-plain" data-check-state="once" data-tip="Health check scheduled once.&#10;It runs once, at {{ c.scheduled_et or 'an unknown time' }}, and then has no schedule{{ profile }}.">{{ icon('time') }}<span>Health check scheduled</span></span>
 {% elif c.state == 'none' %}
-<span class="grp-when tip-plain" data-check-state="none" data-tip="Health check not scheduled.&#10;This merged channel carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the merged channel's Settings.">{{ icon('time') }}<span>Health check not scheduled</span></span>
+<span class="grp-when tip-plain" data-check-state="none" data-tip="Health check not scheduled.&#10;This merged channel carries a health check, but nothing is set to run it. {{ ran }}{{ profile }}. Schedule it from the merged channel's Settings.{{ note }}">{{ icon('time') }}<span>Health check not scheduled</span></span>
 {% else %}
 {# Not the rendering of any real state - every one is named above. Reachable only if a
    status is added to OD_JOB_STATUSES without a branch in _check_state(). #}

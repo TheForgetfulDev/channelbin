@@ -5,7 +5,7 @@ import time
 
 from flask import Blueprint, abort, jsonify, render_template, request, url_for
 
-from .. import channel_avoids, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
+from .. import channel_avoids, check_skip, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
 from ..database import SportsLeague
 from ..fmt_utils import iso_or_none, join_labels
 
@@ -573,7 +573,7 @@ def league_auto_check(league_id):
     stream_of = stream_keys(all_ids)
     accounts = (dict(db.session.query(Channel.id, Channel.account_id).filter(Channel.id.in_(all_ids)).all())
                 if all_ids else {})
-    ended = gc.last_checked(all_ids)
+    ended = check_skip.last_checked(all_ids)
     have = gac.progress(events, cfg, now)
     games = []
     for e in sorted(events, key=lambda ev: gc.game_start(ev) or now):
@@ -596,7 +596,7 @@ def league_auto_check(league_id):
         'success': True, 'league': league.name, 'one': one, 'many': many,
         'whole': whole, 'followed': bool(follows),
         'league_answer': gac.payload(rule.auto_check),
-        'league_words': (gac.answer_words(rule.auto_check, one, {p.id: p.name for p in profiles})
+        'league_words': (gac.answer_words(rule.auto_check, one, gac.profile_names(cfg))
                          if gac.is_on(rule.auto_check) else gac.off_words(one)),
         'teams': sorted(({'id': t, 'name': name(t), 'answer': gac.payload(a), 'followed': whole or t in followed}
                          for t, a in own.items()), key=lambda t: t['name'].lower()),
@@ -605,7 +605,7 @@ def league_auto_check(league_id):
         'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
         'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
                      'max_checks': plan.max_checks},
-        'skip_hours': gac.SKIP_HOURS_DEFAULT,
+        'skip_hours': check_skip.HOURS_DEFAULT,
         'quality': gc.quality_counts_words(Choice(SIDE_RECORD, rule.quality(SIDE_RECORD),
                                                   rule.quality_format(SIDE_RECORD)), league.name),
         'games': games,
@@ -886,8 +886,9 @@ def event_check_setup(event_id):
         'profiles_url': url_for('health_check_profiles.health_check_profiles_list'),
         'defaults': {'rule': plan.rule, 'count': plan.count, 'accounts': plan.accounts,
                      'max_checks': plan.max_checks, 'profile_id': plan.profile_id},
-        # Skip channels checked lately starts off, on this many hours (dev/changelog/1947).
-        'skip_hours': gc.SKIP_CHECKED_HOURS_DEFAULT,
+        # What the hours of Skip channels already checked start on; whether it is on starts on
+        # the chosen profile's answer.
+        'skip_hours': check_skip.HOURS_DEFAULT,
         'opens_on': (f"It opens on {league.name}'s own settings for its check before a {one}."
                      if league is not None and (plan.own or _league_profile_chosen(league, cfg)) else ''),
         'quality': gc.quality_counts_words(choice, league.name if league else ''),

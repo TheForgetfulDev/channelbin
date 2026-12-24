@@ -1349,8 +1349,10 @@ def wait_example(hours: int, h24: bool) -> tuple:
 
 def _profile_sentence(profile, ct_cfg: dict) -> str:
     """What a game check's profile does, in a sentence for the card: "Quick check watches each
-    channel for 5 s and rests an account 15 s between checks." None is the global settings."""
-    from .channel_tester import resolve_health_check_settings
+    channel for 5 s and rests an account 15 s between checks." None is what a check with no
+    profile runs on."""
+    from .channel_tester import default_health_check_profile, resolve_health_check_settings
+    profile = profile or default_health_check_profile(ct_cfg)
     r = resolve_health_check_settings(ct_cfg, profile)
     if profile is None:
         return (f"The global health check settings watch each channel for {r['test_duration_seconds']} s "
@@ -1364,10 +1366,12 @@ def _check_how(rule=None) -> dict:
     ahead, the defaults in Settings (the numbers and the profile, dev/changelog/1840), the profiles
     to choose from, and, for a league's `rule`, its own choices and what is in force. One config
     read and one profile query, per page."""
+    from .channel_tester import default_health_check_profile, no_profile_label
     from .config import load_config
     from .database import HealthCheckProfile
     from .fmt_utils import length_words
-    from .game_check import PROFILE_GLOBAL, default_numbers, how_words, settings
+    from . import check_skip
+    from .game_check import PROFILE_GLOBAL, RULE_CHECKS, default_numbers, how_words, settings
     cfg = load_config()
     ct_cfg = cfg.get('channel_testing', {})
     opts = settings(cfg)
@@ -1376,15 +1380,15 @@ def _check_how(rule=None) -> dict:
     d = default_numbers(cfg)
     default_profile = by_id.get(opts['profile_id'])
     default_gone = opts['profile_id'] is not None and default_profile is None
+    # What a check with no profile runs on: the default health check profile, else the numbers.
+    default_profile = default_profile or default_health_check_profile(ct_cfg)
+    on = default_profile.name if default_profile else 'the global health check settings'
     out = {'lead': length_words(timedelta(minutes=int(opts['lead_minutes']))),
            'default_how': how_words(d['rule'], d['count'], d['accounts'], d['max_checks']),
            'default_profile_label': default_profile.name if default_profile else 'Global defaults',
-           'default_profile_phrase': (default_profile.name if default_profile
-                                      else 'the global health check settings, since the profile chosen in '
-                                           'Settings was deleted' if default_gone
-                                      else 'the global health check settings'),
+           'default_profile_phrase': f'{on}, since the profile chosen in Settings was deleted' if default_gone else on,
            'default_gone': default_gone,
-           'profiles': [(PROFILE_GLOBAL, 'Global defaults (no profile)')] + [(str(p.id), p.name) for p in profiles]}
+           'profiles': [(PROFILE_GLOBAL, no_profile_label(ct_cfg))] + [(str(p.id), p.name) for p in profiles]}
     if rule is None:
         return out
     own_profile, own_plan = rule.check_profile, rule.check_plan
@@ -1398,9 +1402,14 @@ def _check_how(rule=None) -> dict:
     else:
         profile, gone = default_profile, default_gone
     plan = own_plan or d
+    words = _profile_sentence(profile, ct_cfg)
+    on = profile or default_health_check_profile(ct_cfg)
+    if plan['rule'] == RULE_CHECKS and on is not None and on.skip_checked is not None:
+        # A check before a recording never skips, and neither does a plan that stops at enough work.
+        words += f' For a game nothing records it skips channels {check_skip.which(on.skip_checked)}.'
     out.update({
         'own_profile': '' if own_profile is None else str(own_profile),
-        'profile_words': _profile_sentence(profile, ct_cfg),
+        'profile_words': words,
         'profile_gone': gone,
         'own_plan': own_plan is not None,
         'how': how_words(plan['rule'], plan['count'], plan['accounts'], plan['max_checks']),
@@ -1475,7 +1484,7 @@ def default_times_card(leagues, rules, h24) -> dict:
             [f"plays at {QUALITY_LABELS[own['output_quality']].lower()}"] if 'output_quality' in own else [])
         if 'check_profile' in own:
             p = own['check_profile']
-            bits.append('checks on the global health check settings' if p == PROFILE_GLOBAL
+            bits.append('checks on what a check with no profile runs on' if p == PROFILE_GLOBAL
                         else f"checks on {profile_names.get(str(p), 'a deleted profile')}")
         if 'check_plan' in own:
             c = own['check_plan']
