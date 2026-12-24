@@ -464,6 +464,10 @@ def reset_module_globals():
     # The output feed's relays hold a seat the same way, and its redirect history would
     # otherwise show one module's plays on the next module's dashboard.
     output_feed.reset_for_tests()
+    # A pairing code one module left waiting, an event stream's queue and a TV's last-seen
+    # stamp are keyed on ids the next module's rows reuse.
+    import app.player_api as player_api
+    player_api.reset_for_tests()
     # A step's in-memory half: which account a queue is syncing and why it is holding.
     import app.sync_queue as sync_queue
     sync_queue.reset_for_tests()

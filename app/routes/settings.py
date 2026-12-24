@@ -854,6 +854,14 @@ def api_settings_field():
         if ended:
             log.info('Output feed turned off: ended %d viewer session(s)', ended)
 
+    # Turning the player API off ends every paired TV's play and event stream. The TVs stay
+    # paired (app/player_api.py).
+    if path == 'integrations.player_api.enabled' and not value:
+        from .. import player_api
+        ended = player_api.turned_off()
+        if ended:
+            log.info('Player API turned off: its paired TVs\' plays ended (%d)', ended)
+
     if changed:
         _clear_unconfigured_storage_alerts(saved_cfg)
 

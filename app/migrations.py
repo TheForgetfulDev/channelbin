@@ -6598,6 +6598,27 @@ def _rebuild_without_201(conn, cur, table: str, ddl: str, gone: str) -> None:
     log.info('Migration 201: %s rebuilt without %s; %d row(s) copied, every id kept', table, gone, copied)
 
 
+def _m204_player_devices(conn, cur):
+    """player_devices: the TVs paired through the player API (app/player_api.py,
+    dev/changelog/2292). Starts empty. CREATE ... IF NOT EXISTS, so the step re-runs from the
+    top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_devices (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            name VARCHAR(100) NOT NULL,
+            token_hash VARCHAR(64) NOT NULL,
+            login_id INTEGER NOT NULL,
+            paired_at DATETIME NOT NULL,
+            last_seen_at DATETIME,
+            last_address VARCHAR(64),
+            app_version VARCHAR(40),
+            UNIQUE (token_hash),
+            FOREIGN KEY(login_id) REFERENCES output_feed_logins (id)
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_player_devices_login_id ON player_devices (login_id)')
+    conn.commit()
+
+
 def _m203_epg_channel_offsets(conn, cur):
     """epg_channel_offsets: how far a person moved one source's listings for one channel
     (dev/changelog/2289). Starts empty."""
@@ -7558,6 +7579,8 @@ SCHEMA_MIGRATIONS = [
           'out channels already checked, and says so; channel_tests.run_kind: what ran a test', _m202_skip_checked),
     (203, 'epg_channel_offsets: a person can move one source\'s listings for a channel earlier or '
           'later', _m203_epg_channel_offsets),
+    (204, 'player_devices: the TVs paired with ChannelBin through the player API',
+     _m204_player_devices),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

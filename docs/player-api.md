@@ -1,0 +1,90 @@
+# The player API
+
+What a ChannelBin TV app talks to. An IPTV player like TiviMate knows ChannelBin only as an Xtream login: it can ask for a list and a stream, and ChannelBin can answer or hang up. An app written for this API is told why a play stopped or moved, can move a play off a channel from the remote, hears about a changed channel list at once, and tells ChannelBin what it is actually drawing.
+
+It is off by default. Turn it on from the TVs card on the IPTV Output page ("Let ChannelBin TV apps connect"). It answers only while the IPTV output is on too, and only on the web UI's port: it is not a service of the public port, so it is for the home network. While it is off every route answers 404.
+
+Everything is under `/api/player/v1/`. Answers are bare JSON objects; a failure is an HTTP status with `{"error": "a sentence"}`. Times are UTC, like `2026-12-24T13:00:00Z`. `/v1` only ever gains things: ignore keys you do not know.
+
+## A TV is a device, and a device belongs to a login
+
+Each TV is paired once and holds a token. It belongs to one IPTV output login, and gets that login's channels, accounts, stream limit and arrangement. Several TVs can share a login. Turning the login off, or removing the TV on the IPTV Output page, refuses the TV from then on.
+
+Send the token on every request but the three open ones:
+
+```
+Authorization: Bearer <token>
+X-App-Version: 0.1.0
+```
+
+No token, a wrong token, a login turned off and a locked-out address all answer the same `401 {"error": "Invalid or missing device token"}`. Ten wrong tokens from one address lock that address out of the player API and the IPTV output for a while, so an app that gets a 401 should stop asking and offer to pair again. The three open routes answer even then.
+
+## Pairing
+
+| Request | Answer |
+|---|---|
+| `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `device: {id, name}` |
+| `POST /pair` (open), body `{"app_version": "0.1.0"}` | `{"code": "K7QM2X", "poll": "<secret>", "expires_in": 600, "pair_path": "/iptv-output?pair=K7QM2X"}` |
+| `POST /pair/poll` (open), body `{"code", "poll"}` | `{"status": "waiting"}`, or once a person has typed the code `{"status": "paired", "token": "...", "device": {id, name}}`. `404` when the code ran out or was already collected |
+
+The TV shows the code, and a QR code for the server's address plus `pair_path`. A person opens the IPTV Output page, chooses Add a TV, types the code, names the TV and picks its login. The TV polls every two seconds or so and is handed its token once; keep it. A code lasts ten minutes and works once.
+
+## The channel list and the guide
+
+`GET /catalog?have=<version>`
+
+```json
+{"version": "9f2c41d0a7b3e855", "changed": true, "guide_version": "1798119433",
+ "categories": [{"id": 4, "name": "Sports", "channels": [
+     {"feed_id": 140002, "name": "ESPN", "number": 12, "kind": "channel", "logo": "/api/player/v1/logo/31"}]}],
+ "on": {"140002": {"now": {"start": "...", "stop": "...", "title": "...", "sub_title": "", "description": "", "category": ""},
+                   "next": null}}}
+```
+
+- `kind` is `channel`, `merged`, `sports`, `up_next` or `pip`.
+- `logo` is a path on this server, or `""`. Fetch it with the token.
+- When `have` is still the version, `changed` is `false` and `categories` is left out. `on` is always sent.
+- `on` has an entry for each channel with a guide. Ask again when a `now` program's `stop` passes.
+- `guide_version` moves when a guide import finishes.
+
+`GET /guide?feeds=140002,140004&from=2026-12-24T13:00:00Z&to=2026-12-24T17:00:00Z` answers `{"version": "...", "programs": {"140002": [program, ...]}}` for the channels among `feeds` that are this login's, up to 200 at a time. The guide holds nothing that has already ended, so a `from` in the past is read as now.
+
+## Playing
+
+`GET /stream/<feed_id>.ts?play=<play id>`
+
+The body is a never-ending MPEG-TS, the same relay an IPTV player gets, in every output mode. `play` is an id the app makes up for this play (a UUID): every later request about the play names it, and a new play needs a new id.
+
+A play that cannot start answers with a status and a sentence: `404` no such channel, `409` nothing can play it right now, `503` a limit was reached. A login with "Tell its IPTV player the whole reason" off gets a short sentence.
+
+When ChannelBin moves the play to another channel (its feed died, a recording needed the connection, someone asked), the same response carries on with the new channel's bytes. The `play-moved` event says why.
+
+## Events
+
+`GET /events` is a server-sent event stream. Hold it open while the app runs.
+
+| Event | Data | Meaning |
+|---|---|---|
+| `play-started` | a play | The play is on a channel: at its start, and when it comes back to one from a waiting screen |
+| `play-moved` | a play, plus `from`, `to`, `reason`, `text` | It moved to another channel. `text` says it in a sentence |
+| `play-waiting` | a play | It is on a waiting screen or a card. `text` says what it waits for |
+| `play-showing` | a play | It is showing an Up next picture |
+| `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
+| `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
+| `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
+
+A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "text"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
+
+Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off or the API was turned off.
+
+## What the app sends
+
+| Request | What it is |
+|---|---|
+| `GET /plays/<play>` | The play's state, as above |
+| `POST /plays/<play>/readings` | Every 10 seconds, what the app is drawing. Answers `{"kept": [the keys kept]}`. Any of: `fps`, `dropped_frames`, `buffered_seconds`, `stalls`, `stall_seconds`, `first_picture_seconds`, `width`, `height`, `speed`, `position_seconds` (numbers) and `decoder`, `audio_decoder`, `state`, `video`, `audio` (text). Shown on the IPTV Output page beside the relay's own numbers. Nothing acts on them |
+| `GET /plays/<play>/move-options` | What a Move panel offers: `game` and `reasons`, and for a login that is told whole reasons `streams` (every account's copy of the channel) and `play_account`. `409` with a sentence when the play has nowhere to go |
+| `POST /plays/<play>/move` | Move it. Body: `keep` (`play` for just this play, or `game`, `league`, `sport`, `all`, `last`, `hide`), `reach` (`stream` or `one`), `reason`, `note`, and optionally `channel_id`, the channel the panel was opened on, so a play that has moved by itself since is not moved again. Answers `moved`, `moved_to`, `message`. The same answers the website's dialog gives and keeps |
+| `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
+
+A TV reads and moves only its own plays: another TV's play id answers `404`.

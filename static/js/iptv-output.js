@@ -16,12 +16,12 @@
    row is never replaced by the save of the one before it. */
 (() => {
   const ALL = ['#of-state', '#of-panels'];
-  const CARDS = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-accounts',
+  const CARDS = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-tvs', '#of-accounts',
     '#of-connect', '#of-logins', '#of-pip', '#of-watching-all', '#of-recent'];
   const STATE_ONLY = ['#of-state'];
   // What moves on its own. The settings rows are left out of the timer, so a number being typed
   // is never replaced under the person.
-  const LIVE = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-accounts',
+  const LIVE = ['#of-state', '#of-stats', '#of-recent-short', '#of-watching', '#of-logins-short', '#of-tvs', '#of-accounts',
     '#of-logins', '#of-watching-all', '#of-recent'];
   const LIVE_MS = 15 * 1000;
   const FIELD_URL = '/api/settings/field';
@@ -564,6 +564,99 @@
       : `${address} was not locked out any more.`);
   }
 
+  /* ---- TVs paired through the player API (dev/changelog/2292) ----------------------------- */
+  async function setTvApi(input) {
+    const on = input.checked;
+    const n = $$('#of-tvs [data-tv]').reduce((sum, row) => sum + (Number(row.dataset.playing) || 0), 0);
+    if (!on && n) {
+      const ok = await confirmModal({
+        title: 'Stop letting ChannelBin TV apps connect?',
+        message: 'Every paired TV is refused until this is turned on again. They stay paired.',
+        consequence: `${n === 1 ? 'The play' : `${n} plays`} on a paired TV right now ${n === 1 ? 'is' : 'are'} cut.`,
+        confirmLabel: 'Turn off',
+        danger: true,
+      });
+      if (!ok) { input.checked = true; return; }
+    }
+    try {
+      await post(FIELD_URL, { path: 'integrations.player_api.enabled', value: on });
+      await refresh(CARDS);
+      showToast(on ? 'ChannelBin TV apps can connect. Add a TV with the code it shows.' : 'ChannelBin TV apps can no longer connect.');
+    } catch (err) {
+      input.checked = !on;
+      fail(err);
+    }
+  }
+
+  // `code` is filled in when the page was opened from the QR code a TV shows.
+  function openTvForm(code = '') {
+    const card = $('#of-tvs');
+    const logins = JSON.parse(card.dataset.logins || '[]');
+    const body = `<div class="of-login"><p>Open the ChannelBin TV app on the TV and type this server's address into it. It shows a code, which lasts 10 minutes and works once.</p>
+      <label for="of-tv-code">The code on the TV</label>
+      <input class="form-control" id="of-tv-code" value="${escHtml(code)}" autocomplete="off" autocapitalize="characters" maxlength="12">
+      <label for="of-tv-name">A name for the TV</label>
+      <input class="form-control" id="of-tv-name" placeholder="Living room" autocomplete="off" maxlength="${Number(card.dataset.nameMax)}">
+      <label for="of-tv-login">It watches as</label>
+      <select class="form-control" id="of-tv-login">${logins.map((l) => `<option value="${l.id}">${escHtml(l.name)}</option>`).join('')}</select>
+      <p class="card-note">The TV gets that login's channels, accounts and stream limit. Several TVs can share a login.</p></div>`;
+    const overlay = buildModal({
+      title: 'Add a TV',
+      body,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
+          const data = {
+            code: $('#of-tv-code', overlay).value.trim(),
+            name: $('#of-tv-name', overlay).value.trim(),
+            login_id: Number($('#of-tv-login', overlay).value),
+          };
+          post('/api/iptv-output/tvs', data).then((d) => {
+            close();
+            return refresh(CARDS).then(() => showToast(`${d.name} is paired. It connects by itself in a few seconds.`));
+          }).catch(fail);
+          return false;
+        } },
+      ],
+    });
+    $(code ? '#of-tv-name' : '#of-tv-code', overlay).focus();
+  }
+
+  function renameTv(row) {
+    const card = $('#of-tvs');
+    const overlay = buildModal({
+      title: `Rename ${row.dataset.name}`,
+      body: `<div class="of-login"><label for="of-tv-rename">Name</label>
+        <input class="form-control" id="of-tv-rename" value="${escHtml(row.dataset.name)}" autocomplete="off" maxlength="${Number(card.dataset.nameMax)}">
+        <p class="card-note">A play already running keeps the old name until it ends.</p></div>`,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+          post(`/api/iptv-output/tvs/${row.dataset.tv}`, { name: $('#of-tv-rename', overlay).value.trim() }).then((d) => {
+            close();
+            return refresh(CARDS).then(() => showToast(`Renamed to ${d.name}.`));
+          }).catch(fail);
+          return false;
+        } },
+      ],
+    });
+  }
+
+  async function removeTv(row) {
+    const n = Number(row.dataset.playing) || 0;
+    const ok = await confirmModal({
+      title: `Remove ${row.dataset.name}?`,
+      message: 'The app on that TV is refused from now on, until the TV is paired again with a new code.',
+      consequence: n ? 'What it is playing right now is cut.' : '',
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
+    const d = await jsonFetch(`/api/iptv-output/tvs/${row.dataset.tv}`, { method: 'DELETE' });
+    await refresh(CARDS);
+    showToast(`${d.name} was removed.${d.ended ? ' Its play was ended.' : ''}`);
+  }
+
   const guarded = (fn) => (...args) => Promise.resolve(fn(...args)).catch(fail);
 
   document.addEventListener('click', (e) => {
@@ -593,6 +686,9 @@
     else if (act === 'login-channels') guarded(chooseChannels)(t.closest('[data-login]'));
     else if (act === 'login-accounts') guarded(chooseAccounts)(t.closest('[data-login]'));
     else if (act === 'lockout-clear') guarded(clearLockout)(t);
+    else if (act === 'tv-add') openTvForm();
+    else if (act === 'tv-rename') renameTv(t.closest('[data-tv]'));
+    else if (act === 'tv-remove') guarded(removeTv)(t.closest('[data-tv]'));
   });
   document.addEventListener('change', (e) => {
     const t = e.target;
@@ -601,6 +697,7 @@
     else if (t.dataset.act === 'held') setHeld(t);
     else if (t.dataset.act === 'pip-twin') pipTwin(t);
     else if (t.dataset.act === 'login-on') setLoginOn(t);
+    else if (t.dataset.act === 'tv-api') guarded(setTvApi)(t);
     else if (t.dataset.act === 'conn-login') { view.login = t.value; applyLogin(); }
     else if (t.dataset.settingPath) saveSetting(t);
   });
@@ -668,4 +765,14 @@
   setInterval(liveTick, LIVE_MS);
   document.addEventListener('visibilitychange', liveTick);
   applyView();
+
+  // Opened from the QR code a TV shows (`?pair=<code>`): the Add a TV dialog with the code in it.
+  const pairCode = new URLSearchParams(window.location.search).get('pair');
+  if (pairCode) {
+    const here = new URL(window.location.href);
+    here.searchParams.delete('pair');
+    window.history.replaceState(null, '', here);
+    if ($('#of-tvs [data-act="tv-add"]')) openTvForm(pairCode);
+    else showToast('A TV can be added once "Let ChannelBin TV apps connect" is on, on the TVs card, and the IPTV output has a login.', { type: 'warning' });
+  }
 })();

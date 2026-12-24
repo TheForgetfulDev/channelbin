@@ -259,9 +259,11 @@ class CsrfAndSessionTests(_McpApp):
     """The one CSRF exemption is safe only while the route trusts nothing a browser sends on
     its own: the session cookie never authenticates, and no CORS permission is ever granted."""
 
-    def test_the_exemption_is_the_mcp_blueprint_alone(self):
+    def test_the_exemptions_are_the_mcp_and_player_api_blueprints_alone(self):
+        """The player API's is the second (dev/changelog/2292); tests/test_player_api.py proves
+        the same of it, that a browser's cookie never authenticates it."""
         from app import csrf
-        self.assertEqual({getattr(bp, 'name', bp) for bp in csrf._exempt_blueprints}, {'mcp'})
+        self.assertEqual({getattr(bp, 'name', bp) for bp in csrf._exempt_blueprints}, {'mcp', 'player_api'})
         self.assertEqual(csrf._exempt_views, set())
 
     def test_a_post_with_no_csrf_token_reaches_the_route(self):

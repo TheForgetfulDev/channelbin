@@ -161,12 +161,13 @@ class SelfGatedBlueprintPinTests(unittest.TestCase):
     rather than one endpoint - so it needs the same deliberate-edit pin as ALWAYS_OPEN
     above. Widening it means trusting a new blueprint's own before_request completely."""
 
-    def test_self_gated_blueprints_is_exactly_ha_the_output_feed_and_mcp(self):
-        # Three blueprints whose clients are not browsers, each with its own credential check:
+    def test_self_gated_blueprints_is_exactly_ha_the_output_feed_mcp_and_the_player_api(self):
+        # Four blueprints whose clients are not browsers, each with its own credential check:
         # the Home Assistant API (an API key), the output feed (the Xtream username/password
-        # pair an IPTV player sends, dev/changelog/1365) and the MCP server (a bearer key an AI
-        # app sends, checked in its one view, dev/changelog/1811).
-        self.assertEqual(authmod.SELF_GATED_BLUEPRINTS, {'ha', 'output_feed', 'mcp'})
+        # pair an IPTV player sends, dev/changelog/1365), the MCP server (a bearer key an AI
+        # app sends, checked in its one view, dev/changelog/1811) and the player API (a paired
+        # TV's device token, dev/changelog/2292).
+        self.assertEqual(authmod.SELF_GATED_BLUEPRINTS, {'ha', 'output_feed', 'mcp', 'player_api'})
 
 
 class LoginFlowTests(_ConfigSandbox):
