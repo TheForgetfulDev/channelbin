@@ -413,6 +413,11 @@ class CombinerDeathTests(_Engine):
                                  and s.state == feed.STATE_STREAMING, 20), s)
         self.assertIsNotNone(s.combined)
         self.assertEqual(len(self.asked('combiner')), 2)
+        # dev/docs/BUGS.md 2026-12-24 12:06 PM: the second starts where the first's timestamps
+        # ended, never at its own 1.4 s (dev/changelog/2298).
+        first_at, second_at = [kw['resume_at'] for kw in self.asked('combiner')]
+        self.assertEqual(first_at, 0.0)
+        self.assertGreater(second_at, 1.4)
 
     def test_a_combiner_that_hangs_while_its_big_picture_arrives_is_restarted(self):
         """dev/docs/BUGS.md 2026-11-25 @ 08:02:19 PM: a combiner alive and silent was never

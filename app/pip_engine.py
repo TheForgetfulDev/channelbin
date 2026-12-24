@@ -1513,7 +1513,8 @@ class Combined:
             raise ValueError(f'Unknown big input "{want[0]}"')
         rd, wr = os.pipe()
         try:
-            cmd = build_combiner_cmd(self.cfg, self.device, g, small_input=f'pipe:{rd}', **kw)
+            cmd = build_combiner_cmd(self.cfg, self.device, g, small_input=f'pipe:{rd}',
+                                     resume_at=session.clock.resume_at(), **kw)
         except BaseException:
             os.close(rd)
             os.close(wr)
