@@ -114,7 +114,10 @@
   <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab">Settings</button>
 </nav>
 
-{#- Channels: the table alone, at the full width (design/standard.md 3.4). #}
+{#- Channels: the table alone, at the full width (design/standard.md 3.4). A category built on a
+    channel collection has eight fact columns and needs about 1,050px of column; at 1280 its
+    table ran 71px past its box in the browser suite, so it takes its cards under 1,100px, as a
+    channel's Test history does. One made by hand fits in 900. #}
 <div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
   {% if c['items'] %}
   <section class="card band-list" data-section="channels" id="ct-card">
@@ -147,7 +150,7 @@
       </div>
     </div>
     <div class="table-scroll">
-      <table class="tbl pcard cards-under-900 gd-table" id="ct-table"><thead id="ct-thead"></thead><tbody id="ct-tbody"></tbody></table>
+      <table class="tbl pcard cards-under-{{ 1100 if c.dynamic else 900 }} gd-table" id="ct-table"><thead id="ct-thead"></thead><tbody id="ct-tbody"></tbody></table>
     </div>
     <div id="ct-more"></div>
     <div class="card-foot" id="ct-foot" hidden><span id="ct-shown"></span></div>
