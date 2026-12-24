@@ -2547,6 +2547,65 @@ def set_channel_epg_key(channel_id):
                     'message': result.detail})
 
 
+@channels_bp.route('/api/channels/<int:channel_id>/epg-offset', methods=['GET'])
+def suggest_channel_epg_offset(channel_id):
+    """?source_id= - the offset that would line this source up with another of the channel's
+    (epg_sources.suggest_offset()), for the Set time offset dialog to show. Writes nothing."""
+    from ..epg_sources import offset_words, suggest_offset
+    channel = db.session.get(Channel, channel_id)
+    if channel is None:
+        return jsonify({'error': 'Channel not found'}), 404
+    source = _subscribed_source(channel, request.args.get('source_id'))
+    if source is None:
+        return jsonify({'error': "That EPG source isn't one this channel's account reads."}), 400
+    found = suggest_offset(channel, source.id)
+    if found is not None:
+        found = {**found, 'gap_words': offset_words(found['gap']),
+                 'words': offset_words(found['minutes']) if found['minutes'] else 'no offset'}
+    return jsonify({'success': True, 'suggestion': found})
+
+
+@channels_bp.route('/api/channels/<int:channel_id>/epg-offset', methods=['POST'])
+def set_channel_epg_offset(channel_id):
+    """Body {source_id, minutes}: move this channel's listings from one source that much
+    later, below zero for earlier, 0 to stop. The channel page's Set time offset
+    (dev/changelog/2289), through the one writer."""
+    from ..epg_sources import (MAX_OFFSET_MINUTES, case_sensitive_matching, refresh_busy_message,
+                               refreshing_source_names, set_channel_offset)
+    data = request.get_json(silent=True) or {}
+    minutes = data.get('minutes')
+    if isinstance(minutes, bool) or not isinstance(minutes, int):
+        return jsonify({'error': 'minutes must be a whole number'}), 400
+    if abs(minutes) > MAX_OFFSET_MINUTES:
+        return jsonify({'error': 'Listings can be moved at most 24 hours either way.'}), 400
+    case_sensitive = case_sensitive_matching(load_config())
+
+    @retry_on_locked()
+    def _set_and_commit():
+        channel = db.session.get(Channel, channel_id)
+        if channel is None:
+            return 404, 'Channel not found'
+        source = _subscribed_source(channel, data.get('source_id'))
+        if source is None:
+            return 400, "That EPG source isn't one this channel's account reads."
+        # A running import read the old offset and is writing this channel's listings by it.
+        busy = refreshing_source_names([channel.account_id], [source.id])
+        if busy:
+            return 409, refresh_busy_message(busy)
+        detail = set_channel_offset(channel, source, minutes, case_sensitive=case_sensitive)
+        db.session.commit()
+        return 200, detail
+
+    status, result = _set_and_commit()
+    if status != 200:
+        return jsonify({'error': result}), status
+    if result is None:
+        return jsonify({'success': True, 'changed': False, 'message': 'Nothing changed.'})
+    from ..epg_scorecard import recheck_soon
+    recheck_soon(f'EPG time offset changed on channel #{channel_id}')
+    return jsonify({'success': True, 'changed': True, 'message': f'{result}.'})
+
+
 @channels_bp.route('/api/channels/<int:channel_id>/epg-source-override', methods=['POST'])
 def set_channel_epg_source_override(channel_id):
     """Body {source_id}; null clears it. The channel page's Use this source / Clear
@@ -2931,15 +2990,20 @@ def _comparison_summary(c, active_name: str, other_name: str, until_text: str) -
     elif c.verdict == CMP_UNRELATED:
         out.append(f'Only {c.same + c.moved:,} of {counted(c.compared, "program")} match - '
                    'probably not the same channel.')
+    elif c.steady_offset is not None:
+        gap = c.steady_offset.total_seconds() / 60
+        out.append(f'{other_name} runs the same schedule about {fmt_utils.fmt_gap_words(gap)} '
+                   f'{"later" if gap > 0 else "earlier"}: {c.moved:,} of '
+                   f'{counted(c.compared, "program")} match that way.')
     elif c.verdict in (CMP_MOSTLY, CMP_SHIFTED):
         out.append(f'{c.same:,} of {counted(c.compared, "program")} match.')
     else:
         raise ValueError(f'unknown comparison verdict {c.verdict!r}')
-    if c.renamed and c.verdict != CMP_NO_OVERLAP:
+    if c.renamed and c.verdict != CMP_NO_OVERLAP and c.steady_offset is None:
         out.append(f'{counted(c.renamed, "program")} of those '
                    f'{plural(c.renamed, "matches", "match")} under a different name: an '
                    'episode title used as the title, extra words, or another spelling.')
-    if c.moved:
+    if c.moved and c.steady_offset is None:
         move = c.largest_move.total_seconds()
         out.append(f'{counted(c.moved, "program")} {"starts" if c.moved == 1 else "start"} '
                    f'at a different time in {other_name}, by up to '
@@ -3032,6 +3096,7 @@ def channel_guide_compare(channel_id):
                 'description': (x.description or '').strip()}
 
     sources = [{'id': c.source.id, 'name': c.source.name, 'verdict': c.comparison.verdict,
+                'offset': c.comparison.steady_offset is not None,
                 'summary': _comparison_summary(c.comparison, active_name, c.source.name,
                                                when(c.comparison.until)),
                 'until': when(c.last_stop)} for c in comps]

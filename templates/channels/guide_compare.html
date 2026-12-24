@@ -54,6 +54,8 @@
     and their titles match, or name one program two ways: one guide's episode title is the
     other's title, one title holds every word of the other, or the same title is spelled
     differently. A listing that is only the channel's own name is not counted as a program.
+    When one guide runs the whole schedule earlier or later, the programs are matched at that
+    gap and the summary says how big it is.
     Nothing here changes which guide the channel uses.
   {% endcall %}
 {% endcall %}
@@ -83,6 +85,7 @@
         <td class="pc-main">
           <div class="row-name">{{ s.name }}</div>
           <div class="row-sub">{{ s.summary | join(' ') }} {{ s.name }} lists until {{ s.until }}.</div>
+          {% if s.offset %}<div class="row-sub">If one of the two has the wrong times, <a href="{{ url_for('channels.channel_detail', channel_id=channel.id, tab='guide') }}">set a time offset on it</a>.</div>{% endif %}
         </td>
         <td class="pc-chips">{{ m.status_badge(verdicts[s.verdict][0], verdicts[s.verdict][1]) }}</td>
         <td class="pc-menu num">

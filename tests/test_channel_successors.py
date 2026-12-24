@@ -420,6 +420,37 @@ class CarryTests(_Base):
         self.assertEqual((row.main_ref, row.inset_ref), (new.provider_channel_id, 999))
 
 
+class GuideOffsetCarryTests(_Base):
+    """A time offset follows a channel to its replacement only where both read one id of the
+    source's file, since it is a fact about that schedule (dev/changelog/2289)."""
+
+    def _carried(self, new_id, own=None):
+        from app.database import EpgChannelOffset
+        from app.epg_sources import set_channel_offset
+        from tests.support.guide import pc
+        src = seed.make_epg_source(self.acc)
+        old = self.old_channel(epg_channel_id='espn.us')
+        new = self.new_channel(epg_channel_id=new_id)
+        db.session.commit()
+        set_channel_offset(old, src, -180, case_sensitive=False)
+        if own is not None:
+            set_channel_offset(new, src, own, case_sensitive=False)
+        db.session.commit()
+        self.assertTrue(successors.carry_facts([old.id])[old.id]['epg'])
+        new_pc = pc(new)
+        self.accept(old, new)
+        return [o.minutes for o in EpgChannelOffset.query.filter_by(provider_channel_id=new_pc)]
+
+    def test_it_follows_onto_the_same_guide_id(self):
+        self.assertEqual(self._carried('ESPN.us'), [-180])
+
+    def test_it_stays_behind_when_the_new_channel_reads_another_id(self):
+        self.assertEqual(self._carried('espn2.us'), [])
+
+    def test_the_new_channel_s_own_answer_stands(self):
+        self.assertEqual(self._carried('espn.us', own=60), [60])
+
+
 class HealthCarryTests(_Base):
     def _history(self):
         old = self.old_channel()

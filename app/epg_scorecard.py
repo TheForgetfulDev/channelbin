@@ -53,6 +53,10 @@ log = logging.getLogger(__name__)
 
 #: Verdicts that say two sources list the same channel's schedule (§14.3's "agree").
 AGREEING = CMP_AGREEING
+#: Stored in place of CMP_SHIFTED for two sources running one schedule a steady offset apart
+#: (Comparison.steady_offset): one of them has every time wrong, so they do not agree, and a
+#: source that is out from others that agree with each other is outvoted (dev/changelog/2287).
+AGREE_OFFSET = 'offset'
 
 #: A difference in the share of described listings smaller than this is not a reason to
 #: prefer one source (percentage points).
@@ -141,7 +145,7 @@ class ChannelScore(NamedTuple):
     best: int
     reasons: list           # [str]
     sources: list           # [ChannelSource], in the account's order
-    verdicts: dict          # {(earlier, later): CMP_*}
+    verdicts: dict          # {(earlier, later): CMP_* or AGREE_OFFSET}
     pinned: bool            # the user chose this channel's source (epg_source_override_id)
     why: str | None         # the RULE_* that set `current` aside, when another source is best
     filled: tuple = ()      # the sources continuing its guide past `current`'s end, in order
@@ -252,7 +256,8 @@ def _stored_verdicts(account_id: int, order) -> dict[int, dict[tuple[int, int], 
 
 
 def outvoted(verdicts: dict, source_ids) -> set[int]:
-    """The sources unrelated to every other source judged against them on a channel, where
+    """The sources matching no other source judged against them on a channel, unrelated or
+    running a steady offset away, where
     at least two of those others agree with each other - pure. Two sources disagreeing
     with each other is not a vote: neither is left out."""
     def v(a, b):
@@ -261,7 +266,8 @@ def outvoted(verdicts: dict, source_ids) -> set[int]:
     out = set()
     for s in source_ids:
         judged = [o for o in source_ids if o != s and v(s, o) not in (None, CMP_NO_OVERLAP)]
-        if len(judged) < 2 or any(v(s, o) != CMP_UNRELATED for o in judged):
+        if len(judged) < 2 or any(v(s, o) not in (CMP_UNRELATED, AGREE_OFFSET)
+                                 for o in judged):
             continue
         if any(v(a, b) in AGREEING for i, a in enumerate(judged) for b in judged[i + 1:]):
             out.add(s)
@@ -289,11 +295,13 @@ def choose_source(sources: list, verdicts: dict, names: dict, day_of) -> Choice:
     2. A full schedule beats one program all day.
     3. One that never lists two programs at a moment beats one that does, when every source's
        doubles were counted.
-    4. The longest reach, by whole days.
-    5. More described listings, by DETAIL_MARGIN points or more.
+    4. More described listings, by DETAIL_MARGIN points or more.
+    5. The longest reach, by whole days.
     6. Otherwise the first in the account's order.
-    Reach comes before detail because a rule or Record cannot schedule past the guide's end;
-    detail is a better listing of a program the guide already has."""
+    Detail comes before reach because a guide runs on from its later sources past the end of
+    the one it starts with (§14), so which one it starts with decides whose listings are
+    shown and seldom how far they go; between two that disagree it does, by a day or so on
+    the channels measured, and is accepted (dev/changelog/2288)."""
     left = list(sources)
     reasons = []
     set_aside: dict[int, str] = {}
@@ -320,18 +328,18 @@ def choose_source(sources: list, verdicts: dict, names: dict, day_of) -> Choice:
     if all(s.doubled is not None for s in left):
         narrow(lambda s: not s.doubled,
                lambda k, d: f'{named(d)} lists two programs at the same time', RULE_DOUBLED)
-    days = {s.source_id: day_of(s.horizon_until) for s in left if s.horizon_until}
-    if days:
-        last = max(s.horizon_until for s in left if s.horizon_until)
-        top = day_of(last)
-        narrow(lambda s: s.horizon_until is not None and day_of(s.horizon_until) == top,
-               lambda k, d: f'{named(k)} runs to {top}, {named(d)} stops sooner', RULE_REACH)
     shares = {s.source_id: s.share('described') for s in left}
     if all(v is not None for v in shares.values()) and shares:
         most = max(shares.values())
         narrow(lambda s: shares[s.source_id] >= most - DETAIL_MARGIN,
                lambda k, d: (f'{named(k)} describes {shares[k[0].source_id]}% of its listings, '
                              f'{named(d)} {shares[d[0].source_id]}%'), RULE_DETAIL)
+    days = {s.source_id: day_of(s.horizon_until) for s in left if s.horizon_until}
+    if days:
+        last = max(s.horizon_until for s in left if s.horizon_until)
+        top = day_of(last)
+        narrow(lambda s: s.horizon_until is not None and day_of(s.horizon_until) == top,
+               lambda k, d: f'{named(k)} runs to {top}, {named(d)} stops sooner', RULE_REACH)
     if len(left) > 1:
         reasons.append(f'{named(left[:1])} is first in this account\'s order')
         set_aside.update((s.source_id, RULE_ORDER) for s in left[1:])
@@ -1163,7 +1171,9 @@ def check_account(account_id: int, order, now: datetime) -> int:
             for a, b, cmp in judge(held.get(u.id, {}), orders[u.id],
                                    placeholder_names([u.name])):
                 found.append({'provider_channel_id': u.id, 'source_id': a, 'other_source_id': b,
-                              'verdict': cmp.verdict, 'compared': cmp.compared,
+                              'verdict': (AGREE_OFFSET if cmp.steady_offset is not None
+                                          else cmp.verdict),
+                              'compared': cmp.compared,
                               'paired': cmp.same + cmp.moved, 'checked_at': now})
             time_mod.sleep(0)   # yield the GIL to request threads between channels
         judged += len(found)

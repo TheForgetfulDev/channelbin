@@ -56,6 +56,66 @@ def _day(titles, start=T0, minutes=60, described=False):
 SHOWS = ['Pre-race', 'NASCAR Cup Series', 'Post-race', 'News', 'Late Show', 'Movie']
 
 
+class SteadyOffsetTests(unittest.TestCase):
+    """A guide running the whole schedule earlier or later reads as shifted, naming by how
+    much, and a guide that only repeats the same shows does not (dev/changelog/2287)."""
+
+    LINEUP = ['Mundial', 'Sabah', 'La Liga: Betis v Elche', 'Spencer', 'Kobra', 'Uzhasat',
+              'Dzhulay', 'Heat', 'Nachalo', 'Gladiator']
+
+    def _compare(self, other, active=None):
+        return compare_listings(active or _day(self.LINEUP), other, placeholders=frozenset())
+
+    def test_a_schedule_an_hour_early_is_shifted_by_an_hour(self):
+        c = self._compare(_day(self.LINEUP, start=T0 - timedelta(hours=1)))
+        self.assertEqual(c.verdict, CMP_SHIFTED)
+        self.assertEqual(c.steady_offset, timedelta(hours=-1))
+        self.assertEqual({r.other.start - r.active.start for r in c.rows
+                          if r.kind == ROW_MOVED}, {timedelta(hours=-1)})
+
+    def test_titles_named_another_way_are_still_the_same_schedule(self):
+        """The report (#385): the shifted games carried extra words, so nothing paired."""
+        named = [f'{t} - Live Special' for t in self.LINEUP]
+        c = self._compare(_day(named, start=T0 + timedelta(hours=1)))
+        self.assertEqual(c.verdict, CMP_SHIFTED)
+        self.assertEqual(c.steady_offset, timedelta(hours=1))
+
+    def test_starts_a_few_minutes_apart_still_name_the_common_gap(self):
+        other = [x._replace(start=x.start + timedelta(minutes=(0, 0, 0, 4, 0, -3)[i % 6]))
+                 for i, x in enumerate(_day(self.LINEUP, start=T0 + timedelta(hours=3)))]
+        self.assertEqual(self._compare(other).steady_offset, timedelta(hours=3))
+
+    def test_a_guide_repeating_two_shows_has_no_offset(self):
+        a = _day(['Lawmen', 'Movie'] * 6)
+        c = self._compare(_day(['Movie', 'Lawmen'] * 6), a)
+        self.assertIsNone(c.steady_offset)
+
+    def test_a_guide_that_agrees_where_it_stands_has_no_offset(self):
+        """A rerun block pairs at three hours as well as at none."""
+        block = ['A Team', 'B Team', 'C Team']
+        c = self._compare(_day(block * 4), _day(block * 4))
+        self.assertEqual((c.verdict, c.steady_offset), (CMP_IDENTICAL, None))
+
+    def test_half_the_schedule_at_one_gap_is_not_enough(self):
+        """Two affiliates of one network share its evening an hour apart and nothing else."""
+        other = _day(self.LINEUP[:5] + ['V', 'W', 'X', 'Y', 'Z'], start=T0 + timedelta(hours=1))
+        self.assertIsNone(self._compare(other).steady_offset)
+
+    def test_one_program_moved_is_a_move_not_an_offset(self):
+        other = _day(self.LINEUP)
+        other[1] = other[1]._replace(start=other[1].start + timedelta(minutes=90))
+        c = self._compare(other)
+        self.assertEqual((c.verdict, c.steady_offset), (CMP_SHIFTED, None))
+
+    def test_the_summary_names_the_offset(self):
+        from app.routes.channels import _comparison_summary
+        for hours, words in ((-1, 'about 1 hour earlier'), (3, 'about 3 hours later')):
+            c = self._compare(_day(self.LINEUP, start=T0 + timedelta(hours=hours)))
+            text = ' '.join(_comparison_summary(c, 'First', 'Second', 'Friday'))
+            self.assertIn(f'Second runs the same schedule {words}: ', text)
+            self.assertNotIn('by up to', text)
+
+
 class CompareListingsTests(unittest.TestCase):
 
     def test_the_same_listings_are_identical(self):

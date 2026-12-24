@@ -1007,6 +1007,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
         {% set g_list %}{% if not r.covers %}<span class="text-faint">{% if r.ran_out %}ran out {{ r.horizon_until | local_time }}, and this source has not refreshed since{% else %}{{ 'none' if r.refreshed else 'no successful refresh yet' }}{% endif %}</span>
           {% else %}{{ r.summary }}{% if r.sole_title is not none %}: <em>{{ r.sole_title or '(untitled)' }}</em>{% endif %}
           {% endif %}{% if r.covers and not r.refreshed %}<div class="text-faint small">already held; this source has no successful refresh yet</div>{% endif %}
+          {% if r.offset_words %}<div class="small">Times moved {{ r.offset_words }}, by you.</div>{% endif %}
           {% if r.stretch_from %}<div class="small">Continues the guide from {{ r.stretch_from | local_time }}.</div>
           {% elif r.stretch_note %}<div class="text-faint small">{{ r.stretch_note }}</div>{% endif %}{% endset %}
         {% set g_until %}{% if r.covers and r.horizon_until %}{{ r.horizon_until | local_time }}{% else %}<span class="text-faint">-</span>{% endif %}{% endset %}
@@ -1040,6 +1041,8 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
                 <button type="button" class="menu-item" data-act="epg-key-set" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-key="{{ r.user_key or '' }}">Set key&hellip;</button>
                 {% if r.user_key %}<button type="button" class="menu-item" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}">Clear key</button>
                 {% elif r.ignored_id %}<button type="button" class="menu-item" data-act="epg-key-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-ignored-id="{{ r.ignored_id }}">Use provider id</button>{% endif %}
+                <button type="button" class="menu-item" data-act="epg-offset-set" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}" data-minutes="{{ r.offset }}">Set time offset&hellip;</button>
+                {% if r.offset %}<button type="button" class="menu-item" data-act="epg-offset-clear" data-source-id="{{ r.id }}" data-source-name="{{ r.name }}">Clear time offset</button>{% endif %}
                 {% endif %}
               </div>
             </span>
@@ -1530,6 +1533,7 @@ window.CHANNEL_DETAIL = {
     testBase: '/api/channels/{{ channel.id }}/tests/',  // + id + /delete-preview | /delete
     epgKey: '{{ url_for("channels.set_channel_epg_key", channel_id=channel.id) }}',
     epgOverride: '{{ url_for("channels.set_channel_epg_source_override", channel_id=channel.id) }}',
+    epgOffset: '{{ url_for("channels.set_channel_epg_offset", channel_id=channel.id) }}',
     epgKeyLookup: '{{ url_for("channels.lookup_channel_epg_key", channel_id=channel.id) }}',
   },
 };

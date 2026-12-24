@@ -26,6 +26,7 @@ from ..database import (Account, Channel, ChannelGroup, ChannelGroupMember, EPGE
                         EpgScanScheduleChannel, EpgSource, Provider, EPG_SCAN_RUNNING,
                         EPG_FINDING_SHARED_ID, EPG_STATUS_REFUSED)
 from ..db_utils import retry_on_locked
+from ..epg_scorecard import AGREE_OFFSET
 from ..epg_similarity import latest_result, latest_scan, start_scan
 from ..epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY, CMP_NO_OVERLAP,
                            CMP_SHIFTED, CMP_UNRELATED, account_order_view, account_sources_view,
@@ -65,6 +66,7 @@ VERDICTS = {
     CMP_DESCRIPTIONS: ('b-done', 'Identical, descriptions differ'),
     CMP_MOSTLY: ('b-sched', 'Mostly the same'),
     CMP_SHIFTED: ('b-warn', 'Shifted'),
+    AGREE_OFFSET: ('b-warn', 'Shifted'),   # the scorecard's word for a steady shift
     CMP_UNRELATED: ('b-fail', 'Unrelated'),
     CMP_NO_OVERLAP: ('b-abort', 'Nothing to compare'),
 }

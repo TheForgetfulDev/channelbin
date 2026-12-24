@@ -41,9 +41,10 @@ from . import db, long_jobs
 from .database import (Account, Channel, ChannelEvent, CHANNEL_EPG_FILL_CHANGED,
                        CHANNEL_EPG_KEY_CHANGED, EpgChannelStretch, EPG_FINDING_SHARED_ID,
                        EPG_STRETCH_FILLS, EPG_STRETCH_NOTHING_PAST_END, EPG_STRETCH_NO_OVERLAP,
-                       EPG_STRETCH_NO_SCHEDULE, EPG_STRETCH_SHARED_ID,
+                       EPG_STRETCH_NO_SCHEDULE, EPG_STRETCH_OFFSET, EPG_STRETCH_SHARED_ID,
                        EPG_STRETCH_UNRELATED, EPG_STRETCH_WAITING,
-                       CHANNEL_EPG_SOURCE_CHANGED, CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED, EPGEntry, EpgAlternateEntry, EpgChannelKey,
+                       CHANNEL_EPG_OFFSET_CHANGED,
+                       CHANNEL_EPG_SOURCE_CHANGED, CHANNEL_EPG_SOURCE_OVERRIDE_CHANGED, EpgChannelOffset, EPGEntry, EpgAlternateEntry, EpgChannelKey,
                        EpgFinding, EpgSource, EpgSourceAgreement, EpgSourceChannel, EpgSourceGames,
                        EpgSourceRefresh,
                        EpgSourceSubscription, EPG_KEY_ACCEPTED, EPG_ORDER_FOLLOW, EPG_ORDER_MODES,
@@ -54,7 +55,7 @@ from .database import (Account, Channel, ChannelEvent, CHANNEL_EPG_FILL_CHANGED,
                        EPG_SOURCE_PROVIDER, EPG_SOURCE_URL, EPG_STATUS_FAILED, EPG_STATUS_OK,
                        EPG_STATUS_REFUSED, EPG_STATUS_TRUNCATED)
 from .db_utils import chunked, retry_on_locked
-from .fmt_utils import counted, join_labels, plural
+from .fmt_utils import counted, fmt_gap_words, join_labels, plural
 from .program_titles import strip_marks
 
 log = logging.getLogger(__name__)
@@ -862,7 +863,7 @@ def _chunks(ids):
     return chunked(list(ids), _CHUNK)
 
 
-def _of_source(model, source_id: int):
+def of_source(model, source_id: int):
     """`model.source_id == source_id`, for a statement that also names its channels.
 
     On epg_entries the source is compared as `source_id + 0`, which keeps SQLite off
@@ -878,7 +879,7 @@ def _of_source(model, source_id: int):
 
 
 def of_sources(model, source_ids):
-    """_of_source() for several sources: `model.source_id IN (...)`, compared as
+    """of_source() for several sources: `model.source_id IN (...)`, compared as
     `source_id + 0` on epg_entries for the same reason, for a statement that also names its
     channels."""
     ids = list(source_ids)
@@ -895,7 +896,7 @@ def _move_rows(channel_ids, source_id: int, src_model, dst_model, *,
     (§14.4)."""
     src_cols = [getattr(src_model, c) for c in _ENTRY_COLUMNS]
     dst_cols = [getattr(dst_model, c) for c in _ENTRY_COLUMNS]
-    where = [_of_source(src_model, source_id), src_model.provider_channel_id.in_(list(channel_ids))]
+    where = [of_source(src_model, source_id), src_model.provider_channel_id.in_(list(channel_ids))]
     if starting_from is not None:
         where.append(src_model.start_time >= starting_from)
     if starting_before is not None:
@@ -919,6 +920,48 @@ def _move(channel_ids, source_id: int, src_model, dst_model) -> int:
     return moved
 
 
+def channel_offsets(source_ids, channel_ids=None) -> dict[tuple[int, int], int]:
+    """{(pc_id, source_id): minutes later} for the provider channels whose listings from
+    these sources a person moved (EpgChannelOffset); one not in it is not moved."""
+    q = db.session.query(EpgChannelOffset.provider_channel_id, EpgChannelOffset.source_id,
+                         EpgChannelOffset.minutes).filter(
+        EpgChannelOffset.source_id.in_(list(source_ids)))
+    pieces = [None] if channel_ids is None else _chunks(channel_ids)
+    return {(cid, sid): m for piece in pieces for cid, sid, m in
+            (q if piece is None else q.filter(EpgChannelOffset.provider_channel_id.in_(piece)))}
+
+
+def _shift_rows(channel_ids, source_id: int, minutes: int) -> int:
+    """Move what is held of `source_id` for these channels `minutes` later, in both tables.
+    In place, so a listing keeps its id, except one that had ended and is ahead again: the
+    search index holds only what has not ended and knows it is behind by the highest id, so
+    that one is written anew. Returns the listings moved. Does not commit."""
+    ids = list(channel_ids)
+    if not minutes or not ids:
+        return 0
+    now = datetime.utcnow()
+    back = [] if minutes < 0 else [i for (i,) in db.session.query(EPGEntry.id).filter(
+        of_source(EPGEntry, source_id), EPGEntry.provider_channel_id.in_(ids),
+        EPGEntry.stop_time < now, EPGEntry.stop_time >= now - timedelta(minutes=minutes))]
+
+    def moved(col):
+        # The text a DateTime column is stored as; %f gives milliseconds.
+        return func.strftime('%Y-%m-%d %H:%M:%f', col, f'{minutes:+d} minutes').op('||')('000')
+
+    n = sum(db.session.execute(
+        update(model).where(of_source(model, source_id), model.provider_channel_id.in_(ids))
+        .values(start_time=moved(model.start_time), stop_time=moved(model.stop_time))
+        .execution_options(synchronize_session=False)).rowcount
+        for model in (EPGEntry, EpgAlternateEntry))
+    cols = [getattr(EPGEntry, c) for c in _ENTRY_COLUMNS]
+    for chunk in _chunks(back):
+        db.session.execute(insert(EPGEntry).from_select(
+            cols, select(*cols).where(EPGEntry.id.in_(chunk))))
+        db.session.execute(delete(EPGEntry).where(EPGEntry.id.in_(chunk))
+                           .execution_options(synchronize_session=False))
+    return n
+
+
 def holding_rows(source_ids, channel_ids) -> set[tuple[int, int]]:
     """{(source_id, channel_id)} for the pairs where the database holds at least one of the
     source's rows for the channel, in EITHER table - the guard every resolver applies before
@@ -934,7 +977,7 @@ def holding_rows(source_ids, channel_ids) -> set[tuple[int, int]]:
         for chunk in _chunks(channel_ids):
             for model in (EpgAlternateEntry, EPGEntry):
                 out.update((sid, cid) for (cid,) in db.session.query(model.provider_channel_id)
-                           .filter(_of_source(model, sid), model.provider_channel_id.in_(chunk))
+                           .filter(of_source(model, sid), model.provider_channel_id.in_(chunk))
                            .distinct())
     return out
 
@@ -959,9 +1002,12 @@ def has_directory(source_id: int) -> bool:
     return not sources_without_directory([source_id])
 
 
-def held_coverage(source_ids, channel_ids) -> dict[int, dict[int, Coverage]]:
+def held_coverage(source_ids, channel_ids,
+                  now: datetime | None = None) -> dict[int, dict[int, Coverage]]:
     """{source_id: {channel_id: Coverage}} counted from the rows the database holds, in
-    either table - for sources with no directory yet (sources_without_directory()).
+    either table - for sources with no directory yet (sources_without_directory()). A
+    channel all of whose rows have ended is not covered: there is nothing left to show, and
+    counted, it stayed on the source with an empty guide (dev/changelog/2286).
 
     An empty directory says nothing about what such a source covers: every provider source
     migrated by m072 holds its listings but has no directory until its first successful
@@ -970,18 +1016,24 @@ def held_coverage(source_ids, channel_ids) -> dict[int, dict[int, Coverage]]:
     those channels onto any other source, or left them with no guide
     (dev/changelog/1107). Rows are the only evidence there is, and they are what the
     guide shows. A statement per source per chunk per table."""
+    now = now or datetime.utcnow()
     out: dict[int, dict[int, Coverage]] = {sid: {} for sid in source_ids}
     for sid in out:
+        ahead = set()
         for chunk in _chunks(channel_ids):
             for model in (EPGEntry, EpgAlternateEntry):
-                for cid, n, titles in (
+                for cid, n, titles, last_stop in (
                         db.session.query(model.provider_channel_id, func.count(model.id),
-                                         func.count(func.distinct(model.title)))
-                        .filter(_of_source(model, sid), model.provider_channel_id.in_(chunk))
+                                         func.count(func.distinct(model.title)),
+                                         func.max(model.stop_time))
+                        .filter(of_source(model, sid), model.provider_channel_id.in_(chunk))
                         .group_by(model.provider_channel_id)):
+                    if last_stop > now:
+                        ahead.add(cid)
                     prev = out[sid].get(cid)
                     out[sid][cid] = (Coverage(n, titles) if prev is None else Coverage(
                         prev.entry_count + n, max(prev.distinct_titles, titles)))
+        out[sid] = {cid: cov for cid, cov in out[sid].items() if cid in ahead}
     return out
 
 
@@ -1022,23 +1074,46 @@ def demote_others(channel_ids, keep_source_id: int | None) -> int:
     between the two leaves a guide that is short, never one holding two sources' programs;
     place_stretches() puts back what still continues it. One retry_on_locked unit a chunk,
     as _move()."""
-    cols_src = [getattr(EPGEntry, c) for c in _ENTRY_COLUMNS]
-    cols_dst = [getattr(EpgAlternateEntry, c) for c in _ENTRY_COLUMNS]
     moved = 0
     for chunk in _chunks(channel_ids):
-        where = [EPGEntry.provider_channel_id.in_(chunk)]
-        if keep_source_id is not None:
-            where.append((EPGEntry.source_id + 0) != keep_source_id)
-
         @retry_on_locked()
-        def _move_chunk_and_commit(where=where):
-            db.session.execute(insert(EpgAlternateEntry).from_select(
-                cols_dst, select(*cols_src).where(*where)))
-            n = db.session.execute(delete(EPGEntry).where(*where)).rowcount
+        def _move_chunk_and_commit(chunk=chunk):
+            n = _demote_other_rows(chunk, keep_source_id)
             db.session.commit()
             return n
         moved += _move_chunk_and_commit()
     return moved
+
+
+def _demote_other_rows(channel_ids, keep_source_id: int | None) -> int:
+    """demote_others()' statements for one chunk of channels, without committing."""
+    where = [EPGEntry.provider_channel_id.in_(list(channel_ids))]
+    if keep_source_id is not None:
+        where.append((EPGEntry.source_id + 0) != keep_source_id)
+    db.session.execute(insert(EpgAlternateEntry).from_select(
+        [getattr(EpgAlternateEntry, c) for c in _ENTRY_COLUMNS],
+        select(*[getattr(EPGEntry, c) for c in _ENTRY_COLUMNS]).where(*where)))
+    return db.session.execute(delete(EPGEntry).where(*where)).rowcount
+
+
+def start_guides_now(changes: dict[int, tuple[int | None, int]], source_id: int,
+                     source_names: dict[int, str], reasons: dict[int, str]) -> None:
+    """An import's new listings for these channels are in epg_entries, and `source_id` becomes
+    the source their guide starts with: every other source's rows leave the guide, what the
+    source holds of them in the alternates joins it, and the change is recorded. Does not
+    commit: it is part of the transaction that wrote the listings, so no reader and no
+    cancel finds the channel moved with nothing in it (dev/changelog/2284). `changes` is
+    apply_winners()' shape, and the caller keeps it to a chunk of channels."""
+    ids = list(changes)
+    for chunk in _chunks(ids):
+        _demote_other_rows(chunk, source_id)
+        _move_rows(chunk, source_id, EpgAlternateEntry, EPGEntry)
+        db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
+                           .values(epg_source_id=source_id)
+                           .execution_options(synchronize_session=False))
+    events = _winner_events(changes, source_names, reasons)
+    if events:
+        db.session.bulk_insert_mappings(ChannelEvent, events)
 
 
 def drop_alternates(channel_ids) -> None:
@@ -1097,18 +1172,23 @@ def apply_winners(changes: dict[int, tuple[int | None, int | None]],
                 db.session.commit()
             _set_and_commit()
 
-    moved = [pc_id for pc_id, (old, new) in changes.items() if old is not None and new is not None]
-    leads = lead_row_ids(moved)
-    events = [_source_change_event(leads[pc_id], changes[pc_id][0], changes[pc_id][1],
-                                   source_names, reasons.get(pc_id, REASON_PRIORITY))
-              for pc_id in moved if pc_id in leads]
-    for batch in chunked(events, _CHUNK):
+    for batch in chunked(_winner_events(changes, source_names, reasons), _CHUNK):
 
         @retry_on_locked()
         def _log_and_commit(batch=batch):
             db.session.bulk_insert_mappings(ChannelEvent, batch)
             db.session.commit()
         _log_and_commit()
+
+
+def _winner_events(changes, source_names, reasons) -> list[dict]:
+    """The event rows of apply_winners()' `changes`: one for each move between two sources,
+    on the channel's lead row."""
+    moved = [pc_id for pc_id, (old, new) in changes.items() if old is not None and new is not None]
+    leads = lead_row_ids(moved)
+    return [_source_change_event(leads[pc_id], changes[pc_id][0], changes[pc_id][1],
+                                 source_names, reasons.get(pc_id, REASON_PRIORITY))
+            for pc_id in moved if pc_id in leads]
 
 
 # ── The user's key (DESIGN-epg-sources.md §6.1) ──────────────────────────────
@@ -1253,7 +1333,7 @@ def _key_donor(channel: Unit, source: EpgSource, key: str, case_sensitive: bool)
                 or file_id_for(k, variants) != target):
             continue
         for model in (EPGEntry, EpgAlternateEntry):
-            if db.session.query(model.id).filter(_of_source(model, source.id),
+            if db.session.query(model.id).filter(of_source(model, source.id),
                                                  model.provider_channel_id == u.id).first():
                 return u.id, u.name, u.lead_channel_id
     return None
@@ -1306,7 +1386,7 @@ def _apply_key_now(channel: Unit, source: EpgSource, old_key: str | None,
     if old_winner is not None and old_winner not in (winner, source.id):
         _move_rows([channel.id], old_winner, EPGEntry, EpgAlternateEntry)
     for model in (EPGEntry, EpgAlternateEntry):
-        db.session.execute(delete(model).where(_of_source(model, source.id),
+        db.session.execute(delete(model).where(of_source(model, source.id),
                                                model.provider_channel_id == channel.id))
     dst = EPGEntry if winner == source.id else EpgAlternateEntry
     for donor_model in (EPGEntry, EpgAlternateEntry):
@@ -1314,8 +1394,12 @@ def _apply_key_now(channel: Unit, source: EpgSource, old_key: str | None,
                     for c in _ENTRY_COLUMNS]
         db.session.execute(insert(dst).from_select(
             [getattr(dst, c) for c in _ENTRY_COLUMNS],
-            select(*src_cols).where(_of_source(donor_model, source.id),
+            select(*src_cols).where(of_source(donor_model, source.id),
                                     donor_model.provider_channel_id == donor_id)))
+    # The donor's rows are at the donor's times; the channel keeps its own offset.
+    offsets = channel_offsets([source.id], [channel.id, donor_id])
+    _shift_rows([channel.id], source.id, offsets.get((channel.id, source.id), 0)
+                - offsets.get((donor_id, source.id), 0))
     if winner is not None and winner not in (old_winner, source.id):
         _move_rows([channel.id], winner, EpgAlternateEntry, EPGEntry)
     _set_winner(channel, old_winner, winner, why)
@@ -1392,7 +1476,7 @@ def _drop_source_now(channel: Unit, source: EpgSource, case_sensitive: bool,
     if channel.hidden:
         return KEY_HIDDEN
     for model in (EPGEntry, EpgAlternateEntry):
-        db.session.execute(delete(model).where(_of_source(model, source.id),
+        db.session.execute(delete(model).where(of_source(model, source.id),
                                                model.provider_channel_id == channel.id))
     old_winner = channel.epg_source_id
     if old_winner != source.id:
@@ -1548,6 +1632,89 @@ OVERRIDE_IN_FORCE = 'in-force'        # it decides the channel's guide right now
 OVERRIDE_WAITING = 'waiting'          # it will; the source's rows arrive at its next refresh
 OVERRIDE_NO_LISTINGS = 'no-listings'  # the source has nothing for this channel right now
 OVERRIDE_NOT_READ = 'not-read'        # the account stopped reading the source
+
+
+#: The furthest a channel's listings can be moved either way. A guide in the wrong time zone
+#: is out by less than a day.
+MAX_OFFSET_MINUTES = 24 * 60
+
+
+def offset_words(minutes: int) -> str:
+    """'3 hours later' / '30 minutes earlier'."""
+    return f'{fmt_gap_words(minutes)} {"later" if minutes > 0 else "earlier"}'
+
+
+def set_channel_offset(channel: Channel, source: EpgSource, minutes: int, *,
+                       case_sensitive: bool) -> str | None:
+    """The one writer of a channel's time offset in one source (EpgChannelOffset): `minutes`
+    later, below zero for earlier, 0 clears it. The listings already held move now and every
+    import moves the ones it writes, so nothing that reads a listing knows of it. Writes
+    CHANNEL_EPG_OFFSET_CHANGED and places the channel's sources again, since where one ends
+    and whether it agrees with another both changed. Does not commit - the caller owns the
+    unit. Returns the event's text, or None when nothing changed."""
+    unit = unit_of(channel)
+    if unit is None:
+        return None
+    if abs(minutes) > MAX_OFFSET_MINUTES:
+        raise ValueError(f'an EPG offset is at most {MAX_OFFSET_MINUTES} minutes either way')
+    row = EpgChannelOffset.query.filter_by(provider_channel_id=unit.id,
+                                           source_id=source.id).first()
+    old = row.minutes if row is not None else 0
+    if minutes == old:
+        return None
+    if not minutes:
+        db.session.delete(row)
+    elif row is not None:
+        row.minutes = minutes
+    else:
+        db.session.add(EpgChannelOffset(provider_channel_id=unit.id, source_id=source.id,
+                                        minutes=minutes))
+    db.session.flush()
+    _shift_rows([unit.id], source.id, minutes - old)
+    if not unit.hidden:
+        place_unit_now(unit, case_sensitive)
+    was = f' (were moved {offset_words(old)})' if old else ''
+    detail = (f'Listings from {source.name} are moved {offset_words(minutes)}{was}' if minutes
+              else f'Listings from {source.name} are back at the times the source gives{was}')
+    db.session.add(ChannelEvent(
+        channel_id=channel.id, event_type=CHANNEL_EPG_OFFSET_CHANGED, detail=detail,
+        extra_data=json.dumps({'source_id': source.id, 'minutes': minutes, 'previous': old})))
+    return detail
+
+
+def reads_same_schedule(a: Channel, b: Channel, source_id: int, case_sensitive: bool) -> bool:
+    """Whether two channels read one id of the source's file, which is what makes a time
+    offset set on one true of the other."""
+    keys = []
+    for ch in (a, b):
+        unit = unit_of(ch)
+        wanted = (_channel_directory(unit, [source_id], case_sensitive)[1].get(source_id)
+                  if unit is not None else None)
+        keys.append(norm_key(wanted, case_sensitive) if wanted else None)
+    return keys[0] is not None and keys[0] == keys[1]
+
+
+def suggest_offset(channel: Channel, source_id: int) -> dict | None:
+    """The offset that would line one source's listings for a channel up with another's,
+    when the two run one schedule a steady gap apart (Comparison.steady_offset): {'minutes'
+    the offset to set, 'gap' how much later than the other it runs now, 'against' the other's
+    name}. Which of the two is right only a person can say, so this is shown and never
+    applied. None when no source says so."""
+    unit = unit_of(channel)
+    if unit is None or unit.epg_source_id is None:
+        return None
+    _active, comps = channel_source_comparisons(channel)
+    now = channel_offsets([source_id], [unit.id]).get((unit.id, source_id), 0)
+    for c in comps:
+        if c.comparison.steady_offset is None:
+            continue
+        gap = int(c.comparison.steady_offset.total_seconds() // 60)
+        if source_id == unit.epg_source_id:
+            return {'minutes': now + gap, 'gap': -gap, 'against': c.source.name}
+        if source_id == c.source.id:
+            first = db.session.get(EpgSource, unit.epg_source_id)
+            return {'minutes': now - gap, 'gap': gap, 'against': first.name}
+    return None
 
 
 class OverrideChange(NamedTuple):
@@ -1778,7 +1945,7 @@ def _delete_source_rows(source_ids) -> None:
     ids = list(source_ids)
     from . import provider_lineups
     provider_lineups.sources_deleted(ids)
-    for model in (EPGEntry, EpgAlternateEntry, EpgSourceChannel, EpgChannelKey,
+    for model in (EPGEntry, EpgAlternateEntry, EpgSourceChannel, EpgChannelKey, EpgChannelOffset,
                   EpgSourceSubscription, EpgSourceRefresh, EpgFinding, EpgChannelStretch,
                   EpgSourceGames):
         db.session.execute(delete(model).where(model.source_id.in_(ids)))
@@ -2085,8 +2252,14 @@ def retire_expired_listings(source_id: int, case_sensitive: bool,
     Every channel still on the source with a retired row is re-resolved on each call, not
     only the rows retired by this one, so a run that died between the two commits is
     finished by the next. `channel_ids` names a channel once: when its row is retired, or
-    when its winner moves. A person's override is never touched."""
+    when its winner moves. A person's override is never touched.
+
+    A source with no directory has no row to retire: what it covers is what it holds that
+    has not ended (held_coverage()), so the channels it guides with nothing left are
+    re-resolved from that (dev/changelog/2286)."""
     now = now or datetime.utcnow()
+    if not has_directory(source_id):
+        return _retire_held(source_id, case_sensitive, now)
     due = db.session.query(EpgSourceChannel.id, EpgSourceChannel.xml_id).filter(
         EpgSourceChannel.source_id == source_id, EpgSourceChannel.entry_count > 0,
         EpgSourceChannel.horizon_until < now).all()
@@ -2160,6 +2333,33 @@ def retire_expired_listings(source_id: int, case_sensitive: bool,
     return RanOut([c for c in dark if c in new or c in outcome], outcome,
                   dark_total=waiting + no_source,
                   guided=len(on_source) + max(no_source - left_now, 0))
+
+
+def _retire_held(source_id: int, case_sensitive: bool, now: datetime) -> RanOut:
+    """retire_expired_listings() for a source that has never refreshed successfully. A
+    channel with nothing left is moved or loses its first source here, and so is not on
+    the source the next time: `dark_total` is this call's alone, since nothing stored says
+    which channels an earlier call took from it."""
+    on_source = [u.id for u in load_units(
+        pid for (pid,) in db.session.query(ProviderChannel.id).filter(
+            ProviderChannel.epg_source_id == source_id)) if not u.hidden]
+    covered = held_coverage([source_id], on_source, now)[source_id]
+    dark = [pid for pid in on_source if pid not in covered]
+    outcome = reresolve_channels(dark, case_sensitive) if dark else {}
+    filled = stretch_channel_ids(source_id)
+    if filled and dark:
+        place_stretches(filled, case_sensitive, now)
+    lost = sum(1 for pid in dark if outcome.get(pid) is None)
+    return RanOut([pid for pid in dark if pid in outcome], outcome, dark_total=lost,
+                  guided=len(on_source))
+
+
+def unrefreshed_sources_in_use() -> list[int]:
+    """The sources with no directory that some channel's guide starts with: what the daily
+    cleanup asks retire_expired_listings() about, since no refresh may ever come."""
+    return sorted(sources_without_directory(
+        sid for (sid,) in db.session.query(ProviderChannel.epg_source_id).filter(
+            ProviderChannel.epg_source_id.isnot(None)).distinct()))
 
 
 class SourceRemoval(NamedTuple):
@@ -2274,7 +2474,7 @@ def stop_using_source(account_id: int, source_id: int, case_sensitive: bool, *,
                                                         EpgSourceGames.source_id == source_id))
         for chunk in _chunks(mine):
             for model in (EPGEntry, EpgAlternateEntry):
-                db.session.execute(delete(model).where(_of_source(model, source_id),
+                db.session.execute(delete(model).where(of_source(model, source_id),
                                                        model.provider_channel_id.in_(chunk)))
             db.session.execute(delete(EpgChannelStretch).where(
                 EpgChannelStretch.source_id == source_id,
@@ -2562,7 +2762,7 @@ def _copy_listings(pairs, source_id: int, model) -> None:
     db.session.execute(insert(EpgAlternateEntry).from_select(
         [getattr(EpgAlternateEntry, c) for c in _ENTRY_COLUMNS],
         select(*cols).join(mapping, model.provider_channel_id == mapping.c.donor)
-        .where(_of_source(model, source_id), model.provider_channel_id.in_(donors))))
+        .where(of_source(model, source_id), model.provider_channel_id.in_(donors))))
 
 
 class Borrowed(NamedTuple):
@@ -2683,10 +2883,14 @@ def copy_held_listings(account_id: int, source_id: int,
         def _copy_and_commit(batch=pairs_batch):
             targets = [t for t, _d in batch]
             for model in (EPGEntry, EpgAlternateEntry):
-                db.session.execute(delete(model).where(_of_source(model, source_id),
+                db.session.execute(delete(model).where(of_source(model, source_id),
                                                        model.provider_channel_id.in_(targets)))
             for model in (EPGEntry, EpgAlternateEntry):
                 _copy_listings(batch, source_id, model)
+            offsets = channel_offsets([source_id], {x for pair in batch for x in pair})
+            for target, donor in batch if offsets else ():
+                _shift_rows([target], source_id, offsets.get((target, source_id), 0)
+                            - offsets.get((donor, source_id), 0))
             db.session.commit()
         _copy_and_commit()
     return covered, [t for t, _d in pairs]
@@ -2944,7 +3148,7 @@ def settle_accounts(added: dict[int, list[int]], case_sensitive: bool,
 def _holding_channels(account_id: int, source_id: int) -> list[int]:
     """The provider channels the account carries with a visible row that hold any of the
     source's listings, in either table. A statement over the whole source, so it walks the source index rather than
-    going through _of_source() (whose channel-index plan suits a statement naming a few
+    going through of_source() (whose channel-index plan suits a statement naming a few
     channels)."""
     out: set[int] = set()
     for model in (EPGEntry, EpgAlternateEntry):
@@ -3680,6 +3884,9 @@ def stretch_note(outcome: str, after_name: str | None) -> str | None:
         return 'Reaches no further than the guide already does.'
     if outcome == EPG_STRETCH_UNRELATED:
         return f'Its listings do not match {other}, so it is not used to continue the guide.'
+    if outcome == EPG_STRETCH_OFFSET:
+        return (f'Runs the same schedule as {other} at different hours, so it is not used to '
+                'continue the guide. If its times are the wrong ones, set a time offset on it.')
     if outcome == EPG_STRETCH_NO_OVERLAP:
         return (f'Too few listings overlap {other} to tell whether they match, so it is not '
                 'used to continue the guide.')
@@ -3756,6 +3963,7 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
     keys, wanted, directory = _channel_directory(u, by_id, case_sensitive, subs)
     coverage = _channel_coverage(u, by_id, directory)
     pending = _pending_keys(row_ids, by_id)
+    offsets = {sid: m for (_pid, sid), m in channel_offsets(by_id, [u.id]).items()}
     no_directory = sources_without_directory(by_id)
     if u.hidden:
         computed, why = None, REASON_NONE
@@ -3805,7 +4013,11 @@ def channel_guide_view(channel: Channel, case_sensitive: bool) -> dict:
             'sole_title': getattr(d, 'sole_title', None) if d and d.distinct_titles == 1 else None,
             'summary': directory_row_summary(d.entry_count if d else 0,
                                              d.distinct_titles if d else 0),
-            'horizon_until': getattr(d, 'horizon_until', None),
+            # The directory's times are the file's; the listings are at the person's offset.
+            'horizon_until': (d.horizon_until + timedelta(minutes=offsets.get(sid, 0))
+                              if getattr(d, 'horizon_until', None) else None),
+            'offset': offsets.get(sid, 0),
+            'offset_words': offset_words(offsets[sid]) if sid in offsets else None,
             # The source's refreshes kept failing until what it held for this channel
             # had all passed (retire_expired_listings()).
             'ran_out': bool(d is not None and not d.entry_count
@@ -4515,6 +4727,10 @@ class Comparison(NamedTuple):
     renamed: int             # of `same`, the pairs judged one program under another name
     placeholder_active: int  # ROW_PLACEHOLDER_ACTIVE rows
     placeholder_other: int
+    #: The one gap most of the schedule sits at, other minus active (_steady_offset()): the
+    #: other source runs the same schedule that much later (or, below zero, earlier). None
+    #: when there is no such gap; the verdict is CMP_SHIFTED when there is.
+    steady_offset: timedelta | None = None
 
 
 #: The accents NFKD splits off Latin, Greek and Cyrillic letters (`š`, `ț`, `ё`). Only this
@@ -4648,20 +4864,23 @@ def placeholder_names(names) -> frozenset:
     return frozenset(c for c in (name_core(n) for n in names if n) if len(c) >= 3)
 
 
-def _pair(a, b, used_a, used_b, window, match, b_starts) -> list[tuple[int, int]]:
+def _pair(a, b, used_a, used_b, window, match, b_starts,
+          offset: timedelta = timedelta(0)) -> list[tuple[int, int]]:
     """Closest-first pairing of unused listings starting within `window` of each other for
-    which match(i, j) holds. `b_starts` is [(start, j)] over `b`, sorted, so each listing
-    looks only at the other side's listings inside its window."""
+    which match(i, j) holds, `b`'s taken to run `offset` later. `b_starts` is [(start, j)]
+    over `b`, sorted, so each listing looks only at the other side's listings inside its
+    window."""
     cands = []
     keys = [s for s, _j in b_starts]
     for i, x in enumerate(a):
         if i in used_a:
             continue
-        lo = bisect.bisect_left(keys, x.start - window)
-        hi = bisect.bisect_right(keys, x.start + window)
+        at = x.start + offset
+        lo = bisect.bisect_left(keys, at - window)
+        hi = bisect.bisect_right(keys, at + window)
         for start, j in b_starts[lo:hi]:
             if j not in used_b and match(i, j):
-                cands.append((abs(start - x.start), i, j))
+                cands.append((abs(start - at), i, j))
     cands.sort()
     out = []
     for _gap, i, j in cands:
@@ -4670,6 +4889,56 @@ def _pair(a, b, used_a, used_b, window, match, b_starts) -> list[tuple[int, int]
             used_b.add(j)
             out.append((i, j))
     return out
+
+
+#: A steady offset (_steady_offset()) is one at least this share of the listings both
+#: sources' hours cover sit at, at least this many of them, under at least this many
+#: different titles, with at most this share of them also pairing where they stand.
+#: Measured on the dev copy of prod's guide of 2026-12-23 (dev/changelog/2287): a West feed
+#: carrying the East's schedule, a `+1` channel and a guide in the wrong time zone keep 60%
+#: or more at one whole number of hours; of 20,000 pairs of unrelated channels none does,
+#: and four (affiliates of one network) at 50%.
+STEADY_MIN_SHARE = 0.6
+STEADY_MIN_LISTINGS = 4
+STEADY_MIN_TITLES = 3
+STEADY_MAX_IN_PLACE = 0.75
+
+
+def _steady_offset(a, an, b_starts, bn) -> timedelta | None:
+    """The one gap at which `b` runs `a`'s schedule, or None. Every listing of `a` votes for
+    the gaps at which the same program (the three title rules compare_listings() pairs
+    with) starts within MOVED_WITHIN; the gap with the most listings within SAME_START of it
+    wins, the nearer one on a tie. Few different titles, or a guide that pairs nearly as
+    well where it stands, is a guide that repeats its shows and says nothing about an
+    offset. `an` and `bn` are the _titles(); `a` holds only listings in the hours both
+    sources cover."""
+    if len(a) < STEADY_MIN_LISTINGS:
+        return None
+    keys = [start for start, _j in b_starts]
+    votes: dict[int, set[int]] = {}
+    for i, x in enumerate(a):
+        xn = an[i]
+        lo = bisect.bisect_left(keys, x.start - MOVED_WITHIN)
+        hi = bisect.bisect_right(keys, x.start + MOVED_WITHIN)
+        for start, j in b_starts[lo:hi]:
+            yn = bn[j]
+            if (xn.title == yn.title or _word_prefix(xn.title, yn.title)
+                    or _another_name(xn, yn)):
+                votes.setdefault(round((start - x.start).total_seconds() / 60), set()).add(i)
+    near = int(SAME_START.total_seconds() // 60)
+
+    def at(minutes):
+        return set().union(*(votes.get(minutes + d, ()) for d in range(-near, near + 1)))
+
+    if not votes:
+        return None
+    best = max(votes, key=lambda m: (len(at(m)), len(votes[m]), -abs(m), m))
+    found = at(best)
+    if (abs(best) <= near or len(found) < max(STEADY_MIN_LISTINGS, STEADY_MIN_SHARE * len(a))
+            or len({an[i].title for i in found}) < STEADY_MIN_TITLES
+            or len(at(0)) > STEADY_MAX_IN_PLACE * len(found)):
+        return None
+    return timedelta(minutes=best)
 
 
 def compare_listings(active, other, *, placeholders) -> Comparison:
@@ -4691,19 +4960,45 @@ def compare_listings(active, other, *, placeholders) -> Comparison:
     another name within five minutes, then equal titles within six hours (moved - a rain
     delay), then any two leftovers starting together that are not placeholders (a different
     program in the same slot). Only the stretch both sources list is judged, so a source
-    listing 20 hours is not called unrelated to one listing 72."""
+    listing 20 hours is not called unrelated to one listing 72.
+
+    Where most of the schedule sits at one gap (_steady_offset()), the listings at that gap
+    are paired first and count as moved: paired where they stand, a guide running an hour
+    late matched its own repeats and lost the rest, and read as another channel's
+    (dev/changelog/2287)."""
     a, b = list(active), list(other)
     an, bn = [_titles(x) for x in a], [_titles(x) for x in b]
     at, bt = [x.title for x in an], [x.title for x in bn]
     b_starts = sorted((x.start, j) for j, x in enumerate(b))
     used_a: set[int] = set()
     used_b: set[int] = set()
+    since = max(min(x.start for x in a), min(x.start for x in b)) if a and b else None
+    until = min(max(x.stop for x in a), max(x.stop for x in b)) if a and b else None
+
+    def inside(x):
+        return until is not None and since < until and x.stop > since and x.start < until
+
+    def same_program(i, j):
+        return at[i] == bt[j] or _word_prefix(at[i], bt[j]) or _another_name(an[i], bn[j])
+
+    shared = [i for i, x in enumerate(a) if inside(x)]
+    steady = None
+    b_at = {}
+    for x, name in zip(b, bn):
+        b_at.setdefault(x.start, set()).add(name.title)
+    # The offset is looked for only where the two do not already agree: at most
+    # STEADY_MAX_IN_PLACE of its listings may pair where they stand.
+    if sum(at[i] in b_at.get(a[i].start, ()) for i in shared) <= STEADY_MAX_IN_PLACE * len(shared):
+        steady = _steady_offset([a[i] for i in shared], [an[i] for i in shared], b_starts, bn)
+    moved = []
+    if steady is not None:
+        moved = _pair(a, b, used_a, used_b, SAME_START, same_program, b_starts, steady)
     same = _pair(a, b, used_a, used_b, SAME_START, lambda i, j: at[i] == bt[j], b_starts)
     renamed = _pair(a, b, used_a, used_b, SAME_START,
                     lambda i, j: _word_prefix(at[i], bt[j]), b_starts)
     renamed += _pair(a, b, used_a, used_b, SAME_START,
                      lambda i, j: _another_name(an[i], bn[j]), b_starts)
-    moved = _pair(a, b, used_a, used_b, MOVED_WITHIN, lambda i, j: at[i] == bt[j], b_starts)
+    moved += _pair(a, b, used_a, used_b, MOVED_WITHIN, lambda i, j: at[i] == bt[j], b_starts)
     held_a = {i for i, x in enumerate(a)
               if i not in used_a and placeholders and name_core(x.title) in placeholders}
     held_b = {j for j, x in enumerate(b)
@@ -4712,12 +5007,6 @@ def compare_listings(active, other, *, placeholders) -> Comparison:
                       b_starts)
     used_a.update(i for i, _j in different)
     used_b.update(j for _i, j in different)
-    since = max(min(x.start for x in a), min(x.start for x in b)) if a and b else None
-    until = min(max(x.stop for x in a), max(x.stop for x in b)) if a and b else None
-
-    def inside(x):
-        return until is not None and since < until and x.stop > since and x.start < until
-
     pairs = same + renamed + moved + different
     paired_a = {a[i].start for i, _j in pairs}
     paired_b = {b[j].start for _i, j in pairs}
@@ -4772,7 +5061,8 @@ def compare_listings(active, other, *, placeholders) -> Comparison:
         doubled_active=sum(1 for r in rows if r.kind == ROW_DOUBLED_ACTIVE),
         doubled_other=sum(1 for r in rows if r.kind == ROW_DOUBLED_OTHER),
         renamed=sum(1 for r in same_rows if r.renamed),
-        placeholder_active=len(held_a), placeholder_other=len(held_b))
+        placeholder_active=len(held_a), placeholder_other=len(held_b),
+        steady_offset=steady if verdict == CMP_SHIFTED else None)
 
 
 # How one listing stands against a reference schedule, for a display that draws both
@@ -4965,6 +5255,10 @@ def decide_stretches(first: int, later, covers: dict, spans: dict, flagged, stor
             kept = stored.get(sid)
             if cmp.compared < FILL_MIN_JUDGED:
                 judged = None
+            elif cmp.steady_offset is not None:
+                # The same schedule at the wrong hours: continuing the guide with it would put
+                # every program past the seam that far off (dev/changelog/2287).
+                judged = EPG_STRETCH_OFFSET
             elif cmp.verdict in CMP_AGREEING:
                 judged = EPG_STRETCH_FILLS
             elif cmp.verdict == CMP_UNRELATED:
@@ -4977,7 +5271,8 @@ def decide_stretches(first: int, later, covers: dict, spans: dict, flagged, stor
             if judged is not None:
                 outcome = judged
             elif (kept is not None and kept[1] == prev
-                  and kept[0] in (EPG_STRETCH_FILLS, EPG_STRETCH_UNRELATED)):
+                  and kept[0] in (EPG_STRETCH_FILLS, EPG_STRETCH_UNRELATED,
+                                  EPG_STRETCH_OFFSET)):
                 outcome = kept[0]
             else:
                 outcome = EPG_STRETCH_NO_OVERLAP
@@ -5193,7 +5488,7 @@ def _plan_stretches(rows, case_sensitive: bool, now: datetime, coverage_of=None,
                 # is held is the evidence there is (held_coverage()).
                 held = [x for x in (in_guide.get(r.id, {}).get(sid),
                                     kept.get(r.id, {}).get(sid)) if x]
-                if held:
+                if held and (sid == r.epg_source_id or max(x.last_stop for x in held) > now):
                     hit = Coverage(sum(x.count for x in held), max(x.titles for x in held))
             if hit is not None:
                 covers[sid] = hit
@@ -5328,7 +5623,7 @@ class _LazyNames:
         return self._names.get(sid, default)
 
 
-def _take_write_lock() -> None:
+def take_write_lock() -> None:
     """Open the write transaction before the reads a placement decides from. A statement
     that changes no row still takes SQLite's write lock, and under pysqlite a SELECT alone
     opens no transaction, so without it the reads would not be part of the unit."""
@@ -5386,7 +5681,7 @@ def place_stretches(pc_ids, case_sensitive: bool,
             # Read, decide and move in one write transaction: a plan read before another
             # writer's commit and applied after it (an import finishing in between) would
             # put a filling source's listings beside the ones that import just wrote.
-            _take_write_lock()
+            take_write_lock()
             fresh = _channel_rows([r.id for r in batch])
             placements = [p for p in _plan_stretches(fresh, case_sensitive, judge_from or now,
                                                      ctx=ctx)
@@ -5445,31 +5740,24 @@ def stretch_channel_ids(source_id: int, account_id: int | None = None) -> list[i
     return [pid for (pid,) in q]
 
 
-def make_room_for_first(source_id: int, new_ends: dict[int, datetime]) -> int:
-    """Before an import writes a first source's new listings: move out of epg_entries the
+def make_room_rows(source_id: int, new_ends: dict[int, datetime]) -> int:
+    """As an import writes a first source's new listings: move out of epg_entries the
     later sources' listings that start before where the new file ends for each channel
     (`new_ends` {pc_id: the file's last stop for it}), so the hours the file grew by
-    never hold two sources' programs while the import runs. place_stretches() at the end of
-    the import puts back whatever still belongs. Returns the listings moved. Commits, a
-    chunk of channels at a time."""
-    moved = 0
-    firsts = [pid for chunk in _chunks(new_ends) for (pid,) in db.session.query(
-        ProviderChannel.id).filter(ProviderChannel.id.in_(chunk),
-                                   ProviderChannel.epg_source_id == source_id)]
-    for chunk in chunked(firsts, _PLACE_CHUNK):
-        @retry_on_locked()
-        def _move_and_commit(chunk=chunk):
-            _take_write_lock()
-            early = [(cid, sid) for cid, sid, lo in db.session.query(
-                EPGEntry.provider_channel_id, EPGEntry.source_id, func.min(EPGEntry.start_time)).filter(
-                EPGEntry.provider_channel_id.in_(chunk), (EPGEntry.source_id + 0) != source_id)
-                .group_by(EPGEntry.provider_channel_id, EPGEntry.source_id) if lo < new_ends[cid]]
-            n = sum(_move_rows([cid], sid, EPGEntry, EpgAlternateEntry,
-                               starting_before=new_ends[cid]) for cid, sid in early)
-            db.session.commit()
-            return n
-        moved += _move_and_commit()
-    return moved
+    never hold two sources' programs. place_stretches() at the end of the import puts back
+    whatever still belongs. Returns the listings moved. Does not commit: it is part of the
+    transaction that writes the channel's new listings."""
+    if not new_ends:
+        return 0
+    early = [(cid, sid) for chunk in _chunks(new_ends) for cid, sid, lo in db.session.query(
+        EPGEntry.provider_channel_id, EPGEntry.source_id, func.min(EPGEntry.start_time))
+        .join(ProviderChannel, ProviderChannel.id == EPGEntry.provider_channel_id)
+        .filter(EPGEntry.provider_channel_id.in_(chunk),
+                (EPGEntry.source_id + 0) != source_id,
+                ProviderChannel.epg_source_id == source_id)
+        .group_by(EPGEntry.provider_channel_id, EPGEntry.source_id) if lo < new_ends[cid]]
+    return sum(_move_rows([cid], sid, EPGEntry, EpgAlternateEntry,
+                          starting_before=new_ends[cid]) for cid, sid in early)
 
 
 def filling_sources(pc_ids) -> dict[int, list[int]]:
@@ -5672,13 +5960,15 @@ def _trial_held(raw, channel_ids, dropped, borrowed) -> tuple[dict, dict]:
     return in_guide, kept
 
 
-def _held_coverage_from(held, source_ids) -> dict[int, dict[int, Coverage]]:
+def _held_coverage_from(held, source_ids, now: datetime) -> dict[int, dict[int, Coverage]]:
     """held_coverage() counted from _held_by_table()-shaped rows."""
+    ahead = {(cid, sid) for table in held for cid, per in table.items()
+             for sid, h in per.items() if h.last_stop > now}
     out: dict[int, dict[int, Coverage]] = {sid: {} for sid in source_ids}
     for table in held:
         for cid, per in table.items():
             for sid, h in per.items():
-                if sid not in out:
+                if sid not in out or (cid, sid) not in ahead:
                     continue
                 prev = out[sid].get(cid)
                 out[sid][cid] = (Coverage(h.count, h.titles) if prev is None else Coverage(
@@ -5701,7 +5991,7 @@ def _detailed_listings(pairs, now: datetime) -> dict[tuple[int, int], list]:
                 for cid, title, sub, has, start, stop in db.session.query(
                         model.provider_channel_id, model.title, model.sub_title, described,
                         model.start_time, model.stop_time).filter(
-                        _of_source(model, sid), model.provider_channel_id.in_(chunk),
+                        of_source(model, sid), model.provider_channel_id.in_(chunk),
                         model.stop_time > now):
                     out.setdefault((cid, sid), []).append(
                         Listing(title, sub, 'y' if has else None, start, stop))
@@ -5750,7 +6040,7 @@ def _preview_account(t: Trial, case_sensitive: bool, now: datetime,
     keys = key_answers(candidates)
     coverage = directory_coverage(candidates, case_sensitive)
     unrefreshed = sources_without_directory(candidates)
-    held_cov = _held_coverage_from(held, unrefreshed) if unrefreshed else None
+    held_cov = _held_coverage_from(held, unrefreshed, now) if unrefreshed else None
 
     # A change that both stops sources and adds some (a join) stops first: each channel on
     # a stopped source is put on the best source it still reads and holds, and only then
@@ -6137,7 +6427,7 @@ _GUIDE_MODELS = (EPGEntry, EpgAlternateEntry, EpgChannelStretch, EpgSourceAgreem
 def forget_provider_channels(pc_ids, keep_answers: bool = False) -> int:
     """Take down everything the guide holds for these provider channels: listings in both
     tables, stretch rows, agreements, the first source, and (unless `keep_answers`) a
-    person's keys and override. What a channel that is going owes (teardown releases
+    person's keys, offsets and override. What a channel that is going owes (teardown releases
     everything the create path acquired); with `keep_answers`, what one with no visible row
     left owes, since the answers are the person's and the channel may be seen again.
     Returns the listings deleted from the guide. Does not commit."""
@@ -6152,8 +6442,8 @@ def forget_provider_channels(pc_ids, keep_answers: bool = False) -> int:
                                .values(epg_source_id=None)
                                .execution_options(synchronize_session=False))
             continue
-        db.session.execute(delete(EpgChannelKey).where(
-            EpgChannelKey.provider_channel_id.in_(chunk)))
+        for answer in (EpgChannelKey, EpgChannelOffset):
+            db.session.execute(delete(answer).where(answer.provider_channel_id.in_(chunk)))
         db.session.execute(update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
                            # epg-override-write-ok: the channel is gone; the answer names nothing
                            .values(epg_source_id=None, epg_source_override_id=None)
@@ -6163,15 +6453,15 @@ def forget_provider_channels(pc_ids, keep_answers: bool = False) -> int:
 
 def _with_guide_state(pc_ids) -> set[int]:
     """The provider channels among these the guide holds anything for: a first source, an
-    override, a key, a stretch row, an agreement or a listing. A fixed handful of queries a chunk."""
+    override, a key, an offset, a stretch row, an agreement or a listing. A fixed handful of queries a chunk."""
     out: set[int] = set()
     for chunk in _chunks(sorted({int(p) for p in pc_ids if p is not None})):
         out.update(pid for (pid,) in db.session.query(ProviderChannel.id).filter(
             ProviderChannel.id.in_(chunk),
             db.or_(ProviderChannel.epg_source_id.isnot(None),
                    ProviderChannel.epg_source_override_id.isnot(None))))
-        for model in (EpgChannelKey, EpgChannelStretch, EpgSourceAgreement, EpgAlternateEntry,
-                      EPGEntry):
+        for model in (EpgChannelKey, EpgChannelOffset, EpgChannelStretch, EpgSourceAgreement,
+                      EpgAlternateEntry, EPGEntry):
             out.update(pid for (pid,) in db.session.query(model.provider_channel_id).filter(
                 model.provider_channel_id.in_(chunk)).distinct())
     return out
@@ -6179,7 +6469,7 @@ def _with_guide_state(pc_ids) -> set[int]:
 
 def _fold_merged(old: int, new: int) -> None:
     """One provider channel became part of another: what the guide held for `old` folds
-    into `new`. A person's key or override that only `old` had is kept; where both have
+    into `new`. A person's key, offset or override that only `old` had is kept; where both have
     one, `new`'s stands and the log names the other. `old`'s listings go to `new`: into its
     guide, with the first source and the stretch rows, when `new` has no guide of its own;
     otherwise into its kept listings for each source `new` holds nothing of, where the next
@@ -6197,6 +6487,20 @@ def _fold_merged(old: int, new: int) -> None:
             log.info('EPG: provider channel #%d was merged into #%d; both had a key answer '
                      'for source %d and #%d\'s stands (the other was %r, %s)', old, new, sid,
                      new, row.key, row.status)
+            db.session.delete(row)
+        else:
+            row.provider_channel_id = new
+    offsets_old = {o.source_id: o for o in EpgChannelOffset.query.filter_by(
+        provider_channel_id=old)}
+    offsets_new = {o.source_id: o.minutes for o in EpgChannelOffset.query.filter_by(
+        provider_channel_id=new)}
+    was_at = {sid: o.minutes for sid, o in offsets_old.items()}
+    for sid, row in offsets_old.items():
+        if sid in offsets_new:
+            if offsets_new[sid] != row.minutes:
+                log.info('EPG: provider channel #%d was merged into #%d; both had a time offset '
+                         'for source %d and #%d\'s stands (the other was %d minutes)', old, new,
+                         sid, new, row.minutes)
             db.session.delete(row)
         else:
             row.provider_channel_id = new
@@ -6229,6 +6533,12 @@ def _fold_merged(old: int, new: int) -> None:
         db.session.execute(insert(dst).from_select(
             [getattr(dst, c) for c in _ENTRY_COLUMNS], select(*src_cols).where(*keep)))
         db.session.execute(delete(model).where(model.provider_channel_id == old))
+    # Each source's listings now on `new` go to the offset that stands: `new`'s own rows were
+    # at `new`'s, and what came over at `old`'s.
+    for sid in sorted(set(was_at) | set(offsets_new)):
+        stands = offsets_new.get(sid, was_at.get(sid, 0))
+        at = offsets_new.get(sid, 0) if sid in held_new else was_at.get(sid, 0)
+        _shift_rows([new], sid, stands - at)
     if adopt:
         db.session.execute(update(EpgChannelStretch)
                            .where(EpgChannelStretch.provider_channel_id == old)

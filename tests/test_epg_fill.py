@@ -37,7 +37,7 @@ from tests.support.guide import pc, set_first_source  # noqa: E402
 from app.accounts import import_source  # noqa: E402
 from app.database import (CHANNEL_EPG_FILL_CHANGED, Channel, ChannelEvent, EPGEntry,  # noqa: E402
                           EPG_FINDING_SHARED_ID, EPG_STRETCH_FILLS, EPG_STRETCH_NO_OVERLAP,
-                          EPG_STRETCH_NO_SCHEDULE, EPG_STRETCH_NOTHING_PAST_END,
+                          EPG_STRETCH_NO_SCHEDULE, EPG_STRETCH_NOTHING_PAST_END, EPG_STRETCH_OFFSET,
                           EPG_STRETCH_SHARED_ID, EPG_STRETCH_UNRELATED, EPG_STRETCH_WAITING,
                           EpgAlternateEntry, EpgChannelStretch, EpgFinding, EpgSource,
                           EpgSourceChannel, EpgSourceSubscription, Recording)
@@ -146,6 +146,23 @@ class DecideTests(unittest.TestCase):
     def test_another_channels_schedule_is_unrelated(self):
         (s,) = self._decide({1: _listings(0, 9), 2: _listings(0, 19, 'Other')})
         self.assertEqual(s.outcome, EPG_STRETCH_UNRELATED)
+
+    def test_the_same_schedule_an_hour_late_is_not_used_to_continue_the_guide(self):
+        """Every program past the seam would be an hour out (dev/changelog/2287)."""
+        late = [x._replace(start=x.start + timedelta(hours=1), stop=x.stop + timedelta(hours=1))
+                for x in _listings(0, 19)]
+        (s,) = self._decide({1: _listings(0, 9), 2: late})
+        self.assertEqual((s.outcome, s.seam), (EPG_STRETCH_OFFSET, None))
+        # Kept while there is too little to judge again, as the other judgments are.
+        (s,) = self._decide({1: _listings(0, 9), 2: _listings(9, 19)},
+                            stored={2: (EPG_STRETCH_OFFSET, 1)})
+        self.assertEqual(s.outcome, EPG_STRETCH_OFFSET)
+
+    def test_every_outcome_has_words(self):
+        from app.database import EPG_STRETCH_OUTCOMES
+        from app.epg_sources import stretch_note
+        for outcome in EPG_STRETCH_OUTCOMES:
+            self.assertEqual(stretch_note(outcome, 'First') is None, outcome == EPG_STRETCH_FILLS)
 
     def test_one_program_all_day_never_extends_a_real_schedule(self):
         (s,) = self._decide({1: _listings(0, 9), 2: _listings(0, 19)},
@@ -519,8 +536,8 @@ class RerunTests(_Fill):
         commit and applied after it) needs two writers, which one thread cannot stage."""
         from app import epg_sources
         order = []
-        real_lock, real_plan = epg_sources._take_write_lock, epg_sources._plan_stretches
-        with mock.patch.object(epg_sources, '_take_write_lock',
+        real_lock, real_plan = epg_sources.take_write_lock, epg_sources._plan_stretches
+        with mock.patch.object(epg_sources, 'take_write_lock',
                                side_effect=lambda: (order.append('lock'), real_lock())[1]), \
              mock.patch.object(epg_sources, '_plan_stretches',
                                side_effect=lambda *a, **k: (order.append('plan'),
@@ -849,14 +866,17 @@ _PLACERS = {'place_stretches', 'place_channel_now', 'place_unit_now', 'reresolve
 _PLACED_BY_CALLER = {
     # The placement's own machinery, and the two whole-source moves it is built from.
     '_move_rows': {'_move', '_apply_key_now', '_drop_source_now', 'set_source_override',
-                   '_apply_placements', 'make_room_for_first'},
+                   '_apply_placements', 'make_room_rows', 'start_guides_now'},
     '_move': {'demote', 'promote'},
     'demote': set(),
     'promote': {'reresolve_channels', '_import_source'},
     'demote_others': {'reresolve_channels', '_import_source'},
+    '_demote_other_rows': {'demote_others', 'start_guides_now'},
     '_apply_placements': {'place_stretches', 'place_unit_now'},
-    # Makes room before an import writes; the import places at its end.
-    'make_room_for_first': {'_import_source'},
+    # Makes room as an import writes a channel's listings; the import places at its end.
+    'make_room_rows': {'_ListingSwap'},
+    'start_guides_now': {'_ListingSwap'},
+    '_ListingSwap': {'_import_source'},
     # Copies into the alternates; each caller re-resolves the channels copied.
     'copy_held_listings': {'subscribe_to_source', 'settle_accounts'},
     '_copy_listings': {'copy_held_listings'},
@@ -867,20 +887,21 @@ _PLACED_BY_CALLER = {
 #: together) when it had none. The survivor is re-resolved after the recompute commits
 #: (epg_sources.settle_owed_guides(), dev/changelog/2039).
 # add_from_account() copies channel rows into a lineup's entries, not listings.
-_NEVER_MIXES = {'_fold_merged', 'add_from_account'}
+# _shift_rows() rewrites one source's listings where they are, in the table they are in.
+_NEVER_MIXES = {'_fold_merged', 'add_from_account', '_shift_rows'}
 
 
 def _module_functions(path):
-    """{function name: names it calls} for a module's top-level functions, a nested
-    closure's calls counted as its outer function's; and the names the module imports from
-    epg_sources."""
+    """{function name: names it calls} for a module's top-level functions and classes, a
+    nested closure's or a method's calls counted as its outer name's; and the names the
+    module imports from epg_sources."""
     with open(path) as f:
         tree = ast.parse(f.read())
     imported = {a.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
                 and (node.module or '').endswith('epg_sources') for a in node.names}
     out = {}
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             out[node.name] = {n.func.id if isinstance(n.func, ast.Name) else n.func.attr
                               for n in ast.walk(node) if isinstance(n, ast.Call)
                               and isinstance(n.func, (ast.Name, ast.Attribute))}
@@ -900,7 +921,8 @@ class EveryMoverPlacesTests(unittest.TestCase):
                 functions, imported = _module_functions(os.path.join(root, name))
                 # A module with a `_move` of its own (sports_follow) is not moving listings.
                 known = (_MOVERS | _PLACERS | set(_PLACED_BY_CALLER)
-                         if name == 'epg_sources.py' else imported | {'from_select'})
+                         if name == 'epg_sources.py'
+                         else imported | {'from_select', '_ListingSwap'})
                 for fn, calls in functions.items():
                     self.calls.setdefault(fn, set()).update(calls & known)
 

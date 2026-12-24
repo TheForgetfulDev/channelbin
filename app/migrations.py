@@ -6598,6 +6598,24 @@ def _rebuild_without_201(conn, cur, table: str, ddl: str, gone: str) -> None:
     log.info('Migration 201: %s rebuilt without %s; %d row(s) copied, every id kept', table, gone, copied)
 
 
+def _m203_epg_channel_offsets(conn, cur):
+    """epg_channel_offsets: how far a person moved one source's listings for one channel
+    (dev/changelog/2289). Starts empty."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS epg_channel_offsets (
+            id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            source_id INTEGER NOT NULL,
+            minutes INTEGER NOT NULL,
+            created_at DATETIME,
+            updated_at DATETIME,
+            PRIMARY KEY (id),
+            CONSTRAINT uq_epg_channel_offset UNIQUE (provider_channel_id, source_id),
+            FOREIGN KEY(source_id) REFERENCES epg_sources (id)
+        )""")
+    conn.commit()
+
+
 def _m202_skip_checked(conn, cur):
     """health_check_profiles.skip_checked (app/check_skip.py), on_demand_test_jobs.last_run_note and
     channel_tests.run_kind (app/test_sources.py). All start empty: no profile skips anything until
@@ -7538,6 +7556,8 @@ SCHEMA_MIGRATIONS = [
           'output_dynamic_members.output_off_at', _m201_categories_on_collections),
     (202, 'health_check_profiles.skip_checked + on_demand_test_jobs.last_run_note: a check can leave '
           'out channels already checked, and says so; channel_tests.run_kind: what ran a test', _m202_skip_checked),
+    (203, 'epg_channel_offsets: a person can move one source\'s listings for a channel earlier or '
+          'later', _m203_epg_channel_offsets),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

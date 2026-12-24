@@ -448,17 +448,19 @@ def _carry_guide(old, new, result, surface=None):
 
 
 def _carry_epg(old, new, cfg, result):
-    """EPG keys and the source override (section 8.2), each only into a source the new
-    channel's account reads and where the new channel has no answer of its own. An ignored key
+    """EPG keys, time offsets and the source override (section 8.2), each only into a source
+    the new channel's account reads and where the new channel has no answer of its own. An
+    offset goes only where both channels read one id of the source's file, since it is a fact
+    about that schedule (dev/changelog/2289). An ignored key
     names the old row's own provider id and means nothing on another row, so it stays.
 
     The answers are the provider channel's (dev/changelog/2039), so they move only when the
     replaced row was its stream's one row: while another account carries the stream, what a
     person said about its guide stays with the stream."""
     from .database import EpgChannelKey, EpgSource, ProviderChannel
-    from .epg_sources import (case_sensitive_matching, refreshing_source_names,
-                              reject_name_match, set_channel_key, set_source_override,
-                              subscriptions_for)
+    from .epg_sources import (case_sensitive_matching, channel_offsets, reads_same_schedule,
+                              refreshing_source_names, reject_name_match, set_channel_key,
+                              set_channel_offset, set_source_override, subscriptions_for)
     old_pc, new_pc = _guide_channel(old), _guide_channel(new)
     if old_pc is None or new_pc is None or old_pc == new_pc or _other_rows(old):
         return None
@@ -469,9 +471,11 @@ def _carry_epg(old, new, cfg, result):
         ProviderChannel.id, ProviderChannel.epg_source_override_id).filter(
         ProviderChannel.id.in_([old_pc, new_pc])))
     override_id = overrides.get(old_pc)
-    if not keys and override_id is None:
-        return None
     reads = set(subscriptions_for([new.account_id]).get(new.account_id, []))
+    offsets = channel_offsets(reads, [old_pc, new_pc])
+    moved = {sid: m for (pc, sid), m in offsets.items() if pc == old_pc}
+    if not keys and not moved and override_id is None:
+        return None
     case_sensitive = case_sensitive_matching(cfg)
     have = {k.source_id for k in EpgChannelKey.query.filter(
         EpgChannelKey.provider_channel_id == new_pc).all()}
@@ -494,6 +498,19 @@ def _carry_epg(old, new, cfg, result):
             reject_name_match(new.id, source.id, key.matched_on)
         result['epg_touched'] = True
         states.append(CARRIED)
+    for source_id, minutes in sorted(moved.items()):
+        source = db.session.get(EpgSource, source_id)
+        if source is None:
+            continue
+        if refreshing_source_names([new.account_id], [source_id]):
+            states.append(WAITING)
+            result['waiting'].append(f'EPG source "{source.name}" is refreshing')
+        elif (new_pc, source_id) in offsets:
+            states.append(KEPT_OWN)
+        elif reads_same_schedule(old, new, source_id, case_sensitive):
+            set_channel_offset(new, source, minutes, case_sensitive=case_sensitive)
+            result['epg_touched'] = True
+            states.append(CARRIED)
     if override_id is not None and override_id in reads:
         if overrides.get(new_pc) is not None:
             states.append(KEPT_OWN)
@@ -1117,8 +1134,8 @@ CARRY_TIPS = {
     CARRY_TEST_SWITCH: ('The channel-wide switch that lets health checks test it. Only ever '
                         'turned on, never off.'),
     CARRY_HIDE: 'Hidden or always shown, when you set one by hand on the old channel.',
-    CARRY_EPG: ("EPG ids you accepted or refused for the old channel, and a guide source you "
-                "picked for it, where the new channel's account reads that source."),
+    CARRY_EPG: ("EPG ids you accepted or refused for the old channel, a guide source you picked for "
+                "it, and a time offset you set on the same guide id, where the new channel's account reads that source."),
     CARRY_PIP: 'Picture-in-picture channels that show the old channel show the new one.',
     CARRY_SCHEDULED: ('Recordings scheduled on the old channel that have not started. A '
                       'recording already running is never moved.'),
@@ -1135,7 +1152,7 @@ def carry_facts(channel_ids) -> dict:
     channels at once: {channel id: {'epg': bool, 'scheduled': int, 'pip': bool}}. A fixed
     number of queries per 400 channels, never one per row (CLAUDE.md, no hidden I/O in
     per-row loops)."""
-    from .database import EpgChannelKey, PipChannel, ProviderChannel
+    from .database import EpgChannelKey, EpgChannelOffset, PipChannel, ProviderChannel
     from .pip_channels import PIP_SOURCE_CHANNEL, ROLES
     from .provider_channels import of_rows
     ids = sorted(set(channel_ids))
@@ -1151,6 +1168,8 @@ def carry_facts(channel_ids) -> dict:
         answered = {pc for (pc,) in db.session.query(EpgChannelKey.provider_channel_id).distinct()
                     .filter(EpgChannelKey.provider_channel_id.in_(streams),
                             EpgChannelKey.status.in_([EPG_KEY_ACCEPTED, EPG_KEY_REJECTED]))}
+        answered |= {pc for (pc,) in db.session.query(EpgChannelOffset.provider_channel_id)
+                     .filter(EpgChannelOffset.provider_channel_id.in_(streams))}
         answered |= {pc for (pc,) in db.session.query(ProviderChannel.id).filter(
             ProviderChannel.id.in_(streams),
             ProviderChannel.epg_source_override_id.isnot(None))}
