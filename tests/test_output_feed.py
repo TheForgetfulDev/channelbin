@@ -3263,7 +3263,7 @@ class HandMoveTests(_Relay):
         self.assertEqual(SportsMatch.query.one().avoid_id, ans.id)
 
     def test_just_this_play_moves_and_writes_nothing(self):
-        """The dialog starts on Just this play (dev/changelog/1889): the play's own failed_ids
+        """Just this play (dev/changelog/1889, the start for a play with no game, 2296): the play's own failed_ids
         keeps it off the channel, and nothing else is written."""
         from app.database import Channel, ChannelAvoid, ChannelEvent
         _other, a, b, group = self._group()
@@ -3326,7 +3326,30 @@ class HandMoveTests(_Relay):
         codes = [r['code'] for r in body['reasons']]
         self.assertIn('wrong_show', codes)
         self.assertNotIn('wrong_game', codes)
+        self.assertEqual(body['keep_default'], 'play')
         self.assertEqual(self.client.get('/api/iptv-output/plays/nope/move-options').status_code, 404)
+
+    def test_move_options_start_a_play_with_a_game_on_this_game(self):
+        """dev/changelog/2296: a person flipping between channels who chose
+        Just this play would come straight back to the bad one, so a play with a game starts on
+        This game, on the website and a TV alike. Just this play is still offered."""
+        from app.database import SportsEvent, SportsLeague
+        _other, _a, _b, group = self._group()
+        league = SportsLeague(tsdb_id=9200, name='Pretend League', sport='Pretend Ball')
+        db.session.add(league)
+        db.session.flush()
+        event = SportsEvent(tsdb_id=9201, league_id=league.id, name='A vs B', start_at=datetime.utcnow(),
+                            local_date=datetime.utcnow().date())
+        db.session.add(event)
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        session.event_id = event.id
+        body = self.client.get(f'/api/iptv-output/plays/{session.id}/move-options').get_json()
+        self.assertTrue(body['success'], body)
+        self.assertEqual(body['game']['name'], 'A vs B')
+        self.assertEqual(body['keep_default'], 'game')
 
     def test_a_single_channel_says_there_is_nowhere_to_go(self):
         from app.database import Channel

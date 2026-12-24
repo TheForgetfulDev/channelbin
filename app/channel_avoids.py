@@ -74,6 +74,14 @@ KEEP_LAST = 'last'          # a -100 score adjustment on each chosen copy
 KEEP_HIDE = 'hide'          # each chosen copy hidden by hand, plus an AVOID_ALL answer
 KEEPS = (KEEP_PLAY,) + AVOID_SCOPES + (KEEP_LAST, KEEP_HIDE)
 
+
+def default_keep(game: bool) -> str:
+    """The "Keep it off" answer a live play's Move starts on, on the website and a TV alike:
+    this game when the play has one, since a person flipping between channels would otherwise
+    come straight back to the same bad one (dev/changelog/2296); just this play when it has none,
+    the only answer that keeps nothing without a game. Every answer stays offered."""
+    return AVOID_GAME if game else KEEP_PLAY
+
 SOURCE_REMOVE = 'remove'
 SOURCE_MOVE = 'move'
 SOURCE_HISTORY = 'history'  # a finished play in the IPTV output's history (dev/changelog/2018)

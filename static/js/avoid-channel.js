@@ -37,7 +37,10 @@ function openAvoidDialog(ctx) {
     : past ? [...(game ? gameScopes : []), 'last', 'hide'] : [...gameScopes, 'last', 'hide'];
   const accounts = [];
   streams.forEach((s) => s.copies.forEach((cp) => { if (!accounts.some((a) => a.id === cp.account.id)) accounts.push(cp.account); }));
-  const st = { reason: '', scope: scopes[0], reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
+  // A live play starts on the server's keep_default (this game when it has one,
+  // dev/changelog/2296); every other answer stays in the list.
+  const startScope = scopes.includes(ctx.keepDefault) ? ctx.keepDefault : scopes[0];
+  const st = { reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
   const one = game ? game.one : 'game';
   const what = many ? counted(streams.length, 'channel') : `"${first.name}"`;
   const thisGame = !play ? ` It also stops counting for ${game.name}.` : '';
@@ -219,7 +222,7 @@ async function moveOffPlay({ id, client, name }) {
     let asked = false;
     const modal = openAvoidDialog({
       mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, client, playName: name,
-      playAccount: opts.play_account,
+      playAccount: opts.play_account, keepDefault: opts.keep_default,
       send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
         { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
         .then((r) => {

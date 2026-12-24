@@ -19,8 +19,10 @@ log = logging.getLogger(__name__)
 def options(session) -> tuple:
     """What the stop-using dialog needs to move `session` (static/js/avoid-channel.js): the
     play's game, if it plays one, the channel it is on as a provider stream with every
-    account's copy, the play's account, and the reasons it offers. `session` is None for a play
-    no longer held."""
+    account's copy, the play's account, the reasons it offers, and the "Keep it off" answer it
+    starts on (`keep_default`, channel_avoids.default_keep(), dev/changelog/2296), and the
+    channel it is opened on (`channel_id`). `session` is
+    None for a play no longer held."""
     from . import channel_avoids
     from .database import SportsEvent
     if session is None or not session.live:
@@ -36,7 +38,11 @@ def options(session) -> tuple:
     return {'game': channel_avoids.game_context(event) if event is not None else None,
             'streams': streams,
             'play_account': {'id': session.account_id, 'name': account.name if account else ''},
-            'reasons': channel_avoids.reason_options(event is not None)}, 200
+            'reasons': channel_avoids.reason_options(event is not None),
+            'keep_default': channel_avoids.default_keep(event is not None),
+            # The channel the dialog is opened on, for move's `channel_id`: a play that moved by
+            # itself meanwhile is then not moved off a channel nobody judged.
+            'channel_id': session.channel_id}, 200
 
 
 def kept_said(kept) -> str:

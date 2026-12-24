@@ -1,6 +1,7 @@
 """Watching now's "Move to another channel" in the browser (static/js/play-move.js), driven in
 jsdom by tests/support/play_move.mjs: it opens the stop-using dialog (avoid-channel.js), which
-waits for a reason and starts on Just this play, posts the answer once to the play's own address
+waits for a reason and starts on the server's keep_default (This game for a play with a game,
+Just this play without one, dev/changelog/2296), posts the answer once to the play's own address
 with the channel it was opened on, and shows the server's sentence. dev/changelog/1675, 1889.
 
 The dialog stays open with the error when the server could not keep the answer, and closes when
@@ -44,6 +45,12 @@ class PlayMoveScriptTests(unittest.TestCase):
         self.assertEqual(shown['note'], 'Pick a reason first.')
         self.assertIn('Pick a reason', shown['what'])
         self.assertEqual(shown['confirm'], 'Move')
+
+    def test_a_play_with_a_game_starts_on_this_game_and_still_offers_just_this_play(self):
+        game = self.obs['game']
+        self.assertEqual(game['shown']['keep'], 'game')
+        self.assertEqual(game['shown']['keeps'][:2], ['play', 'game'])
+        self.assertEqual(game['posts'][0]['body']['keep'], 'game')
 
     def test_cancel_posts_nothing(self):
         self.assertEqual(self.obs['cancelled']['posts'], [])

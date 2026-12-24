@@ -252,8 +252,8 @@ def play_move_options(play_id):
     body, status = play_moves.options(session)
     if status == 200 and not g.device.login.full_refusals:
         # Which account a play is on and where its copies are is the owner's to see, as a
-        # refusal's whole sentence is.
-        body = {'game': body['game'], 'reasons': body['reasons']}
+        # refusal's whole sentence is. The channel's id names neither, and move needs it.
+        body = {key: body[key] for key in ('game', 'reasons', 'keep_default', 'channel_id')}
     return jsonify(body), status
 
 
