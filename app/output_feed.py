@@ -283,6 +283,19 @@ SLOW_SAMPLE_SECONDS = 2.0
 READINGS_KEPT = 300
 #: The stretch play_readings() calls "now".
 READINGS_RECENT_SECONDS = 30.0
+#: A paired TV's own readings kept per play: one every 10 seconds, so the same ten minutes.
+PLAYER_READINGS_KEPT = 60
+
+
+PLAY_ID_REUSED = 'That play id was already used. Make a new one for each play.'
+
+
+class PlayDevice(NamedTuple):
+    """The paired TV a tune-in is for (start_session(device=...)): its player_devices row id,
+    its name, and the play id its app made up."""
+    id: int
+    name: str
+    play_id: str
 #: A sample of what a play sends its player (start_sample()): how long it may run, how many
 #: bytes it may hold, and how long a finished one is kept for its download. Bounded because it
 #: is a file in the temp folder, written by the play's own reader.
@@ -1073,6 +1086,21 @@ def feed_login_for(fcfg: dict, username, password) -> Optional[FeedLogin]:
     return _feed_login_of(row, counts)
 
 
+def feed_login_by_id(fcfg: dict, login_id) -> Optional[FeedLogin]:
+    """The login a paired TV belongs to (app/player_api.py), or None for every cause
+    feed_login_for() answers None for: the output off, no such login, a login turned off. The TV
+    proved who it is with its own token, so no password is compared here."""
+    if not is_enabled(fcfg) or login_id is None:
+        return None
+    from . import db
+    from .database import OutputFeedLogin
+    counts = _login_generation()   # before the row, as feed_login_for() reads it
+    row = db.session.get(OutputFeedLogin, login_id)
+    if row is None or not row.enabled:
+        return None
+    return _feed_login_of(row, counts)
+
+
 def has_login() -> bool:
     """Whether there is any login at all, on or off: the output cannot be turned on with none,
     and its page is "not set up yet" until there is one (dev/changelog/1781)."""
@@ -1119,6 +1147,12 @@ _tuning_public: contextvars.ContextVar = contextvars.ContextVar('output_feed_tun
                                                                default=False)
 
 
+#: And the TV it is for, when a ChannelBin TV app asked (PlayDevice), set by start_session for
+#: the same duration.
+_tuning_device: contextvars.ContextVar = contextvars.ContextVar('output_feed_tuning_device',
+                                                               default=None)
+
+
 def _tuning_log_name() -> Optional[str]:
     login = _tuning_login.get()
     return login.log_name if login is not None else None
@@ -1146,10 +1180,11 @@ def _on_login(name: Optional[str]) -> str:
 
 
 def _tuning_always_relayed() -> bool:
-    """Whether the tune-in on this thread is relayed in every mode: one on the public port, or
-    on a login not sent straight to the provider (relays_for)."""
+    """Whether the tune-in on this thread is relayed in every mode: one on the public port, one
+    on a login not sent straight to the provider (relays_for), or a paired TV's (PlayDevice)."""
     login = _tuning_login.get()
-    return _tuning_public.get() or (login is not None and not login.provider_direct)
+    return (_tuning_public.get() or _tuning_device.get() is not None
+            or (login is not None and not login.provider_direct))
 
 
 #: The lowest and highest value each numeric setting takes. A number outside is moved to the
@@ -2243,27 +2278,46 @@ def _xmltv_time(dt: datetime) -> str:
     return dt.strftime('%Y%m%d%H%M%S') + ' +0000'
 
 
-def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Optional[frozenset] = None):
-    """xmltv.php, streamed as it is built: the served rows as <channel> elements and their
-    listings as <programme> elements, from ONE query over EPGEntry for the listings
-    channels in the configured window. A channel that fills several feed rows (itself and a
-    group) has its programs written under each feed id. The element is spelled `programme`
-    because it is the wire format's identifier; everything ChannelBin names is `program`.
-    `accounts` is the asking login's own account list (FeedLogin.accounts), which a sports
-    channel's games are told from in place of the output's."""
+class GuideProgram(NamedTuple):
+    """One program on one feed row, as the output's guide says it (guide_programs())."""
+    feed_id: int
+    start: datetime
+    stop: datetime
+    title: str
+    sub_title: str = ''
+    description: str = ''
+    category: str = ''
+    rating: str = ''
+
+
+def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Optional[frozenset] = None,
+                   window: Optional[tuple] = None):
+    """Every program the output's guide holds for `rows`, as GuideProgram: the ONE answer
+    xmltv.php and the player API's guide and now-and-next are written from
+    (app/player_api.py, dev/changelog/2292). The rows' listings come from one query over
+    EPGEntry in the configured window; a channel that fills several feed rows (itself and a
+    group) has its programs under each feed id. Then ChannelBin's own channels: a sports
+    channel's games and the fillers between them, an Up next channel's blocks, a
+    picture-in-picture channel's. `accounts` is the asking login's own account list
+    (FeedLogin.accounts), which a sports channel's games are told from in place of the output's.
+    `window` is (start, end) inside the configured window: only programs that overlap it."""
     from . import db
     from .database import EPGEntry
 
     fcfg = feed_config(cfg)
     now = now or datetime.utcnow()
     days = guide_days(fcfg)
-    yield '<?xml version="1.0" encoding="UTF-8"?>\n'
-    yield '<!DOCTYPE tv SYSTEM "xmltv.dtd">\n'
-    yield '<tv generator-info-name="ChannelBin">\n'
+    first, last = now, now + timedelta(days=days)
+    if window is not None:
+        first, last = max(first, window[0]), min(last, window[1])
+        if first >= last:
+            return
+
+    def inside(start, stop) -> bool:
+        return window is None or (stop > first and start < last)
+
     feed_ids_by_channel: dict = {}
     for row in rows:
-        yield (f'  <channel id="{row.feed_id}"><display-name>{xml_escape(row.sent_name)}'
-               f'</display-name></channel>\n')
         if row.listings_provider_channel_id is not None:
             feed_ids_by_channel.setdefault(row.listings_provider_channel_id, []).append(row.feed_id)
     if feed_ids_by_channel:
@@ -2271,23 +2325,14 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
                               EPGEntry.description, EPGEntry.category, EPGEntry.rating,
                               EPGEntry.start_time, EPGEntry.stop_time)
              .filter(EPGEntry.provider_channel_id.in_(list(feed_ids_by_channel)),
-                     EPGEntry.stop_time > now,
-                     EPGEntry.start_time < now + timedelta(days=days))
+                     EPGEntry.stop_time > first,
+                     EPGEntry.start_time < last)
              .order_by(EPGEntry.provider_channel_id, EPGEntry.start_time))
         for (channel_id, title, sub_title, description, category, rating,
              start, stop) in q.yield_per(500):
-            body = f'<title>{xml_escape(title or "")}</title>'
-            if sub_title:
-                body += f'<sub-title>{xml_escape(sub_title)}</sub-title>'
-            if description:
-                body += f'<desc>{xml_escape(description)}</desc>'
-            if category:
-                body += f'<category>{xml_escape(category)}</category>'
-            if rating:
-                body += f'<rating><value>{xml_escape(rating)}</value></rating>'
             for feed_id in feed_ids_by_channel[channel_id]:
-                yield (f'  <programme start="{_xmltv_time(start)}" stop="{_xmltv_time(stop)}" '
-                       f'channel="{feed_id}">{body}</programme>\n')
+                yield GuideProgram(feed_id, start, stop, title or '', sub_title or '',
+                                   description or '', category or '', rating or '')
     sports = [row.row for row in rows if row.kind == KIND_SPORTS]
     if sports:
         from . import sports_feed
@@ -2296,23 +2341,20 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
         programs = sports_feed.guide_programs(sports, now, days, blocked=blocked_account_ids_now(),
                                               allowed=play_accounts(fcfg, accounts))
         for program in programs:
-            yield (f'  <programme start="{_xmltv_time(program.start)}" '
-                   f'stop="{_xmltv_time(program.stop)}" '
-                   f'channel="{feed_id_for_sports(program.row_id)}">'
-                   f'<title>{xml_escape(program.title)}</title>'
-                   f'<desc>{xml_escape(program.description)}</desc>'
-                   f'<category>{xml_escape(program.category)}</category></programme>\n')
+            if inside(program.start, program.stop):
+                yield GuideProgram(feed_id_for_sports(program.row_id), program.start, program.stop,
+                                   program.title, '', program.description, program.category)
         # Between games the guide names the next one instead of leaving the player to show
         # "No information" (dev/changelog/1621). No category: it is not a game.
         for filler in sports_feed.guide_fillers(sports, programs, now, days, get_display_tz(), is_24h()):
-            yield (f'  <programme start="{_xmltv_time(filler.start)}" '
-                   f'stop="{_xmltv_time(filler.stop)}" '
-                   f'channel="{feed_id_for_sports(filler.row_id)}">'
-                   f'<title>{xml_escape(filler.title)}</title>'
-                   f'<desc>{xml_escape(filler.description)}</desc></programme>\n')
+            if inside(filler.start, filler.stop):
+                yield GuideProgram(feed_id_for_sports(filler.row_id), filler.start, filler.stop,
+                                   filler.title, '', filler.description)
     for row in rows:
         if row.kind == KIND_UP_NEXT:
-            yield from _up_next_programs(row, now, days)
+            for program in _up_next_programs(row, now, days):
+                if inside(program.start, program.stop):
+                    yield program
     pips = [row for row in rows if row.kind == KIND_PIP]
     if pips:
         from . import pip_channels
@@ -2320,9 +2362,32 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
         for row in pips:
             for start, stop, title, desc in pip_channels.guide_blocks(row.row, described, now, days,
                                                                       UP_NEXT_BLOCK):
-                yield (f'  <programme start="{_xmltv_time(start)}" stop="{_xmltv_time(stop)}" '
-                       f'channel="{row.feed_id}"><title>{xml_escape(title)}</title>'
-                       f'<desc>{xml_escape(desc)}</desc></programme>\n')
+                if inside(start, stop):
+                    yield GuideProgram(row.feed_id, start, stop, title, '', desc)
+
+
+def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Optional[frozenset] = None):
+    """xmltv.php, streamed as it is built: the served rows as <channel> elements and their
+    programs (guide_programs()) as <programme> elements. The element is spelled `programme`
+    because it is the wire format's identifier; everything ChannelBin names is `program`."""
+    yield '<?xml version="1.0" encoding="UTF-8"?>\n'
+    yield '<!DOCTYPE tv SYSTEM "xmltv.dtd">\n'
+    yield '<tv generator-info-name="ChannelBin">\n'
+    for row in rows:
+        yield (f'  <channel id="{row.feed_id}"><display-name>{xml_escape(row.sent_name)}'
+               f'</display-name></channel>\n')
+    for program in guide_programs(rows, cfg, now, accounts):
+        body = f'<title>{xml_escape(program.title)}</title>'
+        if program.sub_title:
+            body += f'<sub-title>{xml_escape(program.sub_title)}</sub-title>'
+        if program.description:
+            body += f'<desc>{xml_escape(program.description)}</desc>'
+        if program.category:
+            body += f'<category>{xml_escape(program.category)}</category>'
+        if program.rating:
+            body += f'<rating><value>{xml_escape(program.rating)}</value></rating>'
+        yield (f'  <programme start="{_xmltv_time(program.start)}" stop="{_xmltv_time(program.stop)}" '
+               f'channel="{program.feed_id}">{body}</programme>\n')
     yield '</tv>\n'
 
 
@@ -2331,22 +2396,19 @@ UP_NEXT_BLOCK = timedelta(hours=2)
 
 
 def _up_next_programs(row, now: datetime, days: int):
-    """An Up next channel's <programme> lines: blocks of UP_NEXT_BLOCK on the clock's even hours
-    across the window, each naming what the channel shows. No query."""
+    """An Up next channel's programs: blocks of UP_NEXT_BLOCK on the clock's even hours across
+    the window, each naming what the channel shows. No query."""
     ch = row.row
     what = ('the coming games in every league you follow' if ch.everything
             else f'the coming {ch.league.name} games')
-    desc = xml_escape(f'ChannelBin\'s own picture of {what}, with when and where each is on: a new page '
-                      'every 10 seconds. Schedule from TheSportsDB.')
-    title = xml_escape(row.name)
+    desc = (f'ChannelBin\'s own picture of {what}, with when and where each is on: a new page '
+            'every 10 seconds. Schedule from TheSportsDB.')
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= timedelta(hours=start.hour % 2)
     end = now + timedelta(days=days)
     while start < end:
         stop = start + UP_NEXT_BLOCK
-        yield (f'  <programme start="{_xmltv_time(start)}" stop="{_xmltv_time(stop)}" '
-               f'channel="{row.feed_id}"><title>{title}</title><desc>{desc}</desc>'
-               f'<category>Sports</category></programme>\n')
+        yield GuideProgram(row.feed_id, start, stop, row.name, '', desc, 'Sports')
         start = stop
 
 
@@ -2434,6 +2496,10 @@ def forget_answers() -> None:
     with _answers_lock:
         _answers.clear()
         _answers_generation += 1
+    # A paired TV with its event stream open reads its channel list's version again
+    # (dev/changelog/2292): a put_nowait per stream, and nothing with no TV on.
+    from . import player_api
+    player_api.catalog_may_have_changed()
 
 
 def login_key(login: FeedLogin) -> tuple:
@@ -3492,6 +3558,16 @@ class RelaySession:
     # in place of the output's list (play_accounts); None is the output's list, read afresh at
     # each ask. Set when the play is built, and moved only by set_login_accounts().
     login_accounts: Optional['LoginAccounts'] = None
+    # The paired TV the play is on (app/player_api.py, dev/changelog/2292): its player_devices
+    # row id, its name as it was, and the id the TV's app made up for this play, which every
+    # request the TV makes about the play names. None and '' for any other play. Never read as
+    # the login (two TVs may share one) or as `player`, which is an address.
+    device_id: Optional[int] = None
+    device_name: str = ''
+    play_id: str = ''
+    # What the TV said it is drawing, newest last: (monotonic it arrived, the reading as the TV
+    # sent it, checked by player_api.clean_reading()). Shown, and nothing acts on one.
+    player_readings: deque = field(default_factory=lambda: deque(maxlen=PLAYER_READINGS_KEPT), repr=False)
     last_recheck_mono: float = 0.0
     _reserve_short_logged: bool = False
     _finishing: bool = False
@@ -3543,10 +3619,12 @@ class RelaySession:
 
     @property
     def always_relayed(self) -> bool:
-        """On the public port, or on a login not sent straight to the provider: relayed in every
+        """On the public port, on a login not sent straight to the provider, or on a paired TV
+        (whose app could not follow a redirect and be told about its play): relayed in every
         mode, so never handled as a redirected play (relays_for, dev/changelog/1760, 1761,
-        1781)."""
-        return self.public or (self.feed_login_id is not None and not self.provider_direct)
+        1781, 2292)."""
+        return (self.public or self.device_id is not None
+                or (self.feed_login_id is not None and not self.provider_direct))
 
     @property
     def own_picture(self) -> bool:
@@ -3589,6 +3667,7 @@ class RelaySession:
         return {
             'session_id': self.id, 'feed_id': self.feed_id, 'label': self.label,
             'client': self.client, 'feed_login': self.feed_login,
+            'device_id': self.device_id, 'device_name': self.device_name, 'play_id': self.play_id,
             'group_id': self.group_id, 'channel_id': self.channel_id,
             'event_id': self.event_id,
             'channel_name': self.channel_name, 'account_id': self.account_id,
@@ -3737,6 +3816,27 @@ def get_session(session_id: str) -> Optional[RelaySession]:
         return _sessions.get(session_id)
 
 
+def device_plays(device_id: int, play_id: Optional[str] = None) -> list:
+    """The plays a paired TV started that are still known here, live ones and the last few
+    ended, oldest first; only the one its app calls `play_id` when given. From memory, under
+    the lock: the TV's event stream asks twice a second (app/player_api.py)."""
+    with _lock:
+        found = [s for s in _sessions.values() if s.device_id == device_id
+                 and (play_id is None or s.play_id == play_id)]
+    return sorted(found, key=lambda s: s.started_mono)
+
+
+def stop_device(device_id: int, reason: str = REASON_STOPPED, detail: str = '') -> int:
+    """End every live play of one paired TV: it was removed, or the player API was turned off."""
+    return sum(1 for s in device_plays(device_id) if s.live and _finish(s, reason, detail))
+
+
+def note_player_reading(session: RelaySession, reading: dict) -> None:
+    """Keep one reading a paired TV sent about its play (RelaySession.player_readings)."""
+    with _lock:
+        session.player_readings.append((time.monotonic(), reading))
+
+
 def seat_sessions(holder_ids) -> dict:
     """{'viewer' seat holder id: its play} for the ones still known, a picture-in-picture
     picture's own session included, which get_session() never lists: the account page names
@@ -3775,7 +3875,7 @@ def _refuse(feed_id: int, label: str, message: str, status: int, source_tail: st
 
 def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
                   player: str = '', login: Optional[FeedLogin] = None,
-                  public: bool = False) -> RelaySession:
+                  public: bool = False, device: Optional[PlayDevice] = None) -> RelaySession:
     """Start relaying `feed_id` to one IPTV player. Raises FeedRefused with a user-facing message:
     404 for an id the feed does not serve, 503 at the viewer cap or the login's own stream
     limit, 409 when nothing is playable (a blocked account, the allowlist, the connection
@@ -3783,14 +3883,16 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
     is registered and reaped. `preview` is a browser preview's play (RelaySession.preview), in
     every mode. `player` is RelaySession.player: the address when it names one IPTV player,
     else ''. `login` is the login the player came in on, None for a browser preview. `public`
-    is RelaySession.public.
+    is RelaySession.public. `device` is the paired TV the play is for (PlayDevice), which is
+    relayed in every mode.
     """
     room = _LoginRoom(login) if login is not None else None
     token = _tuning_login.set(login)
     public_token = _tuning_public.set(public)
+    device_token = _tuning_device.set(device)
     try:
         session = _start_session(feed_id, client, cfg, preview, player, login, room)
-        gone = rechosen = outside = False
+        gone = rechosen = outside = reused = False
         # The output's list as it is now, read before the lock, for a login whose accounts were
         # set back to it while this play was starting (_LoginRoom.accounts_moved_locked).
         allowed = allowed_account_ids(feed_config(cfg)) if room is not None else None
@@ -3801,6 +3903,13 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
                 session.player = player
             if public:
                 session.public = True
+            if device is not None:
+                # Under the lock that stamps it, so two tune-ins naming one play id in the same
+                # instant cannot both keep it.
+                reused = any(s.device_id == device.id and s.play_id == device.play_id
+                             for s in _sessions.values() if s is not session)
+                session.device_id, session.device_name = device.id, device.name
+                session.play_id = '' if reused else device.play_id
             if room is not None:
                 if session.feed_login_id is None:
                     session.feed_login_id, session.feed_login = login.feed_login_id, login.username
@@ -3811,6 +3920,9 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
                 gone = not room.still_good_locked()
                 rechosen = not gone and not room.lineup_still_offers_locked(feed_id)
                 outside = not gone and not rechosen and room.accounts_moved_locked(session, allowed)
+        if reused:
+            _finish(session, REASON_STOPPED, 'Its TV named a play id it had already used.')
+            raise FeedRefused(PLAY_ID_REUSED, 409)
         if gone:
             # The login was turned off, changed or deleted while this play was starting.
             _finish(session, REASON_LOGIN_OFF)
@@ -3831,6 +3943,7 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
             room.release()
         _tuning_login.reset(token)
         _tuning_public.reset(public_token)
+        _tuning_device.reset(device_token)
     return session
 
 
@@ -4809,12 +4922,23 @@ def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
                   'bytes_released_early': ring.released_early, 'reserve_seconds': ring.reserve}
         bytes_in, bytes_sent = session.bytes_in, session.bytes_sent
     return {
+        'player': player_readings(session, now),
         'recent': _arrival(looks, now - READINGS_RECENT_SECONDS),
         'last_10_minutes': _arrival(looks, None),
         'ffmpeg_streams': [mask_creds_in_text(line) for line in read_capture_stream_lines(path)],
         'ffmpeg_progress': mask_creds_in_text(read_capture_progress_line(path)),
         'ffmpeg_messages': read_capture_messages(path),
         'bytes_in': bytes_in, 'bytes_sent': bytes_sent, 'buffer': buffer}
+
+
+def player_readings(session: RelaySession, now: Optional[float] = None) -> list:
+    """What `session`'s paired TV says it is drawing, oldest first, each with how long ago it
+    arrived; [] for a play on any other player (dev/changelog/2292). From memory alone, so a
+    list of plays may ask it per row."""
+    now = time.monotonic() if now is None else now
+    with _lock:
+        from_tv = list(session.player_readings)
+    return [{'seconds_ago': round(max(0.0, now - at), 1), **reading} for at, reading in from_tv]
 
 
 def live_play_facts(now: Optional[float] = None) -> list:
@@ -4831,6 +4955,7 @@ def live_play_facts(now: Optional[float] = None) -> list:
         sample = samples[s.id]
         out.append({
             'session_id': s.id, 'login': s.feed_login or None, 'client': s.client,
+            'device_id': s.device_id, 'device': s.device_name or None,
             'label': s.label, 'feed_id': s.feed_id, 'state': s.state,
             'channel_id': s.channel_id, 'channel_name': s.channel_name,
             'account_id': s.account_id, 'started_at': iso_or_none(s.started_at),

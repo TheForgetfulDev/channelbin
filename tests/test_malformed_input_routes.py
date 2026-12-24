@@ -175,11 +175,15 @@ class OutOfRangeNumberBodyTests(_ClientCase):
 
     def test_every_route_that_changes_something_refuses_it_before_the_view_runs(self):
         from app.routes.ai_mcp import mcp_bp
+        from app.routes.player_api import player_api_bp
+        # The player API's token gate answers first, by design, so this sweep's request with
+        # no token never reaches the check: tests/test_player_api.py sends one with a token.
+        own_gate_first = {mcp_bp.name, player_api_bp.name}
         offenders = []
         swept = 0
         for rule in self.t.app.url_map.iter_rules():
             methods = (rule.methods or set()) & {'POST', 'PUT', 'PATCH', 'DELETE'}
-            if not methods or rule.endpoint.split('.')[0] == mcp_bp.name:
+            if not methods or rule.endpoint.split('.')[0] in own_gate_first:
                 continue
             values = {a: (1 if type(c).__name__ == 'IntegerConverter' else 'x')
                       for a, c in rule._converters.items()}

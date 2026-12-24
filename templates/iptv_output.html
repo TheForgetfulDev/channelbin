@@ -127,6 +127,31 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   </section>
   {%- endset %}{% set _ = cards.update({'logins': card}) %}
   {%- set card %}
+  <section class="card band-list" id="of-tvs" data-section="tvs" data-on="{{ '1' if tv_api_on else '' }}" data-logins="{{ tv_logins | tojson | forceescape }}" data-name-max="{{ tv_name_max }}">
+    <div class="card-head"><h2>{{ icon_tile('channel', 'blue') }}TVs{% if tvs %} <span class="cnt">{{ tvs | length }}</span>{% endif %}</h2>
+      <div class="card-head-actions">{% if tv_api_on and logins %}<button class="btn btn-sm" data-act="tv-add">{{ icon('add') }}Add a TV</button>{% endif %}{{ switch('tv-api', 'on', tv_api_on, 'Let ChannelBin TV apps connect', tip='Whether a TV running the ChannelBin TV app may connect, on your home network.\nOff, every paired TV is refused and stays paired.') }}</div></div>
+    {%- if not tv_api_on %}
+    <p class="card-note side-empty">The ChannelBin TV app talks with ChannelBin both ways: it is told why a play stopped or moved, and can move off a channel from the remote. Turn this on to pair a TV.{% if tvs %} {{ tvs | length }} paired TV{{ '' if tvs | length == 1 else 's' }} cannot connect while it is off.{% endif %}</p>
+    {%- elif not is_on %}
+    <p class="card-note side-empty">A TV can connect once the IPTV output is on: it plays the output's channels.</p>
+    {%- endif %}
+    {%- for t in tvs %}
+    <div class="band-row side-row{{ ' of-off' if not (tv_api_on and t.login_on) else '' }}" data-tv="{{ t.id }}" data-name="{{ t.name }}" data-playing="{{ t.playing }}">
+      <div class="row-lead">{{ logo_tile('', t.initials, 'sm') }}</div>
+      <div class="row-main"><div class="row-name">{{ t.name }}</div><div class="row-sub">{{ t.login }}{% if not t.login_on %} (login off){% endif %} · {% if t.playing %}playing · {% endif %}{{ t.seen }}{% if t.app_version %} · app {{ t.app_version }}{% endif %}</div></div>
+      <div class="row-acts"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ t.name }}">{{ icon('more') }}</button>
+        <div class="menu pop-left">
+          <button class="menu-item" data-act="tv-rename">Rename</button>
+          <button class="menu-item danger" data-act="tv-remove">Remove</button>
+        </div></span></div>
+    </div>
+    {%- else %}
+    {%- if tv_api_on and is_on %}<p class="card-note side-empty">No TV is paired yet. Open the ChannelBin TV app on a TV, type this server's address into it, then choose Add a TV here and type the code it shows.</p>{% endif %}
+    {%- endfor %}
+    {%- if tv_api_on %}<div class="card-foot"><span>A TV watches as its login: the login's channels, accounts and stream limit</span></div>{% endif %}
+  </section>
+  {%- endset %}{% set _ = cards.update({'tvs': card}) %}
+  {%- set card %}
   <section class="card band-list{{ ' of-inert' if dormant else '' }}" id="of-accounts" data-section="accounts"{{ ' inert' if dormant else '' }}>
     <div class="card-head"><h2>{{ icon_tile('nav-accounts', 'amber') }}Accounts it plays from</h2></div>
     <p class="card-note side-note">{% if redirects_some %}A play sent straight to your provider is one a recording cannot take back, so leave some connections alone for players.{% else %}Switch one off to keep the output away from it.{% endif %}</p>

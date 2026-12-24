@@ -5136,6 +5136,28 @@ class OutputArrangementState(db.Model):
     category_sort_dir = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
 
 
+class PlayerDevice(db.Model):
+    """One TV paired with ChannelBin through the player API (app/player_api.py,
+    dev/changelog/2292): a ChannelBin TV app that proved itself with a pairing code. It belongs
+    to an IPTV output login, which holds everything it may watch; this row adds only who it is.
+    The token itself is handed to the TV once and never stored: `token_hash` is its SHA-256.
+    Written only by app/player_api.py."""
+    __tablename__ = 'player_devices'
+    # AUTOINCREMENT: an id is never reused, so a play kept in memory for a removed TV can never
+    # be read as a later TV's (RelaySession.device_id).
+    __table_args__ = ({'sqlite_autoincrement': True},)
+    id           = db.Column(db.Integer, primary_key=True)
+    name         = db.Column(db.String(100), nullable=False)
+    token_hash   = db.Column(db.String(64), nullable=False, unique=True)
+    login_id     = db.Column(db.Integer, db.ForeignKey('output_feed_logins.id'), nullable=False, index=True)
+    paired_at    = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # When it last asked for anything, written at most once a minute (player_api.note_seen()),
+    # the address it asked from and the app version it said it is.
+    last_seen_at = db.Column(db.DateTime)
+    last_address = db.Column(db.String(64))
+    app_version  = db.Column(db.String(40))
+
+
 class OutputLoginCategory(db.Model):
     """What one IPTV output login has of its own for one category (DESIGN-output-feed.md 16.6):
     its name, and its whole order inside the category as a JSON list of OutputItem ids. NULL

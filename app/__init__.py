@@ -178,12 +178,20 @@ def create_app(config_overrides=None, start_scheduler=True):
     # this is read once here, at app build time.
     app.config['SESSION_COOKIE_SECURE'] = bool(auth_cfg.get('cookie_secure'))
     csrf.init_app(app)
-    # The one CSRF exemption (CLAUDE.md, CSRF). The MCP route never reads the session cookie -
+    # The first of two CSRF exemptions (CLAUDE.md, CSRF). The MCP route never reads the session cookie -
     # its only credential is a bearer key in a header, which another site's page cannot attach
     # without a CORS preflight the route never grants - so a token check there guards nothing
     # and would refuse every AI app (app/routes/ai_mcp.py, dev/changelog/1811).
     from .routes.ai_mcp import mcp_bp
     csrf.exempt(mcp_bp)
+    # The second: the player API, for the same reason. A TV's only credential is its device
+    # token in a header, and no route of it reads the session cookie (app/routes/player_api.py,
+    # dev/changelog/2292).
+    from .routes.player_api import gate as player_api_gate, player_api_bp
+    csrf.exempt(player_api_bp)
+    # Its token gate runs here, ahead of the JSON body check below, so a request with no
+    # token is refused for that whatever its body holds.
+    app.before_request(player_api_gate)
 
     from .json_numbers import number_problem
 
@@ -193,7 +201,7 @@ def create_app(config_overrides=None, start_scheduler=True):
     # once, after the auth gate and the CSRF check have had their say. It runs BEFORE a
     # blueprint's own before_request (the key gates of routes/ha.py and routes/output_feed.py,
     # both GET-only): a blueprint that gains a JSON write route behind its own gate must
-    # check its key first. The MCP route is left alone: JSON-RPC's own handler answers for a
+    # check its key first, as the player API's does above. The MCP route is left alone: JSON-RPC's own handler answers for a
     # body of any shape.
     @app.before_request
     def _refuse_non_object_json():

@@ -614,6 +614,13 @@ _DEFAULTS = {
             # relayed whatever `mode` says. Read per request.
             'public': False,
         },
+        # The player API (app/player_api.py, dev/changelog/2292): what a ChannelBin TV app
+        # talks to. It plays through the IPTV output, so it answers only while that is on too.
+        # Its TVs are rows of player_devices, paired on the IPTV Output page, not settings.
+        # Read per request; off answers 404 to everything.
+        'player_api': {
+            'enabled': False,
+        },
     },
     # The public port: a second listener that answers only the services switched public
     # (integrations.<service>.public), for a reverse proxy to put on the internet while the

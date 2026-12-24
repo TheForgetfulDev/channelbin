@@ -49,7 +49,7 @@ _EMPTY_ACTIONS = frozenset({'get_vod_categories', 'get_vod_streams', 'get_series
 _MAX_ID = MAX_MAGNITUDE
 
 
-def _wrong_login(address: str, username):
+def wrong_login(address: str, username):
     """Count a wrong login against `address`, and log the lockout or the alarm it trips."""
     port = (proxy_trust.PORT_PUBLIC if public_listener.is_public(request)
             else proxy_trust.PORT_WEB)
@@ -92,7 +92,7 @@ def _require_credentials():
     login = output_feed.feed_login_for(fcfg, username, password)
     if login is None:
         if output_feed.is_enabled(fcfg):
-            _wrong_login(address, username)
+            wrong_login(address, username)
         return refused
     # A right login never clears the address's count, as the web login's does: there one
     # password opens the door, here many logins share it, and knowing your own says nothing
@@ -121,7 +121,12 @@ def _forget_kept_answers(response):
     every tool call an AI app made used to run the reconcile and throw away the IPTV output's
     kept answers (dev/docs/BUGS.md 2026-11-29 @ 01:21 PM)."""
     from .ai_mcp import mcp_bp
+    from .player_api import WRITES_ANSWERS, player_api_bp
     if request.blueprint == mcp_bp.name:
+        return response
+    # A TV's readings, its "stopped" and its pairing polls arrive every few seconds and change
+    # nothing a channel list is built from (dev/changelog/2292).
+    if request.blueprint == player_api_bp.name and request.endpoint not in WRITES_ANSWERS:
         return response
     if request.method not in ('GET', 'HEAD', 'OPTIONS') and response.status_code < 400:
         from ..output_arrangement import reconcile_guarded
@@ -189,44 +194,52 @@ def xmltv():
     return Response(body, mimetype='application/xml')
 
 
-@output_feed_bp.route('/logo/<username>/<password>/<int(any_length=True):channel_id>')
-def logo(username, password, channel_id):
-    """One channel's logo for the IPTV player (output_feed.logo_url): the logo cache's copy
-    when there is one, else the provider's logo fetched for this request through the same
-    downloader the cache uses, so it works with the logo cache off (its default) and with the
-    password gate on. The provider's URL never reaches the player (dev/changelog/1618)."""
+def logo_response(login, cfg, channel_id: int):
+    """One channel's logo for a player on `login`: the logo cache's copy when there is one, else
+    the provider's logo fetched for this request through the same downloader the cache uses, so
+    it works with the logo cache off (its default) and with the password gate on. The provider's
+    URL never reaches the player (dev/changelog/1618). Shared with the player API's logo route."""
     channel = output_feed.logo_channel(channel_id)
     # A channel outside the login's lineup answers as one the output does not have
     # (dev/changelog/1764).
-    if channel is None or not output_feed.logo_in_lineup(g.feed_login, channel_id):
+    if channel is None or not output_feed.logo_in_lineup(login, channel_id):
         return jsonify({'error': 'No such channel on the IPTV output'}), 404
-    got = serve_logo(channel, g.cfg, 'IPTV output')
+    got = serve_logo(channel, cfg, 'IPTV output')
     if isinstance(got, str):
         return jsonify({'error': got}), 404
     return got
 
 
-@output_feed_bp.route('/logo/<username>/<password>/sports/<name>')
-def sports_logo(username, password, name):
-    """A sports channel's icon for the IPTV player (output_feed.logo_url): a team's or league's
+def sports_logo_response(cfg, name: str):
+    """A sports channel's icon for a player (output_feed.logo_url): a team's or league's
     badge, downloaded from TheSportsDB by the image worker, by its stored name. Nothing is fetched
     here. The name is a hash of the badge's address, so the bytes behind one name never change
     and a player may keep them; a badge whose file has gone gets ChannelBin's own icon, kept by
     nobody, until the worker downloads it again (dev/changelog/1857). Any login may have any
     badge: they are TheSportsDB's public pictures and already on disk, and only a badge, never a
-    recording's poster, is served."""
+    recording's poster, is served. Shared with the player API's logo route."""
     from ..sports_images import badge_file
     from ..storage_dirs import SPORTS_IMAGES, image_dir
-    path = badge_file(g.cfg, name)
+    path = badge_file(cfg, name)
     if path is None:
         return jsonify({'error': 'No such icon on the IPTV output'}), 404
     if path:
-        resp = send_from_directory(image_dir(g.cfg, SPORTS_IMAGES), name, max_age=LOGO_MAX_AGE)
+        resp = send_from_directory(image_dir(cfg, SPORTS_IMAGES), name, max_age=LOGO_MAX_AGE)
     else:
         resp = send_from_directory(current_app.static_folder, output_feed.OWN_LOGO_FILE, max_age=0)
         resp.headers['Cache-Control'] = 'no-store'
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     return resp
+
+
+@output_feed_bp.route('/logo/<username>/<password>/<int(any_length=True):channel_id>')
+def logo(username, password, channel_id):
+    return logo_response(g.feed_login, g.cfg, channel_id)
+
+
+@output_feed_bp.route('/logo/<username>/<password>/sports/<name>')
+def sports_logo(username, password, name):
+    return sports_logo_response(g.cfg, name)
 
 
 @output_feed_bp.route('/live/<username>/<password>/<int(any_length=True):feed_id>.ts')

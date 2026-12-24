@@ -24,6 +24,10 @@ _MUTATING = {'POST', 'PUT', 'DELETE', 'PATCH'}
 #: never reads the session cookie (app/routes/ai_mcp.py, dev/changelog/1811). Its own refusals
 #: without that key are tests/test_mcp_server.py's.
 _CSRF_EXEMPT_ENDPOINTS = {'mcp.endpoint'}
+#: And every route of the player API, whose only credential is a paired TV's device token in a
+#: header (app/routes/player_api.py, dev/changelog/2292). Its refusals without one are
+#: tests/test_player_api.py's.
+_CSRF_EXEMPT_BLUEPRINTS = {'player_api'}
 
 
 class CsrfSweepTests(unittest.TestCase):
@@ -62,7 +66,8 @@ class CsrfSweepTests(unittest.TestCase):
         offenders = []
         for rule in self.t.app.url_map.iter_rules():
             methods = (rule.methods or set()) & _MUTATING
-            if not methods or rule.endpoint in _CSRF_EXEMPT_ENDPOINTS:
+            if (not methods or rule.endpoint in _CSRF_EXEMPT_ENDPOINTS
+                    or rule.endpoint.split('.')[0] in _CSRF_EXEMPT_BLUEPRINTS):
                 continue
             path = self._concrete_path(rule)
             method = 'POST' if 'POST' in methods else sorted(methods)[0]
@@ -77,6 +82,7 @@ class CsrfSweepTests(unittest.TestCase):
     def test_every_exempt_endpoint_exists(self):
         endpoints = {rule.endpoint for rule in self.t.app.url_map.iter_rules()}
         self.assertEqual(_CSRF_EXEMPT_ENDPOINTS - endpoints, set())
+        self.assertEqual(_CSRF_EXEMPT_BLUEPRINTS - {e.split('.')[0] for e in endpoints}, set())
 
 
 class CsrfEnvelopeTests(unittest.TestCase):

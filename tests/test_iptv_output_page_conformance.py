@@ -117,13 +117,13 @@ class IptvOutputPageConformanceTests(FeedCase):
         self.assertEqual(html.count('<div class="mtile'), 4)
         self.assertEqual(re.findall(r'<div class="m-k">([^<]+)</div>', html),
                          ['Channels on the output', 'Watching now', 'Plays in 30 days', 'Needs attention'])
-        self.assertEqual(re.findall(r'data-section="(\w+)"', html), ['stats', 'plays', 'watching', 'logins', 'accounts'])
+        self.assertEqual(re.findall(r'data-section="(\w+)"', html), ['stats', 'plays', 'watching', 'logins', 'tvs', 'accounts'])
         self.assertRegex(html, r'data-layout-col="main">\s*<section class="card band-list" id="of-recent-short"')
         # A phone's order with nothing saved: Watching now before Recent plays (design/standard.md 3.4).
         import json
         html = self.render()
         boot = json.loads(html.split('id="of-layout-boot">')[1].split('</script>')[0])
-        self.assertEqual(boot['sections'], ['stats', 'watching', 'plays', 'logins', 'accounts'])
+        self.assertEqual(boot['sections'], ['stats', 'watching', 'plays', 'logins', 'tvs', 'accounts'])
 
     def test_a_card_moved_to_the_other_column_is_drawn_there(self):
         import json

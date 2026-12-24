@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 from flask import current_app, url_for
 
 from . import connection_limits as connlim
-from . import output_feed, pip_channels, pip_engine, proxy_trust, public_listener
+from . import output_feed, pip_channels, pip_engine, player_api, proxy_trust, public_listener
 from . import db
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
@@ -106,9 +106,10 @@ TAB_SETTINGS = 'settings'
 TABS = (TAB_OVERVIEW, TAB_LOGINS, TAB_PIP, TAB_ACTIVITY, TAB_SETTINGS)
 #: The Overview tab's cards, each in its home column on a desktop (design/standard.md 4.4).
 #: In this order on a phone, where Watching now comes before Recent plays (design/standard.md 3.4).
-LAYOUT_COLS = {'stats': 'top', 'watching': 'side', 'plays': 'main', 'logins': 'side', 'accounts': 'side'}
+LAYOUT_COLS = {'stats': 'top', 'watching': 'side', 'plays': 'main', 'logins': 'side', 'tvs': 'side',
+               'accounts': 'side'}
 LAYOUT_NAMES = {'stats': 'Big numbers', 'plays': 'Recent plays', 'watching': 'Watching now',
-                'logins': 'Logins', 'accounts': 'Accounts it plays from'}
+                'logins': 'Logins', 'tvs': 'TVs', 'accounts': 'Accounts it plays from'}
 LAYOUT_PREF_KEY = 'iptv_output_layout'
 #: Which view of the Settings tab is open, kept for this page alone (design/standard.md 4.14).
 SETTINGS_VIEW_PREF = 'iptv_output_settings_view'
@@ -686,6 +687,9 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
         # The stretch open now, when the play is on a channel: its login and host.
         current = legs[-1] if legs and playing and legs[-1].channel_id == s.channel_id else None
         view = {'id': s.id, 'client': s.client, 'login': s.feed_login, 'name': row.name if row else s.label,
+                # A paired TV's name, shown where an IPTV player's address is, and what the TV
+                # says it is drawing (app/player_api.py, dev/changelog/2292).
+                'device': s.device_name, 'tv_line': player_api.readings_line(s) if s.device_id is not None else '',
                 'kind_text': KIND_TEXT[row.kind] if row else '', 'row_url': '',
                 'channel_name': s.channel_name,
                 'channel_url': (url_for('channels.channel_detail', channel_id=s.channel_id)
@@ -1513,6 +1517,11 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'connect': connect,
         'public': public,
         'logins': logins,
+        # The TVs card (app/player_api.py): its switch, and the TVs paired so far.
+        'tv_api_on': player_api.switched_on(cfg),
+        'tv_logins': [{'id': login['id'], 'name': login['name'] or login['username']} for login in logins],
+        'tv_name_max': player_api.NAME_MAX,
+        'tvs': player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24),
         'login_password': output_feed.generated_password(),
         'login_streams': output_feed.MAX_STREAMS_BOUNDS,
         'password_slot': PASSWORD_SLOT,
