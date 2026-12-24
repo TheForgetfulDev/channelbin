@@ -24,7 +24,7 @@ import app.pip_engine as engine
 from app.config import load_config
 from app.database import PIP_SOURCE_CHANNEL
 from app.output_feed import feed_id_for_pip
-from app.proc_utils import build_pip_small_decoder_cmd
+from app.proc_utils import build_pip_small_decoder_cmd, resume_ts_args
 from tests.support.feed_plays import ClipPlayCase, wait_for
 
 GPU_ERROR = '[h264 @ 0x55d0] [error] Failed setup for format vaapi: hwaccel initialisation returned error.'
@@ -54,9 +54,10 @@ class StandIn:
             case.addCleanup(patcher.stop)
 
     def _combiner(self, cfg, device, geometry, *, small_input='pipe:3', gpu_decode=True,
-                  deinterlace=False, matrix='bt709', big_input=''):
+                  deinterlace=False, matrix='bt709', big_input='', resume_at=0.0):
         self.built.append(('combiner', {'gpu_decode': gpu_decode, 'big_input': big_input,
-                                        'matrix': matrix, 'geometry': geometry}))
+                                        'matrix': matrix, 'geometry': geometry,
+                                        'resume_at': resume_at}))
         if 'combiner' in self.failing:
             return _dies(PLAIN_ERROR)
         if 'gpu' in self.failing and gpu_decode and not big_input:
@@ -70,7 +71,9 @@ class StandIn:
         cmd += ['-filter_complex', '[0:v:0]scale=320:180[big];[1:v:0]scale=96:54[small];'
                                    '[big][small]overlay=x=8:y=8[v]',
                 '-map', '[v]', '-map', '0:a:0?', '-c:a', 'copy', '-c:v', 'libx264', '-preset', 'ultrafast',
-                '-tune', 'zerolatency', '-g', '30', '-pix_fmt', 'yuv420p', '-f', 'mpegts', 'pipe:1']
+                '-tune', 'zerolatency', '-g', '30', '-pix_fmt', 'yuv420p']
+        cmd += resume_ts_args(resume_at)
+        cmd += ['-f', 'mpegts', 'pipe:1']
         return cmd
 
     def _decoder(self, cfg, device, geometry, *, gpu_decode=True, deinterlace=False, matrix='bt709'):

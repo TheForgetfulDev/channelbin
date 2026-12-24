@@ -118,7 +118,7 @@ from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
-from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
+from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck, OutputClock,
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
@@ -3370,6 +3370,10 @@ class RelaySession:
     account_id: int
     ring: Ring = field(repr=False)
     idle_timeout: float = 30.0
+    # The latest timestamp sent, which the next source starts from (proc_utils.OutputClock).
+    # Fed by the play's reader; read at a launch, after the last reader was joined or, past the
+    # 5 s a swap waits for it, given up on (the clock takes nothing more from that one).
+    clock: OutputClock = field(default_factory=OutputClock, repr=False)
     max_seconds: float = 12 * 3600
     stall_timeout: float = 30.0
     # watchdog.slow_delivery_*; each adopted ffmpeg gets a fresh SlowDeliveryCheck from them, so
@@ -4621,7 +4625,8 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     # Asked of the member being launched, never carried over from the play's first one: a
     # failover and a game put on from the waiting screen get that channel's own answer.
     session.pace_realtime, _source = resolve_capture_pacing(cfg, member.pace_realtime, 0)
-    cmd = build_relay_cmd(cfg, launch_url, pace_realtime=session.pace_realtime)
+    cmd = build_relay_cmd(cfg, launch_url, pace_realtime=session.pace_realtime,
+                          resume_at=session.clock.resume_at())
     log.info('Viewer %s: launching %s', session.id, mask_creds_in_text(' '.join(cmd)))
     try:
         fd, session.stderr_path = tempfile.mkstemp(prefix='channelbin-relay-', suffix='.stderr')
@@ -4785,6 +4790,7 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             # Before the reader starts, and after the last one was joined (every swap stops and
             # drains the old ffmpeg first), so the mark sits exactly between the two sources.
             session.ring.mark()
+            session.clock.new_source(proc)
             # Started before the lock goes: a reader _finish() or a swap can read is one it
             # can join. Joining one not yet started raises, and a _finish() that raised left
             # the play live and unstoppable (dev/docs/BUGS.md 2026-11-17).
@@ -4809,6 +4815,7 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
             if not chunk:
                 return
             session.ring.append(chunk)
+            session.clock.feed(chunk, proc)
             now = time.monotonic()
             sample = session.sample
             if sample is not None:
@@ -7668,7 +7675,7 @@ def start_waiting(play: Play, client: str, cfg: dict, held: str = None) -> Relay
 
 def _launch_clip(session: RelaySession, path: str, cfg: dict) -> None:
     """Start the ffmpeg that loops `path` into the session's ring. Raises FeedRefused."""
-    cmd = build_screen_play_cmd(cfg, path)
+    cmd = build_screen_play_cmd(cfg, path, resume_at=session.clock.resume_at())
     try:
         fd, session.stderr_path = tempfile.mkstemp(prefix='channelbin-relay-', suffix='.stderr')
         os.close(fd)

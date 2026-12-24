@@ -272,7 +272,132 @@ def reencode_args(segment_seconds: int = 2, gpu_decode: bool = False,
                '-force_key_frames', reencode_keyframes(segment_seconds)])
 
 
-def build_relay_cmd(cfg: dict, url: str, *, pace_realtime: bool = False) -> list:
+#: Where ffmpeg's MPEG-TS muxer puts the first timestamp of what it writes: twice its 0.7 s mux
+#: delay. Measured with ffmpeg 7.1 on the relay's stream copy, a looped clip and an encode.
+MPEGTS_FIRST_TS_SECONDS = 1.4
+#: The gap left between the latest timestamp one source sent and the next source's first. A
+#: source's sound runs on past the last timestamp read (one packet holds several frames of it,
+#: 0.16 s at 128 kbit/s measured), and a short step forward is one every player takes as a
+#: break in the stream; sound that overlaps is played late.
+RESUME_GAP_SECONDS = 0.5
+_PTS_WRAP = 1 << 33
+_TS_PACKET = 188
+
+
+def resume_ts_args(resume_at: float) -> list:
+    """The output options that make an ffmpeg writing MPEG-TS start its timestamps at
+    `resume_at` seconds in place of its own 1.4, for a source that takes over a response
+    another source was filling (OutputClock.resume_at()). Nothing for 0: a play's first source.
+
+    -output_ts_offset is added in the muxer to every PTS, DTS and PCR, so the stream is the same
+    one moved along; the `time=` on ffmpeg's progress line does not move (measured), which is
+    what the delivery checks read."""
+    if resume_at <= 0:
+        return []
+    return ['-output_ts_offset', f'{resume_at - MPEGTS_FIRST_TS_SECONDS:.3f}']
+
+
+class OutputClock:
+    """The latest timestamp in the MPEG-TS a play has been sent, read from the bytes as they
+    pass, so the source that takes over (a move, a failover, a waiting screen, the game after it)
+    can carry on from there (dev/changelog/2298).
+
+    Each ffmpeg starts its own output at 1.4 s. Sent as they are, a second source's timestamps
+    are behind the first's, and a player that reads the stream as one timeline has no use for
+    them: Media3 on the onn played out what it held of the old channel, froze, and gave up after
+    10 seconds, on every move (dev/changelog/2297).
+
+    feed() takes ffmpeg's stdout in whatever pieces the pipe gives and looks only at packets
+    that start a PES packet (about a hundred a second); a source's bytes are 188-byte packets
+    from its first one, so the only state between pieces is the part of a packet left over.
+    Bytes that are not MPEG-TS stop the reading for that source and change nothing else: the
+    next source then starts at its own 1.4, as every source did before this.
+
+    Timestamps are 33 bits and wrap every 26.5 hours; `end` is unwrapped seconds, and a value
+    is read as the one nearest the last.
+
+    One source feeds at a time, named to new_source() and feed() by any object that is its own
+    (the relay passes the ffmpeg). Bytes from any other are ignored: a reader that outlived the
+    wait for it at a swap cannot put its packets among the next source's."""
+
+    def __init__(self):
+        self.end = 0.0
+        self._lock = threading.Lock()
+        self._source = None
+        self._carry = b''
+        self._lost = False
+        self._seen = False
+        self._near = 0.0
+
+    def new_source(self, source) -> None:
+        """The next bytes are `source`'s: packets start again at its first byte."""
+        with self._lock:
+            self._source = source
+            self._carry = b''
+            self._lost = False
+            self._seen = False
+            self._near = self.end
+
+    def resume_at(self) -> float:
+        """Where the next source's timestamps should start, 0 when nothing has been sent."""
+        return self.end + RESUME_GAP_SECONDS if self.end > 0 else 0.0
+
+    def feed(self, chunk: bytes, source) -> None:
+        with self._lock:
+            if source is self._source and not self._lost:
+                self._read(chunk)
+
+    def _read(self, chunk: bytes) -> None:
+        data = self._carry + chunk if self._carry else chunk
+        whole = len(data) - len(data) % _TS_PACKET
+        latest = None
+        for at in range(0, whole, _TS_PACKET):
+            if not data[at + 1] & 0x40:
+                continue
+            if data[at] != 0x47:
+                self._lost = True
+                self._carry = b''
+                return
+            pts = _pes_pts(data, at)
+            if pts is None:
+                continue
+            seconds = self._unwrapped(pts)
+            if latest is None or seconds > latest:
+                latest = seconds
+        self._carry = data[whole:]
+        if latest is None:
+            return
+        # A source's own latest, never the play's highest: a source started without the offset
+        # (nothing should be) moves the clock back with it, and the one after carries on from
+        # what was really sent last. Past 13 hours of play such a source reads as a wrap ahead
+        # in place of back; the next step is forward either way.
+        if not self._seen or latest > self.end:
+            self.end = latest
+        self._seen = True
+        self._near = self.end
+
+    def _unwrapped(self, pts: int) -> float:
+        turns = round((self._near * 90000 - pts) / _PTS_WRAP)
+        return (pts + turns * _PTS_WRAP) / 90000
+
+
+def _pes_pts(data: bytes, at: int) -> Optional[int]:
+    """The 33-bit PTS of the PES packet starting in the transport packet at `at`, or None when
+    its payload is something else (a table) or carries no PTS."""
+    control = data[at + 3] & 0x30
+    start = at + 4
+    if control & 0x20:
+        start += 1 + data[at + 4]
+    if not control & 0x10 or start + 14 > at + _TS_PACKET:
+        return None
+    if data[start] or data[start + 1] or data[start + 2] != 1 or not data[start + 7] & 0x80:
+        return None
+    b = data[start + 9:start + 14]
+    return ((b[0] & 0x0E) << 29) | (b[1] << 22) | ((b[2] & 0xFE) << 14) | (b[3] << 7) | (b[4] >> 1)
+
+
+def build_relay_cmd(cfg: dict, url: str, *, pace_realtime: bool = False,
+                    resume_at: float = 0.0) -> list:
     """ffmpeg "connect + stream-copy to MPEG-TS on stdout" command for the output feed's
     relay (app/output_feed.py, dev/docs/DESIGN-output-feed.md section 4.1). The input half is
     input_args(), the same connect behavior every capture and preview gets, so a provider
@@ -285,11 +410,15 @@ def build_relay_cmd(cfg: dict, url: str, *, pace_realtime: bool = False) -> list
     cannot upset the IPTV player's demuxer. One continuous TS on pipe:1 gives one shape for every
     provider (an HLS source and a TS source both come out as TS), which is what an Xtream
     client expects from `/live/<u>/<p>/<id>.ts` anyway. The caller's reader thread is the
-    one drain of that pipe (CLAUDE.md, subprocess discipline)."""
+    one drain of that pipe (CLAUDE.md, subprocess discipline).
+
+    `resume_at` is where its timestamps start when it takes over a play another source was
+    sending (resume_ts_args())."""
     cmd = [resolve_ffmpeg_path(cfg['ffmpeg']['path'])]
     cmd += input_args(cfg, url, pace_realtime=pace_realtime)
-    cmd += ['-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn', '-c', 'copy',
-            '-f', 'mpegts', 'pipe:1']
+    cmd += ['-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn', '-c', 'copy']
+    cmd += resume_ts_args(resume_at)
+    cmd += ['-f', 'mpegts', 'pipe:1']
     return cmd
 
 
@@ -326,7 +455,7 @@ def build_screen_clip_cmd(cfg: dict, pictures: list, graph: str, frames: int, fp
 SCREEN_PLAY_BURST_SECONDS = 3
 
 
-def build_screen_play_cmd(cfg: dict, clip_path: str) -> list:
+def build_screen_play_cmd(cfg: dict, clip_path: str, resume_at: float = 0.0) -> list:
     """ffmpeg command that plays a sports channel's waiting-screen clip to an IPTV player: the
     clip looped forever and stream-copied to MPEG-TS on stdout, the output feed relay's shape
     (build_relay_cmd) with a file for its input (app/output_feed.py, dev/changelog/1534).
@@ -336,11 +465,16 @@ def build_screen_play_cmd(cfg: dict, clip_path: str) -> list:
     with the player's first seconds sent at once. Measured on this box with ffmpeg 7.1 over 75 s
     and two seams: the bytes grow at the clip's own rate past each seam, video DTS stays
     monotonic (a 54.7 ms step at a seam, as the clip was made) and the audio is continuous;
-    about 1% of one core."""
+    about 1% of one core.
+
+    `resume_at` is where its timestamps start when it takes over from a channel or another clip
+    (resume_ts_args())."""
     cmd = [resolve_ffmpeg_path(cfg['ffmpeg']['path']), '-hide_banner', '-nostdin', '-loglevel', 'error',
            '-readrate', '1', '-readrate_initial_burst', str(SCREEN_PLAY_BURST_SECONDS),
            '-stream_loop', '-1', '-i', f'file:{clip_path}']
-    cmd += ['-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn', '-c', 'copy', '-f', 'mpegts', 'pipe:1']
+    cmd += ['-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn', '-c', 'copy']
+    cmd += resume_ts_args(resume_at)
+    cmd += ['-f', 'mpegts', 'pipe:1']
     return cmd
 
 
@@ -612,7 +746,7 @@ def build_pip_small_decoder_cmd(cfg: dict, device: str, geometry: PipGeometry, *
 def build_pip_combiner_cmd(cfg: dict, device: str, geometry: PipGeometry, *,
                            small_input: str = 'pipe:3', gpu_decode: bool = True,
                            deinterlace: bool = False, matrix: str = MATRIX_BT709,
-                           big_input: str = '') -> list:
+                           big_input: str = '', resume_at: float = 0.0) -> list:
     """ffmpeg command that makes a picture-in-picture play's one picture: the big picture's
     MPEG-TS on stdin, the small picture's raw frames on `small_input` (what
     build_pip_small_decoder_cmd writes, or a card), overlaid on the GPU, encoded with
@@ -673,8 +807,9 @@ def build_pip_combiner_cmd(cfg: dict, device: str, geometry: PipGeometry, *,
     cmd += vaapi_encode_args('h264', REENCODE_QP)
     if gpu_decode:
         cmd += GPU_DECODE_OUTPUT_ARGS
-    cmd += ['-fps_mode:v', 'passthrough', '-force_key_frames', reencode_keyframes(2),
-            '-f', 'mpegts', 'pipe:1']
+    cmd += ['-fps_mode:v', 'passthrough', '-force_key_frames', reencode_keyframes(2)]
+    cmd += resume_ts_args(resume_at)
+    cmd += ['-f', 'mpegts', 'pipe:1']
     return cmd
 
 
