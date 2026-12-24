@@ -408,6 +408,17 @@ def called_off(event) -> str | None:
     return getattr(event, 'espn_called_off', None) or None
 
 
+def off_in_both(event) -> bool:
+    """A game both of its sources have dropped: TheSportsDB's latest answer no longer lists it, which
+    is how TheSportsDB cancels a game, and ESPN says it is postponed or canceled (dev/changelog/2267).
+    The matcher finds no listing for such a game (sports_match.match_league()), so its matches are
+    marked gone and a listing that named it is free for another game. Missing alone never counts: a
+    game is also marked missing when it moved rounds or an answer came back short, and taking the
+    Gasparilla Bowl off on that alone would have dropped its 41 matches hours before kickoff.
+    ESPN's word alone never counts either, as it never cancels a recording (app/sports_follow.py)."""
+    return getattr(event, 'missing_since', None) is not None and called_off(event) is not None
+
+
 def not_checked_why(event) -> str | None:
     """Why a game's channels are not health checked ahead of it, or None: TheSportsDB marks it
     postponed, ESPN says it is postponed or canceled, or TheSportsDB's latest answer no longer lists

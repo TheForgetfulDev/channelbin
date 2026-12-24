@@ -2306,8 +2306,13 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     pairs = pairs or PairListings(now)
     lt.foreign = pairs.foreign_to(league_id)
     trusted = league_trusted(league)
-    matchups = [e for e in events if e.home_team_id or e.away_team_id]
-    fields = [e for e in events if not (e.home_team_id or e.away_team_id)]
+    # A game TheSportsDB has dropped and ESPN calls off is judged by nobody and found nowhere, so
+    # its matches are marked gone below and its listings are free for another game.
+    from .sports_times import off_in_both
+    off = {e.id for e in events + name_events if off_in_both(e)}
+    matchups = [e for e in events if e.id not in off and (e.home_team_id or e.away_team_id)]
+    fields = [e for e in events if e.id not in off and not (e.home_team_id or e.away_team_id)]
+    name_judged = [e for e in name_events if e.id not in off]
     results = {}
     rows = []
     pair_rows = []
@@ -2337,6 +2342,9 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
             unheard = (([], event.guide_start, event.guide_channels or 0) if kept_start(event)
                        else ([], *_settled_start(event, None, 0, now)))
             results[event.id] = (*(field_results.get(event.id) or unheard), None)
+        for event in events:
+            if event.id in off:
+                results[event.id] = ([], None, 0, None)
     if capped:
         unstored = _unstored_games(lt, rows, hits, capped, now)
     # A name is judged against the guide start already stored, so an event whose time disagrees is
@@ -2346,11 +2354,11 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
         channels = _candidate_names(lt, now)
         seen = {(c.channel_id, c.name, c.source) for c in channels}
         channels += [c for c in pairs.channels() if (c.channel_id, c.name, c.source) not in seen]
-        named = _match_name_matchups(lt, [e for e in name_events if e.home_team_id or e.away_team_id],
+        named = _match_name_matchups(lt, [e for e in name_judged if e.home_team_id or e.away_team_id],
                                      channels, trusted, now, clock)
-        named.update(_match_name_races(lt, [e for e in name_events if not (e.home_team_id or e.away_team_id)],
+        named.update(_match_name_races(lt, [e for e in name_judged if not (e.home_team_id or e.away_team_id)],
                                        channels))
-        named = _one_per_stream(_drop_listed(named, {e.id: e for e in name_events}))
+        named = _one_per_stream(_drop_listed(named, {e.id: e for e in name_judged}))
     db.session.rollback()   # no read transaction held across the writes and pauses below
 
     matched = rows_matched = 0
@@ -2369,7 +2377,7 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     return {'events': len(events), 'matched': matched, 'rows': rows_matched,
             'named': sum(1 for items in named.values() if items),
             'channels': len({f.channel.voter for items in named.values() for f in items}),
-            'lookups': lookups, 'behind': behind, 'kept': kept, 'retired': retired}
+            'lookups': lookups, 'behind': behind, 'kept': kept, 'retired': retired, 'off': len(off)}
 
 
 @retry_on_locked()
@@ -2462,6 +2470,9 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         if totals['retired']:
             note += (f' Marked {counted(totals["retired"], "match", "matches")} gone on listings past the end of '
                      f'the guide.')
+        if totals['off']:
+            note += (f' Left out {counted(totals["off"], "game")} that TheSportsDB no longer lists and ESPN '
+                     'calls off.')
         if totals['lookups']:
             note += (f' Queued {counted(totals["lookups"], "lookup")} by name for games the guide lists where '
                      f"TheSportsDB's schedule came back cut at {ROUND_ROW_CAP} games.")
