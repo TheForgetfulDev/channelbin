@@ -203,6 +203,9 @@ class OnACollectionTests(_Case):
         # The Channels tab is the table alone.
         channels = h.split('<div data-tab-panel="channels">')[1].split('<div data-tab-panel="settings"')[0]
         self.assertEqual(re.findall(r'<section class="card[^"]*" data-section="(\w+)"', channels), ['channels'])
+        # Eight fact columns need about 1,050px: the cards take over under 1,100 (the browser
+        # suite measured the table 71px past its box at 1280 on the 900 threshold).
+        self.assertIn('<table class="tbl pcard cards-under-1100 gd-table" id="ct-table">', channels)
 
     def test_it_names_its_collection_and_keeps_none_of_the_collections_controls(self):
         """DESIGN-collections.md D5, D16: the search, the check and the history are the

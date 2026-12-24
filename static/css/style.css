@@ -5208,7 +5208,7 @@ a.al-t:hover { color: var(--accent-hover); }
   table.pcard.cards-under-900 .band { padding: 10px 14px 8px; }
 }
 /* The same at 1,100px, for a table that needs that much column (a channel's Test history,
-   dev/changelog/2103). Duplicated from the block above, and the three change together. */
+   dev/changelog/2103; the Channels table of a category built on a channel collection). Duplicated from the block above, and the three change together. */
 @container table-scroll (max-width: 1100px) {
   table.pcard.cards-under-1100, table.pcard.cards-under-1100 tbody { display: block; }
   table.pcard.cards-under-1100 thead { display: none; }
