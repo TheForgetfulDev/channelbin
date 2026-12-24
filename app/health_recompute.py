@@ -70,7 +70,7 @@ from typing import List
 
 from sqlalchemy import or_
 
-from .fmt_utils import iso_or_none
+from .fmt_utils import iso_or_none, plural
 from .health_score import blend_health_score, observation_weight, set_manual_adjustment
 
 log = logging.getLogger(__name__)
@@ -908,15 +908,15 @@ def _note_recompute(channel, reason, before, score, count, samples_before, dropp
     from . import db
     from .database import ChannelEvent, CHANNEL_HEALTH_RECOMPUTED
     if count:
-        detail = (f'Health score recomputed from the {count} observation'
-                  f'{"s" if count != 1 else ""} on record - {reason}, '
+        detail = (f'Health score recomputed from the {count} {plural(count, "observation")} '
+                  f'on record - {reason}, '
                   f'{_score_words(before, score)}')
     else:
         detail = (f'Health score cleared - {reason}, and no observation on record is left to '
                   f'count, {_score_words(before, score)}')
     if dropped:
-        detail += (f' ({dropped} observation{"s" if dropped != 1 else ""} it counted before no '
-                   f'longer count{"s" if dropped == 1 else ""}: facts about a stream it no '
+        detail += (f' ({dropped} {plural(dropped, "observation")} it counted before no '
+                   f'longer {plural(dropped, "counts", "count")}: facts about a stream it no '
                    f'longer reads, or older ones whose records retention has deleted)')
     db.session.add(ChannelEvent(
         channel_id=channel.id, timestamp=datetime.utcnow(),
@@ -1121,8 +1121,8 @@ def apply_rollback(channel, action, cfg):
                               extra={'cleared_by': 'health_reset'}, timestamp=now)
 
     if action == 'reset':
-        detail = (f'Health score reset - {len(targets)} observation'
-                  f'{"s" if len(targets) != 1 else ""} no longer counted, '
+        detail = (f'Health score reset - {len(targets)} {plural(len(targets), "observation")} '
+                  f'no longer counted, '
                   f'{_score_words(before, score)}')
         if cleared_adjustment:
             detail += f' (manual adjustment {cleared_adjustment:+d} cleared)'
@@ -1310,8 +1310,8 @@ def apply_tests_deletion(channel, tests, cfg, reason: str):
     if any(o.key in gone and reaches_copies(o.scope) for o in ledger):
         db.session.flush()
         recompute_copies(channel, cfg, 'health checks of this stream on another copy were deleted')
-    detail = (f'Health score recomputed from the {count} observation'
-              f'{"s" if count != 1 else ""} still on record - {reason}, '
+    detail = (f'Health score recomputed from the {count} {plural(count, "observation")} '
+              f'still on record - {reason}, '
               f'{_score_words(before, score)}')
     db.session.add(ChannelEvent(
         channel_id=channel.id, timestamp=datetime.utcnow(),
@@ -1408,7 +1408,7 @@ def repair_duplicated_capture_corrections(cfg):
              for c, m in repaired]
     create_alert(
         'HEALTH_SCORES_REPAIRED',
-        f'{len(repaired)} channel health score{"s" if len(repaired) != 1 else ""} recomputed',
+        f'{len(repaired)} channel health {plural(len(repaired), "score")} recomputed',
         body='A service restart used to re-run a finished recording analysis and count its '
              'capture-quality observation again. Those scores have been recomputed from the '
              'observations on record, and new duplicates can no longer happen.\n\n'

@@ -612,7 +612,7 @@ def _pending_recording_warnings(channel_id, group_id, start_utc, stop_utc,
     if overlaps or batch:
         n = len(overlaps) + len(batch)
         warnings['overlap_warning'] = {
-            'message': f'Overlaps {n} other scheduled recording{"s" if n != 1 else ""}.',
+            'message': f'Overlaps {n} other scheduled {fmt_utils.plural(n, "recording")}.',
             'conflicts': (_serialize_overlap_conflicts(overlaps)
                           + [_serialize_pending(p) for p in batch]),
         }
@@ -1522,8 +1522,8 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
         # because the number beside a warning icon everywhere else on this page is a stall count, and
         # this state has none (dev/changelog/966).
         health = {'cls': 'warn', 'icon': 'warning', 'label': '', 'text': 'not clean',
-                  'tip': (f'{len(rec.segments)} segment'
-                          f'{"s" if len(rec.segments) != 1 else ""} · 0 stalls, but the '
+                  'tip': (f'{len(rec.segments)} {fmt_utils.plural(len(rec.segments), "segment")} '
+                          f'· 0 stalls, but the '
                           f'capture was not clean.{missing}{reconnect_tail}{spanned}{format_tail}')}
     else:
         # A reconnect is ffmpeg's own repair of a dropped feed, kept inside the segment, so
@@ -1531,7 +1531,7 @@ def _index_row(rec, now, tz, thumb_ids, live_seg_bytes=0, file_formats=None,
         # capture" are not true of it (dev/changelog/1306).
         clean = '' if (format_change or reconnects) else ' - clean capture'
         health = {'cls': 'ok', 'icon': 'ok', 'label': '', 'text': 'no stalls',
-                  'tip': (f'{len(rec.segments)} segment{"s" if len(rec.segments) != 1 else ""} '
+                  'tip': (f'{len(rec.segments)} {fmt_utils.plural(len(rec.segments), "segment")} '
                           f'· 0 stalls{clean}.{missing}{reconnect_tail}{spanned}{format_tail}')}
     # The recording's own 0-100 score (health_score.py::score_recording_metrics_quality),
     # the number it fed into the channel's health score. It was stored on every scored
@@ -2227,6 +2227,9 @@ def recording_detail(recording_id):
         ts_source_available=ts_source_available,
         segment_files_on_disk=segment_files_on_disk, seg_files_gone=seg_files_gone,
         recover_act=recover_act,
+        fail_words=recording_story.failure_words(rec, ts_source_available, segment_files_on_disk,
+                                                 html=True),
+        cancel_words=recording_story.cancel_words(rec, html=True),
         gaps_retry=gaps_retry,
         play_offer=play_offer,
         conversion_max_attempts=conversion_max_attempts,
@@ -2344,7 +2347,7 @@ def _recording_block_labels(recording_id):
         return []
     names = {a.id: a.name for a in Account.query.filter(Account.id.in_(wanted)).all()}
     return [f'"{names[aid]}"' + ('' if slots is None else
-                                 f' ({slots} connection{"s" if slots != 1 else ""})')
+                                 f' ({slots} {fmt_utils.plural(slots, "connection")})')
             for aid, slots in sorted(wanted.items(), key=lambda kv: names.get(kv[0], ''))
             if aid in names]
 

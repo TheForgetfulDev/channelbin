@@ -253,5 +253,25 @@ class GpuEndPadCommandTests(_GapCase):
         self.assertEqual(self._arg(cmd, '-hwaccel'), 'vaapi')
 
 
+
+class OneStubbedPostprocessRigTests(unittest.TestCase):
+    """tests/support/conversion.py is the one copy of the stubbed post-process patch stack.
+    Four more modules each carried a variant of the same three stand-ins until they moved
+    (dev/changelog/1649, 2273)."""
+
+    def test_no_test_module_patches_the_part_salvage_to_a_constant_itself(self):
+        """`finalize_part` stood in by a lambda is the stack's signature line: the modules
+        that drive the real part join (tests/test_conversion_resume.py) stub it with a
+        return_value and their own supervised runner, which is a different rig."""
+        tests_dir = os.path.dirname(os.path.abspath(__file__))
+        own = []
+        for name in sorted(os.listdir(tests_dir)):
+            if name.endswith('.py'):
+                with open(os.path.join(tests_dir, name), encoding='utf-8') as fh:
+                    if "mock.patch.object(ppmod, 'finalize_part', " + 'lambda' in fh.read():
+                        own.append(name)
+        self.assertEqual(own, [], 'run it through tests.support.conversion.stubbed_postprocess()')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -102,6 +102,13 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual(self.obs['half_typed_survives_a_save'], '4')
         self.assertEqual(self.obs['saved_field_shows_what_was_saved'], '5')
 
+    def test_a_cards_link_to_another_tab_chooses_it_in_place(self):
+        """Through util.js initTabs' goLinks, like every page with tabs (dev/changelog/2272)."""
+        go = self.obs['tab_go']
+        self.assertTrue(go['prevented'])
+        self.assertEqual(go['active'], [go['wanted']])
+        self.assertIn(f"tab={go['wanted']}", go['search'])
+
     def test_customize_opens_its_bar(self):
         """dev/docs/BUGS.md 2026-12-10 @ 05:36:12 PM: Customize drew no bar, since nothing
         handled its click."""

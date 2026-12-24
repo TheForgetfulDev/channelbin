@@ -309,4 +309,16 @@ out.hide_requests = requests.slice(mark).map((r) => ({ method: r.method, path: r
 await click(d.querySelector('#of-customize'));
 out.customize_bar = !!d.querySelector('.customize-bar');
 
+/* A card's link to another tab chooses it in place, through util.js initTabs' goLinks
+   (dev/changelog/2272): the click is taken, the tab is chosen, the address names it. */
+{
+  const link = d.querySelector('.card-foot-link[data-tab-go]');
+  const ev = new w.MouseEvent('click', { bubbles: true, cancelable: true });
+  if (link) link.dispatchEvent(ev);
+  await wait();
+  out.tab_go = link ? { wanted: link.dataset.tabGo, prevented: ev.defaultPrevented,
+    active: Array.from(d.querySelectorAll('#of-tabs .tab.active')).map((t) => t.dataset.tab),
+    search: w.location.search } : null;
+}
+
 console.log(JSON.stringify(out));

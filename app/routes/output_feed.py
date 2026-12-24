@@ -24,6 +24,7 @@ from .. import output_feed, proxy_trust, public_listener
 from ..auth import lockout_key, lockout_words
 from ..config import load_config
 from ..fmt_utils import counted
+from ..json_numbers import MAX_MAGNITUDE
 from ..logo_cache import LOGO_MAX_AGE, serve_logo
 
 log = logging.getLogger(__name__)
@@ -41,8 +42,11 @@ _EMPTY_ACTIONS = frozenset({'get_vod_categories', 'get_vod_streams', 'get_series
 
 
 #: The largest id a stream or logo address may name: SQLite's own largest integer. A longer
-#: number is no channel, and binding it to a query raises instead of finding nothing.
-_MAX_ID = 2 ** 63 - 1
+#: number is no channel, and binding it to a query raises instead of finding nothing. These
+#: routes take a number of any length (`any_length=True`) and refuse it below, after the
+#: login check and in the feed's JSON; every other route's `int` stops at the same number in
+#: the address converter (app/url_numbers.py).
+_MAX_ID = MAX_MAGNITUDE
 
 
 def _wrong_login(address: str, username):
@@ -185,7 +189,7 @@ def xmltv():
     return Response(body, mimetype='application/xml')
 
 
-@output_feed_bp.route('/logo/<username>/<password>/<int:channel_id>')
+@output_feed_bp.route('/logo/<username>/<password>/<int(any_length=True):channel_id>')
 def logo(username, password, channel_id):
     """One channel's logo for the IPTV player (output_feed.logo_url): the logo cache's copy
     when there is one, else the provider's logo fetched for this request through the same
@@ -225,8 +229,8 @@ def sports_logo(username, password, name):
     return resp
 
 
-@output_feed_bp.route('/live/<username>/<password>/<int:feed_id>.ts')
-@output_feed_bp.route('/live/<username>/<password>/<int:feed_id>')
+@output_feed_bp.route('/live/<username>/<password>/<int(any_length=True):feed_id>.ts')
+@output_feed_bp.route('/live/<username>/<password>/<int(any_length=True):feed_id>')
 def live(username, password, feed_id):
     """Play one feed id: a relayed MPEG-TS body when the mode relays it (proxy mode, and a
     group or sports channel in mixed mode) and for every play on the public port or on a login

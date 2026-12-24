@@ -24,9 +24,12 @@ _LOCAL_COPIES = ('def _plural(', 'def _iso(', 'def _first_line(', 'def _lower_fi
 _MARKED_VARIANTS = {('app/health_score.py', 'def _iso(')}
 
 
-#: An inline plural: `{"" if n == 1 else "s"}` or `'' if n == 1 else 's'`. plural() and counted()
-#: are the one spelling, everywhere under app/ (dev/changelog/1569, 1606).
-_INLINE_PLURAL = re.compile(r"""if [^{}\n]+ == 1 else ["']s["']""")
+#: An inline plural, in either order: `{"" if n == 1 else "s"}` or `{"s" if n != 1 else ""}`,
+#: and the same two with the test turned round (`"s" if n == 1 else ""` is a verb's ending,
+#: "no longer counts", and plural(n, 'counts', 'count') says that too). plural() and counted()
+#: are the one spelling, everywhere under app/ (dev/changelog/1569, 1606, 2268).
+_INLINE_PLURAL = re.compile(
+    r"""if [^{}\n]+ [=!]= 1 else ["']e?s["']|["']e?s["'] if [^{}\n]+ [=!]= 1 else""")
 
 
 def _app_files():

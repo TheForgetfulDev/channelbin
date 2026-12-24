@@ -19,6 +19,7 @@ Covers, in order:
 No real ffmpeg, no network, nothing under the real /dvr.
   python3 -m unittest tests.test_failure_reason_disclosure
 """
+import html
 import os
 import re
 import sys
@@ -397,14 +398,46 @@ class StripTests(unittest.TestCase):
 
 
 class TemplateCoverageTests(unittest.TestCase):
-    def test_every_reason_has_a_branch_in_the_failed_strip(self):
-        """A reason with no branch would land in the strip's fallback sentence - the defect
-        this vocabulary exists to end."""
+    def test_every_reason_has_a_sentence(self):
+        """A reason with no sentence would land in the strip's fallback - the defect this
+        vocabulary exists to end. The sentences live in app/recording_story.py, for the page
+        and the MCP tools alike (dev/changelog/2271)."""
+        from app import recording_story
+        self.assertEqual(set(recording_story.FAILURE_PAGE_WORDS), set(FAILURE_REASONS))
+        for reason, words in recording_story.FAILURE_PAGE_WORDS.items():
+            self.assertTrue(words.strip(), reason)
+            self.assertEqual(words.count('**') % 2, 0, reason)
+
+    def test_the_strip_keeps_no_sentence_of_its_own(self):
+        """The template renders the one sentence and branches on no reason to word it: the
+        only `rec.failure_reason` tests left choose the next step, never the reason."""
         with open(TEMPLATE, encoding='utf-8') as fh:
             src = fh.read()
-        missing = [r for r in FAILURE_REASONS
-                   if f"rec.failure_reason == '{r}'" not in src]
-        self.assertEqual([], missing)
+        self.assertIn('<span data-fail-reason>{{ fail_words }}</span>', src)
+        self.assertEqual(src.count('rec.failure_reason =='), 1)
+        self.assertEqual(src.count('rec.failure_reason in ('), 1)
+
+    def test_the_mcp_tools_hand_over_the_pages_own_sentence(self):
+        """Same words, without the page's bold, and nothing for a recording that did not
+        fail. No file is read for it: a row with no reason says none was recorded."""
+        from types import SimpleNamespace
+        from app import recording_story
+        rec = SimpleNamespace(status=REC_STATUS_FAILED, consecutive_failures_peak=3,
+                              failure_reason=dbmod.FAILURE_MAX_CONSECUTIVE_FAILURES)
+        plain = recording_story.failure_words(rec)
+        self.assertEqual(plain, '3 consecutive restart attempts produced no data '
+                                '(max consecutive failures reached)')
+        self.assertEqual(str(recording_story.failure_words(rec, html=True)),
+                         '<b>3 consecutive restart attempts</b> produced no data '
+                         '(max consecutive failures reached)')
+        for reason in FAILURE_REASONS:
+            rec.failure_reason = reason
+            page = str(recording_story.failure_words(rec, html=True))
+            self.assertEqual(html.unescape(re.sub(r'<[^>]+>', '', page)), recording_story.failure_words(rec))
+        rec.failure_reason, rec.consecutive_failures_peak = None, 0
+        self.assertIn('no failure reason was recorded', recording_story.failure_words(rec))
+        rec.status = REC_STATUS_SCHEDULED
+        self.assertIsNone(recording_story.failure_words(rec))
 
     def test_the_vocabulary_names_every_constant(self):
         declared = {v for k, v in vars(dbmod).items() if k.startswith('FAILURE_')

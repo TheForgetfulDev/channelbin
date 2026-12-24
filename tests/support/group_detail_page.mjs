@@ -691,5 +691,17 @@ const setsUp = { asks: async (c, obs) => {
 result.setup_asked = await run('kept', setsUp, false, '?setup=guide');
 result.setup_not_asked = await run('kept', asked);
 result.setup_in_guide = await run('plain', asked, false, '?setup=guide');
+// A card's link to another tab chooses it in place, through util.js initTabs' goLinks
+// (dev/changelog/2272).
+result.tab_go = await run('kept', { goes: async (c, obs) => {
+  const link = c.d.querySelector('[data-tab-go]');
+  const ev = new c.w.MouseEvent('click', { bubbles: true, cancelable: true });
+  link.dispatchEvent(ev);
+  await c.settle();
+  obs.wanted = link.dataset.tabGo;
+  obs.prevented = ev.defaultPrevented;
+  obs.active = Array.from(c.d.querySelectorAll('#gd-tabs .tab.active')).map((t) => t.dataset.tab);
+  obs.search = c.w.location.search;
+} });
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

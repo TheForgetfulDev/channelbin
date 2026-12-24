@@ -56,6 +56,7 @@ from app.routes.recordings import _index_row  # noqa: E402
 from app.tz_utils import get_display_tz  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.conversion import stubbed_postprocess  # noqa: E402
 from tests.support.watchdog import RestartHarness  # noqa: E402
 import app.recorder as recorder  # noqa: E402
 from app.watchdog import WatchdogThread  # noqa: E402
@@ -551,31 +552,18 @@ class OutputFormatReprobeTests(_PostCase):
         db.session.commit()
         rid = rec.id
 
-        def attempt(app, rid_, cmd, part_file, **kw):
-            with open(part_file, 'wb') as fh:
-                fh.write(b'p' * 64)
-            return ppmod.ConversionResult(True, 'success', out_time=45.0)
-
-        def join(parts, output_path, *a, **k):
-            with open(output_path, 'wb') as fh:
-                fh.write(b'o' * 128)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
         def probe(path, **kw):
             return dict(self.MP4_PROBE if path.endswith('.mp4') else self.TS_PROBE)
 
         clean = {'metrics': {'gap_count': 0, 'gap_seconds': 0.0, 'max_gap_seconds': 0.0,
                              'gap_threshold': 1.0, 'span_seconds': 45.0, 'packet_count': 10},
                  'lost_seconds': 0.0, 'gaps': []}
-        with mock.patch.object(ppmod, 'run_conversion_supervised', attempt), \
-             mock.patch.object(ppmod, 'join_conversion_parts', join), \
-             mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: 0.0), \
-             mock.patch.object(ppmod, 'check_converted_output', return_value=clean), \
-             mock.patch.object(ppmod, '_survey_recording', return_value={}), \
+        with mock.patch.object(ppmod, '_survey_recording', return_value={}), \
              mock.patch.object(probemod, 'nominal_video_rate', return_value=None), \
              mock.patch.object(probemod, 'parse_ffprobe', probe):
-            ppmod.do_postprocess(self.t.app, rid, ts)
-        db.session.expire_all()
+            # The sandboxed config written above, handed to the shared rig as it stands.
+            stubbed_postprocess(self.t.app, rid, ts, cfgmod.load_config(), 45.0,
+                                check=lambda *a, **k: clean)
         rec = db.session.get(Recording, rid)
         self.assertEqual(REC_STATUS_COMPLETED, rec.status, _types(rid))
         self.assertTrue(rec.output_path.endswith('.mp4'))

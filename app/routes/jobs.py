@@ -16,7 +16,7 @@ from flask import Blueprint, render_template, jsonify, current_app, request, url
 
 log = logging.getLogger(__name__)
 
-from ..fmt_utils import counted
+from ..fmt_utils import counted, plural
 from ..tz_utils import to_naive_utc, is_24h, format_local, relative
 
 jobs_bp = Blueprint('jobs', __name__)
@@ -262,10 +262,10 @@ def _trigger_description(job) -> str:
         secs = int(td.total_seconds())
         if secs % 3600 == 0:
             h = secs // 3600
-            return f'every {h} hour{"s" if h != 1 else ""}'
+            return f'every {h} {plural(h, "hour")}'
         if secs % 60 == 0:
             m = secs // 60
-            return f'every {m} minute{"s" if m != 1 else ""}'
+            return f'every {m} {plural(m, "minute")}'
         return f'every {secs}s'
 
     if tname == 'CronTrigger':
@@ -830,8 +830,8 @@ def _build_job_list():
     _RUN_NOW_REASONS = {
         'hc_window_dispatch': (
             'Health Check Window: Start runs the next due health check inside your '
-            f'configured maintenance window, checking every {dispatch_minutes} minute'
-            f'{"s" if dispatch_minutes != 1 else ""} '
+            f'configured maintenance window, checking every {dispatch_minutes} '
+            f'{plural(dispatch_minutes, "minute")} '
             '(channel_testing.window.dispatch_interval_minutes). Run now is not offered: '
             'outside the window it does nothing, and inside it the next check is at most '
             'one interval away.'
@@ -873,7 +873,7 @@ def _build_job_list():
                 'next_run_et': _fmt_et(next_run_utc),
                 'next_run_relative': _relative(next_run_utc),
                 'stop_run_et': None,
-                'schedule_description': f'every {hours} hour{"s" if hours != 1 else ""}',
+                'schedule_description': f'every {hours} {plural(hours, "hour")}',
                 'edit_url': f'/accounts/{account_id}/edit',
                 'run_url': f'/api/jobs/{job.id}/run-now',
                 'skip_url': f'/api/jobs/{job.id}/skip-next',
@@ -907,7 +907,7 @@ def _build_job_list():
                 'stop_run_et': None,
                 'schedule_description': ('deferred behind an account sync or a channel test run'
                                          if is_retry else
-                                         f'every {hours} hour{"s" if hours != 1 else ""}'),
+                                         f'every {hours} {plural(hours, "hour")}'),
                 'edit_url': ((f'/accounts/{src.owner_account_id}' if src.owner_account_id
                               else f'/accounts#provider-{src.owner_provider_id}')
                              if src else None),
@@ -947,7 +947,7 @@ def _build_job_list():
                 'stop_run_et': None,
                 'schedule_description': ('deferred behind an account sync or a channel test run'
                                          if is_retry else
-                                         f'every {hours} hour{"s" if hours != 1 else ""}'),
+                                         f'every {hours} {plural(hours, "hour")}'),
                 # Its lineup's page (dev/changelog/2051), while the lineup is there.
                 'edit_url': f'/accounts/lineups/{lineup_id}' if lineup is not None else None,
                 'edit_label': 'Open the lineup',

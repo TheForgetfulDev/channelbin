@@ -52,7 +52,7 @@ from .database import (
 )
 from .db_utils import chunked, retry_on_locked
 from .epg_sources import filling_source_ids, filling_sources, latest_listing_start
-from .fmt_utils import counted, iso_seconds_or_none
+from .fmt_utils import counted, iso_seconds_or_none, plural
 from .program_titles import title_key
 from .provider_channels import lead_rows, of_rows
 
@@ -279,7 +279,7 @@ def missing_names(state, known: _Known) -> str:
     gone += [f'account #{v}' for v in sorted(gv['acct'])]
     if not gone:
         return ''
-    return f'Its search names {", ".join(gone)}, which no longer exist{"s" if len(gone) == 1 else ""}.'
+    return f'Its search names {", ".join(gone)}, which no longer {plural(len(gone), "exists", "exist")}.'
 
 
 def rules_naming(dimension: str) -> list:
@@ -1662,7 +1662,7 @@ class _Judge:
                 hours = int(window.total_seconds() // 3600)
                 return (RULE_MATCH_SKIPPED_LIMIT,
                         f'Over the rule\'s limit of {count} within {hours} hours: it already '
-                        f'has {inside} pick{"s" if inside != 1 else ""} in that window.')
+                        f'has {inside} {plural(inside, "pick")} in that window.')
         return None
 
     def _cap(self, program):
@@ -3185,8 +3185,8 @@ def _rule_alerts_after_run(rule_id, revision, outcome, settings):
     n = outcome.capped
     _raise_standing(AUTO_RULE_CAPPED, source,
                     f'Auto-record rule "{settings.name}" is at its cap',
-                    f'{n} upcoming showing{"s" if n != 1 else ""} this rule matches '
-                    f'{"are" if n != 1 else "is"} not scheduled, because it already has '
+                    f'{n} upcoming {plural(n, "showing")} this rule matches '
+                    f'{plural(n, "is", "are")} not scheduled, because it already has '
                     f'{settings.cap} scheduled recordings. They are scheduled as earlier ones '
                     'finish; if it should hold more, raise its cap with Edit settings on the '
                     'rule\'s page. This clears itself when nothing is held back.')

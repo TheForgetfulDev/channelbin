@@ -1035,8 +1035,11 @@
   }
 
   if (tabStrip) {
+    // goLinks: a link to another tab (a banner's button, a big number, the own login's menu)
+    // chooses it through initTabs, like every page with tabs.
     initTabs(tabStrip, {
       param: 'tab',
+      goLinks: true,
       onSelect: (id, { fromHistory } = {}) => {
         if (shownTab === 'settings' && id !== 'settings') {
           // The strip already marks the tab chosen and the address names it; the Settings tab
@@ -1053,25 +1056,6 @@
       },
     });
   }
-
-  // A link to another tab (a banner's button, a big number, the own login's menu). A plain
-  // click switches in place; Ctrl/Cmd and the middle button open the address in a new tab.
-  function goTab(el, e) {
-    if (!tabStrip || !tabStrip.tabsSelect || (e && wantsNewTab(e))) return false;
-    if (e) e.preventDefault();
-    closeMenus();
-    tabStrip.tabsSelect(el.dataset.tabGo, false);
-    window.scrollTo(0, 0);
-    return true;
-  }
-  document.addEventListener('click', (e) => {
-    const go = e.target.closest('[data-tab-go]');
-    if (go) goTab(go, e);
-  });
-  document.addEventListener('keydown', (e) => {
-    const go = e.target.closest && e.target.closest('[data-tab-go][role="button"]');
-    if (go && (e.key === 'Enter' || e.key === ' ')) goTab(go, e);
-  });
 
   // ── The Settings tab (design/standard.md 4.14) ──────────────────────────────
   // One list, a band per subject, Basic and Advanced at its top, and one Save for the whole

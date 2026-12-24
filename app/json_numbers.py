@@ -9,8 +9,9 @@ such a body once, for every route, beside the check that the body is an object.
 import math
 
 # What SQLite can store as an INTEGER; no id, count or amount this app reads is larger.
-# duplicated from app/pip_channels.py REF_MAX and app/routes/output_feed.py _MAX_ID - each
-# names the bound for its own ids and imports nothing from the request layer.
+# duplicated from app/pip_channels.py REF_MAX, which names the bound for its own ids and
+# imports nothing from the request layer. The address converter (app/url_numbers.py) and the
+# IPTV output's routes read this one.
 MAX_MAGNITUDE = 2 ** 63 - 1
 
 NUMBER_PROBLEM = ('A number in the request is too large to use, or is not a real number '

@@ -274,39 +274,9 @@
   <div class="notice-banner-body">
     <div class="notice-banner-title">Failed{% if rec.completed_at %} at {{ rec.completed_at | local_time_sec }}{% endif %}</div>
     <div class="banner-parts">
-    {# Every branch here names a real state, one per app/database.py FAILURE_* value
-       (tests/test_failure_reason_disclosure.py enforces it). The trailing else claims
-       nothing it cannot know: it used to say "the stream could not be reached" and was
-       the rendering of every FAILED writer that set no reason (dev/docs/BUGS.md
-       2026-08-24, dev/changelog/990). ts_source_available / segment_files_on_disk are
-       stat'ed by the route; the template cannot reach the filesystem. #}
-    <span data-fail-reason>
-    {%- if rec.failure_reason == 'FAST_DELIVERY_DETECTED' %}the feed kept delivering video faster than real time, which means it was not showing live content, and there was no other channel to record from instead
-    {%- elif rec.failure_reason == 'DEAD_STREAM_DETECTED' %}the stream reconnected but immediately died each time, and it was still dead when the window ended
-    {%- elif rec.failure_reason == 'MAX_CONSECUTIVE_FAILURES' %}<b>{{ rec.consecutive_failures_peak }} consecutive restart attempts</b> produced no data (max consecutive failures reached)
-    {%- elif rec.failure_reason == 'LAUNCH_FAILED' %}the failure budget ran out on an attempt where <b>ffmpeg itself could not be started</b>, which is a problem on this machine rather than with the stream
-    {%- elif rec.failure_reason == 'CONVERSION_COLLISION' %}it <b>never started</b>: it waited for a running mp4 conversion to finish (collision policy: wait), and its own window ended first
-    {%- elif rec.failure_reason == 'CONNECTION_SLOT_TIMEOUT' %}it <b>never started</b>: the account had no free connection slot, and its own window ended while it waited for one
-    {%- elif rec.failure_reason == 'DVR_DIR_UNUSABLE' %}it <b>never started</b>: the DVR output directory could not be used, and the event log names the problem
-    {%- elif rec.failure_reason == 'MISSED_AT_STARTUP' %}it <b>never started</b>: the service was not running during its window, and its stop time had already passed when the service came back
-    {%- elif rec.failure_reason == 'START_ERROR' %}it <b>never started</b>: every try to start it hit an error inside ChannelBin, and its window ended before one worked - the event log names the error
-    {%- elif rec.failure_reason == 'ACCOUNT_BLOCKED' %}it <b>never started</b>: every account it could record from was <b>blocked</b> for the rest of its window, as you asked
-    {%- elif rec.failure_reason == 'SWITCHED_OFF' %}it <b>never started</b>: every host or every login on its account was <b>turned off</b> for the rest of its window, as you set it on the account page
-    {%- elif rec.failure_reason == 'NOT_CARRIED' %}it <b>never started</b>: its channel was <b>not on any of your accounts</b> for the whole of its window, and a channel none of your accounts lists is never opened
-    {%- elif rec.failure_reason == 'ALL_SEGMENTS_PLACEHOLDER' %}every captured segment was the <b>provider's placeholder clip</b> rather than the channel, so there was nothing to join - the channel was down for the whole window
-    {%- elif rec.failure_reason == 'SEGMENT_FILES_MISSING' %}the capture recorded data, but its segment files <b>went missing</b> before they could be joined, which is not a stream fault
-    {%- elif rec.failure_reason == 'NO_VALID_SEGMENTS' %}the capture ran but the stream <b>never delivered any data</b>
-    {%- elif rec.failure_reason == 'PAUSED_NOTHING_CAPTURED' %}it was <b>paused</b> before the capture recorded any data, and its window ended while it was still paused
-    {%- elif rec.failure_reason == 'INSUFFICIENT_DISK_SPACE' %}there was <b>not enough free disk space</b> to join its segments
-    {%- elif rec.failure_reason == 'CONCAT_ERROR' %}the capture finished, but <b>joining its segments failed</b> - the event log names the ffmpeg error
-    {%- elif rec.failure_reason == 'SOURCE_MISSING' %}the joined <b>.ts was gone</b> when the service restarted, so its conversion could not be resumed
-    {%- elif rec.failure_reason == 'CONVERSION_FAILED' %}the capture finished and its segments were joined, but <b>the conversion gave up</b>
-    {#- No reason: a row from before every FAILED writer named one. Only what is still
-        measurable is said; the stream is never blamed on a guess. -#}
-    {%- elif rec.consecutive_failures_peak > 0 %}<b>{{ rec.consecutive_failures_peak }} consecutive restart attempts</b> produced no data (max consecutive failures reached)
-    {%- elif ts_source_available %}the capture finished and its segments were joined, but post-processing did not complete
-    {%- elif segment_files_on_disk %}the capture recorded data, but it was never joined into a finished file
-    {%- else %}no failure reason was recorded for this recording - the event log says what happened{% endif %}</span>
+    {# Why it failed is recording_story.failure_words(), one sentence per app/database.py
+       FAILURE_* value, the same words the MCP tools return (dev/changelog/2271). #}
+    <span data-fail-reason>{{ fail_words }}</span>
     <span>
     {%- if recover_act == 'retry-convert' %}the joined <b>.ts</b> is still on disk - use <b>Retry conversion</b> to finish it
     {%- elif recover_act == 'retry-concat' %}segments kept on disk - use <b>Retry join</b> to finish it
@@ -322,21 +292,12 @@
   <div class="notice-banner-body">
     <div class="notice-banner-title">Cancelled{% if rec.completed_at %} at {{ rec.completed_at | local_time_sec }}{% endif %}</div>
     <div class="banner-parts">
-    {# Two halves, same shape as the FAILED banner above: why the row was cancelled, then what
-       is left on disk. One branch per app/database.py CANCEL_* value
-       (tests/test_cancel_reason_disclosure.py enforces it). A cancel during analysis or
-       conversion KEEPS the joined .ts on purpose, and a group change cancels schedules nobody
-       touched and that had captured nothing to discard (dev/changelog/1054). #}
-    <span data-cancel-reason>
-    {%- if rec.cancel_reason == 'BEFORE_START' %}you called it off <b>before it started</b>, so nothing was captured
-    {%- elif rec.cancel_reason == 'GROUP_CHANGE' %}a change to its <b>merged channel</b> called it off before it started - the event log names the change
-    {%- elif rec.cancel_reason == 'DURING_CAPTURE' %}you stopped the capture and <b>discarded</b> what it had recorded
-    {%- elif rec.cancel_reason == 'DURING_ANALYSIS' %}you stopped post-capture analysis - the recorded <b>.ts file was kept</b>
-    {%- elif rec.cancel_reason == 'DURING_CONVERSION' %}you stopped the conversion - the source <b>.ts file was kept</b> and the partial output was deleted
-    {#- No reason: a row from before the vocabulary. Nothing is guessed about who cancelled
-        it or why, and the disk is deliberately NOT read here - the second half of this
-        banner already reports it. -#}
-    {%- else %}the reason was not recorded, and the event log is what says why{% endif %}</span>
+    {# Two halves, same shape as the FAILED banner above: why the row was cancelled
+       (recording_story.cancel_words(), one sentence per app/database.py CANCEL_* value),
+       then what is left on disk. A cancel during analysis or conversion KEEPS the joined
+       .ts on purpose, and a group change cancels schedules nobody touched and that had
+       captured nothing to discard (dev/changelog/1054). #}
+    <span data-cancel-reason>{{ cancel_words }}</span>
     <span>
     {#- recover_act is decided once in the route and is 'retry-convert' or nothing on a
         cancelled row: retry_concat refuses ABORTED, so Retry join is never named here. -#}
@@ -2176,7 +2137,9 @@ window.onScheduleSaved = () => window.location.reload();
 <script>
 (function() {
   const REFRESH_INTERVAL_MS = 15000;
-  const TERMINAL_STATUSES = ['COMPLETED', 'FAILED', 'ABORTED'];
+  // The statuses a recording never leaves, as the server declares them
+  // (database.REC_ENDED_STATUSES): the refresh below stops on one.
+  const TERMINAL_STATUSES = {{ REC_ENDED_STATUSES | list | tojson }};
   // One updater per DOM region: while live, #status-strip-slot is owned by the
   // SSE handler (its stat spans), so the swap list excludes it - the SSE
   // handler reloads the whole page on any state change. #rec-picture is owned

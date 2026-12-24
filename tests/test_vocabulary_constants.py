@@ -152,6 +152,21 @@ def find_template_family_refs(text):
             for m in _TPL_REF_RE.finditer(line)]
 
 
+_SCRIPT_BLOCK_RE = re.compile(r'<script\b[^>]*>(.*?)</script>', re.S | re.I)
+
+
+def find_inline_script_literal_sites(text, words):
+    """find_js_literal_sites() over every `<script>` block a template writes inline, with
+    the template's own line numbers. A page's inline script is a script like any other, and
+    the recording page's typed `TERMINAL_STATUSES` sat outside the scan because it was not
+    under static/js (dev/changelog/2269)."""
+    found = []
+    for m in _SCRIPT_BLOCK_RE.finditer(text):
+        first = text.count('\n', 0, m.start(1))
+        found.extend((first + i, w) for i, w in find_js_literal_sites(m.group(1), words))
+    return found
+
+
 def find_js_literal_sites(text, words):
     found = []
     for i, line in enumerate(text.splitlines(), 1):
@@ -340,6 +355,33 @@ class JsLiteralStatusTests(unittest.TestCase):
         self.assertEqual(find_js_literal_sites(
             "const DONE_STATUS = ['COMPLETED'];", {'COMPLETED'}), [(1, 'COMPLETED')])
         self.assertEqual(find_js_literal_sites("const label = { status: 'Ready' };", {'READY'}), [])
+
+    def test_inline_scripts_in_templates_compare_against_status_vocab_only(self):
+        words = vocabulary()
+        offenders, blocks = [], 0
+        for path in _walk(TPL_DIR, '.html'):
+            with open(path, encoding='utf-8') as fh:
+                text = fh.read()
+            blocks += len(_SCRIPT_BLOCK_RE.findall(text))
+            offenders.extend(f'{_rel(path)}:{i}: {w!r}'
+                             for i, w in find_inline_script_literal_sites(text, words))
+        self.assertGreater(blocks, 100, 'the inline-script scan found almost no script blocks')
+        self.assertEqual(
+            offenders, [],
+            "a template's inline script holds a re-typed status; the one spelling is "
+            "`statusVocab('FAMILY').WORD` (util.js), a list the server renders "
+            f"(`{{{{ REC_ENDED_STATUSES | list | tojson }}}}`), or `// {MARKER}: <reason>` on "
+            "the line:\n" + '\n'.join(offenders))
+
+    def test_the_inline_script_scan_sees_a_typed_list_at_its_own_line(self):
+        page = ("<p>{% if st == 'x' %}{% endif %}</p>\n<script>\n(function() {\n"
+                "  const TERMINAL_STATUSES = ['COMPLETED', 'FAILED'];\n})();\n</script>\n"
+                "<script src=\"/static/js/a.js\"></script>\n")
+        self.assertEqual(find_inline_script_literal_sites(page, {'COMPLETED', 'FAILED'}),
+                         [(4, 'COMPLETED'), (4, 'FAILED')])
+        self.assertEqual(find_inline_script_literal_sites(
+            "<script>const TERMINAL_STATUSES = {{ REC_ENDED_STATUSES | list | tojson }};</script>",
+            {'COMPLETED'}), [])
 
     def test_base_html_serves_every_family(self):
         with open(os.path.join(TPL_DIR, 'base.html'), encoding='utf-8') as fh:

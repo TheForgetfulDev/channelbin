@@ -552,6 +552,10 @@ class ListRecordingsTests(_RecordingToolApp):
         row = out['recordings'][0]
         self.assertEqual((row['status'], row['status_shown_as'], row['cancel_reason']),
                          ('ABORTED', 'Cancelled', CANCEL_DURING_CAPTURE))
+        # The recording page's own sentence beside the code (dev/changelog/2271).
+        self.assertEqual(row['cancel_reason_words'],
+                         'you stopped the capture and discarded what it had recorded')
+        self.assertIsNone(row['failure_reason_words'])
 
     def test_every_status_lists_with_a_word_and_no_capture_numbers_before_it_is_over(self):
         for status in mcp_tools.REC_STATUSES:

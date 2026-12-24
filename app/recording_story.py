@@ -532,3 +532,139 @@ def list_reason(rec):
     if rec.status == REC_STATUS_ABORTED:
         return CANCEL_LIST_WORDS.get(rec.cancel_reason, 'Cancelled.'), 'warn'
     return None
+
+
+# The long form: why a FAILED recording failed and what was happening when an ABORTED one was
+# cancelled, as the recording page's banner says it and as the MCP tools return it
+# (dev/changelog/2271). One sentence per value of each vocabulary
+# (tests/test_failure_reason_disclosure.py, tests/test_cancel_reason_disclosure.py); each
+# continues "Failed at 9:14 PM" or "Cancelled at 9:14 PM", so it starts in lower case.
+# `**words**` is what the page draws bold; failure_words() and cancel_words() hand a reader
+# of plain text the sentence without the marks. `{peak}` is the row's
+# consecutive_failures_peak.
+FAILURE_PAGE_WORDS = {
+    _db.FAILURE_FAST_DELIVERY_DETECTED: (
+        'the feed kept delivering video faster than real time, which means it was not showing '
+        'live content, and there was no other channel to record from instead'),
+    _db.FAILURE_DEAD_STREAM_DETECTED: (
+        'the stream reconnected but immediately died each time, and it was still dead when '
+        'the window ended'),
+    _db.FAILURE_MAX_CONSECUTIVE_FAILURES: (
+        '**{peak} consecutive restart attempts** produced no data (max consecutive failures '
+        'reached)'),
+    _db.FAILURE_LAUNCH_FAILED: (
+        'the failure budget ran out on an attempt where **ffmpeg itself could not be '
+        'started**, which is a problem on this machine rather than with the stream'),
+    _db.FAILURE_CONVERSION_COLLISION: (
+        'it **never started**: it waited for a running mp4 conversion to finish (collision '
+        'policy: wait), and its own window ended first'),
+    _db.FAILURE_CONNECTION_SLOT_TIMEOUT: (
+        'it **never started**: the account had no free connection slot, and its own window '
+        'ended while it waited for one'),
+    _db.FAILURE_DVR_DIR_UNUSABLE: (
+        'it **never started**: the DVR output directory could not be used, and the event log '
+        'names the problem'),
+    _db.FAILURE_MISSED_AT_STARTUP: (
+        'it **never started**: the service was not running during its window, and its stop '
+        'time had already passed when the service came back'),
+    _db.FAILURE_START_ERROR: (
+        'it **never started**: every try to start it hit an error inside ChannelBin, and its '
+        'window ended before one worked - the event log names the error'),
+    _db.FAILURE_ACCOUNT_BLOCKED: (
+        'it **never started**: every account it could record from was **blocked** for the '
+        'rest of its window, as you asked'),
+    _db.FAILURE_SWITCHED_OFF: (
+        'it **never started**: every host or every login on its account was **turned off** '
+        'for the rest of its window, as you set it on the account page'),
+    _db.FAILURE_NOT_CARRIED: (
+        'it **never started**: its channel was **not on any of your accounts** for the whole '
+        'of its window, and a channel none of your accounts lists is never opened'),
+    _db.FAILURE_ALL_SEGMENTS_PLACEHOLDER: (
+        "every captured segment was the **provider's placeholder clip** rather than the "
+        'channel, so there was nothing to join - the channel was down for the whole window'),
+    _db.FAILURE_SEGMENT_FILES_MISSING: (
+        'the capture recorded data, but its segment files **went missing** before they could '
+        'be joined, which is not a stream fault'),
+    _db.FAILURE_NO_VALID_SEGMENTS: 'the capture ran but the stream **never delivered any data**',
+    _db.FAILURE_PAUSED_NOTHING_CAPTURED: (
+        'it was **paused** before the capture recorded any data, and its window ended while '
+        'it was still paused'),
+    _db.FAILURE_INSUFFICIENT_DISK_SPACE: (
+        'there was **not enough free disk space** to join its segments'),
+    _db.FAILURE_CONCAT_ERROR: (
+        'the capture finished, but **joining its segments failed** - the event log names the '
+        'ffmpeg error'),
+    _db.FAILURE_SOURCE_MISSING: (
+        'the joined **.ts was gone** when the service restarted, so its conversion could not '
+        'be resumed'),
+    _db.FAILURE_CONVERSION_FAILED: (
+        'the capture finished and its segments were joined, but **the conversion gave up**'),
+}
+
+CANCEL_PAGE_WORDS = {
+    _db.CANCEL_BEFORE_START: 'you called it off **before it started**, so nothing was captured',
+    _db.CANCEL_GROUP_CHANGE: (
+        'a change to its **merged channel** called it off before it started - the event log '
+        'names the change'),
+    _db.CANCEL_DURING_CAPTURE: 'you stopped the capture and **discarded** what it had recorded',
+    _db.CANCEL_DURING_ANALYSIS: (
+        'you stopped post-capture analysis - the recorded **.ts file was kept**'),
+    _db.CANCEL_DURING_CONVERSION: (
+        'you stopped the conversion - the source **.ts file was kept** and the partial output '
+        'was deleted'),
+}
+
+_EMPHASIS_RE = re.compile(r'\*\*(.+?)\*\*')
+
+
+def _marked_failure_words(rec, ts_source_available, segment_files_on_disk):
+    words = FAILURE_PAGE_WORDS.get(rec.failure_reason)
+    if words is None:
+        # No reason: a row from before every FAILED writer named one. Only what is still
+        # measurable is said; the stream is never blamed on a guess (it used to read "the
+        # stream could not be reached", dev/docs/BUGS.md 2026-08-24, dev/changelog/990).
+        if (rec.consecutive_failures_peak or 0) > 0:
+            words = FAILURE_PAGE_WORDS[_db.FAILURE_MAX_CONSECUTIVE_FAILURES]
+        elif ts_source_available:
+            words = ('the capture finished and its segments were joined, but post-processing '
+                     'did not complete')
+        elif segment_files_on_disk:
+            words = 'the capture recorded data, but it was never joined into a finished file'
+        else:
+            words = ('no failure reason was recorded for this recording - the event log says '
+                     'what happened')
+    return words.replace('{peak}', str(rec.consecutive_failures_peak or 0))
+
+
+def _marked_cancel_words(rec):
+    # No reason: a row from before the vocabulary. Nothing is guessed about who cancelled
+    # it or why, and the disk is not read here - the banner's second half reports it.
+    return CANCEL_PAGE_WORDS.get(
+        rec.cancel_reason, 'the reason was not recorded, and the event log is what says why')
+
+
+def _emphasized(marked):
+    """The sentence as the page draws it: escaped, with each `**marked**` run in <b>."""
+    from markupsafe import Markup, escape
+    return Markup(_EMPHASIS_RE.sub(r'<b>\1</b>', str(escape(marked))))
+
+
+def failure_words(rec, ts_source_available=False, segment_files_on_disk=False, html=False):
+    """Why a FAILED recording failed, in the recording page's words, or None for any other
+    status. `ts_source_available` / `segment_files_on_disk` are what the caller already
+    found on disk, read only for a row with no reason; a caller that must not touch the
+    file (the MCP tools) leaves them out, and such a row says no reason was recorded.
+    html=True is the page's form, with its bold."""
+    if rec.status != REC_STATUS_FAILED:
+        return None
+    marked = _marked_failure_words(rec, ts_source_available, segment_files_on_disk)
+    return _emphasized(marked) if html else marked.replace('**', '')
+
+
+def cancel_words(rec, html=False):
+    """What was happening when an ABORTED recording was cancelled, in the recording page's
+    words, or None for any other status. html=True is the page's form, with its bold."""
+    if rec.status != REC_STATUS_ABORTED:
+        return None
+    marked = _marked_cancel_words(rec)
+    return _emphasized(marked) if html else marked.replace('**', '')

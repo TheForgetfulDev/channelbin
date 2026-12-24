@@ -60,6 +60,7 @@ from ..channel_search import (DEFAULT_FIELDS, DEFAULT_PAGE_SIZE, DEFAULT_SORT,
                               search_facets, standing_options_for, uncounted_facets)
 from ..channel_search_rows import build_rows
 from ..config import load_config
+from ..fmt_utils import plural
 from ..database import Account, Channel, ChannelGroup, ChannelGroupMember, Tag
 from ..provider_channels import lead_rows
 from ..db_utils import (ConcurrencyGate, ConcurrencyGateTimeout, QueryAbandoned,
@@ -798,7 +799,7 @@ def channel_search_catalog_api():
     new_within_days = cfg.get('sync', {}).get('channel_new_within_days', 3)
     _other_new_tip = (
         f"First appeared in the account's synced feed within the last "
-        f"{new_within_days} day{'s' if new_within_days != 1 else ''}.")
+        f"{new_within_days} {plural(new_within_days, 'day')}.")
     accounts = Account.query.order_by(Account.created_at).all()
     tags = Tag.query.order_by(Tag.name).all()
     groups = (ChannelGroup.query

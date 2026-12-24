@@ -46,6 +46,7 @@ from typing import Dict, Iterable, List, Optional
 
 from . import db
 from .db_utils import retry_on_locked
+from .fmt_utils import plural
 
 log = logging.getLogger(__name__)
 
@@ -563,7 +564,7 @@ def set_recording_blocks(recording_id: int, wanted: Dict[int, Optional[int]]) ->
 
     def _label(aid):
         slots = wanted.get(aid)
-        share = '' if slots is None else f' ({slots} connection{"s" if slots != 1 else ""})'
+        share = '' if slots is None else f' ({slots} {plural(slots, "connection")})'
         return f'"{names[aid]}"{share}'
 
     def _detail(added, changed, removed):

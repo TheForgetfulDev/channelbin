@@ -26,7 +26,7 @@ from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, render_held_login,
                             roll_host_for_channel)
 from .config import config_default
-from .fmt_utils import counted, iso_or_none
+from .fmt_utils import counted, iso_or_none, plural
 from .postprocessor import EtaSmoother
 from .proc_utils import GrowthMonitor, terminate_or_kill, wait_for_file_data
 from .storage_dirs import SCREENSHOTS, image_dir
@@ -590,7 +590,7 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
         _state.nominal_channel_seconds = float(test_duration_sec or 0) + float(wait_sec or 0)
         _eta_smoother = EtaSmoother(float(n))
 
-    _append_log('INFO', f'Starting run - {n} channel{"s" if n != 1 else ""} to test')
+    _append_log('INFO', f'Starting run - {n} {plural(n, "channel")} to test')
     if rows != n:
         _append_log('INFO', f'The {rows} channels listed are {n} provider streams: a stream '
                             f'several accounts carry is tested once, and its other copies '
@@ -621,7 +621,7 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
             if len(targets) > 1:
                 others = len(targets) - 1
                 _append_log('INFO', f'Same stream as {others} other listed '
-                                    f'channel{"s" if others != 1 else ""}: tested once, on '
+                                    f'{plural(others, "channel")}: tested once, on '
                                     f'account "{ch.account_name}"')
             _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
 
@@ -2861,7 +2861,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     if _is_preempted():
                         break
                 else:
-                    error_detail = f'No data received after {connect_attempts_used} connection attempt{"s" if connect_attempts_used != 1 else ""}: {fail_class}'
+                    error_detail = f'No data received after {connect_attempts_used} connection {plural(connect_attempts_used, "attempt")}: {fail_class}'
                     _append_log('ERROR', error_detail)
                     _append_log('ERROR', f'URL: {mask_creds(stream_url)}')
 
@@ -3131,7 +3131,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     parts.append(f'{actual_duration:.0f}s')
                 if frame_pct is not None:
                     parts.append(f'{frame_pct:.1f}% frames')
-                parts.append(f'{drop_count} drop{"s" if drop_count != 1 else ""}')
+                parts.append(f'{drop_count} {plural(drop_count, "drop")}')
                 _append_log('SUCCESS', 'PASSED - ' + ' · '.join(parts))
             else:
                 _append_log('ERROR', f'FAILED - {error_detail or "no data received"}')

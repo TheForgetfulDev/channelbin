@@ -207,7 +207,9 @@ _STATUS_HELP = (
     'Recording, CONCATENATING as Joining, and post-processing waiting on another recording as '
     'Waiting). failure_reason says why a FAILED recording failed, gave_up_reason why '
     'ChannelBin stopped a capture before its stop time (its note says whether anything was '
-    'kept), cancel_reason what was happening when one was cancelled.')
+    'kept), cancel_reason what was happening when one was cancelled. failure_reason_words and '
+    'cancel_reason_words are the sentence ChannelBin\'s own recording page shows for each '
+    '(null when the recording did not fail or was not cancelled).')
 
 
 def _round(seconds):
@@ -236,6 +238,7 @@ def _note(rec):
 
 
 def _recording_row(rec, fmt, scrub) -> dict:
+    from . import recording_story
     channel = rec.channel
     account = channel.account if channel is not None else None
     return {
@@ -247,8 +250,10 @@ def _recording_row(rec, fmt, scrub) -> dict:
         'status_shown_as': rec_status_label(rec.status,
                                             waiting=rec.postprocess_waiting_since),
         'failure_reason': rec.failure_reason,
+        'failure_reason_words': recording_story.failure_words(rec),
         'gave_up_reason': rec.gave_up_reason,
         'cancel_reason': rec.cancel_reason,
+        'cancel_reason_words': recording_story.cancel_words(rec),
         'channel': channel.name if channel is not None else None,
         'account': account.name if account is not None else None,
         'group': rec.group.name if rec.group is not None else None,

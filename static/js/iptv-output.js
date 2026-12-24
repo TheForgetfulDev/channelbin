@@ -646,8 +646,11 @@
     barBefore: document.getElementById('of-customize-slot'),
   }) : null;
   const tabStrip = document.getElementById('of-tabs');
+  // goLinks: a card's link to another tab (a card's foot, the header's On chip) chooses it in
+  // place.
   initTabs(tabStrip, {
     param: 'tab',
+    goLinks: true,
     onSelect: (id) => {
       $$('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
       // Customize arranges the Overview's cards, so it shows on that tab alone.
@@ -655,14 +658,6 @@
       if (cust) cust.hidden = id !== FIRST_TAB;
       if (id !== FIRST_TAB && sectionLayout) sectionLayout.close();
     },
-  });
-  // A card's link to another tab (a card's foot, the header's On chip) chooses it in place.
-  document.addEventListener('click', (e) => {
-    const go = e.target.closest('[data-tab-go]');
-    if (!go || wantsNewTab(e) || !tabStrip || !tabStrip.tabsSelect) return;
-    e.preventDefault();
-    tabStrip.tabsSelect(go.dataset.tabGo, false);
-    window.scrollTo(0, 0);
   });
   // A big number opens what it counts.
   bindNavClicks(document, (e) => {
