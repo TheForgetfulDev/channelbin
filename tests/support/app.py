@@ -382,6 +382,7 @@ def reset_module_globals():
     this list from rotting the next time one is added.
     """
     import app.account_links as account_links
+    import app.player_app as player_app
     import app.provider_stalls as provider_stalls
     import app.logo_cache as logo_cache
     import app.account_stats as account_stats
@@ -415,6 +416,8 @@ def reset_module_globals():
     import app.examples as examples
     import app.toolchain as toolchain
 
+    # Read from an app file in the last module's temp folder.
+    player_app._known.clear()
     # A check's kept estimate is the last module's database's, not this one's.
     check_window._estimates.clear()
     # ESPN's look for games near their end is held to once a minute; a test's clock starts fresh.

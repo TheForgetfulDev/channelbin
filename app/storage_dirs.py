@@ -90,6 +90,10 @@ SPORTS_SCREEN_ROLE = StorageRole(
     "A sports channel's waiting screen cannot be made, so an IPTV player tuning in to a sports "
     'channel with no game on is turned away instead of shown what is next.')
 
+PLAYER_APP_ROLE = StorageRole(
+    'ChannelBin TV app directory',
+    'A new version of the ChannelBin TV app cannot be uploaded, so TVs keep the version they have.')
+
 #: The folders the Readiness check's "Take screenshots and live thumbnails" answers for: the
 #: frames ChannelBin captures itself. Uploaded profile posters and cached logos are not
 #: captures, so they stay with the other folders (dev/changelog/1366).
@@ -202,6 +206,10 @@ def configured_write_dirs(cfg: dict, capture_log_dir: str = None) -> list:
         candidates.append((image_dir(cfg, SPORTS_IMAGES), SPORTS_IMAGE_ROLE))
     if feed_on:
         candidates.append((image_dir(cfg, SPORTS_SCREENS), SPORTS_SCREEN_ROLE))
+    from .player_api import is_enabled as player_api_enabled
+    if player_api_enabled(cfg):
+        from .player_app import dir_for
+        candidates.append((dir_for(cfg), PLAYER_APP_ROLE))
     candidates.append((db_backup_dir(cfg), DB_BACKUP_ROLE))
     candidates.append((get_backup_dir(cfg), CONFIG_BACKUP_ROLE))
 

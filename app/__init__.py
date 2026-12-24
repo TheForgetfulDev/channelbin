@@ -95,6 +95,8 @@ def create_app(config_overrides=None, start_scheduler=True):
     # here, where config_overrides are honored, so make_test_app can sandbox it.
     capture_log_dir = resolve_app_path(cfg['recording'].get('capture_log_dir', 'capture-logs'))
     app.config['CAPTURE_LOG_DIR'] = capture_log_dir
+    from .player_app import dir_for as player_app_dir
+    app.config['PLAYER_APP_DIR'] = player_app_dir(cfg)
     # Creating the directory is every app build's business - CAPTURE_LOG_DIR has to be
     # usable the moment one spawns a capture. Sweeping the spools inside it is NOT: that
     # moved to init_scheduler(), behind the pidfile claim, in dev/changelog/967. Sweeping
@@ -177,6 +179,16 @@ def create_app(config_overrides=None, start_scheduler=True):
     # opt-in for an always-HTTPS deployment; it's a RESTART_REQUIRED_KEYS entry because
     # this is read once here, at app build time.
     app.config['SESSION_COOKIE_SECURE'] = bool(auth_cfg.get('cookie_secure'))
+
+    # The one route with a request cap of its own. Set here because CSRFProtect, next, is what
+    # reads the body; after the login gate, so a caller it refuses keeps the small cap.
+    from .player_app import MAX_REQUEST_BYTES as PLAYER_APP_MAX_REQUEST_BYTES
+
+    @app.before_request
+    def _larger_upload_cap():
+        if request.endpoint == 'iptv_output.upload_tv_app':
+            request.max_content_length = PLAYER_APP_MAX_REQUEST_BYTES
+
     csrf.init_app(app)
     # The first of two CSRF exemptions (CLAUDE.md, CSRF). The MCP route never reads the session cookie -
     # its only credential is a bearer key in a header, which another site's page cannot attach
@@ -236,8 +248,10 @@ def create_app(config_overrides=None, start_scheduler=True):
 
     # App-wide rather than per view, because CSRFProtect parses the form body in a
     # before_request hook - a cap set inside a view would arrive after the bytes were
-    # already read. The only upload this app takes is a profile's poster or background
-    # image (app/profile_posters.py); every other request body is a small form or JSON document.
+    # already read. The uploads this app takes are a profile's poster or background image
+    # (app/profile_posters.py), which this cap fits, and the ChannelBin TV app, which has a larger
+    # one of its own (_larger_upload_cap above); every other request body is a small form or JSON
+    # document.
     app.config['MAX_CONTENT_LENGTH'] = MAX_REQUEST_BYTES
 
     @app.errorhandler(CSRFError)
@@ -249,7 +263,7 @@ def create_app(config_overrides=None, start_scheduler=True):
 
     @app.errorhandler(RequestEntityTooLarge)
     def _handle_too_large(e):
-        message = (f'That upload is larger than the {MAX_REQUEST_BYTES // (1024 * 1024)} MB '
+        message = (f'That upload is larger than the {(request.max_content_length or MAX_REQUEST_BYTES) // (1024 * 1024)} MB '
                    f'this app accepts.')
         if _wants_json(request):
             return jsonify({'error': message}), 413

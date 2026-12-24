@@ -77,6 +77,17 @@ A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "mov
 
 Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off or the API was turned off.
 
+## A newer version of the app
+
+ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A person uploads it on the TVs card.
+
+| Request | Answer |
+|---|---|
+| `GET /app` | `{"version": "0.4.0", "version_code": 7, "sha256": "...", "size": 10900000}`, the build held. `404` when there is none |
+| `GET /app/download` | That APK. Check it against `sha256`: a new build can be uploaded between the two requests |
+
+`app_update` in `hello`'s `capabilities` says a server has these. Compare `version_code` with the app's own and install only a higher one. Android refuses an APK signed with a different key.
+
 ## What the app sends
 
 | Request | What it is |

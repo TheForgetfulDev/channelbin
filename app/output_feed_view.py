@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 from flask import current_app, url_for
 
 from . import connection_limits as connlim
-from . import output_feed, pip_channels, pip_engine, player_api, proxy_trust, public_listener
+from . import output_feed, pip_channels, pip_engine, player_api, player_app, proxy_trust, public_listener
 from . import db
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
@@ -1492,6 +1492,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     now, tz, h24 = facts.now, facts.tz, facts.h24
     accounts, sports, window, described = facts.accounts, facts.sports, facts.window, facts.described
     pip_rows = facts.pip_rows
+    tv_app = player_app.current()
     from .output_arrangement_view import channel_counts
     where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
@@ -1523,7 +1524,10 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'tv_logins': [{'id': login['id'], 'name': player_api.login_words(login['name'], login['username'])}
                       for login in logins],
         'tv_name_max': player_api.NAME_MAX,
-        'tvs': player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24),
+        'tvs': player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24,
+                                       newest=tv_app),
+        'tv_app': {'version': tv_app.version,
+                   'uploaded': format_local(tv_app.uploaded_at, 'date', tz=tz, h24=h24)} if tv_app else None,
         'login_password': output_feed.generated_password(),
         'login_streams': output_feed.MAX_STREAMS_BOUNDS,
         'password_slot': PASSWORD_SLOT,
