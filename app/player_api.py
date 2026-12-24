@@ -453,6 +453,12 @@ def turned_off() -> int:
     return ended
 
 
+def login_words(name: str, username: str) -> str:
+    """A login as the TVs card names it: who it is for and its username, since two logins may
+    share a name."""
+    return f'{name} ({username})' if name and name != username else username
+
+
 def devices_view(sessions, now: datetime, tz, h24: bool) -> list:
     """The IPTV Output page's TVs, by name: each with its login, when it paired, when it was
     last seen, its app version and how many plays it has now. Two queries whatever the count."""
@@ -476,7 +482,7 @@ def devices_view(sessions, now: datetime, tz, h24: bool) -> list:
         out.append({
             'id': row.id, 'name': row.name, 'initials': initials(row.name),
             'login_id': row.login_id,
-            'login': (login.name or login.username) if login is not None else '',
+            'login': login_words(login.name, login.username) if login is not None else '',
             'login_on': bool(login is not None and login.enabled),
             'playing': playing.get(row.id, 0), 'listening': row.id in listening,
             'app_version': row.app_version or '', 'address': row.last_address or '',

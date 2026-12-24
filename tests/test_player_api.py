@@ -796,7 +796,13 @@ class PageTests(_PlayerCase):
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('id="of-tvs"', page)
         self.assertIn(f'data-tv="{self.device_id}"', page)
-        self.assertIn('Main login · not seen yet · app 0.1.0', page)
+        self.assertIn('Main login (tv) · not seen yet · app 0.1.0', page)
+        self.assertIn('<div class="row-name">Let ChannelBin TV apps connect</div>', page)
+
+    def test_a_playing_tv_says_so_once(self):
+        self.tv_play()
+        page = self.client.get('/iptv-output').get_data(as_text=True)
+        self.assertIn('Main login (tv) · playing now · app 0.1.0', page)
         self.assertIn('data-act="tv-add"', page)
 
     def test_the_card_is_only_its_switch_and_a_sentence_while_off(self):
