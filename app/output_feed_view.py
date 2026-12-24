@@ -1519,7 +1519,9 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'logins': logins,
         # The TVs card (app/player_api.py): its switch, and the TVs paired so far.
         'tv_api_on': player_api.switched_on(cfg),
-        'tv_logins': [{'id': login['id'], 'name': login['name'] or login['username']} for login in logins],
+        # With the username: two logins may share a name.
+        'tv_logins': [{'id': login['id'], 'name': player_api.login_words(login['name'], login['username'])}
+                      for login in logins],
         'tv_name_max': player_api.NAME_MAX,
         'tvs': player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24),
         'login_password': output_feed.generated_password(),

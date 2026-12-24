@@ -129,7 +129,13 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
   {%- set card %}
   <section class="card band-list" id="of-tvs" data-section="tvs" data-on="{{ '1' if tv_api_on else '' }}" data-logins="{{ tv_logins | tojson | forceescape }}" data-name-max="{{ tv_name_max }}">
     <div class="card-head"><h2>{{ icon_tile('channel', 'blue') }}TVs{% if tvs %} <span class="cnt">{{ tvs | length }}</span>{% endif %}</h2>
-      <div class="card-head-actions">{% if tv_api_on and logins %}<button class="btn btn-sm" data-act="tv-add">{{ icon('add') }}Add a TV</button>{% endif %}{{ switch('tv-api', 'on', tv_api_on, 'Let ChannelBin TV apps connect', tip='Whether a TV running the ChannelBin TV app may connect, on your home network.\nOff, every paired TV is refused and stays paired.') }}</div></div>
+      <div class="card-head-actions">{% if tv_api_on and logins %}<button class="btn btn-sm" data-act="tv-add">{{ icon('add') }}Add a TV</button>{% endif %}</div></div>
+    {#- The switch is a row of its own with its words beside it, so the head matches the Logins card's. -#}
+    <div class="band-row side-row">
+      <div class="row-lead"></div>
+      <div class="row-main"><div class="row-name">Let ChannelBin TV apps connect</div><div class="row-sub">On your home network. Off, every paired TV is refused and stays paired.</div></div>
+      <div class="row-acts">{{ switch('tv-api', 'on', tv_api_on, 'Let ChannelBin TV apps connect') }}</div>
+    </div>
     {%- if not tv_api_on %}
     <p class="card-note side-empty">The ChannelBin TV app talks with ChannelBin both ways: it is told why a play stopped or moved, and can move off a channel from the remote. Turn this on to pair a TV.{% if tvs %} {{ tvs | length }} paired TV{{ '' if tvs | length == 1 else 's' }} cannot connect while it is off.{% endif %}</p>
     {%- elif not is_on %}
@@ -138,7 +144,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     {%- for t in tvs %}
     <div class="band-row side-row{{ ' of-off' if not (tv_api_on and t.login_on) else '' }}" data-tv="{{ t.id }}" data-name="{{ t.name }}" data-playing="{{ t.playing }}">
       <div class="row-lead">{{ logo_tile('', t.initials, 'sm') }}</div>
-      <div class="row-main"><div class="row-name">{{ t.name }}</div><div class="row-sub">{{ t.login }}{% if not t.login_on %} (login off){% endif %} · {% if t.playing %}playing · {% endif %}{{ t.seen }}{% if t.app_version %} · app {{ t.app_version }}{% endif %}</div></div>
+      <div class="row-main"><div class="row-name">{{ t.name }}</div><div class="row-sub">{{ t.login }}{% if not t.login_on %} (login off){% endif %} · {{ 'playing now' if t.playing else t.seen }}{% if t.app_version %} · app {{ t.app_version }}{% endif %}</div></div>
       <div class="row-acts"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ t.name }}">{{ icon('more') }}</button>
         <div class="menu pop-left">
           <button class="menu-item" data-act="tv-rename">Rename</button>
