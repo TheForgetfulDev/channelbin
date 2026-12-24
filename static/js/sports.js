@@ -1317,6 +1317,7 @@
   if (tabStrip) {
     initTabs(tabStrip, {
       param: 'tab',
+      goLinks: true,
       onSelect: (id) => {
         document.querySelectorAll('[data-tab-panel]').forEach((p) => { p.hidden = p.dataset.tabPanel !== id; });
         // Customize arranges the first tab's cards, so it shows on that tab alone.
@@ -1326,17 +1327,16 @@
       },
     });
   }
-  // A card's link to another tab. One naming a block of the Settings list (data-set-focus) opens
-  // it lit a moment, and opens Advanced for this visit, without keeping it, when the block is
-  // one Basic does not show.
+  // A card's link to another tab chooses it through initTabs (goLinks, above), which has
+  // already run by the time this does: it was added first. This is only what the page adds: a
+  // link naming a block of the Settings list (data-set-focus) opens it lit a moment, and opens
+  // Advanced for this visit, without keeping it, when the block is one Basic does not show.
   document.addEventListener('click', (e) => {
-    const go = e.target.closest('[data-tab-go]');
+    const go = e.target.closest('[data-tab-go][data-set-focus]');
     if (!go || wantsNewTab(e) || !tabStrip || !tabStrip.tabsSelect) return;
-    e.preventDefault();
-    tabStrip.tabsSelect(go.dataset.tabGo, false);
-    const block = go.dataset.setFocus && document.getElementById(go.dataset.setFocus);
+    const block = document.getElementById(go.dataset.setFocus);
     const card = document.getElementById('sp-settings');
-    if (!block || !card) { window.scrollTo(0, 0); return; }
+    if (!block || !card) return;
     if (block.dataset.tier === 'advanced' && card.dataset.view !== 'advanced') {
       card.dataset.view = 'advanced';
       drawTierBar();

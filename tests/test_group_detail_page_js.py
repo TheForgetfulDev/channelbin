@@ -638,6 +638,13 @@ class MoveToCollectionTests(unittest.TestCase):
         self.assertEqual(o['errors'], [])
         return o
 
+    def test_a_cards_link_to_another_tab_chooses_it_in_place(self):
+        """Through util.js initTabs' goLinks, like every page with tabs (dev/changelog/2272)."""
+        o = self._o('tab_go', 'goes')
+        self.assertTrue(o['prevented'])
+        self.assertEqual(o['active'], [o['wanted']])
+        self.assertIn(f"tab={o['wanted']}", o['search'])
+
     def test_one_nothing_records_from_is_offered_whole(self):
         o = self._o('move_kept', 'move')
         self.assertIn('This looks like a set of channels to check', o['banner']['text'])

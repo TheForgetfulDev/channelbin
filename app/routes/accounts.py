@@ -3529,7 +3529,7 @@ def accept_name_matches_api(source_id):
     done = accept_name_matches(source, picks, _case_sensitive())
     if done.applied:
         recheck_soon(f'name matches accepted on EPG source #{source_id}')
-    parts = [f'Accepted {done.applied:,} name match{"es" if done.applied != 1 else ""}.']
+    parts = [f'Accepted {done.applied:,} name {plural(done.applied, "match", "matches")}.']
     if done.waiting:
         when = ('at its next refresh - Refresh now fetches it now'
                 if source.kind == EPG_SOURCE_URL else "at the account's next sync")
@@ -3587,7 +3587,7 @@ def ignore_shared_id_api(source_id):
     if done.applied:
         recheck_soon(f'a shared id stopped on EPG source #{source_id}')
     parts = [f'Stopped using {xml_id} for {done.applied:,} '
-             f'channel{"s" if done.applied != 1 else ""}. Name matches may now suggest '
+             f'{plural(done.applied, "channel")}. Name matches may now suggest '
              'the right id for them.']
     if done.skipped:
         parts.append(f'{done.skipped:,} were no longer on it and were left alone.')

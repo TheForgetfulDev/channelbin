@@ -113,5 +113,54 @@ class InitTabsTests(unittest.TestCase):
         self.assertEqual(chip['picked'], ['c', 'd', 'c'])
 
 
+
+class OneTabJumpTests(unittest.TestCase):
+    """`data-tab-go` is chosen by initTabs' goLinks and by nothing else. Four pages each wrote
+    the click themselves (the account page, IPTV Output, Sports, a group's page), one without
+    the new-tab check and three without the keys (dev/changelog/2272)."""
+
+    JS_DIR = os.path.join(REPO, 'static', 'js')
+
+    def _scripts(self):
+        for dirpath, _dirs, files in os.walk(self.JS_DIR):
+            for name in sorted(files):
+                if name.endswith('.js'):
+                    path = os.path.join(dirpath, name)
+                    with open(path, encoding='utf-8') as fh:
+                        yield os.path.relpath(path, REPO), fh.read()
+
+    def test_only_util_js_reads_which_tab_a_link_goes_to(self):
+        own = [rel for rel, text in self._scripts()
+               if 'dataset.tabGo' in text and rel != 'static/js/util.js']
+        self.assertEqual(own, [], 'pass goLinks: true to initTabs() instead of reading '
+                                  'data-tab-go in a click handler')
+
+    def test_every_page_with_such_a_link_asks_for_golinks(self):
+        """A template that writes data-tab-go belongs to a script that passes goLinks; without
+        it the link would only ever follow its href and reload the page."""
+        import re
+        pages = {'templates/account_detail.html': 'account-detail.js',
+                 'templates/iptv_output.html': 'iptv-output.js',
+                 'templates/_iptv_output_parts.html': 'iptv-output.js',
+                 'templates/sports_league.html': 'sports.js',
+                 'templates/channels/group_detail.html': 'group-detail.js',
+                 'templates/channels/detail.html': 'channel-detail.js',
+                 'templates/ai_mcp.html': 'ai-mcp.js'}
+        scripts = dict(self._scripts())
+        found = set()
+        for dirpath, _dirs, files in os.walk(os.path.join(REPO, 'templates')):
+            for name in files:
+                path = os.path.join(dirpath, name)
+                with open(path, encoding='utf-8') as fh:
+                    if 'data-tab-go' in fh.read():
+                        found.add(os.path.relpath(path, REPO))
+        self.assertEqual(found, set(pages), 'a template gained or lost a data-tab-go link: '
+                                            'name its script here')
+        for script in sorted(set(pages.values())):
+            text = scripts['static/js/' + script]
+            self.assertTrue(re.search(r'goLinks:\s*true', text), f'{script} writes data-tab-go '
+                            'links and never passes goLinks: true to initTabs()')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -304,6 +304,7 @@ def relative(dt_utc: datetime, *, style: str = 'compact', now: datetime = None) 
     account sync timestamps, where precision is the point. A fourth, `ago()` above, is
     past-tense rounded single-unit prose ('3 hours ago') for a sentence read once - the
     readiness sentences (dev/changelog/971) and the Rules pages (dev/changelog/1189)."""
+    from .fmt_utils import plural     # here, not at the top: see ago() above
     if now is None:
         now = datetime.utcnow()
     diff = (dt_utc - now).total_seconds()
@@ -314,7 +315,7 @@ def relative(dt_utc: datetime, *, style: str = 'compact', now: datetime = None) 
     if diff < 3600:
         m = int(diff / 60)
         if style == 'long':
-            return f'in {m} minute{"s" if m != 1 else ""}'
+            return f'in {m} {plural(m, "minute")}'
         return f'in {m}m'
     if diff < 86400:
         h = int(diff / 3600)
@@ -322,9 +323,9 @@ def relative(dt_utc: datetime, *, style: str = 'compact', now: datetime = None) 
         if m:
             return f'in {h}h {m}m'
         if style == 'long':
-            return f'in {h} hour{"s" if h != 1 else ""}'
+            return f'in {h} {plural(h, "hour")}'
         return f'in {h}h'
     d = int(diff / 86400)
     if style == 'long':
-        return f'in {d} day{"s" if d != 1 else ""}'
+        return f'in {d} {plural(d, "day")}'
     return f'in {d}d'

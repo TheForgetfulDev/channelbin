@@ -288,6 +288,16 @@ class BackGetsAFreshPageTests(_Live):
     def test_the_page_is_never_stored(self):
         self.assertEqual(self._resp().headers.get('Cache-Control'), 'no-store')
 
+    def test_the_refresh_stops_on_the_servers_own_ended_statuses(self):
+        """The page's script is handed database.REC_ENDED_STATUSES, in full. An empty or
+        missing list would leave a finished recording's page refreshing forever, and a typed
+        one is a second copy of the tuple (dev/changelog/2269)."""
+        from app.database import REC_ENDED_STATUSES
+        import json
+        self.assertTrue(REC_ENDED_STATUSES)
+        self.assertIn(f'const TERMINAL_STATUSES = {json.dumps(list(REC_ENDED_STATUSES))};',
+                      self._resp().get_data(as_text=True))
+
 
 class RetryRecoveryStoryTests(_Live):
     """What happened says the retry got the stream back, and - while the "not capturing" alert

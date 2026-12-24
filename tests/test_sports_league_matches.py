@@ -683,6 +683,16 @@ class LeaguePageScriptTests(unittest.TestCase):
     def test_no_script_errors(self):
         self.assertEqual(self.obs['errors'], [])
 
+    def test_a_cards_link_to_a_settings_block_chooses_the_tab_and_lights_the_block(self):
+        """The tab is chosen by util.js initTabs' goLinks; lighting the block it names is the
+        page's own addition, and runs after it (dev/changelog/2272)."""
+        go = self.obs['tab_go']
+        self.assertIsNotNone(go, 'the page drew no link naming a Settings block')
+        self.assertTrue(go['prevented'])
+        self.assertEqual(go['active'], [go['wanted']])
+        self.assertIn(f"tab={go['wanted']}", go['search'])
+        self.assertTrue(go['lit'])
+
     def test_a_live_game_s_count_and_row_open_channel_it_would_use(self):
         """dev/changelog/2188: the Live on count, and a click anywhere on the row but its own
         controls, open Channel it would use; the menu's trigger does not."""

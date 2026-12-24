@@ -20,7 +20,6 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app.config as cfgmod  # noqa: E402
 import app.postprocessor as ppmod  # noqa: E402
 from app import db, toolchain  # noqa: E402
 from app import normalize as nz  # noqa: E402
@@ -28,9 +27,10 @@ from app.alerts import GPU_ENCODER_UNAVAILABLE  # noqa: E402
 from app.database import (Alert, Recording, RecordingEvent, RecordingSegment, CONVERSION_DONE,  # noqa: E402
                           CONVERSION_RESTARTED, SEEK_DAMAGE_DETECTED,
                           DIAGNOSTICS)
-from app.postprocessor import ConversionResult, do_postprocess  # noqa: E402
+from app.postprocessor import ConversionResult  # noqa: E402
 from tests.support import clips, seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.conversion import commands, postprocess_config, stubbed_postprocess  # noqa: E402
 
 _HAVE_FFMPEG = bool(shutil.which('ffmpeg') and shutil.which('ffprobe'))
 DEVICE = '/dev/dri/renderD128'
@@ -84,18 +84,7 @@ def _stream(path, stream='v:0'):
 
 
 def _config(**pp_overrides):
-    pp = dict({'enabled': True, 'format': 'mp4', 'delete_source': False,
-               'reencode_mode': 'damaged', 'pre_output_timeout_seconds': 60,
-               'auto_restart': True, 'max_restart_attempts': 3, 'stall_seconds': 0,
-               'progress_interval_seconds': 5, 'video_encoder': 'software',
-               'video_codec': 'h264', 'max_height': 0, 'audio_channels': 'source',
-               'loudness_normalize': False, 'vaapi_decode': False}, **pp_overrides)
-    return cfgmod._deep_merge(cfgmod.load_config(), {'recording': {
-        'gather_health_data': False,
-        'move_on_complete': {'enabled': False},
-        'post_script': {'enabled': False},
-        'post_process': pp,
-    }})
+    return postprocess_config(**pp_overrides)
 
 
 def _trial(rc, tail='', by_codec=None):
@@ -175,30 +164,11 @@ class _NormalizeCase(unittest.TestCase):
                 content_duration_seconds=2.0))
         db.session.commit()
 
-    def _convert(self, cfg, trial=None, deaths=()):
+    def _convert(self, cfg, trial=None, deaths=(), out_time=4.0):
         """Run do_postprocess with the encode stubbed; return every command it would run.
         `deaths` are results the first attempts return before one succeeds."""
-        deaths = iter(deaths)
-
-        def attempt(app, rid, cmd, part_file, **kw):
-            with open(part_file, 'wb') as fh:
-                fh.write(b'p' * 64)
-            return next(deaths, None) or ConversionResult(True, 'success', out_time=4.0)
-
-        def join(parts, output_path, *a, **k):
-            with open(output_path, 'wb') as fh:
-                fh.write(b'o' * 128)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
-        stub = mock.Mock(side_effect=attempt)
-        with mock.patch.object(cfgmod, 'load_config', return_value=cfg), \
-             mock.patch.object(ppmod, 'run_conversion_supervised', stub), \
-             mock.patch.object(ppmod, 'join_conversion_parts', join), \
-             mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: 0.0), \
-             mock.patch.object(toolchain, '_run_gpu_trial', trial or _trial(0)):
-            do_postprocess(self.t.app, self.rid, self.ts)
-        db.session.expire_all()
-        return [c[0][2] for c in stub.call_args_list]
+        return commands(stubbed_postprocess(self.t.app, self.rid, self.ts, cfg, out_time,
+                                            trial=trial or _trial(0), outcomes=deaths))
 
     def _execute(self, cmd, name='out.mp4'):
         out = os.path.join(self.t._tmpdir, name)
@@ -542,35 +512,10 @@ class GpuDeathTests(_NormalizeCase):
     """dev/docs/BUGS.md 2026-10-11 09:37 PM: a GPU that dies on real content must not stay
     'working' for the next conversion."""
 
-    def _died_then_ok(self):
-        calls = []
-
-        def attempt(app, rid, cmd, part_file, **kw):
-            calls.append(cmd)
-            with open(part_file, 'wb') as fh:
-                fh.write(b'p' * 64)
-            if len(calls) == 1:
-                line = '[AVHWFramesContext @ 0x1] [error] Failed to create surface'
-                return ConversionResult(False, 'died', line, out_time=1.0, gpu_error=line)
-            return ConversionResult(True, 'success', out_time=4.0)
-        return attempt, calls
-
     def _convert_dying(self, cfg):
-        attempt, calls = self._died_then_ok()
-
-        def join(parts, output_path, *a, **k):
-            with open(output_path, 'wb') as fh:
-                fh.write(b'o' * 128)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
-        with mock.patch.object(cfgmod, 'load_config', return_value=cfg), \
-             mock.patch.object(ppmod, 'run_conversion_supervised', mock.Mock(side_effect=attempt)), \
-             mock.patch.object(ppmod, 'join_conversion_parts', join), \
-             mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: 0.0), \
-             mock.patch.object(toolchain, '_run_gpu_trial', _trial(0)):
-            do_postprocess(self.t.app, self.rid, self.ts)
-        db.session.expire_all()
-        return calls
+        line = '[AVHWFramesContext @ 0x1] [error] Failed to create surface'
+        return self._convert(cfg, deaths=[
+            ConversionResult(False, 'died', line, out_time=1.0, gpu_error=line)])
 
     def test_a_mid_run_death_drops_the_cached_pass_and_raises_the_alert(self):
         self._use('b1080.ts', [('1920x1080', 59.94, 6, False)])
@@ -596,34 +541,14 @@ class GpuDeathTests(_NormalizeCase):
         step-back used to spend an attempt, which left libx264 two runs instead of four."""
         self._use('b1080.ts', [('1920x1080', 59.94, 6, False)])
         gpu = '[AVHWFramesContext @ 0x1] [error] Failed to create surface'
-        outcomes = iter([
+        deaths = [
             ConversionResult(False, 'died', gpu, out_time=1.0, gpu_error=gpu),
             ConversionResult(False, 'died', gpu, out_time=1.0, gpu_error=gpu),
             ConversionResult(False, 'died', 'Error while decoding stream', out_time=10.0),
             ConversionResult(False, 'died', 'Error while decoding stream', out_time=20.0),
-            ConversionResult(False, 'died', 'Error while decoding stream', out_time=30.0),
-            ConversionResult(True, 'success', out_time=40.0)])
-        calls = []
-
-        def attempt(app, rid, cmd, part_file, **kw):
-            calls.append(cmd)
-            with open(part_file, 'wb') as fh:
-                fh.write(b'p' * 64)
-            return next(outcomes)
-
-        def join(parts, output_path, *a, **k):
-            with open(output_path, 'wb') as fh:
-                fh.write(b'o' * 128)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
+            ConversionResult(False, 'died', 'Error while decoding stream', out_time=30.0)]
         cfg = _config(video_encoder='vaapi', vaapi_decode=True, max_height=720)
-        with mock.patch.object(cfgmod, 'load_config', return_value=cfg), \
-             mock.patch.object(ppmod, 'run_conversion_supervised', mock.Mock(side_effect=attempt)), \
-             mock.patch.object(ppmod, 'join_conversion_parts', join), \
-             mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: 0.0), \
-             mock.patch.object(toolchain, '_run_gpu_trial', _trial(0)):
-            do_postprocess(self.t.app, self.rid, self.ts)
-        db.session.expire_all()
+        calls = self._convert(cfg, deaths=deaths, out_time=40.0)
         self.assertIn('-hwaccel', calls[0])
         self.assertEqual(self._arg(calls[1], '-c:v'), 'h264_vaapi')
         self.assertNotIn('-hwaccel', calls[1])

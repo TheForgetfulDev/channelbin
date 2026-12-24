@@ -55,6 +55,8 @@ import textwrap
 import tokenize
 import unittest
 
+from tests.support import class_uses
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP_DIR = os.path.join(ROOT, 'app')
 TESTS_DIR = os.path.join(ROOT, 'tests')
@@ -963,14 +965,14 @@ class CssDeadClassTests(unittest.TestCase):
         # as a reference and keep the dead rule alive forever.
         # Tokenize the corpus ONCE into the set of hyphenated words it contains, rather than
         # running a regex per class over every file: the naive form is O(classes x corpus)
-        # and cost 13.6s, which alone pushed the suite over its wall-clock ceiling. Set
-        # membership is the same test - `[\w-]+` tokens are exactly what the per-class
-        # `(?<![\w-])name(?![\w-])` pattern was matching.
-        token_re = re.compile(r'[A-Za-z_][\w-]*')
-        seen = set()
-        for group, ext in ((TPL_DIR, '.html'), (JS_DIR, '.js'), (APP_DIR, '.py')):
-            for p in _walk(group, ext):
-                seen.update(token_re.findall(_read(p)))
+        # and cost 13.6s, which alone pushed the suite over its wall-clock ceiling.
+        # Only the places a class name can be written count (tests/support/class_uses.py):
+        # a string in a script or a Python file, and in a template an attribute's value, a
+        # string inside `{{ }}` / `{% %}` or an inline script's string. A comment, a
+        # docstring, a variable's name and the text a person reads do not, which is what
+        # kept `.rows`, `.back` and `.thumb` long after their markup went
+        # (dev/changelog/2168, 2275).
+        seen = self._words_written()
 
         dead = []
         for name, origin in sorted(defined.items()):
@@ -987,6 +989,84 @@ class CssDeadClassTests(unittest.TestCase):
             'template, page script or Python file. Delete the rule - or, if the name is '
             'assembled at runtime from a prefix, add that prefix to DYNAMIC_PREFIXES with '
             'its construction site:\n  ' + '\n  '.join(dead))
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def _words_written():
+        # Read once for the class: two tests ask, and parsing app/ for its strings is ~2 s.
+        seen = set()
+        for p in _walk(TPL_DIR, '.html'):
+            seen |= class_uses.template_words(_read(p))
+        for p in _walk(JS_DIR, '.js'):
+            seen |= class_uses.js_words(_read(p))
+        for p in _walk(APP_DIR, '.py'):
+            seen |= class_uses.python_words(_read(p))
+        return seen
+
+    def test_a_word_in_a_comment_a_name_or_a_sentence_is_not_a_use(self):
+        """The blind spot: each of these kept a dead rule alive (dev/changelog/2168)."""
+        js = ("// the old .thumb strip\nconst rows = load(); /* back */\n"
+              "el.classList.add('is-live');\nconst re = /['\"]thumb/;\n"
+              "box.innerHTML = `<div class=\"card ${open ? 'is-open' : ''}\">${rows.length}</div>`;\n")
+        words = class_uses.js_words(js)
+        self.assertLessEqual({'is-live', 'card', 'is-open'}, words)
+        self.assertEqual(words & {'thumb', 'back', 'load', 're', 'box'}, set())
+        py = ('\"\"\"The thumb column.\"\"\"\nrows = 1  # back\n'
+              "def f(n):\n    'a form-card note'\n    return {'cls': 'warn', 't': f'hb-{n} pill'}\n")
+        words = class_uses.python_words(py)
+        self.assertLessEqual({'cls', 'warn', 'pill'}, words)
+        self.assertEqual(words & {'thumb', 'rows', 'back', 'form-card'}, set())
+        tpl = ('{# the back link #}<!-- thumb --><p class="page-intro">Go back to the rows</p>\n'
+               '<style>.form-card { color: red; }</style>\n'
+               "{{ badge('b-done', label) }}{% set tone = 'ok' if on else \"bad\" %}\n"
+               '<script>const thumb = 1; show("sheet-act"); x = {{ rows | tojson }};</script>\n')
+        words = class_uses.template_words(tpl)
+        self.assertLessEqual({'page-intro', 'b-done', 'ok', 'bad', 'sheet-act'}, words)
+        self.assertEqual(words & {'back', 'thumb', 'rows', 'form-card', 'Go'}, set())
+
+    def test_a_class_beside_a_comparison_in_its_attribute_is_still_a_use(self):
+        """The scan's first run called the recording page's `.run-tl-span` dead: its class
+        attribute holds `{% if sp < 0.5 %}`, and the `<` ended the tag the scan was reading
+        attributes from. Counting too little is the dangerous direction - a live rule gets
+        deleted - so an attribute's value counts wherever it is written."""
+        tpl = ('<span class="run-tl-span {{ b.cls }}{% if sp < 0.5 %} first{% endif %}'
+               "{% if ep > 99.5 and b.cls == 'rec' %} last{% endif %}\" style=\"left:1%\"></span>")
+        self.assertLessEqual({'run-tl-span', 'first', 'last', 'rec'},
+                             class_uses.template_words(tpl))
+        js = "const a = b / c; const s = 'x/y'; t.className = n > 1 ? 'many' : \"one\"; // 'no'\n"
+        self.assertEqual(class_uses.js_words(js) & {'many', 'one', 'no'}, {'many', 'one'})
+        nested = "h = `<i class=\"a ${on ? `b-${k} ${'c'}` : 'd'}\">`; z.add('after');"
+        self.assertLessEqual({'a', 'c', 'd', 'after'}, class_uses.js_words(nested))
+
+    def test_a_quote_inside_a_regex_or_an_attributes_own_quote_hides_nothing(self):
+        """Three ways the scan could have under-counted, found by the fresh-context review of
+        dev/changelog/2275 before any template or script wrote one."""
+        for js, want in (
+                ("const f = (s) => /'/.test(s) ? 'alpha' : 'beta';", {'alpha', 'beta'}),
+                ("xs.filter((c) => /[\"']/.test(c)).map(() => 'gamma')", {'gamma'}),
+                ("x = a + /'/.source + 'delta' + 'eps'", {'delta', 'eps'}),
+                ("switch (1) { case /'/.test(k): r = 'zeta' }", {'zeta'}),
+                ("msg = 'a\\nrow-live\\tis-on';", {'row-live', 'is-on'})):
+            self.assertLessEqual(want, class_uses.js_words(js), js)
+        self.assertEqual(class_uses.js_words("n = total / per; s = 'kept'; m = a / b;"), {'kept'})
+        for tpl, want in (
+                ('<a class="tab{% if cur == "x" %} active{% endif %} wide">', {'tab', 'active', 'wide'}),
+                ("<a class='tab{{ ' on' if a }} tail'>", {'tab', 'on', 'tail'})):
+            self.assertLessEqual(want, class_uses.template_words(tpl), tpl)
+
+    def test_the_scan_reads_far_less_than_every_word_and_still_reads_the_tree(self):
+        """A scan that found nothing would call every class dead, and one that found
+        everything is the old check. Measured 2026-12-23: 15,924 words written against
+        42,610 words of any kind."""
+        token_re = re.compile(r'[A-Za-z_][\w-]*')
+        every = set()
+        for group, ext in ((TPL_DIR, '.html'), (JS_DIR, '.js'), (APP_DIR, '.py')):
+            for p in _walk(group, ext):
+                every.update(token_re.findall(_read(p)))
+        written = self._words_written()
+        self.assertLessEqual(written, every)
+        self.assertGreater(len(written), 8000)
+        self.assertLess(len(written), len(every) * 0.6)
 
     def test_every_dynamic_prefix_still_has_its_construction_site(self):
         """An allowlist entry outlives its cause silently. Each prefix must still be built

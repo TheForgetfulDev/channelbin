@@ -36,6 +36,10 @@ def create_app(config_overrides=None, start_scheduler=True):
     # '/accounts/' serves the same page as '/accounts' instead of 404ing. A Rule copies
     # this setting when it is added, so it must be set before any blueprint registers.
     app.url_map.strict_slashes = False
+    # Before any blueprint registers a rule: an `<int:...>` past 64 bits is no route (404),
+    # never a number bound into SQLite (dev/changelog/2270).
+    from .url_numbers import IntegerConverter
+    app.url_map.converters['int'] = IntegerConverter
 
     from .config import load_config, migrate_config
     from .version import __version__
@@ -464,6 +468,10 @@ def create_app(config_overrides=None, start_scheduler=True):
     # labels already travel, so a script keys on `statusVocab('ACCOUNT_STATUS').SYNCING`
     # and never on a spelling of its own.
     app.jinja_env.globals['status_vocab'] = vocab
+    # The statuses a recording never leaves, for a page's own script to stop its refresh
+    # on without typing the list again (dev/changelog/2269).
+    from .database import REC_ENDED_STATUSES
+    app.jinja_env.globals['REC_ENDED_STATUSES'] = REC_ENDED_STATUSES
     # account_links.next_stream()'s states and unusable_reasons()' answers, for the account
     # and channel pages to compare against the declared spellings (dev/changelog/1671).
     from . import account_links as _links

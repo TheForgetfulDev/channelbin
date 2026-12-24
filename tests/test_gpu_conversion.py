@@ -44,11 +44,12 @@ from app import db, readiness, toolchain  # noqa: E402
 from app.alerts import GPU_ENCODER_UNAVAILABLE  # noqa: E402
 from app.database import (Alert, Recording, RecordingEvent, CONVERSION_DONE,  # noqa: E402
                           CONVERSION_RESTARTED, CONVERSION_STARTED, DIAGNOSTICS)
-from app.postprocessor import (ConversionResult, VIDEO_ENCODERS, do_postprocess,  # noqa: E402
+from app.postprocessor import (ConversionResult, VIDEO_ENCODERS,  # noqa: E402
                                names_gpu_failure, part_path, parts_signature)
 from tests.support import seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.config_sandbox import ConfigSandbox  # noqa: E402
+from tests.support.conversion import commands, stubbed_postprocess  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEVICE = '/dev/dri/renderD128'
@@ -119,28 +120,11 @@ class _ConversionCase(unittest.TestCase):
         part file it was asked for, so a death leaves a GPU-encoded part on disk the way a
         real one does, and the join writes the output so a success completes. `kept` is what
         salvaging a killed part reports."""
-        def attempt(app, rid, cmd, part_file, **kw):
-            with open(part_file, 'wb') as fh:
-                fh.write(b'p' * 64)
-            return side_effect(app, rid, cmd, part_file, **kw)
-
-        def join(parts, output_path, *a, **k):
-            with open(output_path, 'wb') as fh:
-                fh.write(b'o' * 128)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
-        stub = mock.Mock(side_effect=attempt)
-        with mock.patch.object(cfgmod, 'load_config', return_value=cfg), \
-             mock.patch.object(ppmod, 'run_conversion_supervised', stub), \
-             mock.patch.object(ppmod, 'join_conversion_parts', join), \
-             mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: kept), \
-             mock.patch.object(toolchain, '_run_gpu_trial', trial or _trial(0)):
-            do_postprocess(self.t.app, self.rid, self.ts)
-        db.session.expire_all()
-        return stub
+        return stubbed_postprocess(self.t.app, self.rid, self.ts, cfg, None,
+                                   trial=trial or _trial(0), attempt=side_effect, kept=kept)
 
     def _cmds(self, stub):
-        return [c[0][2] for c in stub.call_args_list]
+        return commands(stub)
 
     def _events(self, event_type):
         return [e for e in RecordingEvent.query.filter_by(recording_id=self.rid).all()

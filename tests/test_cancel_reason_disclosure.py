@@ -17,6 +17,7 @@ Covers, in order:
 No real ffmpeg, no network, nothing under the real /dvr.
   python3 -m unittest tests.test_cancel_reason_disclosure
 """
+import html
 import os
 import re
 import sys
@@ -253,13 +254,31 @@ class StripTests(unittest.TestCase):
 
 
 class TemplateCoverageTests(unittest.TestCase):
-    def test_every_reason_has_a_branch_in_the_cancelled_strip(self):
-        """A reason with no branch would render as a row from before the vocabulary, which
-        says less than the app knows - the defect this vocabulary exists to end."""
+    def test_every_reason_has_a_sentence(self):
+        """A reason with no sentence would render as a row from before the vocabulary, which
+        says less than the app knows - the defect this vocabulary exists to end. The
+        sentences live in app/recording_story.py, for the page and the MCP tools alike
+        (dev/changelog/2271)."""
+        from app import recording_story
+        self.assertEqual(set(recording_story.CANCEL_PAGE_WORDS), set(CANCEL_REASONS))
         with open(TEMPLATE, encoding='utf-8') as fh:
             src = fh.read()
-        missing = [r for r in CANCEL_REASONS if f"rec.cancel_reason == '{r}'" not in src]
-        self.assertEqual([], missing)
+        self.assertIn('<span data-cancel-reason>{{ cancel_words }}</span>', src)
+        self.assertNotIn('rec.cancel_reason ==', src)
+
+    def test_the_mcp_tools_hand_over_the_pages_own_sentence(self):
+        from types import SimpleNamespace
+        from app import recording_story
+        from app.database import REC_STATUS_ABORTED, REC_STATUS_COMPLETED
+        rec = SimpleNamespace(status=REC_STATUS_ABORTED, cancel_reason=None)
+        self.assertIn('the reason was not recorded', recording_story.cancel_words(rec))
+        for reason in CANCEL_REASONS:
+            rec.cancel_reason = reason
+            page = str(recording_story.cancel_words(rec, html=True))
+            self.assertNotIn('**', page)
+            self.assertEqual(html.unescape(re.sub(r'<[^>]+>', '', page)), recording_story.cancel_words(rec))
+        rec.status = REC_STATUS_COMPLETED
+        self.assertIsNone(recording_story.cancel_words(rec))
 
     def test_the_vocabulary_names_every_constant(self):
         declared = {v for k, v in vars(dbmod).items()

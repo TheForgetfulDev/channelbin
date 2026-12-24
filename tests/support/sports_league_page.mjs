@@ -303,6 +303,20 @@ await click(dlg().querySelector('.sp-offer-row [data-add-name="NCAAF"]'));
 await wait(40);
 out.add_name = { puts: requests.slice(nameMark).filter((r) => r.method === 'PUT').map((r) => r.body),
                  reloaded: requests.slice(nameMark).filter((r) => /\/categories\/offer$/.test(r.path)).length };
+
+/* A card's link to another tab chooses it in place, through util.js initTabs' goLinks
+   (dev/changelog/2272): the click is taken, the tab is chosen, the address names it. */
+{
+  const link = d.querySelector('[data-tab-go][data-set-focus]');
+  w.scrollTo = () => {};     // jsdom has none; the jump goes to the top before the block
+  const ev = new w.MouseEvent('click', { bubbles: true, cancelable: true });
+  if (link) link.dispatchEvent(ev);
+  await wait(20);
+  out.tab_go = link ? { wanted: link.dataset.tabGo, prevented: ev.defaultPrevented,
+    active: Array.from(d.querySelectorAll('#sp-tabs .tab.active')).map((t) => t.dataset.tab),
+    search: w.location.search,
+    lit: !!(d.getElementById(link.dataset.setFocus) || { classList: { contains: () => false } }).classList.contains('hi') } : null;
+}
 console.log(JSON.stringify(out));
 // The page's live refresh keeps a timer running, so node would otherwise wait on it forever.
 process.exit(0);

@@ -193,6 +193,76 @@ class OutOfRangeNumberBodyTests(_ClientCase):
         self.assertEqual(offenders, [])
 
 
+class AddressNumberTests(_ClientCase):
+    """A number in a web address past what SQLite stores is no route, a 404, never a number
+    bound into a query (dev/docs/BUGS.md 2026-12-23, dev/changelog/2270)."""
+
+    #: The routes that take a number of any length and refuse a long one themselves, after
+    #: their login check and in the feed's JSON (tests/test_public_listener.py holds that).
+    OWN_ANSWER = {'output_feed.logo', 'output_feed.live'}
+
+    def test_a_page_whose_id_is_past_64_bits_is_a_404(self):
+        for path in ('/recordings/99999999999999999999', '/channels/99999999999999999999',
+                     '/recordings/9223372036854775808'):
+            self.assertEqual(self.client.get(path).status_code, 404, path)
+
+    def test_the_limit_is_what_sqlite_stores(self):
+        from werkzeug.routing import ValidationError
+        from app.url_numbers import IntegerConverter
+        conv = IntegerConverter(self.t.app.url_map)
+        self.assertEqual(conv.to_python('9223372036854775807'), 9223372036854775807)
+        with self.assertRaises(ValidationError):
+            conv.to_python('9223372036854775808')
+        self.assertEqual(IntegerConverter(self.t.app.url_map, max=10).max, 10)
+        self.assertIsNone(IntegerConverter(self.t.app.url_map, any_length=True).max)
+        signed = IntegerConverter(self.t.app.url_map, signed=True)
+        self.assertEqual(signed.to_python('-9223372036854775807'), -9223372036854775807)
+        with self.assertRaises(ValidationError):
+            signed.to_python('-99999999999999999999999')
+        # The largest id a page may name still reaches the view, which finds no such
+        # recording and sends the person back to the list.
+        self.assertEqual(self.client.get('/recordings/9223372036854775807').status_code, 302)
+
+    def test_every_number_in_every_route_is_bounded(self):
+        """Whole url_map: a rule added tomorrow with `<int:...>` is bounded by the app's
+        converter, and one that asks for any length is on the short named list."""
+        from app.url_numbers import IntegerConverter
+        from app.json_numbers import MAX_MAGNITUDE
+        unbounded, seen = set(), 0
+        for rule in self.t.app.url_map.iter_rules():
+            for name, conv in rule._converters.items():
+                if type(conv).__name__ != 'IntegerConverter':
+                    continue
+                seen += 1
+                self.assertIsInstance(conv, IntegerConverter, f'{rule.rule}: {name}')
+                if (conv.max is None or conv.max > MAX_MAGNITUDE
+                        or (conv.signed and (conv.min is None or conv.min < -MAX_MAGNITUDE))):
+                    unbounded.add(rule.endpoint)
+        self.assertGreater(seen, 100, 'the sweep reached too few rules to prove anything')
+        self.assertEqual(unbounded, self.OWN_ANSWER)
+
+    def test_every_route_answers_no_such_address_for_a_number_past_64_bits(self):
+        """Each number of each route in turn, by every method the route takes. 405 is the
+        same answer for an address another method's rule shares: no view ran."""
+        offenders, swept = [], 0
+        for rule in self.t.app.url_map.iter_rules():
+            ints = [a for a, c in rule._converters.items() if type(c).__name__ == 'IntegerConverter']
+            if rule.endpoint in self.OWN_ANSWER:
+                continue
+            for long_one in ints:
+                values = {a: (10 ** 20 if a == long_one else
+                              1 if type(c).__name__ in ('IntegerConverter', 'FloatConverter') else 'x')
+                          for a, c in rule._converters.items()}
+                path = rule.build(values, append_unknown=False)[1]
+                for method in sorted((rule.methods or set()) - {'HEAD', 'OPTIONS'}):
+                    swept += 1
+                    status = self.client.open(path, method=method).status_code
+                    if status not in (404, 405):
+                        offenders.append(f'{method} {path} -> {status}')
+        self.assertGreater(swept, 200, 'the sweep reached too few routes to prove anything')
+        self.assertEqual(offenders, [])
+
+
 class WrongTypedFieldTests(_ClientCase):
     """A field of the wrong JSON type is a 400, never a 500 or a silent yes
     (dev/docs/BUGS.md 2026-12-06)."""

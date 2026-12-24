@@ -19,17 +19,16 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import app.config as cfgmod  # noqa: E402
 import app.postprocessor as ppmod  # noqa: E402
 from app import db, toolchain  # noqa: E402
 from app.database import (  # noqa: E402
     Alert, Recording, RecordingEvent, RecordingSegment, DIAGNOSTICS, CONVERSION_DONE,
     CONVERTED_FILE_GAPS, SOURCE_DELETED, SOURCE_KEPT, add_recording_event,
 )
-from app.postprocessor import ConversionResult, do_postprocess  # noqa: E402
 from app.probe import scan_video_timeline  # noqa: E402
 from tests.support import clips, seed  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.conversion import postprocess_config, stubbed_postprocess  # noqa: E402
 
 _HAVE_FFMPEG = bool(shutil.which('ffmpeg') and shutil.which('ffprobe'))
 
@@ -51,19 +50,10 @@ def _clip(path, drop=None, fmt=None):
 
 
 def _config(**pp_overrides):
-    # duplicated from tests/test_conversion_gap_fill.py - a test module stays self-contained
-    pp = dict({'enabled': True, 'format': 'mp4', 'delete_source': True,
-               'reencode_mode': 'always', 'pre_output_timeout_seconds': 60,
-               'auto_restart': True, 'max_restart_attempts': 3, 'stall_seconds': 0,
-               'progress_interval_seconds': 5, 'video_encoder': 'software',
-               'video_codec': 'h264', 'max_height': 0, 'audio_channels': 'source',
-               'loudness_normalize': False, 'vaapi_decode': False}, **pp_overrides)
-    return cfgmod._deep_merge(cfgmod.load_config(), {'recording': {
-        'gather_health_data': False,
-        'move_on_complete': {'enabled': False},
-        'post_script': {'enabled': False},
-        'post_process': pp,
-    }})
+    """The shared rig's config, with this module's two defaults: the source is deleted after
+    a conversion, and everything is re-encoded."""
+    return postprocess_config(**dict({'delete_source': True, 'reencode_mode': 'always'},
+                                     **pp_overrides))
 
 
 def _build_sources(d):
@@ -124,28 +114,7 @@ class _OutputCheckCase(unittest.TestCase):
             else:
                 shutil.copyfile(os.path.join(self.src, produced), path)
 
-        def attempt(app, rid, cmd, part_file, **kw):
-            write(part_file)
-            return ConversionResult(True, 'success', out_time=20.0)
-
-        def join(parts, output_path, *a, **k):
-            write(output_path)
-            return ppmod.PartJoinResult(True, 'success', parts=len(parts))
-
-        patches = [mock.patch.object(cfgmod, 'load_config', return_value=cfg),
-                   mock.patch.object(ppmod, 'run_conversion_supervised', attempt),
-                   mock.patch.object(ppmod, 'join_conversion_parts', join),
-                   mock.patch.object(ppmod, 'finalize_part', lambda part, *a, **k: 0.0)]
-        if check is not None:
-            patches.append(mock.patch.object(ppmod, 'check_converted_output', check))
-        for p in patches:
-            p.start()
-        try:
-            do_postprocess(self.t.app, self.rid, self.ts)
-        finally:
-            for p in reversed(patches):
-                p.stop()
-        db.session.expire_all()
+        stubbed_postprocess(self.t.app, self.rid, self.ts, cfg, 20.0, produce=write, check=check)
         return db.session.get(Recording, self.rid)
 
     def _events(self, event_type):

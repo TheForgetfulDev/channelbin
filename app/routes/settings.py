@@ -33,6 +33,7 @@ from ..normalize import AUDIO_CHANNELS_CHOICES, MAX_HEIGHT_CHOICES, VIDEO_CODECS
 from ..postprocessor import VIDEO_ENCODERS
 from .ai_mcp import KEY_MAX_FAILURES
 from ..channel_search import PAGE_SIZE_OPTIONS, configured_page_size
+from ..fmt_utils import plural
 from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVERITY_CHIPS,
                       SEVERITY_ORDER, routing_row)
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
@@ -254,7 +255,7 @@ def settings():
         return _render_settings(yaml_text=raw), 500
     warnings = sum(1 for p in problems if p['severity'] == 'warning')
     if warnings:
-        message += f' {warnings} warning{"s" if warnings != 1 else ""} - press Validate to see them.'
+        message += f' {warnings} {plural(warnings, "warning")} - press Validate to see them.'
     flash(message, 'success')
     return redirect(url_for('settings.settings'))
 
@@ -291,7 +292,7 @@ def _render_settings(yaml_text=None, yaml_problems=None):
         if heaviest['total_seconds'] > plan['window_seconds']:
             over_count = len(heaviest['checks'])
             window_capacity_line += (
-                f" {over_count} check{'s' if over_count != 1 else ''} may not finish."
+                f" {over_count} {plural(over_count, 'check')} may not finish."
             )
 
     # Server-rendered so the page paints in the saved view instead of flashing the other

@@ -4108,14 +4108,6 @@
       return;
     }
 
-    const tabGo = e.target.closest('[data-tab-go]');
-    if (tabGo && byId('gd-tabs') && byId('gd-tabs').tabsSelect) {
-      e.preventDefault();
-      byId('gd-tabs').tabsSelect(tabGo.dataset.tabGo, false);
-      window.scrollTo(0, 0);
-      return;
-    }
-
     const bulk = e.target.closest('[data-bulk]');
     if (bulk) {
       e.preventDefault();
@@ -4276,8 +4268,10 @@
   // the one before. A tab not on screen is hidden, never torn down, so its state survives.
   const tabStrip = byId('gd-tabs');
   if (tabStrip) {
+    // goLinks: a card's link to another tab (Settings, on a card's foot) chooses it in place.
     initTabs(tabStrip, {
       param: 'tab',
+      goLinks: true,
       onSelect: (id) => {
         document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== id; });
         // What's on's grid measures its room when it draws; one drawn while hidden measures 0.
