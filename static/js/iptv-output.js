@@ -26,8 +26,9 @@
   const LIVE_MS = 15 * 1000;
   const FIELD_URL = '/api/settings/field';
 
-  // `login` is the Connect card's pick, '' for the first login.
-  const view = { tab: 'xtream', login: '' };
+  // `login` is the Connect card's pick, '' for the first login. `uploading`: an app update is on
+  // its way up.
+  const view = { tab: 'xtream', login: '', uploading: false };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const players = (n) => `${n} IPTV player${n === 1 ? '' : 's'}`;
@@ -53,6 +54,13 @@
     $$('#of-connect [data-conn-login]').forEach((el) => { el.hidden = el.dataset.connLogin !== view.login; });
   }
 
+  function applyUpload() {
+    const btn = $('#of-tv-app [data-act="tv-app-upload"]');
+    if (!btn) return;
+    btn.disabled = view.uploading;
+    btn.textContent = view.uploading ? 'Uploading' : 'Upload';
+  }
+
   // What a swap blew away besides the Connect card's pick: the Settings tab's Basic and Advanced
   // bar, the Customize strip on each card, and the tab strip's counts (the strip itself is never
   // swapped, so its wiring stays).
@@ -65,7 +73,7 @@
       if (fresh) tab.innerHTML = fresh.innerHTML;
     });
   }
-  const applyView = (doc) => { applyTab(); applyLogin(); afterSwap(doc); };
+  const applyView = (doc) => { applyTab(); applyLogin(); applyUpload(); afterSwap(doc); };
 
   /* ---- Swapping ---------------------------------------------------------------------------
      One after another: a timed swap fetched before an action's must never land after it and
@@ -657,6 +665,42 @@
     showToast(`${d.name} was removed.${d.ended ? ' Its play was ended.' : ''}`);
   }
 
+  // The picker is made for each upload and never sits in the card, which the timer rebuilds.
+  function uploadTvApp() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.apk,application/vnd.android.package-archive';
+    input.addEventListener('change', guarded(async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const form = new FormData();
+      form.append('app', file);
+      view.uploading = true;
+      applyUpload();
+      try {
+        const d = await jsonFetch('/api/iptv-output/tv-app', { method: 'POST', body: form });
+        showToast(`ChannelBin TV ${d.version} is here. A TV that can update itself does when its app is next opened.`);
+      } finally {
+        view.uploading = false;
+        await refresh(CARDS);
+      }
+    }));
+    input.click();
+  }
+
+  async function removeTvApp() {
+    const ok = await confirmModal({
+      title: 'Remove the app update?',
+      message: 'TVs keep the version they have and stop being offered this one.',
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
+    await jsonFetch('/api/iptv-output/tv-app', { method: 'DELETE' });
+    await refresh(CARDS);
+    showToast('The app update was removed.');
+  }
+
   const guarded = (fn) => (...args) => Promise.resolve(fn(...args)).catch(fail);
 
   document.addEventListener('click', (e) => {
@@ -688,6 +732,8 @@
     else if (act === 'lockout-clear') guarded(clearLockout)(t);
     else if (act === 'tv-add') openTvForm();
     else if (act === 'tv-rename') renameTv(t.closest('[data-tv]'));
+    else if (act === 'tv-app-upload') uploadTvApp();
+    else if (act === 'tv-app-remove') guarded(removeTvApp)();
     else if (act === 'tv-remove') guarded(removeTv)(t.closest('[data-tv]'));
   });
   document.addEventListener('change', (e) => {

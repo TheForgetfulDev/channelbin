@@ -19,9 +19,9 @@ so a request with no token is refused for that and for nothing else.
 import logging
 import re
 
-from flask import Blueprint, Response, current_app, g, jsonify, request
+from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
-from .. import channel_avoids, db, output_feed, play_moves, player_api, proxy_trust
+from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, proxy_trust
 from ..config import load_config
 from ..version import __version__
 from .output_feed import wrong_login, logo_response, sports_logo_response
@@ -121,6 +121,29 @@ def pair_poll():
     if status == player_api.PAIR_DONE:
         return jsonify({'status': status, **found})
     raise ValueError(f'Unknown pairing status "{status}"')
+
+
+_NO_APP = 'ChannelBin has no version of the app to update to.'
+
+
+@player_api_bp.route('/app')
+def app_newest():
+    """The ChannelBin TV build held here (app/player_app.py), for the app to compare with itself."""
+    build = player_app.current()
+    if build is None:
+        return jsonify({'error': _NO_APP}), 404
+    return jsonify({'version': build.version, 'version_code': build.version_code,
+                    'sha256': build.sha256, 'size': build.size})
+
+
+@player_api_bp.route('/app/download')
+def app_download():
+    if player_app.current() is None:
+        return jsonify({'error': _NO_APP}), 404
+    try:
+        return send_file(player_app.app_path(), mimetype=player_app.MIMETYPE)
+    except FileNotFoundError:
+        return jsonify({'error': _NO_APP}), 404   # removed between the two lines
 
 
 @player_api_bp.route('/catalog')

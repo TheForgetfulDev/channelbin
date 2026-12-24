@@ -14,7 +14,7 @@ from flask import (Blueprint, abort, current_app, get_template_attribute, jsonif
                    send_file)
 from sqlalchemy.exc import IntegrityError
 
-from .. import db, output_feed, output_feed_view, pip_channels, play_moves, player_api, proxy_trust
+from .. import db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, proxy_trust
 from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
 from ..database import Account, OutputFeedLogin
@@ -1173,3 +1173,38 @@ def remove_tv(device_id):
         return jsonify({'error': _TV_GONE}), 404
     name, ended = done
     return jsonify({'success': True, 'name': name, 'ended': ended})
+
+
+@iptv_output_bp.route('/api/iptv-output/tv-app', methods=['POST'])
+def upload_tv_app():
+    """Keep a new build of the ChannelBin TV app for paired TVs to update to. Multipart, the APK
+    in a field named `app`. The only route with a request cap above the app-wide one
+    (app/__init__.py::_larger_upload_cap)."""
+    upload = request.files.get('app')
+    if upload is None or not upload.filename:
+        return jsonify({'error': 'Choose the ChannelBin TV app to upload, a file ending in .apk.'}), 400
+    data = upload.stream.read(player_app.MAX_BYTES + 1)
+    if len(data) > player_app.MAX_BYTES:
+        return jsonify({'error': f'The app is larger than {player_app.MAX_BYTES // (1024 * 1024)} MB.'}), 413
+    try:
+        build = player_app.store(data)
+    except player_app.NotTheApp as exc:
+        return jsonify({'error': str(exc)}), 400
+    except OSError as exc:
+        log.warning('Could not save the ChannelBin TV app under %s: %s', player_app.app_dir(), exc)
+        return jsonify({'error': f'Could not save the app to {player_app.app_dir()}: '
+                                 f'{exc.strerror or exc}'}), 500
+    return jsonify({'success': True, 'version': build.version, 'version_code': build.version_code,
+                    'sha256': build.sha256})
+
+
+@iptv_output_bp.route('/api/iptv-output/tv-app', methods=['DELETE'])
+def remove_tv_app():
+    try:
+        removed = player_app.discard()
+    except OSError as exc:
+        log.warning('Could not remove %s: %s', player_app.app_path(), exc)
+        return jsonify({'error': f'Could not remove the app: {exc.strerror or exc}'}), 500
+    if not removed:
+        return jsonify({'error': 'There is no app to remove.'}), 404
+    return jsonify({'success': True})

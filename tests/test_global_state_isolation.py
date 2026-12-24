@@ -56,6 +56,7 @@ APP_DIR = os.path.join(REPO, 'app')
 RESET = {
     'app/check_window.py': {'_estimates'},
     'app/long_jobs.py': {'_jobs'},
+    'app/player_app.py': {'_known'},
     'app/player_api.py': {'_pending', '_listeners', '_seen_written'},
     'app/game_auto_check.py': {'_looks'},
     'app/account_links.py': {'_last_roll_attempt', '_last_login_roll_attempt'},
