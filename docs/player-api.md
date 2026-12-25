@@ -106,7 +106,7 @@ A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "mov
 
 `ending` is `null`, or while the question is up `{"why": "not_watching", "seconds": 272, "text": "Are you still watching?"}`, with the seconds left to answer.
 
-Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=`, `/messages` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off, the API was turned off, or something about it changed (what a guest's login may do, the public port's switch). Open it again: a TV that may no longer listen gets a `401` or a `404` then, and any other is told what is true now.
+Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=`, `/messages` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off, the API was turned off, or something about it changed (what a guest's login may do, the login's recording switches, the public port's switch). Open it again: a TV that may no longer listen gets a `401` or a `404` then, and any other is told what is true now.
 
 ## "Are you still watching?"
 
@@ -181,7 +181,7 @@ Why a recording cannot be made or played is told in full only to a login that is
 
 **The recording comes first.** If the recording's stream stalls while a TV follows its file, the play ends (`gave_way`) and `play` answers `409` until the recording starts its next segment. A second stall within ten minutes ends it for good (`recording_first`, "Stopped so the recording can carry on."), and the part being written is not played again until the recording has finished.
 
-**A recording a login made is one of its streams while it records.** On a login that plays one stream at a time, no other channel plays until the recording is done: the refused tune-in carries `recording: {"id", "title", "same_channel"}` so the app can offer "Back to the recording", and `same_channel` says the channel asked for is the one being recorded. A recording is never held back by the limit: when one starts and the login is already at its limit, its newest live play ends with `reason: "own_recording"` and `recording: {"id", "title"}`. A play whose connection its own login's recording took (`reason: "preempted"`) carries `recording` the same way.
+**A recording a login made is one of its streams while it records.** On a login that plays one stream at a time, no other channel plays until the recording is done: the refused tune-in carries `recording: {"id", "title", "same_channel"}` so the app can offer "Back to the recording", and `same_channel` says the channel asked for is the one being recorded. That answer stands for as long as the recording does, so do not ask again by yourself. A recording is never held back by the limit: when one starts and the login is already at its limit, its newest live play ends with `reason: "own_recording"` and `recording: {"id", "title"}`. A play whose connection its own login's recording took (`reason: "preempted"`) carries `recording` the same way.
 
 ## From outside the home network
 

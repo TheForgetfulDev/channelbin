@@ -1221,7 +1221,7 @@ def start_recording(app, recording_id: int):
             # Made from a ChannelBin TV: its login's live plays make room once it is capturing
             # (output_feed.recording_starting(), a note in memory). Nothing here waits on a play.
             from . import output_feed
-            output_feed.recording_starting(rec.made_by_login_id, rec.id, rec.name)
+            output_feed.recording_starting(rec.made_by_login_id, rec.id, rec.program_title or rec.name)
 
         # mp4 conversion collision avoidance, 'wait' policy only (recording.post_process.
         # collision_policy). 'cancel' needs no check here - a live conversion yields to

@@ -184,6 +184,17 @@ class LoginFormTests(_GuestCase):
         self.assertTrue(s.live)
         self.assertFalse(self.api('/plays/play-1').get_json()['move_offered'])
 
+    def test_the_recording_switches_reach_an_open_event_stream_too(self):
+        # dev/docs/BUGS.md 2026-12-25: a TV drew Record by the answer it had when it connected.
+        for switch in ('can_record', 'can_watch_recordings'):
+            for on in (True, False):
+                with self.subTest(switch=switch, on=on), mock.patch.object(player_api, 'close_streams') as closed:
+                    self.assertEqual(self.edit(**{switch: on}).status_code, 200)
+                    closed.assert_called_once_with(self.device_id)
+                    closed.reset_mock()
+                    self.assertEqual(self.edit(**{switch: on}).status_code, 200)
+                    closed.assert_not_called()
+
     def test_a_value_that_is_none_of_them_is_refused(self):
         for body in ({'is_guest': 'yes'}, {'guest_move': 'all'}, {'guest_move_keep': ['hide']},
                      {'guest_move_keep': 'everything'}):

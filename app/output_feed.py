@@ -3622,7 +3622,7 @@ class RelaySession:
     chose_mono: float = 0.0
     asked_mono: Optional[float] = None
     ask_expired: bool = False
-    # (recording id, its name) when the play ended for a recording its own login made from a TV:
+    # (recording id, its title) when the play ended for a recording its own login made from a TV:
     # stamped as it ends (REASON_OWN_RECORDING, or REASON_PREEMPTED while that recording was
     # taking its seat), so the TV can offer the recording in its place.
     own_recording: Optional[tuple] = None
@@ -4161,7 +4161,7 @@ class _LoginRoom:
             rec = recording[0]
             _refuse(play.feed_id, play.label,
                     f'The IPTV output login "{self.login.username}" plays {counted(most, "stream")} at '
-                    f'a time, and it is recording "{rec.name}" until '
+                    f'a time, and it is recording "{rec.title}" until '
                     f'{format_local(rec.stop_time, "time")}. A recording made from a TV on a login '
                     f'counts as one of its streams while it records.',
                     503, f'login-{login_id}', client, alert=False)
@@ -4191,7 +4191,7 @@ def _login_plays_locked(login_id: int) -> list:
 class LoginRecording(NamedTuple):
     """One recording a login made from a ChannelBin TV that is capturing now."""
     id: int
-    name: str
+    title: str
     stop_time: datetime
     provider_channel_id: Optional[int]
     group_id: Optional[int]
@@ -4204,12 +4204,12 @@ def login_recordings(login_id: int) -> list:
     made on the website or by a rule is no login's and is never here. Needs an app context."""
     from .database import WINDOW_OPEN_STATUSES, Recording
     rows = (Recording.query
-            .with_entities(Recording.id, Recording.name, Recording.stop_time,
+            .with_entities(Recording.id, Recording.program_title, Recording.name, Recording.stop_time,
                            Recording.provider_channel_id, Recording.group_id)
             .filter(Recording.made_by_login_id == login_id,
                     Recording.status.in_(WINDOW_OPEN_STATUSES))
             .order_by(Recording.id).all())
-    return [LoginRecording(*row) for row in rows]
+    return [LoginRecording(rec_id, title or name, *rest) for rec_id, title, name, *rest in rows]
 
 
 # ── A login's own recording starting beside its live plays ─────────────────────────────────
@@ -4235,7 +4235,7 @@ def recording_starting(login_id: Optional[int], recording_id: int, name: str) ->
 
 
 def _own_recording_of(login_id: Optional[int]) -> Optional[tuple]:
-    """(recording id, name) of the recording login `login_id` made that started within
+    """(recording id, title) of the recording login `login_id` made that started within
     OWN_RECORDING_SECONDS, or None."""
     if login_id is None:
         return None
