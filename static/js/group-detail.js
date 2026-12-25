@@ -2872,7 +2872,10 @@
   function openSettings(focus) {
     const strip = byId('gd-tabs');
     if (strip && strip.tabsSelect) strip.tabsSelect('settings', false);
-    const block = focus && document.querySelector(`[data-set-block="${focus === 'schedule' ? 'check' : focus}"]`);
+    // `focus` is the address's own ?settings=, so it is never put into a selector as it came.
+    const want = focus === 'schedule' ? 'check' : focus;
+    const block = focus && Array.from(document.querySelectorAll('[data-set-block]'))
+      .find((el) => el.dataset.setBlock === want);
     if (!block) return;
     if (block.dataset.tier === 'advanced' && setView !== 'advanced') setTierView('advanced', false);
     block.classList.add('hi');
@@ -2933,6 +2936,8 @@
     }).catch(() => {}).then(() => { if (seq === strategySeq) drawFormatBlock(); });
   }
 
+  let schedSeq = 0;
+  let schedSavedSeq = 0;
   function saveSchedule() {
     const mode = byId('gd-sched-mode').value;
     let req;
@@ -2952,7 +2957,13 @@
       if (mode === schedSaved.mode && payload === schedSaved.payload) return;
       req = saveSetting(jobApi('reschedule'), p, 'Schedule');
     }
+    // Two saves can be out at once (a time typed, a pause, a time typed again), and the
+    // older answer landing last must not become what "already saved" means.
+    const seq = ++schedSeq;
     req.then(() => {
+      // The newest save the server took is what is saved, in the order they were sent.
+      if (seq < schedSavedSeq) return;
+      schedSavedSeq = seq;
       schedSaved = { mode, payload };
       G.schedule = Object.assign({}, G.schedule || {}, { mode });
       markChanged('sched', mode !== 'manual');
@@ -2964,6 +2975,7 @@
       // and notes are re-decided with the rows.
       refreshRows();
     }).catch((e) => {
+      if (seq !== schedSeq) return;
       if (mode === 'manual' && schedSaved.mode !== 'manual') {
         // Refused (a running check): the picker goes back to the schedule still saved.
         byId('gd-sched-mode').value = schedSaved.mode;

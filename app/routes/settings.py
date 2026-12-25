@@ -1839,8 +1839,10 @@ def api_notifications_routing_save():
             old = had.get(alert_type) or {}
             in_app = bool(row['in_app']) if 'in_app' in row else old.get('in_app', True)
             push = row['push_services'] if 'push_services' in row else old.get('push_services')
+            if not isinstance(push, list):
+                push = []       # a number or a word, from a request no page of ours sends
             routing[alert_type] = routing_row(
-                old, in_app, [s for s in (push or []) if s in SERVICE_LABELS],
+                old, in_app, [s for s in push if isinstance(s, str) and s in SERVICE_LABELS],
                 HIDDEN_FROM_NOTIFY)
         save_config(file_cfg)
     return jsonify({'success': True})

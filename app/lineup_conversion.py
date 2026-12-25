@@ -190,7 +190,7 @@ def ask_first(data: dict, account_id: int, **change) -> Optional[dict]:
     to go ahead: the change makes no list, or the request's `become_lineup`, the ids of the
     accounts the person was asked about and said yes to, names this one (util.js::jsonFetch
     asks and sends the request again)."""
-    if _said_yes(data, account_id):
+    if said_yes(data, account_id):
         return None
     asked = needs_answer(account_id, **change)
     if asked is None:
@@ -201,12 +201,12 @@ def ask_first(data: dict, account_id: int, **change) -> Optional[dict]:
 def after_yes(data: dict, account_id: int) -> str:
     """Once the change is made: start the conversion a person said yes to. Returns what to
     add to the route's message, '' when none was asked for or the change made no list."""
-    if not _said_yes(data, account_id) or not is_list(facts_for(account_id)):
+    if not said_yes(data, account_id) or not is_list(facts_for(account_id)):
         return ''
     return ' ' + start(account_id)
 
 
-def _said_yes(data: dict, account_id: int) -> bool:
+def said_yes(data: dict, account_id: int) -> bool:
     ids = data.get('become_lineup')
     return isinstance(ids, list) and account_id in ids
 
@@ -533,7 +533,13 @@ def _make_lineup(app, conversion_id: int) -> None:
     def _make_and_commit():
         conv = db.session.get(LineupConversion, conversion_id)
         account = db.session.get(Account, account_id)
-        if not is_list(facts_for(account_id)):
+        # An account being deleted by hand goes a chunk of channels to a commit, and this
+        # step could land between two: the lineup would be made from the rows still there
+        # and then lose its account, with nothing able to finish or delete it.
+        from .accounts import DELETE_OBLIGATION
+        from .migrations import obligation_pending
+        going = account is None or obligation_pending(f'{DELETE_OBLIGATION}{account_id}')
+        if going or not is_list(facts_for(account_id)):
             conv.phase = LINEUP_CONVERSION_OFF
             conv.finished_at = datetime.utcnow()
             db.session.commit()

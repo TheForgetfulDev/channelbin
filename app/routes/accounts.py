@@ -7,7 +7,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
 
 from .. import admission, long_jobs, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
 from ..long_jobs import long_job
-from ..accounts import (NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
+from ..accounts import (DELETE_OBLIGATION, NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
                         coerce_normalization_mode, global_normalization_mode,
                         norm_mode_example, norm_mode_label, normalize_url_with_mode,
                         resolve_normalization_mode, url_provider_stream_id,
@@ -1235,6 +1235,13 @@ def _start_sync(account, *, force=False, force_epg_resync=False, restart_schedul
     conversion = lineup_conversion.open_for(account.id)
     if conversion is not None:
         return False, f'Sync not started. {lineup_conversion.words(conversion)}', []
+    from ..migrations import obligation_pending
+    if obligation_pending(f'{_DELETE_OBLIGATION}{account.id}'):
+        # sync_account() would skip it without a word (dev/changelog/2311).
+        return False, (f'Sync not started. A delete of "{account.name}" has begun and has not '
+                       'finished, so a sync would only bring back channels that are about to go. '
+                       'Delete the account again from its page, or restart ChannelBin, which '
+                       'finishes the delete.'), []
 
     if not force:
         conflicts = sync_conflicts(account.id)
@@ -1299,7 +1306,7 @@ def _sync_still_running_message(account_id):
 
 #: The ledger name of an account delete that has begun taking channels (migrations.
 #: register_obligation()): `account_delete.<account id>`. Account ids are never re-issued.
-_DELETE_OBLIGATION = 'account_delete.'
+_DELETE_OBLIGATION = DELETE_OBLIGATION
 
 
 def _finish_delete_obligation(account_id) -> None:
@@ -1427,8 +1434,8 @@ def resume_interrupted_deletes(app) -> int:
                         'ACCOUNT_DELETE_INTERRUPTED', title=f'The delete of {label} did not finish',
                         body=(f'ChannelBin stopped while it was deleting {label}, with {left:,} of '
                               f'its channels still here, and could not finish the delete at this '
-                              f'start: {why} Until it is deleted, a sync of the account brings '
-                              f'its channels back. Delete the account again from its page.'),
+                              f'start: {why} Until it is deleted, the account is not synced. '
+                              f'Delete the account again from its page.'),
                         source=source)
                 continue
             # A group the stopped run took members from was read by that run alone: every
@@ -2499,7 +2506,7 @@ def become_lineup_api(account_id):
     if asked is None:
         return jsonify({'error': f'{account.name} is not a curated list, so there is nothing to '
                                  'turn into a lineup.'}), 409
-    if account_id not in (data.get('become_lineup') or []):
+    if not lineup_conversion.said_yes(data, account_id):
         return jsonify({'error': 'Nothing was changed.', 'becomes_lineup': asked}), 409
     try:
         return jsonify({'success': True, 'message': lineup_conversion.start(account_id)})
@@ -3695,6 +3702,9 @@ def _validate_account_form(form, *, new=False) -> list[str]:
         # Adding only: on an edit a blank password means "keep the stored one".
         if new and not form.get('password'):
             errors.append('Password is required.')
+        elif not isinstance(form.get('password') or '', str):
+            # A JSON body's object or number, which SQLite cannot bind.
+            errors.append('Password must be text.')
     max_conn_raw = _field(form, 'max_connections')
     if max_conn_raw and not (max_conn_raw.isdecimal() and int(max_conn_raw) >= 1):
         errors.append('Max connections must be a positive whole number.')

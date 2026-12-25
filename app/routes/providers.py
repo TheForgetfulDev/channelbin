@@ -935,6 +935,8 @@ def provider_lineup_api(lineup_id):
         limit = int(request.args.get('limit', 500))
     except ValueError:
         return jsonify({'error': 'offset and limit are numbers.'}), 400
+    # Past what SQLite can bind.
+    offset, limit = min(offset, 2 ** 62), min(limit, 2 ** 62)
     view = provider_lineups.lineup_view(lineup)
     if view['epg_source_id']:
         source = db.session.get(EpgSource, view['epg_source_id'])

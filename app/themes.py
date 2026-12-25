@@ -358,12 +358,21 @@ class SchemeError(ValueError):
     """A pasted scheme that cannot be used, with the sentence a person reads."""
 
 
+#: The longest pasted scheme read. The bundled ones are under 1 KB.
+SCHEME_TEXT_MAX = 16 * 1024
+
+
 def parse_scheme(text):
     """A base16 scheme from its YAML: spec 0.11's `name` and `palette:` block, or the older
     flat `scheme:` / `base00: "1d1f21"` layout. Returns {name, author, palette}; a scheme
     missing any of the sixteen colors is refused, naming them."""
-    if not str(text or '').strip():
+    if not isinstance(text, str) or not text.strip():
         raise SchemeError('Paste a scheme first.')
+    # A few lines of YAML aliases nested can describe gigabytes. Loading them is cheap (each
+    # alias is the same object again); writing one out is not, so only a value that is
+    # itself text or a number is ever turned into text below.
+    if len(text) > SCHEME_TEXT_MAX:
+        raise SchemeError('That is not YAML a scheme could be read from.')
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
@@ -374,7 +383,7 @@ def parse_scheme(text):
     palette, missing = {}, []
     for key in BASE_KEYS:
         raw = src.get(key, src.get(key.lower()))
-        val = str(raw).strip() if raw is not None else ''
+        val = str(raw).strip() if isinstance(raw, (str, int)) else ''
         if not val.startswith('#'):
             val = '#' + val
         if _HEX.fullmatch(val):
@@ -384,8 +393,11 @@ def parse_scheme(text):
     if missing:
         found = len(BASE_KEYS) - len(missing)
         raise SchemeError(f'That has {found} of the 16 colors. Missing: {", ".join(missing)}.')
-    name = str(data.get('name') or data.get('scheme') or '').strip()[:80]
-    author = str(data.get('author') or '').strip()[:200]
+    def words(value):
+        return str(value).strip() if isinstance(value, (str, int, float)) else ''
+
+    name = words(data.get('name') or data.get('scheme'))[:80]
+    author = words(data.get('author'))[:200]
     return {'name': name, 'author': author, 'palette': palette}
 
 

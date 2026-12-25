@@ -2327,7 +2327,21 @@ def remove_members(group_id):
     removals = data.get('removals')
     if removals is None:
         channel_ids = data.get('channel_ids') or ([data['channel_id']] if data.get('channel_id') else [])
+        if not isinstance(channel_ids, list):
+            return jsonify({'error': _BAD_CHANNEL_IDS}), 400
         removals = [{'channel_id': cid} for cid in channel_ids]
+    if not isinstance(removals, list) or not all(isinstance(r, dict) for r in removals):
+        return jsonify({'error': 'removals must be a list of objects.'}), 400
+    cleaned = []
+    for r in removals:
+        entry = {}
+        for key in ('channel_id', 'keep_channel_id'):
+            if r.get(key):
+                entry[key] = _row_id(r[key])
+                if entry[key] is None:
+                    return jsonify({'error': _BAD_CHANNEL_IDS}), 400
+        cleaned.append(entry)
+    removals = cleaned
     transfer = bool(data.get('transfer'))
 
     # Every id the request could take out of this group, whether by removal or by a
@@ -2448,6 +2462,21 @@ def _live_recording_refusal(group, rec, doing: str):
     }), 409
 
 
+_BAD_CHANNEL_IDS = 'channel_id must be a channel\'s id, and channel_ids a list of them.'
+
+
+def _row_id(value):
+    """A channel row id a page sent, as a whole number, or None when it is not one:
+    members_by_channel_id() calls int() on what it is handed, and `true` would read as
+    channel 1."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def _invariant_gate(group, losing_channel_ids, confirmed):
     """DESIGN-channel-groups-model.md 15, enforced. Returns (error_response, state) -
     `error_response` is non-None when the caller must stop.
@@ -2544,6 +2573,9 @@ def set_member_participation(group_id):
     field = data.get('field')
     if not cid:
         return jsonify({'error': 'channel_id is required'}), 400
+    cid = _row_id(cid)
+    if cid is None:
+        return jsonify({'error': _BAD_CHANNEL_IDS}), 400
     if field not in PARTICIPATION_FIELDS:
         return jsonify({'error': f'Unknown participation field "{field}"'}), 400
     enabled = bool(data.get('enabled'))
@@ -2626,6 +2658,9 @@ def set_members_participation_bulk(group_id):
         return jsonify({'error': f'Unknown participation field "{field}"'}), 400
     if not isinstance(cids, list) or not cids:
         return jsonify({'error': 'channel_ids must be a non-empty list'}), 400
+    cids = [_row_id(c) for c in cids]
+    if None in cids:
+        return jsonify({'error': _BAD_CHANNEL_IDS}), 400
     enabled = bool(data.get('enabled'))
 
     breaching = field == 'recording_enabled' and not enabled

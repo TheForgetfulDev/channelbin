@@ -6404,6 +6404,16 @@
   // What the answer says about the output, after a collection was made with the box ticked.
   const outSaid = (res) => (res.category ? ` It is on the IPTV output as the category ${res.category.name}.`
     : res.output_error ? ` It was not put on the IPTV output: ${res.output_error}` : '');
+  // One request per dialog at a time: a second press of Fill it, Make it or Add while the
+  // first is out was refused ("there is already a channel collection called...") or
+  // answered "0 added", and that toast replaced the true one.
+  let collSending = false;
+  // Let go on a failure only: after a success the page leaves or the dialog closes, and a
+  // press in between must still find it held (the Add dialog lets go itself as it closes).
+  const collSend = (req) => {
+    collSending = true;
+    return req.catch((err) => { collSending = false; throw err; });
+  };
   function openCollectionFromSearch() {
     if (isAirings()) return;
     const params = snapshot();
@@ -6417,7 +6427,8 @@
         footer: [
           { label: 'Cancel', class: 'btn' },
           { label: 'Fill it', class: 'btn btn-primary', onClick: () => {
-            jsonFetch(`${CFG.coll.api}/${ctx.id}/search`, { method: 'POST', body: JSON.stringify({ search: params }) })
+            if (collSending) return false;
+            collSend(jsonFetch(`${CFG.coll.api}/${ctx.id}/search`, { method: 'POST', body: JSON.stringify({ search: params }) }))
               .then((res) => {
                 showToastAfterLoad(collSaid(ctx.name, res.refresh || {}, 'is filled by this search'), { durationMs: 8000 });
                 location.href = ctx.url;  // nav-ok: the errand ends on the collection's own page
@@ -6437,7 +6448,8 @@ ${ALSO_OUT}`;
       { label: 'Make it', class: 'btn btn-primary', onClick: () => {
         const name = modal.querySelector('#mkcoll-name').value.trim();
         if (!name) { showToast('Type a name.', { type: 'error' }); return false; }
-        jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, search: params, on_output: alsoOut(modal) }) })
+        if (collSending) return false;
+        collSend(jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, search: params, on_output: alsoOut(modal) }) }))
           .then((res) => {
             showToastAfterLoad(collSaid(res.name, res.refresh || {}, 'was made') + outSaid(res),
               { durationMs: res.output_error ? 12000 : 8000, type: res.output_error ? 'error' : undefined });
@@ -6510,13 +6522,15 @@ ${list.length ? `<div class="form-group"><label><input type="radio" name="addcol
         const isNew = modal.querySelector('input[name="addcoll-how"]:checked').value === 'new';
         const name = modal.querySelector('#addcoll-name').value.trim();
         if (isNew && !name) { showToast('Type a name.', { type: 'error' }); return false; }
+        if (collSending) return false;
         const req = isNew
           ? jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids, on_output: alsoOut(modal) }) })
             .then((res) => ({ name: res.name, url: res.url, added: res.added || {}, out: outSaid(res) }))
           : jsonFetch(`${CFG.coll.api}/${modal.querySelector('#addcoll-pick').value}/channels`, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
             .then((res) => ({ name: res.name, url: list.find((c) => String(c.id) === modal.querySelector('#addcoll-pick').value).url, added: res }));
-        req.then((done) => {
+        collSend(req).then((done) => {
           close();
+          collSending = false;
           const a = done.added;
           const n = a.added || 0;
           const bits = [`${nf(n)} channel${n === 1 ? ' was' : 's were'} added to ${done.name}${isNew ? ', a new channel collection with a health check of its own' : ''}.`];

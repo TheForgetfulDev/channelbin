@@ -353,7 +353,10 @@ class CatalogTests(_PlayerCase):
         self.assertNotIn(str(loose), got['programs'])
 
     def test_the_guide_refuses_what_it_cannot_read(self):
-        for query in ('', '?feeds=abc&from=x&to=y', '?feeds=1&from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:00Z'):
+        for query in ('', '?feeds=abc&from=x&to=y', '?feeds=1&from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:00Z',
+                      # A time whose offset carries it past year 1 or 9999 answered 500.
+                      '?feeds=1&from=0001-01-01T00:00:00%2B05:00&to=2026-01-01T00:00:00Z',
+                      '?feeds=1&from=2026-01-01T00:00:00Z&to=9999-12-31T23:59:59-05:00'):
             self.assertEqual(self.api('/guide' + query).status_code, 400, query)
 
     def test_xmltv_and_the_guide_are_written_from_one_answer(self):
@@ -368,6 +371,18 @@ class CatalogTests(_PlayerCase):
         self.assertEqual(got['programs'][str(fid)][0]['title'], 'Shared <program>')
 
 
+class HalfSurrogateTests(_PlayerCase):
+    def test_text_nothing_can_encode_is_refused_not_a_500(self):
+        """dev/docs/BUGS.md 2026-12-24: `"\\ud800"` is JSON that json.loads reads and sha256 and
+        SQLite cannot take. The open pairing poll answered 500 to anyone."""
+        made = self.client.post(V1 + '/pair', json={}).get_json()
+        resp = self.client.post(V1 + '/pair/poll', data='{"code": "%s", "poll": "\\ud800"}' % made['code'],
+                                content_type='application/json')
+        self.assertEqual(resp.status_code, 400)
+        resp = self.client.post(V1 + '/pair', data='{"\\udfff": 1}', content_type='application/json')
+        self.assertEqual(resp.status_code, 400)
+
+
 class StreamTests(_PlayerCase):
     def start(self, play='abc-123', mode=None, **kwargs):
         if mode:
@@ -378,6 +393,23 @@ class StreamTests(_PlayerCase):
                 mock.patch.object(feed, 'redirect_play') as redirect:
             resp = self.api(f'/stream/{fid}.ts?play={play}', **kwargs)
         return resp, start, redirect
+
+    def test_a_login_changed_mid_start_is_not_told_as_a_removed_tv(self):
+        """dev/docs/BUGS.md 2026-12-24: start_session() raises its 401 when the login's password
+        changes while a play starts. The TV is still paired, and an app drops its token on a 401."""
+        fid = feed.feed_id_of(self.alpha)
+        refusal = feed.FeedRefused(feed.AUTH_FAILED_MESSAGE, 401)
+        with mock.patch.object(feed, 'start_session', side_effect=refusal):
+            resp = self.api(f'/stream/{fid}.ts?play=p-1')
+        self.assertEqual(resp.status_code, 409)
+        self.assertEqual(self.api('/catalog').status_code, 200)
+
+        def removed(*_a, **_k):
+            player_api.remove(self.device_id)
+            raise refusal
+
+        with mock.patch.object(feed, 'start_session', side_effect=removed):
+            self.assertEqual(self.api(f'/stream/{fid}.ts?play=p-2').status_code, 401)
 
     def test_a_play_starts_through_start_session_tied_to_the_tv_and_its_play_id(self):
         resp, start, _ = self.start()

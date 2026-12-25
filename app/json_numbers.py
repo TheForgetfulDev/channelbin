@@ -14,18 +14,30 @@ import math
 # IPTV output's routes read this one.
 MAX_MAGNITUDE = 2 ** 63 - 1
 
+#: A string with half of a surrogate pair in it (`"\\ud800"`), which `json.loads` reads and
+#: nothing can encode: hashing it or binding it into SQLite raises `UnicodeEncodeError`, a 500
+#: that an open route of the player API handed to anyone who could reach it.
+TEXT_PROBLEM = 'Some text in the request is not valid Unicode (half of a surrogate pair).'
+
 NUMBER_PROBLEM = ('A number in the request is too large to use, or is not a real number '
                   '(Infinity or NaN). Numbers go up to 9223372036854775807.')
 
 
 def number_problem(body):
     """NUMBER_PROBLEM when any number anywhere in a parsed JSON body is non-finite or larger
-    than MAX_MAGNITUDE, else None."""
+    than MAX_MAGNITUDE, TEXT_PROBLEM when any string or key in it cannot be encoded, else
+    None."""
     pending = [body]
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
+            pending.extend(value.keys())
             pending.extend(value.values())
+        elif isinstance(value, str):
+            try:
+                value.encode('utf-8')
+            except UnicodeEncodeError:
+                return TEXT_PROBLEM
         elif isinstance(value, list):
             pending.extend(value)
         elif isinstance(value, float):

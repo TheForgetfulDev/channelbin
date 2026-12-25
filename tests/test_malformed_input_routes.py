@@ -311,5 +311,92 @@ class WrongTypedFieldTests(_ClientCase):
             self.assertEqual(res.status_code, 400, (path, res.get_data(as_text=True)))
 
 
+class Scan20261224Tests(_ClientCase):
+    """dev/docs/BUGS.md 2026-12-24: fields of the wrong type on routes added or rewritten since
+    2026-12-06 raised in the view and answered 500."""
+
+    def test_a_merged_channels_member_routes_refuse_an_id_that_is_not_a_number(self):
+        from tests.support.seed import make_channel, make_group
+        ch = make_channel(make_account('G'), name='One')
+        group = make_group('Pair', members=[ch])
+        db.session.commit()
+        base = f'/api/channel-groups/{group.id}/members'
+        for bad in ('abc', [1], {'a': 1}, True):
+            for url, body in ((f'{base}/participation', {'channel_id': bad, 'field': 'test_enabled'}),
+                              (f'{base}/participation/bulk', {'channel_ids': [bad], 'field': 'test_enabled'}),
+                              (f'{base}/remove', {'channel_ids': [bad]}),
+                              (f'{base}/remove', {'removals': [{'channel_id': bad}]}),
+                              (f'{base}/remove', {'removals': [1]})):
+                res = self.client.post(url, json=body)
+                self.assertEqual(res.status_code, 400, (url, body, res.get_json()))
+        # The id as a string of digits is still the channel.
+        res = self.client.post(f'{base}/participation',
+                               json={'channel_id': str(ch.id), 'field': 'test_enabled', 'enabled': False})
+        self.assertEqual(res.status_code, 200, res.get_json())
+
+    def test_a_checks_remove_duplicates_refuses_removals_that_are_not_objects(self):
+        from tests.support.seed import make_channel, make_test_job
+        job = make_test_job(channels=[make_channel(make_account('J'), name='One')])
+        db.session.commit()
+        url = f'/api/channel-tests/on-demand/{job.id}/remove-duplicates'
+        for bad in ([1], {'a': 1}, [{'channel_id': [1]}], [{'channel_id': True}]):
+            res = self.client.post(url, json={'removals': bad})
+            self.assertEqual(res.status_code, 400, (bad, res.get_json()))
+
+    def test_a_lineup_is_not_added_or_read_with_fields_of_the_wrong_type(self):
+        from app import account_links
+        acc = make_account('L')
+        db.session.commit()
+        provider = account_links.create_provider('P', [acc.id])[0]
+        url = f'/api/providers/{provider.id}/provider-lineups'
+        good = {'name': 'Curated', 'url': 'https://lists.example/x'}
+        for over in ({'name': 5}, {'name': ['x']}, {'url': 5}, {'url': {'a': 1}},
+                     {'epg_source_id': [1]}, {'epg_source_id': {'a': 1}}, {'epg_source_id': 'abc'},
+                     {'epg_source_id': '9' * 30}):
+            res = self.client.post(url, json={**good, **over})
+            self.assertEqual(res.status_code, 400, (over, res.get_json()))
+        with mock.patch('app.provider_lineups.start_refresh', return_value=(True, 'ok')):
+            made = self.client.post(url, json=good)
+        self.assertEqual(made.status_code, 200, made.get_json())
+        lineup_id = made.get_json()['lineup_id']
+        res = self.client.get(f'/api/provider-lineups/{lineup_id}?offset={"9" * 30}')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json()['entries'], [])
+
+    def test_become_a_lineup_reads_only_a_list(self):
+        acc = make_account('B')
+        db.session.commit()
+        with mock.patch('app.lineup_conversion.offered', return_value={'name': 'B'}):
+            for bad in (5, 'abc', True, {'a': 1}):
+                res = self.client.post(f'/api/accounts/{acc.id}/become-lineup', json={'become_lineup': bad})
+                self.assertEqual(res.status_code, 409, bad)
+                self.assertEqual(res.get_json()['error'], 'Nothing was changed.')
+
+    def test_an_account_is_not_added_with_a_password_that_is_not_text(self):
+        for bad in ({'a': 1}, [1], 5):
+            res = self.client.post('/api/accounts', json={
+                'name': 'X', 'account_type': 'xtream', 'base_url': 'http://x.test',
+                'username': 'u', 'password': bad})
+            self.assertEqual(res.status_code, 400, bad)
+        self.assertEqual(Account.query.filter_by(name='X').count(), 0)
+
+    def test_a_pasted_scheme_that_is_not_text_is_refused(self):
+        for bad in (5, {'a': 1}, True, [1]):
+            res = self.client.post('/api/theme/scheme', json={'yaml': bad})
+            self.assertEqual(res.status_code, 400, bad)
+
+    def test_notification_routing_ignores_services_that_are_not_a_list_of_names(self):
+        for bad in (5, 'pushover', [[1]], [{'a': 1}]):
+            res = self.client.post('/api/notifications/routing', json={'LOG_ERROR': {'push_services': bad}})
+            self.assertEqual(res.status_code, 200, (bad, res.get_json()))
+
+    def test_hours_to_skip_past_ten_years_are_refused(self):
+        from app import check_skip
+        answer, why = check_skip.parse(100_000_000)
+        self.assertIsNone(answer)
+        self.assertIn('ten years', why)
+        self.assertEqual(check_skip.parse(check_skip.HOURS_MAX), (check_skip.HOURS_MAX, None))
+
+
 if __name__ == '__main__':
     unittest.main()
