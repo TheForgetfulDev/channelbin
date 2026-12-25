@@ -914,7 +914,7 @@ def _login_fields(data: dict, login_id=None) -> tuple:
         if problem:
             return None, problem
         out['max_streams'] = int(data.get('max_streams'))
-    for key in ('enabled', 'provider_direct', 'full_refusals'):
+    for key in ('enabled', 'provider_direct', 'full_refusals', 'can_record', 'can_watch_recordings'):
         if key in data:
             if not isinstance(data.get(key), bool):
                 return None, 'The switch takes true or false.'

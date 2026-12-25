@@ -82,7 +82,9 @@ RESET = {
     'app/fs_utils.py': {'_last_logged_outcome'},
     # output_feed.reset_for_tests() resets the engine with it (pip_engine.reset_for_tests).
     'app/pip_engine.py': {'_pairs', '_gpu_why'},
-    'app/output_feed.py': {'_sessions', '_internal', '_redirects', '_refused', '_login_starting', '_login_changes', '_list_fetched',
+    'app/capture_readers.py': {'_readers', '_first', '_closed', '_verdicts'},
+    'app/player_recordings.py': {'_changes', '_file_grants'},
+    'app/output_feed.py': {'_own_starting', '_sessions', '_internal', '_redirects', '_refused', '_login_starting', '_login_changes', '_list_fetched',
                            '_lineup_changes', '_lineup_now', '_accounts_changes', '_accounts_now',
                            '_reaper', '_play_queue', '_log_writer', '_last_prune_mono', '_shutdown_lines', '_writer_app',
                            '_answers', '_answer_builds', '_answers_generation', '_samples',

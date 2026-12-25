@@ -102,30 +102,54 @@ def _ext(path: str) -> str:
     return os.path.splitext(path or '')[1].lower()
 
 
-def _not_native(path: str, vcodec, acodec) -> Offer:
-    """A file the browser's own player cannot take: through the pipeline when it can carry
-    the video as it is, otherwise Download alone with the reason."""
+@dataclass(frozen=True)
+class Decoders:
+    """What a player other than a browser said it can decode, in ffprobe's codec names: a
+    ChannelBin TV's own list (PlayerDevice.decoders). offer() judges a recording against it
+    in place of what a browser plays, so nothing here is a "maybe"."""
+    video: frozenset
+    audio: frozenset
+
+
+def _video_ok(vcodec, decoders: Optional[Decoders]) -> bool:
+    return vcodec in (decoders.video if decoders is not None else _NATIVE_VIDEO + _MAYBE_VIDEO)
+
+
+def _hevc_caveat(vcodec, decoders: Optional[Decoders]):
+    return _HEVC_CAVEAT if decoders is None and vcodec in _MAYBE_VIDEO else None
+
+
+def _not_native(path: str, vcodec, acodec, decoders: Optional[Decoders] = None) -> Offer:
+    """A file the player cannot take as it is: through the pipeline when it can carry the
+    video as it is, otherwise Download alone with the reason."""
     ext = _ext(path)
-    if vcodec and vcodec not in _NATIVE_VIDEO + _MAYBE_VIDEO:
+    who, a_player = ('this TV does', 'this TV') if decoders is not None else ('browsers do', 'a browser')
+    if vcodec and not _video_ok(vcodec, decoders):
         return Offer(play=True, download=True, video_codec=vcodec, audio_codec=acodec,
-                     reason=f'The video in this file is {vcodec}, which browsers do not play.'
-                            + _ELSEWHERE)
-    if ext in _PIPELINE_CONTAINERS:
-        what = _CONTAINER_NAMES[ext]
+                     reason=f'The video in this file is {vcodec}, which {who} not play.'
+                            + (_ELSEWHERE if decoders is None else ''))
+    if ext in _PIPELINE_CONTAINERS or (decoders is not None and ext in _NATIVE_CONTAINERS):
+        what = _CONTAINER_NAMES.get(ext, 'an MP4 file with sound the TV has no decoder for')
         return Offer(play=True, download=True, pipeline=True, video_codec=vcodec,
                      audio_codec=acodec,
-                     caveat=_HEVC_CAVEAT if vcodec in _MAYBE_VIDEO else None,
-                     reason=f'This recording was kept as {what}, which a browser cannot play '
+                     caveat=_hevc_caveat(vcodec, decoders),
+                     reason=f'This recording was kept as {what}, which {a_player} cannot play '
                             'by itself.')
     what = f'a {ext or "extensionless"} file'
     return Offer(play=True, download=True, video_codec=vcodec, audio_codec=acodec,
-                 reason=f'This recording was kept as {what}, which a browser cannot play by '
-                        'itself.' + _ELSEWHERE)
+                 reason=f'This recording was kept as {what}, which {a_player} cannot play by '
+                        'itself.' + (_ELSEWHERE if decoders is None else ''))
 
 
 def offer(rec, kept_source_on_disk: bool = False,
-          capture_video_codec: Optional[str] = None) -> Offer:
+          capture_video_codec: Optional[str] = None,
+          decoders: Optional[Decoders] = None) -> Offer:
     """What to offer for `rec`, from its columns alone - never a filesystem call.
+
+    `decoders` is a ChannelBin TV's own list, in place of what a browser plays: a codec on it
+    is a plain yes with no caveat, and a finished MP4 whose sound the TV has no decoder for
+    goes through the pipeline, which converts the sound, where a browser is handed the file
+    with a caveat.
 
     `kept_source_on_disk` is the caller's own answer to "is a FAILED or ABORTED row's joined
     .ts still there" (the recording page already works it out for Retry conversion); a
@@ -141,26 +165,33 @@ def offer(rec, kept_source_on_disk: bool = False,
         return Offer()
     if status in _CAPTURING:
         cv = (capture_video_codec or '').lower() or None
-        if cv and cv not in _NATIVE_VIDEO + _MAYBE_VIDEO:
+        if cv and not _video_ok(cv, decoders):
+            if decoders is not None:
+                return Offer(play=True, video_codec=cv,
+                             reason=f'The video being captured is {cv}, which this TV does not play.')
             return Offer(play=True, video_codec=cv,
                          reason=f'The video being captured is {cv}, which browsers do not '
                                 'play. Once the recording has finished, download it and play '
                                 'it in VLC or another media player.')
         return Offer(play=True, capture=True, video_codec=cv,
-                     caveat=_HEVC_CAVEAT if cv in _MAYBE_VIDEO else None)
+                     caveat=_hevc_caveat(cv, decoders))
     if status in _KEPT_SOURCE_ONLY:
         if not (rec.output_path and kept_source_on_disk):
             return Offer()
-        return _not_native(rec.output_path, vcodec, acodec)
+        return _not_native(rec.output_path, vcodec, acodec, decoders)
     if status not in _FINISHED:
         log.warning('Recording %s: no playback branch for status %r', rec.id, status)
         return Offer()
     if not rec.output_path:
         return Offer()
     if _ext(rec.output_path) not in _NATIVE_CONTAINERS:
-        return _not_native(rec.output_path, vcodec, acodec)
-    if vcodec and vcodec not in _NATIVE_VIDEO + _MAYBE_VIDEO:
-        return _not_native(rec.output_path, vcodec, acodec)
+        return _not_native(rec.output_path, vcodec, acodec, decoders)
+    if vcodec and not _video_ok(vcodec, decoders):
+        return _not_native(rec.output_path, vcodec, acodec, decoders)
+    if decoders is not None:
+        if acodec and acodec not in decoders.audio:
+            return _not_native(rec.output_path, vcodec, acodec, decoders)
+        return Offer(play=True, download=True, native=True, video_codec=vcodec, audio_codec=acodec)
     caveat = None
     if vcodec in _MAYBE_VIDEO:
         caveat = _HEVC_CAVEAT

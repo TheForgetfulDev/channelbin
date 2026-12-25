@@ -41,6 +41,7 @@ import re
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
+from .. import player_recordings, playback, preview
 from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
@@ -159,16 +160,27 @@ def _device_view(device) -> dict:
     return {'id': device.id, 'name': device.name}
 
 
-@player_api_bp.route('/hello')
+@player_api_bp.route('/hello', methods=['GET', 'POST'])
 def hello():
     """What this server is and can do, for a TV on its pairing screen checking the address a
     person typed, and for an app newer than its server. ChannelBin's own version is told only to
-    a paired TV."""
+    a paired TV, and so is what its login lets it do with recordings (`may`). A paired TV may
+    POST what it can decode (`decoders`), which is kept on its row: what a recording is judged
+    against when the TV asks to play one."""
     out = {'name': 'ChannelBin', 'api': player_api.API_VERSION,
            'capabilities': list(player_api.CAPABILITIES), 'paired': g.device is not None}
     if g.device is not None:
         out['version'] = __version__
         out['device'] = _device_view(g.device)
+        out['may'] = player_recordings.capabilities_of(g.device.login)
+        if request.method == 'POST':
+            said = _body().get('decoders')
+            if said is not None:
+                decoders, problem = player_recordings.clean_decoders(said)
+                if decoders is None:
+                    return jsonify({'error': problem}), 400
+                player_api.note_decoders(g.device.id, decoders)
+                out['decoders'] = decoders
     return jsonify(out)
 
 
@@ -302,8 +314,14 @@ def stream(feed_id):
             if player_api.device_for(load_config(), g.player_token) is None:
                 return _refused()
             return jsonify({'error': LOGIN_CHANGED, 'play': play_id}), 409
-        return jsonify({'error': exc.message if g.player_whole else exc.short_message,
-                        'play': play_id}), status
+        body = {'error': exc.message if g.player_whole else exc.short_message, 'play': play_id}
+        # A login that is recording from its TV is told which recording, so the app can offer
+        # it in place of the channel it could not have (DESIGN-own-player.md 14.4). Its own
+        # recording, so told whatever the login is told of the owner's reasons.
+        own = player_recordings.own_recording_for(login, feed_id, g.cfg)
+        if own is not None:
+            body['recording'] = own
+        return jsonify(body), status
     # The play was listed before it carried its TV, so a TV removed, a login turned off or the
     # API switched off while it was starting did not end it (player_api.remove(), turned_off()).
     db.session.rollback()
@@ -347,7 +365,7 @@ def play_state(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    return jsonify(player_api.play_view(session, g.player_whole))
+    return jsonify(player_api.play_view(session, g.player_whole, g.device.login.can_watch_recordings))
 
 
 @player_api_bp.route('/plays/<play_id>/readings', methods=['POST'])
@@ -400,4 +418,243 @@ def play_stopped(play_id):
         else player_api.STOPPED_OTHER
     output_feed.stop_session(session.id, output_feed.REASON_CLIENT_GONE, detail=said)
     # The play as it stands: one that had already ended keeps the reason it ended for.
-    return jsonify(player_api.play_view(session, g.player_whole))
+    return jsonify(player_api.play_view(session, g.player_whole, g.device.login.can_watch_recordings))
+
+
+# ── Recording from the TV, and watching recordings on it (app/player_recordings.py) ─────────
+
+def _refusal(exc: player_recordings.Refused):
+    """A sentence written for the owner goes to a TV that is told whole reasons, at home, and
+    to no other (g.player_whole): everyone else is told what kind of refusal it is."""
+    said = exc.plain if exc.owners and not g.player_whole else exc.message
+    return jsonify({'error': said, **exc.extra}), exc.status
+
+
+def _file_refusal(message: str, status: int):
+    return _refusal(player_recordings.Refused(message, status, owners=True))
+
+
+def _body() -> dict:
+    """The request's JSON object, {} for anything else: a list or a bare value is no body."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+#: The longest run of digits read as an id from a query string: more is no id of anything.
+_ID_DIGITS = 12
+
+
+def _feed_id_arg():
+    raw = request.args.get('feed_id') or ''
+    return int(raw) if raw.isdecimal() and len(raw) <= _ID_DIGITS else None
+
+
+def _program_arg():
+    raw = request.args.get('program')
+    if raw is None or raw == '':
+        return None, True
+    return (int(raw), True) if raw.isdecimal() and len(raw) <= _ID_DIGITS else (None, False)
+
+
+@player_api_bp.route('/record-options')
+def record_options():
+    """What Record offers for one of the login's channels: `feed_id`, and `program` (a
+    listing's id from the guide) for a program other than the one on now."""
+    feed_id = _feed_id_arg()
+    program_id, good = _program_arg()
+    if feed_id is None or not good:
+        return jsonify({'error': 'Send "feed_id", and "program" as a program id when given.'}), 400
+    try:
+        return jsonify(player_recordings.record_options(g.cfg, g.device, feed_id, g.player_whole,
+                                                        program_id=program_id))
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+
+
+@player_api_bp.route('/plays/<play_id>/record-options')
+def play_record_options(play_id):
+    """What Record offers for what this TV's own play is showing."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    try:
+        return jsonify(player_recordings.record_options(g.cfg, g.device, session.feed_id, g.player_whole,
+                                                        play=session))
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+
+
+@player_api_bp.route('/record', methods=['POST'])
+def record():
+    """Record one option of record-options: `id`, the `feed_id` it was offered for, `accept`
+    (the verdicts the viewer read and pressed Record over) and `play` when it was asked from
+    this TV's own play."""
+    data = _body()
+    play_id = data.get('play')
+    session = _play(play_id) if isinstance(play_id, str) and _PLAY_ID.fullmatch(play_id) else None
+    try:
+        return jsonify(player_recordings.record(g.cfg, g.device, data, g.player_whole, play=session))
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+
+
+@player_api_bp.route('/recordings')
+def recordings():
+    """The recordings a TV lists: capturing now, finished and scheduled. `before` (a recording
+    id) and `limit` page the finished ones. Built from rows only: no file is touched."""
+    before, limit = request.args.get('before'), request.args.get('limit')
+    if any(v is not None and not (v.isdecimal() and len(v) <= _ID_DIGITS) for v in (before, limit)):
+        return jsonify({'error': '"before" and "limit" must be whole numbers.'}), 400
+    try:
+        return jsonify(player_recordings.recordings(
+            g.device.login, finished_limit=int(limit) if limit else player_recordings.FINISHED_PAGE,
+            before_id=int(before) if before else None))
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/play', methods=['POST'])
+def recording_play(recording_id):
+    """Play a recording on this TV, sent on the viewer's OK and never before: it wakes the
+    storage (which can take ten seconds or more), proves the file is there and answers how to
+    play it. `offset` is seconds, or "live" for one still recording."""
+    try:
+        return jsonify(player_recordings.play(g.cfg, g.device, recording_id, _body()))
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/file')
+def recording_file(recording_id):
+    """A finished recording's own file, by id, with Range requests answered so the TV's player
+    seeks in it. Behind the TV's token, its login's switch, and a press: it answers only for a
+    recording this TV was handed as a file by `play` (player_recordings.file_granted()), so
+    nothing wakes a recording's storage by knowing its id."""
+    from ..database import Recording
+    try:
+        player_recordings.may_watch(g.device.login)
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+    if not player_recordings.file_granted(g.device.id, recording_id):
+        return jsonify({'error': 'Ask to play this recording first.'}), 409
+    rec = db.session.get(Recording, recording_id)
+    if rec is None:
+        return jsonify({'error': player_recordings.NO_RECORDING}), 404
+    try:
+        path = playback.resolve_file(rec, g.cfg, kept_source_on_disk=False)
+    except playback.PlaybackRefused as exc:
+        return _file_refusal(exc.message, exc.status)
+    try:
+        resp = send_file(path, mimetype=playback.mimetype_for(path), conditional=True)
+    except FileNotFoundError as exc:
+        refusal = playback.missing_file_refusal(recording_id, path, exc)
+        return _file_refusal(refusal.message, refusal.status)
+    except OSError as exc:
+        log.warning('Recording %d: storage error serving %s to a TV: %s', recording_id, path, exc)
+        refusal = playback.storage_refusal(path, exc)
+        return _file_refusal(refusal.message, refusal.status)
+    resp.headers['Cache-Control'] = 'no-cache'
+    return resp
+
+
+_NO_SESSION = 'That play of the recording is not this TV\'s, or is over.'
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/hls/<session_id>/index.m3u8')
+def recording_playlist(recording_id, session_id):
+    """The playlist of this TV's own pipeline play (player_recordings.play()). Each fetch is
+    the play's heartbeat, as the website's is."""
+    if player_recordings.session_of(g.device, recording_id, session_id) is None:
+        return jsonify({'error': _NO_SESSION}), 404
+    path = preview.touch_playlist(session_id)
+    if path is None:
+        return jsonify({'error': 'Nothing to play yet, or the play is over.'}), 404
+    try:
+        return send_file(path, mimetype='application/vnd.apple.mpegurl', max_age=0)
+    except FileNotFoundError:
+        return jsonify({'error': 'The play is over.'}), 404   # torn down between the two lines
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/hls/<session_id>/state')
+def recording_session_state(recording_id, session_id):
+    """Whether this TV's pipeline play is still going and, when it is not, why."""
+    session = player_recordings.session_of(g.device, recording_id, session_id)
+    if session is None:
+        return jsonify({'error': _NO_SESSION}), 404
+    return jsonify(player_recordings.session_state(session))
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/hls/<session_id>/stop', methods=['POST'])
+def recording_session_stop(recording_id, session_id):
+    """The viewer left the recording: its pipeline play ends now, not at its idle timeout."""
+    session = player_recordings.session_of(g.device, recording_id, session_id)
+    if session is None:
+        return jsonify({'error': _NO_SESSION}), 404
+    preview.stop_preview(session_id)
+    return jsonify(player_recordings.session_state(session))
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/hls/<session_id>/<segment>')
+def recording_segment(recording_id, session_id, segment):
+    if player_recordings.session_of(g.device, recording_id, session_id) is None:
+        return jsonify({'error': _NO_SESSION}), 404
+    path = preview.segment_path(session_id, segment)
+    if path is None:
+        return jsonify({'error': 'No such segment.'}), 404
+    try:
+        return send_file(path, mimetype='video/mp2t', max_age=0)
+    except FileNotFoundError:
+        return jsonify({'error': 'No such segment.'}), 404    # rolled out of the window
+
+
+@player_api_bp.route('/recordings/<int:recording_id>/cancel', methods=['POST'])
+def recording_cancel(recording_id):
+    """Take back a recording this TV's login made from a TV, and no other: one that has not
+    started is taken off the schedule; one that is capturing is stopped, keeping what was
+    recorded (`keep` true, the website's Stop) or deleting it (`keep` false, its Cancel).
+    `expect` is the state the prompt was shown for: a recording that moved on since is refused,
+    so a prompt that said "take it off the schedule" never deletes one that has started."""
+    from ..database import Recording
+    from ..recorder import stop_recording
+    from .recordings import _abort_and_delete_files, _unschedule_and_delete_row
+    login = g.device.login
+    try:
+        # Taking back is part of recording: a login that may not record may not cancel.
+        player_recordings.may_record(login)
+    except player_recordings.Refused as exc:
+        return _refusal(exc)
+    rec = db.session.get(Recording, recording_id)
+    if rec is None:
+        return jsonify({'error': player_recordings.NO_RECORDING}), 404
+    kind = player_recordings.cancel_kind(rec, login)
+    data = _body()
+    if kind == player_recordings.CANCEL_NONE:
+        mine = rec.made_by_login_id is not None and rec.made_by_login_id == login.feed_login_id
+        return jsonify({'error': 'It is past the point where a TV can take it back.' if mine
+                        else player_recordings.NOT_YOURS}), 409 if mine else 403
+    if data.get('expect') not in (None, kind):
+        return jsonify({'error': 'It has changed since you were asked. Look at it again.',
+                        'cancel': kind}), 409
+    name = rec.name
+    if kind == player_recordings.CANCEL_SCHEDULED:
+        _unschedule_and_delete_row(recording_id)
+        text = f'"{name}" was taken off the schedule.'
+    elif kind == player_recordings.CANCEL_RUNNING:
+        keep = data.get('keep')
+        if not isinstance(keep, bool):
+            return jsonify({'error': 'Send "keep": true to keep what was recorded, or false to '
+                                     'delete it.'}), 400
+        if keep:
+            stop_recording(current_app._get_current_object(), recording_id, reason='MANUAL_STOP')
+            text = f'"{name}" was stopped. What was recorded is kept.'
+        else:
+            _abort_and_delete_files(recording_id)
+            text = f'"{name}" was stopped and what was recorded was deleted.'
+    else:
+        raise ValueError(f'unknown cancel kind {kind!r}')
+    log.info('Player API: the TV "%s" (login %s) took back recording %d "%s" (%s%s)', g.device.name,
+             login.username, recording_id, name, kind,
+             '' if kind == player_recordings.CANCEL_SCHEDULED else
+             ', kept' if data.get('keep') else ', deleted')
+    player_recordings.changed()
+    return jsonify({'text': text, 'cancel': kind})

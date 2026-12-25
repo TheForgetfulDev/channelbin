@@ -388,7 +388,7 @@ def quiet_reason(now: Optional[datetime] = None) -> Optional[str]:
         return 'a health check is running.'
     if output_feed.live_sessions():
         return 'something is playing on the IPTV output.'
-    if preview.live_session(None) is not None:
+    if preview.live_session(None, owner=None) is not None:
         return 'a channel is being previewed.'
     return None
 

@@ -77,6 +77,7 @@ from typing import Optional
 
 from flask import current_app
 
+from . import capture_readers
 from . import connection_limits as connlim
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, render_held_login,
@@ -116,6 +117,10 @@ REASON_READ_FAILED = 'read_failed'
 # Sessions following a segment the recorder is writing (dev/changelog/1316).
 REASON_SEGMENT_CHANGED = 'segment_changed'
 REASON_CAPTURE_STOPPED = 'capture_stopped'
+# A follower giving way to the recording it reads (app/capture_readers.py, dev/changelog/2321):
+# off a segment that stalled, or off the recording for good after a second stall.
+REASON_GAVE_WAY = 'gave_way'
+REASON_RECORDING_FIRST = 'recording_first'
 # Re-encoding sessions only (dev/changelog/1461).
 REASON_CONVERSION_STARTED = 'conversion_started'
 # Feed sessions only (dev/changelog/1645): the IPTV output's play ended on its own.
@@ -137,6 +142,8 @@ REASON_TEXT = {
     REASON_READ_FAILED: 'ffmpeg stopped reading the recording\'s file.',
     REASON_SEGMENT_CHANGED: 'The recording moved on to a new segment file.',
     REASON_CAPTURE_STOPPED: 'The recording stopped capturing.',
+    REASON_GAVE_WAY: capture_readers.DROPPED_TEXT,
+    REASON_RECORDING_FIRST: capture_readers.ENDED_TEXT,
     REASON_CONVERSION_STARTED: ('Stopped - a recording started converting, and a conversion comes '
                                 'before a re-encoded picture. Try again once it has finished.'),
     REASON_PLAY_ENDED: 'The IPTV output stopped playing it.',
@@ -343,6 +350,10 @@ class PreviewSession:
     # a resolution failure rolls (DESIGN-account-providers.md §14.6).
     host_login_id: Optional[int] = None
     source: str = SOURCE_CHANNEL
+    # Whose player a watched session is for: '' is the website's, anything else one ChannelBin
+    # TV's (tv_owner()). A watched session replaces only its own owner's, so a TV playing a
+    # recording never ends the website's preview or another TV's (dev/changelog/2321).
+    owner: str = ''
     # File sessions: the recording, the file (never sent to the browser) and where in it this
     # session was started. source_done records that ffmpeg reached the end of the file and
     # exited cleanly; the session stays up until the player has fetched what is left.
@@ -424,6 +435,7 @@ class PreviewSession:
         now = time.monotonic()
         return {
             'session_id': self.id,
+            'owner': self.owner,
             'source': self.source,
             'channel_id': self.channel_id,
             'channel_name': self.channel_name,
@@ -459,18 +471,49 @@ _KEEP_ENDED = 5
 _REAP_INTERVAL = 0.5
 
 
-def _live_locked(purpose: Optional[str] = PURPOSE_WATCH) -> Optional[PreviewSession]:
-    """The live session of `purpose` (None: of any purpose). There is at most one WATCH
-    session; capture sessions sit beside it for the few seconds they run."""
+def tv_owner(device_id: int) -> str:
+    """PreviewSession.owner for the ChannelBin TV `device_id`."""
+    return f'tv:{device_id}'
+
+
+def _live_locked(purpose: Optional[str] = PURPOSE_WATCH, owner: Optional[str] = '') -> Optional[PreviewSession]:
+    """The live session of `purpose` (None: of any purpose) that is `owner`'s (None: anyone's).
+    There is at most one WATCH session per owner, the website's being owner ''; capture
+    sessions sit beside it for the few seconds they run."""
     for s in _sessions.values():
-        if s.live and (purpose is None or s.purpose == purpose):
+        if s.live and (purpose is None or s.purpose == purpose) and (owner is None or s.owner == owner):
             return s
     return None
 
 
-def live_session(purpose: Optional[str] = PURPOSE_WATCH) -> Optional[PreviewSession]:
+def live_session(purpose: Optional[str] = PURPOSE_WATCH, owner: Optional[str] = '') -> Optional[PreviewSession]:
     with _lock:
-        return _live_locked(purpose)
+        return _live_locked(purpose, owner)
+
+
+def all_sessions() -> list:
+    """Every session still kept, live or ended."""
+    with _lock:
+        return list(_sessions.values())
+
+
+def owner_sessions(owner: str) -> list:
+    """Every session of `owner` still kept, live or ended, oldest first."""
+    with _lock:
+        return [s for s in _sessions.values() if s.owner == owner]
+
+
+def stop_owner(owner: str, reason: str = REASON_USER, forget: bool = False) -> int:
+    """End every live session of `owner`. How many it ended. `forget` also drops its ended
+    sessions, for an owner that is gone and will never ask why one stopped."""
+    with _lock:
+        live = [s for s in _sessions.values() if s.live and s.owner == owner]
+    ended = sum(1 for s in live if _finish(s, reason))
+    if forget:
+        with _lock:
+            for s in [s for s in _sessions.values() if s.owner == owner and not s.live]:
+                _sessions.pop(s.id, None)
+    return ended
 
 
 def get_session(session_id: str) -> Optional[PreviewSession]:
@@ -479,9 +522,15 @@ def get_session(session_id: str) -> Optional[PreviewSession]:
 
 
 def _prune_ended_locked():
-    ended = [s for s in _sessions.values() if not s.live]
-    for s in ended[:-_KEEP_ENDED] if len(ended) > _KEEP_ENDED else []:
-        _sessions.pop(s.id, None)
+    # Kept per owner, so a TV skipping about in a recording never pushes out the ended session
+    # the website's player is about to ask after.
+    by_owner: dict = {}
+    for s in _sessions.values():
+        if not s.live:
+            by_owner.setdefault(s.owner, []).append(s)
+    for ended in by_owner.values():
+        for s in ended[:-_KEEP_ENDED] if len(ended) > _KEEP_ENDED else []:
+            _sessions.pop(s.id, None)
 
 
 def start_preview(channel_id: int, reencode: bool = False) -> PreviewSession:
@@ -637,7 +686,7 @@ def _encoding_note(session: PreviewSession) -> str:
 def start_file_playback(recording_id: int, recording_name: str, path: str, offset: float,
                         transcode_audio: bool,
                         capture: Optional[CapturePlace] = None,
-                        reencode: bool = False, interlaced=None) -> PreviewSession:
+                        reencode: bool = False, interlaced=None, owner: str = '') -> PreviewSession:
     """Play a recording's finished file from `offset` seconds, replacing whatever session is
     being watched - a channel preview, or this recording's own session at its old offset,
     which is what a seek is. The caller has already decided the file may be played and
@@ -654,7 +703,12 @@ def start_file_playback(recording_id: int, recording_name: str, path: str, offse
     `reencode` re-encodes the video on the GPU (reencode_device()); a refusal is a
     PreviewRefused (409) raised before the session being watched is touched. `interlaced` is
     the file's stored answer (True, False or None), which decides whether a GPU-decoding
-    re-encode deinterlaces (deinterlace_for())."""
+    re-encode deinterlaces (deinterlace_for()).
+
+    `owner` is whose player it is for (PreviewSession.owner): the session it replaces is that
+    owner's own and nobody else's. A follower takes its place among the recording's readers
+    first (capture_readers.join()); refused there, it is a PreviewRefused (409) raised before
+    the session being watched is touched."""
     from .config import load_config
 
     cfg = load_config()
@@ -665,12 +719,19 @@ def start_file_playback(recording_id: int, recording_name: str, path: str, offse
         device, why = reencode_device(cfg)
         if not device:
             raise PreviewRefused(why, 409)
-    watched = live_session(PURPOSE_WATCH)
+    session_id = secrets.token_urlsafe(12)
+    following = bool(capture and capture.follow_state is not None)
+    if following:
+        refused = capture_readers.join(recording_id, session_id, capture.segment_number)
+        if refused:
+            raise PreviewRefused(refused, 409)
+    watched = live_session(PURPOSE_WATCH, owner)
     if watched is not None:
         _finish(watched, REASON_REPLACED)
 
     session = PreviewSession(
-        id=secrets.token_urlsafe(12),
+        id=session_id,
+        owner=owner,
         channel_id=None,
         channel_name='',
         account_id=None,
@@ -687,7 +748,7 @@ def start_file_playback(recording_id: int, recording_name: str, path: str, offse
         file_path=path,
         offset=float(offset),
         capture=capture,
-        following=bool(capture and capture.follow_state is not None),
+        following=following,
         reencode=bool(device),
         gpu_decode=bool(device),
         deinterlace=deinterlace_for(interlaced),
@@ -1179,6 +1240,8 @@ def _finish(session: PreviewSession, reason: str, detail: str = '') -> bool:
                 if session.source == SOURCE_CHANNEL:
                     connlim.release(session.account_id, 'preview', session.id)
             finally:
+                if session.following:
+                    capture_readers.leave(session.recording_id, session.id)
                 if session.dir:
                     shutil.rmtree(session.dir, ignore_errors=True)
         if session.decode_note and not quiet:
@@ -1568,20 +1631,32 @@ def _check_file(session: PreviewSession):
 
 
 def _capture_moved_on(session: PreviewSession) -> bool:
-    """End a following session whose segment the recorder has left; True if it did. Reads
-    the recorder's in-memory state only - no database, nothing the recorder waits on."""
-    from .recorder import get_state
-
-    state = get_state(session.recording_id)
-    if state is not session.capture.follow_state:
-        _finish(session, REASON_CAPTURE_STOPPED)
+    """End a following session whose segment the recorder has left, or that gives way to the
+    recording (app/capture_readers.py, which holds both answers); True if it did. Reads memory
+    only - no database, nothing the recorder waits on. A branch here names every answer."""
+    gives_way = capture_readers.verdict(session.recording_id, session.id)
+    if gives_way == capture_readers.DROPPED:
+        _finish(session, REASON_GAVE_WAY)
         return True
-    if state.current_segment_num != session.capture.segment_number:
+    if gives_way == capture_readers.ENDED:
+        _finish(session, REASON_RECORDING_FIRST)
+        return True
+    if gives_way is not None:
+        raise ValueError(f'unknown give-way verdict {gives_way!r}')
+    moved = capture_readers.moved_on(session.recording_id, session.capture.follow_state,
+                                     session.capture.segment_number)
+    if moved is None:
+        return False
+    what, now_writing = moved
+    if what == capture_readers.CAPTURE_STOPPED:
+        _finish(session, REASON_CAPTURE_STOPPED)
+    elif what == capture_readers.SEGMENT_CHANGED:
         _finish(session, REASON_SEGMENT_CHANGED,
                 detail=f'Segment {session.capture.segment_number} ended; the recording is now '
-                       f'writing segment {state.current_segment_num}.')
-        return True
-    return False
+                       f'writing segment {now_writing}.')
+    else:
+        raise ValueError(f'unknown capture move {what!r}')
+    return True
 
 
 def _roll_if_unresolved(session: PreviewSession, tail: str) -> None:
@@ -1646,5 +1721,6 @@ def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
     stop_all(REASON_SHUTDOWN)
     wait_for_reaper()
+    capture_readers.reset_for_tests()
     with _lock:
         _sessions.clear()

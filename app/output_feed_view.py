@@ -1142,6 +1142,8 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
                 'own_accounts': own is not None,
                 'provider_direct': bool(row.provider_direct),
                 'full_refusals': bool(row.full_refusals),
+                'can_record': bool(row.can_record),
+                'can_watch_recordings': bool(row.can_watch_recordings),
                 # Anything of its own on Channels on the IPTV output (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}
         view.update(_watched(row, playing.get(row.id, 0), live_seconds.get(row.id, 0), now, tz, h24))

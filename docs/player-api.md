@@ -23,7 +23,8 @@ No token, a wrong token and a login turned off all answer the same `401 {"error"
 
 | Request | Answer |
 |---|---|
-| `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `device: {id, name}` |
+| `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `device: {id, name}` and `may: {"record", "recordings"}`, what its login lets a TV do with recordings |
+| `POST /hello`, body `{"decoders": {"video": ["h264", "hevc"], "audio": ["aac", "ac3"]}}` | The same answer, and ChannelBin keeps what this TV can decode (ffprobe's codec names). Send it at every start. A recording is judged against it when the TV asks to play one; a TV that never said is judged as a browser is |
 | `POST /pair` (open), body `{"app_version": "0.1.0"}` | `{"code": "K7QM2X", "poll": "<secret>", "expires_in": 600, "pair_path": "/iptv-output?pair=K7QM2X"}` |
 | `POST /pair/poll` (open), body `{"code", "poll"}` | `{"status": "waiting"}`, or once a person has typed the code `{"status": "paired", "token": "...", "device": {id, name}}`. `404` when the code ran out or was already collected |
 
@@ -96,6 +97,7 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
+| `recordings-changed` | `{"version"}` | Fetch `/recordings` again. Only sent to a login that may watch recordings |
 
 A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
 
@@ -123,6 +125,38 @@ ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A per
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 
 A TV reads and moves only its own plays: another TV's play id answers `404`.
+
+## Recording, and watching recordings
+
+A login has two switches on its form on the IPTV Output page, both off until its owner turns them on: "TVs on this login can record" and "TVs on this login can watch recordings". `hello` says which are on (`may`), so the app hides what it may not do; every route below answers `403` with a sentence when its switch is off, whatever the app sends. `record` and `recordings` in `capabilities` say a server has these routes at all.
+
+A program in `/catalog`'s `on` and in `/guide` carries `id`, the listing's own id, or `null` for a program of ChannelBin's own channels.
+
+| Request | Answer |
+|---|---|
+| `GET /record-options?feed_id=` (and `&program=<id>` for a program other than the one on now) | What Record offers there, each already planned: `{"options": [...], "held": {...}}`. An option is `{"what": "program" \| "game", "id", "title", "sub_title", "line", "start", "stop", "starts_now", "verdict": "ok" \| "warn" \| "hard", "warnings": [sentences], "default", "refused", "takes_this_play", "takes_text"}`. `refused` is a sentence when this login may not make it (it would run more of the login's own recordings at once than the login may play streams). `held` (`{"recording", "state", "line"}`) says a recording of it already exists: show that in place of Record. `409` with a sentence when nothing there can be recorded |
+| `GET /plays/<play>/record-options` | The same, for what this TV's play is showing. `takes_this_play` and `takes_text` then say what recording it now would do to the picture |
+| `POST /record`, body `{"id", "feed_id", "accept": ["warn"], "play"}` | Make the recording. Always show the option, its warnings and `takes_text` and ask first; `accept` lists the verdicts the viewer read and pressed Record over. ChannelBin plans it again: when the plan is now worse than what was accepted nothing is made and the answer is `409` with the new `option`. On success: `{"recording": {...}, "text": "Recording NFL Football until 7:30 PM."}` |
+| `GET /recordings` (`?limit=`, `?before=<id>` to page the finished ones) | `{"version", "recording": [...], "finished": [...], "more_finished", "scheduled": [...]}`: what is recording now, what finished (newest first) and what is scheduled (soonest first). Built from ChannelBin's own records: no file is touched |
+| `POST /recordings/<id>/play`, body `{"offset": 0}` or `{"offset": "live"}` | Play it. Send this on the viewer's OK and never before: it wakes the storage, which can take ten seconds or more, so say so on screen from the first second. Answers how to play it, below, with `duration` and `opened_seconds`. Every refusal is a sentence to show |
+| `GET /recordings/<id>/file` | A finished recording's own file. Range requests are answered, so the player seeks in it. It answers only for a recording `play` handed this TV as a file, for twelve hours after that press; `409` before then |
+| `GET /recordings/<id>/hls/<session>/index.m3u8`, `.../<segment>` | A pipeline play's playlist and segments. Fetching the playlist keeps the play alive; one nobody fetches ends after a few seconds |
+| `GET /recordings/<id>/hls/<session>/state` | `{"session", "state": "starting" \| "ready" \| "stopped", "source_done", "following"}`, with `reason` and `text` once it has stopped |
+| `POST /recordings/<id>/hls/<session>/stop` | The viewer left: the play ends at once |
+| `POST /recordings/<id>/cancel`, body `{"keep": true \| false, "expect": "scheduled" \| "running"}` | Take back a recording a TV on this login made, and no other. One that has not started is taken off the schedule. One that is recording is stopped, keeping what was recorded (`keep: true`) or deleting it (`keep: false`). Send `expect`, the `cancel` value the prompt was shown for: a recording that has moved on since answers `409` and is left alone |
+
+A recording in a list is `{"id", "title", "sub_title", "name", "channel", "start", "stop", "length_seconds", "state", "text", "can_play", "why_not", "cancel", "from_tv"}`. `state` is `scheduled`, `recording`, `paused`, `retrying`, `finishing`, `finished`, `failed` or `stopped`. `cancel` is `scheduled`, `running` or empty: what this TV may take back. A login that may watch sees every recording, not only those from its own channels.
+
+Why a recording cannot be made or played is told in full only to a login that is told whole reasons, at home: the full sentence can name an account, another recording or a folder. Every other TV gets a short sentence for the kind of refusal.
+
+`play` answers one of two ways:
+
+- `{"kind": "file", "url", "mimetype"}`: a finished file this TV can decode. Play the address with the TV's token; a skip is the player's own Range request.
+- `{"kind": "hls", "url", "session", "landed"}`: a pipeline play, for a file the TV cannot take as it is and for a recording that is still being written (`capturing`, `following`). A skip is another `play` with a new `offset`; `landed` is where it really starts, since a seek lands on a keyframe. A play that follows the file being written ends when the recording starts a new segment (`reason: "segment_changed"`): ask `play` again from the same place. Each TV has one such play at a time, apart from the website's and every other TV's.
+
+**The recording comes first.** If the recording's stream stalls while a TV follows its file, the play ends (`gave_way`) and `play` answers `409` until the recording starts its next segment. A second stall within ten minutes ends it for good (`recording_first`, "Stopped so the recording can carry on."), and the part being written is not played again until the recording has finished.
+
+**A recording a login made is one of its streams while it records.** On a login that plays one stream at a time, no other channel plays until the recording is done: the refused tune-in carries `recording: {"id", "title", "same_channel"}` so the app can offer "Back to the recording", and `same_channel` says the channel asked for is the one being recorded. A recording is never held back by the limit: when one starts and the login is already at its limit, its newest live play ends with `reason: "own_recording"` and `recording: {"id", "title"}`. A play whose connection its own login's recording took (`reason: "preempted"`) carries `recording` the same way.
 
 ## From outside the home network
 

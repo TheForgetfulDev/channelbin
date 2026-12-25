@@ -55,6 +55,11 @@ SERVICES = {
         'player_api.facts', 'player_api.guide', 'player_api.logo', 'player_api.sports_logo', 'player_api.stream',
         'player_api.events', 'player_api.play_state', 'player_api.play_readings',
         'player_api.play_move_options', 'player_api.play_move', 'player_api.play_stopped',
+        'player_api.record_options', 'player_api.play_record_options', 'player_api.record',
+        'player_api.recordings', 'player_api.recording_play', 'player_api.recording_file',
+        'player_api.recording_playlist', 'player_api.recording_session_state',
+        'player_api.recording_session_stop', 'player_api.recording_segment',
+        'player_api.recording_cancel',
     }),
 }
 #: What each service is called where a person reads it.
