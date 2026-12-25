@@ -20,6 +20,8 @@ entry (a killed rebuild stranded the index at BUILDING). Invariants:
       carry its job_id and must not also report themselves.
   (f) Nothing the guard blocks on can wedge restarts forever - a channel_tests row left
       open by a hard kill is closed at the next startup (dev/docs/BUGS.md 2026-08-18).
+  (g) A recording about to start blocks both surfaces, and someone watching blocks the
+      button, which is the one that can see them (dev/changelog/2314).
 
 check_busy.py runs against the test app's temp DB - never the real dvr.db. Its main() is
 called in-process with the same argv restart.sh would pass, stdout captured, exit code
@@ -34,7 +36,8 @@ import os
 import subprocess
 import sys
 import unittest
-from datetime import datetime
+from time import monotonic
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -42,6 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
+from app import output_feed as feed  # noqa: E402
 from app import search_index as SI  # noqa: E402
 from app.database import (M3uAccount, Recording, RESTART_BLOCKING_STATUSES,  # noqa: E402
                           SearchIndexState, ChannelTest, TEST_STATUS_CANCELLED)
@@ -509,6 +513,100 @@ class RestartApiParkedTests(unittest.TestCase):
         cli_line = next(ln for ln in out.splitlines() if f'#{rec.id}' in ln)
         phrase = label.split(' is ', 1)[1]
         self.assertTrue(cli_line.endswith(phrase), f'{cli_line!r} vs {phrase!r}')
+
+
+class RestartCheckTests(unittest.TestCase):
+    """GET /api/settings/restart-check, and the two blockers it shares with the button: a
+    recording about to start and someone watching (dev/changelog/2314)."""
+
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+
+    def check(self, query=''):
+        resp = self.t.client.get('/api/settings/restart-check' + query)
+        self.assertEqual(resp.status_code, 200)
+        return resp.get_json()
+
+    def restart(self, **body):
+        with patch('app.routes.settings.subprocess.Popen') as popen:
+            return self.t.client.post('/api/settings/restart', json=body), popen
+
+    def starting(self, minutes, name='The Late Game'):
+        rec = seed.make_recording(name=name, start_time=datetime.utcnow() + timedelta(minutes=minutes))
+        db.session.commit()
+        return rec
+
+    def watch(self, **kw):
+        s = feed.RelaySession(
+            id='w1', feed_id=2, label='channel 1 (Skyline News)', client='10.0.0.9', group_id=None,
+            channel_id=1, channel_name='Skyline News', account_id=1,
+            ring=feed.Ring(feed.READ_CHUNK * 2, 0), started_mono=monotonic(), app=self.t.app, **kw)
+        with feed._lock:
+            feed._sessions[s.id] = s
+        self.addCleanup(feed._sessions.pop, s.id, None)
+        return s
+
+    def test_an_idle_app_reports_nothing_and_who_it_is(self):
+        body = self.check()
+        self.assertEqual((body['blocking'], body['parked']), ([], []))
+        self.assertTrue(body['version'])
+        self.assertEqual(body['instance_id'],
+                         self.t.client.get('/api/settings/restart-status').get_json()['instance_id'])
+
+    def test_a_recording_about_to_start_blocks_both_surfaces_in_the_same_words(self):
+        rec = self.starting(1.5)
+        resp, popen = self.restart()
+        self.assertEqual(resp.status_code, 409)
+        popen.assert_not_called()
+        [row] = resp.get_json()['blocking']
+        self.assertEqual((row['id'], row['kind']), (rec.id, 'starting'))
+        cli = run_check_busy(self.t.db_path)
+        self.assertEqual(cli.returncode, 1, cli.stdout)
+        self.assertIn('blocking-kinds: starting-soon', cli.stdout)
+        self.assertIn('starts recording in 1 min', row['label'])
+        self.assertIn('starts recording in 1 min', cli.stdout)
+
+    def test_a_later_recording_blocks_only_a_caller_that_looks_further(self):
+        self.starting(10)
+        self.assertEqual(self.check()['blocking'], [])
+        self.assertEqual([r['kind'] for r in self.check('?minutes=15')['blocking']], ['starting'])
+        self.assertEqual(run_check_busy(self.t.db_path).returncode, 0)
+
+    def test_an_old_scheduled_row_nothing_will_start_never_wedges_a_restart(self):
+        self.starting(-60)
+        self.assertEqual(self.check('?minutes=15')['blocking'], [])
+        self.assertEqual(run_check_busy(self.t.db_path).returncode, 0)
+
+    def test_minutes_out_of_range_is_refused(self):
+        self.assertEqual(self.t.client.get('/api/settings/restart-check?minutes=-1').status_code, 400)
+
+    def test_someone_watching_blocks_the_button_and_can_be_overridden(self):
+        self.watch(feed_login='bedroom')
+        resp, popen = self.restart()
+        self.assertEqual(resp.status_code, 409)
+        popen.assert_not_called()
+        [row] = resp.get_json()['blocking']
+        self.assertEqual(row['kind'], 'viewer')
+        self.assertIn('Skyline News', row['label'])
+        self.assertIn('bedroom', row['label'])
+        resp, popen = self.restart(force=True)
+        self.assertEqual(resp.status_code, 200)
+        popen.assert_called_once()
+
+    def test_every_live_state_of_a_play_is_someone_watching_and_an_ended_one_is_not(self):
+        s = self.watch()
+        for state in feed.STATES:
+            s.state = state
+            with self.subTest(state=state):
+                self.assertEqual(len(self.check()['blocking']), 0 if state == feed.STATE_STOPPED else 1)
+
+    def test_a_browser_preview_is_named_once(self):
+        self.watch(preview=True)
+        tab = type('Tab', (), {'channel_name': 'Skyline News'})
+        with patch('app.preview.live_session', return_value=tab):
+            [row] = self.check()['blocking']
+        self.assertEqual(row['label'], '"Skyline News" is playing in a browser tab')
 
 
 class RestartApiDockerTests(unittest.TestCase):

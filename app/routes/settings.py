@@ -8,6 +8,7 @@ import subprocess
 import threading
 import uuid
 import yaml
+from datetime import datetime, timedelta
 from io import BytesIO
 
 from ruamel.yaml.error import YAMLError as RoundTripYAMLError
@@ -22,7 +23,7 @@ from ..config import (load_config, save_config, config_default, is_restart_neede
 from ..database import (
     REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
     REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
-    ACCOUNT_STATUS_SYNCING, OD_JOB_STATUS_RUNNING,
+    ACCOUNT_STATUS_SYNCING, OD_JOB_STATUS_RUNNING, RESTART_STARTING_SOON_MINUTES,
 )
 from ..accounts import (SPORTS_TEMPLATE_FIELDS, TEMPLATE_VARIABLES, _SPORTS_TOKEN_RE,
                         _TAG_TOKEN_RE, _names_a_program, has_sports_fields,
@@ -42,6 +43,7 @@ from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placehol
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
 from ..json_numbers import is_whole
+from ..version import __version__
 
 settings_bp = Blueprint('settings', __name__)
 log = logging.getLogger(__name__)
@@ -1047,11 +1049,45 @@ def _restart_parked_rows(parked=None):
     } for r in parked]
 
 
-def _restart_blocking_rows(busy):
+def _restart_viewer_rows():
+    """Everyone a restart would cut off: IPTV output and ChannelBin TV plays, and what is
+    playing in a browser tab. A play sent straight to the provider (redirect mode) is not
+    here - it does not run through ChannelBin, so a restart leaves it playing."""
+    from .. import output_feed, preview
+    # A browser preview of an output channel is a play of its own; its tab is named below.
+    rows = [{
+        'id': None, 'kind': 'viewer', 'name': s.channel_name or s.label, 'status': 'WATCHING',
+        'label': f'Someone is watching {s.channel_name or s.label}'
+                 + (f' on the login "{s.feed_login}"' if s.feed_login else ''),
+    } for s in output_feed.live_sessions() if not s.preview]
+    tab = preview.live_session()
+    if tab is not None:
+        rows.append({'id': None, 'kind': 'viewer', 'name': tab.channel_name, 'status': 'WATCHING',
+                     'label': f'"{tab.channel_name}" is playing in a browser tab'})
+    return rows
+
+
+def _restart_starting_rows(minutes):
+    """Scheduled recordings that start within `minutes`."""
+    from ..database import (Recording, REC_STATUS_SCHEDULED, RESTART_STARTING_GRACE_MINUTES,
+                            starting_soon_phrase)
+    now = datetime.utcnow()
+    return [{
+        'id': r.id, 'kind': 'starting', 'name': r.name, 'status': r.status,
+        'label': f'#{r.id} "{r.name}" {starting_soon_phrase(r.start_time, now)}',
+    } for r in Recording.query.filter(
+        Recording.status == REC_STATUS_SCHEDULED,
+        Recording.start_time >= now - timedelta(minutes=RESTART_STARTING_GRACE_MINUTES),
+        Recording.start_time <= now + timedelta(minutes=minutes),
+    ).order_by(Recording.start_time, Recording.id).all()]
+
+
+def _restart_blocking_rows(busy, starting_minutes=RESTART_STARTING_SOON_MINUTES):
     """Everything a restart would interrupt, as the modal's row list.
 
     The same set tools/check_busy.py blocks on, so the two restart surfaces - this button
-    and the CLI - never disagree about what is in flight. A parked recording is not in it;
+    and the CLI - never disagree about what is in flight, with one exception: who is watching
+    is held in this process's memory, which the CLI cannot see, so only this one names it. A parked recording is not in it;
     _restart_parked_rows() reports those. Both read database rows rather than
     app/admission.py's in-memory registry: the CLI runs in a separate process and cannot
     see it, and a surface that saw more than the other would be the harder thing to reason
@@ -1065,10 +1101,13 @@ def _restart_blocking_rows(busy):
 
     rows = [{
         'id': r.id,
+        'kind': 'recording',
         'name': r.name,
         'status': r.status,
         'label': f'#{r.id} "{r.name}" {_BLOCKING_PHRASE.get(r.status, r.status)}',
     } for r in busy]
+    rows += _restart_starting_rows(starting_minutes)
+    rows += _restart_viewer_rows()
 
     # A health check run spawns a real ffmpeg probe per channel and can run for hours; the
     # RUNNING row covers the whole run, including the waits between channels where no probe
@@ -1076,6 +1115,7 @@ def _restart_blocking_rows(busy):
     # query below from counting the same run twice.
     rows += [{
         'id': None,
+        'kind': 'health-check',
         'name': job.name,
         'status': OD_JOB_STATUS_RUNNING,
         'label': f'Health check "{job.name}" is running',
@@ -1087,6 +1127,7 @@ def _restart_blocking_rows(busy):
     # .channel per row is not an N+1 risk.
     rows += [{
         'id': None,
+        'kind': 'channel-test',
         'name': t.channel.name if t.channel else None,
         'status': 'TESTING',
         'label': f'A channel test on "{t.channel.name if t.channel else "a deleted channel"}"'
@@ -1100,6 +1141,7 @@ def _restart_blocking_rows(busy):
     # search until it does.
     rows += [{
         'id': None,
+        'kind': 'search-index',
         'name': name,
         'status': 'BUILDING',
         'label': f'Search index "{name}" is rebuilding',
@@ -1109,6 +1151,7 @@ def _restart_blocking_rows(busy):
     # "safely cancellable" stopped being a reason to wave a sync through.
     rows += [{
         'id': None,
+        'kind': 'account-sync',
         'name': acc.name,
         'status': ACCOUNT_STATUS_SYNCING,
         'label': f'Account "{acc.name}" is syncing',
@@ -1118,6 +1161,7 @@ def _restart_blocking_rows(busy):
     # refreshing_epg_sources for why it blocks). One inside a sync is named by the account.
     rows += [{
         'id': None,
+        'kind': 'epg-source',
         'name': src.name,
         'status': 'REFRESHING',
         'label': f'EPG source "{src.name}" is refreshing',
@@ -1138,6 +1182,23 @@ def api_restart_parked():
     flight would discard its partial encode with nothing said (dev/changelog/1026). Kept
     off restart-status, which every page polls."""
     return jsonify({'success': True, 'parked': _restart_parked_rows()})
+
+
+@settings_bp.route('/api/settings/restart-check')
+def api_restart_check():
+    """What a restart would interrupt right now, without restarting: the POST below's own
+    list, plus the version and instance id that say whether an image update took.
+    `?minutes=` widens how soon a recording may start, for a caller whose restart takes
+    longer than the button's."""
+    minutes = request.args.get('minutes', RESTART_STARTING_SOON_MINUTES, type=int)
+    if not 0 <= minutes <= 24 * 60:
+        return jsonify({'error': 'minutes must be between 0 and 1440'}), 400
+    working, parked = _restart_recordings()
+    return jsonify({
+        'success': True, 'version': __version__, 'instance_id': _INSTANCE_ID,
+        'blocking': _restart_blocking_rows(working, minutes),
+        'parked': _restart_parked_rows(parked),
+    })
 
 
 @settings_bp.route('/api/settings/restart', methods=['POST'])
