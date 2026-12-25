@@ -179,11 +179,17 @@ def forget_job(job_id: int) -> None:
 
 def forget_events(event_ids) -> None:
     """Games are being pruned or their league deleted: their waiting checks go with them, since a
-    game's id can be handed to the next game stored. Inside the caller's unit; does not commit."""
+    game's id can be handed to the next game stored. So does the stamp a finished check of one
+    carries (ChannelTest.game_check_event_id): the tests stay, as plain checks of their
+    channels, and the next game with that id does not start with them counted as its own
+    (game_auto_check.progress()). Inside the caller's unit; does not commit."""
+    from .database import ChannelTest
     ids = sorted({i for i in event_ids if i is not None})
     for start in range(0, len(ids), 900):
         CheckLineEntry.query.filter(CheckLineEntry.event_id.in_(ids[start:start + 900])).delete(
             synchronize_session=False)
+        ChannelTest.query.filter(ChannelTest.game_check_event_id.in_(ids[start:start + 900])).update(
+            {ChannelTest.game_check_event_id: None}, synchronize_session=False)
 
 
 def covered_by_run(job_id: int) -> list:

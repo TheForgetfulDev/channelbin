@@ -161,7 +161,11 @@ def parse_utc(text) -> Optional[datetime]:
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    return to_naive_utc(when)
+    try:
+        return to_naive_utc(when)
+    except OverflowError:
+        # Year 1 or 9999 with an offset that carries it past either end.
+        return None
 
 
 def token_hash(token: str) -> str:

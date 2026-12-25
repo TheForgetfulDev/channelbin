@@ -32,6 +32,9 @@
     try {
       doc = await swapFromServer(['#guide-check-pane']);
     } catch (err) {
+      // One read that failed must not end the watch: the pane would say "running" with its
+      // last counts for good. The next tick asks again.
+      watch();
       return;
     }
     // The server drew the pane for the address it was asked; which tab shows is this page's.

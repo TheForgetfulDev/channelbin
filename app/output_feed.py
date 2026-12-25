@@ -3732,8 +3732,12 @@ def move_offer(session: 'RelaySession') -> str:
         # Its own ffmpeg is the combiner, not a channel's: a move would take that
         # (dev/docs/DESIGN-pip-channels.md 15).
         return MOVE_TWO_PICTURES
-    if session.state not in (STATE_STARTING, STATE_STREAMING):
-        raise ValueError(f'Unknown play state "{session.state}"')
+    state = session.state
+    if state == STATE_STOPPED:
+        # It ended between the look at `live` above and this one.
+        return MOVE_NO_CHANNEL
+    if state not in (STATE_STARTING, STATE_STREAMING):
+        raise ValueError(f'Unknown play state "{state}"')
     return MOVE_OFFERED if session.fails_over else MOVE_NOWHERE
 
 
@@ -4325,6 +4329,22 @@ def _start_session(feed_id: int, client: str, cfg, preview: bool, player: str,
             # comes on by itself (dev/docs/DESIGN-pip-channels.md 8.2).
             return start_card(play, client, cfg, held=_screen_mod().HELD_NO_CONNECTION)
         return start_waiting(play, client, cfg, held=_screen_mod().HELD_NO_CONNECTION)
+    except FeedRefused:
+        raise       # _launch() ended the play itself
+    except Exception:                                   # noqa: BLE001 - one play, never left stranded
+        # Anything else raised between the slot and the ffmpeg (a database error while the
+        # seat is taken, a stream address Popen will not take) leaves a play that is live
+        # with no ffmpeg: the reaper skips one, and no player is reading it, so it would
+        # hold its slot and its seat until a restart. It ends by name, as a move by hand's
+        # and a failover's do.
+        if session.live and session.proc is None:
+            log.exception('Viewer %s: %s could not start', session.id, session.label)
+            _finish(session, REASON_LAUNCH_FAILED,
+                    detail='ChannelBin hit an error of its own while starting it. The log has it.')
+            # _finish() lets go of the seat on the account the play names. A launch that had
+            # walked on to another account's channel may have taken one there first.
+            connlim.release_holder('viewer', session.id)
+        raise
     _ensure_reaper()
     if play.copy_why and session.channel_id == member.id:
         _note_once(session, play.copy_why)

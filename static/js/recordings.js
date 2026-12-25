@@ -458,6 +458,7 @@
     }
     const spec = ACTIONS[btn.dataset.act];
     if (!spec) return;
+    let sent = false;
     buildModal({
       title: spec.title,
       body: spec.bodyHtml
@@ -468,6 +469,10 @@
         { label: spec.verb, class: 'btn btn-danger', onClick: (close) => {
             // Body read before the request goes out; `return false` keeps the modal (and
             // so the delete confirm's switch) mounted while it is in flight.
+            // A second press while the first is out would be answered "not found" over a
+            // delete that worked.
+            if (sent) return false;
+            sent = true;
             const opts = { method: 'POST' };
             if (spec.payload) opts.body = JSON.stringify(spec.payload());
             jsonFetch(spec.url(id), opts)

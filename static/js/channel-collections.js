@@ -19,16 +19,19 @@
       <div class="notice notice-info"><div><p>Search opens once your channel collection is created. Run a search there, then do one of these:</p>
       <ol><li>Click <strong>Make a channel collection</strong> to fill it with the whole search. It then updates by itself: channels join and leave as the search finds different results.</li>
       <li>Tick channels in the results and click <strong>Add to a channel collection</strong> to fill it with only the ones you chose. It holds those channels until you change it.</li></ol></div></div>`;
+    let creating = false;
     const modal = buildModal({
       title: 'New channel collection', body, tile: ['collection', 'violet'],
       footer: [
         { label: 'Cancel', class: 'btn' },
         { label: 'Create', class: 'btn btn-primary', onClick: () => {
+          if (creating) return false;   // a second click, while the first is being answered
           const name = modal.querySelector('#coll-new-name').value.trim();
           if (!name) { showToast('Give the channel collection a name first.', { type: 'error' }); return false; }
+          creating = true;
           post(B.api, { name }).then((made) => {
             location.href = made.fill_url;  // nav-ok: the errand goes on in Search, which fills it
-          }).catch(fail);
+          }).catch((err) => { creating = false; fail(err); });
           return false;
         } },
       ],

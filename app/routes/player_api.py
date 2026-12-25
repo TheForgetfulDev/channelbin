@@ -64,6 +64,7 @@ LOCKED_OUT = ('Too many wrong logins or tokens came from this address, so Channe
 NEEDS_HTTPS = ('From outside the home network, ChannelBin TV needs an address that starts with '
                'https. If this one already does, whoever runs this ChannelBin has to turn on '
                '"The public port is behind a reverse proxy" in its Settings.')
+LOGIN_CHANGED = 'This TV\'s login was changed as the play was starting. Try again.'
 #: The plain-http refusal is logged at most this often: a scanner must not fill the log.
 _PLAIN_LOG_SECONDS = 600.0
 _plain_logged = {'at': None}
@@ -281,8 +282,17 @@ def stream(feed_id):
             public=public_listener.is_public(request),
             device=output_feed.PlayDevice(device.id, device.name, play_id))
     except output_feed.FeedRefused as exc:
+        status = exc.status
+        if status == 401:
+            # Its login was changed while the play was starting (a new password ends the
+            # login's plays). The TV's token does not hang on the password: a 401 would tell
+            # the app it was removed, so only a TV that really is gone gets one.
+            db.session.rollback()
+            if player_api.device_for(load_config(), g.player_token) is None:
+                return _refused()
+            return jsonify({'error': LOGIN_CHANGED, 'play': play_id}), 409
         return jsonify({'error': exc.message if g.player_whole else exc.short_message,
-                        'play': play_id}), exc.status
+                        'play': play_id}), status
     # The play was listed before it carried its TV, so a TV removed, a login turned off or the
     # API switched off while it was starting did not end it (player_api.remove(), turned_off()).
     db.session.rollback()

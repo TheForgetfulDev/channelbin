@@ -21,6 +21,9 @@ SKIP_EVER = 'ever'
 
 #: What the hours start on in a dialog.
 HOURS_DEFAULT = 24
+#: The most hours a choice may name. Past about 17 million, taking them from now is a date
+#: before year 1 and raised in every check that read the choice.
+HOURS_MAX = 24 * 3660
 
 
 def parse(raw) -> tuple:
@@ -30,6 +33,9 @@ def parse(raw) -> tuple:
         return raw, None
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
         return None, 'The hours to skip channels checked in must be a whole number of 1 or more.'
+    if raw > HOURS_MAX:
+        return None, (f'The hours to skip channels checked in go up to {HOURS_MAX} (ten years). '
+                      'To skip every channel that was ever checked, choose that instead.')
     return raw, None
 
 

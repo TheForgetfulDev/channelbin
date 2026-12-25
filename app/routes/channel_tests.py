@@ -1422,6 +1422,10 @@ def remove_duplicate_channels(job_id):
     transfer = bool(data.get('transfer'))
     if not removals:
         return jsonify({'error': 'No channels specified'}), 400
+    if not isinstance(removals, list) or not all(
+            isinstance(r, dict) and isinstance(r.get('channel_id'), int)
+            and not isinstance(r.get('channel_id'), bool) for r in removals):
+        return jsonify({'error': 'removals must be a list of objects, each with a channel_id.'}), 400
 
     from ..channel_groups import members_by_channel_id
     # A member is a provider channel: any account's row of it names the member.

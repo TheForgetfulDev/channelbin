@@ -1067,6 +1067,11 @@ def render_filename_template(template: str, program: dict, tag_cleanup: list = N
 
 # ── Account sync ──────────────────────────────────────────────────────────────
 
+#: The ledger name of an account delete that has begun taking channels:
+#: `account_delete.<account id>` (routes/accounts.py registers and clears it).
+DELETE_OBLIGATION = 'account_delete.'
+
+
 def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync: bool = False,
                  force_admission: bool = False, admission_ignoring: tuple = ()):
     """Sync channels and EPG data for one account (M3U or Xtream).
@@ -1111,6 +1116,13 @@ def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync:
             if converting is not None:
                 log.info('Sync for account %d skipped: "%s" is being turned into a lineup',
                          account_id, converting.account_name)
+                return None
+            # A delete takes an account's channels a chunk to a commit, for minutes, after it
+            # stopped the sync once (routes/accounts.py). A sync started in that time, from the
+            # queue or from Sync now, would write channels for an account about to be gone.
+            from .migrations import obligation_pending
+            if obligation_pending(f'{DELETE_OBLIGATION}{account_id}'):
+                log.info('Sync for account %d skipped: the account is being deleted', account_id)
                 return None
         ran = True
 

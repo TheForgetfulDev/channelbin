@@ -526,7 +526,9 @@ def set_switch(owner: Owner, switch: str, value: bool) -> Optional[str]:
 # ── Add, edit, delete ─────────────────────────────────────────────────────────
 
 def _clean_url(url) -> str:
-    url = (url or '').strip()
+    if not isinstance(url, str):
+        raise ValueError('The address must start with http:// or https://.')
+    url = url.strip()
     parts = urlsplit(url)
     if parts.scheme not in ('http', 'https') or not parts.netloc:
         raise ValueError('The address must start with http:// or https://.')
@@ -536,7 +538,7 @@ def _clean_url(url) -> str:
 def _clean_interval(hours) -> int:
     try:
         hours = int(hours)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError('The refresh interval is a number of hours.') from None
     if hours < 1 or hours > 24 * 30:
         raise ValueError('The refresh interval is between 1 hour and 30 days.')
@@ -544,7 +546,7 @@ def _clean_interval(hours) -> int:
 
 
 def _clean_name(owner: Owner, name, but_id=None) -> str:
-    name = (name or '').strip()
+    name = name.strip() if isinstance(name, str) else ''
     if not name:
         raise ValueError('A lineup needs a name.')
     if len(name) > 255:
@@ -563,7 +565,13 @@ def _clean_source(owner: Owner, source_id) -> Optional[int]:
     """The guide that goes with a lineup is a source its owner owns."""
     if source_id in (None, '', 0):
         return None
-    source = db.session.get(EpgSource, int(source_id))
+    if isinstance(source_id, bool) or not isinstance(source_id, (int, str)):
+        raise ValueError('The EPG source is named by its id.')
+    try:
+        source_id = int(source_id)
+    except ValueError:
+        raise ValueError('The EPG source is named by its id.') from None
+    source = db.session.get(EpgSource, source_id) if abs(source_id) < 2 ** 63 else None
     if source is None or (source.owner_provider_id, source.owner_account_id) != tuple(owner):
         raise ValueError(f'That EPG source does not belong to {owner_name(owner)}.')
     return source.id
@@ -1555,6 +1563,11 @@ def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
         return None
     cfg = load_config()
     url = lineup.url
+    # End the read before the download. Held open, the session would hand the store below
+    # this same row as it stood before the fetch, without asking the database: a lineup
+    # switched off, deleted or handed to a provider while its file was downloading was
+    # stored and placed as if it had not been.
+    db.session.rollback()
     lines, error = None, None
     try:
         lines = fetch_lines(url, cfg.get('sync', {}).get('request_timeout_seconds', 30), cfg)
