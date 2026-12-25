@@ -52,7 +52,7 @@ SERVICES = {
     SERVICE_PLAYER_API: frozenset({
         'player_api.hello', 'player_api.pair_start', 'player_api.pair_poll',
         'player_api.app_newest', 'player_api.app_download', 'player_api.catalog',
-        'player_api.guide', 'player_api.logo', 'player_api.sports_logo', 'player_api.stream',
+        'player_api.facts', 'player_api.guide', 'player_api.logo', 'player_api.sports_logo', 'player_api.stream',
         'player_api.events', 'player_api.play_state', 'player_api.play_readings',
         'player_api.play_move_options', 'player_api.play_move', 'player_api.play_stopped',
     }),

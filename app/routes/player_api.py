@@ -40,7 +40,8 @@ import re
 
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
-from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, proxy_trust
+from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
+from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
 from ..version import __version__
@@ -245,7 +246,15 @@ def guide():
     if start is None or end is None or end <= start:
         return jsonify({'error': '"from" and "to" must be UTC times like 2026-12-24T13:00:00Z, '
                                  'with "to" after "from".'}), 400
-    return jsonify(player_api.guide_answer(g.cfg, g.device.login, feed_ids, start, end))
+    return jsonify(player_api.guide_answer(g.cfg, g.device.login, feed_ids, start, end,
+                                           whole=g.player_whole))
+
+
+@player_api_bp.route('/facts')
+def facts():
+    """What ChannelBin knows of each of the login's channels (app/player_facts.py): health, the last
+    check, what the picture measured, a free connection and what is being recorded."""
+    return jsonify(player_facts.answer(g.cfg, g.device.login, g.player_whole))
 
 
 @player_api_bp.route('/logo/<int:channel_id>')

@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
-                'app_update')
+                'app_update', 'facts')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -627,7 +627,8 @@ def catalog_answer(cfg, login) -> dict:
 def program_view(program) -> dict:
     return {'start': utc_text(program.start), 'stop': utc_text(program.stop), 'title': program.title,
             'sub_title': program.sub_title, 'description': program.description,
-            'category': program.category}
+            'category': program.category, 'rating': program.rating, 'live': program.live,
+            'new': program.new}
 
 
 #: How far ahead now and next looks for a channel's next program.
@@ -672,15 +673,23 @@ def guide_version() -> str:
 GUIDE_MAX_FEEDS = 200
 
 
-def guide_answer(cfg, login, feed_ids, start: datetime, end: datetime) -> dict:
+def guide_answer(cfg, login, feed_ids, start: datetime, end: datetime, whole: bool = False) -> dict:
     """The programs of `feed_ids` that overlap start..end, for the channels among them that are
-    the login's: {'programs': {feed id as text: [program]}}. One listings query."""
+    the login's: {'programs': {feed id as text: [program]}}, each with the owner's tags it carries
+    (accounts.tags_matching(), as the TV Guide's dots do) for a login told whole reasons: a tag's
+    name is the owner's own. One listings query and the tags'."""
+    from sqlalchemy.orm import selectinload
+    from .accounts import tags_matching
+    from .database import Tag
+    tags = Tag.query.options(selectinload(Tag.patterns)).all() if whole else []
     wanted = set(feed_ids)
     rows = [row for row in output_feed.catalog(cfg, login=login) if row.feed_id in wanted]
     programs: dict = {str(row.feed_id): [] for row in rows}
     for program in output_feed.guide_programs(rows, cfg, datetime.utcnow(), login.accounts,
                                               window=(start, end)):
-        programs[str(program.feed_id)].append(program_view(program))
+        found = tags_matching(tags, program.title, program.sub_title, program.description)
+        programs[str(program.feed_id)].append(
+            {**program_view(program), 'tags': [{'name': t['name'], 'color': t['color']} for t in found]})
     for listed in programs.values():
         listed.sort(key=lambda p: p['start'])
     return {'version': guide_version(), 'programs': programs}
