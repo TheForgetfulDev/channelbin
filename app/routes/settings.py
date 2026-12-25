@@ -176,6 +176,34 @@ def _apply_sync_interval_change() -> str:
             'apart.')
 
 
+def _after_switched_off(path: str, value) -> None:
+    """What a switch going off ends, for both ways a setting is saved (the field route and
+    the raw editor): a play or an event stream left running would outlive the switch."""
+    if value:
+        return
+    # Turning the feed off ends every IPTV player watching through it, by name: a relay left
+    # running would go on holding a provider seat for a feature the user just switched off.
+    if path == 'integrations.output_feed.enabled':
+        from .. import output_feed
+        ended = output_feed.stop_all(output_feed.REASON_DISABLED)
+        if ended:
+            log.info('Output feed turned off: ended %d viewer session(s)', ended)
+    # Turning the player API off ends every paired TV's play and event stream. The TVs stay
+    # paired (app/player_api.py).
+    if path == 'integrations.player_api.enabled':
+        from .. import player_api
+        ended = player_api.turned_off()
+        if ended:
+            log.info('Player API turned off: its paired TVs\' plays ended (%d)', ended)
+    # Switching ChannelBin TV off the public port ends what came in there (dev/changelog/2307).
+    if path == 'integrations.player_api.public':
+        from .. import player_api
+        ended = player_api.turned_private()
+        if ended:
+            log.info('ChannelBin TV switched off the public port: the plays that came in there '
+                     'ended (%d)', ended)
+
+
 def _save_raw_yaml(data):
     """save_config() and the side effects a changed key needs; returns the flash text."""
     changed = save_config(data)
@@ -198,6 +226,8 @@ def _save_raw_yaml(data):
     if any(path == 'recording.logo_cache.enabled' for path, _, _ in changed):
         from ..scheduler import apply_logo_cache_schedule
         apply_logo_cache_schedule()
+    for path, _old, new in changed:
+        _after_switched_off(path, new)
     if not changed:
         return 'No changes detected.'
     _clear_unconfigured_storage_alerts(load_config())
@@ -735,7 +765,8 @@ def api_settings_field():
 
         # The public port (app/public_listener.py, dev/changelog/1761) and each service's switch
         # for answering on it. A service switch is a plain yes or no, read per request.
-        if path in ('integrations.output_feed.public', 'integrations.mcp.public'):
+        if path in ('integrations.output_feed.public', 'integrations.mcp.public',
+                    'integrations.player_api.public'):
             if not isinstance(value, bool):
                 return jsonify({'error': 'Say whether it answers on the public port'}), 400
         if path == 'public.port':
@@ -846,21 +877,7 @@ def api_settings_field():
         from ..scheduler import apply_logo_cache_schedule
         apply_logo_cache_schedule()
 
-    # Turning the feed off ends every IPTV player watching through it, by name: a relay left running
-    # would go on holding a provider seat for a feature the user just switched off.
-    if path == 'integrations.output_feed.enabled' and not value:
-        from .. import output_feed
-        ended = output_feed.stop_all(output_feed.REASON_DISABLED)
-        if ended:
-            log.info('Output feed turned off: ended %d viewer session(s)', ended)
-
-    # Turning the player API off ends every paired TV's play and event stream. The TVs stay
-    # paired (app/player_api.py).
-    if path == 'integrations.player_api.enabled' and not value:
-        from .. import player_api
-        ended = player_api.turned_off()
-        if ended:
-            log.info('Player API turned off: its paired TVs\' plays ended (%d)', ended)
+    _after_switched_off(path, value)
 
     if changed:
         _clear_unconfigured_storage_alerts(saved_cfg)

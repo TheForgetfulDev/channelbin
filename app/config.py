@@ -620,6 +620,10 @@ _DEFAULTS = {
         # Read per request; off answers 404 to everything.
         'player_api': {
             'enabled': False,
+            # True = it answers on the public port too (public.port), for a TV in another
+            # house, and only over https there (app/routes/player_api.py, dev/changelog/2307).
+            # Read per request.
+            'public': False,
         },
     },
     # The public port: a second listener that answers only the services switched public

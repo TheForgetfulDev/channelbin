@@ -1329,6 +1329,16 @@ def account_choices(cfg: dict, accounts) -> dict:
                           'on_output': allowed is None or a.id in allowed} for a in rows]}
 
 
+def _tv_outside(cfg: dict) -> dict:
+    """The public port as ChannelBin TV sees it (public_listener.reach()), for the TVs card:
+    `say` is one of public_listener.REACH_STATES, and `https` whether the outside address is an
+    https one, the only kind a TV outside is answered on. Config and memory, no query."""
+    found = public_listener.reach(cfg, public_listener.SERVICE_PLAYER_API)
+    return {**found, 'https': found['url'].lower().startswith('https://'),
+            'port_set': bool(found['port']),
+            'states': {s.replace('-', '_'): s for s in public_listener.REACH_STATES}}
+
+
 def _public(cfg: dict, connect_server: str, tz, h24) -> dict:
     """The public port as the IPTV output sees it, the address people outside use and the
     addresses locked out after wrong logins, for the Logins card (dev/changelog/1761). No query:
@@ -1520,6 +1530,8 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'logins': logins,
         # The TVs card (app/player_api.py): its switch, and the TVs paired so far.
         'tv_api_on': player_api.switched_on(cfg),
+        # How a TV in another house reaches it (the public port, dev/changelog/2307).
+        'tv_outside': _tv_outside(cfg),
         # With the username: two logins may share a name.
         'tv_logins': [{'id': login['id'], 'name': player_api.login_words(login['name'], login['username'])}
                       for login in logins],

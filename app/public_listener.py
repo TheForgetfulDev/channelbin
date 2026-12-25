@@ -8,7 +8,7 @@ seats and preemption (app/connection_limits.py), which live here. A second port 
 one port and a path allowlist in the proxy, because then one mistake in the proxy puts the
 whole web UI on the internet. The allowlist is here, server-side: a request is answered only
 when its path matches a route of a service whose own switch is on (SERVICES), or is ChannelBin's
-own logo while the IPTV output is public, and everything else - the pages, the API, every other
+own logo while the IPTV output or the player API is public, and everything else - the pages, the API, every other
 static file, a redirect to a tidier path, a service left off - is a bare 404 that never reaches
 the app. Opening the port makes nothing public by itself: every service starts off.
 
@@ -18,7 +18,9 @@ on every request, so turning one on or off needs no restart; the port itself ope
 
 A request that passes is marked in its environ (PUBLIC_ENVIRON_KEY): the output never sends a
 play from here a 302 to the provider, whose stream URL carries the provider login
-(output_feed.relays_for), and the MCP route locks out an address after wrong keys.
+(output_feed.relays_for), the MCP route locks out an address after wrong keys, and the player
+API answers a ChannelBin TV app only over https and never with a reason written for the owner
+(app/routes/player_api.py, dev/changelog/2307).
 """
 import logging
 import threading
@@ -34,18 +36,33 @@ PUBLIC_ENVIRON_KEY = 'channelbin.public_port'
 #: The services the public port can answer, each under its own switch
 #: (`integrations.<service>.public`), and the routes each one owns. Named one by one, so a route
 #: added to a blueprint is not public until it is added here (tests/test_public_listener.py
-#: holds the output's list equal to its blueprint).
+#: holds the output's list equal to its blueprint, tests/test_player_api_public.py the player
+#: API's).
 SERVICE_OUTPUT_FEED = 'output_feed'
 SERVICE_MCP = 'mcp'
+SERVICE_PLAYER_API = 'player_api'
 SERVICES = {
     SERVICE_OUTPUT_FEED: frozenset({
         'output_feed.player_api', 'output_feed.get_php', 'output_feed.xmltv',
         'output_feed.logo', 'output_feed.sports_logo', 'output_feed.live',
     }),
     SERVICE_MCP: frozenset({'mcp.endpoint'}),
+    # What a ChannelBin TV app in another house asks for (app/routes/player_api.py): every
+    # route of the player API, the app's own updates included.
+    SERVICE_PLAYER_API: frozenset({
+        'player_api.hello', 'player_api.pair_start', 'player_api.pair_poll',
+        'player_api.app_newest', 'player_api.app_download', 'player_api.catalog',
+        'player_api.guide', 'player_api.logo', 'player_api.sports_logo', 'player_api.stream',
+        'player_api.events', 'player_api.play_state', 'player_api.play_readings',
+        'player_api.play_move_options', 'player_api.play_move', 'player_api.play_stopped',
+    }),
 }
 #: What each service is called where a person reads it.
-SERVICE_NAMES = {SERVICE_OUTPUT_FEED: 'the IPTV output', SERVICE_MCP: 'the MCP server'}
+SERVICE_NAMES = {SERVICE_OUTPUT_FEED: 'the IPTV output', SERVICE_MCP: 'the MCP server',
+                 SERVICE_PLAYER_API: 'ChannelBin TV'}
+#: The services whose channel lists name ChannelBin's own logo (output_feed.OWN_LOGO_PATH), a
+#: static file and so no route of either blueprint.
+_OWN_LOGO_SERVICES = (SERVICE_OUTPUT_FEED, SERVICE_PLAYER_API)
 
 #: The public port the docs, the Dockerfile's EXPOSE and the Settings help suggest. Far from the
 #: ports scanners try first (80, 443, 8080, 8000, 8888, and 25461, the Xtream panels' own), so a
@@ -126,6 +143,43 @@ def public_services(cfg: dict) -> tuple:
     return tuple(s for s in SERVICES if service_public(cfg, s))
 
 
+def names(services) -> str:
+    """`services` as a sentence names them: "the IPTV output, the MCP server and ChannelBin TV"."""
+    from .fmt_utils import join_labels
+    return join_labels([SERVICE_NAMES[s] for s in services])
+
+
+#: How one service stands on the public port (reach()), for the page that owns the service to
+#: say in its own words.
+REACH_OFF = 'off'             # not switched to answer on the public port
+REACH_NO_PORT = 'no-port'     # switched, but no public port is set
+REACH_WAITING = 'waiting'     # switched, port set, opens at the next restart
+REACH_FAILED = 'failed'       # switched, but the port could not be opened
+REACH_NO_URL = 'no-url'       # answering there, but the outside address is not set
+REACH_OPEN = 'open'           # answering there, at the outside address
+REACH_STATES = (REACH_OFF, REACH_NO_PORT, REACH_WAITING, REACH_FAILED, REACH_NO_URL, REACH_OPEN)
+
+
+def reach(cfg: dict, service: str) -> dict:
+    """{'say': one of REACH_STATES, 'port', 'error', 'url'} for `service`. Config and memory,
+    no query."""
+    listener = status()
+    state = listener['state']
+    port = public_port(cfg)
+    url = public_url(cfg)
+    if not service_public(cfg, service):
+        say = REACH_OFF
+    elif state == STATE_SERVING:
+        say = REACH_OPEN if url else REACH_NO_URL
+    elif state == STATE_FAILED:
+        say = REACH_FAILED
+    elif state == STATE_OFF:
+        say = REACH_WAITING if port else REACH_NO_PORT
+    else:
+        raise ValueError(f'Unknown public port state "{state}"')
+    return {'say': say, 'port': listener['port'] or port, 'error': listener['error'], 'url': url}
+
+
 def port_problem(value, cfg: dict) -> tuple:
     """(why `value` cannot be `public.port` or '', the value as a whole number)."""
     try:
@@ -162,7 +216,7 @@ class PublicOnly:
             return False
         path = environ.get('PATH_INFO') or ''
         if path == self.own_logo:
-            return (SERVICE_OUTPUT_FEED in services
+            return (any(s in services for s in _OWN_LOGO_SERVICES)
                     and environ.get('REQUEST_METHOD', 'GET') in ('GET', 'HEAD'))
         try:
             endpoint, _args = self.flask_app.url_map.bind_to_environ(environ).match()
@@ -249,8 +303,7 @@ def start(flask_app, cfg: dict) -> dict:
     services = public_services(cfg)
     log.info('Public port listening on %s:%s. It answers %s and nothing else; each service is '
              'switched public on its own, in Settings, Integrations, Public port', host, port,
-             ' and '.join(SERVICE_NAMES[s] for s in services) if services
-             else 'no service yet (none is switched public)')
+             names(services) if services else 'no service yet (none is switched public)')
     return dict(_status)
 
 

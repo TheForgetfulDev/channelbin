@@ -2,7 +2,7 @@
 
 What a ChannelBin TV app talks to. An IPTV player like TiviMate knows ChannelBin only as an Xtream login: it can ask for a list and a stream, and ChannelBin can answer or hang up. An app written for this API is told why a play stopped or moved, can move a play off a channel from the remote, hears about a changed channel list at once, and tells ChannelBin what it is actually drawing.
 
-It is off by default. Turn it on from the TVs card on the IPTV Output page ("Let ChannelBin TV apps connect"). It answers only while the IPTV output is on too, and only on the web UI's port: it is not a service of the public port, so it is for the home network. While it is off every route answers 404.
+It is off by default. Turn it on from the TVs card on the IPTV Output page ("Let ChannelBin TV apps connect"). It answers only while the IPTV output is on too. While it is off every route answers 404. A TV in another house reaches it through the public port, once that is switched on for it: see "From outside the home network" below.
 
 Everything is under `/api/player/v1/`. Answers are bare JSON objects; a failure is an HTTP status with `{"error": "a sentence"}`. Times are UTC, like `2026-12-24T13:00:00Z`. `/v1` only ever gains things: ignore keys you do not know.
 
@@ -17,7 +17,7 @@ Authorization: Bearer <token>
 X-App-Version: 0.1.0
 ```
 
-No token, a wrong token, a login turned off and a locked-out address all answer the same `401 {"error": "Invalid or missing device token"}`. Ten wrong tokens from one address lock that address out of the player API and the IPTV output for a while, so an app that gets a 401 should stop asking and offer to pair again. The three open routes answer even then.
+No token, a wrong token and a login turned off all answer the same `401 {"error": "Invalid or missing device token"}`: an app that gets a 401 should stop asking and offer to pair again. Ten wrong tokens or IPTV output logins from one address lock that address out of the player API and the IPTV output for a while. A locked-out address answers `429` with a sentence to show, right token or not: the TV is still paired, so keep the token and try again later. The three open routes answer even then.
 
 ## Pairing
 
@@ -26,6 +26,8 @@ No token, a wrong token, a login turned off and a locked-out address all answer 
 | `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `device: {id, name}` |
 | `POST /pair` (open), body `{"app_version": "0.1.0"}` | `{"code": "K7QM2X", "poll": "<secret>", "expires_in": 600, "pair_path": "/iptv-output?pair=K7QM2X"}` |
 | `POST /pair/poll` (open), body `{"code", "poll"}` | `{"status": "waiting"}`, or once a person has typed the code `{"status": "paired", "token": "...", "device": {id, name}}`. `404` when the code ran out or was already collected |
+
+`POST /pair` also answers `outside`: `true` when the request came in on the public port. There `pair_path` is `""`, because the page that takes the code is not on that port: show the code with no QR code and say to read it out to whoever runs ChannelBin.
 
 The TV shows the code, and a QR code for the server's address plus `pair_path`. A person opens the IPTV Output page, chooses Add a TV, types the code, names the TV and picks its login. The TV polls every two seconds or so and is handed its token once; keep it. A code lasts ten minutes and works once.
 
@@ -99,3 +101,16 @@ ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A per
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 
 A TV reads and moves only its own plays: another TV's play id answers `404`.
+
+## From outside the home network
+
+ChannelBin's pages stay on the home network. For a TV in another house, ChannelBin has a second port, the public port, that a reverse proxy puts on the internet (README, "Sharing ChannelBin over the internet"). The player API answers there once "ChannelBin TV answers on it" is on in Settings, Integrations, Public port (`integrations.player_api.public`). The whole API is there, at the same paths, the app's own updates included. Four things differ from home:
+
+- **https only.** A request that did not reach the reverse proxy over https answers `403 {"error": "..."}` on every route, `hello` included, with a sentence to show on the address screen. ChannelBin learns how a request arrived from its reverse proxy, so "The public port is behind a reverse proxy" has to be on.
+- **No page to scan.** `pair` answers `outside: true` and an empty `pair_path`. The person at the TV reads the code out, and whoever runs ChannelBin types it into Add a TV at home.
+- **Short reasons.** A refused play, an ended play's `detail`, a refused move and the accounts in `move-options` are left out or shortened as for a login that is not told whole reasons, whatever the login says.
+- **A wrong token counts on `hello` too**, toward the same lockout as everywhere else. `pair` and `pair/poll` still answer a locked-out address.
+
+A token is kept for the address it was paired at. Do not send one to an `http://` address outside the home network.
+
+A reverse proxy must pass the stream and the event stream on as they arrive (nginx: `proxy_buffering off`) and must not close a quiet connection in under 15 seconds, which is how often the event stream sends its comment line.

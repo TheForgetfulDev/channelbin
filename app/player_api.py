@@ -57,9 +57,16 @@ PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
 #: No 0, O, 1 or I: the code is read off a TV across a room and typed on a phone.
 PAIR_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-#: The most codes waiting at once. A bound on memory, not a pace: a code costs nothing until a
-#: person types it, and one past the bound replaces the oldest.
+#: The most codes nobody has typed yet waiting at once, counted apart for the home network and
+#: for the public port (app/public_listener.py). A bound on memory, not a pace: a code costs
+#: nothing until a person types it, and one past the bound replaces the oldest on its own side. Apart, so that nobody
+#: on the internet can ask for codes until the one a TV at home is showing is pushed out.
 MAX_PENDING_PAIRS = 50
+#: The most codes one address may have waiting through the public port, an IPv6 address
+#: counted by its /64 as a lockout counts it (auth.lockout_key()). A TV shows one code at a
+#: time, so one more than this replaces that address's own oldest and nobody else's: pushing
+#: out a stranger's code takes a share of MAX_PENDING_PAIRS addresses, not one.
+PAIR_CODES_PER_OUTSIDE_ADDRESS = 3
 
 NAME_MAX = 100
 VERSION_MAX = 40
@@ -75,6 +82,14 @@ EVENT_KEEPALIVE_SECONDS = 15.0
 #: what nothing announces (a finished guide import).
 EVENT_SETTLE_SECONDS = 2.0
 EVENT_QUEUE_MAX = 50
+#: The most event streams one TV holds open. Each is a thread held for as long as it is open,
+#: and an app holds one, or two for the moment a reconnect overlaps the stream it replaces. One
+#: more closes that TV's oldest, so a token cannot be used to hold threads without end and a
+#: TV whose old connection died without a word is never the one refused (dev/changelog/2307).
+MAX_EVENT_STREAMS_PER_DEVICE = 4
+#: The largest body a request to the player API may carry: a reading or a move's answer is a
+#: few hundred bytes, and the open routes are asked by anyone who can reach the port.
+MAX_BODY_BYTES = 64 * 1024
 
 #: last_seen_at is written at most this often per TV.
 SEEN_WRITE_SECONDS = 60.0
@@ -170,6 +185,9 @@ class _Pending:
     made_mono: float
     address: str
     app_version: str
+    # Asked for through the public port, and the key its address is counted under there.
+    outside: bool = False
+    address_key: str = ''
     token: str = ''
     device: Optional[dict] = None
 
@@ -187,23 +205,75 @@ def clean_version(value) -> str:
     return value.strip()[:VERSION_MAX] if isinstance(value, str) else ''
 
 
-def start_pairing(address: str, app_version: str = '') -> dict:
-    """A new code for a TV to show: {'code', 'poll', 'expires_in', 'pair_path'}. `poll` is the
-    secret the TV asks again with (poll_pairing()), so knowing a code off someone's screen is
-    not enough to take its token. `pair_path` is the page that takes the code, for the TV's QR
-    code, built onto the address the person typed into the TV."""
+def start_pairing(address: str, app_version: str = '', outside: bool = False) -> dict:
+    """A new code for a TV to show: {'code', 'poll', 'expires_in', 'pair_path', 'outside'}.
+    `poll` is the secret the TV asks again with (poll_pairing()), so knowing a code off
+    someone's screen is not enough to take its token. `pair_path` is the page that takes the
+    code, for the TV's QR code, built onto the address the person typed into the TV.
+
+    `outside` is a request that came in on the public port. That port serves no page, so its
+    `pair_path` is empty and the TV shows no QR code: the code is read out to whoever runs
+    ChannelBin. Its codes are bounded apart from the home network's and per address
+    (MAX_PENDING_PAIRS, PAIR_CODES_PER_OUTSIDE_ADDRESS)."""
     secret = secrets.token_urlsafe(24)
     now = time.monotonic()
+    key = ''
+    if outside:
+        from .auth import lockout_key
+        key = lockout_key(address)
     with _pair_lock:
         _prune_pending_locked(now)
-        while len(_pending) >= MAX_PENDING_PAIRS:
-            del _pending[min(_pending, key=lambda c: _pending[c].made_mono)]
+
+        def oldest(pool):
+            return min(pool, key=lambda p: p.made_mono)
+
+        # Only a code nobody has typed yet counts and can be pushed out. One a person has
+        # typed holds its TV's token for the seconds until the TV's next ask, and only the
+        # owner can make one.
+        side = [p for p in _pending.values() if p.outside == outside and not p.token]
+        if outside:
+            own = [p for p in side if p.address_key == key]
+            while len(own) >= PAIR_CODES_PER_OUTSIDE_ADDRESS:
+                gone = oldest(own)
+                own.remove(gone)
+                side.remove(gone)
+                del _pending[gone.code]
+        pushed = 0
+        while len(side) >= MAX_PENDING_PAIRS:
+            gone = oldest(side)
+            side.remove(gone)
+            del _pending[gone.code]
+            pushed += 1
+        say = bool(pushed and outside and _pushed_out_is_news(now))
         code = ''.join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH))
         while code in _pending:
             code = ''.join(secrets.choice(PAIR_ALPHABET) for _ in range(PAIR_CODE_LENGTH))
-        _pending[code] = _Pending(code, token_hash(secret), now, address, clean_version(app_version))
+        _pending[code] = _Pending(code, token_hash(secret), now, address, clean_version(app_version),
+                                  outside=outside, address_key=key)
+    if say:
+        log.warning('Player API: %d pairing codes are waiting from outside the home network, so '
+                    'the oldest was dropped to make room for one asked for from %s. A TV shows '
+                    'one code at a time, so this many means something is asking for codes over '
+                    'and over, and a real TV outside may find its code gone before it is typed. '
+                    'No code is worth anything until you type it. (Said at most every %d '
+                    'minutes.)', MAX_PENDING_PAIRS, address or 'an unknown address',
+                    PUSHED_OUT_LOG_SECONDS // 60)
     return {'code': code, 'poll': secret, 'expires_in': PAIR_CODE_SECONDS,
-            'pair_path': f'/iptv-output?pair={code}'}
+            'pair_path': '' if outside else f'/iptv-output?pair={code}', 'outside': outside}
+
+
+#: A code pushed out on the public port's side is logged at most this often.
+PUSHED_OUT_LOG_SECONDS = 600
+_pushed_logged = {'at': None}
+
+
+def _pushed_out_is_news(now: float) -> bool:
+    """Whether to log a pushed-out outside code now. Caller holds _pair_lock."""
+    last = _pushed_logged['at']
+    if last is not None and now - last < PUSHED_OUT_LOG_SECONDS:
+        return False
+    _pushed_logged['at'] = now
+    return True
 
 
 def clean_code(value) -> str:
@@ -264,7 +334,7 @@ def claim(code, name, login_id) -> dict:
             raise PairRefused('No TV is showing that code right now. A code lasts '
                               f'{PAIR_CODE_SECONDS // 60} minutes and works once: check it against '
                               'the TV, or ask the TV for a new one.', 404)
-        address, app_version = found.address, found.app_version
+        address, app_version, outside = found.address, found.app_version, found.outside
     token = secrets.token_urlsafe(32)
 
     @retry_on_locked()
@@ -293,8 +363,9 @@ def claim(code, name, login_id) -> dict:
     if gone:
         remove(made['id'])
         raise PairRefused('That code ran out while it was being used. Ask the TV for a new one.', 409)
-    log.info('Player API: the TV "%s" (device %d) was paired on login %s, from %s', made['name'],
-             made['id'], made['login'], address or 'an unknown address')
+    log.info('Player API: the TV "%s" (device %d) was paired on login %s, from %s%s', made['name'],
+             made['id'], made['login'], address or 'an unknown address',
+             ', through the public port' if outside else '')
     return made
 
 
@@ -450,6 +521,20 @@ def turned_off() -> int:
         if session.device_id is not None:
             ended += output_feed.stop_device(session.device_id, output_feed.REASON_DISABLED,
                                              'The player API was turned off.')
+    close_streams()
+    return ended
+
+
+def turned_private() -> int:
+    """ChannelBin TV was switched off the public port: every play that came in there on a TV
+    ends and every event stream closes, so nothing asked for from outside outlives the switch.
+    A TV at home asks for its stream again within seconds. Returns how many plays ended."""
+    ended = 0
+    for session in output_feed.live_sessions():
+        if session.device_id is not None and session.public:
+            if output_feed.stop_session(session.id, output_feed.REASON_DISABLED,
+                                        'ChannelBin TV was switched off the public port.'):
+                ended += 1
     close_streams()
     return ended
 
@@ -660,9 +745,10 @@ def _waiting_words(session) -> str:
 
 def play_view(session, whole: bool) -> dict:
     """One play's state, from memory: what GET /plays/<play> answers and what the events carry.
-    `whole` is the login's full_refusals: an end's `detail` is written for the owner (it can
-    name pages, settings and folders), so a TV on a login without it gets the reason and its
-    plain sentence only, as an IPTV player on that login does."""
+    `whole` is the login's full_refusals at home and never on the public port: an end's
+    `detail` is written for the owner (it can name pages, settings and folders), so a TV on a
+    login without it, or outside the home network, gets the reason and its plain sentence only,
+    as an IPTV player there does."""
     state = session.state
     view = {'play': session.play_id, 'feed_id': session.feed_id, 'state': state.lower(),
             'channel': session.channel_name, 'moves': len(session.failovers),
@@ -749,7 +835,22 @@ _CLOSE = 'close'            # the TV may no longer listen
 def _subscribe(device_id: int) -> queue.Queue:
     q = queue.Queue(maxsize=EVENT_QUEUE_MAX)
     with _events_lock:
-        _listeners.setdefault(device_id, []).append(q)
+        queues = _listeners.setdefault(device_id, [])
+        queues.append(q)
+        extra = queues[:-MAX_EVENT_STREAMS_PER_DEVICE]
+        del queues[:-MAX_EVENT_STREAMS_PER_DEVICE]
+    for old in extra:
+        # Off the list already, so it is told here and by nobody else. A queue too full to
+        # take the word belongs to a stream that is not reading: make room and say it.
+        while True:
+            try:
+                old.put_nowait(_CLOSE)
+                break
+            except queue.Full:
+                try:
+                    old.get_nowait()
+                except queue.Empty:
+                    pass
     return q
 
 
@@ -806,15 +907,16 @@ def _versions(app, token: str) -> Optional[tuple]:
         return catalog_answer(cfg, device.login)['version'], guide_version()
 
 
-def events(app, device: Device, token: str):
+def events(app, device: Device, token: str, whole: bool):
     """The body of GET /events: server-sent events for one TV until it hangs up, is removed or
-    its login is turned off. Runs after its request has ended; everything a look at its plays
-    needs is in memory, and the versions are read in an app context of their own."""
+    its login is turned off. `whole` is play_view()'s: whether this TV is told the owner's own
+    words. Runs after its request has ended; everything a look at its plays needs is in memory,
+    and the versions are read in an app context of their own."""
     q = _subscribe(device.id)
     try:
         # What its plays and its versions are as the stream opens, before the first line goes
         # out: anything that differs after that line is an event.
-        watch = _PlayWatch(device.id, device.login.full_refusals)
+        watch = _PlayWatch(device.id, whole)
         last_alive = time.monotonic()
         check_at = None         # when a change that was announced is looked for; None: none was
         try:
@@ -870,6 +972,7 @@ def events(app, device: Device, token: str):
 def reset_for_tests() -> None:
     with _pair_lock:
         _pending.clear()
+        _pushed_logged['at'] = None
     with _events_lock:
         _listeners.clear()
     with _seen_lock:

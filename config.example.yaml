@@ -324,12 +324,14 @@ integrations:
 
   # The player API: what a ChannelBin TV app talks to. It plays through the IPTV output, so it
   # answers only while that is on too. TVs are paired on the IPTV Output page and kept in the
-  # database, not here. Home network only. No restart needed.
+  # database, not here. No restart needed.
   player_api:
     enabled: false
+    public: false           # true = a TV in another house reaches it on the public port below,
+                            # over https only
 
 # The public port: a second port that answers only the services switched public above
-# (integrations.output_feed.public, integrations.mcp.public), for a reverse proxy to put on the
+# (integrations.output_feed.public, integrations.mcp.public, integrations.player_api.public), for a reverse proxy to put on the
 # internet while ChannelBin's pages stay on your home network (README, "Sharing ChannelBin over
 # the internet"). Setting the port makes nothing public by itself.
 public:

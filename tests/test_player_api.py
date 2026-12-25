@@ -92,7 +92,13 @@ class GateTests(_PlayerCase):
     def test_wrong_tokens_lock_the_address_out_and_then_a_right_one_is_refused_too(self):
         for _ in range(feed.LOGIN_MAX_FAILURES):
             self.api('/catalog', token='guess')
-        self.assertEqual(self.api('/catalog').status_code, 401)
+        # A 429, never the 401 the app reads as "this TV was removed": a lockout is caused by
+        # whoever shares the address, and must not un-pair a TV (dev/changelog/2307).
+        locked = self.api('/catalog')
+        self.assertEqual(locked.status_code, 429)
+        self.assertIn('still paired', locked.get_json()['error'])
+        self.assertEqual(self.api('/catalog', token='guess').status_code, 429)
+        self.assertEqual(self.client.get(V1 + '/catalog').status_code, 429)
         # And an IPTV player at that address: one door, one count.
         self.assertEqual(self.get('/player_api.php').status_code, 401)
 
@@ -177,10 +183,20 @@ class CsrfAndSessionTests(unittest.TestCase):
         r = self.client.get(V1 + '/catalog', headers={'Authorization': f'Bearer {token}'})
         self.assertEqual(r.status_code, 200)
 
-    def test_no_route_is_a_service_of_the_public_port(self):
+    def test_off_the_public_port_until_its_own_switch_is_on(self):
+        """The player API is a service of the public port, off by default
+        (tests/test_player_api_public.py holds what it does there)."""
+        from werkzeug.test import Client
         from app import public_listener
-        public = {e for endpoints in public_listener.SERVICES.values() for e in endpoints}
-        self.assertFalse({e for e in public if e.startswith('player_api.')})
+        self.t.sandbox_config({**both_on(), 'public': {'port': 38517}})
+        self.assertFalse(public_listener.service_public(self._load(), public_listener.SERVICE_PLAYER_API))
+        resp = Client(public_listener.PublicOnly(self.t.app)).get(V1 + '/hello', base_url='https://tv.example.com')
+        self.assertEqual((resp.status_code, resp.get_data()), (404, b'Not found\n'))
+
+    @staticmethod
+    def _load():
+        from app.config import load_config
+        return load_config()
 
 
 class PairingTests(_PlayerCase):
@@ -620,7 +636,7 @@ class EventTests(_PlayerCase):
 
     def stream(self, device=None):
         device = device or player_api.device_for(self._cfg(), self.token)
-        gen = player_api.events(self.t.app, device, self.token)
+        gen = player_api.events(self.t.app, device, self.token, device.login.full_refusals)
         self.addCleanup(gen.close)
         self.assertIn(': connected', next(gen))
         return gen
@@ -773,7 +789,7 @@ class TeardownTests(_PlayerCase):
     def test_deleting_a_login_takes_its_tvs_with_it(self):
         kim = add_login('kim', 'pw', name='Kim')
         token, device_id = self.pair('Kim TV', login=kim)
-        gen = player_api.events(self.t.app, player_api.device_for(self._cfg(), token), token)
+        gen = player_api.events(self.t.app, player_api.device_for(self._cfg(), token), token, False)
         next(gen)
         theirs = player_api._listeners[device_id][0]
         self.assertEqual(self.client.delete(f'/api/iptv-output/logins/{kim.id}').status_code, 200)
