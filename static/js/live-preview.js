@@ -39,8 +39,6 @@
     let hls = null;
     let pollTimer = null;
     let closed = false;
-    let recoveredOnce = false;
-    let failed = false;     // this session's decode failure has been reported
     let attached = false;
     let attachedRound = null;   // a feed preview's round the player is on
     let cpuRestart = false;     // a feed round died decoding on the GPU; the next is on the CPU
@@ -97,8 +95,6 @@
     // The browser could not decode what it was given. Its own words, then the re-encode -
     // unless this already was the re-encode, which leaves nothing further to offer.
     const undecodable = (hlsData) => {
-      if (failed) return;
-      failed = true;
       const said = playbackFailureText(video, hlsData);
       const reencoded = session && session.reencode;
       // Nothing more will play from this session, so its provider connection is let go now.
@@ -123,29 +119,14 @@
       if (session.decode_note) setStatus(`${text}\n${session.decode_note}`, 'warn');
       else setStatus(text, 'ok');
     });
-    // The decoder refusing a packet puts the element in error at once, and hls.js may never
-    // say so: on channel 44107's segments in Chrome 155 the element errored at 0.5 s and hls.js
-    // raised nothing at all in 15 s (dev/changelog/1461). So the element's own error is acted
-    // on too: one recovery, as for hls.js's, then the failure is reported. The browser's own
-    // HLS (Safari) reports only here.
-    const recoverOrFail = (hlsData) => {
-      if (hls && !recoveredOnce) {
-        recoveredOnce = true;
-        hls.recoverMediaError();
-        return;
-      }
-      undecodable(hlsData);
-    };
-    video.addEventListener('error', () => {
-      if (closed || !session || !attached || !video.error) return;
-      if (video.error.code === MediaError.MEDIA_ERR_NETWORK) return;   // the poll names a stop
-      recoverOrFail(null);
+    const decode = watchDecodeFailure(video, {
+      hls: () => hls, listening: () => !closed && !!session && attached, undecodable,
     });
 
     const onHlsError = (_evt, data) => {
       if (!data || !data.fatal) return;
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        recoverOrFail(data);
+        decode.recoverOrFail(data);
         return;
       }
       if (hls) { hls.destroy(); hls = null; }
@@ -193,7 +174,7 @@
             // with a decoder of its own.
             detachPlayer();
             attached = false;
-            recoveredOnce = false;
+            decode.newDecoder();
           }
           if (s.state === 'READY' && !attached) {
             attached = true;
@@ -236,8 +217,7 @@
       attached = false;
       attachedRound = null;
       cpuRestart = false;
-      recoveredOnce = false;
-      failed = false;
+      decode.reset();
       pollFailures = 0;
       setStatus(reencode ? 'Starting the re-encode…' : 'Starting…');
       const opts = { method: 'POST' };

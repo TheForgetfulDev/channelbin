@@ -1,7 +1,7 @@
 /* How a category built on a channel collection is named (DESIGN-collections.md D12,
    dev/changelog/2262): the same as its collection, following a rename of it, or a name of its
    own. One field, not two choices: how it is named and the name itself on one line, the name
-   greyed while it follows. New category and both Rename dialogs draw it from here. */
+   greyed while it follows. New category draws the field from here, and both pages' Rename dialog is ask(). */
 (function () {
   'use strict';
 
@@ -41,5 +41,26 @@
     };
   }
 
-  window.outputCategoryName = { field, wire };
+  // The Rename dialog of a category built on a channel collection, for everyone: how it is
+  // named and the name on one line. `o`: field()'s { id, name, follows, collection, max } with
+  // `current` (the name in the title) and `save(body, said)`, the page's own post-and-refresh,
+  // which answers true when it worked.
+  function ask(o) {
+    const body = `<p class="card-note">The name every IPTV player shows for this category. The same as its channel collection, it follows a rename of the collection; a name of its own stays as you typed it.</p>
+${field({ id: o.id, name: o.follows ? '' : o.current, follows: o.follows, collection: o.collection, max: o.max })}`;
+    const modal = buildModal({ title: `Rename ${o.current}`, body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+        const named = naming.read();
+        if (!named.follows && !named.name) { showToast('Type a name.', { type: 'error' }); return false; }
+        o.save(named.follows ? { follows: true } : { name: named.name },
+          (done) => (named.follows ? `Players are sent it as ${done.name}, the name of its channel collection.` : `Players are sent it as ${done.name}.`))
+          .then((ok) => { if (ok) close(); });
+        return false;
+      } },
+    ] });
+    const naming = wire(modal, o.id);
+  }
+
+  window.outputCategoryName = { field, wire, ask };
 }());

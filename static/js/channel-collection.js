@@ -12,7 +12,7 @@
   let B = readBootJson('cl-boot', null);
   if (!B) return;
   const byId = (id) => document.getElementById(id);
-  const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const { badge, scoreHtml, formatHtml } = channelTable;
   const post = (url, body, method = 'POST') => jsonFetch(url, { method, body: JSON.stringify(body || {}) });
   const fail = (err) => showToast(err.message || 'That did not work.', { type: 'error' });
   const coll = () => B.collection;
@@ -60,7 +60,7 @@
     menuEl: byId('cl-colmenu'), columns: Object.keys(COLS), labels: COLS, off: [],
     stored: B.columns, prefKey: B.columns_pref, onChange: () => fill(),
   }) : null;
-  const kinds = () => [...new Set(B.items.map((r) => r.kind_label))].sort().map((k) => ({ v: k, label: k }));
+  const kinds = () => channelTable.kinds(B.items);
   const CHECKED = [{ v: 'pass', label: 'Passed' }, { v: 'fail', label: 'Failed' }, { v: 'never', label: 'Never checked' }];
   const checkedOf = (r) => (!r.checked ? 'never' : r.checked_ok ? 'pass' : 'fail');
   const DIMS = [
@@ -81,36 +81,9 @@
 
   /* ---- Cells ------------------------------------------------------------------------------- */
   // The Score, Format and Last checked cells say what a category's page says for the same
-  // channel, from the same facts (output_arrangement_view._measured()).
-  // duplicated from static/js/iptv-output-category.js - that table is the IPTV output's, with
-  // its bar and its logins; the two meet when a category is built on a collection
-  const badge = (cls, label, tip) => `<span class="badge ${cls} tip-plain" data-tip="${escHtml(`${label}.\n${tip}`)}">${escHtml(label)}</span>`;
-  const statusBadge = (r) => {
-    const [cls, label] = B.status_words[r.status];
-    return badge(cls, label, r.why);
-  };
-  function formatHtml(r) {
-    if (!r.format) return '<span class="text-muted tip-plain" data-tip="Not measured.&#10;No health check that passed has measured its picture.">-</span>';
-    return escHtml(r.format);
-  }
-  function checkedHtml(r) {
-    if (!r.checked) {
-      const tip = r.checks_off ? 'Health checks are off.&#10;Its health checks are switched off on its own page, so no check measures it.'
-        : 'Never checked.&#10;No health check has measured it yet. This channel collection\'s check takes never-checked channels first.';
-      return `<span class="text-muted tip-plain" data-tip="${tip}">${r.checks_off ? 'Checks off' : 'Never'}</span>`;
-    }
-    const text = `${escHtml(r.checked)}${r.checked_ok ? '' : ', failed'}`;
-    // The check ran on another account's copy of the same stream, which is tested once.
-    const on = r.checked_on ? ` <span class="text-faint tip-plain" data-tip="${escHtml(
-      `Same stream, tested once.\nThe health check tested this stream on account "${r.checked_on}". What a test learns about the stream is the same on every account that carries it.`)}">on ${escHtml(r.checked_on)}</span>` : '';
-    // Another check's result says which: a result belongs to the channel, whichever check ran it.
-    const by = r.ran_by ? `<div class="row-sub">${r.ran_by.url ? `<a href="${escHtml(r.ran_by.url)}">${escHtml(r.ran_by.label)}</a>` : escHtml(r.ran_by.label)}</div>` : '';
-    return (r.checked_ok ? `<span class="text-muted">${text}</span>` : `<span class="text-danger">${text}</span>`) + on + by;
-  }
-  function scoreHtml(r) {
-    if (r.score == null) return '<span class="text-muted tip-plain" data-tip="No score.&#10;A score needs at least one completed test or recording.">-</span>';
-    return `<span class="num hb-text ${healthBandCss(r.score)}">${icon('health-score')}${r.score}</span>`;
-  }
+  // channel: both pages draw them with static/js/channel-table.js.
+  const statusBadge = (r) => channelTable.statusBadge(B.status_words, r);
+  const checkedHtml = (r) => channelTable.checkedHtml(r, { whose: "This channel collection's", ranBy: true });
   function accountHtml(r) {
     const bits = [];
     if (r.via) bits.push(`<a class="ch-pill" href="${escHtml(r.via.url)}">${escHtml(r.via.name)}</a>`);
@@ -191,18 +164,8 @@
       default: throw new Error(`a sort the page does not know: ${k}`);
     }
   }
-  // The rows the search and filters leave, sorted. A row with nothing to sort on stays at the
-  // bottom either way; ties keep the order the page arrived in (in it first, then by name).
-  function visible() {
-    const q = norm(st.q);
-    const pos = new Map(B.items.map((r, i) => [r, i]));
-    const rows = B.items.filter((r) => (!q || r.hay.includes(q)) && (!bar || bar.matches(r)));
-    return rows.map((r) => ({ r, v: sortValue(r, st.sort) })).sort((a, b) => {
-      if (a.v == null || b.v == null) return (a.v == null) - (b.v == null) || pos.get(a.r) - pos.get(b.r);
-      const c = typeof a.v === 'string' ? a.v.localeCompare(b.v) : a.v - b.v;
-      return c * st.dir || pos.get(a.r) - pos.get(b.r);
-    }).map((x) => x.r);
-  }
+  // Ties keep the order the page arrived in (in it first, then by name).
+  const visible = () => channelTable.sorted(B.items, { q: st.q, bar, value: (r) => sortValue(r, st.sort), dir: st.dir });
   const columns = () => [{ k: 'name', label: 'Channel' }]
     .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
 
@@ -212,34 +175,17 @@
     const rows = visible();
     const cut = rows.slice(0, st.more);
     const cols = columns();
-    byId('cl-thead').innerHTML = `<tr>${cols.map((c) => {
-      if (c.k === 'acts') return '<th class="row-menu"></th>';
-      const on = st.sort === c.k;
-      const tip = `${COL_TIPS[c.k] ? `${COL_TIPS[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
-      return `<th class="sortable${on ? ' sorted' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
-    }).join('')}</tr>`;
+    byId('cl-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS, { plain: { acts: 'row-menu' } });
     // A channel that is not in it is dimmed, never hidden (design/standard.md 4.9).
     byId('cl-tbody').innerHTML = cut.length
       ? cut.map((r) => `<tr${r.status === 'in' ? '' : ' class="row-off"'} data-row="${r.member}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
-      : `<tr><td colspan="${cols.length}" class="gd-empty pc-main">No channels match.</td></tr>`;
-    const filtered = rows.length !== B.items.length;
-    byId('cl-count').textContent = filtered ? `${rows.length} of ${B.items.length}` : String(B.items.length);
-    byId('cl-foot').toggleAttribute('hidden', cut.length === B.items.length);
-    byId('cl-shown').textContent = `Showing ${cut.length} of ${rows.length}${filtered ? ` (${B.items.length} in all)` : ''}`;
-    byId('cl-more').innerHTML = rows.length > cut.length
-      ? `<button type="button" class="fold-row more" data-act="more">Show ${Math.min(PAGE, rows.length - cut.length)} more of ${rows.length - cut.length}</button>` : '';
+      : channelTable.emptyRow(cols);
+    channelTable.drawFoot('cl', { total: B.items.length, found: rows.length, drawn: cut.length, page: PAGE });
   }
 
   /* ---- Saving ------------------------------------------------------------------------------ */
-  // One swap of the page at a time, the check's poll included: a poll that left before a change
-  // was saved would otherwise come back after that change's own refresh and draw the older rows
-  // over it. Each waits for the one before it, so the last to finish is the last that asked.
-  let swaps = Promise.resolve();
-  const inTurn = (swap) => {
-    const run = swaps.then(swap);
-    swaps = run.catch(() => {});
-    return run;
-  };
+  // One swap of the page at a time, the check's poll included (channelTable.swapQueue()).
+  const inTurn = channelTable.swapQueue();
   const SWAPPED = ['#cl-head', '#cl-bar', '#cl-note', '#cl-history', '#cl-fills', '#cl-check', '#cl-used'];
   const refresh = () => inTurn(() => swapPage());
   async function swapPage(only) {

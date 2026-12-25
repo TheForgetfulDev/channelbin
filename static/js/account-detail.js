@@ -1219,18 +1219,13 @@
   // Basic or Advanced: which rows show, each band's count, and the line under the switch.
   function syncTierBar() {
     const view = setCard.dataset.view === 'advanced' ? 'advanced' : 'basic';
-    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow')).filter((r) => !r.hidden);
-    const nAdv = rowsOf(setBody).filter((r) => r.dataset.tier === 'advanced').length;
-    const note = setBody.querySelector('.set-note');
-    if (note) note.outerHTML = settingsTierBar(view, nAdv);
-    setBody.querySelectorAll('.set-block').forEach((b) => {
-      const all = rowsOf(b).length;
-      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
-      b.toggleAttribute('data-tier', false);
-      if (!basic) b.dataset.tier = 'advanced';
-      const n = b.querySelector('.band-n');
-      if (n) n.textContent = view === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
-    });
+    // A row of the other account type is hidden and is no setting; a band with nothing Basic
+    // left in it is an Advanced band.
+    syncSettingsBands(setBody, view, (el) => Array.from(el.querySelectorAll('.frow')).filter((r) => !r.hidden),
+      (b, basic) => {
+        b.toggleAttribute('data-tier', false);
+        if (!basic) b.dataset.tier = 'advanced';
+      });
   }
 
   function ensureStored() {

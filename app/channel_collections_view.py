@@ -142,7 +142,7 @@ def _member_items(coll, ctx: dict) -> list:
     a fixed number more when it holds a group."""
     from .channel_collections import serving_channels, unchecked_in_groups
     from .dynamic_categories import Bar, category_of, check_time_words
-    from .output_arrangement_view import _account, _measured
+    from .output_arrangement_view import _account, _measured, checked_on_accounts
     from .test_lookup import latest_finished_tests_by_channel
     owner = of_collection(coll.id)
     on_output = category_of(coll.id) is not None
@@ -164,15 +164,10 @@ def _member_items(coll, ctx: dict) -> list:
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
     # A channel whose latest check ran on another account's copy of its stream says which.
-    stood_in = {cid: t.channel_id for cid, t in ctx['dyn_last'].items() if t.channel_id != cid}
-    names, others = {}, sorted(set(stood_in.values()))
-    for start in range(0, len(others), 900):
-        names.update(db.session.query(Channel.id, Account.name).join(Account, Account.id == Channel.account_id)
-                     .filter(Channel.id.in_(others[start:start + 900])).all())
+    ctx['dyn_checked_on'] = checked_on_accounts(ctx['dyn_last'])
     # And one another check ran names that check; this one's own goes without saying.
     own_job = db.session.query(OnDemandTestJob.id).filter_by(collection_id=coll.id).scalar()
     ran_by = test_sources.foreign(ctx['dyn_last'], lambda t: own_job is not None and t.job_id == own_job)
-    ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
     accounts = {a.id: a for a in Account.query.all()}
     account_views = {}
 
