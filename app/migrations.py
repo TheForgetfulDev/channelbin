@@ -6619,6 +6619,16 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m207_still_watching(conn, cur):
+    """output_feed_logins.ask_after_minutes: how long a ChannelBin TV plays before it is asked "Are
+    you still watching?", 4 hours for every login there is (dev/changelog/2323). Re-runnable from the
+    top: the ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_logins)').fetchall()}
+    if have and 'ask_after_minutes' not in have:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN ask_after_minutes INTEGER NOT NULL DEFAULT 240')
+    conn.commit()
+
+
 def _m206_guest_logins(conn, cur):
     """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
     a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
@@ -7627,6 +7637,8 @@ SCHEMA_MIGRATIONS = [
      _m205_recordings_from_a_tv),
     (206, 'output_feed_logins.is_guest + guest_move + guest_move_keep: whether a login is a guest\'s, '
           'and what its TVs may do about a channel with something wrong', _m206_guest_logins),
+    (207, 'output_feed_logins.ask_after_minutes: how long a ChannelBin TV plays before it is asked '
+          '"Are you still watching?"', _m207_still_watching),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

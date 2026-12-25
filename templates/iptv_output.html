@@ -21,7 +21,7 @@
 
 {#- What a login row carries for the script, on the Logins table and the Overview's card alike. -#}
 {% macro login_data(l) -%}
-data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" data-streams="{{ l.max_streams }}" data-playing="{{ l.playing }}" data-direct="{{ '1' if l.provider_direct else '' }}" data-whole="{{ '1' if l.full_refusals else '' }}" data-record="{{ '1' if l.can_record else '' }}" data-watch="{{ '1' if l.can_watch_recordings else '' }}" data-guest="{{ '1' if l.is_guest else '' }}" data-guest-move="{{ l.guest_move }}" data-guest-keep="{{ l.guest_move_keep }}" data-arranged="{{ '1' if l.own_arrangement else '' }}"
+data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" data-streams="{{ l.max_streams }}" data-playing="{{ l.playing }}" data-direct="{{ '1' if l.provider_direct else '' }}" data-whole="{{ '1' if l.full_refusals else '' }}" data-record="{{ '1' if l.can_record else '' }}" data-watch="{{ '1' if l.can_watch_recordings else '' }}" data-guest="{{ '1' if l.is_guest else '' }}" data-guest-move="{{ l.guest_move }}" data-guest-keep="{{ l.guest_move_keep }}" data-ask-after="{{ l.ask_after_minutes }}" data-arranged="{{ '1' if l.own_arrangement else '' }}"
 {%- endmacro %}
 
 {% macro login_menu(l) -%}

@@ -213,6 +213,8 @@ REASON_CATEGORY_HIDDEN = 'category_hidden'
 # hold both at once: a recording is never held back by a login's stream limit, so the live
 # play gives way (DESIGN-own-player.md 14.6, dev/changelog/2321).
 REASON_OWN_RECORDING = 'own_recording'
+# Nobody answered "Are you still watching?" on a ChannelBin TV (_check_watching).
+REASON_NOT_WATCHING = 'not_watching'
 
 #: What two of the reasons read as on a sports channel, which has no group.
 SPORTS_REASON_TEXT = {
@@ -268,6 +270,7 @@ REASON_TEXT = {
     REASON_CATEGORY_HIDDEN: 'Cut - its category was hidden from IPTV players.',
     REASON_OWN_RECORDING: ('Ended - a recording made from a TV on this login started, and the login '
                            'may not play this many streams at once. The recording can be watched.'),
+    REASON_NOT_WATCHING: 'Stopped - nobody answered "Are you still watching?" on the TV.',
     REASON_WINDOW_OPENED: ('Ended - the game came on. In redirect mode ChannelBin cannot tune a player in, '
                            'so the waiting screen stops and the next tune-in gets the game.'),
 }
@@ -297,6 +300,8 @@ SLOW_SAMPLE_SECONDS = 2.0
 READINGS_KEPT = 300
 #: The stretch play_readings() calls "now".
 READINGS_RECENT_SECONDS = 30.0
+#: How long "Are you still watching?" stays up on a TV before its play stops.
+ASK_ANSWER_SECONDS = 300.0
 #: A paired TV's own readings kept per play: one every 10 seconds, so the same ten minutes.
 PLAYER_READINGS_KEPT = 60
 
@@ -474,6 +479,8 @@ class FeedLogin:
     is_guest: bool = False
     guest_move: str = GUEST_MOVE_SET
     guest_move_keep: str = 'game'
+    # OutputFeedLogin.ask_after_minutes, 0 for never.
+    ask_after_minutes: int = 0
     # Whether it has anything of its own in the output's arrangement
     # (output_arrangement.login_has_own(), DESIGN-output-feed.md 16.8, dev/changelog/1804): only
     # then are its catalog answers arranged for it and kept apart from everyone's.
@@ -510,6 +517,7 @@ def _feed_login_of(row, counts: tuple) -> FeedLogin:
                      can_watch_recordings=bool(row.can_watch_recordings),
                      is_guest=bool(row.is_guest), guest_move=row.guest_move,
                      guest_move_keep=row.guest_move_keep,
+                     ask_after_minutes=row.ask_after_minutes,
                      arranged=login_has_own(row))
 
 
@@ -3603,6 +3611,17 @@ class RelaySession:
     # What the TV said it is drawing, newest last: (monotonic it arrived, the reading as the TV
     # sent it, checked by player_api.clean_reading()). Shown, and nothing acts on one.
     player_readings: deque = field(default_factory=lambda: deque(maxlen=PLAYER_READINGS_KEPT), repr=False)
+    # "Are you still watching?" (watch_over(), dev/changelog/2323). `asks` is whether the TV's app
+    # said it can put the question: one that cannot is never asked, and never stopped for not
+    # answering. `ask_after` is its login's wait in seconds, 0 for never. `chose_mono` is when the
+    # viewer last picked something (the channel, a move, the answer), which nothing ChannelBin
+    # does by itself moves. `asked_mono` is when the question went up, None while it is not.
+    # `ask_expired` is that the time to answer ran out: an answer after it is too late.
+    asks: bool = False
+    ask_after: float = 0.0
+    chose_mono: float = 0.0
+    asked_mono: Optional[float] = None
+    ask_expired: bool = False
     # (recording id, its name) when the play ended for a recording its own login made from a TV:
     # stamped as it ends (REASON_OWN_RECORDING, or REASON_PREEMPTED while that recording was
     # taking its seat), so the TV can offer the recording in its place.
@@ -3884,6 +3903,65 @@ def device_plays(device_id: int, play_id: Optional[str] = None) -> list:
 def stop_device(device_id: int, reason: str = REASON_STOPPED, detail: str = '') -> int:
     """End every live play of one paired TV: it was removed, or the player API was turned off."""
     return sum(1 for s in device_plays(device_id) if s.live and _finish(s, reason, detail))
+
+
+def watch_over(session: RelaySession, minutes: int) -> None:
+    """Start the "Are you still watching?" clock of a play whose TV can put the question. Every
+    tune-in from a TV is a press of its remote, so the clock starts with the play."""
+    with _lock:
+        session.asks, session.ask_after = True, minutes * 60.0
+        session.chose_mono = time.monotonic()
+
+
+def still_watching(session: RelaySession) -> bool:
+    """The viewer did something only a person does: they answered the question, or asked for a
+    move. The wait starts again from now, and a question that is up comes down. False when it is
+    too late: the play has ended, or its time to answer has run out."""
+    with _lock:
+        if not session.live or session._finishing or session.ask_expired:
+            return False
+        session.chose_mono = time.monotonic()
+        session.asked_mono = None
+        return True
+
+
+def seconds_to_answer(session: RelaySession, now: Optional[float] = None) -> Optional[int]:
+    """How long "Are you still watching?" has left on a live play, or None while it is not up."""
+    asked = session.asked_mono
+    if asked is None or not session.live:
+        return None
+    left = ASK_ANSWER_SECONDS - ((time.monotonic() if now is None else now) - asked)
+    return max(0, round(left))
+
+
+def set_login_ask_after(login_id: int, minutes: int) -> None:
+    """Hand login `login_id`'s live plays the wait just committed for it. A question already up
+    that the new wait would not have asked yet comes down."""
+    now = time.monotonic()
+    with _lock:
+        for s in _login_plays_locked(login_id):
+            s.ask_after = minutes * 60.0
+            if not s.ask_after or now - s.chose_mono < s.ask_after:
+                s.asked_mono = None
+
+
+def _check_watching(session: RelaySession, now: float) -> bool:
+    """Put "Are you still watching?" up when its time has come, and end the play when nobody
+    answered. Whether it ended it. The deadline is claimed under the lock still_watching() takes,
+    so an answer is either in time or told it was not."""
+    with _lock:
+        if not session.asks or not session.ask_after:
+            return False
+        if session.asked_mono is None:
+            if now - session.chose_mono >= session.ask_after:
+                session.asked_mono = now
+                log.info('Viewer %s: asking "%s" whether anyone is still watching %s',
+                         session.id, session.device_name, session.label)
+            return False
+        if now - session.asked_mono < ASK_ANSWER_SECONDS:
+            return False
+        session.ask_expired = True
+    return _finish(session, REASON_NOT_WATCHING)
 
 
 def note_player_reading(session: RelaySession, reading: dict) -> None:
@@ -5445,7 +5523,8 @@ def _finish(session: RelaySession, reason: str, detail: str = '', own_recording:
     if not on_screen and reason != REASON_SHUTDOWN:
         # A slot or a seat may have come free for a game waiting on the screen for one.
         recheck_waiting(held_only=True)
-    level = logging.INFO if reason in (REASON_CLIENT_GONE, REASON_SHUTDOWN, REASON_REPLACED) else logging.WARNING
+    level = logging.INFO if reason in (REASON_CLIENT_GONE, REASON_SHUTDOWN, REASON_REPLACED,
+                                      REASON_NOT_WATCHING) else logging.WARNING
     sent = fmt_bytes(session.bytes_sent)
     if session.internal:
         level = logging.INFO   # the engine says what became of the picture (pip_engine.Picture.ended)
@@ -6579,6 +6658,8 @@ def _check(session: RelaySession) -> None:
     if now - session.started_mono > session.max_seconds:
         _finish(session, REASON_MAX_DURATION)
         return
+    if _check_watching(session, now):
+        return
     if state in OWN_PICTURE_STATES:
         _check_waiting(session, proc, now)
         return
@@ -6721,6 +6802,7 @@ FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
 #: idled or fell behind, a recording took the seat, a person turned the play, its channel, its
 #: account or its login off, or the play ran its length (dev/changelog/1841).
 CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_OWN_RECORDING, REASON_MOVED_FOR_RECORDING,
+                 REASON_NOT_WATCHING,
                  REASON_DISABLED, REASON_NOT_PUBLIC, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
                  REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the

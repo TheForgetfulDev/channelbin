@@ -126,7 +126,7 @@ class IptvOutputScriptTests(FeedCase):
         """dev/changelog/1781: every login is a row, the owner's own included, and its two
         home-only switches are set in its Change dialog."""
         self.assertEqual(self.obs['login_prefill'],
-                         {'user': 'tv', 'pass': '', 'direct': True, 'whole': True})
+                         {'user': 'tv', 'pass': '', 'ask': '4', 'direct': True, 'whole': True})
         post = self.obs['login_post']
         self.assertEqual(post['path'], f"/api/iptv-output/logins/{post['row']}")
         self.assertNotIn('password', post['body'])
@@ -145,6 +145,10 @@ class IptvOutputScriptTests(FeedCase):
             [True, True, False], [True, True, False]])
         body = self.obs['login_post']['body']
         self.assertEqual((body['is_guest'], body['guest_move'], body['guest_move_keep']), (True, 'set', 'last'))
+
+    def test_the_wait_before_a_tv_is_asked_is_hours_on_the_form_and_minutes_sent(self):
+        """dev/changelog/2323."""
+        self.assertEqual(self.obs['login_post']['body']['ask_after_minutes'], 90)
 
     def test_the_live_refresh_waits_for_an_open_dialog(self):
         self.assertEqual(self.obs['live_ms'], [15000])

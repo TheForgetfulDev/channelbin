@@ -107,6 +107,7 @@
     <div class="row-sub of-plays">{{ play_account(s.account) }} {{ login_host(s.provider_login, s.host) }}</div>
     {%- endif %}
     {%- if s.program and not (s.showing or s.on_card or s.waiting) %}<div class="row-sub">{{ s.program }}{% if s.program_times %} · {{ s.program_times }}{% endif %}</div>{% endif %}
+    {%- if s.ask_line %}<div class="row-sub">{{ s.ask_line }}</div>{% endif %}
     {%- if s.tv_line %}<div class="row-sub">{{ s.tv_line }}</div>{% endif %}
     <div class="row-sub">{% if s.device %}<span class="tip-plain" data-tip="A TV paired with ChannelBin, at {{ s.client }}">{{ s.device }}</span>{% else %}{{ s.client }}{% endif %}{% if s.login %} · {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}{% if s.moves %} · {{ play_chain('live-' ~ s.id, s.name, s.chain, 'moved ' ~ s.moves_text) }}{% endif %}</div></div>
   <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>

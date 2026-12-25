@@ -880,6 +880,10 @@ _TAKEN = 'That username was just taken by another IPTV output login. Pick anothe
 LOGIN_NAME_MAX = 100
 
 
+#: A year: past any wait someone means, and well inside what the column holds.
+ASK_AFTER_MAX_MINUTES = 366 * 24 * 60
+
+
 def _login_fields(data: dict, login_id=None) -> tuple:
     """(fields to write, error) from a create or edit body. Only the keys present are read,
     so an edit changes what it names and nothing else."""
@@ -923,6 +927,11 @@ def _login_fields(data: dict, login_id=None) -> tuple:
         if not isinstance(data.get('is_guest'), bool):
             return None, 'The switch takes true or false.'
         out['is_guest'] = data['is_guest']
+    if 'ask_after_minutes' in data:
+        minutes = data.get('ask_after_minutes')
+        if not is_whole(minutes) or not 0 <= minutes <= ASK_AFTER_MAX_MINUTES:
+            return None, 'Enter how many hours before a TV asks "Are you still watching?", or 0 for never.'
+        out['ask_after_minutes'] = minutes
     for key, allowed in (('guest_move', GUEST_MOVES), ('guest_move_keep', channel_avoids.KEEPS)):
         if key in data:
             if data.get(key) not in allowed:
@@ -1060,6 +1069,8 @@ def edit_login(login_id):
                  else f'its own {counted(len(accounts), "account")} ({", ".join(map(str, sorted(accounts)))})')
     if guest:
         player_api.guest_changed(login_id)
+    if 'ask_after_minutes' in fields:
+        output_feed.set_login_ask_after(login_id, fields['ask_after_minutes'])
     log.info('IPTV output: login %d changed (%s)%s', login_id, ', '.join(sorted(fields)),
              f', {counted(ended, "play")} ended' if ended else '')
     return jsonify({'success': True, 'ended': ended})

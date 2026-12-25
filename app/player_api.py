@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
-                'app_update', 'facts', 'record', 'recordings')
+                'app_update', 'facts', 'record', 'recordings', 'still_watching')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -816,7 +816,11 @@ def play_view(session, whole: bool, recordings: bool = False, may_move: bool = T
             'channel': session.channel_name, 'moves': len(session.failovers),
             'move_offered': offered and may_move,
             'move_why': play_moves.NOT_ALLOWED_TEXT if offered and not may_move else output_feed.move_why(session),
-            'text': ''}
+            'text': '', 'ending': None}
+    left = output_feed.seconds_to_answer(session)
+    if left is not None:
+        view['ending'] = {'why': output_feed.REASON_NOT_WATCHING, 'seconds': left,
+                          'text': 'Are you still watching?'}
     if state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING):
         pass
     elif state == output_feed.STATE_WAITING:
@@ -848,7 +852,7 @@ class _PlayWatch:
     def __init__(self, device_id: int, whole: bool, recordings: bool = False, may_move: bool = True):
         self.device_id, self.whole, self.recordings = device_id, whole, recordings
         self.may_move = may_move
-        # play id -> (state, how many moves it had made)
+        # play id -> (state, how many moves it had made, whether "Are you still watching?" is up)
         self.seen: dict = {}
         self.look(first=True)
 
@@ -859,17 +863,22 @@ class _PlayWatch:
         plays = output_feed.device_plays(self.device_id)
         for session in plays:
             view = play_view(session, self.whole, self.recordings, self.may_move)
-            state = session.state
+            state = view['state'].upper()
+            asked = view['ending'] is not None
             moves = list(session.failovers)
             before = self.seen.get(session.play_id)
-            self.seen[session.play_id] = (state, len(moves))
-            if first or (before is not None and before == (state, len(moves))):
+            self.seen[session.play_id] = (state, len(moves), asked)
+            if first or before == (state, len(moves), asked):
                 continue
-            was_state, was_moves = before if before is not None else (None, 0)
+            was_state, was_moves, was_asked = before if before is not None else (None, 0, False)
             for move in moves[was_moves:]:
                 from_name, to_name, reason = move[:3]
                 events.append(('play-moved', {**view, 'from': from_name, 'to': to_name, 'reason': reason,
                                               'text': output_feed.move_text(*move, whole=self.whole)}))
+            if asked and not was_asked:
+                events.append(('play-ending', view))
+            elif was_asked and not asked and state != output_feed.STATE_STOPPED:
+                events.append(('play-kept', view))
             if state == was_state:
                 continue
             on_channel = (output_feed.STATE_STARTING, output_feed.STATE_STREAMING)

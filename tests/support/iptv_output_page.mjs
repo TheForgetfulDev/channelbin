@@ -273,6 +273,7 @@ mark = requests.length;
 const loginRow = d.querySelector('#of-logins tr[data-login][data-user="tv"]');
 await click(loginRow.querySelector('[data-act="login-edit"]'));
 out.login_prefill = { user: d.getElementById('of-l-user').value, pass: d.getElementById('of-l-pass').value,
+  ask: d.getElementById('of-l-ask').value,
   direct: d.getElementById('of-l-direct').checked, whole: d.getElementById('of-l-whole').checked };
 d.getElementById('of-l-direct').checked = false;
 const guestShown = () => ['of-l-guest-more', 'of-l-guest-answer', 'of-l-guest-wide'].map((id) => !d.getElementById(id).hidden);
@@ -284,6 +285,7 @@ setField('of-l-guest-move', 'choose');
 setField('of-l-guest-move', 'off');
 setField('of-l-guest-move', 'set');
 setField('of-l-guest-keep', 'last');
+d.getElementById('of-l-ask').value = '1.5';
 await click(modalButton('Save'));
 await wait(40);
 const loginPost = requests.slice(mark).find((r) => r.method === 'POST');

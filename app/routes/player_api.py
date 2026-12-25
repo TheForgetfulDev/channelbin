@@ -283,7 +283,8 @@ def sports_logo(name):
 def stream(feed_id):
     """Play one feed id: the relay's own never-ending MPEG-TS, started through the same
     output_feed.start_session() an IPTV player's play starts through, in every mode. `play` is
-    the id the TV made up for this play (a UUID), which every later request about it names."""
+    the id the TV made up for this play (a UUID), which every later request about it names.
+    `asks=1` says its app can put "Are you still watching?" on screen."""
     device, login = g.device, g.device.login
     play_id = request.args.get('play') or request.headers.get('X-Play-Id') or ''
     if not _PLAY_ID.fullmatch(play_id):
@@ -326,7 +327,8 @@ def stream(feed_id):
     # API switched off while it was starting did not end it (player_api.remove(), turned_off()).
     db.session.rollback()
     now = load_config()
-    if player_api.device_for(now, g.player_token) is None:
+    device = player_api.device_for(now, g.player_token)
+    if device is None:
         output_feed.stop_session(session.id, output_feed.REASON_STOPPED,
                                  'Its TV was removed or turned away while the play was starting.')
         return _refused()
@@ -335,6 +337,8 @@ def stream(feed_id):
         # looked.
         output_feed.stop_session(session.id, output_feed.REASON_NOT_PUBLIC)
         return jsonify({'error': 'Not found'}), 404
+    if request.args.get('asks') == '1':
+        output_feed.watch_over(session, device.login.ask_after_minutes)
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
     return Response(output_feed.stream(session), mimetype='video/mp2t',
@@ -406,10 +410,27 @@ def play_move(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
+    rule = play_moves.move_rule(g.device.login)
+    if play_moves.may_move(rule):
+        # Someone is there, wherever the move ends up. First, since a move can take long enough
+        # for the time to answer to run out under it.
+        output_feed.still_watching(session)
     body, status = play_moves.move(session, request.get_json(silent=True) or {},
                                    f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
-                                   whole=g.player_whole, rule=play_moves.move_rule(g.device.login))
+                                   whole=g.player_whole, rule=rule)
     return jsonify(body), status
+
+
+@player_api_bp.route('/plays/<play_id>/still-watching', methods=['POST'])
+def play_still_watching(play_id):
+    """The answer to "Are you still watching?": the wait starts again. 409 once the play has
+    ended or its time to answer has run out."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    if not output_feed.still_watching(session):
+        return jsonify({'error': 'That play has already ended.'}), 409
+    return jsonify(_play_view(session))
 
 
 @player_api_bp.route('/plays/<play_id>/stopped', methods=['POST'])
