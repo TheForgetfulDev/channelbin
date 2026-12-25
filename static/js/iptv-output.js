@@ -61,6 +61,9 @@
     btn.textContent = view.uploading ? 'Uploading' : 'Upload';
   }
 
+  // Basic and Advanced on the Settings tab (design/standard.md 4.14).
+  const drawTierBar = wireSettingsTier('of-settings', 'of-tierbar');
+
   // What a swap blew away besides the Connect card's pick: the Settings tab's Basic and Advanced
   // bar, the Customize strip on each card, and the tab strip's counts (the strip itself is never
   // swapped, so its wiring stays).
@@ -758,23 +761,6 @@
     e.preventDefault();
     window.history.replaceState(null, '', link.href);
     swap(['#of-recent']).catch(() => window.location.reload());
-  });
-  /* ---- Basic and Advanced on the Settings tab (design/standard.md 4.14) ------------------- */
-  function drawTierBar() {
-    const card = $('#of-settings');
-    const bar = $('#of-tierbar');
-    if (!card || !bar) return;
-    const nAdv = $$('.frow[data-tier="advanced"]', card).length;
-    bar.outerHTML = settingsTierBar(card.dataset.view, nAdv).replace('class="set-note"', 'class="set-note" id="of-tierbar"');
-  }
-  document.addEventListener('click', (e) => {
-    const tier = e.target.closest('#of-settings [data-tier-set]');
-    if (!tier) return;
-    const card = $('#of-settings');
-    card.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
-    drawTierBar();
-    jsonFetch(`/api/user-prefs/${card.dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: card.dataset.view }) })
-      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
   });
 
   /* ---- The tabs and Customize this page (design/standard.md 4.4, 4.5) --------------------- */

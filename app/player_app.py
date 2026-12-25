@@ -29,6 +29,7 @@ from flask import current_app
 
 from .config import config_default, ensure_private_dir, resolve_app_path
 from .profile_posters import write_image_file
+from .json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ def read_version(source) -> tuple:
     code = said.get('version_code') if isinstance(said, dict) else None
     if (not isinstance(said, dict) or said.get('package') != PACKAGE
             or not isinstance(version, str) or not 0 < len(version) <= _VERSION_NAME_MAX
-            or isinstance(code, bool) or not isinstance(code, int) or code < 1):
+            or not is_whole(code) or code < 1):
         raise NotTheApp('That file is not a ChannelBin TV app.')
     return version, code
 

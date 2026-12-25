@@ -377,13 +377,9 @@ function healthBand(score) {
   return bands.length ? bands[bands.length - 1].key : 'untested';
 }
 
-// The `.hb-*` CSS modifier for a score, and the band's label with its configured range.
+// The `.hb-*` CSS modifier for a score.
 function healthBandCss(score) {
   return `hb-${healthBand(score)}`;
-}
-
-function healthBandLabel(score) {
-  return _bandField(score, 'label');
 }
 
 // The band's bare name ("Fair"), for prose that already shows the number beside it.
@@ -2428,6 +2424,29 @@ function settingsTierBar(view, nAdv) {
     : `The most common settings people change.${nAdv ? ` ${nAdv} more ${nAdv === 1 ? 'is' : 'are'} in Advanced.` : ''}`;
   return '<div class="set-note"><div class="tierseg" role="radiogroup" aria-label="Which settings to show">' +
     `${opt('basic', 'Basic settings')}${opt('advanced', 'Advanced settings')}</div><span>${note}</span></div>`;
+}
+
+// The switch of a Settings card the server drew whole (its rows carry data-tier, the card
+// data-view and data-tier-pref, the user pref the view is kept in). Returns the function that
+// draws the bar again, for a page that swaps the card or shows and hides rows. The card and
+// the bar are looked up on every call, so a card swapped in from the server keeps working.
+function wireSettingsTier(cardId, barId) {
+  const card = () => document.getElementById(cardId);
+  function draw() {
+    const bar = document.getElementById(barId);
+    if (!card() || !bar) return;
+    const nAdv = card().querySelectorAll('.frow[data-tier="advanced"]').length;
+    bar.outerHTML = settingsTierBar(card().dataset.view, nAdv).replace('class="set-note"', `class="set-note" id="${barId}"`);
+  }
+  document.addEventListener('click', (e) => {
+    const tier = e.target.closest(`#${cardId} [data-tier-set]`);
+    if (!tier) return;
+    card().dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
+    draw();
+    jsonFetch(`/api/user-prefs/${card().dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: card().dataset.view }) })
+      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
+  });
+  return draw;
 }
 
 // Swatches-plus-custom-hex color picker, shared by the account and tag modals

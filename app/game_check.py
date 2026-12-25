@@ -20,6 +20,7 @@ from typing import List, Optional
 from . import check_skip
 from .fmt_utils import counted, iso_or_none
 from .sports_times import QUALITY_FORMAT
+from .json_numbers import is_whole
 
 #: A pass this recent says the same thing a new check would, so it is counted, not repeated.
 RECENT_PASS = timedelta(hours=2)
@@ -308,7 +309,7 @@ def how_words(rule: str, count: int, accounts: int, max_checks: int) -> str:
 
 def _whole(value) -> Optional[int]:
     """`value` as a positive whole number, or None."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if not is_whole(value) or value < 1:
         return None
     return value
 

@@ -28,7 +28,6 @@ _SPORTS_SHOWS = ('Sports Tonight', 'The Final Whistle', 'Matchday Live', 'Scoreb
 _KIDS = ('{n} Friends', 'The Little {n}', 'Adventures in the {n}', '{a} Pals', 'Tiny {n}')
 _FACTUAL = ('Secrets of the {n}', 'The {a} Coast', 'Great {n}s', 'How It Works: {n}',
             'Wild {n}', 'Taste of the {n}', 'Building the {n}')
-_FILLER = ('Programming Information', 'Off Air', 'Station Break', 'Coming Up')
 _RATINGS = ('TV-G', 'TV-PG', 'TV-14', 'TV-MA', 'TV-Y7')
 _SENTENCE = ('A {a} discovery changes everything at the {n}.',
              'Old friends meet again by the {n}, and not everyone is glad.',

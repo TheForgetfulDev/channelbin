@@ -55,7 +55,7 @@ from ..epg_sources import (MATCH_DISAGREE, MATCH_NEW, REAL_SCHEDULE_MIN_TITLES, 
                            accept_name_matches, account_reach, account_sources_view, filled_counts_by_accounts, place_stretches,
                            stretch_channel_ids, first_sources_of_pcs,
                            accounts_reach, inline_day, reach_words,
-                           add_url_source, borrowable_sources, clean_url_source_fields,
+                           add_url_source, borrowable_sources, clean_url_source_fields, url_source_settings,
                            delete_sources_for_account, delete_url_source,
                            ensure_provider_source, foreign_guided_channels, foreign_readers, has_directory,
                            forget_reader, ignore_shared_id, move_source, name_match_review,
@@ -82,6 +82,7 @@ from ..ui_constants import DEFAULT_COLOR, PRESET_COLORS
 from ..url_utils import mask_url_path
 from .channels import _DELETE_CHUNK_SIZE
 from .providers import account_provider, login_shares, providers_section, sibling_blocks
+from ..json_numbers import is_whole
 
 accounts_bp = Blueprint('accounts', __name__)
 
@@ -2655,7 +2656,7 @@ def sync_queue_api():
     data = request.get_json(silent=True) or {}
     raw = data.get('account_ids')
     if (not isinstance(raw, list) or not raw
-            or not all(isinstance(i, int) and not isinstance(i, bool) for i in raw)):
+            or not all(is_whole(i) for i in raw)):
         return jsonify({'error': 'account_ids must be a list of account ids'}), 400
     account_ids = list(dict.fromkeys(raw))
     found = {row[0] for row in db.session.query(Account.id).filter(Account.id.in_(account_ids))}
@@ -2788,11 +2789,7 @@ def epg_source_settings_api(account_id, source_id):
     _account, source, err = _json_owned_source(account_id, source_id)
     if err:
         return err
-    return jsonify({'success': True, 'source': {
-        'id': source.id, 'name': source.name, 'url': source.url or '',
-        'refresh_interval_hours': source.refresh_interval_hours or '',
-        'enabled': bool(source.enabled),
-        'expires_on': source.expires_on.isoformat() if source.expires_on else ''}})
+    return jsonify({'success': True, 'source': url_source_settings(source)})
 
 
 @accounts_bp.route('/api/accounts/<int:account_id>/epg-sources/<int:source_id>',

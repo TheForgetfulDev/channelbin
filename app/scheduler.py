@@ -2057,6 +2057,30 @@ def remove_epg_source_jobs(source_id: int) -> None:
     remove_job_if_exists(epg_source_retry_job_id(source_id))
 
 
+def _interval_refresh_next_run(job_id: str, interval: int, last_refresh_at,
+                               force_reschedule: bool, first_run):
+    """When an interval refresh job (an EPG source's, a lineup's) should next run, or None
+    when its job is already registered at this interval and nothing asked for a move. One
+    interval after the last refresh attempt, or `first_run`, never in the past, and spaced
+    from the account syncs and the other interval refreshes."""
+    existing = _scheduler.get_job(job_id)
+    if (existing is not None and existing.next_run_time is not None
+            and not force_reschedule and first_run is None):
+        td = getattr(existing.trigger, 'interval', None)
+        if td is not None and int(td.total_seconds() / 3600) == interval:
+            return None
+    now = datetime.utcnow()
+    candidate = first_run
+    if candidate is None and last_refresh_at is not None:
+        candidate = last_refresh_at + timedelta(hours=interval)
+    if candidate is None or candidate <= now:
+        candidate = now + timedelta(minutes=1)
+    others = [to_naive_utc(j.next_run_time) for j in _scheduler.get_jobs()
+              if j.id != job_id and j.next_run_time is not None
+              and re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh)_\d+$', j.id)]
+    return _find_safe_next_run(candidate, others)
+
+
 def schedule_epg_source_refresh(app, source_id: int, *, force_reschedule: bool = False,
                                 first_run: datetime | None = None):
     """Register, move or remove a source's interval job to match the row.
@@ -2079,22 +2103,10 @@ def schedule_epg_source_refresh(app, source_id: int, *, force_reschedule: bool =
             remove_epg_source_jobs(source_id)
             return
         interval = source.refresh_interval_hours
-        existing = _scheduler.get_job(job_id)
-        if (existing is not None and existing.next_run_time is not None
-                and not force_reschedule and first_run is None):
-            td = getattr(existing.trigger, 'interval', None)
-            if td is not None and int(td.total_seconds() / 3600) == interval:
-                return
-        now = datetime.utcnow()
-        candidate = first_run
-        if candidate is None and source.last_refresh_at is not None:
-            candidate = source.last_refresh_at + timedelta(hours=interval)
-        if candidate is None or candidate <= now:
-            candidate = now + timedelta(minutes=1)
-        others = [to_naive_utc(j.next_run_time) for j in _scheduler.get_jobs()
-                  if j.id != job_id and j.next_run_time is not None
-                  and re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh)_\d+$', j.id)]
-        candidate = _find_safe_next_run(candidate, others)
+        candidate = _interval_refresh_next_run(job_id, interval, source.last_refresh_at,
+                                               force_reschedule, first_run)
+        if candidate is None:
+            return
         _add_job(func=_epg_source_refresh_job, trigger='interval', hours=interval, id=job_id,
                  replace_existing=True, next_run_time=candidate,
                  kwargs={'source_id': source_id})
@@ -2197,23 +2209,10 @@ def schedule_provider_lineup_refresh(app, lineup_id: int, *, force_reschedule: b
             remove_provider_lineup_jobs(lineup_id)
             return
         interval = lineup.refresh_interval_hours
-        existing = _scheduler.get_job(job_id)
-        if (existing is not None and existing.next_run_time is not None
-                and not force_reschedule and first_run is None):
-            td = getattr(existing.trigger, 'interval', None)
-            if td is not None and int(td.total_seconds() / 3600) == interval:
-                return
-        now = datetime.utcnow()
-        candidate = first_run
-        if candidate is None and lineup.last_refresh_at is not None:
-            candidate = lineup.last_refresh_at + timedelta(hours=interval)
-        if candidate is None or candidate <= now:
-            candidate = now + timedelta(minutes=1)
-        others = [to_naive_utc(j.next_run_time) for j in _scheduler.get_jobs()
-                  if j.id != job_id and j.next_run_time is not None
-                  and re.match(r'^(account_sync|epg_source_refresh|provider_lineup_refresh)_\d+$',
-                               j.id)]
-        candidate = _find_safe_next_run(candidate, others)
+        candidate = _interval_refresh_next_run(job_id, interval, lineup.last_refresh_at,
+                                               force_reschedule, first_run)
+        if candidate is None:
+            return
         _add_job(func=_provider_lineup_refresh_job, trigger='interval', hours=interval,
                  id=job_id, replace_existing=True, next_run_time=candidate,
                  kwargs={'lineup_id': lineup_id})
@@ -3633,10 +3632,9 @@ def _recording_retention_job():
 
 def _recording_retention_sweep():
     with _app.app_context():
-        from . import db
         from .config import load_config
         from .database import (
-            Recording, record_job_run, detach_recording_references,
+            Recording, record_job_run, delete_recording_row,
             JOB_RUN_SUCCESS, JOB_RUN_FAILED,
             REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED,
         )
@@ -3673,16 +3671,7 @@ def _recording_retention_sweep():
                 paths = (recording_disk_paths(rid, cfg) if delete_file
                          else recording_image_paths(rid, cfg))
                 unschedule_recording(rid)
-
-                @retry_on_locked()
-                def _delete_row(rid=rid):
-                    r = db.session.get(Recording, rid)
-                    detach_recording_references(rid)
-                    if r is not None:
-                        db.session.delete(r)
-                    db.session.commit()
-
-                _delete_row()
+                delete_recording_row(rid)
                 delete_files(paths)
                 deleted += 1
 

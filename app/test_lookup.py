@@ -20,6 +20,7 @@ from sqlalchemy import func
 
 from . import db
 from .database import Channel, ChannelTest, SCOPE_STREAM, TEST_STATUS_COMPLETED
+from .db_utils import chunked
 from .duplicate_streams import own_key
 
 
@@ -29,9 +30,7 @@ ANY_JOB = object()
 
 
 def _chunks(ids, size=900):
-    ids = list(ids)
-    for start in range(0, len(ids), size):
-        yield ids[start:start + size]
+    return chunked(list(ids), size)
 
 
 def stream_rows(channel_ids) -> dict:

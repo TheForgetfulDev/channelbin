@@ -128,6 +128,7 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
                          terminate_or_kill, video_stopped_detail)
 from .url_utils import mask_creds_in_text
+from .json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -979,7 +980,7 @@ def lineup_problem(value, leaving_out: bool = False) -> tuple:
                       f'{"left out" if leaving_out else "picked"}.')
     ids = set()
     for v in value:
-        if isinstance(v, bool) or not isinstance(v, int) or v == 0:
+        if not is_whole(v) or v == 0:
             return None, 'Every channel must be a feed id, or a league or a searched category picked whole.'
         ids.add(lineup_key(v))
     categories = {picked_category(k) for k in ids if k < 0} - {None}
@@ -1039,7 +1040,7 @@ def accounts_problem(value, existing) -> tuple:
         return None, 'Pick at least one account, or use the IPTV output\'s accounts.'
     ids = set()
     for v in value:
-        if isinstance(v, bool) or not isinstance(v, int):
+        if not is_whole(v):
             return None, 'Every account must be an account id.'
         if v not in existing:
             return None, f'There is no account with id {v}.'
@@ -1509,11 +1510,6 @@ def feed_id_for_dynamic(member_id: int, group: bool = False) -> int:
     """The feed id of a dynamic category's member row: `group` for one that names a channel
     group (output_dynamic_members.group_id)."""
     return (DYNAMIC_GROUP_FEED_BASE if group else DYNAMIC_FEED_BASE) + member_id
-
-
-def feed_id_for_member(member) -> int:
-    """feed_id_for_dynamic() for an output_dynamic_members row."""
-    return feed_id_for_dynamic(member.id, group=member.group_id is not None)
 
 
 def feed_id_for_pip(row_id: int, swapped: bool = False) -> int:
@@ -2702,7 +2698,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
                              f'none of those listings is one Record would pick for it')
             return play
     blocked = blocked_account_ids_now()
-    from .game_quality import SIDE_OUTPUT, choice_for
+    from .game_quality import choice_for
+    from .sports_times import SIDE_OUTPUT
     quality, report = choice_for(found.event, SIDE_OUTPUT, cfg), {}
     play.member, why, source = (_sports_member(sources, blocked, allowed, exclude_ids,
                                                live=True, viewer_id=viewer_id, quality=quality, report=report,

@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .fmt_utils import counted
-from .sports_times import (QUALITY_FORMAT, QUALITY_HEALTHIEST, QUALITY_LABELS, SIDE_OUTPUT, SIDE_RECORD,
+from .sports_times import (QUALITY_FORMAT, QUALITY_HEALTHIEST, QUALITY_LABELS, SIDE_RECORD,
                            format_text)
 
 #: The strategies that rank on bitrate, which read each channel's recent checks, not only its latest.
@@ -53,10 +53,6 @@ class Choice:
     @property
     def filters(self) -> bool:
         return self.quality != QUALITY_HEALTHIEST
-
-
-HEALTHIEST_RECORD = Choice(SIDE_RECORD, QUALITY_HEALTHIEST)
-HEALTHIEST_OUTPUT = Choice(SIDE_OUTPUT, QUALITY_HEALTHIEST)
 
 
 def choice_for(event, side: str, cfg: dict = None, rules=None) -> Choice:
@@ -210,12 +206,6 @@ def load_tests(channel_ids, choice: Choice, cfg: dict) -> tuple:
     if not choice.filters:
         return {}, None
     return latest_tests_by_channel(sorted(set(channel_ids))), load_window(channel_ids, choice, cfg)
-
-
-def judge_channels(choice: Choice, channels, group_ids, cfg: dict, also_passed=frozenset()) -> Verdict:
-    """judge() with the tests it needs loaded."""
-    latest, window = load_tests([c.id for c in channels if c is not None], choice, cfg)
-    return judge(choice, channels, latest, group_ids, window, also_passed)
 
 
 def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:

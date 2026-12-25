@@ -5273,6 +5273,36 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
     return StartMove(note=NOTE_NO_COPY_FREE)
 
 
+def _fail_never_started(recording_id: int, now, failure_reason: str, detail: str) -> bool:
+    """End a SCHEDULED recording that waited out its whole window: FAILED with
+    `failure_reason`, one RECORDING_FAILED event saying `detail`, its failing-health alerts
+    dismissed and its wait ended. False, with nothing written, when another start or a cancel
+    changed the row first. The caller logs why and raises any alert of its own."""
+    @retry_on_locked()
+    def _fail_and_commit():
+        r = db.session.get(Recording, recording_id, populate_existing=True)
+        if r is None or r.status != REC_STATUS_SCHEDULED:
+            db.session.rollback()
+            return False
+        r.status = REC_STATUS_FAILED
+        r.completed_at = now
+        r.failure_reason = failure_reason
+        add_recording_event(recording_id, RECORDING_FAILED, detail=detail)
+        db.session.commit()
+        return True
+
+    if not _fail_and_commit():
+        log.info('Recording %d: not failed for its wait - another start or a cancel '
+                 'changed it first', recording_id, extra={'recording_id': recording_id})
+        return False
+    from .health_score import dismiss_recording_failing_alerts
+    dismiss_recording_failing_alerts(recording_id)
+    # The wait is over, badly: leaving "waiting for a slot" standing beside the failure would
+    # claim a recording is still queued when it has already given up.
+    end_capture_wait(recording_id)
+    return True
+
+
 def _defer_start_for_slot(app, recording_id: int, account_id: int, waiting_on=None,
                           move_note=None):
     """Hold a SCHEDULED recording that cannot have a connection slot yet, or fail it loudly.
@@ -5315,33 +5345,12 @@ def _defer_start_for_slot(app, recording_id: int, account_id: int, waiting_on=No
                   'while it waited - giving up', rec.name, recording_id, why,
                   extra={'recording_id': recording_id, 'already_alerted': True})
 
-        @retry_on_locked()
-        def _fail_slot_wait_and_commit():
-            r = db.session.get(Recording, recording_id, populate_existing=True)
-            if r is None or r.status != REC_STATUS_SCHEDULED:
-                db.session.rollback()
-                return False
-            r.status = REC_STATUS_FAILED
-            r.completed_at = now
-            r.failure_reason = FAILURE_CONNECTION_SLOT_TIMEOUT
-            add_recording_event(
-                recording_id, RECORDING_FAILED,
-                detail=(f'Never started: {why}, so starting would have exceeded the '
-                        f'account\'s connection limit. Waited for a free slot instead, and '
-                        f'this recording\'s own window ended first'))
-            db.session.commit()
-            return True
-
-        if not _fail_slot_wait_and_commit():
-            log.info('Recording %d: not failed for its wait - another start or a cancel '
-                     'changed it first', recording_id, extra={'recording_id': recording_id})
+        if not _fail_never_started(
+            recording_id, now, FAILURE_CONNECTION_SLOT_TIMEOUT,
+            f'Never started: {why}, so starting would have exceeded the '
+            f'account\'s connection limit. Waited for a free slot instead, and '
+            f'this recording\'s own window ended first'):
             return
-        from .health_score import dismiss_recording_failing_alerts
-        dismiss_recording_failing_alerts(recording_id)
-        # The wait is over, badly: RECORDING_FAILED_CONNECTION_LIMIT below is what the
-        # user is owed now, and leaving "waiting for a slot" standing beside it would
-        # claim a recording is still queued when it has already given up.
-        end_capture_wait(recording_id)
         from .alerts import create_alert
         create_alert(
             'RECORDING_FAILED_CONNECTION_LIMIT',
@@ -5406,29 +5415,10 @@ def _defer_start_for_block(rec, account_id: int, block_until: datetime, now: dat
         log.warning('Recording "%s" (#%d): never started - %s for the rest of its window',
                     rec.name, recording_id, why, extra={'recording_id': recording_id})
 
-        @retry_on_locked()
-        def _fail_block_wait_and_commit():
-            r = db.session.get(Recording, recording_id, populate_existing=True)
-            if r is None or r.status != REC_STATUS_SCHEDULED:
-                db.session.rollback()
-                return False
-            r.status = REC_STATUS_FAILED
-            r.completed_at = now
-            r.failure_reason = FAILURE_ACCOUNT_BLOCKED
-            add_recording_event(
-                recording_id, RECORDING_FAILED,
-                detail=(f'Never started: {why}, and every account this recording could use '
-                        f'stayed blocked until its window ended. Nothing was captured.'))
-            db.session.commit()
-            return True
-
-        if not _fail_block_wait_and_commit():
-            log.info('Recording %d: not failed for its wait - another start or a cancel '
-                     'changed it first', recording_id, extra={'recording_id': recording_id})
-            return
-        from .health_score import dismiss_recording_failing_alerts
-        dismiss_recording_failing_alerts(recording_id)
-        end_capture_wait(recording_id)
+        _fail_never_started(
+            recording_id, now, FAILURE_ACCOUNT_BLOCKED,
+            f'Never started: {why}, and every account this recording could use '
+            f'stayed blocked until its window ended. Nothing was captured.')
         return
 
     _note_block_wait_once(recording_id, account_id, why, move_note)
@@ -5496,30 +5486,11 @@ def _defer_start_not_carried(rec, now: datetime) -> None:
                     rec.name, recording_id, NOT_CARRIED_WORDS,
                     extra={'recording_id': recording_id})
 
-        @retry_on_locked()
-        def _fail_not_carried_and_commit():
-            r = db.session.get(Recording, recording_id, populate_existing=True)
-            if r is None or r.status != REC_STATUS_SCHEDULED:
-                db.session.rollback()
-                return False
-            r.status = REC_STATUS_FAILED
-            r.completed_at = now
-            r.failure_reason = FAILURE_NOT_CARRIED
-            add_recording_event(
-                recording_id, RECORDING_FAILED,
-                detail=(f'Never started: {NOT_CARRIED_WORDS}, and none listed it before the '
-                        f'recording\'s window ended. A stream none of your accounts lists is '
-                        f'never opened. Nothing was captured.'))
-            db.session.commit()
-            return True
-
-        if not _fail_not_carried_and_commit():
-            log.info('Recording %d: not failed for its wait - another start or a cancel '
-                     'changed it first', recording_id, extra={'recording_id': recording_id})
-            return
-        from .health_score import dismiss_recording_failing_alerts
-        dismiss_recording_failing_alerts(recording_id)
-        end_capture_wait(recording_id)
+        _fail_never_started(
+            recording_id, now, FAILURE_NOT_CARRIED,
+            f'Never started: {NOT_CARRIED_WORDS}, and none listed it before the '
+            f'recording\'s window ended. A stream none of your accounts lists is '
+            f'never opened. Nothing was captured.')
         return
 
     already = any((e.extra_data or '') and json.loads(e.extra_data).get('kind') == 'not_carried'
@@ -5553,29 +5524,10 @@ def _defer_start_switched_off(rec, account_id: int, why: str, now: datetime, mov
         log.warning('Recording "%s" (#%d): never started - %s for the rest of its window',
                     rec.name, recording_id, why, extra={'recording_id': recording_id})
 
-        @retry_on_locked()
-        def _fail_switched_off_and_commit():
-            r = db.session.get(Recording, recording_id, populate_existing=True)
-            if r is None or r.status != REC_STATUS_SCHEDULED:
-                db.session.rollback()
-                return False
-            r.status = REC_STATUS_FAILED
-            r.completed_at = now
-            r.failure_reason = FAILURE_SWITCHED_OFF
-            add_recording_event(
-                recording_id, RECORDING_FAILED,
-                detail=(f'Never started: {why}, and none was turned on before its window '
-                        f'ended. Nothing was captured.'))
-            db.session.commit()
-            return True
-
-        if not _fail_switched_off_and_commit():
-            log.info('Recording %d: not failed for its wait - another start or a cancel '
-                     'changed it first', recording_id, extra={'recording_id': recording_id})
-            return
-        from .health_score import dismiss_recording_failing_alerts
-        dismiss_recording_failing_alerts(recording_id)
-        end_capture_wait(recording_id)
+        _fail_never_started(
+            recording_id, now, FAILURE_SWITCHED_OFF,
+            f'Never started: {why}, and none was turned on before its window '
+            f'ended. Nothing was captured.')
         return
 
     _note_switched_off_once(recording_id, account_id, why, move_note)

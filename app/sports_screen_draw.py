@@ -16,6 +16,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from .ui_constants import hex_rgb
+
 log = logging.getLogger(__name__)
 
 W, H = 1920, 1080
@@ -68,11 +70,6 @@ TICKER_H = 100
 TICKER_BORDER = 4
 CRAWL_SIZE = 42
 LABEL_SIZE = 38
-
-
-def hex_rgb(color: str) -> tuple:
-    n = int(color[1:], 16)
-    return n >> 16, (n >> 8) & 255, n & 255
 
 
 @lru_cache(maxsize=64)

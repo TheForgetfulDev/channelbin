@@ -736,7 +736,6 @@ def mark_labels(entry) -> list:
 #: midnight, so `tod:22:00..02:00` is 10 PM through 2 AM. `..` for the same reason as
 #: `custom:` - the times themselves contain colons.
 TOD_PREFIX = 'tod:'
-MINUTES_PER_DAY = 24 * 60
 
 
 def parse_time_of_day(value: str):

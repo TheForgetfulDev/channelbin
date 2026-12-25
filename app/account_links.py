@@ -1825,34 +1825,32 @@ def configured_seats(logins: Iterable, cfg: Optional[dict] = None) -> dict:
     return out
 
 
-def hosts_all_off(account_ids: Iterable[int]) -> set:
-    """Of `account_ids`, the ones that list hosts and have every one of them turned off: no
-    stream may go out on such an account (dev/changelog/1670). One grouped query."""
+def _all_off(model, account_ids: Iterable[int]) -> set:
+    """Of `account_ids`, the ones that have rows of `model` (AccountHost or AccountLogin) and
+    have every one of them turned off. One grouped query."""
     from sqlalchemy import case, func
-    from .database import AccountHost
     ids = {a for a in account_ids if a is not None}
     if not ids:
         return set()
-    on = func.sum(case((AccountHost.enabled.is_(True), 1), else_=0))
-    return {aid for aid, n_on in (db.session.query(AccountHost.account_id, on)
-                                  .filter(AccountHost.account_id.in_(ids))
-                                  .group_by(AccountHost.account_id).all())
+    on = func.sum(case((model.enabled.is_(True), 1), else_=0))
+    return {aid for aid, n_on in (db.session.query(model.account_id, on)
+                                  .filter(model.account_id.in_(ids))
+                                  .group_by(model.account_id).all())
             if not n_on}
+
+
+def hosts_all_off(account_ids: Iterable[int]) -> set:
+    """Of `account_ids`, the ones that list hosts and have every one of them turned off: no
+    stream may go out on such an account (dev/changelog/1670)."""
+    from .database import AccountHost
+    return _all_off(AccountHost, account_ids)
 
 
 def logins_all_off(account_ids: Iterable[int]) -> set:
     """Of `account_ids`, the ones that hold logins and have every one of them turned off for
-    that account. One grouped query."""
-    from sqlalchemy import case, func
+    that account."""
     from .database import AccountLogin
-    ids = {a for a in account_ids if a is not None}
-    if not ids:
-        return set()
-    on = func.sum(case((AccountLogin.enabled.is_(True), 1), else_=0))
-    return {aid for aid, n_on in (db.session.query(AccountLogin.account_id, on)
-                                  .filter(AccountLogin.account_id.in_(ids))
-                                  .group_by(AccountLogin.account_id).all())
-            if not n_on}
+    return _all_off(AccountLogin, account_ids)
 
 
 #: unusable_reasons()'s answers: what is turned off on an account that can stream nothing.

@@ -6,7 +6,6 @@
 chosen on purpose. Where the profile lists one value per account, the default is the median
 account's value, which is still a measured number rather than a blend of two installs.
 """
-import copy
 import functools
 import os
 import statistics
@@ -24,11 +23,6 @@ _RATE_KEYS = ('quality_mark', 'superscript_mark', 'tier_mark', 'pictographic_sym
 def _parsed(path: str) -> dict:
     with open(path, encoding='utf-8') as f:
         return yaml.safe_load(f)
-
-
-def load_profile(path: str = PROFILE_PATH) -> dict:
-    """The parsed profile. A copy, so a caller may change it without reaching the cache."""
-    return copy.deepcopy(_parsed(os.path.abspath(path)))
 
 
 def _median(values, default):

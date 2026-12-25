@@ -1971,6 +1971,24 @@ CHANNEL_NEEDING_STATUSES = (REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_ST
                             REC_STATUS_ANALYZING)
 
 
+def delete_recording_row(recording_id: int) -> None:
+    """Delete one recording and unlink everything that names it, as one committed unit: the
+    row and detach_recording_references() land in the same commit, so no reader sees the row
+    gone and its id still held. A row already gone still has its references unlinked. The
+    caller unschedules its jobs first and removes its files after."""
+    from .db_utils import retry_on_locked
+
+    @retry_on_locked()
+    def _delete_and_commit():
+        r = db.session.get(Recording, recording_id)
+        detach_recording_references(recording_id)
+        if r is not None:
+            db.session.delete(r)
+        db.session.commit()
+
+    _delete_and_commit()
+
+
 def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> int:
     """Unlink the history rows that name a channels.id and outlive the channel: a recording
     whose capture is over, that recording's segments, a group's event, an auto-record rule's

@@ -41,6 +41,7 @@ from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVE
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
+from ..json_numbers import is_whole
 
 settings_bp = Blueprint('settings', __name__)
 log = logging.getLogger(__name__)
@@ -477,7 +478,7 @@ def api_settings_field():
     if path in ('channel_testing.game_check.profile_id', 'channel_testing.default_profile_id'):
         # '' is no profile, anything else a profile's id that must still exist
         # (dev/changelog/1840). The page's select sends a numeric choice as a number.
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        if is_whole(value) and value >= 0:
             value = str(value)
         if value in ('', None):
             value = None

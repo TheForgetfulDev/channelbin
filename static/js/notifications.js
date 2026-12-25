@@ -199,18 +199,7 @@
 
   /* ── Delivery ─────────────────────────────────────────────────────────────── */
   const delivery = $('#nt-delivery');
-  function drawTierBar() {
-    const nAdv = $$('.frow[data-tier="advanced"]', delivery).length;
-    $('#nt-tierbar').outerHTML = settingsTierBar(delivery.dataset.view, nAdv).replace('class="set-note"', 'class="set-note" id="nt-tierbar"');
-  }
-  delivery.addEventListener('click', (e) => {
-    const tier = e.target.closest('[data-tier-set]');
-    if (!tier) return;
-    delivery.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
-    drawTierBar();
-    jsonFetch(`/api/user-prefs/${delivery.dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: delivery.dataset.view }) })
-      .catch(() => toast('Could not keep that view for next time.', true));
-  });
+  const drawTierBar = wireSettingsTier('nt-delivery', 'nt-tierbar');
 
   const markChanged = (path, changed) => {
     const row = $(`.frow[data-path="${path}"]`, delivery);

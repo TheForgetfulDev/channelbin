@@ -20,6 +20,7 @@ from ..config import config_write_lock, load_config, load_for_edit, save_config,
 from ..database import Account, OutputFeedLogin
 from ..db_utils import retry_on_locked
 from ..fmt_utils import counted
+from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -1144,7 +1145,7 @@ def pair_tv():
     if not player_api.switched_on(load_config()):
         return jsonify({'error': 'Turn on "Let ChannelBin TV apps connect" first.'}), 409
     login_id = data.get('login_id')
-    if isinstance(login_id, bool) or not isinstance(login_id, int):
+    if not is_whole(login_id):
         return jsonify({'error': 'Pick the login the TV belongs to.'}), 400
     try:
         made = player_api.claim(data.get('code'), data.get('name'), login_id)

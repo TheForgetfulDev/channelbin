@@ -23,3 +23,9 @@ DEFAULT_COLOR = PRESET_COLORS[0][0]
 def preset_color(label: str) -> str:
     """The hex of the preset swatch named `label`."""
     return next(hexval for hexval, name in PRESET_COLORS if name == label)
+
+
+def hex_rgb(color: str) -> tuple:
+    """(r, g, b) of a six-digit `#rrggbb`."""
+    n = int(color[1:], 16)
+    return n >> 16, (n >> 8) & 255, n & 255

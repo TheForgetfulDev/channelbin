@@ -71,6 +71,8 @@ _plain_logged = {'at': None}
 _PLAY_ID = re.compile(r'[A-Za-z0-9_-]{1,%d}' % player_api.PLAY_ID_MAX)
 
 
+# duplicated from app/routes/ai_mcp.py::_bearer_token - the two blueprints with a credential
+# in a header share no module, and neither answers for the other's credential
 def _bearer_token() -> str:
     kind, _, token = (request.headers.get('Authorization') or '').partition(' ')
     return token.strip() if kind.lower() == 'bearer' else ''

@@ -16,6 +16,7 @@ from ..database import (
     RULE_MATCH_SKIPPED_LIMIT, RULE_MATCH_SKIPPED_REPEAT, RULE_MATCH_SKIPPED_REPLAY,
     RULE_MATCH_USER_MODIFIED, RecordingProfile,
 )
+from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ def _unmatched_answer(answer):
         return None
     ids = answer.get('ids')
     if not isinstance(ids, list) or not all(
-            isinstance(i, int) and not isinstance(i, bool) for i in ids):
+            is_whole(i) for i in ids):
         return None
     return answer['action'], set(ids)
 

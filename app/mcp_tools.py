@@ -15,7 +15,7 @@ from typing import Callable
 
 from .database import WINDOW_OPEN_STATUSES, status_vocabularies
 from .fmt_utils import rec_status_label
-from .json_numbers import MAX_MAGNITUDE
+from .json_numbers import MAX_MAGNITUDE, is_whole
 from .tz_utils import get_display_tz, get_display_tz_name, parse_local_to_utc, to_local
 from .url_utils import mask_account_urls_in_text
 
@@ -108,7 +108,7 @@ def bool_arg(arguments: dict, name: str, default: bool = False) -> bool:
 
 def int_arg(arguments: dict, name: str, default: int, low: int, high: int) -> int:
     value = arguments.get(name, default)
-    if isinstance(value, bool) or not isinstance(value, int):
+    if not is_whole(value):
         raise ToolArgumentError(f'{name} must be a whole number')
     if not low <= value <= high:
         raise ToolArgumentError(f'{name} must be from {low} to {high}')
@@ -369,7 +369,7 @@ def _recording_story(arguments: dict) -> dict:
     from .database import REC_STATUS_IN_PROGRESS, RESTART_ATTEMPTED, Recording
     from .routes.recordings import _open_segment_bytes, _segment_stderr_tails
     rec_id = arguments.get('recording_id')
-    if isinstance(rec_id, bool) or not isinstance(rec_id, int):
+    if not is_whole(rec_id):
         raise ToolArgumentError('recording_id must be a whole number')
     if abs(rec_id) > MAX_MAGNITUDE:
         raise ToolArgumentError('recording_id is out of range')
@@ -1078,7 +1078,7 @@ def _epg_findings(arguments: dict) -> dict:
     from .epg_scorecard import finding_text, stored_findings
     account = _account_named(arguments)
     channel_id = arguments.get('channel_id')
-    if channel_id is not None and (isinstance(channel_id, bool) or not isinstance(channel_id, int)):
+    if channel_id is not None and not is_whole(channel_id):
         raise ToolArgumentError('channel_id must be a whole number')
     if channel_id is not None and abs(channel_id) > MAX_MAGNITUDE:
         raise ToolArgumentError('channel_id is out of range')

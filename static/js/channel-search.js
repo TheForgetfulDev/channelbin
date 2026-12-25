@@ -1639,18 +1639,6 @@
              href: `${CFG.groupDetailUrlBase}${via[0].id}` };
   };
 
-  /* The ` data-tip="..."` an add-to-guide control carries when the listings are already
-     on screen through a group. Empty otherwise, so the control keeps whatever tooltip it
-     had - this adds an explanation, it never replaces one. */
-  const guideViaTip = (row) => {
-    const via = row.guide_via || [];
-    if (!via.length) return '';
-    return ` data-tip="${tipAttr(
-      `Add to Guide.\nThis channel's listings are already in your guide through the merged channel `
-      + `"${via[0].name}"${via.length > 1 ? ` and ${via.length - 1} more` : ''}. `
-      + 'Adding it gives it a row of its own as well.')}"`;
-  };
-
   /* The lifecycle pair, Not normalized, and the two hidden states.
      THERE IS NO STATUS COLUMN ANY MORE (dev/changelog/860). These five lived in a fixed
      150px track that was blank on nearly every row - three of them can only appear on a
