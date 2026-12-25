@@ -104,6 +104,18 @@ def pick_hls_variant(cfg: dict, url: str) -> Optional[HlsVariant]:
     return best_hls_variant(answer['body'].decode('utf-8', 'replace'))
 
 
+#: On every command that copies a provider's audio into MPEG-TS: drop an audio packet under two
+#: bytes, which no codec has. When a connection is cut part-way through an audio frame, ffmpeg's
+#: parser fills the frame up from the bytes its own reconnect brings, and when those hold a frame
+#: marker one byte past the end of it, that byte comes out as a packet of its own. The MPEG-TS
+#: muxer refuses it ("AAC packet too short") and the whole ffmpeg exits, so a reconnect that
+#: should have repaired the capture ended it. Measured on 7.1 at every packet a test loop can be
+#: cut at: 4 of 6,403 ended ffmpeg, none with this, and a copy of AAC, MP2, MP3, AC3, E-AC3 or
+#: Opus is byte for byte the same with it or without. `-fflags +discardcorrupt` also prevents it
+#: but throws away every damaged video frame as well (dev/changelog/2324).
+AUDIO_COPY_ARGS = ('-bsf:a', r'noise=drop=lt(size\,2)')
+
+
 def build_capture_cmd(cfg: dict, url: str, output_path: str, duration_seconds: int = 0,
                       *, pace_realtime: bool = True, keep_video_track: bool = False,
                       hls_program: int = 0) -> list:
@@ -141,6 +153,8 @@ def build_capture_cmd(cfg: dict, url: str, output_path: str, duration_seconds: i
     if keep_video_track and '-map' not in extra_output:
         source = f'0:p:{hls_program}:' if is_hls_url(url) else '0:'
         cmd += ['-map', f'{source}v?', '-map', f'{source}a?']
+    # Before the user's own output arguments: ffmpeg takes the last -bsf:a, so theirs wins.
+    cmd += AUDIO_COPY_ARGS
     cmd += extra_output
     cmd += ['-c', 'copy', '-y', output_path]
     return cmd
@@ -417,6 +431,7 @@ def build_relay_cmd(cfg: dict, url: str, *, pace_realtime: bool = False,
     cmd = [resolve_ffmpeg_path(cfg['ffmpeg']['path'])]
     cmd += input_args(cfg, url, pace_realtime=pace_realtime)
     cmd += ['-map', '0:v:0?', '-map', '0:a:0?', '-sn', '-dn', '-c', 'copy']
+    cmd += AUDIO_COPY_ARGS
     cmd += resume_ts_args(resume_at)
     cmd += ['-f', 'mpegts', 'pipe:1']
     return cmd
@@ -570,7 +585,7 @@ def _hls_window_args(out_dir: str, *, segment_seconds: int, list_size: int,
     if transcode_audio or reencode:
         cmd += ['-c:a', 'aac', '-b:a', '128k', '-ac', '2']
     else:
-        cmd += ['-c:a', 'copy']
+        cmd += ['-c:a', 'copy', *AUDIO_COPY_ARGS]
     flags = 'delete_segments+independent_segments' + ('+omit_endlist' if live else '')
     if start_number:
         flags += '+discont_start'
@@ -803,7 +818,7 @@ def build_pip_combiner_cmd(cfg: dict, device: str, geometry: PipGeometry, *,
              f'[1:v:0]{GPU_BT709_PIN},{border}format=nv12,hwupload[small];'
              f'[big][small]overlay_vaapi=x={g.small_x}:y={g.small_y}[v]')
     cmd += ['-filter_complex', graph, '-map', '[v]', '-map', '0:a:0?', '-sn', '-dn',
-            '-c:a', 'copy']
+            '-c:a', 'copy', *AUDIO_COPY_ARGS]
     cmd += vaapi_encode_args('h264', REENCODE_QP)
     if gpu_decode:
         cmd += GPU_DECODE_OUTPUT_ARGS

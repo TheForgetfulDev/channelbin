@@ -13,8 +13,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.proc_utils import (TIMELINE_GAP_KEEP_SECONDS, build_capture_cmd,  # noqa: E402
-                            build_preview_cmd, is_hls_url, read_timeout_is_inert)
+from app.proc_utils import (AUDIO_COPY_ARGS, TIMELINE_GAP_KEEP_SECONDS,  # noqa: E402
+                            build_capture_cmd, build_preview_cmd, build_relay_cmd, is_hls_url, read_timeout_is_inert)
 
 _RECONNECT_FLAGS = ('-reconnect', '-reconnect_streamed', '-reconnect_at_eof',
                     '-reconnect_delay_max')
@@ -71,6 +71,33 @@ class BuildCaptureCmdTests(unittest.TestCase):
         self.assertLess(cmd.index('-timeout'), cmd.index('-i'))
         self.assertLess(cmd.index('-map'), cmd.index('-c'))
         self.assertGreater(cmd.index('-map'), cmd.index('-i'))
+
+
+class AudioCopyArgsTests(unittest.TestCase):
+    """Every command that copies a provider's audio into MPEG-TS drops the stray byte a cut
+    connection leaves, which otherwise ends ffmpeg (dev/changelog/2324). That it works is
+    tests/test_sim_stream_signatures.py's."""
+
+    def _bsf(self, cmd):
+        return [cmd[i + 1] for i, a in enumerate(cmd) if a == '-bsf:a']
+
+    def test_every_audio_copy_of_a_provider_carries_it(self):
+        want = [AUDIO_COPY_ARGS[1]]
+        for name, cmd in (
+                ('recording', build_capture_cmd(_cfg(), 'http://h/1', '/out.ts')),
+                ('play', build_relay_cmd(_cfg(), 'http://h/1')),
+                ('preview', build_preview_cmd(_cfg(), 'http://h/1', '/tmp/p'))):
+            with self.subTest(name):
+                self.assertEqual(self._bsf(cmd), want)
+                self.assertGreater(cmd.index('-bsf:a'), cmd.index('-i'))
+
+    def test_a_preview_that_encodes_its_audio_does_not(self):
+        cmd = build_preview_cmd(_cfg(), 'http://h/1', '/tmp/p', transcode_audio=True)
+        self.assertEqual(self._bsf(cmd), [])
+
+    def test_the_users_own_audio_filter_comes_last_so_it_wins(self):
+        cmd = build_capture_cmd(_cfg(extra_output=['-bsf:a', 'null']), 'http://h/1', '/out.ts')
+        self.assertEqual(self._bsf(cmd), [AUDIO_COPY_ARGS[1], 'null'])
 
 
 class RealtimePacingFlagTests(unittest.TestCase):
