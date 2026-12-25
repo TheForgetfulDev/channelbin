@@ -1001,8 +1001,10 @@ def create_login():
     return jsonify({'success': True, 'id': login_id, 'first': first})
 
 
-def _guest_answers(row) -> tuple:
-    return row.is_guest, row.guest_move, row.guest_move_keep
+def _tv_rights(row) -> tuple:
+    """What a TV on this login may do, as its event stream and `hello` told it."""
+    return (row.is_guest, row.guest_move, row.guest_move_keep,
+            bool(row.can_record), bool(row.can_watch_recordings))
 
 
 @iptv_output_bp.route('/api/iptv-output/logins/<int:login_id>', methods=['POST'])
@@ -1028,7 +1030,7 @@ def edit_login(login_id):
                or ('password' in fields and fields['password'] != row.password))
         before = (output_feed.lineup_of(row), output_feed.excluded_of(row))
         accounts_before = output_feed.accounts_of(row)
-        guest_before = _guest_answers(row)
+        rights_before = _tv_rights(row)
         for key, value in fields.items():
             setattr(row, key, value)
         db.session.commit()
@@ -1036,7 +1038,7 @@ def edit_login(login_id):
         accounts_after = output_feed.accounts_of(row)
         return (cut, (after if after != before else _UNCHANGED),
                 (accounts_after if accounts_after != accounts_before else _UNCHANGED), row.username,
-                _guest_answers(row) != guest_before)
+                _tv_rights(row) != rights_before)
 
     try:
         done = _edit()
@@ -1045,7 +1047,7 @@ def edit_login(login_id):
         return jsonify({'error': _TAKEN}), 409
     if done is None:
         return jsonify({'error': 'That login no longer exists'}), 404
-    cut, lineup, accounts, username, guest = done
+    cut, lineup, accounts, username, rights = done
     ended = output_feed.stop_login(login_id) if cut else 0
     if lineup is not _UNCHANGED:
         # After the commit: the plays its new channels leave out end by name (dev/changelog/1764).
@@ -1067,8 +1069,8 @@ def edit_login(login_id):
         log.info('IPTV output: login %s now plays from %s', username,
                  "the IPTV output's accounts" if accounts is None
                  else f'its own {counted(len(accounts), "account")} ({", ".join(map(str, sorted(accounts)))})')
-    if guest:
-        player_api.guest_changed(login_id)
+    if rights:
+        player_api.rights_changed(login_id)
     if 'ask_after_minutes' in fields:
         output_feed.set_login_ask_after(login_id, fields['ask_after_minutes'])
     log.info('IPTV output: login %d changed (%s)%s', login_id, ', '.join(sorted(fields)),

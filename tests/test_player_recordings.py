@@ -547,7 +547,8 @@ class StreamLimitTests(_Case):
 
     def test_a_tune_in_over_the_limit_is_refused_naming_the_recording(self):
         self.allow(True, True, streams=1)
-        rec = self.own(name='The Game')
+        # By its title, as the TV's list has it, not the name its file gets.
+        rec = self.own(name='2026-12-25 - The Game - ALPHA', program_title='The Game')
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0):
             resp = self.api(f'/stream/{feed.feed_id_of(self.beta)}.ts?play=p-1')
             self.assertEqual(resp.status_code, 503)
@@ -644,7 +645,7 @@ class GiveWayTests(_Case):
         import inspect
         from app import recorder
         start = inspect.getsource(recorder.start_recording)
-        self.assertIn('output_feed.recording_starting(rec.made_by_login_id, rec.id, rec.name)', start)
+        self.assertIn('output_feed.recording_starting(rec.made_by_login_id, rec.id, rec.program_title or rec.name)', start)
         self.assertLess(start.index('output_feed.recording_starting('),
                         start.index('_try_acquire_slot_with_preemption('))
         self.assertIn('_give_way_to_recordings()', inspect.getsource(feed._reap_loop))

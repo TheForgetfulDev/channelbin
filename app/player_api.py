@@ -539,10 +539,10 @@ def login_forgotten(device_ids) -> None:
         log.info('Player API: %s went with their login', counted(len(device_ids), 'TV'))
 
 
-def guest_changed(login_id: int) -> None:
-    """After the commit that changed whether a login is a guest's, or what its TVs may do as one:
-    close their event streams, which hold the answer they opened with. Each TV opens its own again
-    within seconds and asks for its play's state, as after any reconnect. No play ends."""
+def rights_changed(login_id: int) -> None:
+    """After the commit that changed what a login's TVs may do (whether it is a guest's, what a
+    guest's may do, its two recording switches): close their event streams, which hold the answer they opened with. Each TV opens its own again
+    within seconds and asks what it may do and for its play's state, as after any reconnect. No play ends."""
     from .database import PlayerDevice
     for (device_id,) in PlayerDevice.query.filter_by(login_id=login_id).with_entities(PlayerDevice.id):
         close_streams(device_id)
@@ -1025,7 +1025,7 @@ def events(app, device: Device, token: str, whole: bool):
     and the versions are read in an app context of their own."""
     q = _subscribe(device.id)
     try:
-        # Its login as it stands now that a change can reach this stream (guest_changed()): one
+        # Its login as it stands now that a change can reach this stream (rights_changed()): one
         # saved between the gate's read and _subscribe() closed no stream.
         device = _device_again(app, token, device)
         if device is None:

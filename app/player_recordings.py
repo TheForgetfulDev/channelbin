@@ -802,4 +802,4 @@ def own_recording_for(login, feed_id: Optional[int], cfg) -> Optional[dict]:
                      or (group_id is None and r.group_id is None and row.listings_provider_channel_id is not None
                          and r.provider_channel_id == row.listings_provider_channel_id)), None)
     rec = same or own[0]
-    return {'id': rec.id, 'title': rec.name, 'same_channel': same is not None}
+    return {'id': rec.id, 'title': rec.title, 'same_channel': same is not None}
