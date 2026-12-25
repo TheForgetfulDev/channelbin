@@ -37,6 +37,7 @@ from ..epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY, CMP_NO_O
 from ..config import load_config
 from ..fmt_utils import counted, iso_or_none, plural
 from ..tz_utils import date_label, format_local, get_display_tz, is_24h
+from ..json_numbers import is_whole
 
 epg_manager_bp = Blueprint('epg_manager', __name__)
 
@@ -340,7 +341,7 @@ def _pin_request(account_id):
         return None, None, None, (jsonify({'error': 'Account not found.'}), 404)
     data = request.get_json(silent=True) or {}
     raw = data.get('source_id')
-    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+    if raw is not None and not is_whole(raw):
         return None, None, None, (jsonify({'error': 'source_id must be a source id or null'}),
                                   400)
     source = None

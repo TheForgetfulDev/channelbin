@@ -35,6 +35,9 @@
   // counts them.
   const GAMES_REGIONS = ON_LEAGUE ? ['#sp-stats', '#sp-games', '#sp-autosum', '#sp-providers'] : ['#sp-stats', '#sp-games'];
 
+  // Basic and Advanced on a league's Settings tab (design/standard.md 4.14).
+  const drawTierBar = wireSettingsTier('sp-settings', 'sp-tierbar');
+
   // Swaps run one after another. A timed swap fetched before an action's must never land after
   // it and put back what the action just changed.
   let swapQueue = Promise.resolve();
@@ -1160,23 +1163,6 @@
     if (openDays.has(d.dataset.day)) d.classList.remove('folded');
   });
 
-  /* ---- Basic and Advanced on a league's Settings tab (design/standard.md 4.14) -------------- */
-  function drawTierBar() {
-    const card = document.getElementById('sp-settings');
-    const bar = document.getElementById('sp-tierbar');
-    if (!card || !bar) return;
-    const nAdv = card.querySelectorAll('.frow[data-tier="advanced"]').length;
-    bar.outerHTML = settingsTierBar(card.dataset.view, nAdv).replace('class="set-note"', 'class="set-note" id="sp-tierbar"');
-  }
-  document.addEventListener('click', (e) => {
-    const tier = e.target.closest('#sp-settings [data-tier-set]');
-    if (!tier) return;
-    const card = document.getElementById('sp-settings');
-    card.dataset.view = tier.dataset.tierSet === 'advanced' ? 'advanced' : 'basic';
-    drawTierBar();
-    jsonFetch(`/api/user-prefs/${card.dataset.tierPref}`, { method: 'POST', body: JSON.stringify({ value: card.dataset.view }) })
-      .catch(() => showToast('Could not keep that view for next time.', { type: 'error' }));
-  });
 
   /* ---- The league picker (design/standard.md 4.24) -------------------------------------------
      Drawn in the person's order; the sort button reorders the tiles in place and keeps the order

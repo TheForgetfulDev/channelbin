@@ -2069,6 +2069,16 @@ def add_url_source(account: Account, fields: dict, *, account_guide: bool = Fals
     return source
 
 
+def url_source_settings(source: EpgSource) -> dict:
+    """The Edit source dialog's values for a URL source, on the account's page and the
+    provider's. The URL in full: this is the owner's settings dialog, and a masked value
+    saved back would replace the real one."""
+    return {'id': source.id, 'name': source.name, 'url': source.url or '',
+            'refresh_interval_hours': source.refresh_interval_hours or '',
+            'enabled': bool(source.enabled),
+            'expires_on': source.expires_on.isoformat() if source.expires_on else ''}
+
+
 def update_url_source(source: EpgSource, fields: dict) -> bool:
     """Apply the Edit source form. Does not commit. Returns True when the URL changed: the
     directory then describes a different file, so the caller refreshes it."""

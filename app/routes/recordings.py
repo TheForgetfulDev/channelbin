@@ -22,7 +22,7 @@ from ..database import (
     DIAGNOSTICS, METADATA_SIDECAR_WRITTEN, RESTART_ATTEMPTED, RESTART_FAILED, RESTART_SUCCEEDED,
     STALL_DETECTED,
     FAST_DELIVERY_DETECTED, RECORDING_RESUMED, GROUP_FAILOVER, SEGMENT_ENDED,
-    add_recording_event, detach_recording_references,
+    add_recording_event, delete_recording_row, detach_recording_references,
     group_event_channel_links,
     REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING,
     REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
@@ -58,6 +58,7 @@ from ..screenshot import capture_screenshot
 from ..storage_dirs import THUMBNAILS, image_dir
 from ..url_utils import mask_creds as _mask_creds_str
 from .. import fmt_utils, recording_page, recording_story, seat_moves
+from ..json_numbers import is_whole
 
 recordings_bp = Blueprint('recordings', __name__)
 log = logging.getLogger(__name__)
@@ -292,16 +293,7 @@ def _unschedule_and_delete_row(recording_id):
     still make on their own: those alerts carry the recording_id too, and here they have
     to come off the row inside the delete's own commit rather than in one before it."""
     unschedule_recording(recording_id)
-
-    @retry_on_locked()
-    def _delete_row():
-        r = db.session.get(Recording, recording_id)
-        detach_recording_references(recording_id)
-        if r is not None:
-            db.session.delete(r)
-        db.session.commit()
-
-    _delete_row()
+    delete_recording_row(recording_id)
     # Cover both's second recording, while ChannelBin's, goes with the first (dev/changelog/1631).
     from ..sports_follow import drop_seconds_of
     drop_seconds_of(recording_id)
@@ -3152,21 +3144,7 @@ def delete_recording(recording_id):
     # out of the retry_on_locked closure per CLAUDE.md).
     paths = (recording_disk_paths(recording_id) if remove_files
              else recording_image_paths(recording_id))
-    from ..scheduler import unschedule_recording
-    unschedule_recording(recording_id)
-
-    @retry_on_locked()
-    def _delete_row():
-        r = db.session.get(Recording, recording_id)
-        detach_recording_references(recording_id)
-        if r is not None:
-            db.session.delete(r)
-        db.session.commit()
-
-    _delete_row()
-    # Cover both's second recording, while ChannelBin's, goes with the first (dev/changelog/1631).
-    from ..sports_follow import drop_seconds_of
-    drop_seconds_of(recording_id)
+    _unschedule_and_delete_row(recording_id)
     removed = delete_files(paths)
     _log_recording_deleted(recording_id, name, remove_files, removed)
     if remove_files:
@@ -3545,7 +3523,7 @@ def _parse_bulk_schedule(data):
                             f'once; {len(raw_items)} were selected.')
 
     def _id(v):
-        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+        return v if is_whole(v) and v > 0 else None
 
     items = []
     for raw in raw_items:

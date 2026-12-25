@@ -9,6 +9,7 @@ from flask import Blueprint, abort, jsonify, render_template, request, url_for
 from .. import channel_collections as cc
 from ..config import load_config
 from ..output_arrangement import Refused
+from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def _answer(fn, *args, said: str = ''):
 
 def _ids(value):
     """A list of whole numbers from a request, or None when it is anything else."""
-    if not isinstance(value, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in value):
+    if not isinstance(value, list) or not all(is_whole(i) for i in value):
         return None
     return value
 

@@ -219,7 +219,7 @@ def close_reconnect_holes(path: str, reported, *, ffmpeg_path: str, pre_output_t
     reported = [float(h) for h in reported if h]
     if not reported:
         return HoleRepair([], [], None, False)
-    scan = scan_timeline_jumps(path, timeout=scan_timeout)
+    scan = scan_timeline_jumps(path, min_jump=MIN_JUMP_SECONDS, timeout=scan_timeout)
     if not scan:
         return HoleRepair([], [(h, 'the file could not be scanned') for h in reported],
                           'the file could not be scanned', False)

@@ -74,6 +74,7 @@ from .channel_tests import (
     tally_tests, _recur_label, _fmt_et,
     ANY_JOB,
 )
+from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -3108,7 +3109,7 @@ def set_group_guide_listings(group_id):
     if group is None:
         return jsonify({'error': 'Merged channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('channel_id')
-    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+    if raw is not None and not is_whole(raw):
         return jsonify({'error': 'channel_id must be a channel id or null'}), 400
     if raw is not None and raw not in members_by_channel_id(group, [raw]):
         return jsonify({'error': 'That channel is not a channel of this merged channel'}), 400
@@ -3138,7 +3139,7 @@ def set_group_default_profile(group_id):
     if group is None:
         return jsonify({'error': 'Merged channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('profile_id')
-    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+    if raw is not None and not is_whole(raw):
         return jsonify({'error': 'profile_id must be a recording profile id or null'}), 400
     if raw is not None and db.session.get(RecordingProfile, raw) is None:
         return jsonify({'error': 'That recording profile no longer exists'}), 400

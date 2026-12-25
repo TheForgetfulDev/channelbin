@@ -47,6 +47,7 @@ from .database import (DYNAMIC_IN, DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC
                        ChannelCollection, OutputCategory, OutputDynamicCategory, OutputDynamicMember)
 from .db_utils import retry_on_locked
 from .output_arrangement import Refused
+from .json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -478,7 +479,7 @@ def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
     """Store a category's bar and judge its collection's channels against it. `min_score` is 0
     to 100 or None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh of
     the collection, which is what moves channels and writes the history line. Raises Refused."""
-    if min_score is not None and not (isinstance(min_score, int) and not isinstance(min_score, bool)
+    if min_score is not None and not (is_whole(min_score)
                                       and 0 <= min_score <= 100):
         raise Refused('A score for the bar is a whole number from 0 to 100, or none.')
     if min_height is not None and min_height not in BAR_HEIGHTS:

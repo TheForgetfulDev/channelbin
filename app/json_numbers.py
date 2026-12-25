@@ -23,6 +23,12 @@ NUMBER_PROBLEM = ('A number in the request is too large to use, or is not a real
                   '(Infinity or NaN). Numbers go up to 9223372036854775807.')
 
 
+def is_whole(value) -> bool:
+    """Whether a value read from JSON (a request body, a stored answer) is a whole number.
+    `true` and `false` are ints to Python and never count: an id of `true` is not row 1."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def number_problem(body):
     """NUMBER_PROBLEM when any number anywhere in a parsed JSON body is non-finite or larger
     than MAX_MAGNITUDE, TEXT_PROBLEM when any string or key in it cannot be encoded, else
@@ -43,7 +49,7 @@ def number_problem(body):
         elif isinstance(value, float):
             if not math.isfinite(value) or abs(value) > MAX_MAGNITUDE:
                 return NUMBER_PROBLEM
-        elif isinstance(value, int) and not isinstance(value, bool):
+        elif is_whole(value):
             if abs(value) > MAX_MAGNITUDE:
                 return NUMBER_PROBLEM
     return None

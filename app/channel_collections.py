@@ -64,7 +64,7 @@ from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANG
                        ChannelGroup, ChannelGroupMember, OnDemandTestJob, OutputCategory,
                        OutputCategoryChange, OutputCategoryChangeRow, OutputDynamicCategory,
                        OutputDynamicMember, ProviderChannel)
-from .db_utils import retry_on_locked
+from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted
 from .output_arrangement import Refused
 
@@ -163,9 +163,7 @@ REASON_GROUP_NO_MATCH = 'The search does not find it, and you have not added it'
 
 
 def _chunks(ids):
-    ids = sorted(set(ids))
-    for start in range(0, len(ids), _CHUNK):
-        yield ids[start:start + _CHUNK]
+    return chunked(sorted(set(ids)), _CHUNK)
 
 
 # ── The saved search ───────────────────────────────────────────────────────────────────────

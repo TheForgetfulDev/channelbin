@@ -2326,7 +2326,8 @@ def _sides_differ(event, record, play, cfg) -> str:
     row the play would take (dev/changelog/2186), or '' when they do not differ. Every cause the
     two walks can split on is named, the one setting each side has of its own first."""
     from . import output_feed
-    from .game_quality import SIDE_OUTPUT, SIDE_RECORD, choice_for
+    from .game_quality import choice_for
+    from .sports_times import SIDE_OUTPUT, SIDE_RECORD
     rec_ch, play_ch = record.get('channel'), play.get('channel')
     if rec_ch is None or play_ch is None or rec_ch['id'] == play_ch['id']:
         return ''
@@ -2449,7 +2450,8 @@ def channel_now(event_id, cfg=None) -> tuple:
                            'those listings is one Record would pick for it.')
         elif play_pick in (ar.PICK_LIVE, ar.PICK_EVENT):
             named = play_pick == ar.PICK_EVENT
-            from .game_quality import SIDE_OUTPUT, choice_for
+            from .game_quality import choice_for
+            from .sports_times import SIDE_OUTPUT
             report = {}
             member, why, source = output_feed.sports_member_now(sources, blocked,
                                                                 output_feed.allowed_account_ids(fcfg),

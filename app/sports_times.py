@@ -47,6 +47,7 @@ from .sports_data import event_shape_is_matchup
 # time for the game is another airing of it, a replay or a re-air, and never moves.
 # WINDOW: the matcher's reach around TheSportsDB's start; a gap past it is no listing of this game.
 from .sports_match import AGREE, MAX_DELAY, OFF_LIMIT, WINDOW, kept_start
+from .json_numbers import is_whole
 
 GO_TSDB = 'tsdb'
 GO_GUIDE = 'guide'
@@ -204,7 +205,7 @@ def _clean(raw: dict) -> dict:
             out[f'{side}_format'] = raw[f'{side}_format']
     for key, top in (('cover_both_minutes', MAX_COVER_BOTH_MINUTES), ('wait_hours', MAX_WAIT_HOURS)):
         value = raw.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top:
+        if is_whole(value) and 0 <= value <= top:
             out[key] = value
     if _profile_problem(raw.get('check_profile')) == '':
         out['check_profile'] = raw['check_profile']
@@ -233,7 +234,7 @@ def _profile_problem(value) -> str:
     """Why `value` is no profile choice, or ''. Whether the profile still exists is the route's
     question (and game_check.league_plan()'s, which falls back and says so)."""
     from .game_check import PROFILE_GLOBAL
-    if value == PROFILE_GLOBAL or (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
+    if value == PROFILE_GLOBAL or (is_whole(value) and value >= 1):
         return ''
     return 'Choose a health check profile from the list.'
 

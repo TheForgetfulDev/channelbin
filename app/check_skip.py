@@ -16,6 +16,7 @@ Test now button runs its whole list, so it does.
 from datetime import datetime, timedelta
 
 from .fmt_utils import counted
+from .json_numbers import is_whole
 
 SKIP_EVER = 'ever'
 
@@ -31,7 +32,7 @@ def parse(raw) -> tuple:
     when it is not one. None is a real answer: skip nothing."""
     if raw is None or raw == SKIP_EVER:
         return raw, None
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+    if not is_whole(raw) or raw < 1:
         return None, 'The hours to skip channels checked in must be a whole number of 1 or more.'
     if raw > HOURS_MAX:
         return None, (f'The hours to skip channels checked in go up to {HOURS_MAX} (ten years). '

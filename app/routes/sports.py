@@ -8,6 +8,7 @@ from flask import Blueprint, abort, jsonify, render_template, request, url_for
 from .. import channel_avoids, check_skip, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
 from ..database import SportsLeague
 from ..fmt_utils import iso_or_none, join_labels
+from ..json_numbers import is_whole
 
 sports_bp = Blueprint('sports', __name__)
 log = logging.getLogger(__name__)
@@ -143,7 +144,7 @@ def _team_ids(raw):
     raw = raw if raw is not None else []
     if not isinstance(raw, list):
         return None, 'team_ids must be a list.'
-    if not all(isinstance(t, int) and not isinstance(t, bool) and t > 0 for t in raw):
+    if not all(is_whole(t) and t > 0 for t in raw):
         return None, 'team_ids must be team numbers. Send none to follow the whole league.'
     return sorted(set(raw)), None
 
@@ -476,7 +477,7 @@ def set_league_game_times(league_id):
     data = request.get_json(silent=True) or {}
     changes = _game_time_changes(data, league=True)
     pid = changes.get('check_profile')
-    if isinstance(pid, int) and not isinstance(pid, bool):
+    if is_whole(pid):
         from ..database import HealthCheckProfile
         if db.session.get(HealthCheckProfile, pid) is None:
             return jsonify({'error': 'That health check profile no longer exists.'}), 400
@@ -624,7 +625,7 @@ def set_league_auto_check(league_id):
         return jsonify({'error': 'That league no longer exists.'}), 404
     data = request.get_json(silent=True) or {}
     team = data.get('team')
-    if team is not None and (isinstance(team, bool) or not isinstance(team, int) or team < 1):
+    if team is not None and (not is_whole(team) or team < 1):
         return jsonify({'error': 'team must be a team id or null.'}), 400
     answer = data.get('answer')
     if not (answer is None or isinstance(answer, dict) or answer == gac.OFF):
@@ -640,7 +641,7 @@ def set_league_auto_check(league_id):
             return jsonify({'error': f'That team does not play in {league.name}.'}), 400
     if isinstance(answer, dict) and answer.get('profile') is not None:
         pid = answer['profile']
-        if isinstance(pid, bool) or not isinstance(pid, int) or db.session.get(HealthCheckProfile, pid) is None:
+        if not is_whole(pid) or db.session.get(HealthCheckProfile, pid) is None:
             return jsonify({'error': 'That health check profile no longer exists.'}), 400
     try:
         rule = sports_times.set_auto_check(league.tsdb_id, team, answer)

@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 
 from .config import config_write_lock, load_config, load_for_edit, save_config, set_nested
+from .json_numbers import is_whole
 
 #: Which list a league reads: a game's (matchups) or a race's (field events, sessions included).
 KIND_GAME = 'game'
@@ -159,7 +160,7 @@ def _clean(raw: dict) -> dict:
         return tuple(out)
     minutes = {}
     for k, v in (raw.get('minutes') or {}).items():
-        if k in LENGTHS and isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_MINUTES:
+        if k in LENGTHS and is_whole(v) and 0 <= v <= MAX_MINUTES:
             minutes[k] = v
     return {'added': words('added'), 'removed': words('removed'), 'own_minutes': minutes}
 

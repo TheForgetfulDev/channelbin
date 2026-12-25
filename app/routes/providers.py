@@ -575,11 +575,8 @@ def provider_epg_source_settings_api(provider_id, source_id):
     _provider, source, err = _provider_source_or_404(provider_id, source_id)
     if err:
         return err
-    return jsonify({'success': True, 'source': {
-        'id': source.id, 'name': source.name, 'url': source.url or '',
-        'refresh_interval_hours': source.refresh_interval_hours or '',
-        'enabled': bool(source.enabled),
-        'expires_on': source.expires_on.isoformat() if source.expires_on else ''}})
+    from ..epg_sources import url_source_settings
+    return jsonify({'success': True, 'source': url_source_settings(source)})
 
 
 @providers_bp.route('/api/providers/<int:provider_id>/epg-sources/<int:source_id>',

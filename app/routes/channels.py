@@ -91,6 +91,7 @@ CHANNEL_SEARCH_AIRING_CARD_FIELDS_PREF = 'channel_search_airing_card_fields_v2'
 GROUP_INTRO_SEEN_PREF = 'group_intro_seen_version'
 from .channel_tests import _serialize_dup_groups, guide_check_note, schedule_phrase
 from ..channel_tester import get_status, health_check_profile_payload, health_check_signature
+from ..json_numbers import is_whole
 
 channels_bp = Blueprint('channels', __name__)
 
@@ -2504,12 +2505,37 @@ def _subscribed_source(channel, raw_source_id):
     return db.session.get(EpgSource, source_id)
 
 
+def _write_for_subscribed_source(channel_id, raw_source_id, write):
+    """Run `write(channel, source)` and commit it as one retried unit, for a write to a
+    channel's listings from one source its account reads. (200, what `write` returned), or
+    (status, message) when the channel is gone, the account does not read the source, or an
+    import is writing the same rows: a key or an offset write deletes and re-inserts the
+    channel's rows for the source, and a running import read the old value."""
+    from ..epg_sources import refresh_busy_message, refreshing_source_names
+
+    @retry_on_locked()
+    def _set_and_commit():
+        channel = db.session.get(Channel, channel_id)
+        if channel is None:
+            return 404, 'Channel not found'
+        source = _subscribed_source(channel, raw_source_id)
+        if source is None:
+            return 400, "That EPG source isn't one this channel's account reads."
+        busy = refreshing_source_names([channel.account_id], [source.id])
+        if busy:
+            return 409, refresh_busy_message(busy)
+        result = write(channel, source)
+        db.session.commit()
+        return 200, result
+
+    return _set_and_commit()
+
+
 @channels_bp.route('/api/channels/<int:channel_id>/epg-key', methods=['POST'])
 def set_channel_epg_key(channel_id):
     """Body {source_id, key}; a blank key clears it. The channel page's Set key / Clear key
     (DESIGN-epg-sources.md §6.1, §9.3), through the one writer."""
-    from ..epg_sources import (case_sensitive_matching, refresh_busy_message,
-                               refreshing_source_names, set_channel_key)
+    from ..epg_sources import case_sensitive_matching, set_channel_key
     data = request.get_json(silent=True) or {}
     key = data.get('key')
     if key is not None and not isinstance(key, str):
@@ -2519,24 +2545,9 @@ def set_channel_epg_key(channel_id):
         return jsonify({'error': f'An EPG key is at most {_EPG_KEY_MAX} characters.'}), 400
     case_sensitive = case_sensitive_matching(load_config())
 
-    @retry_on_locked()
-    def _set_and_commit():
-        channel = db.session.get(Channel, channel_id)
-        if channel is None:
-            return 404, 'Channel not found'
-        source = _subscribed_source(channel, data.get('source_id'))
-        if source is None:
-            return 400, "That EPG source isn't one this channel's account reads."
-        # The key write deletes and re-inserts the channel's rows for the source and moves
-        # the old winner's; an import of any source the account reads does the same.
-        busy = refreshing_source_names([channel.account_id], [source.id])
-        if busy:
-            return 409, refresh_busy_message(busy)
-        change = set_channel_key(channel, source, key, case_sensitive=case_sensitive)
-        db.session.commit()
-        return 200, change
-
-    status, result = _set_and_commit()
+    status, result = _write_for_subscribed_source(
+        channel_id, data.get('source_id'),
+        lambda channel, source: set_channel_key(channel, source, key, case_sensitive=case_sensitive))
     if status != 200:
         return jsonify({'error': result}), status
     if result is None:
@@ -2570,33 +2581,19 @@ def set_channel_epg_offset(channel_id):
     """Body {source_id, minutes}: move this channel's listings from one source that much
     later, below zero for earlier, 0 to stop. The channel page's Set time offset
     (dev/changelog/2289), through the one writer."""
-    from ..epg_sources import (MAX_OFFSET_MINUTES, case_sensitive_matching, refresh_busy_message,
-                               refreshing_source_names, set_channel_offset)
+    from ..epg_sources import MAX_OFFSET_MINUTES, case_sensitive_matching, set_channel_offset
     data = request.get_json(silent=True) or {}
     minutes = data.get('minutes')
-    if isinstance(minutes, bool) or not isinstance(minutes, int):
+    if not is_whole(minutes):
         return jsonify({'error': 'minutes must be a whole number'}), 400
     if abs(minutes) > MAX_OFFSET_MINUTES:
         return jsonify({'error': 'Listings can be moved at most 24 hours either way.'}), 400
     case_sensitive = case_sensitive_matching(load_config())
 
-    @retry_on_locked()
-    def _set_and_commit():
-        channel = db.session.get(Channel, channel_id)
-        if channel is None:
-            return 404, 'Channel not found'
-        source = _subscribed_source(channel, data.get('source_id'))
-        if source is None:
-            return 400, "That EPG source isn't one this channel's account reads."
-        # A running import read the old offset and is writing this channel's listings by it.
-        busy = refreshing_source_names([channel.account_id], [source.id])
-        if busy:
-            return 409, refresh_busy_message(busy)
-        detail = set_channel_offset(channel, source, minutes, case_sensitive=case_sensitive)
-        db.session.commit()
-        return 200, detail
-
-    status, result = _set_and_commit()
+    status, result = _write_for_subscribed_source(
+        channel_id, data.get('source_id'),
+        lambda channel, source: set_channel_offset(channel, source, minutes,
+                                                   case_sensitive=case_sensitive))
     if status != 200:
         return jsonify({'error': result}), status
     if result is None:
@@ -2615,7 +2612,7 @@ def set_channel_epg_source_override(channel_id):
     from ..epg_sources import (case_sensitive_matching, refresh_busy_message,
                                refreshing_source_names, set_source_override)
     raw = (request.get_json(silent=True) or {}).get('source_id')
-    if raw is not None and (isinstance(raw, bool) or not isinstance(raw, int)):
+    if raw is not None and not is_whole(raw):
         return jsonify({'error': 'source_id must be a source id or null'}), 400
     case_sensitive = case_sensitive_matching(load_config())
 

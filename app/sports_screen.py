@@ -17,6 +17,7 @@ from typing import Optional
 
 from . import sports_words
 from .fmt_utils import counted, fmt_bytes
+from .ui_constants import hex_rgb
 
 log = logging.getLogger(__name__)
 
@@ -47,13 +48,8 @@ def team_colors(team) -> list:
     return [c for c in (team.color1, team.color2, team.color3) if c]
 
 
-def _rgb(color: str) -> tuple:
-    n = int(color[1:], 16)
-    return n >> 16, (n >> 8) & 255, n & 255
-
-
 def colors_close(a: str, b: str) -> bool:
-    return math.dist(_rgb(a), _rgb(b)) < CLOSE_DISTANCE
+    return math.dist(hex_rgb(a), hex_rgb(b)) < CLOSE_DISTANCE
 
 
 def side_colors(away: list, home: list) -> SideColors:

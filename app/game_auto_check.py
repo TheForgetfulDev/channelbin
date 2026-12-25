@@ -30,6 +30,7 @@ from typing import Optional
 
 from . import check_skip, game_check as gc
 from .fmt_utils import counted
+from .json_numbers import is_whole
 
 OFF = 'off'
 RULE_ALL = 'all'
@@ -45,12 +46,6 @@ AFTER_STOP = timedelta(hours=1)
 #: checks, can become checkable without the guide listing anything new. Also the wait after a
 #: pass that raised.
 RELOOK = timedelta(hours=1)
-
-
-def _whole(value) -> Optional[int]:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        return None
-    return value
 
 
 def _working_rule(rule: str) -> bool:
@@ -89,7 +84,7 @@ def clean_answer(raw) -> tuple:
         out['skip'] = skip
     profile = raw.get('profile')
     if profile is not None:
-        if _whole(profile) is None:
+        if not is_whole(profile) or profile < 1:
             return None, 'Choose a health check profile from the list.'
         out['profile'] = profile
     return out, ''

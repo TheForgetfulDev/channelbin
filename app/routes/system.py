@@ -13,6 +13,7 @@ from ..fs_utils import (DirProbe, PATH_MISSING, PATH_OK, PATH_UNREACHABLE,
 # Re-exported: the dashboard, the HA API and Readiness import the roles from here.
 from ..storage_dirs import (DVR_DIR_ROLE, MOVE_DEST_ROLE, images_root,  # noqa: F401
                             report_storage_path)
+from ..json_numbers import is_whole
 
 system_bp = Blueprint('system', __name__)
 log = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def disk_limits(cfg=None):
 
 
 def _limits_ok(amber, red):
-    return (all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 99 for v in (amber, red))
+    return (all(is_whole(v) and 1 <= v <= 99 for v in (amber, red))
             and amber < red)
 
 
