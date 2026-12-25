@@ -75,5 +75,18 @@ class DecodeRecoveryTests(unittest.TestCase):
             self.assertNotIn('recoverMediaError', source, f'{script} recovers by itself')
 
 
+class StatusBadgeClassTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-25: a collection's "In it" badge named `b-ok`, a class no
+    stylesheet has, so the one status that is good drew with no color."""
+
+    def test_every_status_badge_class_has_a_rule(self):
+        from app import channel_collections_view, output_arrangement_view
+        css = _read('static/css/style.css')
+        for module in (channel_collections_view, output_arrangement_view):
+            for status, words in module.STATUS_WORDS.items():
+                self.assertRegex(css, r'\.' + re.escape(words[0]) + r'\b',
+                                 f'{module.__name__} {status}: no rule for .{words[0]}')
+
+
 if __name__ == '__main__':
     unittest.main()

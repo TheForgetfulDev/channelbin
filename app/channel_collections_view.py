@@ -24,7 +24,7 @@ STATUS_IN = 'in'
 STATUS_LEFT_OUT = 'leftout'
 STATUS_NO_MATCH = 'nomatch'
 STATUS_WORDS = {
-    STATUS_IN: ('b-ok', 'In it', 'It is in the channel collection.'),
+    STATUS_IN: ('b-done', 'In it', 'It is in the channel collection.'),
     STATUS_LEFT_OUT: ('b-neutral', 'Left out', 'Left out by you. It stays out until you put it back.'),
     STATUS_NO_MATCH: ('b-neutral', 'No longer matches', 'The search no longer finds it.'),
 }
