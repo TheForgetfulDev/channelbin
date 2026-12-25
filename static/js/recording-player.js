@@ -164,8 +164,6 @@
     let pending = null;       // a seek target still settling
     let dragging = false;
     let switching = false;    // our own detach, whose pause event is not the user's
-    let recovered = false;
-    let failed = false;       // this session's decode failure has been reported
     let reencode = !!data.reencode;   // the viewer asked for the GPU re-encode
     let pollTimer = null;
     let seekTimer = null;
@@ -300,8 +298,6 @@
     // The browser could not decode what it was given: its own words, then the re-encode -
     // unless this already was one.
     const undecodable = (d) => {
-      if (failed) return;
-      failed = true;
       const said = playbackFailureText(video, d);
       const reencoded = !!(session && session.reencode);
       detach();
@@ -311,27 +307,15 @@
         player.offerReencode(() => { reencode = true; note = ''; start(held); });
       }
     };
-    // A decode failure can reach the element alone, with hls.js never calling it fatal
-    // (live-preview.js, dev/changelog/1461): one recovery, then the failure.
-    const recoverOrFail = (d) => {
-      if (hls && !recovered) {
-        recovered = true;
-        hls.recoverMediaError();
-        return;
-      }
-      undecodable(d);
-    };
-    video.addEventListener('error', () => {
-      if (isClosed() || !attached || !video.error) return;
-      if (video.error.code === MediaError.MEDIA_ERR_NETWORK) return;   // the poll names a stop
-      recoverOrFail(null);
+    const decode = watchDecodeFailure(video, {
+      hls: () => hls, listening: () => !isClosed() && attached, undecodable,
     });
 
     const onHlsError = (_evt, d) => {
       if (!d || !d.fatal || !hls) return;
       const Hls = window.Hls;
       if (d.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        recoverOrFail(d);
+        decode.recoverOrFail(d);
         return;
       }
       if (d.type === Hls.ErrorTypes.NETWORK_ERROR && serverDone) {
@@ -421,8 +405,7 @@
       held = live ? total() : clamp(at);
       finished = false;
       serverDone = false;
-      recovered = false;
-      failed = false;
+      decode.reset();
       pauseBtn.textContent = 'Pause';
       setStatus(`${reencode ? 'Starting the re-encode' : 'Starting'} ${live ? 'live' : `at ${fmtDur(held)}`}…`);
       showPosition();

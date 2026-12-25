@@ -19,7 +19,7 @@
   if (!B) return;
   const $ = (sel, root = document) => root.querySelector(sel);
   const byId = (id) => document.getElementById(id);
-  const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const { norm, badge } = channelTable;
   const post = (url, body) => jsonFetch(url, { method: 'POST', body: JSON.stringify(body) });
   const fail = (err) => showToast(err.message || 'That did not work.', { type: 'error' });
   const players = (n) => `${n} IPTV player${n === 1 ? '' : 's'}`;
@@ -84,7 +84,7 @@
     menuEl: byId('ct-colmenu'), columns: Object.keys(COLS), labels: COLS, off: [],
     stored: B.columns, prefKey: B.columns_pref, onChange: () => fill(),
   });
-  const kinds = () => [...new Set(B.items.map((r) => r.kind_label))].sort().map((k) => ({ v: k, label: k }));
+  const kinds = () => channelTable.kinds(B.items);
   const DIMS = [
     { k: 'status', label: 'Status', values: () => Object.entries(B.status_words).map(([v, w]) => ({ v, label: w[1] })),
       match: (r, v) => r.status === v },
@@ -102,11 +102,7 @@
   const recorded = () => B.items.filter((r) => r.id);
 
   /* ---- Cells ------------------------------------------------------------------------------- */
-  const badge = (cls, label, tip) => `<span class="badge ${cls} tip-plain" data-tip="${escHtml(`${label}.\n${tip}`)}">${escHtml(label)}</span>`;
-  const statusBadge = (r) => {
-    const [cls, label] = B.status_words[r.status];
-    return badge(cls, label, r.why);
-  };
+  const statusBadge = (r) => channelTable.statusBadge(B.status_words, r);
   function notes(r) {
     const subs = [];
     if (r.own_name) subs.push(`Everyone else gets: ${r.everyone}`);
@@ -120,27 +116,12 @@
     if (r.refiled) flags.push(badge('b-warn', 'Filed elsewhere now', `Your IPTV provider now files it under "${r.refiled}". It stays here until you move it.`));
     return { subs, flags };
   }
-  // A cell holding the part of the bar its channel misses: amber, with the numbers in its tip.
-  const missed = (r, part, html) => (r.miss && r.miss[part]
-    ? `<span class="badge b-warn tip-plain" data-tip="${escHtml(`Under the bar.\n${r.miss[part]}.`)}">${html}</span>` : html);
-  function formatHtml(r) {
-    if (!r.format) return '<span class="text-muted tip-plain" data-tip="Not measured.&#10;No health check that passed has measured its picture.">-</span>';
-    return missed(r, 'picture', escHtml(r.format));
-  }
-  function checkedHtml(r) {
-    if (!r.checked) {
-      return `<span class="text-muted tip-plain" data-tip="${r.checks_off ? 'Health checks are off.&#10;Its health checks are switched off on its own page, so no check measures it.' : 'Never checked.&#10;No health check has measured it yet. This category\'s check takes never-checked channels first.'}">${r.checks_off ? 'Checks off' : 'Never'}</span>`;
-    }
-    const text = `${escHtml(r.checked)}${r.checked_ok ? '' : ', failed'}`;
-    // The check ran on another account's copy of the same stream, which is tested once.
-    const on = r.checked_on ? ` <span class="text-faint tip-plain" data-tip="${escHtml(
-      `Same stream, tested once.\nThe health check tested this stream on account "${r.checked_on}". What a test learns about the stream is the same on every account that carries it.`)}">on ${escHtml(r.checked_on)}</span>` : '';
-    return missed(r, 'alive', r.checked_ok ? `<span class="text-muted">${text}</span>` : text) + on;
-  }
-  function scoreHtml(r) {
-    if (r.score == null) return '<span class="text-muted tip-plain" data-tip="No score.&#10;A score needs at least one completed test or recording, and ChannelBin\'s own channels have none.">&mdash;</span>';
-    return missed(r, 'score', `<span class="num hb-text ${healthBandCss(r.score)}">${icon('health-score')}${r.score}</span>`);
-  }
+  // The Score, Format and Last checked cells, drawn as a channel collection's page draws them
+  // (static/js/channel-table.js), each with the part of the bar its channel misses.
+  const miss = (r, part) => (r.miss && r.miss[part]) || '';
+  const formatHtml = (r) => channelTable.formatHtml(r, { miss: miss(r, 'picture') });
+  const checkedHtml = (r) => channelTable.checkedHtml(r, { whose: "This category's", miss: miss(r, 'alive') });
+  const scoreHtml = (r) => channelTable.scoreHtml(r, { miss: miss(r, 'score'), noneTip: ", and ChannelBin's own channels have none" });
   function playsHtml(r) {
     const p = r.plays;
     if (p.warn) return `<span class="text-warning">${escHtml(p.text)}</span>`;
@@ -270,19 +251,9 @@
       default: throw new Error(`a sort the page does not know: ${k}`);
     }
   }
-  // The rows the search and filters leave, sorted. A row with nothing to sort on (ChannelBin's
-  // own channels have no score) stays at the bottom either way; ties keep the order a player
-  // gets them in.
-  function visible() {
-    const q = norm(st.q);
-    const pos = new Map(B.items.map((r, i) => [r, i]));
-    const rows = B.items.filter((r) => (!q || r.hay.includes(q)) && (!bar || bar.matches(r)));
-    return rows.map((r) => ({ r, v: sortValue(r, st.sort) })).sort((a, b) => {
-      if (a.v == null || b.v == null) return (a.v == null) - (b.v == null) || pos.get(a.r) - pos.get(b.r);
-      const c = typeof a.v === 'string' ? a.v.localeCompare(b.v) : a.v - b.v;
-      return c * st.dir || pos.get(a.r) - pos.get(b.r);
-    }).map((x) => x.r);
-  }
+  // A row with nothing to sort on (ChannelBin's own channels have no score) stays at the bottom
+  // either way; ties keep the order a player gets them in.
+  const visible = () => channelTable.sorted(B.items, { q: st.q, bar, value: (r) => sortValue(r, st.sort), dir: st.dir });
   const columns = () => [{ k: 'num', label: '#' }, { k: 'lead', label: '' }, { k: 'name', label: 'Channel' }]
     .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
 
@@ -292,23 +263,13 @@
     const rows = visible();
     const cut = rows.slice(0, st.more);
     const cols = columns();
-    byId('ct-thead').innerHTML = `<tr>${cols.map((c) => {
-      if (c.k === 'acts') return '<th class="row-menu"></th>';
-      if (c.k === 'lead') return '<th class="row-lead"></th>';
-      const on = st.sort === c.k;
-      const tip = `${COL_TIPS[c.k] ? `${COL_TIPS[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
-      return `<th class="sortable${on ? ' sorted' : ''}${c.k === 'num' ? ' ct-num' : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
-    }).join('')}</tr>`;
+    byId('ct-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS,
+      { plain: { acts: 'row-menu', lead: 'row-lead' }, cls: { num: 'ct-num' } });
     // A channel players are not sent is dimmed, never hidden (design/standard.md 4.9).
     byId('ct-tbody').innerHTML = cut.length
       ? cut.map((r) => `<tr${r.sent ? '' : ' class="row-off"'} data-row="${r.feed_id}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
-      : `<tr><td colspan="${cols.length}" class="gd-empty pc-main">No channels match.</td></tr>`;
-    const filtered = rows.length !== B.items.length;
-    byId('ct-count').textContent = filtered ? `${rows.length} of ${B.items.length}` : String(B.items.length);
-    byId('ct-foot').toggleAttribute('hidden', cut.length === B.items.length);
-    byId('ct-shown').textContent = `Showing ${cut.length} of ${rows.length}${filtered ? ` (${B.items.length} in all)` : ''}`;
-    byId('ct-more').innerHTML = rows.length > cut.length
-      ? `<button type="button" class="fold-row more" data-act="more">Show ${Math.min(PAGE, rows.length - cut.length)} more of ${rows.length - cut.length}</button>` : '';
+      : channelTable.emptyRow(cols);
+    channelTable.drawFoot('ct', { total: B.items.length, found: rows.length, drawn: cut.length, page: PAGE });
   }
 
   // "Players get them by" (design/standard.md 4.15): a setting of the order players get, drawn
@@ -336,16 +297,8 @@
   // The page again from the server: the head and the bar swapped, the boot block read anew and
   // the table redrawn over the search, filters and sort the person set. A category that is gone
   // goes back to the list.
-  //
-  // One swap of the page at a time: a refresh that left before a later change was saved would
-  // otherwise come back after that change's own refresh and draw the older rows over it. Each
-  // waits for the one before it, so the last to finish is the last that asked.
-  let swaps = Promise.resolve();
-  const inTurn = (swap) => {
-    const run = swaps.then(swap);
-    swaps = run.catch(() => {});
-    return run;
-  };
+  // One swap of the page at a time (channelTable.swapQueue()).
+  const inTurn = channelTable.swapQueue();
   const refresh = () => inTurn(swapPage);
   async function swapPage() {
     let doc;
@@ -396,20 +349,8 @@
   // the name on one line (static/js/iptv-output-name.js).
   function askNameHow() {
     const c = cat();
-    const body = `<p class="card-note">The name every IPTV player shows for this category. The same as its channel collection, it follows a rename of the collection; a name of its own stays as you typed it.</p>
-      ${outputCategoryName.field({ id: 'ct-name-how', name: c.follows ? '' : c.name, follows: c.follows, collection: c.collection, max: B.name_max })}`;
-    const modal = buildModal({ title: `Rename ${c.name}`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
-        const named = naming.read();
-        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
-        saved(catUrl('name'), named.follows ? { follows: true } : { name: named.name },
-          (done) => (named.follows ? `Players are sent it as ${done.name}, the name of its channel collection.` : `Players are sent it as ${done.name}.`))
-          .then((ok) => { if (ok) close(); });
-        return false;
-      } },
-    ] });
-    const naming = outputCategoryName.wire(modal, 'ct-name-how');
+    outputCategoryName.ask({ id: 'ct-name-how', current: c.name, follows: c.follows, collection: c.collection,
+      max: B.name_max, save: (body, said) => saved(catUrl('name'), body, said) });
   }
 
   // `r` is a channel's row, or null for the category itself.

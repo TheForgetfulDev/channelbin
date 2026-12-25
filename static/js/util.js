@@ -2426,6 +2426,24 @@ function settingsTierBar(view, nAdv) {
     `${opt('basic', 'Basic settings')}${opt('advanced', 'Advanced settings')}</div><span>${note}</span></div>`;
 }
 
+// The same for a Settings list a script draws in bands (`.set-block`): the line under the
+// switch, and each band's count, "3 settings" or "2 of 3" while Basic hides some. `rowsOf(el)`
+// is the page's answer to which rows under `el` are settings, since the pages differ (a
+// sub-row, a full-width row, a row hidden for the account's type). `eachBand(band, nBasic)` is
+// for a page that marks a band with nothing Basic in it.
+function syncSettingsBands(root, view, rowsOf, eachBand) {
+  const basicOf = (el) => rowsOf(el).filter((r) => r.dataset.tier !== 'advanced');
+  const note = root.querySelector('.set-note');
+  if (note) note.outerHTML = settingsTierBar(view, rowsOf(root).length - basicOf(root).length);
+  root.querySelectorAll('.set-block').forEach((b) => {
+    const all = rowsOf(b).length;
+    const basic = basicOf(b).length;
+    if (eachBand) eachBand(b, basic);
+    const n = b.querySelector('.band-n');
+    if (n) n.textContent = view === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
+  });
+}
+
 // The switch of a Settings card the server drew whole (its rows carry data-tier, the card
 // data-view and data-tier-pref, the user pref the view is kept in). Returns the function that
 // draws the bar again, for a page that swaps the card or shows and hides rows. The card and
@@ -2683,6 +2701,41 @@ function loadHlsJs(src) {
 // own HLS where it is the only option (iOS Safari). Resolves to the Hls instance, or null on
 // the browser's own path; rejects with a user-facing Error when the browser has neither.
 // `onReady` runs when there is something to play; `onError` gets hls.js's error events.
+// What a player does when the browser cannot decode what it was given: one recovery, then
+// `undecodable(hlsData)` once. The decoder refusing a packet puts the element in error at once,
+// and hls.js may never say so: on channel 44107's segments in Chrome 155 the element errored at
+// 0.5 s and hls.js raised nothing at all in 15 s (dev/changelog/1461). So the element's own
+// error is acted on too, as hls.js's is; the browser's own HLS (Safari) reports only there.
+// `hls()` is the player's hls.js instance or null, `listening()` whether the element's error is
+// this player's to act on. The player's hls.js error handler passes a fatal media error to
+// `recoverOrFail(data)`; `newDecoder()` allows one more recovery (a new round of the same
+// session), `reset()` starts over for a new session.
+function watchDecodeFailure(video, { hls, listening, undecodable }) {
+  let recovered = false;
+  let failed = false;
+  const recoverOrFail = (hlsData) => {
+    const h = hls();
+    if (h && !recovered) {
+      recovered = true;
+      h.recoverMediaError();
+      return;
+    }
+    if (failed) return;
+    failed = true;
+    undecodable(hlsData);
+  };
+  video.addEventListener('error', () => {
+    if (!listening() || !video.error) return;
+    if (video.error.code === MediaError.MEDIA_ERR_NETWORK) return;   // the poll names a stop
+    recoverOrFail(null);
+  });
+  return {
+    recoverOrFail,
+    newDecoder() { recovered = false; },
+    reset() { recovered = false; failed = false; },
+  };
+}
+
 function attachHls(video, url, { src, config = {}, onReady, onError, onInitPts } = {}) {
   const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
   const useNative = () => {

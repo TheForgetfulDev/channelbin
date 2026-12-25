@@ -579,6 +579,21 @@ def _sent_item(row, ctx: dict) -> dict:
             'hay': row.name.lower()}
 
 
+def checked_on_accounts(latest: dict) -> dict:
+    """{channel id: account name} for each channel whose latest check ran on another account's
+    copy of its stream (app/test_lookup.py): the account that copy is on, which the Last
+    checked cell names. One query per 900 copies that stood in."""
+    from .database import Account
+    from .db_utils import chunked
+    stood_in = {cid: t.channel_id for cid, t in latest.items() if t.channel_id != cid}
+    names = {}
+    for ids in chunked(sorted(set(stood_in.values())), 900):
+        names.update(db.session.query(Channel.id, Account.name)
+                     .join(Account, Account.id == Channel.account_id)
+                     .filter(Channel.id.in_(ids)).all())
+    return {cid: names.get(other, '') for cid, other in stood_in.items()}
+
+
 def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     """Every channel and channel group the category's channel collection holds right now, for
     the category's page, in the category's own sort (output_feed._dynamic_rows()'s keys): the
@@ -614,16 +629,7 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     ctx.update(dyn_bar=bar_of(dyn), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
-    from .database import Account
-    # A channel whose latest check ran on another account's copy of its stream says which
-    # account (app/test_lookup.py). One query per 900 copies that stood in.
-    stood_in = {cid: t.channel_id for cid, t in ctx['dyn_last'].items() if t.channel_id != cid}
-    names, others = {}, sorted(set(stood_in.values()))
-    for start in range(0, len(others), 900):
-        names.update(db.session.query(Channel.id, Account.name)
-                     .join(Account, Account.id == Channel.account_id)
-                     .filter(Channel.id.in_(others[start:start + 900])).all())
-    ctx['dyn_checked_on'] = {cid: names.get(other, '') for cid, other in stood_in.items()}
+    ctx['dyn_checked_on'] = checked_on_accounts(ctx['dyn_last'])
     items = []
     for member, ch in found:
         feed_id = output_feed.feed_id_for_dynamic(member.id)

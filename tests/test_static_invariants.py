@@ -4511,11 +4511,12 @@ _VIS_MUTATION_RE = re.compile(
 # Calls whose open and close already sync the scroll lock (util.js::wireModal): the two
 # builders, util.js::openMenuSheet (the phone's sheet, built by buildModal), and the
 # open/close of an overlay reached through a `*ModalEl()` accessor, the shape guide.js gives
-# each server-rendered dialog it wires. Deliberately not any
+# each server-rendered dialog it wires, and iptv-output-name.js::outputCategoryName.ask (a
+# Rename dialog two pages share, built by buildModal). Deliberately not any
 # `.closeModal(`: one sheet's close in a file wrapped in one IIFE would vouch for every
 # overlay in it.
 _SYNCED_BY_DEFINITION_RE = re.compile(
-    r"\b(?:buildModal|wireModal|openMenuSheet)\(|ModalEl\(\)\.(?:open|close)Modal\(")
+    r"\b(?:buildModal|wireModal|openMenuSheet|outputCategoryName\.ask)\(|ModalEl\(\)\.(?:open|close)Modal\(")
 
 _OVERLAY_SEL_RE = re.compile(r"const\s+OVERLAY_SEL\s*=\s*((?:'[^']*'\s*\+?\s*)+);")
 

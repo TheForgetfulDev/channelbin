@@ -136,16 +136,7 @@
     if (!settingsCard) return;
     settingsCard.dataset.view = setView;
     // Every row but a sub-row is a setting here, the Notes box (a full-width row) included.
-    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow:not(.sub)'));
-    const nAdv = rowsOf(settingsCard).filter((r) => r.dataset.tier === 'advanced').length;
-    const note = settingsCard.querySelector('.set-note');
-    if (note) note.outerHTML = settingsTierBar(setView, nAdv);
-    settingsCard.querySelectorAll('.set-block').forEach((b) => {
-      const all = rowsOf(b).length;
-      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
-      const n = b.querySelector('.band-n');
-      if (n) n.textContent = setView === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
-    });
+    syncSettingsBands(settingsCard, setView, (el) => Array.from(el.querySelectorAll('.frow:not(.sub)')));
   }
 
   function setTierView(view, keep) {

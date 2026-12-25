@@ -2846,16 +2846,7 @@
     const card = byId('gd-settings');
     if (!card) return;
     card.dataset.view = setView;
-    const rowsOf = (el) => Array.from(el.querySelectorAll('.frow:not(.full):not(.sub)'));
-    const nAdv = rowsOf(card).filter((r) => r.dataset.tier === 'advanced').length;
-    const note = card.querySelector('.set-note');
-    if (note) note.outerHTML = settingsTierBar(setView, nAdv);
-    card.querySelectorAll('.set-block').forEach((b) => {
-      const all = rowsOf(b).length;
-      const basic = rowsOf(b).filter((r) => r.dataset.tier !== 'advanced').length;
-      const n = b.querySelector('.band-n');
-      if (n) n.textContent = setView === 'advanced' || basic === all ? counted(all, 'setting') : `${basic} of ${all}`;
-    });
+    syncSettingsBands(card, setView, (el) => Array.from(el.querySelectorAll('.frow:not(.full):not(.sub)')));
   }
 
   function setTierView(view, keep) {

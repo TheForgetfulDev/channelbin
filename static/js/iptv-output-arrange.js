@@ -212,23 +212,9 @@
   // Rename a category built on a channel collection, for everyone (D12): how it is named and
   // the name on one line. For a login it is the plain dialog below, a name of that login's own.
   function askNameHow(row) {
-    const current = row.dataset.name;
-    const follows = row.dataset.follows === '1';
-    const base = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
-    const body = `<p class="card-note">The name every IPTV player shows for this category. The same as its channel collection, it follows a rename of the collection; a name of its own stays as you typed it.</p>
-${outputCategoryName.field({ id: 'oa-name-how', name: follows ? '' : current, follows, collection: row.dataset.collection, max: nameMax() })}`;
-    const modal = buildModal({ title: `Rename ${current}`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
-        const named = naming.read();
-        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
-        saved(base, named.follows ? { follows: true } : { name: named.name },
-          (done) => (named.follows ? `Players are sent it as ${done.name}, the name of its channel collection.` : `Players are sent it as ${done.name}.`))
-          .then((ok) => { if (ok) close(); });
-        return false;
-      } },
-    ] });
-    const naming = outputCategoryName.wire(modal, 'oa-name-how');
+    const url = `/api/iptv-output/arrange/categories/${row.dataset.cat}/name`;
+    outputCategoryName.ask({ id: 'oa-name-how', current: row.dataset.name, follows: row.dataset.follows === '1',
+      collection: row.dataset.collection, max: nameMax(), save: (body, said) => saved(url, body, said) });
   }
 
   function askName(row) {
