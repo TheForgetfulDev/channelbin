@@ -354,6 +354,11 @@
         <span class="text-muted">A ChannelBin TV paired on this login can record a program or a game, and cancel a recording made from one of its TVs. A recording it makes counts as one of the login's streams while it records.</span></span></label>
       <label class="check-row"><input type="checkbox" id="of-l-watch"${checked(editing && tr.dataset.watch)}> <span>TVs on this login can watch recordings
         <span class="text-muted">A ChannelBin TV paired on this login lists and plays every recording here, not only those from its own channels.</span></span></label>
+      <div class="of-login">
+        <label for="of-l-ask">Ask "Are you still watching?" after (hours)</label>
+        <input class="form-control" id="of-l-ask" type="number" min="0" step="any" value="${editing ? Number((tr.dataset.askAfter / 60).toFixed(2)) : 4}">
+        <p class="card-note">Counted from the last time someone at the ChannelBin TV changed the channel or said they were still watching. If nobody answers within 5 minutes the channel stops, so a TV left on does not hold a connection all night. 0 never asks. IPTV players like TiviMate are never asked.</p>
+      </div>
       <label class="check-row"><input type="checkbox" id="of-l-guest"${checked(guest)}> <span>Guest
         <span class="text-muted">For someone other than you. You decide what the ChannelBin TVs paired on this login may change for everyone.</span></span></label>
       <div class="of-login" id="of-l-guest-more"${guest ? '' : ' hidden'}>
@@ -384,6 +389,8 @@
             full_refusals: $('#of-l-whole', overlay).checked,
             can_record: $('#of-l-record', overlay).checked,
             can_watch_recordings: $('#of-l-watch', overlay).checked,
+            // Left empty is not 0, which means never: null is refused with a sentence.
+            ask_after_minutes: $('#of-l-ask', overlay).value === '' ? null : Math.round(Number($('#of-l-ask', overlay).value) * 60),
             is_guest: $('#of-l-guest', overlay).checked,
             guest_move: $('#of-l-guest-move', overlay).value,
             guest_move_keep: $('#of-l-guest-keep', overlay).value,

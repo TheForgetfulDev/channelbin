@@ -5098,6 +5098,9 @@ class OutputFeedLogin(db.Model):
                                 server_default=db.text("'set'"))
     guest_move_keep = db.Column(db.String(10), nullable=False, default='game',
                                 server_default=db.text("'game'"))
+    # How long after the viewer last picked something a ChannelBin TV on this login is asked "Are
+    # you still watching?", in minutes; 0 never asks (output_feed.watch_over(), dev/changelog/2323).
+    ask_after_minutes = db.Column(db.Integer, nullable=False, default=240, server_default=db.text('240'))
     # Its own order of the output's categories, as a JSON list of OutputCategory ids; NULL follows
     # everyone's (DESIGN-output-feed.md 16.6, dev/changelog/1804). Written only by
     # app/output_arrangement.py.

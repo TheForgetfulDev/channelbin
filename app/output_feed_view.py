@@ -691,6 +691,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 # A paired TV's name, shown where an IPTV player's address is, and what the TV
                 # says it is drawing (app/player_api.py, dev/changelog/2292).
                 'device': s.device_name, 'tv_line': player_api.readings_line(s) if s.device_id is not None else '',
+                'ask_line': _ask_line(s),
                 'kind_text': KIND_TEXT[row.kind] if row else '', 'row_url': '',
                 'channel_name': s.channel_name,
                 'channel_url': (url_for('channels.channel_detail', channel_id=s.channel_id)
@@ -778,6 +779,15 @@ def play_names(cfg: dict, plays) -> tuple:
     games = ({e.id: event_game_name(e) for e in SportsEvent.query.filter(SportsEvent.id.in_(event_ids))}
              if event_ids else {})
     return names, games
+
+
+def _ask_line(s) -> str:
+    """What Watching now says while a TV has "Are you still watching?" up, or ''."""
+    left = output_feed.seconds_to_answer(s)
+    if left is None:
+        return ''
+    when = 'in under a minute' if left < 60 else f'in about {counted(round(left / 60), "minute")}'
+    return f'The TV is asking "Are you still watching?" It stops {when} if nobody answers.'
 
 
 def _waiting_text(s) -> str:
@@ -1147,6 +1157,7 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
                 'can_watch_recordings': bool(row.can_watch_recordings),
                 'is_guest': bool(row.is_guest), 'guest_move': row.guest_move,
                 'guest_move_keep': row.guest_move_keep,
+                'ask_after_minutes': row.ask_after_minutes,
                 'guest_text': _guest_text(row) if row.is_guest else '',
                 # Anything of its own on Channels on the IPTV output (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}

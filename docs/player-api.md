@@ -76,9 +76,9 @@ No event says when one changes. Ask again about once a minute while they are on 
 
 ## Playing
 
-`GET /stream/<feed_id>.ts?play=<play id>`
+`GET /stream/<feed_id>.ts?play=<play id>&asks=1`
 
-The body is a never-ending MPEG-TS, the same relay an IPTV player gets, in every output mode. `play` is an id the app makes up for this play (a UUID): every later request about the play names it, and a new play needs a new id.
+The body is a never-ending MPEG-TS, the same relay an IPTV player gets, in every output mode. `play` is an id the app makes up for this play (a UUID): every later request about the play names it, and a new play needs a new id. `asks=1` says this app can put "Are you still watching?" on screen, below; leave it out if it cannot. Start a play only when a person asked for one: each start counts as the viewer picking a channel.
 
 A play that cannot start answers with a status and a sentence: `404` no such channel, `409` nothing can play it right now, `503` a limit was reached. A login with "Tell its IPTV player the whole reason" off gets a short sentence.
 
@@ -94,14 +94,26 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `play-moved` | a play, plus `from`, `to`, `reason`, `text` | It moved to another channel. `text` says it in a sentence, naming the accounts when both channels have the same name ("another copy" for a login that is not told whole reasons). `reason` is `moved_by_tv` when this TV asked for it, so an app that already showed the answer to its `move` can stay quiet |
 | `play-waiting` | a play | It is on a waiting screen or a card. `text` says what it waits for |
 | `play-showing` | a play | It is showing an Up next picture |
+| `play-ending` | a play, with `ending` | "Are you still watching?" is up. Show it with a countdown |
+| `play-kept` | a play | The question is gone: it was answered, or the owner changed the wait. Take it down |
 | `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
 | `recordings-changed` | `{"version"}` | Fetch `/recordings` again. Only sent to a login that may watch recordings |
 
-A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. On a guest's login that may not move a play it is always `false`, with a `move_why` that says so. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
+A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text", "ending"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. On a guest's login that may not move a play it is always `false`, with a `move_why` that says so. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
+
+`ending` is `null`, or while the question is up `{"why": "not_watching", "seconds": 272, "text": "Are you still watching?"}`, with the seconds left to answer.
 
 Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off, the API was turned off, or something about it changed (what a guest's login may do, the public port's switch). Open it again: a TV that may no longer listen gets a `401` or a `404` then, and any other is told what is true now.
+
+## "Are you still watching?"
+
+A TV left on holds a connection. Each login has a wait, 4 hours unless its owner changed it. Once that long has passed since the viewer last picked something, ChannelBin sends `play-ending`, and 5 minutes later it stops the play with `reason: "not_watching"` unless someone answers with `POST /plays/<play>/still-watching`. The picture carries on until then.
+
+Starting a play, the answer and a `move` this TV asks for each start the wait again. Nothing ChannelBin does by itself does: not a move to another channel, a waiting screen, or a new event stream. ChannelBin keeps the time, so show the countdown from `seconds` and wait for `play-ended`. After a reconnect, `GET /plays/<play>` says whether the question is up.
+
+An app that did not send `asks=1` is never asked and never stopped for this. `still_watching` in `hello`'s `capabilities` says a server has it. Playing a recording is not covered.
 
 ## A newer version of the app
 
@@ -122,6 +134,7 @@ ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A per
 | `POST /plays/<play>/readings` | Every 10 seconds, what the app is drawing. Answers `{"kept": [the keys kept]}`. Any of: `fps`, `dropped_frames`, `buffered_seconds`, `stalls`, `stall_seconds`, `first_picture_seconds`, `width`, `height`, `speed`, `position_seconds` (numbers) and `decoder`, `audio_decoder`, `state`, `video`, `audio` (text). Shown on the IPTV Output page beside the relay's own numbers. Nothing acts on them |
 | `GET /plays/<play>/move-options` | What the "Problem with this channel?" panel offers: `game`, `reasons`, `keeps` (the answers for how far to avoid the channel, in order, each `{"code", "label", "sub"}`: send `code` back as `keep`, and show `label` after "Avoid this channel for" with `sub` under it) `keep_fixed`, and `keep_default`, the `keep` answer to start on (`game` when the play has a game, so flipping back does not land on the same bad channel; `play` when it has none), `channel_id` and `channel`, the channel the panel is opened on and its name, the first to send back with `move`, and for a login that is told whole reasons `streams` (every account's copy of the channel) and `play_account`. `keep_fixed` is `true` on a guest's login whose answer the owner set: `keeps` then holds that one answer, so show it and offer nothing to pick. `409` with a sentence when the play has nowhere to go, `403` with one when the login is a guest's that may not move a play |
 | `POST /plays/<play>/move` | Move it. Body: `keep` (`play` for just this play, or `game`, `league`, `sport`, `all`, `last`, `hide`), `reach` (`stream` or `one`), `reason`, `note`, and optionally `channel_id`, the channel the panel was opened on, so a play that has moved by itself since is not moved again. Answers `moved`, `moved_to`, `message`. The same answers the website's dialog gives and keeps. On a guest's login ChannelBin holds the TV to what the owner allowed: `403` when it may not move a play, and with `keep_fixed` the owner's answer is used whatever `keep` and `reach` say |
+| `POST /plays/<play>/still-watching` | The answer to "Are you still watching?". Answers the play's state, or `409` when it came too late |
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 
 A TV reads and moves only its own plays: another TV's play id answers `404`.
