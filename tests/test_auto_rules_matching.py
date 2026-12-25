@@ -30,7 +30,7 @@ matching half of §11; built in dev/changelog/1186).
     channel is scheduled once, on the group, whatever order the search returned them, and the
     event names what it was chosen over; feeds offset by minutes stay apart.
 
-Every test builds on make_test_app() and patches app.routes.recordings.schedule_recording, so
+Every test builds on make_test_app() and patches app.record_plan.schedule_recording, so
 no scheduler job is ever armed. No network, no ffmpeg.
 
     python3 -m unittest tests.test_auto_rules_matching
@@ -222,7 +222,7 @@ class _RuleCase(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        self.armed = patch('app.routes.recordings.schedule_recording').start()
+        self.armed = patch('app.record_plan.schedule_recording').start()
         self.addCleanup(patch.stopall)
         self.acc = seed.make_account()
         self._next_stream = 100

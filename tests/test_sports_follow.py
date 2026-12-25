@@ -49,14 +49,18 @@ class Case(unittest.TestCase):
         self.t = make_test_app(csrf=False)
         self.addCleanup(self.t.cleanup)
         self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'}})
-        for target in ('app.routes.recordings.schedule_recording', 'app.routes.recordings.unschedule_recording',
-                       'app.routes.recordings.end_capture_wait'):
+        for target in ('app.record_plan.schedule_recording', 'app.record_plan.unschedule_recording',
+                       'app.record_plan.end_capture_wait'):
             patcher = mock.patch(target)
             setattr(self, target.rsplit('.', 1)[1], patcher.start())
             self.addCleanup(patcher.stop)
         # The repair of a start with no job arms through the scheduler's own function
         # (scheduler.rearm_missing_start): one mock stands for both spellings.
         patcher = mock.patch('app.scheduler.schedule_recording', self.schedule_recording)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # The delete routes hold their own binding of the unschedule.
+        patcher = mock.patch('app.routes.recordings.unschedule_recording', self.unschedule_recording)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.now = now_utc()

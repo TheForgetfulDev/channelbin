@@ -450,7 +450,7 @@ class RouteTests(_Case):
             'block_accounts_loaded': '1',
         }
         data.update(extra)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             return self.t.client.post('/recordings/new-json', data=data)
 
     def test_scheduling_with_a_block_saves_it_and_restamps_the_group_member(self):

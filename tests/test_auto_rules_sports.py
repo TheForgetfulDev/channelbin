@@ -55,7 +55,7 @@ class _Case(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        self.armed = patch('app.routes.recordings.schedule_recording').start()
+        self.armed = patch('app.record_plan.schedule_recording').start()
         self.addCleanup(patch.stopall)
         self.acc = seed.make_account()
         self._stream = 500
@@ -927,7 +927,7 @@ class EventFollowTests(_EventCase):
 
     def follow(self):
         from app import sports_follow
-        with patch('app.routes.recordings._rearm_replanned') as armed:
+        with patch('app.record_plan._rearm_replanned') as armed:
             out = sports_follow.follow()
         db.session.expire_all()
         return out, armed
@@ -967,7 +967,7 @@ class EventFollowTests(_EventCase):
     def test_the_rules_own_check_moves_it_and_never_says_it_keeps_its_slot(self):
         rec_id = self.made()
         self.move_game(timedelta(hours=1))
-        with patch('app.routes.recordings._rearm_replanned'):
+        with patch('app.record_plan._rearm_replanned'):
             self.evaluate(self.rid)
         self.assertEqual(db.session.get(Recording, rec_id).program_start_time, self.kickoff + timedelta(hours=1))
         self.assertEqual(self.events(rec_id, RECORDING_RULE_GAME_CHANGED), [])
@@ -1040,7 +1040,7 @@ class EventFollowTests(_EventCase):
         self.move_game(-timedelta(hours=31))
         from app import sports_follow
         for minutes in (0, 1, 2):
-            with patch('app.routes.recordings._rearm_replanned'):
+            with patch('app.record_plan._rearm_replanned'):
                 sports_follow.follow(now=datetime.utcnow() + timedelta(minutes=minutes))
         db.session.expire_all()
         self.assertEqual(self.kept_reasons(rec_id), ['edited'])
@@ -1061,7 +1061,7 @@ class EventFollowTests(_EventCase):
         self.assertEqual(sports_follow.follow()['moved'], 0)
         self.g.start_at = self.kickoff + timedelta(hours=1)
         db.session.commit()
-        with patch('app.routes.recordings._rearm_replanned'):
+        with patch('app.record_plan._rearm_replanned'):
             self.assertEqual(sports_follow.follow()['moved'], 1)
         db.session.expire_all()
         self.assertEqual(db.session.get(Recording, rec_id).program_start_time, self.kickoff + timedelta(hours=1))

@@ -274,7 +274,7 @@ class RuleSeatChoiceTests(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        mock.patch('app.routes.recordings.schedule_recording').start()
+        mock.patch('app.record_plan.schedule_recording').start()
         self.addCleanup(mock.patch.stopall)
         self.start = tomorrow_local_noon()
         self.one = seed.make_account(name='Account One', max_connections=1)
@@ -359,7 +359,7 @@ class RecordDialogTests(unittest.TestCase):
                 'channel_id': str(self.ch.id),
                 'start_time': local_input_value(self.start),
                 'stop_time': local_input_value(self.stop), **extra}
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             return self.t.client.post(path, data=data).get_json()
 
     def test_the_warning_says_a_move_will_be_tried_only_when_it_will(self):

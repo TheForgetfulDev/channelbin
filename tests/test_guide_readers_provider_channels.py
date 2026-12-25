@@ -253,7 +253,7 @@ class XmltvTests(_TwoCarriers):
 
 class RecordFromListingTests(_TwoCarriers):
     def save(self, channel_id):
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'Evening News', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(self.entry.start_time),
@@ -290,7 +290,7 @@ class RecordFromListingTests(_TwoCarriers):
         self.assertEqual(find_program_entry(rec).id, self.entry.id)
 
     def test_a_bulk_plan_schedules_the_listing_on_the_lead_row(self):
-        from app.routes.recordings import _plan_bulk_schedule
+        from app.record_plan import _plan_bulk_schedule
         from app.config import load_config
         plans = _plan_bulk_schedule([(self.entry.id, None)], None, load_config())
         self.assertEqual(plans[0]['channel_name'], 'News One')

@@ -35,7 +35,7 @@ dev/changelog/1188).
     as a move; the race coming back is judged new and recorded too.
 
 Every test builds on make_test_app() through the ledger suite's fixture, which patches
-app.routes.recordings.schedule_recording, so no scheduler job is armed. No network, no ffmpeg.
+app.record_plan.schedule_recording, so no scheduler job is armed. No network, no ffmpeg.
 
     python3 -m unittest tests.test_auto_rules_retrack
 """

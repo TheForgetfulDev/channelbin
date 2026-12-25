@@ -308,7 +308,7 @@ class PickReasonTests(Case):
 
     def save(self, rig, entry):
         db.session.commit()
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'PFL Football', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(entry.start_time), 'stop_time': local_input_value(entry.stop_time),
@@ -439,7 +439,7 @@ class EventChannelTests(Case):
         self.assertNotIn('aria-disabled="true" data-why', self.page(rig).split('data-act="record"')[1][:200])
 
     def save(self, rig, ch, start, stop):
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'Harborview Gulls at Ironvale Bears', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(start), 'stop_time': local_input_value(stop),
@@ -454,7 +454,7 @@ class EventChannelTests(Case):
         ev.previous_start, ev.start_at = ev.start_at, ev.start_at + timedelta(hours=1)
         ev.start_changed_at = datetime.utcnow()
         db.session.commit()
-        with mock.patch('app.routes.recordings._rearm_replanned'):
+        with mock.patch('app.record_plan._rearm_replanned'):
             out = sports_follow.follow()
         db.session.expire_all()
         return out, db.session.get(Recording, rec.id)
@@ -504,7 +504,7 @@ class EventChannelTests(Case):
         rig.name(ch, start=rig.start)
         db.session.commit()
         start, stop = rig.start - timedelta(minutes=5), rig.start + timedelta(hours=4)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'Harborview Gulls at Ironvale Bears', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(start), 'stop_time': local_input_value(stop),
@@ -813,7 +813,7 @@ class GameTimesTests(Case):
 
     def save(self, entry, event_id):
         db.session.commit()
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/recordings/new-json', data={
                 'name': 'PFL Football', 'url': 'http://example.test/live/1',
                 'start_time': local_input_value(entry.start_time), 'stop_time': local_input_value(entry.stop_time),

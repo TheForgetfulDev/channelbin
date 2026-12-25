@@ -603,7 +603,7 @@ class WhatReadsItTests(LongFill):
         later source runs for other channels."""
         self._channel('Solo', 'd.test')
         self._import(self.src, _run('c.test', *self.FIRST) + _run('d.test', 0, 9, title='Solo'))
-        mock.patch('app.routes.recordings.schedule_recording').start()
+        mock.patch('app.record_plan.schedule_recording').start()
         self.addCleanup(mock.patch.stopall)
         rules = {}
         for name, q in (('filled', 'Show+12'), ('solo', 'Solo+3')):
@@ -737,7 +737,7 @@ class RuleTests(_Fill):
 
     def setUp(self):
         super().setUp()
-        self.armed = mock.patch('app.routes.recordings.schedule_recording').start()
+        self.armed = mock.patch('app.record_plan.schedule_recording').start()
         self.addCleanup(mock.patch.stopall)
         self.rule_id = auto_rules.create_rule(auto_rules.read_rule_values(
             {'name': 'Fill', 'search': 'grain=airings&q=Show+12'}))

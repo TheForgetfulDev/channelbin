@@ -393,7 +393,7 @@ class ScheduleTimeRollsOverToAFreeAccountTests(_GroupCase):
             'group_id': str(group_id),
         }
         data.update(extra)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             return self.t.client.post('/recordings/new-json', data=data)
 
     def _occupy_window(self, channel):
@@ -485,8 +485,8 @@ class EditReResolvesTheMemberTests(_GroupCase):
             'stop_time': local_input_value(self.new_stop),
         }
         data.update(extra)
-        with mock.patch('app.routes.recordings.schedule_recording'), \
-             mock.patch('app.routes.recordings.unschedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'), \
+             mock.patch('app.record_plan.unschedule_recording'):
             return self.t.client.post(f'/recordings/{self.rid}/edit-json', data=data)
 
     def _book_new_window(self, account, name):
@@ -577,8 +577,8 @@ class EditReResolvesTheMemberTests(_GroupCase):
         rec = db.session.get(Recording, self.rid)
         rec.status = REC_STATUS_IN_PROGRESS
         db.session.commit()
-        with mock.patch('app.routes.recordings.schedule_recording'), \
-             mock.patch('app.routes.recordings.unschedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'), \
+             mock.patch('app.record_plan.unschedule_recording'):
             _apply_edit_and_reschedule(self.rid, 'Big Game', 'http://example.test/live/u/p/1',
                                        self.new_start, self.new_stop,
                                        channel_id=self.spare_id,

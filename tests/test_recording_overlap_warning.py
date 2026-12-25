@@ -47,7 +47,7 @@ class _RecordingOverlapCase(unittest.TestCase):
         if group_id is not None:
             data['group_id'] = str(group_id)
         data.update(extra)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             return self.t.client.post('/recordings/new-json', data=data)
 
 
@@ -207,8 +207,8 @@ class EditPathWarnsTests(_RecordingOverlapCase):
         # Form fields round-trip through a minute-precision datetime-local input, so
         # compare against the same round trip rather than self.start directly.
         expected_start = parse_local_to_utc(local_input_value(self.start))
-        with mock.patch('app.routes.recordings.unschedule_recording'), \
-             mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.unschedule_recording'), \
+             mock.patch('app.record_plan.schedule_recording'):
             resp = self._edit(force='1')
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.get_json()['success'])

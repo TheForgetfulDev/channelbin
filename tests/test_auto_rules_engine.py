@@ -33,7 +33,7 @@ dev/changelog/1186).
     per showing.
   - EnvelopeTests: the rules API's JSON envelope.
 
-Every DB-backed test builds on make_test_app() and patches app.routes.recordings
+Every DB-backed test builds on make_test_app() and patches app.record_plan
 .schedule_recording, so no scheduler job is ever armed except in SchedulerTriggerTests, which
 asks for a live scheduler on its own temp jobstore. No network, no ffmpeg.
 
@@ -139,7 +139,7 @@ class _EngineCase(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        self.armed = patch('app.routes.recordings.schedule_recording').start()
+        self.armed = patch('app.record_plan.schedule_recording').start()
         self.addCleanup(patch.stopall)
         self.acc = seed.make_account()
         self._next_stream = 100
@@ -486,8 +486,8 @@ class RevisionTests(_EngineCase):
         rid, before = self._rule_evaluated_once()
         self.showing(self.ch, 'Cup Race One', _future(hours=4))
         db.session.commit()
-        from app.routes import recordings as rec_routes
-        real_plan = rec_routes._plan_bulk_schedule
+        from app import record_plan
+        real_plan = record_plan._plan_bulk_schedule
         changed = []
 
         def plan(*args, **kwargs):
@@ -496,7 +496,7 @@ class RevisionTests(_EngineCase):
                 change(rid)
             return real_plan(*args, **kwargs)
 
-        with patch('app.routes.recordings._plan_bulk_schedule', side_effect=plan):
+        with patch('app.record_plan._plan_bulk_schedule', side_effect=plan):
             outcome = self.run_all(auto_rules.TRIGGER_QUEUED)
         self.assertTrue(changed, 'the planner was never reached')
         self.assertTrue(outcome[rid].abandoned)
@@ -913,8 +913,8 @@ class EvaluationFlowTests(_EngineCase):
         db.session.commit()
         entry_id = entry.id
         rid = self.rule('grain=airings&q=Cup+Race')
-        from app.routes import recordings as rec_routes
-        real_plan = rec_routes._plan_bulk_schedule
+        from app import record_plan
+        real_plan = record_plan._plan_bulk_schedule
         removed = []
 
         def plan(*args, **kwargs):
@@ -924,7 +924,7 @@ class EvaluationFlowTests(_EngineCase):
                 db.session.commit()
             return real_plan(*args, **kwargs)
 
-        with patch('app.routes.recordings._plan_bulk_schedule', side_effect=plan):
+        with patch('app.record_plan._plan_bulk_schedule', side_effect=plan):
             out = self.evaluate(rid)
         self.assertEqual(out['scheduled'], 0)
         self.assertEqual(self.recordings(rid), [])
@@ -1556,7 +1556,7 @@ class ScalingTests(unittest.TestCase):
 
     def _app(self):
         t = make_test_app()
-        patcher = patch('app.routes.recordings.schedule_recording')
+        patcher = patch('app.record_plan.schedule_recording')
         patcher.start()
         acc = seed.make_account()
         channels = [seed.make_channel(acc, stream_id=200 + i, name=f'Scale {i}')
@@ -1805,13 +1805,13 @@ class ReimportedListingTests(_EngineCase):
     look at the race again (dev/changelog/1186)."""
 
     def test_a_listing_replaced_under_its_id_is_not_recorded_as_the_judged_program(self):
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         ch = self.channel('Speed')
         self.showing(ch, 'Cup Race', _future(hours=5), sub_title='Fall 400')
         self.far_filler()
         db.session.commit()
         rid = self.rule('grain=airings&q=Cup+Race')
-        real = rec_routes._plan_bulk_schedule
+        real = record_plan._plan_bulk_schedule
 
         def replaced(items, *args, **kwargs):
             entry = db.session.get(EPGEntry, items[0][0])
@@ -1819,7 +1819,7 @@ class ReimportedListingTests(_EngineCase):
             db.session.commit()
             return real(items, *args, **kwargs)
 
-        with patch('app.routes.recordings._plan_bulk_schedule', side_effect=replaced):
+        with patch('app.record_plan._plan_bulk_schedule', side_effect=replaced):
             out = self.evaluate(rid)
         self.assertEqual(self.recordings(), [])
         self.assertEqual(self.ledger(rid), [], 'not judged on its merits, so no row')
@@ -1834,25 +1834,25 @@ class OutcomePayloadTests(_EngineCase):
     of matches that are already decided is not "nothing matches" (dev/changelog/1186)."""
 
     def test_a_showing_the_check_could_not_place_is_a_problem_not_a_stopped_check(self):
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         ch = self.channel('Speed')
         self.showing(ch, 'Cup Race', _future(hours=3), sub_title='One')
         self.showing(ch, 'Cup Race', _future(hours=30), sub_title='Two')
         self.far_filler()
         db.session.commit()
         rid = self.rule('grain=airings&q=Cup+Race')
-        real = rec_routes._plan_bulk_schedule
+        real = record_plan._plan_bulk_schedule
         calls = []
 
         def second_is_gone(items, *args, **kwargs):
             calls.append(items)
             if len(calls) == 2:
-                return [{'epg_id': items[0][0], 'group_id': None, 'verdict': rec_routes.BULK_SKIP,
+                return [{'epg_id': items[0][0], 'group_id': None, 'verdict': record_plan.BULK_SKIP,
                          'reason': 'This showing is no longer in the guide data.',
                          'warnings': {}}]
             return real(items, *args, **kwargs)
 
-        with patch('app.routes.recordings._plan_bulk_schedule', side_effect=second_is_gone):
+        with patch('app.record_plan._plan_bulk_schedule', side_effect=second_is_gone):
             out = self.evaluate(rid)
         self.assertEqual(out['scheduled'], 1)
         self.assertIsNone(out['error'])
@@ -2032,7 +2032,7 @@ class MidRunChangeTests(_EngineCase):
         run: an earlier rule's commit expires a run-wide copy, and touching it after the
         delete raised instead of planning."""
         from app.database import RecordingProfile
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         profile = RecordingProfile(name='Padded', pre_padding_minutes=5, post_padding_minutes=30)
         db.session.add(profile)
         self.showing(self.ch, 'Early Race', _future(hours=3))
@@ -2040,7 +2040,7 @@ class MidRunChangeTests(_EngineCase):
         db.session.commit()
         self.rule('grain=airings&q=Early+Race', name='a first')
         second = self.rule('grain=airings&q=Padded+Race', name='b second', profile_id=profile.id)
-        real = rec_routes._plan_bulk_schedule
+        real = record_plan._plan_bulk_schedule
         calls = []
 
         profile_id = profile.id
@@ -2060,7 +2060,7 @@ class MidRunChangeTests(_EngineCase):
                 other.close()
             return real(items, *args, **kwargs)
 
-        with patch('app.routes.recordings._plan_bulk_schedule', side_effect=plan):
+        with patch('app.record_plan._plan_bulk_schedule', side_effect=plan):
             out = self.run_all(auto_rules.TRIGGER_SWEEP)
         self.assertEqual(len(calls), 2)
         self.assertFalse(out[second].stopped, out[second])
@@ -2178,7 +2178,7 @@ class FinalReviewFixTests(_EngineCase):
         boom = OperationalError('INSERT INTO recordings (url) VALUES (?)',
                                 ('http://provider.test/live/someuser/s3cret/123.ts',),
                                 Exception('database is locked'))
-        with patch('app.routes.recordings._create_scheduled_recording', side_effect=boom):
+        with patch('app.record_plan._create_scheduled_recording', side_effect=boom):
             out = self.evaluate(rid)
         self.assertIn('database is locked', out['problems'])
         self.assertNotIn('s3cret', out['problems'])
