@@ -2289,6 +2289,9 @@ class GuideProgram(NamedTuple):
     description: str = ''
     category: str = ''
     rating: str = ''
+    # The source's own <live/> and <new/> marks (EPGEntry.is_live, is_new).
+    live: bool = False
+    new: bool = False
 
 
 def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Optional[frozenset] = None,
@@ -2324,16 +2327,17 @@ def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Opt
     if feed_ids_by_channel:
         q = (db.session.query(EPGEntry.provider_channel_id, EPGEntry.title, EPGEntry.sub_title,
                               EPGEntry.description, EPGEntry.category, EPGEntry.rating,
-                              EPGEntry.start_time, EPGEntry.stop_time)
+                              EPGEntry.start_time, EPGEntry.stop_time, EPGEntry.is_live, EPGEntry.is_new)
              .filter(EPGEntry.provider_channel_id.in_(list(feed_ids_by_channel)),
                      EPGEntry.stop_time > first,
                      EPGEntry.start_time < last)
              .order_by(EPGEntry.provider_channel_id, EPGEntry.start_time))
         for (channel_id, title, sub_title, description, category, rating,
-             start, stop) in q.yield_per(500):
+             start, stop, live, new) in q.yield_per(500):
             for feed_id in feed_ids_by_channel[channel_id]:
                 yield GuideProgram(feed_id, start, stop, title or '', sub_title or '',
-                                   description or '', category or '', rating or '')
+                                   description or '', category or '', rating or '',
+                                   bool(live), bool(new))
     sports = [row.row for row in rows if row.kind == KIND_SPORTS]
     if sports:
         from . import sports_feed

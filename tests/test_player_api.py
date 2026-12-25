@@ -8,11 +8,13 @@ from datetime import datetime, timedelta
 from unittest import mock
 
 import app.output_feed as feed
-from app import channel_avoids, db, play_moves, player_api
-from app.database import EPG_SOURCE_KINDS, EPGEntry, EpgSource, OutputFeedLogin, PlayerDevice
+from app import channel_avoids, connection_limits, db, play_moves, player_api, player_facts
+from app.database import (EPG_SOURCE_KINDS, AccountBlock, ChannelGroupMemberAccountOff, EPGEntry, EpgSource,
+                          OutputFeedLogin, PlayerDevice, Tag, TagPattern)
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
 from tests.support.output_feed import PASS, USER, FeedCase, add_login
+from tests.support.seed import make_channel, make_channel_test, make_group, make_recording, one_stream
 
 V1 = '/api/player/v1'
 
@@ -369,6 +371,169 @@ class CatalogTests(_PlayerCase):
         got = self.api(f'/guide?feeds={fid}&from={player_api.utc_text(now)}'
                        f'&to={player_api.utc_text(now + timedelta(hours=4))}').get_json()
         self.assertEqual(got['programs'][str(fid)][0]['title'], 'Shared <program>')
+
+
+class FactsTests(_PlayerCase):
+    """GET /facts: what the TV guide's marks are drawn from (app/player_facts.py)."""
+
+    def facts(self, channel=None):
+        feed.forget_answers()
+        got = self.api('/facts').get_json()
+        return got['channels'][str(feed.feed_id_of(channel or self.alpha))]
+
+    def test_a_channels_health_check_and_picture(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        self.alpha.health_score = 92.4
+        make_channel_test(self.alpha, status='COMPLETED', test_ended_at=now - timedelta(hours=2),
+                          resolution='1920x1080', fps=59.94, bitrate_kbps=5600.4, audio_codec='ac3',
+                          audio_channels=6)
+        make_channel_test(self.alpha, status='FAILED', test_ended_at=now, error_detail='Refused by the provider')
+        db.session.commit()
+        got = self.facts()
+        self.assertEqual((got['health'], got['band'], got['band_name']), (92, 'great', 'Great'))
+        self.assertEqual(got['check'], {'result': 'fail', 'name': 'Fail', 'at': player_api.utc_text(now),
+                                        'why': 'Refused by the provider'})
+        # What the picture is comes from the last check that passed, not the one that failed.
+        self.assertEqual((got['format'], got['bitrate_kbps'], got['audio']), ('1080p60', 5600, 'AC3 5.1'))
+        self.assertEqual((got['copies'], got['accounts']), (1, ['Acct']))
+
+    def test_a_channel_never_checked_says_so_and_is_not_poor(self):
+        got = self.facts()
+        self.assertEqual((got['health'], got['band'], got['band_name'], got['check']),
+                         (None, 'untested', 'Never tested', None))
+
+    def test_a_merged_channel_is_told_as_the_member_a_play_would_start_from(self):
+        self.member.health_score = 60
+        db.session.commit()
+        feed.forget_answers()
+        got = self.api('/facts').get_json()['channels'][str(feed.feed_id_for_group(self.group.id))]
+        self.assertEqual((got['health'], got['band'], got['copies'], got['accounts']), (60, 'fair', 1, ['Other']))
+
+    def test_a_connection_in_use_is_told_at_once_and_so_is_its_end(self):
+        self.assertTrue(self.facts()['free'])
+        fid = str(feed.feed_id_of(self.alpha))
+        self.assertTrue(connection_limits.try_acquire(self.account.id, 'viewer', 'someone'))
+        self.addCleanup(connection_limits.release, self.account.id, 'viewer', 'someone')
+        # From the kept answer, which `free` is never part of.
+        self.assertFalse(self.api('/facts').get_json()['channels'][fid]['free'])
+        connection_limits.release(self.account.id, 'viewer', 'someone')
+        self.assertTrue(self.api('/facts').get_json()['channels'][fid]['free'])
+
+    def test_what_is_recorded_is_told_at_the_programs_own_times(self):
+        start = datetime.utcnow().replace(microsecond=0) + timedelta(hours=2)
+        stop = start + timedelta(hours=1)
+        make_recording('SCHEDULED', channel_id=self.alpha.id, start_time=start - timedelta(minutes=5),
+                       stop_time=stop + timedelta(minutes=30), program_start_time=start, program_stop_time=stop)
+        make_recording('ABORTED', channel_id=self.alpha.id, start_time=start, stop_time=stop)
+        db.session.commit()
+        self.assertEqual(self.facts()['recordings'], [
+            {'start': player_api.utc_text(start), 'stop': player_api.utc_text(stop), 'state': 'scheduled'}])
+
+    def test_every_recording_status_has_a_state_or_is_left_out_on_purpose(self):
+        from app import database
+        statuses = [v for k, v in vars(database).items() if k.startswith('REC_STATUS_') and isinstance(v, str)]
+        self.assertGreater(len(statuses), 8)
+        self.assertEqual([s for s in statuses if player_facts._recording_state(s) is None], ['ABORTED'])
+
+    def test_a_login_not_told_whole_reasons_is_not_told_what_is_the_owners(self):
+        make_channel_test(self.alpha, status='FAILED', test_ended_at=datetime.utcnow(), error_detail='Secret host')
+        make_recording('SCHEDULED', channel_id=self.alpha.id,
+                       start_time=datetime.utcnow() + timedelta(hours=2), stop_time=datetime.utcnow() + timedelta(hours=3))
+        self.login.full_refusals = False
+        db.session.commit()
+        got = self.facts()
+        self.assertFalse(self.api('/facts').get_json()['whole'])
+        self.assertNotIn('accounts', got)
+        self.assertNotIn('recordings', got)
+        self.assertEqual(sorted(got['check']), ['at', 'name', 'result'])
+
+    def test_a_login_with_its_own_accounts_hears_of_those_alone(self):
+        self.login.accounts = json.dumps([self.other.id])
+        db.session.commit()
+        feed.forget_answers()
+        channels = self.api('/facts').get_json()['channels']
+        self.assertEqual(list(channels), [str(feed.feed_id_for_group(self.group.id))])
+
+    def group_facts(self):
+        feed.forget_answers()
+        return self.api('/facts').get_json()['channels'].get(str(feed.feed_id_for_group(self.group.id)))
+
+    def test_a_merged_channel_can_play_through_a_copy_its_member_has_on_another_account(self):
+        one_stream(self.member, make_channel(self.account, name='Member copy'))
+        db.session.commit()
+        connection_limits.try_acquire(self.other.id, 'viewer', 'someone')
+        self.addCleanup(connection_limits.release, self.other.id, 'viewer', 'someone')
+        got = self.group_facts()
+        self.assertEqual((got['free'], got['accounts'], got['copies']), (True, ['Acct', 'Other'], 1))
+        # Never through an account the owner turned off for that channel in the group.
+        membership = self.group.memberships[0]
+        db.session.add(ChannelGroupMemberAccountOff(member_id=membership.id, account_id=self.account.id))
+        db.session.commit()
+        db.session.expire_all()
+        got = self.group_facts()
+        self.assertEqual((got['free'], got['accounts']), (False, ['Other']))
+
+    def test_a_merged_channel_on_a_blocked_account_is_still_told(self):
+        one_stream(self.member, make_channel(self.account, name='Member copy'))
+        now = datetime.utcnow()
+        db.session.add(AccountBlock(account_id=self.other.id, start_time=now - timedelta(hours=1),
+                                    stop_time=now + timedelta(hours=1)))
+        db.session.commit()
+        self.assertTrue(self.group_facts()['free'])
+
+    def test_a_login_with_its_own_accounts_is_told_of_its_own_copy(self):
+        copy = make_channel(self.other, name='Alpha copy')
+        one_stream(self.alpha, copy)
+        self.alpha.health_score, copy.health_score = 95, 10
+        make_channel_test(self.alpha, status='FAILED', test_ended_at=datetime.utcnow(),
+                          error_detail='Acct login refused')
+        self.login.accounts = json.dumps([self.other.id])
+        db.session.commit()
+        got = self.facts()
+        self.assertEqual((got['health'], got['check'], got['accounts']), (10, None, ['Other']))
+
+    def test_a_channel_no_account_lists_is_not_free(self):
+        self.alpha.stream_carried = False
+        db.session.commit()
+        got = self.facts()
+        self.assertEqual((got['free'], got['copies']), (False, 0))
+
+    def test_the_channel_count_does_not_change_the_queries(self):
+        from tests.support.iocount import IOCounter, all_engines
+        self.api('/facts')
+        feed.forget_answers()
+        with IOCounter(all_engines()) as few:
+            self.api('/facts')
+        for n in range(12):
+            make_channel(self.account, name=f'More {n}', in_guide=True)
+            make_group(f'Group {n}', members=[make_channel(self.other, name=f'In group {n}')])
+        db.session.commit()
+        feed.forget_answers()
+        with IOCounter(all_engines()) as many:
+            got = self.api('/facts').get_json()
+        self.assertGreater(len(got['channels']), 24)
+        self.assertEqual(few.queries, many.queries)
+
+    def test_the_guide_carries_the_sources_marks_and_the_owners_tags(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        db.session.add(EPGEntry(provider_channel_id=self.alpha.provider_channel_id, title='Football',
+                                start_time=now + timedelta(hours=1), stop_time=now + timedelta(hours=2),
+                                is_live=True, rating='TV-PG'))
+        tag = Tag(name='Sport', color='#ff0000')
+        tag.patterns.append(TagPattern(pattern='football'))
+        db.session.add(tag)
+        db.session.commit()
+        fid = feed.feed_id_of(self.alpha)
+        got = self.api(f'/guide?feeds={fid}&from={player_api.utc_text(now)}'
+                       f'&to={player_api.utc_text(now + timedelta(hours=4))}').get_json()['programs'][str(fid)][0]
+        self.assertEqual((got['live'], got['new'], got['rating']), (True, False, 'TV-PG'))
+        self.assertEqual(got['tags'], [{'name': 'Sport', 'color': '#ff0000'}])
+        # A tag's name is the owner's own word.
+        self.login.full_refusals = False
+        db.session.commit()
+        got = self.api(f'/guide?feeds={fid}&from={player_api.utc_text(now)}'
+                       f'&to={player_api.utc_text(now + timedelta(hours=4))}').get_json()['programs'][str(fid)][0]
+        self.assertEqual(got['tags'], [])
 
 
 class HalfSurrogateTests(_PlayerCase):

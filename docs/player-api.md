@@ -51,6 +51,28 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
 
 `GET /guide?feeds=140002,140004&from=2026-12-24T13:00:00Z&to=2026-12-24T17:00:00Z` answers `{"version": "...", "programs": {"140002": [program, ...]}}` for the channels among `feeds` that are this login's, up to 200 at a time. The guide holds nothing that has already ended, so a `from` in the past is read as now.
 
+A program is `start`, `stop`, `title`, `sub_title`, `description`, `category`, `rating` (like `TV-PG`), and `live` and `new`, which the guide's source marks. In this answer it also has `tags`, empty for a login that is not told whole reasons: the names and colors of ChannelBin's tags found in its text: `[{"name": "Sport", "color": "#ef4444"}]`.
+
+`GET /facts` says what ChannelBin knows of each of the login's channels, for marks an ordinary IPTV player has no way to show (`facts` in `hello`'s `capabilities` says a server has it):
+
+```json
+{"whole": true, "channels": {"140002": {
+   "health": 92, "band": "great", "band_name": "Great",
+   "check": {"result": "pass", "name": "Pass", "at": "2026-12-24T09:12:00Z"},
+   "format": "1080p60", "bitrate_kbps": 5600, "audio": "AC3 5.1", "copies": 3, "free": true,
+   "accounts": ["Home"], "recordings": [{"start": "...", "stop": "...", "state": "scheduled"}]}}}
+```
+
+- `health` is ChannelBin's score from 0 to 100, `null` for a channel it has never tested. `band` is `great`, `good`, `fair`, `poor` or `untested`, and `band_name` is that in words.
+- `check` is the last health check that finished: `pass`, `warn` or `fail`. `null` when there was none.
+- `format`, `bitrate_kbps` and `audio` were measured by the last check that passed. Any of them may be `""` or `null`.
+- `copies` is how many channels a merged channel can play, or how many accounts can play any other. `0` when no account lists it.
+- `free` is whether an account the channel can play from has a connection free this moment. The rest of the answer can be up to a minute old.
+- `accounts`, `recordings` and a check's `why` are there only when `whole` is `true`: the login is told whole reasons, and the TV is at home. A recording's `state` is `scheduled`, `recording`, `recorded` or `failed`.
+- A merged channel's facts are those of the channel a play of it would start on. A sports, Up next or picture-in-picture channel has none and is left out, and so is a merged channel with nothing to play.
+
+No event says when one changes. Ask again about once a minute while they are on screen.
+
 ## Playing
 
 `GET /stream/<feed_id>.ts?play=<play id>`
