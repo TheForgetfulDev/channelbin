@@ -13,16 +13,10 @@ from app.database import (EPG_SOURCE_KINDS, AccountBlock, ChannelGroupMemberAcco
                           OutputFeedLogin, PlayerDevice, Tag, TagPattern)
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
-from tests.support.output_feed import PASS, USER, FeedCase, add_login
+from tests.support.output_feed import PASS, USER, FeedCase, add_login, both_on
 from tests.support.seed import make_channel, make_channel_test, make_group, make_recording, one_stream
 
 V1 = '/api/player/v1'
-
-
-def both_on(**feed_over):
-    block = {'enabled': True}
-    block.update(feed_over)
-    return {'integrations': {'output_feed': block, 'player_api': {'enabled': True}}}
 
 
 class _PlayerCase(FeedCase):

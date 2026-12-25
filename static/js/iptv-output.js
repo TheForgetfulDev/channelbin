@@ -709,6 +709,81 @@
     showToast(`${d.name} was removed.${d.ended ? ' Its play was ended.' : ''}`);
   }
 
+  /* ---- Messages to the people watching (dev/changelog/2325) ------------------------------ */
+  function openMessageForm() {
+    const form = JSON.parse($('#of-tv-messages').dataset.form);
+    const tvs = (n) => `${n} TV${n === 1 ? '' : 's'}`;
+    let sending = false;
+    const all = form.logins.reduce((sum, l) => sum + l.tvs, 0);
+    const body = `<div class="of-login"><p>It shows over whatever is on, and stays until someone presses OK. Every TV shows it, even when someone has pressed OK on another.</p>
+      <label for="of-msg-text">Message</label>
+      <textarea class="form-control" id="of-msg-text" rows="3" maxlength="${form.max}" placeholder="Restarting in 5 minutes"></textarea></div>
+      <label class="check-row"><input type="checkbox" id="of-msg-all" checked> <span>Everyone <span class="text-muted">${tvs(all)}</span></span></label>
+      <div class="of-la-pick" id="of-msg-logins" hidden>${form.logins.map((l) => `<label class="check-row"><input type="checkbox" value="${l.id}"> <span>${escHtml(l.name)} <span class="text-muted">${tvs(l.tvs)}</span></span></label>`).join('')}</div>
+      <div class="of-login"><label for="of-msg-keep">If a TV is off</label>
+      <select class="form-control" id="of-msg-keep">${form.keeps.map((k) => `<option value="${k.code}">${escHtml(k.label)}</option>`).join('')}</select>
+      <p class="card-note">A message only for TVs that are on now is taken down after an hour if nobody presses OK. One you keep also reaches a TV that is off: it shows when ChannelBin TV is next opened there.</p></div>`;
+    const overlay = buildModal({
+      title: 'Send a message',
+      body,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Send', class: 'btn btn-primary', onClick: (close) => {
+          const text = $('#of-msg-text', overlay).value.trim();
+          const everyone = $('#of-msg-all', overlay).checked;
+          const picked = $$('#of-msg-logins input:checked', overlay).map((b) => Number(b.value));
+          if (!text) { showToast('Write a message first.', { type: 'warning' }); return false; }
+          if (!everyone && !picked.length) { showToast('Pick at least one login to send it to.', { type: 'warning' }); return false; }
+          // A second press would send it twice.
+          if (sending) return false;
+          sending = true;
+          post('/api/iptv-output/messages', {
+            text, login_ids: everyone ? null : picked, keep: $('#of-msg-keep', overlay).value,
+          }).then((d) => {
+            close();
+            const where = d.too_old < d.tvs ? `${d.too_old} of them` : d.tvs === 1 ? 'it' : 'any of them';
+            const old = d.too_old ? ` The app on ${where} is too old to show it until it updates.` : '';
+            return refresh(CARDS).then(() => showToast(`Sent to ${tvs(d.tvs)}.${old}`));
+          }).catch(fail).finally(() => { sending = false; });
+          return false;
+        } },
+      ],
+    });
+    $('#of-msg-all', overlay).addEventListener('change', (e) => { $('#of-msg-logins', overlay).hidden = e.target.checked; });
+    $('#of-msg-text', overlay).focus();
+  }
+
+  async function openMessages() {
+    const draw = async (into) => {
+      const { messages } = await jsonFetch('/api/iptv-output/messages');
+      into.innerHTML = messages.length ? messages.map((m) => `<div class="band-row side-row of-msg-row" data-message="${m.id}">
+        <div class="row-lead"></div>
+        <div class="row-main"><div class="row-name of-msg-text">${escHtml(m.text)}</div>
+          <div class="row-sub">Sent ${escHtml(m.sent)}${m.shown ? ` · ${escHtml(m.shown)}` : ''}</div>
+          ${m.tvs.length ? m.tvs.map((t) => `<div class="row-sub">${escHtml(t.name)} (${escHtml(t.login)}): ${escHtml(t.state)}</div>`).join('') : `<div class="row-sub">${escHtml(m.summary)}</div>`}</div>
+        <div class="row-acts"><button class="btn btn-sm" data-msg-delete>Delete</button></div>
+      </div>`).join('') : '<p class="card-note">No message has been sent.</p>';
+    };
+    const list = document.createElement('div');
+    list.className = 'band-list';
+    await draw(list);
+    list.addEventListener('click', guarded(async (e) => {
+      const btn = e.target.closest('[data-msg-delete]');
+      if (!btn) return;
+      const ok = await confirmModal({
+        title: 'Delete this message?',
+        message: 'It comes off any TV still showing it, and a TV that has not shown it yet never will.',
+        confirmLabel: 'Delete',
+        danger: true,
+      });
+      if (!ok) return;
+      await jsonFetch(`/api/iptv-output/messages/${btn.closest('[data-message]').dataset.message}`, { method: 'DELETE' });
+      await draw(list);
+      await refresh(CARDS);
+    }));
+    buildModal({ title: 'Messages', body: list, footer: [{ label: 'Close', class: 'btn' }] });
+  }
+
   // The picker is made for each upload and never sits in the card, which the timer rebuilds.
   function uploadTvApp() {
     const input = document.createElement('input');
@@ -777,6 +852,8 @@
     else if (act === 'tv-add') openTvForm();
     else if (act === 'tv-rename') renameTv(t.closest('[data-tv]'));
     else if (act === 'tv-app-upload') uploadTvApp();
+    else if (act === 'tv-message') openMessageForm();
+    else if (act === 'tv-messages') guarded(openMessages)();
     else if (act === 'tv-app-remove') guarded(removeTvApp)();
     else if (act === 'tv-remove') guarded(removeTv)(t.closest('[data-tv]'));
   });

@@ -144,6 +144,15 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
         <div class="menu pop-left"><button class="menu-item danger" data-act="tv-app-remove">Remove</button></div></span>{% endif %}</div>
     </div>
     {%- endif %}
+    {#- Sending needs a TV that can connect; a message already sent can always be read back and deleted. -#}
+    {%- set can_message = tv_api_on and is_on and tv_message_form.logins %}
+    {%- if can_message or tv_message %}
+    <div class="band-row side-row" id="of-tv-messages" data-form="{{ tv_message_form | tojson | forceescape }}">
+      <div class="row-lead"></div>
+      <div class="row-main"><div class="row-name">Messages</div><div class="row-sub">{% if tv_message %}"{{ tv_message.text | truncate(80) }}" sent {{ tv_message.sent }}, {{ tv_message.summary }}.{% else %}Write something, like "Restarting in 5 minutes", and it shows on the TVs you pick, over whatever is on.{% endif %}</div></div>
+      <div class="row-acts">{% if can_message %}<button class="btn btn-sm" data-act="tv-message">Send</button>{% endif %}{% if tv_message %}<button class="btn btn-sm" data-act="tv-messages">See all</button>{% endif %}</div>
+    </div>
+    {%- endif %}
     {#- A TV in another house (the public port, dev/changelog/2307): one branch per
         public_listener.REACH_STATES. Said only while the switch above is on. -#}
     {%- if tv_api_on %}

@@ -56,6 +56,7 @@ SERVICES = {
         'player_api.events', 'player_api.play_state', 'player_api.play_readings',
         'player_api.play_move_options', 'player_api.play_move', 'player_api.play_stopped',
         'player_api.play_still_watching',
+        'player_api.messages', 'player_api.message_read',
         'player_api.record_options', 'player_api.play_record_options', 'player_api.record',
         'player_api.recordings', 'player_api.recording_play', 'player_api.recording_file',
         'player_api.recording_playlist', 'player_api.recording_session_state',

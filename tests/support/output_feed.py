@@ -40,6 +40,13 @@ def ensure_login(username=USER, password=PASS, **kwargs):
     return row if row is not None else add_login(username, password, **kwargs)
 
 
+def both_on(**feed_over):
+    """A config with the IPTV output and the player API both on."""
+    block = {'enabled': True}
+    block.update(feed_over)
+    return {'integrations': {'output_feed': block, 'player_api': {'enabled': True}}}
+
+
 class FeedCase(unittest.TestCase):
     FEED = None
     #: The rig's own login's password (add_login()'s USER, this).

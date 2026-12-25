@@ -100,12 +100,13 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
 | `recordings-changed` | `{"version"}` | Fetch `/recordings` again. Only sent to a login that may watch recordings |
+| `messages-changed` | `{"version"}` | Fetch `/messages` again: one was sent, answered, deleted or ran out |
 
 A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text", "ending"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. On a guest's login that may not move a play it is always `false`, with a `move_why` that says so. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
 
 `ending` is `null`, or while the question is up `{"why": "not_watching", "seconds": 272, "text": "Are you still watching?"}`, with the seconds left to answer.
 
-Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off, the API was turned off, or something about it changed (what a guest's login may do, the public port's switch). Open it again: a TV that may no longer listen gets a `401` or a `404` then, and any other is told what is true now.
+Events say that something changed; the routes say what is true. Nothing is replayed after a reconnect: fetch `/catalog?have=`, `/messages` and `GET /plays/<play>` and carry on. An event can arrive up to half a second after the change. A comment line arrives every 15 seconds; a stream that ends by itself means the TV was removed, its login was turned off, the API was turned off, or something about it changed (what a guest's login may do, the public port's switch). Open it again: a TV that may no longer listen gets a `401` or a `404` then, and any other is told what is true now.
 
 ## "Are you still watching?"
 
@@ -114,6 +115,17 @@ A TV left on holds a connection. Each login has a wait, 4 hours unless its owner
 Starting a play, the answer and a `move` this TV asks for each start the wait again. Nothing ChannelBin does by itself does: not a move to another channel, a waiting screen, or a new event stream. ChannelBin keeps the time, so show the countdown from `seconds` and wait for `play-ended`. After a reconnect, `GET /plays/<play>` says whether the question is up.
 
 An app that did not send `asks=1` is never asked and never stopped for this. `still_watching` in `hello`'s `capabilities` says a server has it. Playing a recording is not covered.
+
+## Messages
+
+Whoever runs ChannelBin can write a message to the people watching ("Restarting in 5 minutes"). `messages` in `hello`'s `capabilities` says a server has them.
+
+| Request | Answer |
+|---|---|
+| `GET /messages` | `{"messages": [{"id", "text", "sent"}]}`: what this TV is to show, oldest first. Ask at start, when the event stream opens, when the app comes back to the front, and on `messages-changed` |
+| `POST /messages/<id>/read` | Someone pressed OK. Answers the messages left, or `404` when it was deleted meanwhile: take it down either way |
+
+Show each until a person answers it, over whatever is on screen, and take down one that is no longer in the list. `text` may hold line breaks. Each TV answers for itself: a message read on one TV of a login is still shown on its others. Send `read` only for a press, never for having drawn it.
 
 ## A newer version of the app
 

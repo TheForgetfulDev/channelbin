@@ -41,7 +41,7 @@ import re
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
-from .. import player_recordings, playback, preview
+from .. import player_messages, player_recordings, playback, preview
 from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
@@ -352,6 +352,23 @@ def events():
                                       g.player_whole),
                     mimetype='text/event-stream',
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@player_api_bp.route('/messages')
+def messages():
+    """What the owner sent this TV and nobody at it has answered yet, oldest first."""
+    listed = player_messages.unread(g.device.id)
+    return jsonify({'messages': [{'id': i, 'text': text, 'sent': player_api.utc_text(sent)}
+                                 for i, text, sent in listed]})
+
+
+@player_api_bp.route('/messages/<int:message_id>/read', methods=['POST'])
+def message_read(message_id):
+    """Someone at this TV pressed OK on a message, which is not shown on it again. On this TV
+    alone: every other TV it was sent to still shows it."""
+    if not player_messages.mark_read(g.device.id, message_id):
+        return jsonify({'error': 'That message is no longer here.'}), 404
+    return messages()
 
 
 def _play(play_id: str):

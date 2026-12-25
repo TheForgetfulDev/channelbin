@@ -45,6 +45,9 @@ const ACCOUNTS = { success: true, name: 'Kim', own: false, picked: [], accounts:
   { id: 1, name: 'Acct', on_output: true },
   { id: 2, name: 'Other', on_output: false },
 ] };
+// The messages sent to ChannelBin TVs (player_messages.history()).
+let MESSAGES = [{ id: 7, text: 'Back <b>soon</b>', sent: '8:10 PM', shown: 'Shown until it is read', summary: 'read on 1 of 2 TVs',
+  tvs: [{ name: 'Den', login: 'Kim', read: true, state: 'read 8:14 PM' }, { name: 'Attic', login: 'Kim', read: false, state: 'not read yet' }] }];
 w.fetch = (url, opts = {}) => {
   const method = (opts.method || 'GET').toUpperCase();
   const path = String(url).replace('http://localhost:5000', '');
@@ -55,6 +58,8 @@ w.fetch = (url, opts = {}) => {
   if (/^\/api\/iptv-output\/logins\/\d+\/password$/.test(path)) return json(200, { success: true, password: PASSWORD });
   if (REFUSE.has(path)) return json(400, { error: 'Refused by the server.' });
   if (/^\/api\/iptv-output\/logins\/\d+\/channels$/.test(path)) return json(200, CHANNELS);
+  if (method === 'GET' && path === '/api/iptv-output/messages') return json(200, { success: true, messages: MESSAGES });
+  if (method === 'POST' && path === '/api/iptv-output/messages') return json(200, { success: true, id: 9, tvs: 1 });
   if (/^\/api\/iptv-output\/logins\/\d+\/accounts$/.test(path)) return json(200, ACCOUNTS);
   if (method === 'POST' && path.startsWith('/api/iptv-output/rows/')) return json(200, { success: true, name: 'x', on: body.on, cut: body.on ? 0 : 1 });
   return json(200, { success: true });
@@ -290,6 +295,47 @@ await click(modalButton('Save'));
 await wait(40);
 const loginPost = requests.slice(mark).find((r) => r.method === 'POST');
 out.login_post = loginPost ? { path: loginPost.path, body: loginPost.body, row: loginRow.dataset.login } : null;
+
+/* Messages to ChannelBin TVs (dev/changelog/2325): the form sends to everyone or to the logins
+   ticked, and refuses an empty message or no login itself; the list escapes what was written and
+   deletes after asking. */
+{
+  const field = (id) => d.getElementById(id);
+  const openForm = () => click(d.querySelector('[data-act="tv-message"]'));
+  const send = async (n = requests.length) => { await click(modalButton('Send')); await wait(40);
+    return requests.slice(n).filter((r) => r.method === 'POST').map((r) => ({ path: r.path, body: r.body })); };
+  await openForm();
+  out.msg_empty = await send();
+  field('of-msg-text').value = ' Back at 9 ';
+  out.msg_logins_hidden = [field('of-msg-logins').hidden];
+  const before = requests.length;
+  modalButton('Send').click(); // pressed twice, sent once
+  out.msg_everyone = await send(before);
+  out.msg_closed = !modal();
+  await openForm();
+  field('of-msg-text').value = 'Kim only';
+  await flip(field('of-msg-all'));
+  out.msg_logins_hidden.push(field('of-msg-logins').hidden);
+  out.msg_none_picked = await send();
+  modal().querySelector('#of-msg-logins input').checked = true;
+  field('of-msg-keep').value = 'day';
+  out.msg_picked = await send();
+  await click(d.querySelector('[data-act="tv-messages"]'));
+  await wait(40);
+  const row = modal().querySelector('[data-message="7"]');
+  out.msg_list = { text: row.querySelector('.row-name').textContent, bold: Boolean(row.querySelector('b')),
+    subs: Array.from(row.querySelectorAll('.row-sub')).map((s) => s.textContent) };
+  await click(row.querySelector('[data-msg-delete]'));
+  const asked = Array.from(d.querySelectorAll('.modal')).pop();
+  out.msg_delete_asks = asked.querySelector('.modal-head h2').textContent.trim();
+  MESSAGES = [];
+  mark = requests.length;
+  await click(Array.from(asked.querySelectorAll('.modal-foot .btn')).find((b) => b.textContent.trim() === 'Delete'));
+  await wait(40);
+  out.msg_deleted = since(mark).filter((r) => r.startsWith('DELETE'));
+  out.msg_list_after = modal().querySelector('.modal-body').textContent.trim();
+  await click(modalButton('Close'));
+}
 
 /* The live refresh swaps only what moves, and waits while a dialog is open. */
 mark = requests.length;

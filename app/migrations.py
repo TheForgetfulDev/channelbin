@@ -6619,6 +6619,30 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m208_player_messages(conn, cur):
+    """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
+    read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
+    EXISTS, so the step re-runs from the top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_messages (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            sent_at DATETIME NOT NULL,
+            expires_at DATETIME
+        )""")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_message_tvs (
+            message_id INTEGER NOT NULL,
+            device_id INTEGER NOT NULL,
+            read_at DATETIME,
+            PRIMARY KEY (message_id, device_id),
+            FOREIGN KEY(message_id) REFERENCES player_messages (id),
+            FOREIGN KEY(device_id) REFERENCES player_devices (id)
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_player_message_tvs_device_id ON player_message_tvs (device_id)')
+    conn.commit()
+
+
 def _m207_still_watching(conn, cur):
     """output_feed_logins.ask_after_minutes: how long a ChannelBin TV plays before it is asked "Are
     you still watching?", 4 hours for every login there is (dev/changelog/2323). Re-runnable from the
@@ -7639,6 +7663,8 @@ SCHEMA_MIGRATIONS = [
           'and what its TVs may do about a channel with something wrong', _m206_guest_logins),
     (207, 'output_feed_logins.ask_after_minutes: how long a ChannelBin TV plays before it is asked '
           '"Are you still watching?"', _m207_still_watching),
+    (208, 'player_messages + player_message_tvs: messages sent to ChannelBin TVs, and which TVs have '
+          'read each', _m208_player_messages),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
