@@ -32,7 +32,7 @@ from app.database import (  # noqa: E402
     Recording, RecordingEvent, RecordingProfile, RECORDING_CREATED, RECORDING_SOURCE_BULK,
     RECORDING_SOURCE_UNKNOWN, RECORDING_SOURCES, recording_source,
 )
-from app.routes import recordings as rec_routes  # noqa: E402
+from app import record_plan  # noqa: E402
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _TEMPLATES = os.path.join(_REPO_ROOT, 'templates')
@@ -46,7 +46,7 @@ class CreatedEventTests(unittest.TestCase):
         self.t = make_test_app(csrf=False)
         self.addCleanup(self.t.cleanup)
         for name in ('schedule_recording', 'unschedule_recording'):
-            patcher = mock.patch(f'app.routes.recordings.{name}')
+            patcher = mock.patch(f'app.record_plan.{name}')
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -88,7 +88,7 @@ class CreatedEventTests(unittest.TestCase):
 
     def _create(self, **kw):
         now = datetime.utcnow()
-        return rec_routes._create_scheduled_recording(
+        return record_plan._create_scheduled_recording(
             load_config(), name='direct', url='http://example.test/live/1',
             start_utc=now + timedelta(hours=1), stop_utc=now + timedelta(hours=2),
             channel_id=None, group_id=None, profile_id=None, **kw)

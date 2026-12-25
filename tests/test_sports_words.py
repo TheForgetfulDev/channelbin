@@ -135,7 +135,7 @@ class MotorsportPageTests(_PageCase):
         db.session.add(SportsEvent(tsdb_id=8399, league_id=self.league.id, name='Ironvale 300', start_at=soon,
                                    local_date=soon.date()))
         db.session.commit()
-        with patch('app.routes.recordings.schedule_recording'):
+        with patch('app.record_plan.schedule_recording'):
             rid = auto_rules.create_rule(auto_rules.read_rule_values(
                 {'name': 'Pretend races', 'search': 'grain=airings&q=zzz', 'sports_league_id': self.league.id}))
             auto_rules.evaluate_now(rid)

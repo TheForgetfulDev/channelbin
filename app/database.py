@@ -1298,7 +1298,7 @@ class Recording(db.Model):
     # the recorded fact that the name is the template's, so a typed name is never rewritten.
     sports_name_template = db.Column(db.Text)
     # TheSportsDB's event id when a league page's Record made this recording, set by
-    # routes/recordings.py::new_recording_json only after sports_view.record_mark() or event_record_check() says
+    # record_plan.py::game_mark() only after sports_view.record_mark() or event_record_check() says
     # the listing or event pick is that game's (app/sports_times.py, dev/changelog/1630). Set
     # whether or not the person edited the times: it records where the recording came from, not
     # whose times it holds. NULL for every other recording.

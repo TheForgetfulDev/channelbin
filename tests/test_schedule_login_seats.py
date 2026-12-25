@@ -1,5 +1,5 @@
 """The schedule-time connection checks count seats per login, the way record start does
-(app/routes/recordings.py::_WindowSeats; dev/docs/BUGS.md 2026-11-16 @ 09:40:06 PM).
+(app/record_plan.py::_WindowSeats; dev/docs/BUGS.md 2026-11-16 @ 09:40:06 PM).
 
   - two accounts holding one single-seat login: a recording on one warns the other;
   - an account listing two logins has both their seats, whatever its max_connections says;
@@ -26,14 +26,14 @@ from tests.support.clock import tomorrow_local_noon  # noqa: E402
 from app import account_links, admission, auto_rules, db  # noqa: E402
 from app.database import (AccountLogin, Recording, REC_STATUS_SCHEDULED,  # noqa: E402
                           RuleMatch)
-from app.routes import recordings as rec_routes  # noqa: E402
+from app import record_plan  # noqa: E402
 
 
 class _Case(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        patch('app.routes.recordings.schedule_recording').start()
+        patch('app.record_plan.schedule_recording').start()
         self.addCleanup(patch.stopall)
         self.start = tomorrow_local_noon()
         self.stop = self.start + timedelta(hours=1)
@@ -69,7 +69,7 @@ class _Case(unittest.TestCase):
 
     def warning(self, channel):
         db.session.expire_all()
-        return rec_routes._check_account_connection_limit(
+        return record_plan._check_account_connection_limit(
             channel.account_id, channel.id, self.start, self.stop)
 
 
@@ -112,7 +112,7 @@ class SharedLoginTests(_Case):
         member = self.channel(self.two, 'Member')
         self.busy(self.channel(self.one, 'Busy here'))
         db.session.expire_all()
-        committed = rec_routes._members_committed_in_window([member], self.start, self.stop)
+        committed = record_plan._members_committed_in_window([member], self.start, self.stop)
         self.assertEqual(committed, {member.id})
 
     def test_no_logins_answers_as_before(self):

@@ -40,7 +40,7 @@ class _Case(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        patch('app.routes.recordings.schedule_recording').start()
+        patch('app.record_plan.schedule_recording').start()
         self.addCleanup(patch.stopall)
         self.one = seed.make_account(name='Account One')
         self.two = seed.make_account(name='Account Two')
@@ -146,9 +146,9 @@ class FullAccountTests(_Case):
         other = self.channel('Sports One', self.two, health_score=60)
         self.listing(first)
         self.listing(other)
-        from app.routes import recordings as rec_routes
-        with patch.object(rec_routes, '_plan_bulk_schedule',
-                          wraps=rec_routes._plan_bulk_schedule) as planner:
+        from app import record_plan
+        with patch.object(record_plan, '_plan_bulk_schedule',
+                          wraps=record_plan._plan_bulk_schedule) as planner:
             rid, _out = self.run_rule()
         self.assertEqual(planner.call_count, 1)
         rec, row, _ev = self.only(rid)
@@ -217,9 +217,9 @@ class FullAccountTests(_Case):
             self.listing(self.channel(f'Copy {n}', self.two, health_score=50))
         self.busy(self.one)
         self.busy(self.two, 'Busy B')
-        from app.routes import recordings as rec_routes
-        with patch.object(rec_routes, '_plan_bulk_schedule',
-                          wraps=rec_routes._plan_bulk_schedule) as planner:
+        from app import record_plan
+        with patch.object(record_plan, '_plan_bulk_schedule',
+                          wraps=record_plan._plan_bulk_schedule) as planner:
             rid, _out = self.run_rule()
         self.assertEqual(planner.call_count, auto_rules.MAX_SEAT_TRIES)
         _rec, row, _ev = self.only(rid)

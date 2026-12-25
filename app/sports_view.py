@@ -2233,7 +2233,7 @@ def record_offer(event_id, cfg=None) -> tuple:
     from . import auto_rules as ar
     from .accounts import default_profile_for
     from .database import Channel
-    from .routes.recordings import BULK_SKIP, _plan_event_schedule
+    from .record_plan import BULK_SKIP, _plan_event_schedule
     cfg = cfg or load_config()
     now = datetime.utcnow()
     tz, h24 = get_display_tz(), is_24h()
@@ -2391,7 +2391,7 @@ def channel_now(event_id, cfg=None) -> tuple:
         guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
         record['why'] = pick_why(pick.why, one, guide_end, now, tz, pick.said)
     elif pick.kind == ar.PICK_EVENT:
-        from .routes.recordings import BULK_SKIP, _plan_event_schedule
+        from .record_plan import BULK_SKIP, _plan_event_schedule
         ep = pick.event
         plan = _plan_event_schedule(ep.named.channel_id, pick.game.title, ep.start, ep.stop, 'default', cfg)
         if plan['verdict'] == BULK_SKIP or not plan.get('_create'):

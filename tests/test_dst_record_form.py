@@ -86,8 +86,8 @@ class _FormCase(unittest.TestCase):
         self.t.cleanup()
 
     def _post(self, path, data):
-        with mock.patch('app.routes.recordings.schedule_recording'), \
-                mock.patch('app.routes.recordings.unschedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'), \
+                mock.patch('app.record_plan.unschedule_recording'):
             return self.t.client.post(path, data=data)
 
 

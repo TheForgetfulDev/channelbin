@@ -58,7 +58,7 @@ class RequestTests(unittest.TestCase):
     def test_a_superscript_id_on_a_new_recording_is_ignored_not_a_500(self):
         start = datetime.utcnow() + timedelta(hours=2)
         stop = start + timedelta(hours=1)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             resp = self.t.client.post('/recordings/new-json', data={
                 'name': 'superscript', 'url': 'http://example.test/live/1',
                 'channel_id': SUPERSCRIPT_TWO, 'group_id': SUPERSCRIPT_TWO,

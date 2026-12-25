@@ -293,7 +293,7 @@ class CreatePathTests(unittest.TestCase):
 
     def _create(self, name, template):
         start = datetime.utcnow() + timedelta(days=2)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.t.client.post('/recordings/new-json', data={
                 'name': name, 'url': 'http://example.test/live/1',
                 'start_time': start.strftime('%Y-%m-%dT%H:%M'),
@@ -320,7 +320,7 @@ class CreatePathTests(unittest.TestCase):
         rec = self._create('PFL Football', PLEX + ' - PFL Football')
         rid, url, start, stop = rec.id, rec.url, rec.start_time, rec.stop_time
         from app.routes.recordings import _apply_edit_and_reschedule
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             _apply_edit_and_reschedule(rid, 'My own name', url, start, stop)
         db.session.remove()
         self.assertIsNone(db.session.get(Recording, rid).sports_name_template)
@@ -361,7 +361,7 @@ class ServerNamingTests(unittest.TestCase):
         self.assertEqual((d['name'], d['name_template']), ('PFL Football', '{sports:league} - PFL Football'))
 
     def test_a_bulk_schedule_keeps_the_template(self):
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.t.client.post('/api/recordings/bulk-schedule',
                                    json={'items': [{'epg_id': self.entry.id}], 'profile': self.prof.id})
         self.assertEqual(len(r.get_json()['created']), 1, r.get_json())
@@ -373,7 +373,7 @@ class ServerNamingTests(unittest.TestCase):
         """Never an empty name, which would stay empty for good if no game is matched."""
         self.prof.filename_template = PLEX
         db.session.commit()
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             self.t.client.post('/api/recordings/bulk-schedule',
                                json={'items': [{'epg_id': self.entry.id}], 'profile': self.prof.id})
         db.session.remove()
@@ -392,7 +392,7 @@ class ServerNamingTests(unittest.TestCase):
         start, stop = (self.entry.start_time.strftime('%Y-%m-%dT%H:%M'),
                        self.entry.stop_time.strftime('%Y-%m-%dT%H:%M'))
         for name in ('PFL Football', 'Typed by hand'):
-            with mock.patch('app.routes.recordings.schedule_recording'):
+            with mock.patch('app.record_plan.schedule_recording'):
                 body = self.t.client.post('/recordings/new-json', data={
                     'name': name, 'url': 'http://example.test/live/1',
                     'start_time': start, 'stop_time': stop,

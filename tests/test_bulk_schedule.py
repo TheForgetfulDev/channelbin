@@ -41,7 +41,7 @@ class _BulkCase(unittest.TestCase):
 
     def _post(self, path, items, profile='default'):
         body = {'items': items, 'profile': profile}
-        with mock.patch('app.routes.recordings.schedule_recording') as sched:
+        with mock.patch('app.record_plan.schedule_recording') as sched:
             resp = self.t.client.post(f'/api/recordings/{path}', json=body)
         self.sched = sched
         return resp

@@ -254,13 +254,13 @@ class GroupRecordingTests(_Regional):
     def test_the_create_path_records_the_listing_it_was_made_from(self):
         from app.config import load_config
         from app.database import EPGEntry
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         elsewhere, here = self.channel(100), self.channel(50)
         group = make_group('CBS Stations', members=[elsewhere, here])
         self.shows(self.event, here)
         entry = EPGEntry.query.filter_by(provider_channel_id=here.provider_channel_id).one()
-        with mock.patch('app.routes.recordings.schedule_recording'):
-            rec = rec_routes._create_scheduled_recording(
+        with mock.patch('app.record_plan.schedule_recording'):
+            rec = record_plan._create_scheduled_recording(
                 load_config(), name='game', url='http://example.test/live/1', start_utc=self.now + timedelta(hours=1),
                 stop_utc=self.now + timedelta(hours=4), channel_id=elsewhere.id, group_id=group.id, profile_id=None,
                 entry=entry)
@@ -269,16 +269,16 @@ class GroupRecordingTests(_Regional):
 
 class ScheduledStampTests(_Regional):
     """The member a scheduled group recording names before it starts
-    (routes/recordings.py::_resolve_group_member) is one showing its game, the answer record
+    (record_plan.py::_resolve_group_member) is one showing its game, the answer record
     start gives (dev/docs/BUGS.md 2026-11-26, dev/changelog/1758)."""
 
     def stamp(self, group, supplied, listing):
         from app.database import EPGEntry
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         entry = EPGEntry.query.filter_by(provider_channel_id=listing.provider_channel_id).one() if listing is not None else None
-        return rec_routes._resolve_group_member(
+        return record_plan._resolve_group_member(
             group, supplied.id, self.now + timedelta(hours=1), self.now + timedelta(hours=4), 3,
-            listing=rec_routes._listing_of(entry) if entry is not None else None)
+            listing=record_plan._listing_of(entry) if entry is not None else None)
 
     def test_a_supplied_member_showing_another_game_gives_way_to_one_showing_this_one(self):
         elsewhere, here = self.channel(100, 'Green Bay'), self.channel(50, 'San Diego')
@@ -337,7 +337,7 @@ class ScheduledStampTests(_Regional):
         self.assertEqual(self.stamp(group, other, None), (other.id, None))
 
     def test_an_edit_asks_about_the_recording_s_own_listing(self):
-        from app.routes import recordings as rec_routes
+        from app import record_plan
         elsewhere, here = self.channel(100), self.channel(50)
         group = make_group('CBS Stations', members=[elsewhere, here])
         self.shows(self.other, elsewhere)
@@ -347,9 +347,9 @@ class ScheduledStampTests(_Regional):
                              stop_time=self.now + timedelta(hours=4), program_start_time=self.start,
                              program_title=TITLE, source_provider_channel_id=_pc_of(here))
         db.session.commit()
-        resolved, _reason = rec_routes._resolve_group_member(
+        resolved, _reason = record_plan._resolve_group_member(
             group, rec.channel_id, rec.start_time, rec.stop_time, 3, exclude_recording_id=rec.id,
-            listing=rec_routes._listing_of(rec))
+            listing=record_plan._listing_of(rec))
         self.assertEqual(resolved, here.id)
 
     def test_the_record_dialog_s_create_stamps_the_member_showing_the_game(self):
@@ -361,7 +361,7 @@ class ScheduledStampTests(_Regional):
         self.shows(self.event, here)
         entry = EPGEntry.query.filter_by(provider_channel_id=here.provider_channel_id).one()
         start, stop = self.now + timedelta(hours=1), self.now + timedelta(hours=4)
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             resp = self.t.client.post('/recordings/new-json', data={
                 'name': 'game', 'url': 'http://example.test/live/1', 'channel_id': elsewhere.id,
                 'group_id': group.id, 'source_epg_id': entry.id, 'force': '1',

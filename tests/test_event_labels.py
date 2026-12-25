@@ -139,8 +139,8 @@ class EventDetailWordingTests(unittest.TestCase):
         self.assertIn('ffmpeg exited 255', self._detail('PROCESS_EXITED'))
 
     def test_a_late_created_recording_does_not_name_a_column(self):
-        from app.routes import recordings as rroutes
-        with open(rroutes.__file__) as f:
+        from app import record_plan
+        with open(record_plan.__file__) as f:
             src = f.read()
         self.assertNotIn('start_time set to now', src)
 

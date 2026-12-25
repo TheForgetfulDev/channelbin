@@ -185,7 +185,7 @@ class BulkPlannerNamesWithTheChosenProfileTests(_Case):
         ch = seed.make_channel(acct, name='Chan', default_profile_id=default.id)
         entry = seed.make_epg_entry(ch, title='Show', offset_minutes=60)
         db.session.commit()
-        with mock.patch('app.routes.recordings.schedule_recording'):
+        with mock.patch('app.record_plan.schedule_recording'):
             r = self.client.post('/api/recordings/bulk-schedule', json={
                 'items': [{'epg_id': entry.id}], 'profile': picked.id})
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))

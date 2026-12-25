@@ -47,8 +47,8 @@ class ScheduledWindowRebaselineTests(unittest.TestCase):
         this app has no running scheduler, and the defect is in the DB write, which
         _apply_edit_and_reschedule deliberately commits before any job side effect."""
         rec = db.session.get(Recording, rid)
-        with patch('app.routes.recordings.schedule_recording'), \
-             patch('app.routes.recordings.unschedule_recording'):
+        with patch('app.record_plan.schedule_recording'), \
+             patch('app.record_plan.unschedule_recording'):
             _apply_edit_and_reschedule(rid, rec.name, rec.url, start, stop)
         db.session.expire_all()
         return db.session.get(Recording, rid)

@@ -613,7 +613,7 @@ def _start_from_now(wanted, current, now):
     """The start to give a SCHEDULED recording whose game's window starts at `wanted`: never a time
     already passed, and a start that has itself passed stays where it is. A recording whose start
     is held for a connection is still SCHEDULED past its start; moved to `now` it would be moved
-    again on every pass, each move ending its wait (routes/recordings._rearm_replanned) and taking
+    again on every pass, each move ending its wait (record_plan._rearm_replanned) and taking
     its place among the waiters, who are ordered on start_time (recorder._earlier_waiter_for_slot).
     dev/docs/BUGS.md 2026-11-23 @ 11:12:32 PM."""
     if wanted >= now:
@@ -794,7 +794,7 @@ def _why(game, run, raw, listing) -> str:
 def _collision(rec_id, start, stop, exclude) -> str:
     """The sentence naming a full account the window `rec_id`'s channel would hold runs into, or ''.
     The start's own seat rules decide who records (dev/changelog/1611)."""
-    from .routes.recordings import _pending_recording_warnings
+    from .record_plan import _pending_recording_warnings
     rec = db.session.get(Recording, rec_id)
     if rec is None:
         return ''
@@ -1201,7 +1201,7 @@ def _second_name(name: str) -> str:
 
 def _add_second(primary_id, window, pad, game, run, raw) -> bool:
     """Schedule the second recording, at TheSportsDB's time, through the one create path."""
-    from .routes.recordings import _create_scheduled_recording
+    from .record_plan import _create_scheduled_recording
     primary = db.session.get(Recording, primary_id)
     if primary is None or primary.status != REC_STATUS_SCHEDULED:
         db.session.rollback()
@@ -1369,20 +1369,20 @@ def _rearm_stop(rec_id, stop):
 
 
 def _rearm(rec_id, start, stop, start_moved, run):
-    """After a move committed: the re-plan tail a person's edit runs (routes/recordings.py). Its
+    """After a move committed: the re-plan tail a person's edit runs (record_plan.py). Its
     old jobs come off first, so two failed tries leave nothing armed: the next pass finds that
     through _unarmed() and arms it again (_arm_unarmed)."""
     from flask import current_app
-    from .routes import recordings as rec_routes
+    from . import record_plan
     run.armed.add(rec_id)
     try:
-        rec_routes._rearm_replanned(rec_id, start, stop, start_moved)
+        record_plan._rearm_replanned(rec_id, start, stop, start_moved)
         return
     except Exception:
         log.exception('Recording %d: moved to its game\'s time, but its start could not be re-armed; '
                       'trying once more', rec_id)
     try:
-        rec_routes.schedule_recording(current_app._get_current_object(), rec_id, start, stop)
+        record_plan.schedule_recording(current_app._get_current_object(), rec_id, start, stop)
         return
     except Exception:
         log.exception('Recording %d: its start could not be armed', rec_id)

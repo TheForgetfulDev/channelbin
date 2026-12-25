@@ -1684,20 +1684,20 @@ def _schedule(rule_id, revision, program, row, settings, run, judge, event=None)
     ledger row's snapshot or None, a sentence for last_problems or ''), or _CHANGED when the
     rule moved underneath it. `event` is an auto_rules_sports.EventPick for a game read from an
     event channel's name, which has no listing to plan from (DESIGN-sports-data.md 10)."""
-    from .routes import recordings as rec_routes
+    from . import record_plan
     lead = program.lead
     when = judge._when(lead.start)
     # `used` is the showing the recording is made from: the lead, unless its account has no
     # connection in the window and another channel with the same listing does (seat_choice).
     used, choice = lead, None
     if event is not None:
-        plan = rec_routes._plan_event_schedule(lead.channel_id, lead.title, lead.start, lead.stop,
-                                               settings.profile_choice(rule_id), run.cfg)
+        plan = record_plan._plan_event_schedule(lead.channel_id, lead.title, lead.start, lead.stop,
+                                                settings.profile_choice(rule_id), run.cfg)
     else:
         choice = seat_choice(program, settings.profile_choice(rule_id), run.cfg)
         used, plan = choice.showing, choice.plan
     args = plan.get('_create')
-    if plan['verdict'] == rec_routes.BULK_SKIP or args is None:
+    if plan['verdict'] == record_plan.BULK_SKIP or args is None:
         message = f'"{lead.title}" on {when} could not be placed: {plan.get("reason")}'
         log.warning('Auto-record rule #%d: %s - judged again next run', rule_id, message)
         return None, message
@@ -1788,7 +1788,7 @@ def _schedule(rule_id, revision, program, row, settings, run, judge, event=None)
         return True
 
     try:
-        rec = rec_routes._create_scheduled_recording(run.cfg, **args, link=link)
+        rec = record_plan._create_scheduled_recording(run.cfg, **args, link=link)
     except Exception as exc:
         db.session.rollback()
         committed = holder.get('recording_id') is not None and db.session.query(
@@ -1912,11 +1912,11 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
 
     One planner pass for a lead with a seat. The planner reads only (dev/changelog/1157)."""
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD
-    from .routes import recordings as rec_routes
+    from . import record_plan
     from .seat_moves import move_allowed
 
     def plan_of(s):
-        return rec_routes._plan_bulk_schedule(
+        return record_plan._plan_bulk_schedule(
             [(s.entry_id, s.group_id)], profile_choice, cfg, skip_overlapped=False,
             rows={s.entry_id: s.channel_id} if s.stand_in else None)[0]
 
@@ -1944,7 +1944,7 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
     for s in candidates[:MAX_SEAT_TRIES - 1]:
         alt = plan_of(s)
         args = alt.get('_create')
-        if alt['verdict'] == rec_routes.BULK_SKIP or args is None:
+        if alt['verdict'] == record_plan.BULK_SKIP or args is None:
             refused.append((s, alt.get('reason') or 'It could not be planned.'))
         elif not _listing_is(args.get('entry'), s):
             refused.append((s, 'The guide changed while it was being checked.'))
@@ -2566,11 +2566,11 @@ def _rearm(rule_id, holder) -> str:
     any job already there). '' when that worked; otherwise the sentence the recording's event,
     the row's detail and last_problems all carry (§4.3)."""
     from flask import current_app
-    from .routes import recordings as rec_routes
+    from . import record_plan
     rid = holder['recording_id']
     try:
-        rec_routes.schedule_recording(current_app._get_current_object(), rid,
-                                      holder['start'], holder['stop'])
+        record_plan.schedule_recording(current_app._get_current_object(), rid,
+                                       holder['start'], holder['stop'])
         return ''
     except Exception:
         log.exception('Auto-record rule #%d: recording #%d start could not be armed', rule_id, rid)
@@ -3076,16 +3076,16 @@ def _rendered_name(showing, profile, run):
 
 def _rearm_moved(rule_id, done) -> str:
     """After a move committed: the re-plan tail a user edit runs too
-    (routes/recordings.py::_rearm_replanned) - the old window's jobs come off, the new ones
+    (record_plan._rearm_replanned) - the old window's jobs come off, the new ones
     go on, and a capture wait from the old plan ends (dev/changelog/1141). '' when that
     worked, else the sentence for last_problems. The old jobs come off FIRST, so a re-arm that
     fails leaves nothing armed at the slot the program left - which is what the "could not
     be armed" sentence says."""
     from .recorder import end_capture_wait
-    from .routes import recordings as rec_routes
+    from . import record_plan
     rid = done['recording_id']
     try:
-        rec_routes._rearm_replanned(rid, done['start'], done['stop'], done['start_moved'])
+        record_plan._rearm_replanned(rid, done['start'], done['stop'], done['start_moved'])
         return ''
     except Exception:
         log.exception('Auto-record rule #%d: recording #%d moved, but its jobs could not be '

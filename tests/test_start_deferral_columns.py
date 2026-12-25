@@ -233,8 +233,8 @@ class ClearTests(_Case):
         r = self._wait_on_slot(rid)
         new_start = datetime.utcnow() + timedelta(hours=1)
         with self.t.app.test_request_context(), \
-             mock.patch('app.routes.recordings.unschedule_recording'), \
-             mock.patch('app.routes.recordings.schedule_recording'):
+             mock.patch('app.record_plan.unschedule_recording'), \
+             mock.patch('app.record_plan.schedule_recording'):
             _apply_edit_and_reschedule(rid, r.name, r.url, new_start,
                                        new_start + timedelta(hours=1))
         self._assert_cleared(rid)
@@ -247,8 +247,8 @@ class ClearTests(_Case):
         r = self._wait_on_slot(rid)
         since = r.start_deferred_since
         with self.t.app.test_request_context(), \
-             mock.patch('app.routes.recordings.unschedule_recording'), \
-             mock.patch('app.routes.recordings.schedule_recording'):
+             mock.patch('app.record_plan.unschedule_recording'), \
+             mock.patch('app.record_plan.schedule_recording'):
             _apply_edit_and_reschedule(rid, 'renamed', r.url, r.start_time, r.stop_time)
         self.assertEqual(self._row(rid).start_deferred_since, since)
 

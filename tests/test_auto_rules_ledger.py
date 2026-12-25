@@ -18,8 +18,8 @@ Repeats and Ledger bullets of §11; built in dev/changelog/1186).
     and its alert, the limit's counted picks, and an unchanged verdict writing nothing.
   - EditTests, DeleteTests, ProfileDeleteTests, PauseResumeTests (§8).
 
-Every test builds on make_test_app() and patches app.routes.recordings.schedule_recording, so
-no scheduler job is ever armed, and the two unschedule_recording bindings, so a delete's
+Every test builds on make_test_app() and patches app.record_plan.schedule_recording, so
+no scheduler job is ever armed, and the unschedule_recording bindings, so a delete's
 unscheduling can be asserted. No network, no ffmpeg.
 
     python3 -m unittest tests.test_auto_rules_ledger
@@ -95,11 +95,13 @@ class _LedgerCase(unittest.TestCase):
 
     def setUp(self):
         self.t = make_test_app(csrf=False)
-        self.armed = patch('app.routes.recordings.schedule_recording').start()
+        self.armed = patch('app.record_plan.schedule_recording').start()
         # delete_rule() imports unschedule_recording at call time; the cancel routes hold
         # their own module-level binding.
         self.unscheduled = patch('app.scheduler.unschedule_recording').start()
         self.unscheduled_by_cancel = patch('app.routes.recordings.unschedule_recording').start()
+        # A move's re-arm goes through the planner module's binding: one mock stands for both.
+        patch('app.record_plan.unschedule_recording', self.unscheduled_by_cancel).start()
         self.addCleanup(patch.stopall)
         self.acc = seed.make_account()
         self._next_stream = 100
