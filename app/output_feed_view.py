@@ -13,13 +13,14 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlsplit
 
 from flask import current_app, url_for
 
 from . import connection_limits as connlim
-from . import output_feed, pip_channels, pip_engine, player_api, player_app, proxy_trust, public_listener
+from . import output_feed, pip_channels, pip_engine, player_api, player_app, player_messages, proxy_trust, public_listener
 from . import db
 from .channel_avoids import SET_KEEP_OPTIONS
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
@@ -1534,6 +1535,9 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     accounts, sports, window, described = facts.accounts, facts.sports, facts.window, facts.described
     pip_rows = facts.pip_rows
     tv_app = player_app.current()
+    tvs = player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24,
+                                  newest=tv_app)
+    tvs_on = Counter(tv['login_id'] for tv in tvs)
     from .output_arrangement_view import channel_counts
     where = address(cfg, host_url)
     max_viewers = int(fcfg.get('max_viewers') or 1)
@@ -1567,8 +1571,15 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'tv_logins': [{'id': login['id'], 'name': player_api.login_words(login['name'], login['username'])}
                       for login in logins],
         'tv_name_max': player_api.NAME_MAX,
-        'tvs': player_api.devices_view(output_feed.live_sessions() if state == STATE_ON else [], now, tz, h24,
-                                       newest=tv_app),
+        'tvs': tvs,
+        # The Messages row: the newest one, and what its form offers (app/player_messages.py). Only
+        # a login that is on and has a TV can be sent one.
+        'tv_message': next(iter(player_messages.history(now, tz, h24, limit=1)), None),
+        'tv_message_form': {
+            'max': player_messages.TEXT_MAX,
+            'keeps': [{'code': code, 'label': label} for code, (label, _lasts) in player_messages.KEEPS.items()],
+            'logins': [{'id': login['id'], 'name': player_api.login_words(login['name'], login['username']),
+                        'tvs': tvs_on[login['id']]} for login in logins if login['on'] and tvs_on[login['id']]]},
         'tv_app': {'version': tv_app.version,
                    'uploaded': format_local(tv_app.uploaded_at, 'date', tz=tz, h24=h24)} if tv_app else None,
         'login_password': output_feed.generated_password(),
@@ -1595,6 +1606,11 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),
     }
+
+
+def messages_view(limit=None) -> list:
+    """player_messages.history() on the display clock."""
+    return player_messages.history(datetime.utcnow(), get_display_tz(), is_24h(), limit)
 
 
 def head_context(cfg: dict, listed: int) -> dict:

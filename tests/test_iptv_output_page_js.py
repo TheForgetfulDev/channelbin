@@ -16,8 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.output_feed import FeedCase  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
-from app import db  # noqa: E402
-from app.database import OutputFeedLogin  # noqa: E402
+from app import db, player_messages  # noqa: E402
+from app.database import OutputFeedLogin, PlayerDevice  # noqa: E402
+from tests.support.output_feed import both_on  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'iptv_output_page.mjs')
@@ -32,6 +33,7 @@ LAN = 'http://192.168.1.40:5000'
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
 class IptvOutputScriptTests(FeedCase):
     PASSWORD = STORED
+    FEED = both_on()
 
     def setUp(self):
         # One render and one harness run for the whole class; the rig builds its app per test.
@@ -45,6 +47,12 @@ class IptvOutputScriptTests(FeedCase):
         db.session.add(OutputFeedLogin(name='Kim', username='kim', password='couch42',
                                        lineup=json.dumps([self.alpha_feed])))
         db.session.commit()
+        # One ChannelBin TV on Kim's login, sent one message (dev/changelog/2325).
+        kim = OutputFeedLogin.query.filter_by(username='kim').one()
+        tv = PlayerDevice(name='Den', token_hash='0' * 64, login_id=kim.id, app_version='0.12.0')
+        db.session.add(tv)
+        db.session.commit()
+        player_messages.send('Back soon', None, 'read', set())
         # Opened on a LAN address, so ChannelBin's address being unset is the hideable notice
         # rather than the localhost warning.
         html = self.client.get('/iptv-output', base_url=LAN).get_data(as_text=True)
@@ -149,6 +157,25 @@ class IptvOutputScriptTests(FeedCase):
     def test_the_wait_before_a_tv_is_asked_is_hours_on_the_form_and_minutes_sent(self):
         """dev/changelog/2323."""
         self.assertEqual(self.obs['login_post']['body']['ask_after_minutes'], 90)
+
+    def test_a_message_goes_to_everyone_or_to_the_logins_ticked(self):
+        url = '/api/iptv-output/messages'
+        self.assertEqual((self.obs['msg_empty'], self.obs['msg_none_picked']), ([], []))
+        self.assertEqual(self.obs['msg_everyone'],
+                         [{'path': url, 'body': {'text': 'Back at 9', 'login_ids': None, 'keep': 'now'}}])
+        self.assertTrue(self.obs['msg_closed'])
+        self.assertEqual(self.obs['msg_logins_hidden'], [True, False])
+        self.assertEqual(self.obs['msg_picked'],
+                         [{'path': url, 'body': {'text': 'Kim only', 'keep': 'day',
+                                                 'login_ids': [self.obs['login_ids']['kim']]}}])
+
+    def test_the_messages_list_names_each_tv_and_deletes_after_asking(self):
+        self.assertEqual(self.obs['msg_list'], {
+            'text': 'Back <b>soon</b>', 'bold': False,
+            'subs': ['Sent 8:10 PM · Shown until it is read', 'Den (Kim): read 8:14 PM', 'Attic (Kim): not read yet']})
+        self.assertEqual(self.obs['msg_delete_asks'], 'Delete this message?')
+        self.assertEqual(self.obs['msg_deleted'], ['DELETE /api/iptv-output/messages/7'])
+        self.assertEqual(self.obs['msg_list_after'], 'No message has been sent.')
 
     def test_the_live_refresh_waits_for_an_open_dialog(self):
         self.assertEqual(self.obs['live_ms'], [15000])

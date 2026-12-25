@@ -4493,6 +4493,12 @@ th.gd-c-part { text-align: center; }
 .of-held { width: auto; max-width: 100%; }
 .of-login label { display: block; margin-top: 12px; }
 .of-login .card-note { margin-top: 12px; }
+.band-row .row-name.of-msg-text { white-space: pre-line; overflow-wrap: anywhere; }
+/* Its two buttons go under its words: beside them they leave no width, in the side column as on a phone. */
+#of-tv-messages { grid-template-areas: "lead main" "lead acts"; grid-template-columns: 26px minmax(0, 1fr); row-gap: 8px; }
+#of-tv-messages > .row-lead { grid-area: lead; }
+#of-tv-messages > .row-main { grid-area: main; }
+#of-tv-messages > .row-acts { grid-area: acts; justify-self: start; }
 /* A login's Choose channels and Choose accounts dialogs (static/js/iptv-output.js, dev/changelog/1764,
    1765): the channel list scrolls inside the dialog, so the search and the buttons above it stay in view. */
 .of-lu-pick, .of-la-pick { margin-top: 10px; }
@@ -5139,10 +5145,11 @@ a.al-t:hover { color: var(--accent-hover); }
   .band-row .row-note { margin-top: 4px; }
   /* An alert's row gives its title the card's whole width: the chip and the menu on a line
      above it, and no two-line clamp, since the title is the alert. */
-  .band-row.al-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lead acts" "main main"; row-gap: 4px; }
-  .band-row.al-row > .row-acts { grid-area: acts; }
+  .band-row.al-row, .band-row.of-msg-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "lead acts" "main main"; row-gap: 4px; }
+  .band-row.al-row > .row-acts, .band-row.of-msg-row > .row-acts { grid-area: acts; }
   .band-row.al-row > .row-lead { padding-top: 6px; }
   .band-row.al-row .row-name, .band-row.ig-row .row-name { display: block; -webkit-line-clamp: unset; }
+  .band-row .row-name.of-msg-text { display: block; -webkit-line-clamp: unset; }
   .band-row.al-row .row-sub { white-space: normal; }
   /* A big number's links run under its icon on a phone, one to a line, each tall enough to
      tap without covering the other. */

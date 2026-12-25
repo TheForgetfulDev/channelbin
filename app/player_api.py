@@ -39,7 +39,7 @@ from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import output_feed, play_moves, player_recordings
+from . import output_feed, play_moves, player_messages, player_recordings
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 from .tz_utils import to_naive_utc
@@ -51,7 +51,8 @@ log = logging.getLogger(__name__)
 API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
-                'app_update', 'facts', 'record', 'recordings', 'still_watching')
+                'app_update', 'facts', 'record', 'recordings', 'still_watching',
+                'messages')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -503,6 +504,7 @@ def remove(device_id: int) -> Optional[tuple]:
         if row is None:
             return None
         name = row.name
+        player_messages.forget_devices([device_id])
         db.session.delete(row)
         db.session.commit()
         return name
@@ -523,6 +525,7 @@ def forget_login(login_id: int) -> list:
     from . import db
     from .database import PlayerDevice
     rows = PlayerDevice.query.filter_by(login_id=login_id).all()
+    player_messages.forget_devices([row.id for row in rows])
     for row in rows:
         db.session.delete(row)
     return [row.id for row in rows]
@@ -957,6 +960,22 @@ def catalog_may_have_changed() -> None:
     _tell(None, _NUDGE)
 
 
+def messages_changed(device_ids) -> None:
+    """A message was sent to these TVs, or taken off them (app/player_messages.py): their open
+    streams read their versions again within EVENT_SETTLE_SECONDS."""
+    for device_id in device_ids:
+        _tell(device_id, _NUDGE)
+
+
+def tvs_on_now() -> set:
+    """The ids of the TVs with ChannelBin TV open: listening, playing, or watching a recording."""
+    with _events_lock:
+        on = {device_id for device_id, queues in _listeners.items() if queues}
+    on.update(s.device_id for s in output_feed.live_sessions() if s.device_id is not None)
+    on.update(w['device_id'] for w in player_recordings.watching())
+    return on
+
+
 def close_streams(device_id: Optional[int] = None) -> None:
     """End one TV's event streams, or every TV's."""
     _tell(device_id, _CLOSE)
@@ -972,10 +991,10 @@ def sse(event: str, data: dict) -> str:
 
 
 def _versions(app, token: str) -> Optional[tuple]:
-    """(catalog version, guide version, recordings version) for the TV holding `token` as things
-    stand, or None when it may no longer listen. The recordings version is '' for a login that
-    may not watch recordings, so nothing about them reaches its TV. In an app context of its own, so the stream holds no database
-    session between looks."""
+    """(catalog version, guide version, recordings version, messages version) for the TV holding
+    `token` as things stand, or None when it may no longer listen. The recordings version is ''
+    for a login that may not watch recordings, so nothing about them reaches its TV. In an app
+    context of its own, so the stream holds no database session between looks."""
     from .config import load_config
     with app.app_context():
         cfg = load_config()
@@ -983,7 +1002,7 @@ def _versions(app, token: str) -> Optional[tuple]:
         if device is None:
             return None
         recordings = player_recordings.version() if device.login.can_watch_recordings else ''
-        return catalog_answer(cfg, device.login)['version'], guide_version(), recordings
+        return catalog_answer(cfg, device.login)['version'], guide_version(), recordings, player_messages.version(device.id)
 
 
 def _device_again(app, token: str, device: Device) -> Optional[Device]:
@@ -1061,6 +1080,8 @@ def events(app, device: Device, token: str, whole: bool):
                         yield sse('guide-changed', {'version': found[1]})
                     if found[2] != versions[2]:
                         yield sse('recordings-changed', {'version': found[2]})
+                    if found[3] != versions[3]:
+                        yield sse('messages-changed', {'version': found[3]})
                 versions = found
             if alive_due:
                 last_alive = now

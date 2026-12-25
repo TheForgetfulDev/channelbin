@@ -14,7 +14,7 @@ from flask import (Blueprint, abort, current_app, get_template_attribute, jsonif
                    send_file)
 from sqlalchemy.exc import IntegrityError
 
-from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, proxy_trust
+from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, player_messages, proxy_trust
 from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
 from ..database import GUEST_MOVES, Account, OutputFeedLogin
@@ -1204,6 +1204,41 @@ def remove_tv(device_id):
         return jsonify({'error': _TV_GONE}), 404
     name, ended = done
     return jsonify({'success': True, 'name': name, 'ended': ended})
+
+
+@iptv_output_bp.route('/api/iptv-output/messages')
+def messages_sent():
+    """Every message sent to a ChannelBin TV, newest first, and which TVs have read each."""
+    return jsonify({'success': True, 'messages': output_feed_view.messages_view()})
+
+
+@iptv_output_bp.route('/api/iptv-output/messages', methods=['POST'])
+def send_message():
+    """Send a message to the TVs of some logins (`login_ids`), or of every login (null). `keep` is
+    how long it waits for a TV that has not read it (player_messages.KEEPS)."""
+    data = request.get_json(silent=True) or {}
+    if not player_api.is_enabled(load_config()):
+        return jsonify({'error': 'Turn the IPTV output and "Let ChannelBin TV apps connect" on first.'}), 409
+    login_ids = data.get('login_ids')
+    if login_ids is not None and not (isinstance(login_ids, list) and all(is_whole(i) for i in login_ids)):
+        return jsonify({'error': 'Pick the logins to send it to.'}), 400
+    try:
+        sent = player_messages.send(data.get('text'), login_ids, data.get('keep'), player_api.tvs_on_now())
+    except player_messages.MessageRefused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    player_api.messages_changed(sent['device_ids'])
+    return jsonify({'success': True, 'id': sent['id'], 'tvs': len(sent['device_ids']),
+                    'too_old': sent['too_old']})
+
+
+@iptv_output_bp.route('/api/iptv-output/messages/<int:message_id>', methods=['DELETE'])
+def delete_message(message_id):
+    """Delete a message. A TV still showing it takes it down."""
+    waiting = player_messages.delete(message_id)
+    if waiting is None:
+        return jsonify({'error': 'That message is already deleted.'}), 404
+    player_api.messages_changed(waiting)
+    return jsonify({'success': True, 'taken_off': len(waiting)})
 
 
 @iptv_output_bp.route('/api/iptv-output/tv-app', methods=['POST'])

@@ -5231,6 +5231,28 @@ class PlayerDevice(db.Model):
     decoders     = db.Column(db.Text)
 
 
+class PlayerMessage(db.Model):
+    """One message the owner sent to people watching on ChannelBin TV (app/player_messages.py, its
+    only writer, dev/changelog/2325). `expires_at` NULL: shown until it is read."""
+    __tablename__ = 'player_messages'
+    # AUTOINCREMENT: a TV may still be showing a deleted message, and its answer must never
+    # mark a later one read.
+    __table_args__ = ({'sqlite_autoincrement': True},)
+    id         = db.Column(db.Integer, primary_key=True)
+    text       = db.Column(db.Text, nullable=False)
+    sent_at    = db.Column(db.DateTime, nullable=False)
+    expires_at = db.Column(db.DateTime)
+
+
+class PlayerMessageTv(db.Model):
+    """A TV a message was sent to, and when someone there answered it (NULL until then). Goes with
+    its message and with its TV. Written only by app/player_messages.py."""
+    __tablename__ = 'player_message_tvs'
+    message_id = db.Column(db.Integer, db.ForeignKey('player_messages.id'), primary_key=True)
+    device_id  = db.Column(db.Integer, db.ForeignKey('player_devices.id'), primary_key=True, index=True)
+    read_at    = db.Column(db.DateTime)
+
+
 class OutputLoginCategory(db.Model):
     """What one IPTV output login has of its own for one category (DESIGN-output-feed.md 16.6):
     its name, and its whole order inside the category as a JSON list of OutputItem ids. NULL
