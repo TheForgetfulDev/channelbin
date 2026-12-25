@@ -5,13 +5,32 @@ Registered always and gated per request: while `integrations.player_api.enabled`
 output is off every route answers 404, so turning it on needs no restart and nothing shows it
 is there while it is off. With it on, three routes are open, the ones a TV needs before it has
 a token (`hello` and the two pairing calls); every other route needs the TV's token as a bearer
-header, and "no token", "wrong token", "its login is off" and "locked out" all answer the same
-401. A wrong token counts toward the IPTV output's own lockout (output_feed.login_failures).
+header, and "no token", "wrong token" and "its login is off" all answer the same 401. A wrong
+token counts toward the IPTV output's own lockout (output_feed.login_failures), and a
+locked-out address answers 429, apart from the 401: the app reads a 401 as "this TV was
+removed" and forgets its token, and a lockout is caused by whoever shares the TV's address (a
+neighbour behind one carrier address, an IPTV player in the house with an old password), so
+it must never un-pair a TV. Telling the two apart gives a guesser nothing: a token is 256
+random bits (dev/changelog/2307).
 app/auth.py::SELF_GATED_BLUEPRINTS names this blueprint, so the web UI's password gate does not
 also ask a TV for a browser login, and it is exempt from the CSRF check for the MCP route's
 reason: its only credential is a header another site's page cannot attach, and it never reads
-the session cookie. It is not a service of the public port (app/public_listener.py), so it
-answers on the home network only.
+the session cookie.
+
+It is a service of the public port (app/public_listener.py, `integrations.player_api.public`,
+dev/changelog/2307), off until switched on, for a TV in another house. A request that came in
+there is held to more than one at home is:
+
+* **https only.** A device token is all a TV has, and a pairing hands one out, so nothing of
+  this API answers on the public port unless a reverse proxy ChannelBin believes says the
+  request reached it over https. Everything else, `hello` included, is a 403 that says so.
+* **Never the reason written for the owner.** `full_refusals` counts at home only, as it does
+  for an IPTV player (routes/output_feed.py): a refused play, an ended play's detail, a
+  refused move and which account a play is on are the owner's to read.
+* **A wrong token counts on the open routes too**, so `hello` cannot be asked about tokens
+  without end.
+* **Its pairing codes wait apart from the home network's** (player_api.start_pairing()), and
+  it is handed no page to scan: the page that takes a code is not on that port.
 
 The gate is gate() below, installed app-wide in app/__init__.py ahead of the JSON body check,
 so a request with no token is refused for that and for nothing else.
@@ -22,6 +41,7 @@ import re
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, proxy_trust
+from .. import public_listener
 from ..config import load_config
 from ..version import __version__
 from .output_feed import wrong_login, logo_response, sports_logo_response
@@ -37,6 +57,16 @@ _OPEN = frozenset({'player_api.hello', 'player_api.pair_start', 'player_api.pair
 WRITES_ANSWERS = frozenset({'player_api.play_move'})
 
 AUTH_FAILED = 'Invalid or missing device token'
+LOCKED_OUT = ('Too many wrong logins or tokens came from this address, so ChannelBin is refusing '
+              'it for a while. This TV is still paired: try again later.')
+#: What a TV is told on the public port when its request did not come over https, as far as
+#: ChannelBin can tell. Shown on the TV's address screen as it stands.
+NEEDS_HTTPS = ('From outside the home network, ChannelBin TV needs an address that starts with '
+               'https. If this one already does, whoever runs this ChannelBin has to turn on '
+               '"The public port is behind a reverse proxy" in its Settings.')
+#: The plain-http refusal is logged at most this often: a scanner must not fill the log.
+_PLAIN_LOG_SECONDS = 600.0
+_plain_logged = {'at': None}
 _PLAY_ID = re.compile(r'[A-Za-z0-9_-]{1,%d}' % player_api.PLAY_ID_MAX)
 
 
@@ -64,7 +94,13 @@ def gate():
     cfg = load_config()
     if not player_api.is_enabled(cfg):
         return jsonify({'error': 'Not found'}), 404
+    # Before anything reads the body, the open routes' included.
+    request.max_content_length = player_api.MAX_BODY_BYTES
     address = request.remote_addr or 'unknown'
+    public = public_listener.is_public(request)
+    if public and not request.is_secure:
+        _note_plain_http(address)
+        return jsonify({'error': NEEDS_HTTPS}), 403
     locked = output_feed.login_failures.check_lockout(address) is not None
     g.cfg = cfg
     g.player_token = _bearer_token()
@@ -75,14 +111,44 @@ def gate():
         # Even to a locked-out address: a TV that was removed and kept asking with its old
         # token locks its address out, and pairing again is the way back. Pairing needs a
         # person's yes on the page, so nothing is guessed through it.
+        if public and g.player_token and g.device is None and not locked:
+            # From outside, a token sent to an open route is counted like any other: `hello`
+            # says whether one is paired, and would otherwise say so without end.
+            wrong_login(address, _TOKEN_USER)
         return None
+    if locked:
+        resp = jsonify({'error': LOCKED_OUT})
+        resp.status_code = 429
+        return resp
     if g.device is None:
-        # Counted on the IPTV output's own tracker, with its lockout and alarm lines; an
-        # address already locked out counts for nothing more there.
+        # Counted on the IPTV output's own tracker, with its lockout and alarm lines.
         wrong_login(address, _TOKEN_USER)
         return _refused()
+    # The owner's own words (a refusal's whole sentence, an end's detail, which account a play
+    # is on) go to a login told whole reasons, and never out through the public port.
+    g.player_whole = bool(g.device.login.full_refusals) and not public
     player_api.note_seen(g.device.id, address, request.headers.get('X-App-Version') or '')
     return None
+
+
+def _note_plain_http(address: str) -> None:
+    import time
+    now = time.monotonic()
+    last = _plain_logged['at']
+    if last is not None and now - last < _PLAIN_LOG_SECONDS:
+        return
+    _plain_logged['at'] = now
+    trusted = proxy_trust.is_trusted(request)
+    log.warning('Player API: refused a request on the public port from %s because it did not '
+                'come over https. %s ChannelBin TV is answered there over https only, so a '
+                'TV\'s token never crosses the internet in the clear. (Said at most every %d '
+                'minutes.)', address,
+                'Its reverse proxy was believed and said plain http: give the TV the https '
+                'address.' if trusted else
+                'No reverse proxy was believed for it, so ChannelBin cannot tell: turn on "The '
+                'public port is behind a reverse proxy", list the proxy under "Reverse proxy '
+                'addresses" if that list holds anything, and restart.',
+                _PLAIN_LOG_SECONDS // 60)
 
 
 def _device_view(device) -> dict:
@@ -105,8 +171,9 @@ def hello():
 @player_api_bp.route('/pair', methods=['POST'])
 def pair_start():
     data = request.get_json(silent=True) or {}
-    return jsonify(player_api.start_pairing(request.remote_addr or '',
-                                            data.get('app_version') or request.headers.get('X-App-Version') or ''))
+    return jsonify(player_api.start_pairing(
+        request.remote_addr or '', data.get('app_version') or request.headers.get('X-App-Version') or '',
+        outside=public_listener.is_public(request)))
 
 
 @player_api_bp.route('/pair/poll', methods=['POST'])
@@ -211,17 +278,25 @@ def stream(feed_id):
     try:
         session = output_feed.start_session(
             feed_id, client, g.cfg, player=player, login=login,
+            public=public_listener.is_public(request),
             device=output_feed.PlayDevice(device.id, device.name, play_id))
     except output_feed.FeedRefused as exc:
-        return jsonify({'error': exc.message if login.full_refusals else exc.short_message,
+        return jsonify({'error': exc.message if g.player_whole else exc.short_message,
                         'play': play_id}), exc.status
     # The play was listed before it carried its TV, so a TV removed, a login turned off or the
     # API switched off while it was starting did not end it (player_api.remove(), turned_off()).
     db.session.rollback()
-    if player_api.device_for(load_config(), g.player_token) is None:
+    now = load_config()
+    if player_api.device_for(now, g.player_token) is None:
         output_feed.stop_session(session.id, output_feed.REASON_STOPPED,
                                  'Its TV was removed or turned away while the play was starting.')
         return _refused()
+    if session.public and not public_listener.service_public(now, public_listener.SERVICE_PLAYER_API):
+        # Switched off the public port while it was starting: turned_private() had already
+        # looked.
+        output_feed.stop_session(session.id, output_feed.REASON_DISABLED,
+                                 'ChannelBin TV was switched off the public port.')
+        return jsonify({'error': 'Not found'}), 404
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
     return Response(output_feed.stream(session), mimetype='video/mp2t',
@@ -231,7 +306,8 @@ def stream(feed_id):
 @player_api_bp.route('/events')
 def events():
     """The TV's event stream, held open while its app runs (player_api.events())."""
-    return Response(player_api.events(current_app._get_current_object(), g.device, g.player_token),
+    return Response(player_api.events(current_app._get_current_object(), g.device, g.player_token,
+                                      g.player_whole),
                     mimetype='text/event-stream',
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
@@ -250,7 +326,7 @@ def play_state(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    return jsonify(player_api.play_view(session, g.device.login.full_refusals))
+    return jsonify(player_api.play_view(session, g.player_whole))
 
 
 @player_api_bp.route('/plays/<play_id>/readings', methods=['POST'])
@@ -273,7 +349,7 @@ def play_move_options(play_id):
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
     body, status = play_moves.options(session)
-    if status == 200 and not g.device.login.full_refusals:
+    if status == 200 and not g.player_whole:
         # Which account a play is on and where its copies are is the owner's to see, as a
         # refusal's whole sentence is. The channel's id names neither, and move needs it.
         body = {key: body[key] for key in ('game', 'reasons', 'keeps', 'keep_default', 'channel_id', 'channel')}
@@ -287,7 +363,7 @@ def play_move(play_id):
         return jsonify({'error': _NO_PLAY}), 404
     body, status = play_moves.move(session, request.get_json(silent=True) or {},
                                    f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
-                                   whole=g.device.login.full_refusals)
+                                   whole=g.player_whole)
     return jsonify(body), status
 
 
@@ -303,4 +379,4 @@ def play_stopped(play_id):
         else player_api.STOPPED_OTHER
     output_feed.stop_session(session.id, output_feed.REASON_CLIENT_GONE, detail=said)
     # The play as it stands: one that had already ended keeps the reason it ended for.
-    return jsonify(player_api.play_view(session, g.device.login.full_refusals))
+    return jsonify(player_api.play_view(session, g.player_whole))

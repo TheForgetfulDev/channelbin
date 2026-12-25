@@ -32,36 +32,23 @@ TABS = ('connect', 'history', 'reads', 'settings')
 
 #: What the Connect card says about reaching the MCP server from outside the home network
 #: (outside()), one per case, each drawn by its own branch in templates/ai_mcp.html.
-OUTSIDE_OFF = 'off'             # not switched to answer on the public port
-OUTSIDE_NO_PORT = 'no-port'     # switched, but no public port is set
-OUTSIDE_WAITING = 'waiting'     # switched, port set, opens at the next restart
-OUTSIDE_FAILED = 'failed'       # switched, but the port could not be opened
-OUTSIDE_NO_URL = 'no-url'       # answering there, but the outside address is not set
-OUTSIDE_OPEN = 'open'           # answering there, at the outside address
-OUTSIDE_STATES = (OUTSIDE_OFF, OUTSIDE_NO_PORT, OUTSIDE_WAITING, OUTSIDE_FAILED, OUTSIDE_NO_URL,
-                  OUTSIDE_OPEN)
+OUTSIDE_OFF = public_listener.REACH_OFF            # not switched to answer on the public port
+OUTSIDE_NO_PORT = public_listener.REACH_NO_PORT    # switched, but no public port is set
+OUTSIDE_WAITING = public_listener.REACH_WAITING    # switched, port set, opens at the next restart
+OUTSIDE_FAILED = public_listener.REACH_FAILED      # switched, but the port could not be opened
+OUTSIDE_NO_URL = public_listener.REACH_NO_URL      # answering there, but the outside address is not set
+OUTSIDE_OPEN = public_listener.REACH_OPEN          # answering there, at the outside address
+OUTSIDE_STATES = public_listener.REACH_STATES
 
 
 def outside(cfg: dict) -> dict:
-    """The public port as the MCP server sees it (app/public_listener.py): `say` is one of
+    """The public port as the MCP server sees it (public_listener.reach()): `say` is one of
     OUTSIDE_STATES. Config and memory, no query."""
-    listener = public_listener.status()
-    state = listener['state']
-    port = public_listener.public_port(cfg)
-    url = public_listener.public_url(cfg)
-    if not public_listener.service_public(cfg, public_listener.SERVICE_MCP):
-        say = OUTSIDE_OFF
-    elif state == public_listener.STATE_SERVING:
-        say = OUTSIDE_OPEN if url else OUTSIDE_NO_URL
-    elif state == public_listener.STATE_FAILED:
-        say = OUTSIDE_FAILED
-    elif state == public_listener.STATE_OFF:
-        say = OUTSIDE_WAITING if port else OUTSIDE_NO_PORT
-    else:
-        raise ValueError(f'Unknown public port state "{state}"')
-    return {'say': say, 'states': dict(zip((s.replace('-', '_') for s in OUTSIDE_STATES),
-                                           OUTSIDE_STATES)),
-            'port': listener['port'] or port, 'error': listener['error'],
+    found = public_listener.reach(cfg, public_listener.SERVICE_MCP)
+    url = found['url']
+    return {'say': found['say'], 'states': dict(zip((s.replace('-', '_') for s in OUTSIDE_STATES),
+                                                    OUTSIDE_STATES)),
+            'port': found['port'], 'error': found['error'],
             'url': f'{url}{MCP_PATH}' if url else '', 'tries': KEY_MAX_FAILURES}
 
 

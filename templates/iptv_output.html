@@ -133,7 +133,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     {#- The switch is a row of its own with its words beside it, so the head matches the Logins card's. -#}
     <div class="band-row side-row">
       <div class="row-lead"></div>
-      <div class="row-main"><div class="row-name">Let ChannelBin TV apps connect</div><div class="row-sub">On your home network. Off, every paired TV is refused and stays paired.</div></div>
+      <div class="row-main"><div class="row-name">Let ChannelBin TV apps connect</div><div class="row-sub">{% if tv_outside.say == tv_outside.states.open and tv_outside.https %}On your home network, and from outside it.{% else %}On your home network.{% endif %} Off, every paired TV is refused and stays paired.</div></div>
       <div class="row-acts">{{ switch('tv-api', 'on', tv_api_on, 'Let ChannelBin TV apps connect') }}</div>
     </div>
     {%- if tv_api_on %}
@@ -143,6 +143,25 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
       <div class="row-acts"><button class="btn btn-sm" data-act="tv-app-upload">Upload</button>{% if tv_app %}<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for the app update">{{ icon('more') }}</button>
         <div class="menu pop-left"><button class="menu-item danger" data-act="tv-app-remove">Remove</button></div></span>{% endif %}</div>
     </div>
+    {%- endif %}
+    {#- A TV in another house (the public port, dev/changelog/2307): one branch per
+        public_listener.REACH_STATES. Said only while the switch above is on. -#}
+    {%- if tv_api_on %}
+    {%- if tv_outside.say == tv_outside.states.open and tv_outside.https %}
+    <p class="card-note side-note" id="of-tv-outside">A TV in another house types <strong>{{ tv_outside.url }}</strong> as its address. It shows a code and no QR code: have the code read out to you, then choose Add a TV here and type it.</p>
+    {%- elif tv_outside.say == tv_outside.states.open %}
+    <div class="notice notice-warn" id="of-tv-outside"><div><strong>A TV in another house cannot connect: the address for people outside your network, {{ tv_outside.url }}, is not https.</strong> ChannelBin TV is answered on the public port over https only. Make your reverse proxy answer on https and set its address.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.url') }}">Set the address {{ icon('forward') }}</a></div></div></div>
+    {%- elif tv_outside.say == tv_outside.states.no_url %}
+    <div class="notice notice-warn" id="of-tv-outside"><div><strong>ChannelBin TV answers on the public port, {{ tv_outside.port }}, but the address people outside your network use is not set.</strong> Set it to your reverse proxy's https address, which is what a TV in another house types.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.url') }}">Set the address {{ icon('forward') }}</a></div></div></div>
+    {%- elif tv_outside.say == tv_outside.states.failed %}
+    <div class="notice notice-bad" id="of-tv-outside"><div><strong>The public port, {{ tv_outside.port }}, could not be opened:</strong> {{ tv_outside.error }}. A TV in another house cannot connect until another port is set or the one in use is freed, and ChannelBin is restarted.</div></div>
+    {%- elif tv_outside.say == tv_outside.states.waiting %}
+    <p class="card-note side-note" id="of-tv-outside">A TV in another house can connect once ChannelBin is restarted: the public port, {{ tv_outside.port }}, opens then.</p>
+    {%- elif tv_outside.say == tv_outside.states.no_port %}
+    <div class="notice notice-info" id="of-tv-outside"><div><strong>ChannelBin TV is switched to answer on the public port, but no public port is set.</strong> Set one in Settings, Integrations, Public port and restart ChannelBin.<div class="notice-btns"><a class="btn btn-sm" href="{{ url_for('settings.settings', q='public.port') }}">Set the port {{ icon('forward') }}</a></div></div></div>
+    {%- elif tv_outside.say == tv_outside.states.off %}
+    <p class="card-note side-note" id="of-tv-outside">For a TV in another house, turn on "ChannelBin TV answers on it" in <a href="{{ url_for('settings.settings', q='integrations.player_api.public') }}">Settings, Integrations, Public port</a>.{% if not tv_outside.port_set %} It needs the public port and a reverse proxy that answers on https: README.md, "Sharing ChannelBin over the internet", has the steps.{% endif %}</p>
+    {%- endif %}
     {%- endif %}
     {%- if not tv_api_on %}
     <p class="card-note side-empty">The ChannelBin TV app talks with ChannelBin both ways: it is told why a play stopped or moved, and can move off a channel from the remote. Turn this on to pair a TV.{% if tvs %} {{ tvs | length }} paired TV{{ '' if tvs | length == 1 else 's' }} cannot connect while it is off.{% endif %}</p>

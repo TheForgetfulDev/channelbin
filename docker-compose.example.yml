@@ -19,7 +19,7 @@ services:
     restart: unless-stopped
     ports:
       - "5000:5000"
-      # The public port, for sharing the IPTV output or the MCP server over the internet
+      # The public port, for sharing the IPTV output, the MCP server or ChannelBin TV over the internet
       # through a reverse proxy. Nothing listens on it until public.port is set to the same
       # number (Settings, Integrations, Public port), and only the services switched on there
       # answer. Point the proxy here, never at 5000, and forward only the proxy's port on your

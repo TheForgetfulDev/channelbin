@@ -471,6 +471,9 @@ def reset_module_globals():
     # stamp are keyed on ids the next module's rows reuse.
     import app.player_api as player_api
     player_api.reset_for_tests()
+    # When the player API last logged a plain-http refusal on the public port.
+    import app.routes.player_api as player_api_routes
+    player_api_routes._plain_logged['at'] = None
     # A step's in-memory half: which account a queue is syncing and why it is holding.
     import app.sync_queue as sync_queue
     sync_queue.reset_for_tests()

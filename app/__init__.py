@@ -265,6 +265,9 @@ def create_app(config_overrides=None, start_scheduler=True):
     def _handle_too_large(e):
         message = (f'That upload is larger than the {(request.max_content_length or MAX_REQUEST_BYTES) // (1024 * 1024)} MB '
                    f'this app accepts.')
+        if request.blueprint == player_api_bp.name:
+            # Its cap is in bytes, not megabytes (player_api.MAX_BODY_BYTES), and its reader a TV.
+            return jsonify({'error': 'That request is larger than the player API takes.'}), 413
         if _wants_json(request):
             return jsonify({'error': message}), 413
         flash(message, 'error')

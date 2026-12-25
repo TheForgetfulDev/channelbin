@@ -390,6 +390,7 @@ ever set. The table below is only the handful people change first.
 | `public.behind_proxy` | False | "The public port is behind a reverse proxy" (Settings, Integrations). The public port only; restart required |
 | `integrations.output_feed.public` | False | "The IPTV output answers on it" (Settings, Integrations, Public port). Takes effect at once |
 | `integrations.mcp.public` | False | "The MCP server answers on it" (Settings, Integrations, Public port). Takes effect at once |
+| `integrations.player_api.public` | False | "ChannelBin TV answers on it" (Settings, Integrations, Public port). Takes effect at once |
 | `ffmpeg.extra_input_args` | `[]` | Extra ffmpeg arguments before `-i` |
 
 ## Network binding and exposure
@@ -724,12 +725,12 @@ and nothing of it runs while it is off.
 
 To let people outside your home watch, give each of them a login on the IPTV Output page's
 **Logins** card, and put the IPTV output on the internet through a reverse proxy - the IPTV
-output and, if you choose, the MCP server, never the rest of ChannelBin. The web UI stays on your home network: **never forward ChannelBin's own
+output and, if you choose, the MCP server and the ChannelBin TV app, never the rest of ChannelBin. The web UI stays on your home network: **never forward ChannelBin's own
 port (5000) to the internet** (see [Network binding and exposure](#network-binding-and-exposure)).
 
 ChannelBin can open a second port for this, the **public port**, which answers only the
 services you switch on for it in Settings, Integrations, Public port: **The IPTV output answers
-on it**, **The MCP server answers on it**, or both. Every switch starts off, so setting the port
+on it**, **The MCP server answers on it**, **ChannelBin TV answers on it**, or any of them together. Every switch starts off, so setting the port
 makes nothing public by itself. Every page, every setting, the rest of the API, every other file
 ChannelBin serves and any service left off is a plain 404 there, so a mistake in the proxy
 cannot expose the web UI. A service switched on or off takes effect at once; the port itself
@@ -832,6 +833,32 @@ there in 15 minutes is locked out on the same ladder as wrong IPTV output logins
 page's History shows it. At home there is no lockout. claude.ai, ChatGPT and their phone apps
 still cannot connect: they expect to sign in a way ChannelBin does not offer, so the public port
 reaches only apps you run yourself, such as Claude Code.
+
+**ChannelBin TV on the public port.** With **ChannelBin TV answers on it** on, the ChannelBin TV
+app on a TV in another house connects to your proxy's address, which the TVs card on the IPTV
+Output page shows. Pairing works as at home, except that the TV shows no QR code: the person
+there reads you the code on the screen and you type it into **Add a TV**. Four things hold on
+the public port:
+
+- The app is answered over https only. Your proxy has to answer on https and say so
+  (`X-Forwarded-Proto`, which the nginx example above sets and Caddy sends by itself), and
+  **The public port is behind a reverse proxy** has to be on, since that is how ChannelBin
+  learns it. A TV that comes in any other way is told why and gets nothing else: no TV is
+  paired over plain http out there, and a token sent that way is not answered.
+- A TV outside is told only what kind of problem a play has, never the reason written for you,
+  whatever its login is set to.
+- Wrong tokens count toward the same lockout as wrong IPTV output logins. A TV at a locked-out
+  address is told to try again later and stays paired.
+- Fill in **Reverse proxy addresses** (step 2). With it empty, anything that reaches the public
+  port without going through your proxy can claim any address, and the Readiness check says so.
+- Turning the switch off cuts the TVs watching from outside at once. TVs at home carry on.
+
+The proxy has to pass a stream on as it arrives and leave a quiet connection open for at least
+15 seconds, which both examples above do. A TV outside can still give the "Problem with this
+channel?" answers a TV at home can, and some of those change things for everyone, like hiding a
+channel. Pair a TV only for someone you would trust with that. Someone asking for pairing
+codes over and over from many addresses can keep a TV outside from pairing while they keep at
+it; the log says when that happens, and no code is worth anything until you type it.
 
 Older versions kept these settings under `integrations.output_feed` as `public_port`,
 `public_host`, `public_behind_proxy` and `public_url`. ChannelBin moves them to `public` at its

@@ -252,6 +252,10 @@ class Context:
                            public_listener.SERVICE_OUTPUT_FEED: bool(self.feed['enabled']),
                            public_listener.SERVICE_MCP: bool(
                                ((self.cfg.get('integrations') or {}).get('mcp') or {})
+                               .get('enabled')),
+                           public_listener.SERVICE_PLAYER_API: bool(
+                               self.feed['enabled'] and
+                               ((self.cfg.get('integrations') or {}).get('player_api') or {})
                                .get('enabled'))}}
         self.auth_cfg = current_app.config.get('AUTH') or {}
         # The policy this process runs and what each port has heard: memory only.
@@ -705,7 +709,8 @@ def _check_public_port(ctx):
     it believes its reverse proxy, whether its outside address is set and which services answer
     on it. Opening it makes nothing public by itself, so an open port with no service switched
     public is said, not hidden."""
-    from .public_listener import SERVICE_NAMES, STATE_FAILED, STATE_OFF, STATE_SERVING
+    from .public_listener import (SERVICE_NAMES, SERVICE_PLAYER_API, STATE_FAILED, STATE_OFF,
+                                  STATE_SERVING, names)
     tested = ('Read the public port\'s settings, asked whether it is open and which services '
               'answer on it')
     public = ctx.public
@@ -714,8 +719,7 @@ def _check_public_port(ctx):
     state = listener['state']
     services = public['services']
     where = 'Settings, Integrations, Public port'
-    reach = (' and '.join(SERVICE_NAMES[s] for s in services) if services
-             else 'anything on ChannelBin')
+    reach = names(services) if services else 'anything on ChannelBin'
     if state == STATE_FAILED:
         return Result(PROBLEM, tested,
                       f'The public port {listener["host"]}:{listener["port"]} could not be opened '
@@ -737,8 +741,8 @@ def _check_public_port(ctx):
     if not services:
         return Result(ATTENTION, tested,
                       f'The public port {want} is open, but no service is switched to answer on '
-                      f'it, so it answers every request with "not found". Switch the IPTV output '
-                      f'or the MCP server on for it in {where}, or set the port to 0')
+                      f'it, so it answers every request with "not found". Switch a service on '
+                      f'for it in {where}, or set the port to 0')
     if not ctx.proxy_policy.public:
         return Result(PROBLEM, tested,
                       f'The public port {want} is open but "The public port is behind a reverse '
@@ -752,6 +756,22 @@ def _check_public_port(ctx):
                       f'The public port {want} is open, but the address people outside your '
                       f'network use is not set, so the IPTV Output and AI MCP pages cannot hand '
                       f'it out and name this one instead. Set it in {where}')
+    if SERVICE_PLAYER_API in services and not public['url'].lower().startswith('https://'):
+        return Result(ATTENTION, tested,
+                      f'ChannelBin TV is switched to answer on the public port {want}, where it '
+                      f'works over https only, but the address people outside your network use '
+                      f'is {public["url"]}, which is not https. A TV in another house is refused '
+                      f'until your reverse proxy answers on https and that address says so. Set '
+                      f'it in {where}')
+    if SERVICE_PLAYER_API in services and not ctx.proxy_policy.networks:
+        return Result(ATTENTION, tested,
+                      f'ChannelBin TV answers on the public port {want}, and "Reverse proxy '
+                      f'addresses" is empty, so the port believes any caller that says it is a '
+                      f'reverse proxy. Anything that reaches the port without going through '
+                      f'your proxy can then claim any address and say it came over https: it '
+                      f'could get another address locked out, or keep a TV outside from '
+                      f'pairing. Put your proxy\'s address there (Settings, System), restart, '
+                      f'and forward only the proxy\'s port on your router')
     idle = [SERVICE_NAMES[s] for s in services if not public['services_on'][s]]
     found = (f'The public port {want} is open and answers {reach}, which people outside your '
              f'network reach at {public["url"]}')
@@ -1307,7 +1327,8 @@ CAPABILITIES = (
     Capability('clear', 'See every error', _cap('alerts_unread')),
     Capability('tv', 'Watch your channels and merged channels from a third-party IPTV player',
                _cap('output_feed', 'gpu_overlay')),
-    Capability('outside', 'Reach the IPTV output or the MCP server from outside your home network',
+    Capability('outside', 'Reach the IPTV output, the MCP server or ChannelBin TV from outside '
+               'your home network',
                _cap('public_port')),
 )
 
