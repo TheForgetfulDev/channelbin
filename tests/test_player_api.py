@@ -757,7 +757,8 @@ class MoveTests(_PlayerCase):
         self.assertEqual([c.args[2] for c in move.call_args_list], ['the TV "Living room"', 'Watching now'])
         self.assertEqual([c.args[3] for c in move.call_args_list],
                          [channel_avoids.SOURCE_TV, channel_avoids.SOURCE_MOVE])
-        self.assertEqual(move.call_args_list[0].kwargs, {'whole': True})
+        self.assertEqual(move.call_args_list[0].kwargs, {'whole': True, 'rule': play_moves.OWNER_RULE})
+        self.assertEqual(move.call_args_list[1].kwargs, {})
         self.assertEqual(tv_move, {'moved': True})
         self.assertEqual(page_move, {'success': True, 'moved': True})
 
@@ -788,12 +789,12 @@ class MoveTests(_PlayerCase):
         self.login.full_refusals = False
         db.session.commit()
         got = self.api('/plays/play-1/move-options').get_json()
-        self.assertEqual(sorted(got), ['channel', 'channel_id', 'game', 'keep_default', 'keeps', 'reasons'])
+        self.assertEqual(sorted(got), ['channel', 'channel_id', 'game', 'keep_default', 'keep_fixed', 'keeps', 'reasons'])
         self.assertEqual(got['channel_id'], s.channel_id)
         self.assertNotIn('Acct', json.dumps(got))
         with mock.patch.object(play_moves, 'move', return_value=({'moved': True}, 200)) as move:
             self.send('/plays/play-1/move', {'keep': 'play'})
-        self.assertEqual(move.call_args.kwargs, {'whole': False})
+        self.assertEqual(move.call_args.kwargs, {'whole': False, 'rule': play_moves.OWNER_RULE})
 
     def test_a_refused_move_says_its_whole_sentence_only_when_asked_whole(self):
         s = self.tv_play()

@@ -333,8 +333,7 @@ def stream(feed_id):
     if session.public and not public_listener.service_public(now, public_listener.SERVICE_PLAYER_API):
         # Switched off the public port while it was starting: turned_private() had already
         # looked.
-        output_feed.stop_session(session.id, output_feed.REASON_DISABLED,
-                                 'ChannelBin TV was switched off the public port.')
+        output_feed.stop_session(session.id, output_feed.REASON_NOT_PUBLIC)
         return jsonify({'error': 'Not found'}), 404
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
@@ -360,12 +359,18 @@ def _play(play_id: str):
 _NO_PLAY = 'No such play on this TV.'
 
 
+def _play_view(session) -> dict:
+    login = g.device.login
+    return player_api.play_view(session, g.player_whole, login.can_watch_recordings,
+                                play_moves.may_move(play_moves.move_rule(login)))
+
+
 @player_api_bp.route('/plays/<play_id>')
 def play_state(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    return jsonify(player_api.play_view(session, g.player_whole, g.device.login.can_watch_recordings))
+    return jsonify(_play_view(session))
 
 
 @player_api_bp.route('/plays/<play_id>/readings', methods=['POST'])
@@ -387,11 +392,12 @@ def play_move_options(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    body, status = play_moves.options(session)
+    body, status = play_moves.options(session, play_moves.move_rule(g.device.login))
     if status == 200 and not g.player_whole:
         # Which account a play is on and where its copies are is the owner's to see, as a
         # refusal's whole sentence is. The channel's id names neither, and move needs it.
-        body = {key: body[key] for key in ('game', 'reasons', 'keeps', 'keep_default', 'channel_id', 'channel')}
+        body = {key: body[key] for key in ('game', 'reasons', 'keeps', 'keep_default', 'keep_fixed',
+                                         'channel_id', 'channel')}
     return jsonify(body), status
 
 
@@ -402,7 +408,7 @@ def play_move(play_id):
         return jsonify({'error': _NO_PLAY}), 404
     body, status = play_moves.move(session, request.get_json(silent=True) or {},
                                    f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
-                                   whole=g.player_whole)
+                                   whole=g.player_whole, rule=play_moves.move_rule(g.device.login))
     return jsonify(body), status
 
 
@@ -418,7 +424,7 @@ def play_stopped(play_id):
         else player_api.STOPPED_OTHER
     output_feed.stop_session(session.id, output_feed.REASON_CLIENT_GONE, detail=said)
     # The play as it stands: one that had already ended keeps the reason it ended for.
-    return jsonify(player_api.play_view(session, g.player_whole, g.device.login.can_watch_recordings))
+    return jsonify(_play_view(session))
 
 
 # ── Recording from the TV, and watching recordings on it (app/player_recordings.py) ─────────

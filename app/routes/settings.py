@@ -180,8 +180,8 @@ def _apply_sync_interval_change() -> str:
 
 
 def _after_switched_off(path: str, value) -> None:
-    """What a switch going off ends, for both ways a setting is saved (the field route and
-    the raw editor): a play or an event stream left running would outlive the switch."""
+    """What a switch going off ends, for every way a setting changes while the app runs (the
+    field route, the raw editor and a restored backup): a play or an event stream left running would outlive the switch."""
     if value:
         return
     # Turning the feed off ends every IPTV player watching through it, by name: a relay left
@@ -198,6 +198,13 @@ def _after_switched_off(path: str, value) -> None:
         ended = player_api.turned_off()
         if ended:
             log.info('Player API turned off: its paired TVs\' plays ended (%d)', ended)
+    # Switching the IPTV output off the public port ends its players' plays from there.
+    if path == 'integrations.output_feed.public':
+        from .. import output_feed
+        ended = output_feed.turned_private()
+        if ended:
+            log.info('IPTV output switched off the public port: the plays that came in there '
+                     'ended (%d)', ended)
     # Switching ChannelBin TV off the public port ends what came in there (dev/changelog/2307).
     if path == 'integrations.player_api.public':
         from .. import player_api
@@ -1294,17 +1301,20 @@ def api_rollback():
         return jsonify({'error': 'Backup not found'}), 404
 
     try:
-        apply_backup(backups[filename])
+        changed = apply_backup(backups[filename])
     except Exception as exc:
         return jsonify({'error': str(exc)}), 500
     # A restored config can carry a different recording.logo_cache.enabled, and the job is
     # registered only while the feature is on - so this path has to move the job too, or a
     # rollback that turns logo caching on leaves it doing nothing with nothing saying why
-    # (dev/changelog/1056). The other live-config hooks (auth, toolchain, the search
+    # (dev/changelog/1056). A switch the backup turns off ends what a save of it would
+    # (dev/changelog/2322). The other live-config hooks (auth, toolchain, the search
     # caches) are not fired here: apply_backup() raises the restart banner instead, and the
     # restart applies them all (dev/changelog/1452).
     from ..scheduler import apply_logo_cache_schedule
     apply_logo_cache_schedule()
+    for path, _old, new in changed:
+        _after_switched_off(path, new)
     _clear_unconfigured_storage_alerts(load_config())
     return jsonify({'success': True})
 

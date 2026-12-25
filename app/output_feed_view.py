@@ -21,9 +21,10 @@ from flask import current_app, url_for
 from . import connection_limits as connlim
 from . import output_feed, pip_channels, pip_engine, player_api, player_app, proxy_trust, public_listener
 from . import db
+from .channel_avoids import SET_KEEP_OPTIONS
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
-from .database import (FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
+from .database import (GUEST_MOVE_CHOOSE, GUEST_MOVE_OFF, GUEST_MOVE_SET, FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
                        EPGEntry, OutputFeedLogin, OutputFeedPlay, OutputFeedPlayStretch, PipChannel, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, initials, join_labels, length_words
@@ -1144,6 +1145,9 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
                 'full_refusals': bool(row.full_refusals),
                 'can_record': bool(row.can_record),
                 'can_watch_recordings': bool(row.can_watch_recordings),
+                'is_guest': bool(row.is_guest), 'guest_move': row.guest_move,
+                'guest_move_keep': row.guest_move_keep,
+                'guest_text': _guest_text(row) if row.is_guest else '',
                 # Anything of its own on Channels on the IPTV output (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}
         view.update(_watched(row, playing.get(row.id, 0), live_seconds.get(row.id, 0), now, tz, h24))
@@ -1169,6 +1173,20 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
             view['channels_off'] = len((lineup & existing) - listed - by_accounts - numbered)
         out.append(view)
     return out
+
+
+def _guest_text(row) -> str:
+    """What a guest's TVs may do about a bad channel, for the login's line."""
+    if row.guest_move == GUEST_MOVE_OFF:
+        return 'Its TVs cannot switch a play to another channel when something is wrong with it.'
+    if row.guest_move == GUEST_MOVE_SET:
+        label = next(k['label'] for k in SET_KEEP_OPTIONS if k['code'] == row.guest_move_keep)
+        return ('Its TVs can switch a play to another channel when something is wrong with it, with your '
+                f'answer for what to avoid the channel for: {label}.')
+    if row.guest_move == GUEST_MOVE_CHOOSE:
+        return ('Its TVs can switch a play to another channel when something is wrong with it, and choose '
+                'what to avoid the channel for. Their answers are kept for everyone.')
+    raise ValueError(f'Unknown guest move "{row.guest_move}"')
 
 
 def _watched(row, playing: int, live_seconds: float, now: datetime, tz, h24: bool) -> dict:
@@ -1543,6 +1561,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'tv_app': {'version': tv_app.version,
                    'uploaded': format_local(tv_app.uploaded_at, 'date', tz=tz, h24=h24)} if tv_app else None,
         'login_password': output_feed.generated_password(),
+        'guest_keeps': SET_KEEP_OPTIONS,
         'login_streams': output_feed.MAX_STREAMS_BOUNDS,
         'password_slot': PASSWORD_SLOT,
         # Counted the way Channels on the IPTV output counts them, so the two pages agree.

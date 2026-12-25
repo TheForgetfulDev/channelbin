@@ -14,10 +14,10 @@ from flask import (Blueprint, abort, current_app, get_template_attribute, jsonif
                    send_file)
 from sqlalchemy.exc import IntegrityError
 
-from .. import db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, proxy_trust
+from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, proxy_trust
 from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
-from ..database import Account, OutputFeedLogin
+from ..database import GUEST_MOVES, Account, OutputFeedLogin
 from ..db_utils import retry_on_locked
 from ..fmt_utils import counted
 from ..json_numbers import is_whole
@@ -919,6 +919,15 @@ def _login_fields(data: dict, login_id=None) -> tuple:
             if not isinstance(data.get(key), bool):
                 return None, 'The switch takes true or false.'
             out[key] = data[key]
+    if 'is_guest' in data:
+        if not isinstance(data.get('is_guest'), bool):
+            return None, 'The switch takes true or false.'
+        out['is_guest'] = data['is_guest']
+    for key, allowed in (('guest_move', GUEST_MOVES), ('guest_move_keep', channel_avoids.KEEPS)):
+        if key in data:
+            if data.get(key) not in allowed:
+                return None, 'That is not something a guest\'s TVs can be set to.'
+            out[key] = data[key]
     if 'lineup' in data or 'lineup_except' in data:
         # Both columns are written together, so a save in one mode clears the other
         # (dev/changelog/1787).
@@ -944,7 +953,8 @@ def _login_fields(data: dict, login_id=None) -> tuple:
 @iptv_output_bp.route('/api/iptv-output/logins', methods=['POST'])
 def create_login():
     """A new login. A blank password is generated. Both of its home-only switches start off
-    (dev/changelog/1781). The first login never turns the output on: a switch left on from before
+    (dev/changelog/1781), and it is a guest's unless the body says otherwise or it is the first
+    one, which is the owner's (dev/changelog/2322). The first login never turns the output on: a switch left on from before
     there was a login (a hand-edited config, the last login deleted) is turned off, so the output
     does not start serving the moment a login exists."""
     data = request.get_json(silent=True) or {}
@@ -953,10 +963,11 @@ def create_login():
     for key in ('name', 'username'):
         data.setdefault(key, '')
     data.setdefault('max_streams', 1)
+    first = not output_feed.has_login()
+    data.setdefault('is_guest', not first)
     fields, error = _login_fields(data)
     if error:
         return jsonify({'error': error}), 400
-    first = not output_feed.has_login()
 
     @retry_on_locked()
     def _create():
@@ -979,6 +990,10 @@ def create_login():
                 save_config(file_cfg)
                 log.info('IPTV output: turned off, so the first login does not start it serving')
     return jsonify({'success': True, 'id': login_id, 'first': first})
+
+
+def _guest_answers(row) -> tuple:
+    return row.is_guest, row.guest_move, row.guest_move_keep
 
 
 @iptv_output_bp.route('/api/iptv-output/logins/<int:login_id>', methods=['POST'])
@@ -1004,13 +1019,15 @@ def edit_login(login_id):
                or ('password' in fields and fields['password'] != row.password))
         before = (output_feed.lineup_of(row), output_feed.excluded_of(row))
         accounts_before = output_feed.accounts_of(row)
+        guest_before = _guest_answers(row)
         for key, value in fields.items():
             setattr(row, key, value)
         db.session.commit()
         after = (output_feed.lineup_of(row), output_feed.excluded_of(row))
         accounts_after = output_feed.accounts_of(row)
         return (cut, (after if after != before else _UNCHANGED),
-                (accounts_after if accounts_after != accounts_before else _UNCHANGED), row.username)
+                (accounts_after if accounts_after != accounts_before else _UNCHANGED), row.username,
+                _guest_answers(row) != guest_before)
 
     try:
         done = _edit()
@@ -1019,7 +1036,7 @@ def edit_login(login_id):
         return jsonify({'error': _TAKEN}), 409
     if done is None:
         return jsonify({'error': 'That login no longer exists'}), 404
-    cut, lineup, accounts, username = done
+    cut, lineup, accounts, username, guest = done
     ended = output_feed.stop_login(login_id) if cut else 0
     if lineup is not _UNCHANGED:
         # After the commit: the plays its new channels leave out end by name (dev/changelog/1764).
@@ -1041,6 +1058,8 @@ def edit_login(login_id):
         log.info('IPTV output: login %s now plays from %s', username,
                  "the IPTV output's accounts" if accounts is None
                  else f'its own {counted(len(accounts), "account")} ({", ".join(map(str, sorted(accounts)))})')
+    if guest:
+        player_api.guest_changed(login_id)
     log.info('IPTV output: login %d changed (%s)%s', login_id, ', '.join(sorted(fields)),
              f', {counted(ended, "play")} ended' if ended else '')
     return jsonify({'success': True, 'ended': ended})

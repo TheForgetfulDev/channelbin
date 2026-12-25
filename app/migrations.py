@@ -6619,6 +6619,20 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m206_guest_logins(conn, cur):
+    """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
+    a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
+    channel, at the answers a login marked as a guest later starts with (dev/changelog/2322).
+    No backfill. Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_logins)').fetchall()}
+    for col, kind in (('is_guest', 'BOOLEAN NOT NULL DEFAULT 0'),
+                      ('guest_move', "VARCHAR(10) NOT NULL DEFAULT 'set'"),
+                      ('guest_move_keep', "VARCHAR(10) NOT NULL DEFAULT 'game'")):
+        if have and col not in have:
+            cur.execute(f'ALTER TABLE output_feed_logins ADD COLUMN {col} {kind}')
+    conn.commit()
+
+
 def _m205_recordings_from_a_tv(conn, cur):
     """What recording from a ChannelBin TV stores (dev/changelog/2321):
     output_feed_logins.can_record and can_watch_recordings, both off for every row;
@@ -7611,6 +7625,8 @@ SCHEMA_MIGRATIONS = [
     (205, 'recording from a ChannelBin TV: output_feed_logins.can_record + can_watch_recordings, '
           'recordings.made_by_login_id + made_by_device, player_devices.decoders',
      _m205_recordings_from_a_tv),
+    (206, 'output_feed_logins.is_guest + guest_move + guest_move_keep: whether a login is a guest\'s, '
+          'and what its TVs may do about a channel with something wrong', _m206_guest_logins),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -147,7 +147,10 @@ def apply_backup(backup_path: str, cfg_path: str | None = None):
     applied live, so the rest would sit on the old value with nothing saying so - the sync
     interval, auth, the toolchain and the search caches among them (dev/changelog/1452).
     The banner rather than a restart of its own, because a restart is refused while a
-    recording or other work is running."""
+    recording or other work is running.
+
+    Returns record_config_changes()'s list of (path, old, new), for the caller to end what a
+    switch that went off was holding."""
     from .config import (load_config, record_config_changes, migrate_config,
                          config_write_lock, _replace_config_file_from, set_restart_needed)
 
@@ -170,4 +173,4 @@ def apply_backup(backup_path: str, cfg_path: str | None = None):
             migrate_config()
         new = load_config()
     log.info('Config rolled back from backup: %s', backup_path)
-    record_config_changes(old, new)
+    return record_config_changes(old, new)

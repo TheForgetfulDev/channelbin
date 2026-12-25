@@ -83,6 +83,19 @@ def default_keep(game: bool) -> str:
     the only answer that keeps nothing without a game. Every answer stays offered."""
     return AVOID_GAME if game else KEEP_PLAY
 
+
+#: The answers an owner may set for a guest's TVs (OutputFeedLogin.guest_move_keep), as the login's
+#: form words them: no game is known there, so a league and a sport are not named.
+SET_KEEP_OPTIONS = (
+    {'code': KEEP_PLAY, 'label': 'Just this play'},
+    {'code': AVOID_GAME, 'label': 'This game'},
+    {'code': AVOID_LEAGUE, 'label': 'Every game of its league'},
+    {'code': AVOID_SPORT, 'label': 'Every game of its sport'},
+    {'code': AVOID_ALL, 'label': 'Every game of every sport'},
+    {'code': KEEP_LAST, 'label': 'Everything, unless nothing else works'},
+    {'code': KEEP_HIDE, 'label': 'Everything, and hide it'},
+)
+
 SOURCE_REMOVE = 'remove'
 SOURCE_MOVE = 'move'
 SOURCE_TV = 'tv'            # a move asked from a paired TV's panel (dev/changelog/2302)

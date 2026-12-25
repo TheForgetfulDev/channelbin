@@ -281,6 +281,10 @@ def live(username, password, feed_id):
         # (dev/changelog/1770, 1781).
         whole = g.feed_login.full_refusals and not public
         return jsonify({'error': exc.message if whole else exc.short_message}), exc.status
+    if public and not public_listener.service_public(load_config(), public_listener.SERVICE_OUTPUT_FEED):
+        # Switched off the public port while it was starting: turned_private() had already looked.
+        output_feed.stop_session(session.id, output_feed.REASON_NOT_PUBLIC)
+        return jsonify({'error': 'Not found'}), 404
     # The body runs after this request has ended, outside any request or app context, so
     # the stream holds no database session and no pool connection for as long as the IPTV player
     # watches. Everything it needs is on the session object.
