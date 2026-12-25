@@ -574,7 +574,8 @@ right:
   removed and account, channel and merged channel names are replaced, but look through it before you
   post it anywhere public: a recording name or a program title can still say more than you
   meant.
-- **Service control**: restart ChannelBin.
+- **Service control**: restart ChannelBin. It asks first when that would interrupt a recording or
+  other work, cut off someone watching, or make a recording about to start late.
 
 **Jobs** lists everything ChannelBin runs on a schedule (syncs, health checks, recordings, clean-up
 tasks) with when each runs next, and lets you run one now or skip its next run. Health checks

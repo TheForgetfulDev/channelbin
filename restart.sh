@@ -40,7 +40,8 @@ DVR_OUTPUT_DIR="$(cd "$SCRIPT_DIR" && python3 -c 'from app.config import load_co
 # check_busy.py is consulted even under --force, and its output printed even when nothing
 # blocks: --force is exactly when the operator most needs to see what they are interrupting.
 # It reports more than recordings - a health check run, a single-channel test, a search
-# index rebuild and an account sync all block too (dev/changelog/732).
+# index rebuild, an account sync and a recording about to start all block too
+# (dev/changelog/732, 2314). It cannot see who is watching; the in-app button can.
 #
 # BUSY_TEXT is the human half of that output: check_busy.py's trailing `blocking-kinds:`
 # line is parsed below rather than shown, so it is stripped from everything printed.

@@ -1167,6 +1167,20 @@ RESTART_BLOCKING_STATUSES = (
     REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
 )
 
+# A scheduled recording that starts while ChannelBin is down starts late, so one starting
+# this soon blocks a restart too. A restart takes seconds; an image update downloads first
+# and asks for longer (/api/settings/restart-check). The grace keeps a row at its start
+# time, whose job is firing, in the answer, and an old row nothing will ever start out of it.
+RESTART_STARTING_SOON_MINUTES = 2
+RESTART_STARTING_GRACE_MINUTES = 5
+
+
+def starting_soon_phrase(start_time, now):
+    """When a scheduled recording starts, for the restart surfaces (tools/check_busy.py and
+    the restart button). Both arguments naive UTC."""
+    minutes = int((start_time - now).total_seconds() // 60)
+    return f'starts recording in {minutes} min' if minutes >= 1 else 'is about to start recording'
+
 
 def parked_restart_phrase(status, waiting_on_name, progress_pct):
     """What a restart means for a recording in a blocking status that is parked

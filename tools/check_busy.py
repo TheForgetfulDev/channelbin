@@ -17,6 +17,8 @@ itself earn an exemption (dev/changelog/732):
   Blocking on it refuses restarts for as long as that other recording runs - hours, on
   2026-09-13 - to protect work nobody is doing. It is still printed, with what a restart
   would cost it (dev/changelog/952).
+- **A recording about to start** (RESTART_STARTING_SOON_MINUTES): one that comes due while
+  the app is down starts late.
 - **A search index mid-rebuild**: killing one mid-transaction strands it at
   STATUS_BUILDING with nobody left to finish it - self-healing
   (reconcile_interrupted_builds() fails it at the next startup) but costly: search falls
@@ -39,7 +41,8 @@ what makes it safe to block on: a row left behind by a hard kill cannot wedge re
 forever. The in-memory admission registry (app/admission.py) is deliberately NOT consulted
 - this runs as a CLI in a separate process and cannot see it - so maintenance jobs and the
 logo-cache batch are outside the guard. Neither owns a child process and both re-run on
-their own schedule.
+their own schedule. For the same reason it cannot see who is watching the IPTV output or a
+preview: the restart button and /api/settings/restart-check name them, this does not.
 
 The queries live here rather than inlined in restart.sh so they are testable against a temp
 DB in the suite (restart.sh itself can't be run from a test - it would kill the live app).
@@ -56,10 +59,13 @@ import argparse
 import os
 import sqlite3
 import sys
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.database import (RESTART_BLOCKING_STATUSES, parked_restart_phrase,  # noqa: E402
-                          OD_JOB_STATUS_RUNNING)
+                          OD_JOB_STATUS_RUNNING, REC_STATUS_SCHEDULED,
+                          RESTART_STARTING_GRACE_MINUTES, RESTART_STARTING_SOON_MINUTES,
+                          starting_soon_phrase)
 from app.search_index import STATUS_BUILDING  # noqa: E402
 
 
@@ -138,6 +144,32 @@ def _recording_rows(db_path):
     finally:
         conn.close()
     return rows, None
+
+
+def starting_recordings(db_path):
+    """Return ``(rows, note)`` for scheduled recordings about to start: ``(id, name,
+    start_time)``, start_time a naive UTC datetime. Same "missing or unreadable DB reads as
+    idle" contract as busy_rows()."""
+    if not os.path.exists(db_path):
+        return [], f'no database at {db_path}, assuming idle'
+
+    now = datetime.utcnow()
+    # The text form SQLAlchemy stores a DateTime in, so the comparison is on like strings.
+    fmt = '%Y-%m-%d %H:%M:%S.%f'
+    conn = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True)
+    try:
+        rows = conn.execute(
+            'SELECT id, name, start_time FROM recordings '
+            'WHERE status = ? AND start_time BETWEEN ? AND ? ORDER BY start_time, id',
+            (REC_STATUS_SCHEDULED,
+             (now - timedelta(minutes=RESTART_STARTING_GRACE_MINUTES)).strftime(fmt),
+             (now + timedelta(minutes=RESTART_STARTING_SOON_MINUTES)).strftime(fmt)),
+        ).fetchall()
+    except sqlite3.DatabaseError as e:
+        return [], f'cannot read {db_path} ({e}), assuming idle'
+    finally:
+        conn.close()
+    return [(rid, name, datetime.fromisoformat(start)) for rid, name, start in rows], None
 
 
 def rebuilding_indexes(db_path):
@@ -314,6 +346,7 @@ def main():
     # Each check below reports its own note instead of aborting the run: an older database
     # can be missing one of these tables while the others read fine, and a table that isn't
     # there yet is idle rather than a reason to stop asking. Identical notes are said once.
+    starting, start_note = starting_recordings(db_path)
     health_jobs, hc_note = running_health_checks(db_path)
     tests, test_note = in_flight_channel_tests(db_path)
     rebuilding, idx_note = rebuilding_indexes(db_path)
@@ -328,6 +361,8 @@ def main():
         # conversion is holding a real encode that a restart throws away.
         print(f'  #{rid}  {status}  {name} - '
               f'{parked_restart_phrase(status, waiting_on, pct)}')
+    for rid, name, start in starting:
+        print(f'  #{rid}  {name} {starting_soon_phrase(start, datetime.utcnow())}')
     for jid, name in health_jobs:
         print(f'  health check #{jid} {name!r} is running')
     for tid, channel_name in tests:
@@ -339,14 +374,15 @@ def main():
     for name in refreshing:
         print(f'  EPG source {name!r} is refreshing')
 
-    for seen in dict.fromkeys(n for n in (hc_note, test_note, idx_note, sync_note,
+    for seen in dict.fromkeys(n for n in (start_note, hc_note, test_note, idx_note, sync_note,
                                           refresh_note) if n):
         print(f'check_busy: {seen}')
 
     # The machine-readable half of the output. restart.sh keys its recordings-only stale-row
     # hint off this rather than off the prose above - see the module docstring.
     kinds = [name for name, present in (
-        ('recordings', rows), ('health-checks', health_jobs), ('channel-tests', tests),
+        ('recordings', rows), ('starting-soon', starting),
+        ('health-checks', health_jobs), ('channel-tests', tests),
         ('search-indexes', rebuilding), ('account-syncs', syncing),
         ('epg-source-refreshes', refreshing),
     ) if present]

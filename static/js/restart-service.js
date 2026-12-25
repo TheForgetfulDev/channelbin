@@ -2,7 +2,7 @@
    on every page (templates/base.html) and the Maintenance page's Service control card. Loaded
    by base.html, so one flow answers both and they cannot come to behave differently.
 
-   The server refuses (409) while a recording is capturing, joining or converting, and returns
+   The server refuses (409) while a restart would interrupt something, and returns
    the blocking rows so this can name them and offer to restart anyway. */
 (() => {
   'use strict';
@@ -135,7 +135,8 @@
                    a conversion restarts from the beginning on the next attempt; a search index
                    rebuild has to start over, and search runs slower until it finishes; a health
                    check or channel test loses the channels it has not reached; an account sync
-                   fetches its playlist and guide data again from the start.</p>
+                   fetches its playlist and guide data again from the start; a recording about to
+                   start may start late; anyone watching is cut off.</p>
                    <ul class="blocking-list">${blocking.map((r) =>
                      `<li>${escHtml(r.label)}</li>`).join('')}</ul>
                    ${parkedSection(e.data.parked)}`,
@@ -175,8 +176,9 @@
              it has a restart policy set (for example <code>restart: unless-stopped</code>).
              Without one, it stops and stays down.</p>` : ''}
              <p class="text-muted">The server refuses while a capture, join, conversion,
-             search index rebuild, health check, channel test or account sync is running, and
-             will say what is blocking it.</p>
+             search index rebuild, health check, channel test or account sync is running, while
+             someone is watching, or when a recording is about to start, and will say what is
+             blocking it.</p>
              ${parkedHtml}`,
       footer: [
         { label: 'Cancel', class: 'btn' },
