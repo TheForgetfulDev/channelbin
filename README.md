@@ -854,9 +854,11 @@ the public port:
 - Turning the switch off cuts the TVs watching from outside at once. TVs at home carry on.
 
 The proxy has to pass a stream on as it arrives and leave a quiet connection open for at least
-15 seconds, which both examples above do. A TV outside can still give the "Problem with this
-channel?" answers a TV at home can, and some of those change things for everyone, like hiding a
-channel. Pair a TV only for someone you would trust with that. Someone asking for pairing
+15 seconds, which both examples above do. Before you pair a TV for someone else, make them a login
+of their own with **Guest** on (a new login has it on, except your first; a login from an older
+version has it off). Some answers to "Problem with this channel?" change things for everyone,
+like hiding a channel, and on a guest's login you decide what its TVs can do there: nothing,
+switch to another channel with the answer you set, or switch and choose. Someone asking for pairing
 codes over and over from many addresses can keep a TV outside from pairing while they keep at
 it; the log says when that happens, and no code is worth anything until you type it.
 

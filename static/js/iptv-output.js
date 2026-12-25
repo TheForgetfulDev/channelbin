@@ -330,6 +330,10 @@
     const min = Number(card.dataset.min);
     const max = Number(card.dataset.max);
     const checked = (on) => (on ? ' checked' : '');
+    // A new login is a guest's, except the first one, which is the owner's (dev/changelog/2322).
+    const guest = editing ? Boolean(tr.dataset.guest) : !card.dataset.first;
+    const guestMove = editing ? tr.dataset.guestMove : 'set';
+    const optionsOf = (list, now) => list.map((o) => `<option value="${o.code}"${o.code === now ? ' selected' : ''}>${escHtml(o.label)}</option>`).join('');
     const body = `<div class="of-login"><p>${editing
       ? 'A new username or password cuts any play on this login now, and its IPTV player is refused until the new one is typed into it.'
       : 'The server address goes into the IPTV player with this username and password. Short is easier to type with a remote, but a login used from outside your home network should be long: the password filled in here is.'}</p>
@@ -349,7 +353,23 @@
       <label class="check-row"><input type="checkbox" id="of-l-record"${checked(editing && tr.dataset.record)}> <span>TVs on this login can record
         <span class="text-muted">A ChannelBin TV paired on this login can record a program or a game, and cancel a recording made from one of its TVs. A recording it makes counts as one of the login's streams while it records.</span></span></label>
       <label class="check-row"><input type="checkbox" id="of-l-watch"${checked(editing && tr.dataset.watch)}> <span>TVs on this login can watch recordings
-        <span class="text-muted">A ChannelBin TV paired on this login lists and plays every recording here, not only those from its own channels.</span></span></label>`;
+        <span class="text-muted">A ChannelBin TV paired on this login lists and plays every recording here, not only those from its own channels.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="of-l-guest"${checked(guest)}> <span>Guest
+        <span class="text-muted">For someone other than you. You decide what the ChannelBin TVs paired on this login may change for everyone.</span></span></label>
+      <div class="of-login" id="of-l-guest-more"${guest ? '' : ' hidden'}>
+        <label for="of-l-guest-move">When something is wrong with a channel, its TVs can</label>
+        <select class="form-control" id="of-l-guest-move">${optionsOf([
+    { code: 'off', label: 'Do nothing' },
+    { code: 'set', label: 'Switch channel, with the answer I pick' },
+    { code: 'choose', label: 'Switch channel, and pick the answer' },
+  ], guestMove)}</select>
+        <div id="of-l-guest-answer"${guestMove === 'set' ? '' : ' hidden'}>
+          <label for="of-l-guest-keep">Avoid the channel for</label>
+          <select class="form-control" id="of-l-guest-keep">${optionsOf(JSON.parse(card.dataset.guestKeeps), editing ? tr.dataset.guestKeep : 'game')}</select>
+          <p class="card-note">Saved for everyone, as if you had answered it yourself. Just this play saves nothing, and is also used when you pick a game answer and what is on is not a game.</p>
+        </div>
+        <p class="card-note" id="of-l-guest-wide"${guestMove === 'choose' ? '' : ' hidden'}>Their answers are saved for everyone: they can stop a channel being used for games, or hide it.</p>
+      </div>`;
     const overlay = buildModal({
       title: editing ? `Change ${tr.dataset.name}'s login` : 'Add a login',
       body,
@@ -364,6 +384,9 @@
             full_refusals: $('#of-l-whole', overlay).checked,
             can_record: $('#of-l-record', overlay).checked,
             can_watch_recordings: $('#of-l-watch', overlay).checked,
+            is_guest: $('#of-l-guest', overlay).checked,
+            guest_move: $('#of-l-guest-move', overlay).value,
+            guest_move_keep: $('#of-l-guest-keep', overlay).value,
           };
           const password = $('#of-l-pass', overlay).value;
           if (password || !editing) data.password = password;
@@ -379,6 +402,11 @@
           return false;
         } },
       ],
+    });
+    $('#of-l-guest', overlay).addEventListener('change', (e) => { $('#of-l-guest-more', overlay).hidden = !e.target.checked; });
+    $('#of-l-guest-move', overlay).addEventListener('change', (e) => {
+      $('#of-l-guest-answer', overlay).hidden = e.target.value !== 'set';
+      $('#of-l-guest-wide', overlay).hidden = e.target.value !== 'choose';
     });
     if (!editing) {
       const name = $('#of-l-name', overlay);

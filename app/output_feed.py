@@ -116,7 +116,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from . import connection_limits as connlim
 from .auth import FailureTracker
-from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED
+from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
 from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck, OutputClock,
                          SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
@@ -195,6 +195,7 @@ MOVED_BY_PERSON = (REASON_MOVED_BY_HAND, REASON_MOVED_BY_TV)
 REASON_NO_MEMBER = 'no_member'
 REASON_SHUTDOWN = 'shutdown'
 REASON_DISABLED = 'disabled'
+REASON_NOT_PUBLIC = 'not_public'    # its service was switched off the public port it came in on
 REASON_TAKEN_OFF = 'taken_off'
 REASON_STOPPED = 'stopped'
 REASON_ACCOUNT_OFF = 'account_off'
@@ -251,6 +252,7 @@ REASON_TEXT = {
     REASON_NO_MEMBER: 'Nothing left to play - every channel in the merged channel failed or is unavailable.',
     REASON_SHUTDOWN: 'Cut - the app is restarting.',
     REASON_DISABLED: 'Cut - the IPTV output was turned off.',
+    REASON_NOT_PUBLIC: 'Cut - watching from outside the home network was turned off.',
     REASON_TAKEN_OFF: 'Cut - the channel was taken off the IPTV output.',
     REASON_STOPPED: 'Stopped from the IPTV Output page.',
     REASON_ACCOUNT_OFF: 'Cut - its account was switched off for the IPTV output.',
@@ -467,6 +469,11 @@ class FeedLogin:
     # may do with recordings (app/player_recordings.py). One meaning each.
     can_record: bool = False
     can_watch_recordings: bool = False
+    # OutputFeedLogin.is_guest, guest_move and guest_move_keep: whether the login is a guest's,
+    # and what its TVs may do about a bad channel (play_moves.move_rule()).
+    is_guest: bool = False
+    guest_move: str = GUEST_MOVE_SET
+    guest_move_keep: str = 'game'
     # Whether it has anything of its own in the output's arrangement
     # (output_arrangement.login_has_own(), DESIGN-output-feed.md 16.8, dev/changelog/1804): only
     # then are its catalog answers arranged for it and kept apart from everyone's.
@@ -501,6 +508,8 @@ def _feed_login_of(row, counts: tuple) -> FeedLogin:
                      provider_direct=bool(row.provider_direct),
                      full_refusals=bool(row.full_refusals), can_record=bool(row.can_record),
                      can_watch_recordings=bool(row.can_watch_recordings),
+                     is_guest=bool(row.is_guest), guest_move=row.guest_move,
+                     guest_move_keep=row.guest_move_keep,
                      arranged=login_has_own(row))
 
 
@@ -5791,6 +5800,16 @@ def stop_session(session_id: str, reason: str = REASON_STOPPED, detail: str = ''
     return bool(session is not None and session.live and _finish(session, reason, detail=detail))
 
 
+def turned_private() -> int:
+    """The IPTV output was switched off the public port: every IPTV player's play that came in
+    there ends, so nothing asked for from outside outlives the switch. A ChannelBin TV's play is
+    its own service's, with a switch of its own (player_api.turned_private()). Returns how many
+    plays ended."""
+    return sum(1 for s in live_sessions()
+               if s.public and s.device_id is None
+               and stop_session(s.id, REASON_NOT_PUBLIC))
+
+
 def live_count_for(feed_id: int) -> int:
     with _lock:
         return sum(1 for s in _sessions.values() if s.live and s.feed_id == feed_id)
@@ -6702,7 +6721,7 @@ FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
 #: idled or fell behind, a recording took the seat, a person turned the play, its channel, its
 #: account or its login off, or the play ran its length (dev/changelog/1841).
 CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_OWN_RECORDING, REASON_MOVED_FOR_RECORDING,
-                 REASON_DISABLED, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
+                 REASON_DISABLED, REASON_NOT_PUBLIC, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
                  REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
 #: channel, and the stop-using dialog keeps what they said), a shutdown (no database write in the signal

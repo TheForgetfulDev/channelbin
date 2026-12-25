@@ -5030,6 +5030,14 @@ class OutputFeedPlayStretch(db.Model):
     skipped       = db.Column(db.Text)
 
 
+# What the TVs of a guest's login may do about a channel with something wrong with it
+# (OutputFeedLogin.guest_move, dev/changelog/2322).
+GUEST_MOVE_OFF = 'off'          # not offered, and refused
+GUEST_MOVE_SET = 'set'          # it moves with the owner's answer (guest_move_keep), whatever the TV sends
+GUEST_MOVE_CHOOSE = 'choose'    # it moves with the answer picked on the TV, as the owner's TVs do
+GUEST_MOVES = (GUEST_MOVE_OFF, GUEST_MOVE_SET, GUEST_MOVE_CHOOSE)
+
+
 class OutputFeedLogin(db.Model):
     """One login to the IPTV output (app/output_feed.py, dev/changelog/1760). Every login is a
     row here, the owner's own included (dev/changelog/1781). This row says who may log in,
@@ -5080,6 +5088,16 @@ class OutputFeedLogin(db.Model):
     # (app/player_recordings.py, dev/changelog/2321).
     can_record           = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     can_watch_recordings = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # Whether this login is someone else's rather than the owner's: one fact, never worked out
+    # from what a guest may do, nor from `full_refusals` (dev/changelog/2322). What a guest's TVs
+    # may do is a column per function, read only while `is_guest` is on: for a move, one of
+    # GUEST_MOVES, and the answer given for them with GUEST_MOVE_SET, one of channel_avoids.KEEPS
+    # (play_moves.move_rule()).
+    is_guest        = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    guest_move      = db.Column(db.String(10), nullable=False, default=GUEST_MOVE_SET,
+                                server_default=db.text("'set'"))
+    guest_move_keep = db.Column(db.String(10), nullable=False, default='game',
+                                server_default=db.text("'game'"))
     # Its own order of the output's categories, as a JSON list of OutputCategory ids; NULL follows
     # everyone's (DESIGN-output-feed.md 16.6, dev/changelog/1804). Written only by
     # app/output_arrangement.py.

@@ -137,6 +137,15 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual((post['body']['can_record'], post['body']['can_watch_recordings']),
                          (False, False))
 
+    def test_a_guests_choices_show_with_the_switch_and_are_sent(self):
+        """dev/changelog/2322: the choices under Guest, the answer only while one is set, and the
+        warning only while a guest picks their own."""
+        self.assertEqual(self.obs['guest_steps'], [
+            [False, True, False], [True, True, False], [True, False, True], [True, False, False],
+            [True, True, False], [True, True, False]])
+        body = self.obs['login_post']['body']
+        self.assertEqual((body['is_guest'], body['guest_move'], body['guest_move_keep']), (True, 'set', 'last'))
+
     def test_the_live_refresh_waits_for_an_open_dialog(self):
         self.assertEqual(self.obs['live_ms'], [15000])
         self.assertEqual(self.obs['tick_fetches'], ['GET /iptv-output'])

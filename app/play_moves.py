@@ -8,26 +8,70 @@ website and the TV cannot give different answers or keep an answer differently
 `error` key when nothing was done, else what the caller sends back in its own JSON shape.
 """
 import logging
+from dataclasses import dataclass
 
 from . import db, output_feed
-from .database import Account
+from .database import GUEST_MOVE_CHOOSE, GUEST_MOVE_OFF, GUEST_MOVE_SET, Account
 from .fmt_utils import counted, join_labels, lower_first
 
 log = logging.getLogger(__name__)
 
 
-def options(session) -> tuple:
+#: What a TV that may not move a play is told, where the offer would be and when it asks anyway.
+NOT_ALLOWED_TEXT = 'This TV is not set up to switch a play to another channel'
+
+
+@dataclass(frozen=True)
+class MoveRule:
+    """What whoever asks may do about a channel with something wrong: `how` is one of
+    database.GUEST_MOVES, and `keep` the owner's answer when that is GUEST_MOVE_SET."""
+    how: str = GUEST_MOVE_CHOOSE
+    keep: str = ''
+
+
+#: The owner's: the website, and a TV on a login that is not a guest's.
+OWNER_RULE = MoveRule()
+
+
+def move_rule(login) -> MoveRule:
+    """The rule for a TV on `login` (output_feed.FeedLogin), read from the login at every ask, so
+    a change holds from the next press, on a play already running too (dev/changelog/2322)."""
+    if not login.is_guest:
+        return OWNER_RULE
+    return MoveRule(login.guest_move, login.guest_move_keep)
+
+
+def may_move(rule: MoveRule) -> bool:
+    if rule.how == GUEST_MOVE_OFF:
+        return False
+    if rule.how in (GUEST_MOVE_SET, GUEST_MOVE_CHOOSE):
+        return True
+    raise ValueError(f'Unknown guest move "{rule.how}"')
+
+
+def _set_keep(keep: str, keeps: list, game) -> str:
+    """The owner's answer for a guest, for a play of `game` (channel_avoids.game_context(), or
+    None): `keep` when the dialog would offer it (`keeps`), else the answer a move starts on. So a
+    game, league or sport answer is just this play for a play that is of no game."""
+    from . import channel_avoids
+    return keep if any(k['code'] == keep for k in keeps) else channel_avoids.default_keep(game is not None)
+
+
+def options(session, rule: MoveRule = OWNER_RULE) -> tuple:
     """What the stop-using dialog needs to move `session` (static/js/avoid-channel.js): the
     play's game, if it plays one, the channel it is on as a provider stream with every
     account's copy, the play's account, the reasons it offers, the answers for
     how far (`keeps`, channel_avoids.keep_options(), dev/changelog/2302) and the one it starts on
     (`keep_default`, channel_avoids.default_keep(), dev/changelog/2296), and the
     channel it is opened on (`channel_id`). `session` is
-    None for a play no longer held."""
+    None for a play no longer held. `rule` is what whoever asks may do: with an answer set for
+    them, `keeps` holds that one alone and `keep_fixed` is True."""
     from . import channel_avoids
     from .database import SportsEvent
     if session is None or not session.live:
         return {'error': 'That play has already ended.'}, 404
+    if not may_move(rule):
+        return {'error': f'{NOT_ALLOWED_TEXT}.'}, 403
     offer = output_feed.move_offer(session)
     if offer != output_feed.MOVE_OFFERED:
         return {'error': session.to_dict().get('move_why') or 'That play cannot be moved.'}, 409
@@ -37,12 +81,17 @@ def options(session) -> tuple:
     if not streams:
         return {'error': 'The channel it plays is no longer stored.'}, 404
     game = channel_avoids.game_context(event) if event is not None else None
+    keeps = channel_avoids.keep_options(channel_avoids.MODE_MOVE, game)
+    keep_default = channel_avoids.default_keep(game is not None)
+    fixed = rule.how == GUEST_MOVE_SET
+    if fixed:
+        keep_default = _set_keep(rule.keep, keeps, game)
+        keeps = [k for k in keeps if k['code'] == keep_default]
     return {'game': game,
             'streams': streams,
             'play_account': {'id': session.account_id, 'name': account.name if account else ''},
             'reasons': channel_avoids.reason_options(event is not None),
-            'keeps': channel_avoids.keep_options(channel_avoids.MODE_MOVE, game),
-            'keep_default': channel_avoids.default_keep(event is not None),
+            'keeps': keeps, 'keep_default': keep_default, 'keep_fixed': fixed,
             # The channel the dialog is opened on, for move's `channel_id`: a play that moved by
             # itself meanwhile is then not moved off a channel nobody judged.
             'channel_id': session.channel_id, 'channel': session.channel_name}, 200
@@ -128,7 +177,22 @@ def _moved_to(done, whole: bool) -> str:
     return f'Moved to another copy of "{done.to_name}".'
 
 
-def move(session, data: dict, where: str, source: str, whole: bool = True) -> tuple:
+def _as_set(rule: MoveRule, data: dict, event_id) -> dict:
+    """A move's body with the owner's answer in place of whatever the TV sent, for the play's game
+    `event_id`. Which copies it covers is the reason's own, never the TV's to widen."""
+    from . import channel_avoids
+    from .database import SportsEvent
+    event = db.session.get(SportsEvent, event_id) if event_id is not None else None
+    game = channel_avoids.game_context(event) if event is not None else None
+    reaches = {r['code']: r['reach'] for r in channel_avoids.reason_options(event_id is not None)}
+    keeps = channel_avoids.keep_options(channel_avoids.MODE_MOVE, game)
+    reason = data.get('reason')
+    return {**data, 'keep': _set_keep(rule.keep, keeps, game),
+            'reach': reaches.get(reason if isinstance(reason, str) else None, channel_avoids.REACH_ONE)}
+
+
+def move(session, data: dict, where: str, source: str, whole: bool = True,
+         rule: MoveRule = OWNER_RULE) -> tuple:
     """Move `session` with the stop-using dialog's answer (output_feed.move_by_hand,
     dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
     `channel_id`, the channel the dialog was opened on. `where` is where the person asked from,
@@ -136,6 +200,9 @@ def move(session, data: dict, where: str, source: str, whole: bool = True) -> tu
     channel_avoids.MOVE_SOURCES that is. `session` is None for a
     play no longer held. `whole` is whether the asker is told a refusal's whole sentence, which
     is written for the owner: False (a TV on a login without full_refusals) gets its kind only.
+    `rule` is what whoever asks may do, checked here and not only where the button is drawn: a
+    move not allowed is refused with nothing kept, and an answer the owner set replaces the one
+    sent.
 
     The answer is kept FIRST, in its own unit, and only then is the play asked to move
     (dev/changelog/2018), so a move that is refused, ends the play or finds the play already
@@ -144,6 +211,8 @@ def move(session, data: dict, where: str, source: str, whole: bool = True) -> tu
     `moved` and a `message` saying both; Just this play keeps nothing, so a refused move is an
     error as it always was."""
     from . import channel_avoids
+    if not may_move(rule):
+        return {'error': f'{NOT_ALLOWED_TEXT}.'}, 403
     if session is None:
         if data.get('keep') in (None, channel_avoids.KEEP_PLAY):
             return {'error': 'That play has already ended.'}, 404
@@ -162,6 +231,8 @@ def move(session, data: dict, where: str, source: str, whole: bool = True) -> tu
     # The game that channel played: a sports play that moved on to the next game by itself keeps
     # a channel it left off the game it carried, never the one playing now.
     event_id = played[channel_id]
+    if rule.how == GUEST_MOVE_SET:
+        data = _as_set(rule, data, event_id)
     choice = data.get('keep')
     answer = output_feed.MoveAnswer(choice, data.get('reach'), data.get('reason'), data.get('note'))
     try:

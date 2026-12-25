@@ -39,7 +39,7 @@ from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import output_feed, player_recordings
+from . import output_feed, play_moves, player_recordings
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 from .tz_utils import to_naive_utc
@@ -536,6 +536,15 @@ def login_forgotten(device_ids) -> None:
         log.info('Player API: %s went with their login', counted(len(device_ids), 'TV'))
 
 
+def guest_changed(login_id: int) -> None:
+    """After the commit that changed whether a login is a guest's, or what its TVs may do as one:
+    close their event streams, which hold the answer they opened with. Each TV opens its own again
+    within seconds and asks for its play's state, as after any reconnect. No play ends."""
+    from .database import PlayerDevice
+    for (device_id,) in PlayerDevice.query.filter_by(login_id=login_id).with_entities(PlayerDevice.id):
+        close_streams(device_id)
+
+
 def turned_off() -> int:
     """The player API was switched off: every TV's play ends and every event stream closes.
     Returns how many plays ended. The TVs stay paired."""
@@ -556,8 +565,7 @@ def turned_private() -> int:
     ended = 0
     for session in output_feed.live_sessions():
         if session.device_id is not None and session.public:
-            if output_feed.stop_session(session.id, output_feed.REASON_DISABLED,
-                                        'ChannelBin TV was switched off the public port.'):
+            if output_feed.stop_session(session.id, output_feed.REASON_NOT_PUBLIC):
                 ended += 1
     # A recording's play does not keep which port it came in on, so every TV's ends: one at
     # home asks again, as it does for its event stream.
@@ -780,27 +788,39 @@ def readings_line(session) -> str:
 
 # ── A play as the TV is told about it ──────────────────────────────────────────────────────
 
-def _waiting_words(session) -> str:
+def _waiting_words(session, whole: bool) -> str:
+    """What a play on the waiting screen is waiting for. Why a game is held is Watching now's
+    sentence, which can name a setting and how the accounts stand, so only a TV told whole
+    reasons is sent it."""
     from .output_feed_view import _waiting_text
-    return _waiting_text(session)
+    if whole:
+        return _waiting_text(session)
+    if not session.waiting_for:
+        return 'Nothing scheduled'
+    if session.screen_held is None:
+        return f'Waiting for {session.waiting_for}'
+    return f'Waiting for {session.waiting_for}. It is on now, and starts here as soon as it can.'
 
 
-def play_view(session, whole: bool, recordings: bool = False) -> dict:
+def play_view(session, whole: bool, recordings: bool = False, may_move: bool = True) -> dict:
     """One play's state, from memory: what GET /plays/<play> answers and what the events carry.
     `whole` is the login's full_refusals at home and never on the public port: an end's
     `detail` is written for the owner (it can name pages, settings and folders), so a TV on a
     login without it, or outside the home network, gets the reason and its plain sentence only,
-    as an IPTV player there does."""
+    as an IPTV player there does. `may_move` is whether its login may move a play at all
+    (play_moves.may_move()): one that may not is offered no move and told so, and never when the
+    play had nowhere to go anyway."""
     state = session.state
+    offered = output_feed.move_offer(session) == output_feed.MOVE_OFFERED
     view = {'play': session.play_id, 'feed_id': session.feed_id, 'state': state.lower(),
             'channel': session.channel_name, 'moves': len(session.failovers),
-            'move_offered': output_feed.move_offer(session) == output_feed.MOVE_OFFERED,
-            'move_why': output_feed.move_why(session),
+            'move_offered': offered and may_move,
+            'move_why': play_moves.NOT_ALLOWED_TEXT if offered and not may_move else output_feed.move_why(session),
             'text': ''}
     if state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING):
         pass
     elif state == output_feed.STATE_WAITING:
-        view['text'] = _waiting_words(session)
+        view['text'] = _waiting_words(session, whole)
     elif state == output_feed.STATE_SHOWING:
         view['text'] = 'Showing the Up next picture.'
     elif state == output_feed.STATE_CARD:
@@ -825,8 +845,9 @@ class _PlayWatch:
     """What one event stream last saw of its TV's plays, and the events a new look makes of the
     difference. Held by the stream's thread alone."""
 
-    def __init__(self, device_id: int, whole: bool, recordings: bool = False):
+    def __init__(self, device_id: int, whole: bool, recordings: bool = False, may_move: bool = True):
         self.device_id, self.whole, self.recordings = device_id, whole, recordings
+        self.may_move = may_move
         # play id -> (state, how many moves it had made)
         self.seen: dict = {}
         self.look(first=True)
@@ -837,7 +858,7 @@ class _PlayWatch:
         events = []
         plays = output_feed.device_plays(self.device_id)
         for session in plays:
-            view = play_view(session, self.whole, self.recordings)
+            view = play_view(session, self.whole, self.recordings, self.may_move)
             state = session.state
             moves = list(session.failovers)
             before = self.seen.get(session.play_id)
@@ -956,6 +977,19 @@ def _versions(app, token: str) -> Optional[tuple]:
         return catalog_answer(cfg, device.login)['version'], guide_version(), recordings
 
 
+def _device_again(app, token: str, device: Device) -> Optional[Device]:
+    """device_for() in an app context of its own, None when the TV may no longer listen; `device`,
+    as the gate read it, when the database cannot be asked."""
+    from .config import load_config
+    try:
+        with app.app_context():
+            return device_for(load_config(), token)
+    except SQLAlchemyError as exc:
+        log.warning('Player API: the event stream of device %d could not read its login as it opened, '
+                    'and uses the one its request came in with: %s', device.id, exc)
+        return device
+
+
 def events(app, device: Device, token: str, whole: bool):
     """The body of GET /events: server-sent events for one TV until it hangs up, is removed or
     its login is turned off. `whole` is play_view()'s: whether this TV is told the owner's own
@@ -963,9 +997,15 @@ def events(app, device: Device, token: str, whole: bool):
     and the versions are read in an app context of their own."""
     q = _subscribe(device.id)
     try:
+        # Its login as it stands now that a change can reach this stream (guest_changed()): one
+        # saved between the gate's read and _subscribe() closed no stream.
+        device = _device_again(app, token, device)
+        if device is None:
+            return
         # What its plays and its versions are as the stream opens, before the first line goes
         # out: anything that differs after that line is an event.
-        watch = _PlayWatch(device.id, whole, device.login.can_watch_recordings)
+        watch = _PlayWatch(device.id, whole, device.login.can_watch_recordings,
+                           play_moves.may_move(play_moves.move_rule(device.login)))
         last_alive = time.monotonic()
         check_at = None         # when a change that was announced is looked for; None: none was
         try:

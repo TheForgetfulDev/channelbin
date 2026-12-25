@@ -275,6 +275,15 @@ await click(loginRow.querySelector('[data-act="login-edit"]'));
 out.login_prefill = { user: d.getElementById('of-l-user').value, pass: d.getElementById('of-l-pass').value,
   direct: d.getElementById('of-l-direct').checked, whole: d.getElementById('of-l-whole').checked };
 d.getElementById('of-l-direct').checked = false;
+const guestShown = () => ['of-l-guest-more', 'of-l-guest-answer', 'of-l-guest-wide'].map((id) => !d.getElementById(id).hidden);
+out.guest_steps = [guestShown()];
+const setField = (id, value) => { const el = d.getElementById(id); if (el.type === 'checkbox') el.checked = value; else el.value = value;
+  el.dispatchEvent(new w.Event('change', { bubbles: true })); out.guest_steps.push(guestShown()); };
+setField('of-l-guest', true);
+setField('of-l-guest-move', 'choose');
+setField('of-l-guest-move', 'off');
+setField('of-l-guest-move', 'set');
+setField('of-l-guest-keep', 'last');
 await click(modalButton('Save'));
 await wait(40);
 const loginPost = requests.slice(mark).find((r) => r.method === 'POST');

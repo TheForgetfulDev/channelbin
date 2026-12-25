@@ -202,7 +202,7 @@ class OwnersWordsTests(_OutsideCase):
 
     def test_move_options_leave_out_the_owners_accounts(self):
         self.tv_play()
-        body = {'game': None, 'reasons': [], 'keeps': [], 'keep_default': 'play', 'channel_id': 1,
+        body = {'game': None, 'reasons': [], 'keeps': [], 'keep_default': 'play', 'keep_fixed': False, 'channel_id': 1,
                 'channel': 'Alpha', 'account': 'Acct', 'copies': ['Other']}
         with mock.patch('app.play_moves.options', return_value=(dict(body), 200)):
             outside = self.ask('/plays/play-1/move-options', token=self.token).get_json()
@@ -359,7 +359,7 @@ class PlayTests(_OutsideCase):
                                     json={'path': 'integrations.player_api.public', 'value': False})
         self.assertEqual(resp.status_code, 200, resp.get_data())
         self.assertFalse(outside.live)
-        self.assertEqual(outside.reason, feed.REASON_DISABLED)
+        self.assertEqual(outside.reason, feed.REASON_NOT_PUBLIC)
         self.assertTrue(home.live)
         self.assertTrue(other.live)
         close.assert_called_once_with()
