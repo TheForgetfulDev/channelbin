@@ -21,16 +21,41 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config import _DEFAULTS  # noqa: E402
-from app.proc_utils import build_capture_cmd, read_reconnect_jumps  # noqa: E402
+from app.proc_utils import build_capture_cmd, build_relay_cmd, read_reconnect_jumps  # noqa: E402
 from sim import serve_for_test  # noqa: E402
 
 from tests.support.sim_streams import library, live_ids, origin, stream_world  # noqa: E402
 
+AUDIO_PID = 0x101
 TIMED_OUT = 'Error opening input: Connection timed out'
 
 
 def at(seconds: float) -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) + dt.timedelta(seconds=seconds)
+
+
+def audio_of(packet: bytes) -> bytes:
+    """The AAC one of the test loop's transport packets carries."""
+    if ((packet[1] & 0x1F) << 8 | packet[2]) != AUDIO_PID or not packet[3] & 0x10:
+        return b''
+    body = packet[4 + (1 + packet[4] if packet[3] & 0x20 else 0):]
+    return body[9 + body[8]:] if packet[1] & 0x40 else body
+
+
+def audio_missing(data: bytes):
+    """After each packet of the test loop's `data`: how many bytes the ADTS frame being sent
+    still lacks, 0 between frames or before its length has been sent."""
+    es = bytearray()
+    for i in range(0, len(data), 188):
+        es += audio_of(data[i:i + 188])
+        lacks = 0
+        while len(es) >= 7:
+            size = (es[3] & 3) << 11 | es[4] << 3 | es[5] >> 5
+            if size > len(es):
+                lacks = size - len(es)
+                break
+            del es[:size]
+        yield lacks
 
 
 class _Capture(unittest.TestCase):
@@ -199,6 +224,57 @@ class StreamSignatureTests(_Capture):
         replays = read_reconnect_jumps(spool).replays
         self.assertGreater(len(replays), 1, replays)
         self.assertLess(max(replays) - min(replays), 0.2, replays)
+
+    def test_a_cut_that_leaves_one_stray_audio_byte_does_not_end_ffmpeg(self):
+        """dev/docs/BUGS.md 2026-12-25 (dev/changelog/2324): the byte came out of the reconnect as
+        an audio packet of its own, the MPEG-TS muxer refused it, and ffmpeg exited where the
+        reconnect should have carried on. A recording and an IPTV output play both copy audio
+        into MPEG-TS, so both are run. The feed is frozen at a cut that does it every time, since
+        only about one cut in 1,600 does."""
+        cfg = copy.deepcopy(_DEFAULTS)
+        cfg['ffmpeg']['read_timeout_seconds'] = 1
+        self.sim.inject('frozen_feed', self.label, start=self.stray_byte_moment(),
+                        hold_seconds=0.5)
+        for name, argv in (('recording', self.argv(self.url)[0]),
+                           ('play', build_relay_cmd(cfg, self.url))):
+            with self.subTest(name):
+                rc, text, _, _ = self.capture(argv=argv, stop_after=3.0)
+                self.assertNotIn('AAC packet too short', text)
+                self.assertEqual(rc, 255, f'ffmpeg ended on its own: {text[-1500:]}')
+                self.assertGreater(text.count('Will reconnect at'), 1, text[-1500:])
+
+    def stray_byte_moment(self) -> dt.datetime:
+        """The last time this channel stood at a cut whose reconnect gives ffmpeg a one-byte audio
+        packet: the new connection's audio has a frame marker one byte past where the cut frame
+        is filled up. Each is tried on a plain ffmpeg first, so the cut returned really ends one."""
+        feed = self.sim.headend.timing(self.label, 'test_tiny')
+        loop = feed.loop
+        burst = int(self.world.backends['cove'].burst_seconds * 27_000_000)
+        turn = feed.send_time(self.sim.headend.clock.now_ns()) // loop.L27 - 1
+        first = turn * loop.n
+        opening = {}        # the first audio a connection opened at a cut point is sent
+        for i, lacks in enumerate(audio_missing(loop.cut(first, first + loop.n, 0))):
+            sent, due = loop.send_time(first + i), loop.send_time(first + i + 1)
+            if not lacks or due - sent < 27_000:    # a millisecond, to land surely between
+                continue
+            at_ticks = (sent + due) // 2
+            start = loop.cut_packet(max(loop.cuts_through(at_ticks - burst) - 1, 0))
+            if start not in opening:
+                data = loop.cut(start, start + 400, 0)
+                opening[start] = b''.join(audio_of(data[k:k + 188])
+                                          for k in range(0, len(data), 188))
+            marker = opening[start][lacks + 1:lacks + 3]
+            if marker[:1] != b'\xff' or marker[1] & 0xF0 != 0xF0:
+                continue
+            stretch = loop.cut(start, first + i + 1, 0)
+            plain = subprocess.run(
+                ['ffmpeg', '-v', 'error', '-f', 'mpegts', '-i', 'pipe:0', '-map', '0:v', '-map',
+                 '0:a', '-c', 'copy', '-f', 'mpegts', '-y', os.devnull],
+                input=stretch * 2, capture_output=True, timeout=30)
+            if b'AAC packet too short' in plain.stderr:
+                ns = (at_ticks - feed.off27) * 1000 // 27
+                return dt.datetime(1970, 1, 1) + dt.timedelta(microseconds=ns // 1000)
+        self.fail('no cut in the test loop leaves ffmpeg a one-byte audio packet')
 
     def test_a_clock_going_back_after_a_reconnect_is_read_as_a_reset(self):
         """dev/docs/BUGS.md 2026-11-16 (recording 37): a provider whose clock goes back some
