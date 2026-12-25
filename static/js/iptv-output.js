@@ -345,7 +345,11 @@
       <label class="check-row"><input type="checkbox" id="of-l-direct"${checked(editing && tr.dataset.direct)}> <span>Plays straight from your IPTV provider at home
         <span class="text-muted">In redirect and mixed mode its IPTV player is sent to your provider's own stream, which hands it your provider login. Only for your own players. On the public port it always plays through ChannelBin.</span></span></label>
       <label class="check-row"><input type="checkbox" id="of-l-whole"${checked(editing && tr.dataset.whole)}> <span>Tell its IPTV player the whole reason a play is refused
-        <span class="text-muted">The reason can name your pages, settings and folders. Off, its player is told only what kind of refusal it was, and the whole reason is still on the Activity tab. On the public port it is always told only the kind.</span></span></label>`;
+        <span class="text-muted">The reason can name your pages, settings and folders. Off, its player is told only what kind of refusal it was, and the whole reason is still on the Activity tab. On the public port it is always told only the kind.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="of-l-record"${checked(editing && tr.dataset.record)}> <span>TVs on this login can record
+        <span class="text-muted">A ChannelBin TV paired on this login can record a program or a game, and cancel a recording made from one of its TVs. A recording it makes counts as one of the login's streams while it records.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="of-l-watch"${checked(editing && tr.dataset.watch)}> <span>TVs on this login can watch recordings
+        <span class="text-muted">A ChannelBin TV paired on this login lists and plays every recording here, not only those from its own channels.</span></span></label>`;
     const overlay = buildModal({
       title: editing ? `Change ${tr.dataset.name}'s login` : 'Add a login',
       body,
@@ -358,6 +362,8 @@
             max_streams: Number($('#of-l-streams', overlay).value),
             provider_direct: $('#of-l-direct', overlay).checked,
             full_refusals: $('#of-l-whole', overlay).checked,
+            can_record: $('#of-l-record', overlay).checked,
+            can_watch_recordings: $('#of-l-watch', overlay).checked,
           };
           const password = $('#of-l-pass', overlay).value;
           if (password || !editing) data.password = password;

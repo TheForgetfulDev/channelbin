@@ -701,7 +701,7 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
                                  group_id, profile_id, entry=None, blocks=None, link=None,
                                  sports_name_template=None, source=None, move_when_full=None,
                                  sports_record_tsdb_id=None, sports_window=None, sports_start_from=None,
-                                 picked=None):
+                                 picked=None, made_by=None):
     """Create one SCHEDULED recording and arm its start - the one create path, shared by
     the record modal (new_recording_json), the bulk schedule (bulk_schedule_json) and
     auto-record rules (app/auto_rules.py), so none of them can drift in what a new
@@ -728,6 +728,10 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
 
     `move_when_full` is the record dialog's "if the account is full" answer (None = use the
     profile's, Recording.move_when_account_full).
+
+    `made_by` is (IPTV output login id, the TV's name) for a recording made from a ChannelBin
+    TV (Recording.made_by_login_id, app/player_recordings.py), never read from a request body;
+    its create event names the TV.
 
     `source` is where a person made it, as the request sent it; database.recording_source()
     reads it. A create with no `link` is a person's, and its RECORDING_CREATED event is
@@ -803,6 +807,8 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
             group_id=group_id,
             profile_id=profile_id,
             move_when_account_full=move_when_full,
+            made_by_login_id=made_by[0] if made_by else None,
+            made_by_device=made_by[1] if made_by else None,
         )
         db.session.add(r)
         db.session.flush()
@@ -814,7 +820,8 @@ def _create_scheduled_recording(cfg, *, name, url, start_utc, stop_utc, channel_
             why = f' Record picked this channel. {picked.text}' if picked is not None and picked.text else ''
             add_recording_event(
                 r.id, RECORDING_CREATED,
-                detail=f'Scheduled by hand from {RECORDING_SOURCES[source_key]}.{why}',
+                detail=(f'Scheduled from the TV "{made_by[1]}".{why}' if made_by
+                        else f'Scheduled by hand from {RECORDING_SOURCES[source_key]}.{why}'),
                 extra={'source': source_key, **(picked.extra() if picked is not None else {})})
         db.session.commit()
         return r

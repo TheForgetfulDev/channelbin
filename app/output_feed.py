@@ -208,6 +208,10 @@ REASON_LOGIN_OFF = 'login_off'
 REASON_LINEUP = 'lineup'
 REASON_ACCOUNTS = 'login_accounts'
 REASON_CATEGORY_HIDDEN = 'category_hidden'
+# A recording the play's own login made from its ChannelBin TV started, and the login may not
+# hold both at once: a recording is never held back by a login's stream limit, so the live
+# play gives way (DESIGN-own-player.md 14.6, dev/changelog/2321).
+REASON_OWN_RECORDING = 'own_recording'
 
 #: What two of the reasons read as on a sports channel, which has no group.
 SPORTS_REASON_TEXT = {
@@ -260,6 +264,8 @@ REASON_TEXT = {
                       'playing from is not one of them.'),
     REASON_SCREEN_GONE: 'Cut - the sports channel is no longer on the IPTV output.',
     REASON_CATEGORY_HIDDEN: 'Cut - its category was hidden from IPTV players.',
+    REASON_OWN_RECORDING: ('Ended - a recording made from a TV on this login started, and the login '
+                           'may not play this many streams at once. The recording can be watched.'),
     REASON_WINDOW_OPENED: ('Ended - the game came on. In redirect mode ChannelBin cannot tune a player in, '
                            'so the waiting screen stops and the next tune-in gets the game.'),
 }
@@ -457,6 +463,10 @@ class FeedLogin:
     # (relays_for, routes/output_feed.py::live, dev/changelog/1781).
     provider_direct: bool = False
     full_refusals: bool = False
+    # OutputFeedLogin.can_record and can_watch_recordings: what a ChannelBin TV on this login
+    # may do with recordings (app/player_recordings.py). One meaning each.
+    can_record: bool = False
+    can_watch_recordings: bool = False
     # Whether it has anything of its own in the output's arrangement
     # (output_arrangement.login_has_own(), DESIGN-output-feed.md 16.8, dev/changelog/1804): only
     # then are its catalog answers arranged for it and kept apart from everyone's.
@@ -489,7 +499,9 @@ def _feed_login_of(row, counts: tuple) -> FeedLogin:
                      lineup_generation=lineup_generation.get(row.id, 0), accounts=accounts_of(row),
                      accounts_generation=accounts_generation.get(row.id, 0),
                      provider_direct=bool(row.provider_direct),
-                     full_refusals=bool(row.full_refusals), arranged=login_has_own(row))
+                     full_refusals=bool(row.full_refusals), can_record=bool(row.can_record),
+                     can_watch_recordings=bool(row.can_watch_recordings),
+                     arranged=login_has_own(row))
 
 
 def _login_generation() -> tuple:
@@ -2292,6 +2304,9 @@ class GuideProgram(NamedTuple):
     # The source's own <live/> and <new/> marks (EPGEntry.is_live, is_new).
     live: bool = False
     new: bool = False
+    # The listing's own id (EPGEntry.id), None for a program of ChannelBin's own channels: what
+    # a ChannelBin TV names to record it (app/player_recordings.py).
+    entry_id: Optional[int] = None
 
 
 def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Optional[frozenset] = None,
@@ -2327,17 +2342,18 @@ def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Opt
     if feed_ids_by_channel:
         q = (db.session.query(EPGEntry.provider_channel_id, EPGEntry.title, EPGEntry.sub_title,
                               EPGEntry.description, EPGEntry.category, EPGEntry.rating,
-                              EPGEntry.start_time, EPGEntry.stop_time, EPGEntry.is_live, EPGEntry.is_new)
+                              EPGEntry.start_time, EPGEntry.stop_time, EPGEntry.is_live, EPGEntry.is_new,
+                              EPGEntry.id)
              .filter(EPGEntry.provider_channel_id.in_(list(feed_ids_by_channel)),
                      EPGEntry.stop_time > first,
                      EPGEntry.start_time < last)
              .order_by(EPGEntry.provider_channel_id, EPGEntry.start_time))
         for (channel_id, title, sub_title, description, category, rating,
-             start, stop, live, new) in q.yield_per(500):
+             start, stop, live, new, entry_id) in q.yield_per(500):
             for feed_id in feed_ids_by_channel[channel_id]:
                 yield GuideProgram(feed_id, start, stop, title or '', sub_title or '',
                                    description or '', category or '', rating or '',
-                                   bool(live), bool(new))
+                                   bool(live), bool(new), entry_id)
     sports = [row.row for row in rows if row.kind == KIND_SPORTS]
     if sports:
         from . import sports_feed
@@ -3578,6 +3594,10 @@ class RelaySession:
     # What the TV said it is drawing, newest last: (monotonic it arrived, the reading as the TV
     # sent it, checked by player_api.clean_reading()). Shown, and nothing acts on one.
     player_readings: deque = field(default_factory=lambda: deque(maxlen=PLAYER_READINGS_KEPT), repr=False)
+    # (recording id, its name) when the play ended for a recording its own login made from a TV:
+    # stamped as it ends (REASON_OWN_RECORDING, or REASON_PREEMPTED while that recording was
+    # taking its seat), so the TV can offer the recording in its place.
+    own_recording: Optional[tuple] = None
     last_recheck_mono: float = 0.0
     _reserve_short_logged: bool = False
     _finishing: bool = False
@@ -4025,8 +4045,13 @@ class _LoginRoom:
         deadline = time.monotonic() + SWITCH_GRACE_SECONDS
         asked = False
         while True:
+            # Read at every look, outside the lock: a recording the login made from a TV is one
+            # of its streams while it captures (login_recordings()), and one may start during
+            # the wait. One that starts after this play is let in ends it (recording_starting()).
+            recording = login_recordings(login_id)
             with _lock:
-                if len(_login_plays_locked(login_id)) + _login_starting.get(login_id, 0) < most:
+                if (len(_login_plays_locked(login_id)) + _login_starting.get(login_id, 0)
+                        + len(recording) < most):
                     _login_starting[login_id] = _login_starting.get(login_id, 0) + 1
                     self.held = True
                     return
@@ -4044,6 +4069,15 @@ class _LoginRoom:
                              self.login.username)
                     continue
             time.sleep(_SWITCH_POLL)
+        if recording:
+            from .tz_utils import format_local
+            rec = recording[0]
+            _refuse(play.feed_id, play.label,
+                    f'The IPTV output login "{self.login.username}" plays {counted(most, "stream")} at '
+                    f'a time, and it is recording "{rec.name}" until '
+                    f'{format_local(rec.stop_time, "time")}. A recording made from a TV on a login '
+                    f'counts as one of its streams while it records.',
+                    503, f'login-{login_id}', client, alert=False)
         _refuse(play.feed_id, play.label,
                 f'The IPTV output login "{self.login.username}" is already playing as many streams '
                 f'as it may at once ({counted(most, "stream")}). Stop one on that login\'s IPTV player, '
@@ -4065,6 +4099,122 @@ class _LoginRoom:
 def _login_plays_locked(login_id: int) -> list:
     return [s for s in _sessions.values()
             if s.live and not s.internal and not s.preview and s.feed_login_id == login_id]
+
+
+class LoginRecording(NamedTuple):
+    """One recording a login made from a ChannelBin TV that is capturing now."""
+    id: int
+    name: str
+    stop_time: datetime
+    provider_channel_id: Optional[int]
+    group_id: Optional[int]
+
+
+def login_recordings(login_id: int) -> list:
+    """The recordings login `login_id` made from a ChannelBin TV that are capturing now
+    (running, paused or retrying), oldest first, as LoginRecording: each is one of the login's
+    streams beside its live plays (DESIGN-own-player.md 14.6). One indexed query; a recording
+    made on the website or by a rule is no login's and is never here. Needs an app context."""
+    from .database import WINDOW_OPEN_STATUSES, Recording
+    rows = (Recording.query
+            .with_entities(Recording.id, Recording.name, Recording.stop_time,
+                           Recording.provider_channel_id, Recording.group_id)
+            .filter(Recording.made_by_login_id == login_id,
+                    Recording.status.in_(WINDOW_OPEN_STATUSES))
+            .order_by(Recording.id).all())
+    return [LoginRecording(*row) for row in rows]
+
+
+# ── A login's own recording starting beside its live plays ─────────────────────────────────
+#
+# The recorder says a recording made from a TV is about to take its seat (recording_starting(),
+# a dict write under a lock nothing slow is ever done under), and nothing more: a recording is
+# never held back by a login's stream limit, and never waits on a play. The relay's own reaper
+# does the rest (_give_way_to_recordings()): once the recording is capturing, the login's
+# newest live plays end until its streams fit its limit again.
+
+OWN_RECORDING_SECONDS = 60.0
+_own_lock = threading.Lock()
+_own_starting: dict = {}    # recording id -> [login id, its name, monotonic it was noted, settled]
+
+
+def recording_starting(login_id: Optional[int], recording_id: int, name: str) -> None:
+    """A recording login `login_id` made from a TV is taking its seat now. Called by the
+    recorder before it does; holds nothing and waits on nothing."""
+    if login_id is None:
+        return
+    with _own_lock:
+        _own_starting[recording_id] = [login_id, name or '', time.monotonic(), False]
+
+
+def _own_recording_of(login_id: Optional[int]) -> Optional[tuple]:
+    """(recording id, name) of the recording login `login_id` made that started within
+    OWN_RECORDING_SECONDS, or None."""
+    if login_id is None:
+        return None
+    now = time.monotonic()
+    with _own_lock:
+        fresh = [(note[2], recording_id, note[1]) for recording_id, note in _own_starting.items()
+                 if note[0] == login_id and now - note[2] <= OWN_RECORDING_SECONDS]
+    if not fresh:
+        return None
+    _at, recording_id, name = max(fresh)
+    return recording_id, name
+
+
+def _give_way_to_recordings() -> None:
+    """The reaper's turn for recording_starting(): for each login noted and not yet settled,
+    once its recording is capturing, end its newest live plays until plays and recordings fit
+    the login's stream limit. A note older than OWN_RECORDING_SECONDS is dropped: a recording
+    that has not started capturing by then did not start."""
+    now = time.monotonic()
+    with _own_lock:
+        for recording_id in [k for k, note in _own_starting.items() if now - note[2] > OWN_RECORDING_SECONDS]:
+            del _own_starting[recording_id]
+        waiting = [(note[0], recording_id, note[1]) for recording_id, note in _own_starting.items() if not note[3]]
+    for login_id, recording_id, name in waiting:
+        plays = login_plays(login_id)
+        app = next((s.app for s in plays if s.app is not None), None)
+        if app is None:
+            # Nothing of the login's is playing, so nothing gives way.
+            _settle_own(login_id, recording_id)
+            continue
+        from sqlalchemy.exc import SQLAlchemyError
+        from .database import OutputFeedLogin, REC_STATUS_SCHEDULED, WINDOW_OPEN_STATUSES, Recording
+        try:
+            with app.app_context():
+                from . import db
+                status = (db.session.query(Recording.status).filter(Recording.id == recording_id).scalar())
+                most = (db.session.query(OutputFeedLogin.max_streams)
+                        .filter(OutputFeedLogin.id == login_id).scalar())
+                recording = len(login_recordings(login_id)) if status in WINDOW_OPEN_STATUSES else 0
+        except SQLAlchemyError as exc:
+            log.warning('IPTV output: could not read whether recording %d has started, to make room '
+                        'for it on its login; asked again in a moment: %s', recording_id, exc)
+            continue
+        if status == REC_STATUS_SCHEDULED:
+            continue        # its seat is not taken yet: asked again at the next turn
+        _settle_own(login_id, recording_id)
+        if status not in WINDOW_OPEN_STATUSES:
+            continue        # it did not start, or is already over
+        most = max(1, int(most or 1))
+        newest_first = sorted(plays, key=lambda s: s.started_mono, reverse=True)
+        over = len(plays) + recording - most
+        for session in newest_first[:max(0, over)]:
+            if _finish(session, REASON_OWN_RECORDING,
+                       f'Recording "{name}", made from a TV on this login, started. The login plays '
+                       f'{counted(most, "stream")} at a time and a recording is never held back, so '
+                       f'this play gave way.', own_recording=(recording_id, name)):
+                log.info('Viewer %s: %s ended - recording %d, made from a TV on its login, started and '
+                         'the login plays %s at a time', session.id, session.label, recording_id,
+                         counted(most, 'stream'))
+
+
+def _settle_own(login_id: int, recording_id: int) -> None:
+    with _own_lock:
+        note = _own_starting.get(recording_id)
+        if note is not None and note[0] == login_id:
+            note[3] = True
 
 
 def login_plays(login_id: int) -> list:
@@ -5212,7 +5362,7 @@ def stream(session: RelaySession, marks: bool = False):
         _finish(session, REASON_CLIENT_GONE)
 
 
-def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
+def _finish(session: RelaySession, reason: str, detail: str = '', own_recording: Optional[tuple] = None) -> bool:
     """Tear down everything the session acquired - ffmpeg, the seat, the stderr spool, the
     ring - and only THEN mark it STOPPED with `reason`. Idempotent and serialized, as
     preview._finish is: the first caller does the work, later ones wait and return False.
@@ -5223,6 +5373,13 @@ def _finish(session: RelaySession, reason: str, detail: str = '') -> bool:
             session._finishing = True
             session._teardown_lock.acquire()
             _claim_stretch_end(session, reason)
+            # Stamped only by the caller that really ends it (RelaySession.own_recording): the
+            # recording it gave way to, or the one that took its seat when that may be its own
+            # login's, made from a TV.
+            if own_recording is not None:
+                session.own_recording = own_recording
+            elif reason == REASON_PREEMPTED:
+                session.own_recording = _own_recording_of(session.feed_login_id)
         proc, reader = session.proc, session.reader
         # On a waiting screen or a card: no seat to free for anyone, and time on it to close.
         on_screen = session.state in (STATE_WAITING, STATE_CARD)
@@ -6544,7 +6701,7 @@ FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
 #: for the time it played (health_score.apply_clean_play_health_observation): the player left,
 #: idled or fell behind, a recording took the seat, a person turned the play, its channel, its
 #: account or its login off, or the play ran its length (dev/changelog/1841).
-CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_MOVED_FOR_RECORDING,
+CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_OWN_RECORDING, REASON_MOVED_FOR_RECORDING,
                  REASON_DISABLED, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
                  REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
@@ -7585,6 +7742,11 @@ def _reap_loop():
             engine.tick()
         except Exception:                               # noqa: BLE001 - the loop must outlive the engine's failure
             log.exception('Picture in picture: the engine\'s turn failed')
+        if _own_starting:
+            try:
+                _give_way_to_recordings()
+            except Exception:                           # noqa: BLE001 - the loop must outlive one turn's failure
+                log.exception('IPTV output: making room for a login\'s own recording failed')
         if _samples:
             try:
                 _tend_samples(folder=True)
@@ -8639,6 +8801,8 @@ def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
     global _last_prune_mono, _writer_app, _samples_folder_swept
     stop_all(REASON_SHUTDOWN)   # which deletes every sample, so _samples is empty after it
+    with _own_lock:
+        _own_starting.clear()
     _pip_engine().reset_for_tests()
     wait_for_reaper()
     with _lock:

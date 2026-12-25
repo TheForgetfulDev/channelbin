@@ -17,7 +17,7 @@ from .database import (
     FAILURE_MAX_CONSECUTIVE_FAILURES, FAILURE_DEAD_STREAM_DETECTED, FAILURE_FAST_DELIVERY_DETECTED,
 )
 from .db_utils import retry_on_locked
-from . import provider_stalls
+from . import capture_readers, provider_stalls
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, roll_host_for_channel)
 from .probe import parse_ffprobe
@@ -1054,6 +1054,9 @@ class WatchdogThread(threading.Thread):
                             db.session.commit()
                             return r
 
+                        # Whoever is reading this segment's file gives way before the restart
+                        # (app/capture_readers.py). One deque append: nothing here waits.
+                        capture_readers.recorder_stalled(self.recording_id, seg_num)
                         rec = _record_segment_end_and_commit()
 
                         # The one failure that moves the account's host list: ffmpeg could

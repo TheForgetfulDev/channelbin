@@ -1303,6 +1303,14 @@ class Recording(db.Model):
     # whether or not the person edited the times: it records where the recording came from, not
     # whose times it holds. NULL for every other recording.
     sports_record_tsdb_id = db.Column(db.Integer)
+    # The IPTV output login whose ChannelBin TV made this recording, and that TV's name as it
+    # was then; NULL for a recording made on the website or by a rule, which is no login's. No
+    # foreign key: a login's id is never reused (AUTOINCREMENT), and a recording outlives its
+    # login. Read by the login's stream limit, which counts it while it captures, and by the
+    # player API, which lets only that login take it back (app/player_recordings.py,
+    # dev/changelog/2321). Written at creation and never after.
+    made_by_login_id = db.Column(db.Integer, index=True)
+    made_by_device   = db.Column(db.String(100))
     # The window ChannelBin gave a recording a league page's Record made, when the person saved the
     # times Record worked out for it: the recording follows the game's time only while its window
     # is still this one, so a window a person set is never moved (app/sports_follow.py,
@@ -1863,6 +1871,7 @@ def rule_status(status, gave_up_reason):
 # because the word only describes the recording.
 RECORDING_SOURCE_UNKNOWN = 'unknown'
 RECORDING_SOURCE_BULK = 'bulk'
+RECORDING_SOURCE_TV = 'tv'
 RECORDING_SOURCES = {
     'guide': 'the TV Guide',
     'recordings': 'the Recordings page',
@@ -1873,6 +1882,7 @@ RECORDING_SOURCES = {
     'league': "a league's page in Sports",
     'sports': 'the Sports page',
     'url': 'Record from URL, with a typed stream address',
+    RECORDING_SOURCE_TV: 'a ChannelBin TV',
     RECORDING_SOURCE_BULK: "Search, with several showings scheduled at once",
     RECORDING_SOURCE_UNKNOWN: 'a request that named no page of ChannelBin',
 }
@@ -5064,6 +5074,12 @@ class OutputFeedLogin(db.Model):
     # Whether its player is told a refusal's whole sentence rather than only its kind. Never on
     # the public port (routes/output_feed.py::live, dev/changelog/1770, 1781).
     full_refusals   = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # Whether a ChannelBin TV on this login may record (the player API's record routes) and
+    # whether it may watch recordings (its recordings routes). Two flags with one meaning each,
+    # off until the owner turns one on, and neither is read from `full_refusals`
+    # (app/player_recordings.py, dev/changelog/2321).
+    can_record           = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    can_watch_recordings = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
     # Its own order of the output's categories, as a JSON list of OutputCategory ids; NULL follows
     # everyone's (DESIGN-output-feed.md 16.6, dev/changelog/1804). Written only by
     # app/output_arrangement.py.
@@ -5188,6 +5204,10 @@ class PlayerDevice(db.Model):
     last_seen_at = db.Column(db.DateTime)
     last_address = db.Column(db.String(64))
     app_version  = db.Column(db.String(40))
+    # The codecs this TV said it has decoders for, as JSON {"video": [...], "audio": [...]} in
+    # ffprobe's names; NULL until it says (player_api.note_decoders()). What playback.offer()
+    # judges a recording against in place of a browser's.
+    decoders     = db.Column(db.Text)
 
 
 class OutputLoginCategory(db.Model):

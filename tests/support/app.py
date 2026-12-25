@@ -471,6 +471,10 @@ def reset_module_globals():
     # stamp are keyed on ids the next module's rows reuse.
     import app.player_api as player_api
     player_api.reset_for_tests()
+    # The recordings list's own change count is one module's, not the next one's.
+    import app.player_recordings as player_recordings
+    player_recordings._changes = 0
+    player_recordings._file_grants.clear()
     # When the player API last logged a plain-http refusal on the public port.
     import app.routes.player_api as player_api_routes
     player_api_routes._plain_logged['at'] = None

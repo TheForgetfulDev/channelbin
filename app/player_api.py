@@ -39,7 +39,7 @@ from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import output_feed
+from . import output_feed, player_recordings
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 from .tz_utils import to_naive_utc
@@ -51,7 +51,7 @@ log = logging.getLogger(__name__)
 API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
-                'app_update', 'facts')
+                'app_update', 'facts', 'record', 'recordings')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -438,6 +438,24 @@ def note_seen(device_id: int, address: str, app_version: str = '') -> None:
         log.warning('Player API: could not note that device %d was seen: %s', device_id, exc)
 
 
+def note_decoders(device_id: int, decoders: dict) -> None:
+    """Keep what a TV said it can decode (player_recordings.clean_decoders() checked it), on
+    its row. Written only when it differs from what is held: an app says it at every start."""
+    from . import db
+    from .database import PlayerDevice
+    text = json.dumps(decoders, sort_keys=True)
+
+    @retry_on_locked()
+    def _store_and_commit():
+        row = db.session.get(PlayerDevice, device_id)
+        if row is None or row.decoders == text:
+            return
+        row.decoders = text
+        db.session.commit()
+
+    _store_and_commit()
+
+
 def rename(device_id: int, name) -> Optional[str]:
     """Give a TV a new name. Returns it, or None when the TV is gone. Raises PairRefused for a
     name that will not do. A play already running keeps the name it started under."""
@@ -467,6 +485,7 @@ def _after_removed(device_ids) -> int:
         ended += output_feed.stop_device(device_id, output_feed.REASON_STOPPED,
                                          'Its TV was removed from ChannelBin.')
         close_streams(device_id)
+        player_recordings.device_gone(device_id)
         with _seen_lock:
             _seen_written.pop(device_id, None)
     return ended
@@ -525,6 +544,7 @@ def turned_off() -> int:
         if session.device_id is not None:
             ended += output_feed.stop_device(session.device_id, output_feed.REASON_DISABLED,
                                              'The player API was turned off.')
+    player_recordings.every_device_gone()
     close_streams()
     return ended
 
@@ -539,6 +559,9 @@ def turned_private() -> int:
             if output_feed.stop_session(session.id, output_feed.REASON_DISABLED,
                                         'ChannelBin TV was switched off the public port.'):
                 ended += 1
+    # A recording's play does not keep which port it came in on, so every TV's ends: one at
+    # home asks again, as it does for its event stream.
+    player_recordings.every_device_gone()
     close_streams()
     return ended
 
@@ -568,6 +591,8 @@ def devices_view(sessions, now: datetime, tz, h24: bool, newest=None) -> list:
             playing[s.device_id] = playing.get(s.device_id, 0) + 1
     with _events_lock:
         listening = {device_id for device_id, queues in _listeners.items() if queues}
+    # A TV watching a recording holds no provider connection and is no play of the relay's.
+    on_recording = {w['device_id']: w['recording'] for w in player_recordings.watching()}
     out = []
     for row in rows:
         login = logins.get(row.login_id)
@@ -577,6 +602,7 @@ def devices_view(sessions, now: datetime, tz, h24: bool, newest=None) -> list:
             'login': login_words(login.name, login.username) if login is not None else '',
             'login_on': bool(login is not None and login.enabled),
             'playing': playing.get(row.id, 0), 'listening': row.id in listening,
+            'recording': on_recording.get(row.id, ''),
             'app_version': row.app_version or '', 'app_behind': behind_words(row.app_version, newest),
             'address': row.last_address or '',
             'paired': format_local(row.paired_at, 'date', tz=tz, h24=h24),
@@ -628,7 +654,10 @@ def program_view(program) -> dict:
     return {'start': utc_text(program.start), 'stop': utc_text(program.stop), 'title': program.title,
             'sub_title': program.sub_title, 'description': program.description,
             'category': program.category, 'rating': program.rating, 'live': program.live,
-            'new': program.new}
+            'new': program.new,
+            # The listing's own id, which Record names (GET /record-options?program=); None
+            # for a program of ChannelBin's own channels, which has no listing.
+            'id': program.entry_id}
 
 
 #: How far ahead now and next looks for a channel's next program.
@@ -756,7 +785,7 @@ def _waiting_words(session) -> str:
     return _waiting_text(session)
 
 
-def play_view(session, whole: bool) -> dict:
+def play_view(session, whole: bool, recordings: bool = False) -> dict:
     """One play's state, from memory: what GET /plays/<play> answers and what the events carry.
     `whole` is the login's full_refusals at home and never on the public port: an end's
     `detail` is written for the owner (it can name pages, settings and folders), so a TV on a
@@ -782,6 +811,11 @@ def play_view(session, whole: bool) -> dict:
         view['text'] = session.reason_text()
         if whole and session.detail:
             view['detail'] = session.detail
+        if recordings and session.own_recording is not None:
+            # It ended for a recording its own login made from a TV: the recording to offer in
+            # its place, to a login that may watch recordings (`recordings`). The login's own,
+            # so told whether or not it is told whole reasons.
+            view['recording'] = {'id': session.own_recording[0], 'title': session.own_recording[1]}
     else:
         raise ValueError(f'Unknown play state "{state}"')
     return view
@@ -791,8 +825,8 @@ class _PlayWatch:
     """What one event stream last saw of its TV's plays, and the events a new look makes of the
     difference. Held by the stream's thread alone."""
 
-    def __init__(self, device_id: int, whole: bool):
-        self.device_id, self.whole = device_id, whole
+    def __init__(self, device_id: int, whole: bool, recordings: bool = False):
+        self.device_id, self.whole, self.recordings = device_id, whole, recordings
         # play id -> (state, how many moves it had made)
         self.seen: dict = {}
         self.look(first=True)
@@ -803,7 +837,7 @@ class _PlayWatch:
         events = []
         plays = output_feed.device_plays(self.device_id)
         for session in plays:
-            view = play_view(session, self.whole)
+            view = play_view(session, self.whole, self.recordings)
             state = session.state
             moves = list(session.failovers)
             before = self.seen.get(session.play_id)
@@ -908,8 +942,9 @@ def sse(event: str, data: dict) -> str:
 
 
 def _versions(app, token: str) -> Optional[tuple]:
-    """(catalog version, guide version) for the TV holding `token` as things stand, or None when
-    it may no longer listen. In an app context of its own, so the stream holds no database
+    """(catalog version, guide version, recordings version) for the TV holding `token` as things
+    stand, or None when it may no longer listen. The recordings version is '' for a login that
+    may not watch recordings, so nothing about them reaches its TV. In an app context of its own, so the stream holds no database
     session between looks."""
     from .config import load_config
     with app.app_context():
@@ -917,7 +952,8 @@ def _versions(app, token: str) -> Optional[tuple]:
         device = device_for(cfg, token)
         if device is None:
             return None
-        return catalog_answer(cfg, device.login)['version'], guide_version()
+        recordings = player_recordings.version() if device.login.can_watch_recordings else ''
+        return catalog_answer(cfg, device.login)['version'], guide_version(), recordings
 
 
 def events(app, device: Device, token: str, whole: bool):
@@ -929,7 +965,7 @@ def events(app, device: Device, token: str, whole: bool):
     try:
         # What its plays and its versions are as the stream opens, before the first line goes
         # out: anything that differs after that line is an event.
-        watch = _PlayWatch(device.id, whole)
+        watch = _PlayWatch(device.id, whole, device.login.can_watch_recordings)
         last_alive = time.monotonic()
         check_at = None         # when a change that was announced is looked for; None: none was
         try:
@@ -974,6 +1010,8 @@ def events(app, device: Device, token: str, whole: bool):
                         yield sse('catalog-changed', {'version': found[0]})
                     if found[1] != versions[1]:
                         yield sse('guide-changed', {'version': found[1]})
+                    if found[2] != versions[2]:
+                        yield sse('recordings-changed', {'version': found[2]})
                 versions = found
             if alive_due:
                 last_alive = now

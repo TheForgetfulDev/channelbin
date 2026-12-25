@@ -260,9 +260,11 @@
         if (video.ended) atEnd();
         return;
       }
-      if (capture && (s.reason === 'segment_changed' || s.reason === 'capture_stopped')) {
-        // The recorder left the file this session was following. Carry on from the same
-        // place - live if it was live - in whatever file holds it now.
+      if (capture && (s.reason === 'segment_changed' || s.reason === 'capture_stopped' || s.reason === 'gave_way')) {
+        // The recorder left the file this session was following, or its stream stalled and the
+        // session gave way until the next segment (app/capture_readers.py): the ask below is
+        // answered 409 until that segment is being written, and is asked again. Carry on from
+        // the same place - live if it was live - in whatever file holds it now.
         const wasLive = atLive();
         const from = session && session.capture ? session.capture.segment_number : null;
         detach({ stopServer: false });

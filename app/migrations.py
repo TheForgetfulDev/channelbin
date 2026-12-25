@@ -6619,6 +6619,33 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m205_recordings_from_a_tv(conn, cur):
+    """What recording from a ChannelBin TV stores (dev/changelog/2321):
+    output_feed_logins.can_record and can_watch_recordings, both off for every row;
+    recordings.made_by_login_id and made_by_device, NULL for every recording there is, which
+    is true of them (none was made from a TV); player_devices.decoders, NULL until a TV says.
+    No backfill. Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    def cols(table):
+        return {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+
+    have = cols('output_feed_logins')
+    for col in ('can_record', 'can_watch_recordings'):
+        if have and col not in have:
+            cur.execute(f'ALTER TABLE output_feed_logins ADD COLUMN {col} BOOLEAN NOT NULL DEFAULT 0')
+    have = cols('recordings')
+    if have and 'made_by_login_id' not in have:
+        cur.execute('ALTER TABLE recordings ADD COLUMN made_by_login_id INTEGER')
+    if have and 'made_by_device' not in have:
+        cur.execute('ALTER TABLE recordings ADD COLUMN made_by_device VARCHAR(100)')
+    if have:
+        cur.execute('CREATE INDEX IF NOT EXISTS ix_recordings_made_by_login_id '
+                    'ON recordings (made_by_login_id)')
+    have = cols('player_devices')
+    if have and 'decoders' not in have:
+        cur.execute('ALTER TABLE player_devices ADD COLUMN decoders TEXT')
+    conn.commit()
+
+
 def _m203_epg_channel_offsets(conn, cur):
     """epg_channel_offsets: how far a person moved one source's listings for one channel
     (dev/changelog/2289). Starts empty."""
@@ -7581,6 +7608,9 @@ SCHEMA_MIGRATIONS = [
           'later', _m203_epg_channel_offsets),
     (204, 'player_devices: the TVs paired with ChannelBin through the player API',
      _m204_player_devices),
+    (205, 'recording from a ChannelBin TV: output_feed_logins.can_record + can_watch_recordings, '
+          'recordings.made_by_login_id + made_by_device, player_devices.decoders',
+     _m205_recordings_from_a_tv),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

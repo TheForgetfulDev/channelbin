@@ -115,7 +115,7 @@ class AllowlistTests(_OutsideCase):
         self.assertEqual(claim.status_code, 404)
 
     def test_a_method_a_route_does_not_take_is_a_404(self):
-        self.assertEqual(self.ask('/hello', method='POST', json={}).status_code, 404)
+        self.assertEqual(self.ask('/hello', method='DELETE').status_code, 404)
         self.assertEqual(self.ask('/pair', method='GET').status_code, 404)
         self.assertEqual(self.ask('/catalog', token=self.token, method='DELETE').status_code, 404)
 

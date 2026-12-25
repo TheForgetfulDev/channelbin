@@ -132,6 +132,10 @@ class IptvOutputScriptTests(FeedCase):
         self.assertNotIn('password', post['body'])
         self.assertEqual((post['body']['provider_direct'], post['body']['full_refusals']),
                          (False, True))
+        # The two recording switches are sent as the form shows them (dev/changelog/2321): off
+        # for a login that has neither.
+        self.assertEqual((post['body']['can_record'], post['body']['can_watch_recordings']),
+                         (False, False))
 
     def test_the_live_refresh_waits_for_an_open_dialog(self):
         self.assertEqual(self.obs['live_ms'], [15000])
