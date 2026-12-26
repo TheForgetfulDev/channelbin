@@ -1,5 +1,7 @@
 # The player API
 
+ChannelBin TV is a work in progress and has not been released yet. It is in testing and will be available soon.
+
 What a ChannelBin TV app talks to. An IPTV player like TiviMate knows ChannelBin only as an Xtream login: it can ask for a list and a stream, and ChannelBin can answer or hang up. An app written for this API is told why a play stopped or moved, can move a play off a channel from the remote, hears about a changed channel list at once, and tells ChannelBin what it is actually drawing.
 
 It is off by default. Turn it on from the TVs card on the IPTV Output page ("Let ChannelBin TV apps connect"). It answers only while the IPTV output is on too. While it is off every route answers 404. A TV in another house reaches it through the public port, once that is switched on for it: see "From outside the home network" below.
