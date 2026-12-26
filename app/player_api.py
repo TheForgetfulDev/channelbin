@@ -52,7 +52,7 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages', 'reopen')
+                'messages', 'reopen', 'channel_events')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -697,6 +697,31 @@ def on_now(cfg, login, now: Optional[datetime] = None) -> dict:
     now = now or datetime.utcnow()
     return output_feed.kept_answer(('player-on',) + output_feed.login_key(login),
                                    lambda: _on_now_built(cfg, login, now))
+
+
+def _event_view(event) -> dict:
+    game = event.game
+    return {'start': utc_text(event.start), 'stop': utc_text(event.stop),
+            'day': event.day.isoformat() if event.day is not None else None,
+            'title': event.title, 'from': event.source,
+            'game': {'id': game.id, 'name': game.name, 'league': game.league} if game is not None else None}
+
+
+def _channel_events_built(cfg, login, now: datetime) -> dict:
+    from .channel_events import events_on
+    rows = output_feed.catalog(cfg, login=login)
+    return {str(feed_id): {'state': one.state, 'guide': one.guide,
+                           'events': [_event_view(e) for e in one.events if e.stop is None or e.stop > now]}
+            for feed_id, one in events_on(rows, cfg, login.accounts, now).items()}
+
+
+def channel_events(cfg, login, now: Optional[datetime] = None) -> dict:
+    """{feed id as text: {state, guide, events}} for every channel of the login: what is really on
+    it and when, with its guide's filler left out (app/channel_events.py). Kept for a minute beside
+    the catalog, and never part of its version, which would then move with every event."""
+    now = now or datetime.utcnow()
+    return output_feed.kept_answer(('player-events',) + output_feed.login_key(login),
+                                   lambda: _channel_events_built(cfg, login, now))
 
 
 def guide_version() -> str:

@@ -43,14 +43,33 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
  "categories": [{"id": 4, "name": "Sports", "channels": [
      {"feed_id": 140002, "name": "ESPN", "number": 12, "kind": "channel", "logo": "/api/player/v1/logo/31"}]}],
  "on": {"140002": {"now": {"start": "...", "stop": "...", "title": "...", "sub_title": "", "description": "", "category": ""},
-                   "next": null}}}
+                   "next": null}},
+ "events": {"140002": {"state": "events", "guide": true, "events": [
+     {"start": "...", "stop": "...", "day": null, "title": "Gulls @ Bears", "from": "guide",
+      "game": {"id": 812, "name": "Gulls at Bears", "league": "NHL"}}]}}}
 ```
 
 - `kind` is `channel`, `merged`, `sports`, `up_next` or `pip`.
 - `logo` is a path on this server, or `""`. Fetch it with the token.
-- When `have` is still the version, `changed` is `false` and `categories` is left out. `on` is always sent.
+- When `have` is still the version, `changed` is `false` and `categories` is left out. `on` and `events` are always sent.
 - `on` has an entry for each channel with a guide. Ask again when a `now` program's `stop` passes.
+- `events` has an entry for every channel: what is really on it, with the filler that providers' guides are full of ("No Game Today", "Tonight @ 8:15 PM", the channel's own name every two hours) left out. `channel_events` in `hello`'s `capabilities` says a server has it.
 - `guide_version` moves when a guide import finishes.
+
+A channel's `state` in `events` is one of these. Read one you do not know as `unknown`.
+
+| `state` | Means |
+|---|---|
+| `ordinary` | It is on all day, like a news channel. `events` is empty |
+| `events` | `events` holds what is on now and what starts in the next 48 hours, in order |
+| `quiet` | Its guide or its name says nothing is on |
+| `unknown` | Neither says anything |
+
+- `guide` is `false` when the channel has no guide or its guide has run out.
+- An event's `from` is `guide`, or `name` when only the channel's name gives it.
+- `start` and `stop` are `null` when the name gives a date but no time zone. `day` is then that date, as the name writes it, and `null` otherwise.
+- `game` is the game ChannelBin matched, or `null`. Two channels with the same `game.id` carry the same game.
+- The answer can be up to a minute old.
 
 `GET /guide?feeds=140002,140004&from=2026-12-24T13:00:00Z&to=2026-12-24T17:00:00Z` answers `{"version": "...", "programs": {"140002": [program, ...]}}` for the channels among `feeds` that are this login's, up to 200 at a time. The guide holds nothing that has already ended, so a `from` in the past is read as now.
 

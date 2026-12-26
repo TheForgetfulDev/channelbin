@@ -233,13 +233,14 @@ def app_download():
 @player_api_bp.route('/catalog')
 def catalog():
     """The login's categories and channels, and what is on each now and next. `have` is the
-    version the TV holds: when it is still the version, the list itself is left out and only
-    `on` is sent."""
+    version the TV holds: when it is still the version, the list itself is left out and `on` and
+    `events` are sent all the same."""
     login = g.device.login
     output_feed.note_list_fetch(login)
     built = player_api.catalog_answer(g.cfg, login)
     out = {'version': built['version'], 'changed': request.args.get('have') != built['version'],
-           'guide_version': player_api.guide_version(), 'on': player_api.on_now(g.cfg, login)}
+           'guide_version': player_api.guide_version(), 'on': player_api.on_now(g.cfg, login),
+           'events': player_api.channel_events(g.cfg, login)}
     if out['changed']:
         out['categories'] = built['categories']
     return jsonify(out)

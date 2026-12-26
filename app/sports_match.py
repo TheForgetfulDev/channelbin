@@ -37,7 +37,7 @@ from .database import (
     SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
     SportsLeagueCategory, SportsMatch, SportsState, SportsTeam,
 )
-from .db_utils import chunked, retry_on_locked
+from .db_utils import chunked, in_ids, retry_on_locked
 from .fmt_utils import counted
 from .program_titles import strip_marks, title_key
 from .us_states import state_spellings
@@ -2899,6 +2899,26 @@ def _playable():
     doubt, which nothing skips (6.5)."""
     return _live_matches().filter(SportsMatch.strength == SPORTS_MATCH_STRONG,
                                   SportsMatch.airing != SPORTS_AIRING_REPLAY)
+
+
+def strong_on_streams(provider_channel_ids, now: datetime) -> list:
+    """[(provider channel id, kind, airing, listing start, SportsEvent, league name)] for every
+    strong match these provider channels have, of either kind, still found and not marked wrong; a
+    listing's only while it is not long over. A replay is among them, for the caller to tell apart
+    by its `airing`. What a channel shows, so
+    neither not_left_off() nor _offered() is asked (app/channel_events.py). One query."""
+    ids = list(provider_channel_ids)
+    if not ids:
+        return []
+    return (db.session.query(SportsMatch.provider_channel_id, SportsMatch.kind, SportsMatch.airing,
+                             SportsMatch.program_start_time, SportsEvent, SportsLeague.name)
+            .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
+            .join(SportsLeague, SportsLeague.id == SportsEvent.league_id)
+            .filter(in_ids(SportsMatch.provider_channel_id, ids), SportsMatch.strength == SPORTS_MATCH_STRONG,
+                    SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None),
+                    or_(SportsMatch.program_stop_time.is_(None),
+                        SportsMatch.program_stop_time > now - timedelta(days=1)))
+            .order_by(SportsEvent.start_at, SportsEvent.id).all())
 
 
 def _windows_query(event_ids: list):

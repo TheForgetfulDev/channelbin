@@ -1,0 +1,400 @@
+"""What event is on a channel, and when (app/channel_events.py, dev/changelog/2374): the answer
+ChannelBin TV's event guide hides, sorts and names rows by.
+
+  - TitleTests: which titles are filler, and the programs that must never read as filler.
+  - JudgeTests: the four answers from listings, names and matches, with no database.
+  - ReadTests: the same through the database: which matches count, a sports channel, a merged one,
+    and a fixed number of queries however many channels.
+  - ApiTests: what GET /catalog sends.
+"""
+import json
+import unittest
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+
+from sqlalchemy import event as sa_event
+
+import app.output_feed as feed
+from app import channel_events as ce, db, sports_feed
+from app.database import SportsEvent, SportsFeedChannel, SportsLeague
+from tests.support import seed
+from tests.support.app import make_test_app
+from tests.support.player_api import PlayerCase
+
+NOW = datetime(2026, 12, 26, 18, 0)
+GAME = ce.Game(7, 'Gulls at Bears', 'NHL')
+SLOT = 'NHL | 04 - 7pm Gulls @ Bears'
+
+
+def _at(hours):
+    return NOW + timedelta(hours=hours)
+
+
+def _item(title, start, hours=2.0, sub_title='', described=False):
+    return ce._Listing(title, sub_title, described, _at(start), _at(start + hours))
+
+
+def _blocks(title, first, last, hours=2, **kw):
+    return [_item(title, h, hours, **kw) for h in range(first, last, hours)]
+
+
+def _judge(name, listings=(), listed=None, named=()):
+    stream = ce._Stream({name.lower()}, list(listings), {_at(h): v for h, v in (listed or {}).items()}, list(named))
+    return ce.judge((name,), stream, NOW)
+
+
+class TitleTests(unittest.TestCase):
+    def test_filler(self):
+        for title in ('No Game Today', 'No EVENT Today', 'No Match Today', '- NO EVENT STREAMING - | 8K EXCLUSIVE',
+                      'Game Has Ended', 'Signing Off', 'SIGN OFF', 'Check Fixtures', 'Next Event Dec 27th',
+                      'Next Game: NHL Hockey on 2026-12-27 at 03:00PM EST', 'Tonight @ 8:15 PM EST',
+                      'Today @ 3:00 PM GMT', 'Wednesday @ 4:00 PM EST', 'Jan 2 @ 2:00 PM EST'):
+            self.assertTrue(ce.is_filler_title(title), title)
+
+    def test_programs(self):
+        for title in ('The Tonight Show', 'Tonight', 'Sunday Night Football', 'Today', 'NHL Hockey', '', None,
+                      'Denver Nuggets @ Golden State Warriors', 'Monday @ the Movies', 'Next Generation',
+                      'No Country for Old Men', 'Saturday Night Live', 'Game Night', 'March Madness'):
+            self.assertFalse(ce.is_filler_title(title), title)
+
+    def test_a_name_that_says_nothing_is_on(self):
+        self.assertTrue(ce.says_nothing_on('01. Rugby | No Event'))
+        self.assertFalse(ce.says_nothing_on(SLOT))
+        self.assertFalse(ce.says_nothing_on(None))
+
+
+class JudgeTests(unittest.TestCase):
+    def test_a_game_between_filler_is_the_only_event(self):
+        got = _judge('NBA | Hawks', _blocks('No Game Today', -4, 4) + [_item('Hornets @ Hawks', 4, 3.5)]
+                     + _blocks('Signing Off', 8, 20, 4), {4: [(True, GAME)]})
+        self.assertEqual((got.state, got.guide), (ce.STATE_EVENTS, True))
+        self.assertEqual([(e.source, e.title, e.start, e.game) for e in got.events],
+                         [(ce.FROM_GUIDE, 'Hornets @ Hawks', _at(4), GAME)])
+
+    def test_a_real_listing_with_no_game_is_an_event(self):
+        got = _judge('Netflix 01', _blocks('Today @ 8:00 PM ET', -4, 6) + [_item('WWE Raw', 6, 3, 'Live from Tampa')])
+        self.assertEqual([(e.title, e.game) for e in got.events], [('WWE Raw: Live from Tampa', None)])
+
+    def test_an_event_that_is_over_is_gone_and_one_on_now_is_not(self):
+        filler = _blocks('No Game Today', 2, 20)
+        self.assertEqual(_judge('X', [_item('Gulls @ Bears', -3, 3)] + filler).state, ce.STATE_QUIET)
+        self.assertEqual(_judge('X', [_item('Gulls @ Bears', -3, 3.5)] + filler).state, ce.STATE_EVENTS)
+
+    def test_a_replay_or_a_game_that_is_off_is_no_event(self):
+        got = _judge('X', [_item('Gulls @ Bears', 2, 3)], {2: [(False, GAME)]})
+        self.assertEqual(got.state, ce.STATE_QUIET)
+        both = _judge('X', [_item('Gulls @ Bears', 2, 3)], {2: [(False, ce.Game(1, 'Old', 'NHL')), (True, GAME)]})
+        self.assertEqual(both.events[0].game, GAME)
+
+    def test_a_guide_that_only_repeats_the_name_says_nothing(self):
+        got = _judge('PPV EVENT 04', _blocks('PPV EVENT 04', -4, 40))
+        self.assertEqual((got.state, got.guide, got.events), (ce.STATE_UNKNOWN, True, ()))
+        # Once is enough: no repeat is needed.
+        self.assertEqual(_judge('PPV EVENT 04', [_item('PPV Event 04', 0, 2)]).state, ce.STATE_UNKNOWN)
+
+    def test_a_name_from_before_the_rename_repeated_in_blocks_is_filler(self):
+        self.assertEqual(_judge('AU (STAN 16)', _blocks('AU (STAN 16) | Morning Show', -4, 40)).state, ce.STATE_UNKNOWN)
+        self.assertEqual(_judge('Knicks HD', _blocks('NBA | New York Knicks', -4, 20, 1)).state, ce.STATE_UNKNOWN)
+        # A listing of that title that says more is a program.
+        got = _judge('UFC 01', _blocks('UFC 300', -4, 5, 1) + [_item('UFC 300', 5, 3, 'Main card', True)])
+        self.assertEqual([e.title for e in got.events], ['UFC 300: Main card'])
+        # Eight-hour blocks with the channel's own description.
+        self.assertEqual(_judge('Sundays', _blocks('Every Sunday Afternoon', -8, 40, 8, described=True)).state,
+                         ce.STATE_UNKNOWN)
+
+    def test_the_same_event_in_two_parts_is_not_a_repeat(self):
+        got = _judge('X', [_item('Gulls @ Bears', 1, 2), _item('Gulls @ Bears', 3, 2)])
+        self.assertEqual(len(got.events), 2)
+        # Three short parts are still one evening's event.
+        self.assertEqual(len(_judge('X', _blocks('Gulls @ Bears', 1, 4, 1)).events), 3)
+        apart = [_item('Daily Show', h, 2, described=True) for h in (0, 2, 4, 6)]
+        self.assertEqual(len(_judge('X', apart).events), 4)
+
+    def test_a_block_as_long_as_a_day_is_a_placeholder(self):
+        self.assertEqual(_judge('X', [_item('Gulls Hockey', -2, 24)]).state, ce.STATE_UNKNOWN)
+        # Matched to a game, it still does not say when, and never that nothing is on.
+        self.assertEqual(_judge('X', [_item('Gulls Hockey', -2, 24)], {-2: [(True, GAME)]}).state, ce.STATE_UNKNOWN)
+
+    def test_a_matched_listing_named_like_its_channel_is_an_event(self):
+        got = _judge(SLOT, [_item(SLOT, 1, 3, described=True)], {1: [(True, GAME)]})
+        self.assertEqual(got.events[0].game, GAME)
+
+    def test_an_ordinary_channel(self):
+        day = [_item(f'Show {h}', h, 1, described=True) for h in range(-12, 40)]
+        self.assertEqual(_judge('NBA TV', day), ce.ChannelEvents(ce.STATE_ORDINARY, True))
+        # It signs off for part of the day.
+        self.assertEqual(_judge('BBC Three', day[:40] + [_item('Signing Off', 28, 6)]).state, ce.STATE_ORDINARY)
+        # A marathon is not a reason to call it anything else.
+        self.assertEqual(_judge('HLN', day[:24] + _blocks('Forensic Files', 12, 40, 1)).state, ce.STATE_ORDINARY)
+
+    def test_a_slot_with_games_all_day_is_not_ordinary(self):
+        starts = (-8, -4, 0, 4, 8)
+        games = [_item(f'Team {h} @ Bears', h, 3.5) for h in starts]
+        matched = {h: [(True, GAME)] for h in starts}
+        self.assertEqual(len(_judge('NFL Package 01', games, matched).events), 3)
+        # Nor back to back.
+        starts = range(-12, 24, 4)
+        self.assertEqual(_judge('NFL Package 01', [_item(f'Team {h} @ Bears', h, 4) for h in starts],
+                                {h: [(True, GAME)] for h in starts}).state, ce.STATE_EVENTS)
+        # Nor with hours of nothing between programs that match nothing.
+        self.assertEqual(_judge('X', [_item(f'Bout {h}', h, 3) for h in range(-12, 40, 6)]).state, ce.STATE_EVENTS)
+        # A network with a game tonight still is.
+        day = [_item(f'Show {h}', h, 1) for h in range(-12, 40) if h not in (4, 5, 6)] + [_item('Gulls @ Bears', 4, 3)]
+        self.assertEqual(_judge('NBA TV', day, {4: [(True, GAME)]}).state, ce.STATE_ORDINARY)
+
+    def test_an_hourly_name_is_no_marathon(self):
+        some = [_item(f'Show {h}', h, 1, described=True) for h in range(-12, 1)]
+        self.assertNotEqual(_judge('X', some + _blocks('X', 1, 40, 1)).state, ce.STATE_ORDINARY)
+
+    def test_an_ordinary_guide_that_has_run_out_is_not_known(self):
+        got = _judge('NBA TV', [_item(f'Show {h}', h, 1) for h in range(-12, 0)])
+        self.assertEqual((got.state, got.guide), (ce.STATE_UNKNOWN, False))
+
+    def test_a_name_that_says_it_is_always_on(self):
+        for name in ('US: 24/7 MARTIN', 'NCAAF 11: SEC NETWORK', 'NFL | NFL RED ZONE', 'NFL REDZONE'):
+            self.assertEqual(_judge(name).state, ce.STATE_ORDINARY, name)
+        # Not when the name says nothing is on or gives an event, or its guide does.
+        self.assertEqual(_judge('- NO EVENT STREAMING - | SEC NETWORK').state, ce.STATE_QUIET)
+        self.assertEqual(_judge('NEXT | Gulls v Bears | Sat 26 Dec 19:00 EST | US NETWORK 4').state, ce.STATE_EVENTS)
+        self.assertEqual(_judge('NFL REDZONE', [_item('NFL RedZone - Week 16', 23, 7)]).state, ce.STATE_EVENTS)
+
+    def test_a_game_only_the_name_gives(self):
+        window = (_at(1), _at(4.5))
+        got = _judge(SLOT, _blocks(SLOT, -4, 40), named=[(True, GAME, window)])
+        self.assertEqual(got.events, (ce.Event(ce.FROM_NAME, GAME.name, *window, game=GAME),))
+        # The guide's own listing of the hours wins, whatever it lists.
+        listed = _judge(SLOT, [_item('Boxing', 2, 2)], named=[(True, GAME, window)])
+        self.assertEqual([e.title for e in listed.events], ['Boxing'])
+
+    def test_a_name_match_whose_game_is_over_does_not_hide_the_name_of_today(self):
+        old = (True, ce.Game(1, 'Old', 'NHL'), (_at(-300), _at(-296)))
+        got = _judge('NEXT | Utes v Aggies | Sat 26 Dec 19:00 EST', named=[old])
+        self.assertEqual([(e.start, e.game) for e in got.events], [(datetime(2026, 12, 27), None)])
+        self.assertEqual(_judge(':ESPN+  96', named=[old]).state, ce.STATE_UNKNOWN)
+
+    def test_a_name_match_of_a_game_that_is_off(self):
+        self.assertEqual(_judge(SLOT, named=[(False, GAME, (_at(1), _at(4)))]).state, ce.STATE_QUIET)
+
+    def test_a_race_with_no_time_takes_the_names(self):
+        race = ce.Game(9, 'Lakeside 400', 'NASCAR')
+        got = _judge('NASCAR | Dec 27', named=[(True, race, None)])
+        self.assertEqual(got.events, (ce.Event(ce.FROM_NAME, race.name, day=date(2026, 12, 27), game=race),))
+
+    def test_a_clock_with_no_time_zone_gives_only_the_day(self):
+        name = 'US (Peacock 005) | Hull City v. Liverpool (2026-12-27 12:30:00)'
+        self.assertEqual(_judge(name).events, (ce.Event(ce.FROM_NAME, name, day=date(2026, 12, 27)),))
+
+    def test_a_listing_stands_for_a_named_day_only_when_it_is_on_it(self):
+        name = 'Hull v Leeds (2026-12-27 20:00:00)'
+        self.assertEqual([e.title for e in _judge(name, [_item('Boxing', 0, 2)]).events], ['Boxing', name])
+        self.assertEqual(len(_judge('Hull v Leeds (2026-12-26 20:00:00)', [_item('Boxing', 14, 2)]).events), 2)
+        # 9 PM in New York on the 27th.
+        self.assertEqual([e.title for e in _judge(name, [_item('Hull v Leeds', 32, 2)]).events], ['Hull v Leeds'])
+
+    def test_the_other_name_is_read_when_the_shown_one_says_nothing(self):
+        dated = 'Hull v Leeds (2026-12-27 20:00:00)'
+        self.assertEqual(ce.judge(('NFL 01', dated), ce._Stream(), NOW).state, ce.STATE_EVENTS)
+        self.assertEqual(ce.judge(('NFL 01 | No Event', dated), ce._Stream(), NOW).state, ce.STATE_QUIET)
+
+    def test_a_day_is_held_until_it_is_over_everywhere(self):
+        # At noon UTC a date ends in the last time zone.
+        name, stream = 'Hull v. Leeds (2026-12-25 12:30:00)', ce._Stream()
+        noon = datetime(2026, 12, 26, 12)
+        self.assertEqual(ce.judge((name,), stream, noon - timedelta(minutes=1)).state, ce.STATE_EVENTS)
+        self.assertEqual(ce.judge((name,), stream, noon).state, ce.STATE_QUIET)
+        self.assertEqual(_judge('US (MiLB 005) |  (2098-12-31 08:00:04)').state, ce.STATE_QUIET)
+
+    def test_a_name_that_says_it_is_over_or_empty(self):
+        self.assertEqual(_judge('ENDED | Gulls v Bears | Sat 26 Dec 12:00 EST').state, ce.STATE_QUIET)
+        self.assertEqual(_judge('IT | No Event').state, ce.STATE_QUIET)
+
+    def test_neither_says_anything(self):
+        self.assertEqual(_judge('NCAAF 27:'), ce.ChannelEvents(ce.STATE_UNKNOWN, False))
+
+    def test_events_are_in_order_a_day_among_the_times(self):
+        got = _judge('X', [_item('Later', 30, 2), _item('Sooner', 3, 2)])
+        self.assertEqual([e.title for e in got.events], ['Sooner', 'Later'])
+
+
+class ReadTests(unittest.TestCase):
+    def setUp(self):
+        self.t = make_test_app(csrf=False)
+        self.addCleanup(self.t.cleanup)
+        ctx = self.t.app.app_context()
+        ctx.push()
+        self.addCleanup(ctx.pop)
+        self.now = datetime.utcnow().replace(microsecond=0)
+        self.account = seed.make_account(name='harbor-one')
+        self.league = SportsLeague(tsdb_id=9001, name='Pretend League', sport='Ice Hockey',
+                                   match_terms=json.dumps(['NHL']))
+        db.session.add(self.league)
+        db.session.flush()
+
+    def game(self, hours, n=1, **kw):
+        event = SportsEvent(tsdb_id=7000 + n, league_id=self.league.id, name='Bears vs Gulls', home_team_id=1,
+                            away_team_id=2, home_name='Bears', away_name='Gulls',
+                            start_at=self.now + timedelta(hours=hours), **kw)
+        db.session.add(event)
+        db.session.flush()
+        return event
+
+    def channel(self, name='NHL 04'):
+        return seed.make_channel(self.account, name=name, category_name='US| NHL PPV')
+
+    def row(self, channel, kind=feed.KIND_CHANNEL):
+        return feed.FeedRow(feed_id=2 * channel.provider_channel_id, kind=kind, num=1, name=channel.name,
+                            category='', logo_channel_id=None, row=channel,
+                            listings_provider_channel_id=channel.provider_channel_id)
+
+    def on(self, *rows):
+        db.session.commit()
+        return ce.events_on(rows, {}, None, self.now)
+
+    def one(self, channel, **kw):
+        row = self.row(channel, **kw)
+        return self.on(row)[row.feed_id]
+
+    def test_a_matched_listing(self):
+        ch, game = self.channel(), self.game(2)
+        seed.make_guide_match(game, ch, title='Gulls @ Bears')
+        got = self.one(ch)
+        self.assertEqual(got.events, (ce.Event(ce.FROM_GUIDE, 'Gulls @ Bears', game.start_at,
+                                               game.start_at + timedelta(hours=3),
+                                               game=ce.Game(game.id, 'Gulls at Bears', 'Pretend League')),))
+
+    def test_which_matches_name_a_game(self):
+        for n, (fields, state, matched) in enumerate((
+                ({'airing': 'replay'}, ce.STATE_QUIET, False),
+                ({'airing': 'unknown'}, ce.STATE_EVENTS, True),
+                ({'strength': 'weak'}, ce.STATE_EVENTS, False),
+                ({'rejected_at': self.now}, ce.STATE_EVENTS, False),
+                ({'gone_since': self.now}, ce.STATE_EVENTS, False)), start=1):
+            ch = self.channel(f'NHL 0{n}')
+            seed.make_guide_match(self.game(2, n), ch, title='Gulls @ Bears', **fields)
+            got = self.one(ch)
+            self.assertEqual((got.state, any(e.game for e in got.events)), (state, matched), fields)
+
+    def test_a_game_that_is_off(self):
+        for n, kw in enumerate(({'postponed': True}, {'espn_called_off': 'postponed'}), start=1):
+            ch = self.channel(f'NHL 0{n}')
+            seed.make_guide_match(self.game(2, n, **kw), ch, title='Gulls @ Bears')
+            self.assertEqual(self.one(ch).state, ce.STATE_QUIET, kw)
+
+    def test_a_game_a_name_gives_is_at_the_games_time(self):
+        ch, game = self.channel('NHL | 04 - 7pm Gulls @ Bears'), self.game(2)
+        seed.make_guide_match(game, ch, kind='channel_name', program_title=None, title_key=None)
+        got = self.one(ch)
+        self.assertEqual([(e.source, e.start, e.game.id) for e in got.events], [(ce.FROM_NAME, game.start_at, game.id)])
+
+    def test_a_name_match_with_no_time_goes_with_its_date(self):
+        """A game that was off, or a race nobody listed: neither may speak for the name of today."""
+        for n, kw in enumerate(({'postponed': True}, {'home_team_id': 0, 'away_team_id': 0}), start=1):
+            when = (self.now + timedelta(hours=5)).strftime('%Y-%m-%d %H:%M')
+            ch = self.channel(f'NEXT | Slot {n} Utes v Aggies | {when} UTC')
+            event = self.game(0, n)
+            event.start_at = datetime.combine((self.now - timedelta(days=4)).date(), datetime.min.time())
+            for k, v in kw.items():
+                setattr(event, k, v)
+            # A name's match has no listing, so no times (sports_match._store_names()).
+            match = seed.make_guide_match(event, ch, kind='channel_name')
+            match.program_start_time = match.program_stop_time = None
+            got = self.one(ch)
+            self.assertEqual([(e.source, e.game) for e in got.events], [(ce.FROM_NAME, None)], kw)
+            event.start_at = datetime.combine(self.now.date(), datetime.min.time())
+            got = self.one(ch)
+            self.assertEqual(got.state, ce.STATE_QUIET if 'postponed' in kw else ce.STATE_EVENTS, kw)
+            self.assertEqual([e.game.id for e in got.events], [] if 'postponed' in kw else [event.id])
+
+    def test_the_name_a_lineup_gives_is_read(self):
+        ch = self.channel('NFL 01')
+        row = self.row(ch)
+        row.name = 'NFL 01 | No Event'
+        self.assertEqual(self.on(row)[row.feed_id].state, ce.STATE_QUIET)
+        ch.lineup_name = 'NFL: Slot One'
+        seed.make_epg_entry(ch, title='NFL: Slot One', start_time=self.now, duration_minutes=120)
+        self.assertEqual(self.one(ch).state, ce.STATE_UNKNOWN)
+
+    def test_another_accounts_name_for_the_stream_is_filler_too(self):
+        ch, other = self.channel('NHL 04'), seed.make_channel(seed.make_account(name='harbor-two'), name='NHL: SLOT 4')
+        seed.one_stream(ch, other)
+        db.session.commit()
+        seed.make_epg_entry(ch, title='NHL: Slot 4', start_time=self.now, duration_minutes=120)
+        self.assertEqual(self.one(ch).state, ce.STATE_UNKNOWN)
+
+    def test_a_merged_channel_is_read_by_its_guide_and_never_its_own_name(self):
+        ch = self.channel()
+        group = SimpleNamespace(name='Gulls v Bears | 2026-12-26')
+        row = feed.FeedRow(feed_id=9, kind=feed.KIND_GROUP, num=1, name=group.name, category='', logo_channel_id=None,
+                           row=group, listings_provider_channel_id=ch.provider_channel_id)
+        self.assertEqual(self.on(row)[9].state, ce.STATE_UNKNOWN)
+        seed.make_guide_match(self.game(2), ch, title='Gulls @ Bears')
+        self.assertEqual(self.on(row)[9].state, ce.STATE_EVENTS)
+
+    def test_a_sports_channel_has_its_games_and_not_its_fillers(self):
+        rows = []
+        for number in (1, 2):
+            channel = SportsFeedChannel(league_id=self.league.id, number=number)
+            db.session.add(channel)
+            db.session.flush()
+            served = sports_feed.Served(channel, self.league, f'Pretend {number}')
+            rows.append(feed.FeedRow(feed_id=100 + number, kind=feed.KIND_SPORTS, num=1, name=served.name, category='',
+                                     logo_channel_id=None, row=served, listings_provider_channel_id=None))
+        game = self.game(2, feed_number=1)
+        got = self.on(*rows)
+        self.assertEqual([(e.start, e.game) for e in got[101].events],
+                         [(game.start_at, ce.Game(game.id, 'Gulls at Bears', 'Pretend League'))])
+        self.assertEqual(got[102], ce.ChannelEvents(ce.STATE_QUIET, True))
+
+    def test_every_kind_of_row_is_answered(self):
+        ch = self.channel()
+        for kind in (feed.KIND_UP_NEXT, feed.KIND_PIP):
+            self.assertEqual(self.one(ch, kind=kind).state, ce.STATE_ORDINARY)
+        with self.assertRaises(ValueError):
+            self.one(ch, kind='something new')
+
+    def test_the_number_of_queries_does_not_grow(self):
+        def count(n, first):
+            rows = []
+            for i in range(first, first + n):
+                ch = self.channel(f'NHL {i}')
+                seed.make_guide_match(self.game(2, 2 * i), ch, title='Gulls @ Bears')
+                seed.make_guide_match(self.game(9, 2 * i + 1), ch, kind='channel_name')
+                rows.append(self.row(ch))
+            db.session.commit()
+            seen = []
+
+            def note(_c, _cur, statement, *_a):
+                seen.append(statement)
+            sa_event.listen(db.engine, 'before_cursor_execute', note)
+            try:
+                got = ce.events_on(rows, {}, None, self.now)
+            finally:
+                sa_event.remove(db.engine, 'before_cursor_execute', note)
+            self.assertTrue(all(len(x.events) == 2 for x in got.values()))
+            return len(seen)
+        self.assertEqual(count(2, 1), count(20, 100))
+
+
+class ApiTests(PlayerCase):
+    def test_the_catalog_sends_it_for_every_channel(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        seed.make_epg_entry(self.alpha, title='Gulls @ Bears', start_time=now + timedelta(hours=1), duration_minutes=180)
+        db.session.commit()
+        feed.forget_answers()
+        got = self.api('/catalog').get_json()
+        ids = {str(c['feed_id']) for cat in got['categories'] for c in cat['channels']}
+        self.assertEqual(set(got['events']), ids)
+        one = got['events'][str(feed.feed_id_of(self.alpha))]
+        self.assertEqual(one, {'state': 'events', 'guide': True, 'events': [{
+            'start': (now + timedelta(hours=1)).isoformat() + 'Z', 'stop': (now + timedelta(hours=4)).isoformat() + 'Z',
+            'day': None, 'title': 'Gulls @ Bears', 'from': 'guide', 'game': None}]})
+        # Sent, like `on`, when the list itself has not changed, and no part of its version.
+        again = self.api(f'/catalog?have={got["version"]}').get_json()
+        self.assertEqual((again['changed'], again['events']), (False, got['events']))
+
+    def test_hello_says_so(self):
+        self.assertIn('channel_events', self.api('/hello').get_json()['capabilities'])
+
+
+if __name__ == '__main__':
+    unittest.main()
