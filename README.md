@@ -105,7 +105,7 @@ and hands them to whatever you already use to watch them.
 - Alerts, with optional push delivery to Discord, Pushover, Home Assistant, email, or WhatsApp
   via Apprise service URLs, rate limited so one bad night does not become forty notifications.
 
-<img src="docs/screenshots/dashboard-live.png" alt="Two recordings in progress with their elapsed and remaining time and size, a timeline of recordings and jobs around now, and totals across the top.">
+<img src="docs/screenshots/dashboard-live.png" alt="Home with two recordings in progress, each with its elapsed time, size and end time, totals across the top and the accounts beside them.">
 
 **Channels and health**
 

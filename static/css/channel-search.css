@@ -878,11 +878,22 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
      and the sticking part now carries the card's own fill and tint, out to the card's
      inner edges, so stuck or not it reads as the top of the card. The tint is the
      desktop's gradient, drawn on that part instead of the whole card. */
-  .cs-bar.nav-panel { padding: 0 12px 2px; background-image: none; }
+  /* The card is drawn by its two halves here, not by .cs-bar (dev/changelog/2357, issue
+     #387). A sticky part sticks only inside its parent, and .cs-bar was a box about one
+     filter row taller than the part that sticks, so the box and chip row left the screen
+     after some 100px of scroll. With .cs-bar no box at all (`display: contents`, in "What
+     sticks" below) the sticking part's parent is .cs-main, the whole column. The top half
+     carries the card's top and side edges and its tint; the filter row carries the sides
+     and the bottom. */
   .cs-bar.nav-panel .cs-stick {
-    margin: 0 -12px; padding: 10px 12px 8px; border-radius: var(--radius) var(--radius) 0 0;
+    padding: 10px 12px 8px; border: 1px solid var(--border); border-bottom: none;
+    border-radius: var(--radius) var(--radius) 0 0;
     background-color: var(--bg1);
     background-image: linear-gradient(160deg, rgba(var(--accent-rgb), .10), rgba(var(--accent-rgb), 0) 62%);
+  }
+  .cs-bar.nav-panel .well {
+    margin: 0 0 1rem; padding: 9px 12px 10px; border: 1px solid var(--border); border-top: none;
+    border-radius: 0 0 var(--radius) var(--radius); background-color: var(--bg1);
   }
 
   /* ── The grain selector at phone width ────────────────────────────
@@ -956,10 +967,14 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
      that grows to a third of the viewport. The disclosure rule is still met:
      what a standing option hides is named in the count line, which is the
      first thing under the box on first paint. */
-  .cs-bar { position: static; margin-top: 0; border-bottom: none; }
+  .cs-bar { display: contents; }
   /* .topnav is itself sticky at top: 0, so this parks directly under it via the
-     shared --topnav-h token (style.css) rather than restating its height. */
-  .cs-stick { position: sticky; top: var(--topnav-h); z-index: 130; }
+     shared --topnav-h token (style.css) rather than restating its height. The grain
+     pills are the top of this part and are not what stays: --cs-stick-lead is their
+     measured height (syncStickLead() in channel-search.js), and parking the part that
+     much higher slides them under the top bar, which is above it, and leaves the box and
+     chip row. With no measurement the whole part stays, pills and all. */
+  .cs-stick { position: sticky; top: calc(var(--topnav-h) - var(--cs-stick-lead, 0px)); z-index: 130; }
   .searchzone { margin-bottom: 0; }
 
   /* 16px is the floor that stops iOS Safari zooming the viewport on focus, and a
@@ -994,7 +1009,6 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .fadd { min-height: 34px; padding: 0 13px; border-radius: 999px; }
   .cs-chip { height: auto; min-height: 30px; max-width: 100%; }
   .cs-chip .cx { padding: 4px 6px; }
-  .well { margin-top: 9px; }
 
   /* Two danger buttons competing with the search box for the top of the screen;
      they are page-level actions rather than search controls, so at this width
@@ -1169,9 +1183,11 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .searchzone .sline { flex: 1; min-width: 0; }
   .chiprow { flex: none; margin-top: 0; }
   /* .cs-stick is no box here, so the card wears its tint itself, as on a desktop. */
-  .cs-bar.nav-panel { padding: 8px 12px;
+  .cs-bar.nav-panel { padding: 8px 12px; position: static; margin-top: 0;
     background-image: linear-gradient(160deg, rgba(var(--accent-rgb), .10), rgba(var(--accent-rgb), 0) 62%); }
-  .cs-bar.nav-panel .well { flex: 1 1 260px; min-width: 0; min-height: 0; margin: 0; }
+  /* The filter row gives back the half of the card it draws when the box sticks. */
+  .cs-bar.nav-panel .well { flex: 1 1 260px; min-width: 0; min-height: 0; margin: 0;
+    padding: 0; border: none; border-radius: 0; background-color: transparent; }
   .cb-all h2 { display: none; }
 }
 

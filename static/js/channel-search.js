@@ -1159,11 +1159,31 @@
   // caused it, so a future content addition to the bar can't reopen this the way the
   // 1440px fix (dev/changelog/557) didn't reach 926px. observe() itself fires once
   // immediately with the current size, so this also covers the initial measurement.
+  // On a phone the part that sticks (#cs-stick) starts with the grain pills, and only the box
+  // and chip row are meant to stay. Publishes how far the search line sits below that part's
+  // top, less a few pixels of air, as --cs-stick-lead; channel-search.css parks the part that
+  // much above the top bar's lower edge. Only the phone's rule reads it. Writes nothing where
+  // the part is no box (a phone held sideways makes it `display: contents`) or under jsdom.
+  const STICK_AIR = 8;
+  function syncStickLead() {
+    const stick = $('#cs-stick');
+    const line = $('#sline');
+    if (!stick || !line) return;
+    const box = stick.getBoundingClientRect();
+    if (!box.height) return;
+    const lead = Math.max(0, Math.round(line.getBoundingClientRect().top - box.top) - STICK_AIR);
+    document.documentElement.style.setProperty('--cs-stick-lead', `${lead}px`);
+  }
+
   if (window.ResizeObserver) {
     const barEl = $('.cs-bar');
     if (barEl) new ResizeObserver(syncBarOffset).observe(barEl);
+    // Its own observer: on a phone .cs-bar is no box (`display: contents`) and never reports.
+    const stickEl = $('#cs-stick');
+    if (stickEl) new ResizeObserver(syncStickLead).observe(stickEl);
   } else {
     syncBarOffset();
+    syncStickLead();
   }
 
   /* The pinned cell's CONTENT extent - what it would need, not what it currently
