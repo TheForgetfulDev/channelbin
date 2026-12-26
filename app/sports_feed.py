@@ -459,7 +459,7 @@ def _description(event, channels: int, unusable: int, named=None) -> str:
     return ' '.join(bits)
 
 
-def guide_programs(served: list, now: datetime, days: int, blocked=frozenset(), allowed=None,
+def guide_programs(served: list, now: datetime, days: float, blocked=frozenset(), allowed=None,
                    asked_at: datetime = None) -> list:
     """Every game in the served channels' guides from `now` for `days`, as Programs ordered by
     channel then start. A fixed number of queries whatever is served: the leagues' events in the

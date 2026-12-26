@@ -40,7 +40,7 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
 
 ```json
 {"version": "9f2c41d0a7b3e855", "changed": true, "guide_version": "1798119433",
- "categories": [{"id": 4, "name": "Sports", "channels": [
+ "categories": [{"id": 4, "name": "Sports", "hides": null, "channels": [
      {"feed_id": 140002, "name": "ESPN", "number": 12, "kind": "channel", "logo": "/api/player/v1/logo/31"}]}],
  "on": {"140002": {"now": {"start": "...", "stop": "...", "title": "...", "sub_title": "", "description": "", "category": ""},
                    "next": null}},
@@ -49,6 +49,7 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
       "game": {"id": 812, "name": "Gulls at Bears", "league": "NHL"}}]}}}
 ```
 
+- `hides` on a category is `{"hours_before": 2}` when its channels with nothing on are to be hidden, else `null`. The channels stay in the list, with their numbers: hiding them is the TV's to do, by `shown` below. `hides` in `hello`'s `capabilities` says a server has it.
 - `kind` is `channel`, `merged`, `sports`, `up_next` or `pip`.
 - `logo` is a path on this server, or `""`. Fetch it with the token.
 - When `have` is still the version, `changed` is `false` and `categories` is left out. `on` and `events` are always sent.
@@ -64,6 +65,13 @@ A channel's `state` in `events` is one of these. Read one you do not know as `un
 | `events` | `events` holds what is on now and what starts in the next 48 hours, in order |
 | `quiet` | Its guide or its name says nothing is on |
 | `unknown` | Neither says anything |
+
+In a category that `hides`, each channel that can be hidden also has:
+
+- `shown`: when it is up, as `[{"from", "until"}]` in order. Hide it at any other time. An empty list is a channel with nothing on. A channel with no `shown` is never hidden, which is every `ordinary` one and every channel of a category that does not hide.
+- `over`: an event whose listed end has passed and that may still be on, with `until` for how long to say so, else `null`.
+
+A channel someone is watching stays up, on this TV or any other player: one of its times runs from a few minutes before now to at least half an hour after. Ask again a minute before an `until` passes, so that a channel being watched does not go.
 
 - `guide` is `false` when the channel has no guide or its guide has run out.
 - An event's `from` is `guide`, or `name` when only the channel's name gives it.

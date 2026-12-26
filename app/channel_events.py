@@ -1,5 +1,6 @@
 """What event is on a channel, and when: the ONE answer ChannelBin TV's event guide hides, sorts and
-names rows by (dev/docs/DESIGN-own-player.md 15.4, dev/changelog/2374).
+names rows by (dev/docs/DESIGN-own-player.md 15.4, dev/changelog/2374), and the times a channel is
+shown in a category that hides the ones with nothing on (shown_times(), 15.2).
 
 An event channel's guide is mostly filler. Of 7,800 event and team channels with a guide on prod,
 6,200 had listings that only repeat the channel's name, and most of the rest say `No Game Today`,
@@ -26,6 +27,7 @@ from typing import Optional
 
 from . import event_names, output_feed, sports_match
 from .event_channels import GAME_LENGTH
+from .tz_utils import to_naive_utc
 
 STATE_ORDINARY = 'ordinary'
 STATE_EVENTS = 'events'
@@ -42,6 +44,18 @@ HORIZON = timedelta(hours=48)
 #: How far back listings are read, so a guide is judged by more than what is left of today and a
 #: name repeated in blocks is seen repeating.
 LOOK_BACK = timedelta(hours=12)
+
+#: How long after its listed end an event's channel stays up, since games run long and a guide says
+#: a game has ended the minute its time is up.
+GRACE = timedelta(hours=1)
+#: How long after its listed end an event is still told as the one just over, for a channel someone
+#: is still watching. Shorter than LOOK_BACK, which is as far back as listings are read.
+KEEP_OVER = timedelta(hours=6)
+#: A channel being watched stays up this long past each time it is asked about. A TV asks again a
+#: minute before the end of it.
+WATCHED_FOR = timedelta(minutes=30)
+#: And from this long before it: a TV's clock may be behind ours, and it looks at it every 20 seconds.
+CLOCK_SLACK = timedelta(minutes=5)
 
 #: A listing this long is a day's placeholder, never one event's own block
 #: (sports_match._drop_listed() draws the same line).
@@ -114,10 +128,12 @@ class Event:
 @dataclass(frozen=True)
 class ChannelEvents:
     """`guide` is whether the channel has a guide that reaches past now, whatever it lists: False is
-    "missing or out of date"."""
+    "missing or out of date". `over` is the event that ended last, inside KEEP_OVER, while no other is
+    on: it may be running long."""
     state: str
     guide: bool
     events: tuple = ()
+    over: Optional[Event] = None
 
 
 @dataclass
@@ -266,15 +282,65 @@ def judge(names, stream: _Stream, now: datetime) -> ChannelEvents:
         if name_knows:
             break
     events = tuple(sorted(listed + named, key=_order))
+    over = _just_over(names, stream, events, now)
     if events:
-        return ChannelEvents(STATE_EVENTS, guide, events)
+        return ChannelEvents(STATE_EVENTS, guide, events, over)
     if not name_knows and any(_ALWAYS_ON_NAME.search(name) for name in names):
         return ChannelEvents(STATE_ORDINARY, guide)
     not_live = {start for start, found in stream.listed.items() if not any(live for live, _game in found)}
     if name_knows or any(x.stop > now and (is_filler_title(x.title) or x.start in not_live)
                          for x in stream.listings):
-        return ChannelEvents(STATE_QUIET, guide)
-    return ChannelEvents(STATE_UNKNOWN, guide)
+        return ChannelEvents(STATE_QUIET, guide, over=over)
+    return ChannelEvents(STATE_UNKNOWN, guide, over=over)
+
+
+def last_over(events, now: datetime) -> Optional[Event]:
+    """The event that ended last inside KEEP_OVER, or None while another is on."""
+    if any(e.start is not None and e.start <= now < e.stop for e in events):
+        return None
+    ended = [e for e in events if e.stop is not None and now - KEEP_OVER < e.stop <= now]
+    return max(ended, key=lambda e: e.stop, default=None)
+
+
+def _just_over(names, stream: _Stream, events: tuple, now: datetime) -> Optional[Event]:
+    """last_over() of one channel, read as judge() reads what is to come, from KEEP_OVER ago."""
+    since = now - KEEP_OVER
+    listed = _from_guide(stream, since)
+    for name in names or ('',):
+        named, name_knows = _from_name(name, stream, listed, since)
+        if name_knows:
+            break
+    return last_over([*events, *listed, *named], now)
+
+
+def shown_times(one: ChannelEvents, hours: int, now: datetime, tz, watched: bool = False) -> Optional[tuple]:
+    """((from, until), ...) a channel is shown in a category that hides the ones with nothing on:
+    from `hours` before each event to GRACE after its listed end, the whole of the day in `tz` for
+    an event with a day and no time, and now while someone is watching it. In order, none touching
+    another, none already over. None for an ordinary channel, which is never hidden."""
+    if one.state == STATE_ORDINARY:
+        return None
+    times = []
+    for event in (*one.events, *((one.over,) if one.over is not None else ())):
+        if event.start is not None:
+            times.append((event.start - timedelta(hours=hours), event.stop + GRACE))
+        else:
+            day = datetime.combine(event.day, datetime.min.time())
+            times.append(tuple(to_naive_utc(d.replace(tzinfo=tz)) for d in (day, day + timedelta(days=1))))
+    if watched:
+        times.append((now - CLOCK_SLACK, now + WATCHED_FOR))
+    out = []
+    for start, until in sorted(t for t in times if t[1] > now):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(until, out[-1][1]))
+        else:
+            out.append((start, until))
+    return tuple(out)
+
+
+def is_hidden(times: Optional[tuple], now: datetime) -> bool:
+    """Whether a channel with these shown_times() is hidden right now."""
+    return times is not None and not any(start <= now < until for start, until in times)
 
 
 def _read(stream_ids: set, now: datetime) -> dict:
@@ -327,12 +393,16 @@ def _of_sports_channels(rows: list, cfg, accounts, now: datetime) -> dict:
     allowed = output_feed.play_accounts(output_feed.feed_config(cfg), accounts)
     league = {row.row.row.id: row.row.league.name for row in rows}
     found = {row_id: [] for row_id in league}
-    for program in guide_programs([row.row for row in rows], now, HORIZON.days,
-                                  blocked=blocked_account_ids_now(), allowed=allowed):
+    for program in guide_programs([row.row for row in rows], now - KEEP_OVER, (HORIZON + KEEP_OVER) / timedelta(days=1),
+                                  blocked=blocked_account_ids_now(), allowed=allowed, asked_at=now):
         game = Game(program.event.id, event_game_name(program.event), league[program.row_id])
         found[program.row_id].append(Event(FROM_GUIDE, program.title, program.start, program.stop, game=game))
-    return {row.feed_id: ChannelEvents(STATE_EVENTS if found[row.row.row.id] else STATE_QUIET, True,
-                                       tuple(found[row.row.row.id])) for row in rows}
+    out = {}
+    for row in rows:
+        events = found[row.row.row.id]
+        coming = tuple(e for e in events if e.stop > now)
+        out[row.feed_id] = ChannelEvents(STATE_EVENTS if coming else STATE_QUIET, True, coming, last_over(events, now))
+    return out
 
 
 def events_on(rows, cfg=None, accounts=None, now: Optional[datetime] = None) -> dict:

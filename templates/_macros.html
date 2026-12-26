@@ -346,11 +346,12 @@
 } %}
 {#- `also` is (where, href): the same setting has a row on another page too ("Also on Settings,
     System"), mockup 106. -#}
-{% macro field_shell(path, label, description, restart=false, readonly=false, hay='', full=false, row_class='', tier=none, gated_by=none, overridable_by=none, examples=none, also=none, pref=none, pref_default=none) %}
-{%- set changed = path and changed_paths is defined and path in changed_paths %}
+{% macro field_shell(path, label, description, restart=false, readonly=false, hay='', full=false, row_class='', tier=none, gated_by=none, overridable_by=none, examples=none, also=none, pref=none, pref_default=none, pref_changed=none) %}
+{%- set changed = pref_changed or (path and changed_paths is defined and path in changed_paths) %}
 {#- `pref` names a choice kept in user_prefs rather than config.yaml (pass an empty path): the
     row counts as a setting, and its Default: line is `pref_default`, which the caller takes from
-    the code that owns the default. -#}
+    the code that owns the default; `pref_changed` is whether it differs from that, for a row that
+    says so. -#}
 {%- set default_disp = pref_default if pref else ('' if readonly else default_display(path)) %}
 <div class="frow{{ ' full' if full else '' }}{{ ' ' ~ row_class if row_class else '' }}"{% if path %} data-path="{{ path }}"{% endif %}{% if pref %} data-pref="{{ pref }}"{% endif %}{% if path or tier %} data-tier="{{ tier or '' }}"{% endif %}{% if changed %} data-changed="true"{% endif %}{% if gated_by %} data-gated-by="{{ gated_by|join(' ') }}"{% endif %}
      data-hay="{{ (label ~ ' ' ~ description ~ ' ' ~ default_disp ~ ' ' ~ path ~ ' ' ~ hay)|striptags|lower }}">
@@ -362,7 +363,7 @@
     {% if default_disp %}<div class="fl-default">Default: <code>{{ default_disp }}</code></div>{% endif %}
     {% if path %}<div class="fl-key">{{ path }}</div>{% endif %}
   </div>
-  {% if not full %}<div class="fr-side"><div class="fr-ctl">{{ caller() }}</div>{% if path %}<div class="fr-changed">Changed from default</div>{% endif %}</div>{% endif %}
+  {% if not full %}<div class="fr-side"><div class="fr-ctl">{{ caller() }}</div>{% if path or pref_changed is not none %}<div class="fr-changed">Changed from default</div>{% endif %}</div>{% endif %}
 </div>
 {% endmacro %}
 

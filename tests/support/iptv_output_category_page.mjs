@@ -137,6 +137,19 @@ const out = {};
   await change(csw);
   out.on_posts = posts(mark);
 
+  /* On ChannelBin TV: the switch, the hours, and hours that will not do, which send nothing. */
+  mark = requests.length;
+  const tvHide = d.getElementById('ct-tv-hide');
+  tvHide.focus();
+  tvHide.checked = true;
+  await change(tvHide);
+  out.tv_focus = d.activeElement.id;
+  const tvHours = async (v) => { const el = d.getElementById('ct-tv-hours'); el.value = v; await change(el); };
+  await tvHours('3');
+  await tvHours('49');
+  out.tv_bad_hours = toast();
+  out.tv_posts = posts(mark);
+
   /* Preview hands its button to the shared player; one that cannot play says why first. */
   mark = requests.length;
   await click(tr('Bravo').querySelector('[data-act="preview"]'));

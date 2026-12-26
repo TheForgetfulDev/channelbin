@@ -56,6 +56,7 @@ from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
                        OutputCategory, OutputFeedLogin, OutputItem, OutputLoginCategory,
                        OutputLoginItem)
 from .db_utils import retry_on_locked
+from .event_channels import is_event_category
 from .fmt_utils import counted
 
 log = logging.getLogger(__name__)
@@ -1179,6 +1180,54 @@ def set_hidden(category_id: int, hidden: bool) -> dict:
         return {'name': category_name(cat), 'hidden': hidden, 'moved': moved}
 
     return _hide_and_commit()
+
+
+#: How many hours before an event ChannelBin TV shows a channel it hides, until a person says
+#: otherwise, and the most they can say: events are not known further ahead (channel_events.HORIZON).
+TV_HOURS_BEFORE = 2
+TV_HOURS_MAX = 48
+
+
+def tv_hides_by_itself(cat) -> bool:
+    """Whether ChannelBin TV hides a category's channels with nothing on while nobody has chosen:
+    its name, or the one it arrives with, reads as pay-per-view or events."""
+    return is_event_category(category_name(cat)) or is_event_category(cat.source_name)
+
+
+def tv_hides(cat) -> bool:
+    return bool(cat.tv_hide_quiet) if cat.tv_hide_quiet is not None else tv_hides_by_itself(cat)
+
+
+def tv_hours(cat) -> int:
+    return cat.tv_hours_before if cat.tv_hours_before is not None else TV_HOURS_BEFORE
+
+
+def tv_hiding() -> dict:
+    """{category id: hours before an event} of the categories whose channels with nothing on
+    ChannelBin TV hides. One query."""
+    return {cat.id: tv_hours(cat) for cat in OutputCategory.query.all() if tv_hides(cat)}
+
+
+def set_tv(category_id: int, hide: bool = None, hours: int = None) -> dict:
+    """What ChannelBin TV does with a category's channels that have nothing on, for every login:
+    None leaves that half as it is. No other IPTV player changes. Its own commit. Raises Refused."""
+    if hours is not None and not 0 <= hours <= TV_HOURS_MAX:
+        raise Refused(f'The hours before an event must be from 0 to {TV_HOURS_MAX}. '
+                      f'ChannelBin looks {TV_HOURS_MAX} hours ahead for events.', 400)
+
+    @retry_on_locked()
+    def _set_and_commit():
+        cat = db.session.get(OutputCategory, category_id)
+        if cat is None:
+            raise Refused('That category is not on the IPTV output any more.', 404)
+        if hide is not None:
+            cat.tv_hide_quiet = hide
+        if hours is not None:
+            cat.tv_hours_before = hours
+        db.session.commit()
+        return {'name': category_name(cat), 'hide': tv_hides(cat), 'hours': tv_hours(cat)}
+
+    return _set_and_commit()
 
 
 def hidden_category_of(feed_id: int, login_id=None) -> str:

@@ -6637,6 +6637,17 @@ def _m211_tests_outside_game(conn, cur):
     conn.commit()
 
 
+def _m213_tv_hides_quiet(conn, cur):
+    """output_categories.tv_hide_quiet + tv_hours_before: whether ChannelBin TV hides a category's
+    channels with nothing on (output_arrangement.tv_hides(), dev/changelog/2376). Both start NULL,
+    nobody has chosen. Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_categories)').fetchall()}
+    for column, kind in (('tv_hide_quiet', 'BOOLEAN'), ('tv_hours_before', 'INTEGER')):
+        if have and column not in have:
+            cur.execute(f'ALTER TABLE output_categories ADD COLUMN {column} {kind}')
+    conn.commit()
+
+
 def _m212_event_channels_on(conn, cur):
     """No schema. "Use PPV, event and team channels" is off by default, and an install that used
     them before the switch existed keeps using them: only a database that is upgraded runs this,
@@ -7734,6 +7745,8 @@ SCHEMA_MIGRATIONS = [
           'is kept out of the health score, pass or fail', _m211_tests_outside_game),
     (212, 'Use PPV, event and team channels stays on for an install that used them before the switch '
           'existed', _m212_event_channels_on),
+    (213, 'output_categories.tv_hide_quiet + tv_hours_before: ChannelBin TV hides the channels of a '
+          'category that have nothing on', _m213_tv_hides_quiet),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
