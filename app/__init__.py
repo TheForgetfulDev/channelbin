@@ -373,10 +373,14 @@ def create_app(config_overrides=None, start_scheduler=True):
         # lineup in the background (app/lineup_conversion.py), never during the upgrade.
         from . import lineup_conversion
         lineup_conversion.find_at_upgrade()
-        # Migration 194's: the failures on record of an event or team channel before its game
-        # stop counting, and the scores that read them are replayed (dev/changelog/2203).
+        # Migration 211's (and 194's): the checks on record of an event or team channel outside
+        # its game's time stop counting, and the scores that read them are replayed
+        # (dev/changelog/2372).
         from . import event_channels
-        event_channels.backfill_before_game(cfg)
+        event_channels.backfill_outside_game(cfg)
+        # Migration 212's: the switch for using those channels is off on a new install and stays
+        # on for one that had none (dev/changelog/2372).
+        event_channels.keep_on_at_upgrade()
         # Migration 159's: today's order is the output's catalog, ORM code; then anything the
         # last process added without recording it gets its place (dev/changelog/1797).
         from . import output_arrangement

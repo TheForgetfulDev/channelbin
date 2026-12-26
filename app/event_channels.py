@@ -1,49 +1,57 @@
-"""Event and team channels: a test that failed before the channel's game does not count.
+"""Event and team channels: a test taken outside their game's time does not count.
 
-A pay-per-view or event channel, and a team's own channel, serves the provider's offline clip
-or nothing at all until its game starts. A health check hours before the game finds it dark,
-and counting that failure lowered the score of what can be the best channel for the game once
-it starts: on prod's snapshot of 2026-12-22, event categories passed 30% of game checks taken
-2 to 6 hours before the start and 73% after it, and team categories 1 of 171, nearly all
-taken hours early (dev/changelog/2203).
+A pay-per-view or event channel, and a team's own channel, shows its game while the game is on
+and something else, or nothing, the rest of the time: the provider's offline clip, a "no event"
+card, commercials, another sport. A check hours before the game says nothing about how good the
+channel is once it starts, whichever way it went. Measured on prod's channels (dev/changelog/2372):
+hours before a start 20 to 30% of these checks passed and about 1 in 100 showed the game or its
+pregame; within the hour after it 51 to 62% passed and most of those showed the game.
 
-So a finished test is kept out of the score, and says why, when all three hold:
-  - it failed the way a channel that is not on yet fails (NOT_ON_YET),
+So a finished test, passed or failed, is kept out of the score, and says why, when all hold:
+  - it is not about the account (a refused login, a stream server that cannot be reached), which
+    says the same thing at any hour,
   - the tested row's category reads as an event or team category (EVENT_CATEGORY),
-  - a game listed on its stream starts after the test began and within GAME_AHEAD of it, and
-    none on it had started within GAME_LENGTH before the test (a failure during a game counts).
+  - a game listed on its stream starts within GAME_REACH of the test, before or after it, and the
+    test ran during none of them: from a game's start to GAME_LENGTH past it.
+
+With no such game the test counts: ChannelBin knows of no game it could be outside of, and some
+of these categories hold channels that are always on.
 
 The decision is taken once, when the test finishes, and stored on the test
 (ChannelTest.not_counted), so a replay a month later reads the same answer and never asks a
-guide that has moved on. A wrong guess can only leave a failure out, never count a pass that
-did not happen. A pass, and anything taken after the game started, counts as always.
+guide that has moved on. This replaced the first form of the rule, which left out only some
+failures and only before a game (dev/changelog/2203).
+
+The same category test decides which channels "Use PPV, event and team channels" is about
+(`sports_data.use_event_channels`, used_for_sports()): off, a game is never taken from one, by
+Record, a rule for a league, a sports channel on the IPTV output, a recording moving off a dead
+channel or a game's health check. sports_match.not_left_off() is where that is applied.
 """
 from __future__ import annotations
 
 import logging
 import re
 from datetime import timedelta
+from functools import lru_cache
 from typing import Iterable, Optional, Tuple
 
 from . import db
 from .database import (Channel, ChannelTest, SportsEvent, SportsMatch,
-                       TEST_NOT_COUNTED_BEFORE_GAME, TEST_STATUS_FAILED)
+                       TEST_NOT_COUNTED_OUTSIDE_GAME, TEST_STATUS_COMPLETED,
+                       TEST_STATUS_FAILED)
 from .db_utils import chunked, retry_on_locked
-from .stream_outcome import OUT_NO_ANSWER, OUT_NO_DATA, OUT_OFFLINE, stored_outcome
+from .stream_outcome import OUT_ACCOUNT_LEVEL, stored_outcome
 
 log = logging.getLogger(__name__)
 
-#: How far ahead of a test its game may be. A team plays about every two days, and the team
-#: channel this was measured on failed 12 to 36 hours before each game.
-GAME_AHEAD = timedelta(hours=48)
-#: How long after its start a game is taken to be on. A failure inside it counts, whatever game
-#: is listed next: an NHL or NBA game runs under 3 hours, an NFL game about 3.5.
+#: How far from a test, either way, a game may start and still be the one it was outside of. A
+#: team can go five days between games, and its channel is dark for all of them; a guide lists
+#: about a week.
+GAME_REACH = timedelta(days=7)
+#: How long after its start a game is taken to be on. A test inside it counts: an NHL or NBA game
+#: runs under 3 hours, an NFL game about 3.5. It starts at the start and not a while before it:
+#: in the 15 minutes before, two of three checks still failed (dev/changelog/2372).
 GAME_LENGTH = timedelta(hours=4)
-
-#: The ways a channel that is not on yet fails: the provider's offline clip, or nothing came
-#: through. Not "the stream does not exist", another HTTP error, or anything about the account,
-#: which say something about the channel at any hour.
-NOT_ON_YET = (OUT_OFFLINE, OUT_NO_DATA, OUT_NO_ANSWER)
 
 #: Categories that read as pay-per-view, event or team channels. Narrower than
 #: stream_check._UNLIKELY, which also names radio, replays and VOD lists - channels that are
@@ -53,27 +61,86 @@ EVENT_CATEGORY = re.compile(
     r'|center\s*ice|sunday\s*ticket|extra\s*innings|espn\s*(\+|plus)', re.IGNORECASE)
 
 
+@lru_cache(maxsize=4096)
 def is_event_category(category: Optional[str]) -> bool:
+    """Also a SQL function of this name on every connection (db_utils), so a query and Python
+    can never answer it two ways."""
     return bool(category) and EVENT_CATEGORY.search(category) is not None
 
 
-def first_game_ahead(started_at, games: Iterable[Tuple[int, object, object]]) -> Optional[int]:
-    """The id of the earliest game that starts after `started_at` and within GAME_AHEAD of it,
-    from (event id, start, gone_since) tuples; None when there is none, and None too when a game
-    on the stream had started within GAME_LENGTH before the test, since a failure during a game
-    is a real one whatever is listed next. A match the matcher had stopped finding before the
-    test began was not listed then and is passed over. Pure."""
-    best = None
+#: config.yaml's key for the switch, and its name on the Sports page.
+SWITCH_KEY = 'sports_data.use_event_channels'
+SWITCH_NAME = 'Use PPV, event and team channels'
+
+
+def used_for_sports(cfg=None) -> bool:
+    """Whether a game may be taken from a PPV, event or team channel."""
+    from .config import load_config
+    section = (cfg if cfg is not None else load_config()).get('sports_data') or {}
+    return section.get('use_event_channels') is True
+
+
+def set_used_for_sports(enabled: bool) -> None:
+    """Save the switch, as the person's answer."""
+    from .config import config_write_lock, load_for_edit, save_config, set_nested
+    with config_write_lock:
+        _cfg, file_cfg = load_for_edit()
+        set_nested(file_cfg, SWITCH_KEY, bool(enabled))
+        save_config(file_cfg)
+
+
+def keep_on_at_upgrade() -> bool:
+    """Migration 212's obligation: an install from before the switch keeps using these channels,
+    so it is written on in config.yaml, where a new install's default is off. A new database
+    never registers it. An answer already in the file stands. Re-runnable: a stop after the
+    write and before the stamp finds the answer there. Returns whether it wrote."""
+    from .config import config_write_lock, load_for_edit
+    from .migrations import _BF_EVENT_CHANNELS_ON, finish_obligation, obligation_pending
+    if not obligation_pending(_BF_EVENT_CHANNELS_ON):
+        return False
+    with config_write_lock:
+        _cfg, file_cfg = load_for_edit()
+        wrote = 'use_event_channels' not in (file_cfg.get('sports_data') or {})
+        if wrote:
+            set_used_for_sports(True)
+
+    @retry_on_locked()
+    def _done():
+        finish_obligation(_BF_EVENT_CHANNELS_ON)
+        db.session.commit()
+    _done()
+    if wrote:
+        log.info('%s is on: this install used them before the switch existed.', SWITCH_NAME)
+    return wrote
+
+
+def left_off_words(n: int, one: str) -> str:
+    """Why a game only these channels carry is not used, for every page and message that says it."""
+    from .fmt_utils import counted
+    who = (f'{counted(n, "PPV, event or team channel")} {"carries" if n == 1 else "carry"} this {one}'
+           if n else f'Only PPV, event or team channels carry this {one}')
+    return (f'{who}, but using those channels is switched off ({SWITCH_NAME}, under Settings on the '
+            'Sports page).')
+
+
+def outside_game(started_at, games: Iterable[Tuple[int, object, object]]) -> Optional[int]:
+    """The id of the game a test at `started_at` was outside of, from (event id, start, gone_since)
+    tuples: the next one within GAME_REACH, else the last one within it. None when the test ran
+    during any of them, and when there is none. A match the matcher had stopped finding by then
+    was not listed: before the test for a game still ahead of it, before the start for one that
+    had started, since a guide drops a listing once it is over. Pure."""
+    ahead, past = [], []
     for event_id, start_at, gone_since in games:
-        if start_at is None or (gone_since is not None and gone_since <= started_at):
+        if start_at is None or abs(start_at - started_at) > GAME_REACH:
             continue
-        if started_at - GAME_LENGTH < start_at <= started_at:
+        if gone_since is not None and gone_since <= min(started_at, start_at):
+            continue
+        if start_at <= started_at < start_at + GAME_LENGTH:
             return None
-        if not (started_at < start_at <= started_at + GAME_AHEAD):
-            continue
-        if best is None or (start_at, event_id) < best:
-            best = (start_at, event_id)
-    return best[1] if best else None
+        (ahead if start_at > started_at else past).append((start_at, event_id))
+    if ahead:
+        return min(ahead)[1]
+    return max(past)[1] if past else None
 
 
 def _games_q(provider_channel_ids, event_ids):
@@ -98,53 +165,76 @@ def _game_for(test, provider_channel_id, rows) -> Optional[int]:
     games = [(eid, start, gone) for pc, eid, start, gone in rows
              if (pc is not None and pc == provider_channel_id)
              or (pc is None and eid == test.game_check_event_id)]
-    return first_game_ahead(test.test_started_at, games)
+    return outside_game(test.test_started_at, games)
 
 
-def game_before(test, channel, outcome: str) -> Optional[int]:
-    """The id of the game `test` came before when it is a failure to keep out of the score
-    (the module docstring's three conditions), else None. Asks nothing of the database
-    unless the first two hold."""
-    if (test is None or channel is None or test.status != TEST_STATUS_FAILED
-            or outcome not in NOT_ON_YET or not is_event_category(channel.category_name)):
+def _may_be_left_out(status, outcome: str) -> bool:
+    """A test that finished and is not about the account."""
+    return (status in (TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)
+            and outcome not in OUT_ACCOUNT_LEVEL)
+
+
+def game_outside(test, channel, outcome: str) -> Optional[int]:
+    """The id of the game `test` was outside of when it is one to keep out of the score (the
+    module docstring's conditions), else None. Asks nothing of the database unless the first
+    two hold."""
+    if (test is None or channel is None or not _may_be_left_out(test.status, outcome)
+            or not is_event_category(channel.category_name)):
         return None
     rows = _games_q([channel.provider_channel_id], [test.game_check_event_id])
     return _game_for(test, channel.provider_channel_id, rows)
 
 
 def leave_out(test, event_id: int) -> None:
-    """Mark `test` as kept out of the score because it came before game `event_id`. Mutates;
+    """Mark `test` as kept out of the score because it ran outside game `event_id`. Mutates;
     does not commit."""
-    test.not_counted = TEST_NOT_COUNTED_BEFORE_GAME
+    test.not_counted = TEST_NOT_COUNTED_OUTSIDE_GAME
     test.not_counted_event_id = event_id
 
 
 def game_words(tests) -> dict:
-    """{test id: "<game> at <time>"} for the tests in `tests` this rule left out, naming the game
-    each came before, for the badge that says why it does not count. A test whose game has since
-    been pruned is left out of the dict, and the badge says "its listed game". One query."""
+    """{test id: "before <game>, <time>" or "after ..."} for the tests in `tests` this rule left
+    out, for the badge that says why each does not count. A test whose game has since been pruned
+    is left out of the dict, and the badge names no game. One query."""
+    from .sports_data import event_game_name
     from .tz_utils import format_local
-    marked = {t.id: t.not_counted_event_id for t in tests
-              if t.not_counted == TEST_NOT_COUNTED_BEFORE_GAME and t.not_counted_event_id}
+    marked = {t.id: t for t in tests
+              if t.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME and t.not_counted_event_id}
     if not marked:
         return {}
     games = {}
-    for chunk in chunked(sorted(set(marked.values())), 500):
-        for eid, name, start in db.session.query(SportsEvent.id, SportsEvent.name,
-                                                 SportsEvent.start_at).filter(
-                SportsEvent.id.in_(chunk)):
-            games[eid] = f'{name} at {format_local(start)}' if start else name
-    return {tid: games[eid] for tid, eid in marked.items() if eid in games}
+    for chunk in chunked(sorted({t.not_counted_event_id for t in marked.values()}), 500):
+        for event in SportsEvent.query.filter(SportsEvent.id.in_(chunk)):
+            games[event.id] = (event_game_name(event), event.start_at)
+    out = {}
+    for tid, t in marked.items():
+        if t.not_counted_event_id not in games:
+            continue
+        name, start = games[t.not_counted_event_id]
+        if start is None:
+            out[tid] = f'outside {name}'
+        else:
+            side = 'before' if t.test_started_at < start else 'after'
+            out[tid] = f'{side} {name}, {format_local(start)}'
+    return out
 
 
-def backfill_before_game(cfg) -> int:
-    """Migration 194's obligation: mark the failures already on record that this rule leaves
-    out, as far as the games still stored can show, and replay the score of every channel that
-    read one. Called from create_app() before the scheduler starts. Re-runnable from the top:
-    the marking skips what is marked, and the replay covers every channel with a marked test,
-    so a stop between the two is finished by the next start. Returns how many tests it marked."""
-    from .migrations import _BF_BEFORE_GAME_TESTS, obligation_pending
-    if not obligation_pending(_BF_BEFORE_GAME_TESTS):
+def checks_left_out(channel_id: int) -> int:
+    """How many of a channel's checks this rule left out: what its page says when they are why it
+    has no score."""
+    return ChannelTest.query.filter_by(
+        channel_id=channel_id, not_counted=TEST_NOT_COUNTED_OUTSIDE_GAME).count()
+
+
+def backfill_outside_game(cfg) -> int:
+    """Migration 211's obligation (and 194's, which it replaced, on a database that never
+    discharged that one): mark the tests already on record that this rule leaves out, as far as
+    the games still stored can show, and replay the score of every channel that read one. Called
+    from create_app() before the scheduler starts. Re-runnable from the top: the marking skips
+    what is marked, and the replay covers every channel with a marked test, so a stop between the
+    two is finished by the next start. Returns how many tests it marked."""
+    from .migrations import _BF_BEFORE_GAME_TESTS, _BF_OUTSIDE_GAME_TESTS, obligation_pending
+    if not (obligation_pending(_BF_OUTSIDE_GAME_TESTS) or obligation_pending(_BF_BEFORE_GAME_TESTS)):
         return 0
 
     rows = [r for r in db.session.query(Channel.id, Channel.category_name,
@@ -156,9 +246,9 @@ def backfill_before_game(cfg) -> int:
     def _mark(chunk):
         tests = ChannelTest.query.filter(
             ChannelTest.channel_id.in_(chunk),
-            ChannelTest.status == TEST_STATUS_FAILED,
+            ChannelTest.status.in_((TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)),
             ChannelTest.not_counted.is_(None)).all()
-        tests = [t for t in tests if stored_outcome(t) in NOT_ON_YET]
+        tests = [t for t in tests if _may_be_left_out(t.status, stored_outcome(t))]
         games = _games_q([stream_of[t.channel_id] for t in tests],
                          [t.game_check_event_id for t in tests])
         marked = 0
@@ -173,8 +263,8 @@ def backfill_before_game(cfg) -> int:
     marked = sum(_mark(chunk) for chunk in chunked(sorted(stream_of), 500))
     replayed = replay_marked(cfg)
     _finish()
-    log.info('Health scores: %d earlier failure(s) of event or team channels before their game '
-             'no longer count; %d channel(s) recomputed.', marked, replayed)
+    log.info('Health scores: %d earlier test(s) of event or team channels outside their game\'s '
+             'time no longer count; %d channel(s) recomputed.', marked, replayed)
     return marked
 
 
@@ -186,7 +276,7 @@ def replay_marked(cfg) -> int:
     from .database import ChannelReplacement
     from .health_recompute import replay_and_note
     marked = {cid for (cid,) in db.session.query(ChannelTest.channel_id).filter(
-        ChannelTest.not_counted == TEST_NOT_COUNTED_BEFORE_GAME).distinct()}
+        ChannelTest.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME).distinct()}
     owed = set(marked)
     clusters = set()
     for chunk in chunked(sorted(marked), 500):
@@ -207,7 +297,7 @@ def replay_marked(cfg) -> int:
                 ChannelReplacement.new_channel_id.isnot(None)))
         frontier = nxt - owed
         owed |= nxt
-    reason = 'failures before its game on an event or team channel no longer count'
+    reason = "checks of an event or team channel outside its game's time no longer count"
 
     @retry_on_locked()
     def _replay(batch):
@@ -222,6 +312,9 @@ def replay_marked(cfg) -> int:
 
 @retry_on_locked()
 def _finish():
-    from .migrations import _BF_BEFORE_GAME_TESTS, finish_obligation
-    finish_obligation(_BF_BEFORE_GAME_TESTS)
+    from .migrations import (_BF_BEFORE_GAME_TESTS, _BF_OUTSIDE_GAME_TESTS, finish_obligation,
+                             obligation_pending)
+    for name in (_BF_BEFORE_GAME_TESTS, _BF_OUTSIDE_GAME_TESTS):
+        if obligation_pending(name):
+            finish_obligation(name)
     db.session.commit()

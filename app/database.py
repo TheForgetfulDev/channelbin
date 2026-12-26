@@ -1110,11 +1110,12 @@ SCOPE_STATUSES = (SCOPE_STREAM, SCOPE_ACCOUNT, SCOPE_UNCONFIRMED)
 
 # ChannelTest.not_counted: why a finished test was kept out of the health score from the start,
 # decided when it finished and stored, never re-derived (dev/changelog/2203). NULL is a test
-# that counts as any other. BEFORE_GAME is an event or team channel that was not on yet before
-# its listed game (app/event_channels.py). A different thing from a person's rollback, which is
+# that counts as any other. OUTSIDE_GAME is a check of an event or team channel, passed or
+# failed, outside the time its listed game is on (app/event_channels.py, dev/changelog/2372;
+# stored as 'before_game' until migration 211). A different thing from a person's rollback, which is
 # a ChannelHealthExclusion row.
-TEST_NOT_COUNTED_BEFORE_GAME = 'before_game'
-TEST_NOT_COUNTED_REASONS = (TEST_NOT_COUNTED_BEFORE_GAME,)
+TEST_NOT_COUNTED_OUTSIDE_GAME = 'outside_game'
+TEST_NOT_COUNTED_REASONS = (TEST_NOT_COUNTED_OUTSIDE_GAME,)
 
 # What one check of a listed host found (app/host_checks.py, dev/changelog/1674). A full check
 # looks the name up, connects to the stream port and sends one plain request with no login in
@@ -3855,9 +3856,9 @@ class ChannelTest(db.Model):
     host                 = db.Column(db.String(255))
     counted_on_lineup_id = db.Column(db.Integer)
     # A TEST_NOT_COUNTED_* reason when the test was kept out of the score, and for
-    # BEFORE_GAME the game it came before (a sports_events id, no foreign key: the game is
+    # OUTSIDE_GAME the game it was outside of (a sports_events id, no foreign key: the game is
     # pruned before the test). Read by health_recompute's ledger and streak, so a replay keeps
-    # it out too (dev/changelog/2203).
+    # it out too (dev/changelog/2203, 2372).
     not_counted          = db.Column(db.String(16))
     not_counted_event_id = db.Column(db.Integer)
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time

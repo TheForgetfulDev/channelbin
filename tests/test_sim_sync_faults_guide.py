@@ -676,7 +676,9 @@ class DuplicateCopyNameTests(_GuideCase):
         self.assertEqual(match.provider_channel_id, pc(kept), 'one name match, the provider channel\'s')
         self.assertEqual(match.program_title, copy_.name, 'read from the one row whose name names the game')
         self.assertIn(f'Read from "{copy_.name}"', match.reason)
-        games = GameIndex.load([league.id], datetime.utcnow())
+        # The slot is in an event category, which a new install leaves out.
+        with mock.patch('app.event_channels.used_for_sports', return_value=True):
+            games = GameIndex.load([league.id], datetime.utcnow())
         (one,) = games.named_by.get(event.id, [])
         self.assertEqual((one.channel_id, one.source_name), (kept.id, copy_.name))
         pick, why = event_pick(games, games.games[event.id])

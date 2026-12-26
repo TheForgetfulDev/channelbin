@@ -1066,6 +1066,10 @@ _DEFAULTS = {
         'espn_enabled': True,
         # Seconds between calls to ESPN, plus or minus one. ESPN gives no limit; this is courtesy.
         'espn_call_spacing_seconds': 3,
+        # Whether a game may be taken from a PPV, event or team channel (app/event_channels.py,
+        # dev/changelog/2372). An install from before the switch has it written on by migration
+        # 212's follow-up, event_channels.keep_on_at_upgrade().
+        'use_event_channels': False,
         # Which time a game goes by when TheSportsDB and the guide disagree: the default for every
         # league, and each league's own answers under `leagues` keyed by TheSportsDB's league id.
         # One reader and writer, app/sports_times.py (dev/changelog/1630).

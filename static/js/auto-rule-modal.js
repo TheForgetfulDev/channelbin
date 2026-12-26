@@ -158,7 +158,8 @@ function autoRuleSportsRows(leagues, rule, sportsUrl, row = fieldRow) {
     meta: `When the guide has no listing of one of its ${m} at all, records it from a channel whose `
       + 'name names it, such as "NFL | 06 - 1pm Browns at Saints". Only a strong match, and only when '
       + 'the name or TheSportsDB gives a start ChannelBin can stand behind. The search\'s account, day '
-      + 'and time filters apply to these channels; its text, tag, merged channel, category and length filters do not.',
+      + 'and time filters apply to these channels; its text, tag, merged channel, category and length filters do not. '
+      + 'One in a PPV, event or team category also needs Use PPV, event and team channels on, under Settings on the Sports page.',
     control: `<label class="switch"><input type="checkbox" id="ar-sports-channels"${on && rule.sports_event_channels ? ' checked' : ''}${on ? '' : ' disabled'}>`
       + '<span class="knob"></span></label>',
   }) + row({

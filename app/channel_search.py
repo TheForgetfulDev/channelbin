@@ -73,7 +73,7 @@ from sqlalchemy import (Integer, String, and_, case, cast, func, literal, litera
                         select, type_coerce, union)
 
 from . import db, health_bands
-from .channel_groups import guide_scope_channel_ids, guide_scope_group_member_ids
+from .channel_groups import UNSCORED_NEUTRAL, guide_scope_channel_ids, guide_scope_group_member_ids
 from .duplicate_streams import effective_health, in_any_group_expr, stream_key  # noqa: F401 - re-exported: the search's callers read them here
 from .database import (Account, AccountSyncLog, Channel, ChannelGroup,
                        ChannelGroupMember, ChannelReplacement, EPGEntry, ProviderChannel,
@@ -3204,7 +3204,7 @@ def _group_ranked_entries(row_preds=(), extra=(), groups=None):
                    order_by=[
                        db.case((ChannelGroupMember.recording_enabled.is_(True), 0), else_=1),
                        func.min(100, func.max(
-                           0, func.coalesce(Channel.health_score, 50)
+                           0, func.coalesce(Channel.health_score, UNSCORED_NEUTRAL)
                            + func.coalesce(Channel.manual_health_adjustment, 0))).desc(),
                        Channel.id.asc(),
                    ]).label('rn'))

@@ -370,7 +370,7 @@ def apply_test_health_observation(app, test_id: int, signals=None):
         from . import db
         from .config import load_config
         from .database import ChannelTest, Channel, TEST_STATUS_FAILED, TEST_STATUS_COMPLETED
-        from .event_channels import game_before, leave_out
+        from .event_channels import game_outside, leave_out
         from .stream_outcome import classify, scope_of, stored_outcome
         cfg = load_config()
 
@@ -392,10 +392,10 @@ def apply_test_health_observation(app, test_id: int, signals=None):
             outcome = classify(test, signals) if signals is not None else stored_outcome(test)
             scope = scope_of(outcome)
 
-            # An event or team channel that was not on yet before its game: the test stays on
-            # its history, says why, and moves neither the score nor the streak
-            # (dev/changelog/2203).
-            event_id = game_before(test, channel, outcome)
+            # An event or team channel checked outside its game's time: the test stays on its
+            # history, says why, and moves neither the score nor the streak, pass or fail
+            # (dev/changelog/2372).
+            event_id = game_outside(test, channel, outcome)
             if event_id is not None:
                 leave_out(test, event_id)
                 test.scope = scope
@@ -429,8 +429,8 @@ def apply_test_health_observation(app, test_id: int, signals=None):
 
         left_out = _observe_and_commit()
         if left_out is not None:
-            log.info('Health score: channel %d\'s failed test %d came before its game (event %d) '
-                     'on an event or team channel and does not count', left_out[0], test_id,
+            log.info('Health score: channel %d\'s test %d ran outside its game\'s time '
+                     '(event %d) on an event or team channel and does not count', left_out[0], test_id,
                      left_out[1])
 
 

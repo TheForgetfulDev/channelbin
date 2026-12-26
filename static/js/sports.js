@@ -683,6 +683,7 @@
     const draw = () => {
       const foot = `<p class="sp-foot">Is it wrong on TheSportsDB itself, like its time or teams? <a href="${escHtml(data.tsdb_url)}" target="_blank" rel="noopener">Edit it on TheSportsDB ${icon('forward')}</a></p>`;
       const parts = [];
+      if (data.left_off) parts.push(`<p class="sp-intro">${escHtml(data.left_off)}</p>`);
       if (data.every) {
         parts.push(`<p class="sp-intro">Every channel whose guide listing names this ${escHtml(data.one)}: <strong>${counted(data.every, 'channel')}</strong>, each counted once under the first of these it fits. Copies of one stream on several of your accounts are one channel, with a pill for each account.</p>`);
         data.sections.forEach((sec, i) => {
@@ -1022,6 +1023,13 @@
       .catch((err) => { showToast(err.message, { type: 'error' }); return refresh(); });
   }
 
+  // Whether a game may be taken from a PPV, event or team channel, for every league.
+  function saveEventChannels(enabled) {
+    return jsonFetch('/api/sports/event-channels', { method: 'PUT', body: JSON.stringify({ enabled }) })
+      .then(() => { showToast('Saved.', { type: 'success' }); return refresh(); })
+      .catch((err) => { showToast(err.message, { type: 'error' }); return refresh(); });
+  }
+
   /* ---- Game time settings (mockup 58, dev/changelog/1630) ---------------------------------
      Each control saves on change, like the IPTV Output page's settings; the swap then draws the
      rows the answer shows. On a league page an empty choice or box is the default again. */
@@ -1058,6 +1066,8 @@
     if (upNext) saveUpNext(upNext.checked);
     const espn = e.target.closest('input[data-act="espn"]');
     if (espn) saveEspn(espn.checked);
+    const eventChannels = e.target.closest('input[data-act="event-channels"]');
+    if (eventChannels) saveEventChannels(eventChannels.checked);
   });
 
   /* ---- The rest of On your IPTV output (design/standard.md 4.8) ----------------------------

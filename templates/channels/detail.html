@@ -42,6 +42,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
 .health-score-block + .cd-test { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-soft); }
 .cd-test .latest-line { margin-bottom: 8px; }
 .cd-first { margin-top: 0; }
+.cd-first + .cd-test { margin-top: 12px; }
 .cd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 /* Overview's two columns go one under the other in a desktop window under 1280px, as the sports
    pages' do: a 1024px window with the sidebar open left the main column 348px, too little for
@@ -333,6 +334,12 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
   <span>Its health score is {{ final_health_score }}, {{ final_health_score | health_band_label(health_bands) }}, from {{ n_obs }} observation{{ 's' if n_obs != 1 else '' }}: one pass does not undo that</span>
   {% if latest_test_copy %}<span>That test ran on <a href="{{ latest_test_copy.url }}">{{ latest_test_copy.name }}</a>{% if latest_test_copy.account %} ({{ latest_test_copy.account }}){% endif %}, another account's copy of this stream</span>{% endif %}
 {% endcall %}
+{#- A pass outside its game says nothing about the channel (app/event_channels.py), so it is not
+    called Healthy either. -#}
+{% elif latest_test.status == TEST_STATUS.COMPLETED and not latest_test.error_detail and latest_test.not_counted %}
+{% call banner('info', 'about', "Passed outside its game's time", 'cd-status') %}
+  <span>Last tested {{ latest_test.test_started_at | local_time }} and passed, but its game was not on, so that says little about the channel</span>
+{% endcall %}
 {% elif latest_test.status == TEST_STATUS.COMPLETED and not latest_test.error_detail %}
 {% call banner('ok', 'ok', 'Healthy', 'cd-status') %}
   <span>Last tested {{ latest_test.test_started_at | local_time }} and passed</span>
@@ -531,6 +538,14 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       {{ 'have' if health_rollback.excluded_count != 1 else 'has' }} been rolled back by hand,
       so this channel counts as never observed. The next health check or recording starts it
       over. History's Activity says what was unwound.
+    </p>
+    {% elif checks_left_out %}
+    {#- An event or team channel whose checks all ran outside its games (app/event_channels.py). -#}
+    <p class="card-note cd-first">
+      No health score yet - {{ checks_left_out }} health check{{ 's' if checks_left_out != 1 else '' }} of this channel ran
+      outside its game's time and {{ 'do' if checks_left_out != 1 else 'does' }} not count, whether {{ 'they' if checks_left_out != 1 else 'it' }} passed or
+      failed: an event or team channel usually shows its game only while the game is on. A health check during a game, or a
+      recording, gives it a score. Until then it ranks below channels known to work and above ones that often fail.
     </p>
     {% endif %}
 
@@ -1164,7 +1179,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
             <td class="pc-chips">
               {% if running %}{{ m.status_badge('b-running', 'IN PROGRESS') }}
               {% else %}{{ m.status_badge(t | test_status_badge, t | test_status_label, tip=t.error_detail) }}{% endif %}
-              {% if t.not_counted %}{{ m.before_game_badge(before_game_words.get(t.id)) }}
+              {% if t.not_counted %}{{ m.outside_game_badge(outside_game_words.get(t.id)) }}
               {% elif t.id in excluded_test_ids %}{{ m.not_counted_badge(what='This health check') }}{% endif %}
             </td>
             <td>{{ t_res }}</td>

@@ -542,7 +542,7 @@ class GroupSelectionTests(_Base):
     high-bitrate channel below its peers and it stopped being picked to record."""
 
     def test_a_reset_channel_becomes_selectable_again(self):
-        from app.channel_groups import effective_score, pick_best_member
+        from app.channel_groups import UNSCORED_NEUTRAL, effective_score, pick_best_member
 
         other = seed.make_channel(self.account, stream_id='2', name='Mediocre Channel')
         other.health_score = 55.0
@@ -559,10 +559,10 @@ class GroupSelectionTests(_Base):
         db.session.expire_all()
 
         channel = db.session.get(Channel, self.channel.id)
-        # Unscored ranks as neutral 50 - still below 55, so the reset alone does not hand
-        # it the win. What it does is stop the bad test from holding it at the fail floor.
-        self.assertEqual(effective_score(channel), 50)
-        self.assertGreater(effective_score(channel), 10)
+        # Unscored ranks at UNSCORED_NEUTRAL, above a channel that often fails and below one
+        # known to work (dev/changelog/2372), so the bad test no longer holds it at the floor.
+        self.assertEqual(effective_score(channel), UNSCORED_NEUTRAL)
+        self.assertEqual(pick_best_member([channel, other], {}).id, channel.id)
 
 
 if __name__ == '__main__':

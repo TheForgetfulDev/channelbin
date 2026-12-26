@@ -183,6 +183,12 @@ class GameIndex:
     listed: set = field(default_factory=set)           # events with a live guide listing on a shown channel
     named: set = field(default_factory=set)            # events an event channel's name names
     named_by: dict = field(default_factory=dict)       # {event id: [Named]} strong, recordable
+    # What "Use PPV, event and team channels" leaves out while it is off: the games such a channel
+    # lists in its guide, and {event id: provider channel ids} for those one names. Neither is in `listed`,
+    # `named` or `named_by`, which are what a game is taken from; a listing's identity still is
+    # known, so a recording already on one keeps its game (dev/changelog/2372).
+    left_off: set = field(default_factory=set)
+    named_left_off: dict = field(default_factory=dict)
     held: dict = field(default_factory=dict)           # {event id: [Held]}
     rules: dict = field(default_factory=dict)          # {league id: sports_times.Rule, which time it goes by}
     sports: dict = field(default_factory=dict)         # {league id: TheSportsDB's sport, for its word}
@@ -227,13 +233,15 @@ class GameIndex:
         ids = sorted(out.games)
         # Each match once, on the row its provider channel shows as: a rule records the channel,
         # and which account's row carries it is chosen when the recording starts.
-        from .sports_match import on_lead
+        from . import event_channels
+        from .sports_match import left_off, on_lead
+        dropped = db.false() if event_channels.used_for_sports() else left_off()
         rows = on_lead(db.session.query(
-            SportsMatch.event_id, Channel.id.label('channel_id'), SportsMatch.kind, SportsMatch.program_start_time,
+            SportsMatch.event_id, SportsMatch.provider_channel_id, Channel.id.label('channel_id'), SportsMatch.kind, SportsMatch.program_start_time,
             SportsMatch.program_stop_time, SportsMatch.title_key, SportsMatch.episode_key, SportsMatch.airing, SportsMatch.strength,
             SportsMatch.reason, SportsMatch.gone_since, SportsMatch.program_title, Channel.account_id,
             Channel.name.label('channel_name'), Channel.category_name,
-            Channel.health_score, Channel.manual_health_adjustment,
+            Channel.health_score, Channel.manual_health_adjustment, dropped.label('dropped'),
         )).filter(
             SportsMatch.event_id.in_(ids), SportsMatch.rejected_at.is_(None), _offered(),
         ).all()
@@ -248,6 +256,10 @@ class GameIndex:
                     out.by_title.setdefault(key_l[0::2], {}).setdefault(m.event_id, []).append(m.airing)
                 continue
             if m.kind == SPORTS_MATCH_KIND_CHANNEL_NAME:
+                if m.dropped:
+                    if m.strength == SPORTS_MATCH_STRONG:
+                        out.named_left_off.setdefault(m.event_id, set()).add(m.provider_channel_id)
+                    continue
                 out.named.add(m.event_id)
                 # A name match is its provider channel's, read from whichever account's row names
                 # the game best, so the row recorded from can hold another name: an event
@@ -268,9 +280,12 @@ class GameIndex:
             # Any guide listing means the game is listed, which only holds the alert back. Only a
             # strong one says which game a listing is: a weak match must never be what skips a
             # recording (design 10).
-            out.listed.add(m.event_id)
+            if not m.dropped:
+                out.listed.add(m.event_id)
             if m.strength != SPORTS_MATCH_STRONG:
                 continue
+            if m.dropped:
+                out.left_off.add(m.event_id)
             tkey, ep = m.title_key or '', m.episode_key or ''
             out.by_showing.setdefault((m.channel_id, m.program_start_time, tkey), {}) \
                 .setdefault(m.event_id, []).append(m.airing)
@@ -288,6 +303,10 @@ class GameIndex:
         if held:
             out._load_held()
         return out
+
+    def only_left_off(self, event_id) -> bool:
+        """Whether a channel the switch leaves out lists or names this game."""
+        return event_id in self.left_off or event_id in self.named_left_off
 
     def _stand_off_kept_rows(self):
         """A game read from a channel's name is recorded from the row named here. Where a

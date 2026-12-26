@@ -884,7 +884,7 @@ class PickReasonTests(_EventCase):
         ev = self.created(rid)
         self.assertIn('Its listing is the one most channels carry: 3 of the 5 that list it, across 3 listings.',
                       ev.detail)
-        self.assertIn('3 share the best health score (50)', ev.detail)
+        self.assertIn('3 share the best health score (80)', ev.detail)
         self.assertEqual(json.loads(ev.extra_data)['picked']['listing'], 'widest')
         row = RuleMatch.query.filter_by(rule_id=rid, action_taken=RULE_MATCH_SCHEDULED).one()
         self.assertIn('the one most channels carry', row.detail)
@@ -896,7 +896,7 @@ class PickReasonTests(_EventCase):
         self.evaluate(rid)
         ev = self.created(rid)
         self.assertIn('It is the only channel whose name mentions it.', ev.detail)
-        self.assertEqual(json.loads(ev.extra_data)['picked'], {'channel': 'name', 'game_channels': 1, 'score': 50})
+        self.assertEqual(json.loads(ev.extra_data)['picked'], {'channel': 'name', 'game_channels': 1, 'score': 80})
 
     def test_a_rule_that_names_no_league_says_nothing_new(self):
         g = self.game()

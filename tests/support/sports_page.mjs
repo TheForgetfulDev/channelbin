@@ -250,5 +250,15 @@ if (d.getElementById('sp-entry')) {
 await press(footButton('Follow'));
 out.follow_body = requests.filter((r) => r.path === '/api/sports/leagues').map((r) => r.body);
 
+// The Settings tab's switch for PPV, event and team channels saves as it is flipped.
+const eventSwitch = d.querySelector('input[data-act="event-channels"]');
+out.event_switch_was = eventSwitch ? eventSwitch.checked : null;
+if (eventSwitch) {
+  eventSwitch.checked = true;
+  eventSwitch.dispatchEvent(new w.Event('change', { bubbles: true }));
+  await wait();
+}
+out.event_switch_body = requests.filter((r) => r.path === '/api/sports/event-channels').map((r) => [r.method, r.body]);
+
 console.log(JSON.stringify(out));
 process.exit(0);

@@ -306,7 +306,7 @@ def observation_ledger(channel_id, cfg, *, through_links=True) -> List[Observati
 
     # A test that was never blended (CANCELLED, or still running) carries no quality_score,
     # which is exactly the "this one never counted" marker - see score_test_quality. A test
-    # kept out from the start (not_counted, dev/changelog/2203) is no observation either: one
+    # kept out from the start (not_counted, dev/changelog/2203, 2372) is no observation either: one
     # from before that rule still carries the quality it was blended with.
     tests = (ChannelTest.query
              .filter(ChannelTest.channel_id.in_(ids),

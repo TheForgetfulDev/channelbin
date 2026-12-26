@@ -67,7 +67,7 @@ function openCreateGroupModal(opts) {
     .then((resp) => { planData = resp; planLoading = false; render(); })
     .catch((err) => { planError = err.message || 'failed to load'; planLoading = false; render(); });
 
-  const UNSCORED_NEUTRAL = 50;   // app/channel_groups.py::effective_score
+  const UNSCORED_NEUTRAL = 80;   // app/channel_groups.py::effective_score
   const fmtKey = (c) => (c.resolution && c.fps ? `${c.resolution}@${c.fps}` : null);
   const fmtLabel = (k) => (k ? k.replace('@', ' @ ') : 'unknown');
   const score = (c) => (c.score == null ? UNSCORED_NEUTRAL : c.score);

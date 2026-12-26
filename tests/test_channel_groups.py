@@ -126,7 +126,7 @@ class FormatKeyTests(unittest.TestCase):
 
 class RankingTests(unittest.TestCase):
     def test_effective_score_neutral_when_unscored(self):
-        self.assertEqual(effective_score(FakeChannel(1, health=None)), 50)
+        self.assertEqual(effective_score(FakeChannel(1, health=None)), 80)
 
     def test_effective_score_clamped(self):
         self.assertEqual(effective_score(FakeChannel(1, health=95, adj=20)), 100)

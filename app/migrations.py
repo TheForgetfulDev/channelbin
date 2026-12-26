@@ -207,10 +207,15 @@ _BF_SPORTS_MATCH_CHANNELS = 'm183.sports_match_channels'
 #: Which accounts are really curated lists: found once, at the upgrade, by
 #: app/lineup_conversion.py::find_at_upgrade(), which registers a conversion for each.
 _BF_LIST_ACCOUNTS = 'm187.list_accounts'
-#: Discharged by event_channels.backfill_before_game() from create_app(): which tests already
-#: on record were failures of an event or team channel before its game is asked of models that
-#: do not exist here (dev/changelog/2203).
+#: Discharged by event_channels.backfill_outside_game() from create_app(): which tests already
+#: on record were of an event or team channel outside its game's time is asked of models that do
+#: not exist here. 194's is the first form of the rule (dev/changelog/2203), 211's the one in
+#: force (dev/changelog/2372); one pass answers both.
 _BF_BEFORE_GAME_TESTS = 'm194.before_game_tests'
+_BF_OUTSIDE_GAME_TESTS = 'm211.outside_game_tests'
+#: Discharged by event_channels.keep_on_at_upgrade() from create_app(): the answer lives in
+#: config.yaml, which a migration does not write (dev/changelog/2372).
+_BF_EVENT_CHANNELS_ON = 'm212.event_channels_on'
 #: The matches as migration 183 found them, keyed on a channel row, kept until that backfill
 #: has read them.
 SPORTS_MATCHES_BEFORE_183 = 'sports_matches_m183'
@@ -6619,6 +6624,26 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m211_tests_outside_game(conn, cur):
+    """channel_tests.not_counted: 'before_game' becomes 'outside_game', and the tests on record
+    are read again under the wider rule (dev/changelog/2372). Which they are is asked of models
+    that do not exist here, so the step registers that as an obligation, first, and
+    event_channels.backfill_outside_game() answers it once, from create_app(). A test already
+    left out stays left out. Re-runnable from the top."""
+    if not _has_column(cur, 'channel_tests', 'not_counted'):
+        return
+    _register_backfill(conn, cur, _BF_OUTSIDE_GAME_TESTS)
+    cur.execute("UPDATE channel_tests SET not_counted = 'outside_game' WHERE not_counted = 'before_game'")
+    conn.commit()
+
+
+def _m212_event_channels_on(conn, cur):
+    """No schema. "Use PPV, event and team channels" is off by default, and an install that used
+    them before the switch existed keeps using them: only a database that is upgraded runs this,
+    so the obligation is what tells the two apart (dev/changelog/2372)."""
+    _register_backfill(conn, cur, _BF_EVENT_CHANNELS_ON)
+
+
 def _m210_sports_results(conn, cur):
     """Results and tables for the Up next channels (app/sports_results.py, dev/changelog/2369). Nothing
     is backfilled: a stored game's score was never kept, and the worker asks for the last week's once
@@ -7016,7 +7041,7 @@ def _m194_tests_not_counted(conn, cur):
     """channel_tests.not_counted + not_counted_event_id: a test kept out of the health score
     from the start, and the game it came before (dev/changelog/2203). Which tests on record
     were such failures is asked of models that do not exist here, so the step registers that
-    question as an obligation, first, and event_channels.backfill_before_game() answers it
+    question as an obligation, first, and event_channels.backfill_outside_game() answers it
     once, from create_app(). Guarded, so the step re-runs from the top."""
     if not cur.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_tests'").fetchone():
@@ -7705,6 +7730,10 @@ SCHEMA_MIGRATIONS = [
           'made is not lost; the activity of deleted lineups goes', _m209_guide_resolve_asks),
     (210, 'sports_events.home_score, away_score, race_result + sports_leagues.standings: results and '
           'tables for the Up next channels', _m210_sports_results),
+    (211, 'channel_tests.not_counted: a check of an event or team channel outside its game\'s time '
+          'is kept out of the health score, pass or fail', _m211_tests_outside_game),
+    (212, 'Use PPV, event and team channels stays on for an install that used them before the switch '
+          'existed', _m212_event_channels_on),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

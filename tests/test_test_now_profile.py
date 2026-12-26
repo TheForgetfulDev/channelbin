@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from app import db  # noqa: E402
-from app.database import (HealthCheckProfile, TEST_NOT_COUNTED_BEFORE_GAME,  # noqa: E402
+from app.database import (HealthCheckProfile, TEST_NOT_COUNTED_OUTSIDE_GAME,  # noqa: E402
                           TEST_STATUS_COMPLETED)
 
 _IDLE = {'is_running': False, 'current_channel_id': None}
@@ -105,7 +105,7 @@ class ChannelTestsJsonTests(unittest.TestCase):
         self.failed = seed.make_channel_test(
             self.ch, test_started_at=now - timedelta(hours=1),
             error_detail='The provider served its offline clip',
-            not_counted=TEST_NOT_COUNTED_BEFORE_GAME, not_counted_event_id=42)
+            not_counted=TEST_NOT_COUNTED_OUTSIDE_GAME, not_counted_event_id=42)
         self.running = seed.make_channel_test(self.ch, test_started_at=now, test_ended_at=None)
         self.elsewhere = seed.make_channel_test(self.other, status=TEST_STATUS_COMPLETED)
         db.session.commit()
@@ -138,7 +138,7 @@ class ChannelTestsJsonTests(unittest.TestCase):
         self.assertEqual(by_id[self.old.id]['resolution'], '1920x1080')
         self.assertTrue(by_id[self.old.id]['finished'])
         self.assertEqual(by_id[self.failed.id]['result'], 'FAIL')
-        self.assertEqual(by_id[self.failed.id]['not_counted'], TEST_NOT_COUNTED_BEFORE_GAME)
+        self.assertEqual(by_id[self.failed.id]['not_counted'], TEST_NOT_COUNTED_OUTSIDE_GAME)
         self.assertEqual(by_id[self.failed.id]['not_counted_event_id'], 42)
         self.assertIsNone(by_id[self.old.id]['pre_check_recording_id'])
         self.assertNotIn('expected_duration_seconds', by_id[self.old.id])
