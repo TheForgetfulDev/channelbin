@@ -309,6 +309,11 @@ PLAYER_READINGS_KEPT = 60
 PLAY_ID_REUSED = 'That play id was already used. Make a new one for each play.'
 
 
+class ReaderGone(Exception):
+    """Ring.take(): the response asking has no more of this play to read. A TV that asked for a
+    move takes the play up again on a new response (Ring.hold_for_reader())."""
+
+
 class PlayDevice(NamedTuple):
     """The paired TV a tune-in is for (start_session(device=...)): its player_devices row id,
     its name, and the play id its app made up."""
@@ -3295,8 +3300,8 @@ def _group_play(play: 'Play', group, allowed, exclude_ids, viewer_id, cfg=None) 
 # ── The relay ──────────────────────────────────────────────────────────────────────────────
 
 class Ring:
-    """A fixed-size queue of arrival-stamped chunks between the reader thread and the one
-    HTTP response. The reader appends; when the total passes `capacity` the oldest chunks
+    """A fixed-size queue of arrival-stamped chunks between the reader thread and the
+    HTTP response that has the play (one at a time, take_up()). The reader appends; when the total passes `capacity` the oldest chunks
     are dropped and `dropped` counts the bytes, which is how an IPTV player that stopped reading is
     noticed (REASON_CLIENT_TOO_SLOW) rather than queued for. `take()` hands the consumer
     the oldest chunk once it has aged `reserve` seconds, so the viewer plays that far behind
@@ -3325,6 +3330,10 @@ class Ring:
         self.dropped_unripe = 0
         self.released_early = 0
         self.total_in = 0
+        # Which response may read, counted up each time a TV takes its play up again, and
+        # whether the next SOURCE_MARK is kept for that (hold_for_reader()).
+        self.reader = 0
+        self.holding = False
         self._cv = threading.Condition()
 
     def append(self, data: bytes, now: Optional[float] = None) -> None:
@@ -3341,15 +3350,22 @@ class Ring:
                     self.dropped_unripe += len(old)
             self._cv.notify_all()
 
-    def take(self, timeout: float, now: Optional[float] = None) -> Optional[bytes]:
+    def take(self, timeout: float, now: Optional[float] = None,
+             reader: Optional[int] = None) -> Optional[bytes]:
         """The oldest chunk once it is `reserve` old, or sooner while the ring is fuller
-        than `pressure`; None after `timeout` with nothing releasable."""
+        than `pressure`; None after `timeout` with nothing releasable. `reader` is the response
+        asking: ReaderGone once a later one has the play, or once what comes next is the new
+        source a TV is coming back for."""
         deadline = (time.monotonic() if now is None else now) + timeout
         with self._cv:
             while True:
+                if reader is not None and reader != self.reader:
+                    raise ReaderGone
                 now = time.monotonic()
                 if self._chunks:
                     arrived, data = self._chunks[0]
+                    if reader is not None and self.holding and data is SOURCE_MARK:
+                        raise ReaderGone
                     ripe = arrived + self.reserve <= now
                     if ripe or self.size > self.pressure:
                         self._chunks.popleft()
@@ -3382,6 +3398,35 @@ class Ring:
         """Put SOURCE_MARK in the queue: the bytes after it come from another ffmpeg. It is
         zero-length, so it changes no count and is released in order with the bytes around it."""
         self.append(SOURCE_MARK)
+
+    def hold_for_reader(self) -> None:
+        """Keep what the next source sends for a new response: the one reading now ends at that
+        source's SOURCE_MARK. A provider opens with up to half a minute of the channel at once,
+        from a keyframe, and the old response would have taken it."""
+        with self._cv:
+            self.holding = True
+            self._cv.notify_all()
+
+    def take_up(self) -> Optional[int]:
+        """The number of the response that reads from here on, from the first byte of the source
+        playing now; what is left of the ones before it is dropped. None when nothing is held."""
+        with self._cv:
+            if not self.holding:
+                return None
+            starts = [i for i, (_arrived, data) in enumerate(self._chunks) if data is SOURCE_MARK]
+            for _ in range(starts[-1] + 1 if starts else 0):
+                self.size -= len(self._chunks.popleft()[1])
+            self.holding = False
+            self.reader += 1
+            self._cv.notify_all()
+            return self.reader
+
+    def ends_with(self, reader: int) -> bool:
+        """Whether the play ends when response `reader` closes: not while a new one is awaited or
+        has taken over. A TV that never comes back leaves the held bytes unread, which
+        untaken_age() reads as an idle player."""
+        with self._cv:
+            return reader == self.reader and not self.holding
 
     def set_reserve(self, reserve: float) -> None:
         """A new reserve from the next chunk on: a waiting screen plays on none, and the game
@@ -5425,16 +5470,20 @@ def _drop_all_samples() -> None:
         _forget_sample(sample)
 
 
-def stream(session: RelaySession, marks: bool = False):
+def stream(session: RelaySession, marks: bool = False, reader: int = 0):
     """The HTTP body: chunks from the ring on the reserve's pacing until the session ends.
     Runs outside any request or app context - everything it needs is on the session - and
     its close (the IPTV player disconnected, changed channel, was turned off) ends the session
     REASON_CLIENT_GONE. A session the reaper ended stops the body on its next turn. `marks`
     also yields SOURCE_MARK where one source's bytes give way to the next (the browser preview);
-    a player is never sent one."""
+    a player is never sent one. `reader` is Ring.take_up()'s number for a play taken up again:
+    a response that gave way to a later one closes without ending the play."""
     try:
         while session.live:
-            chunk = session.ring.take(timeout=1.0)
+            try:
+                chunk = session.ring.take(timeout=1.0, reader=reader)
+            except ReaderGone:
+                return
             if chunk is None:
                 continue
             if chunk is SOURCE_MARK:
@@ -5446,7 +5495,8 @@ def stream(session: RelaySession, marks: bool = False):
                 session.bytes_sent += len(chunk)
             yield chunk
     finally:
-        _finish(session, REASON_CLIENT_GONE)
+        if session.ring.ends_with(reader):
+            _finish(session, REASON_CLIENT_GONE)
 
 
 def _finish(session: RelaySession, reason: str, detail: str = '', own_recording: Optional[tuple] = None) -> bool:
@@ -7621,7 +7671,7 @@ def moved_off_text(now_on: str) -> str:
 
 def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                  expect_channel: Optional[int] = None,
-                 reason: str = REASON_MOVED_BY_HAND) -> MoveResult:
+                 reason: str = REASON_MOVED_BY_HAND, reopen: bool = False) -> MoveResult:
     """Take a live play off the channel it is playing and onto the next best one that plays what
     it asked for, as a failover does, at a person's word from Watching now (dev/changelog/1675).
     The channel it leaves is never returned to for the rest of the play (failed_ids); an answer
@@ -7633,7 +7683,8 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
 
     `expect_channel` is the channel the person asked to leave: a play that has moved off it by
     itself since is refused, never moved again off a channel nobody judged. `reason` is which of
-    MOVED_BY_PERSON asked.
+    MOVED_BY_PERSON asked. `reopen` says the player will ask for the play again to get the new
+    channel (Ring.hold_for_reader()): one that will not is left with a stream that ends.
 
     Raises FeedRefused, with the play left exactly as it was, when there is nowhere to go: a
     single channel, ChannelBin's own picture, a play already changing what it plays, or no
@@ -7687,6 +7738,8 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
             session.failed_ids |= added
         try:
             _next_channel_or_refuse(session)
+            if reopen:
+                session.ring.hold_for_reader()
             # The channel _failover() returns belongs to a session it has closed: the play's
             # own fields carry the name.
             moved = _failover(session, reason, '') is not None

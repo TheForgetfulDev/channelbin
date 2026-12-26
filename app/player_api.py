@@ -52,7 +52,7 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages')
+                'messages', 'reopen')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -819,7 +819,10 @@ def play_view(session, whole: bool, recordings: bool = False, may_move: bool = T
             'channel': session.channel_name, 'moves': len(session.failovers),
             'move_offered': offered and may_move,
             'move_why': play_moves.NOT_ALLOWED_TEXT if offered and not may_move else output_feed.move_why(session),
-            'text': '', 'ending': None}
+            'text': '', 'ending': None,
+            # The channel it moved to waits to be opened (output_feed.Ring.hold_for_reader()), for
+            # an app that never heard the answer to its `move`.
+            'reopen': session.live and session.ring.holding}
     left = output_feed.seconds_to_answer(session)
     if left is not None:
         view['ending'] = {'why': output_feed.REASON_NOT_WATCHING, 'seconds': left,
