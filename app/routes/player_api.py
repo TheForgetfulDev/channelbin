@@ -285,7 +285,8 @@ def stream(feed_id):
     """Play one feed id: the relay's own never-ending MPEG-TS, started through the same
     output_feed.start_session() an IPTV player's play starts through, in every mode. `play` is
     the id the TV made up for this play (a UUID), which every later request about it names.
-    `asks=1` says its app can put "Are you still watching?" on screen."""
+    `asks=1` says its app can put "Are you still watching?" on screen, and `idle` how many
+    seconds ago the viewer last did something, when the app opened the channel again by itself."""
     device, login = g.device, g.device.login
     play_id = request.args.get('play') or request.headers.get('X-Play-Id') or ''
     if not _PLAY_ID.fullmatch(play_id):
@@ -338,7 +339,9 @@ def stream(feed_id):
         output_feed.stop_session(session.id, output_feed.REASON_NOT_PUBLIC)
         return jsonify({'error': 'Not found'}), 404
     if request.args.get('asks') == '1':
-        output_feed.watch_over(session, device.login.ask_after_minutes)
+        idle = request.args.get('idle') or ''
+        output_feed.watch_over(session, device.login.ask_after_minutes,
+                               idle=int(idle) if idle.isdecimal() and len(idle) <= _ID_DIGITS else 0)
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
     return Response(output_feed.stream(session), mimetype='video/mp2t',

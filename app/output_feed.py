@@ -4074,12 +4074,14 @@ def stop_device(device_id: int, reason: str = REASON_STOPPED, detail: str = '') 
     return sum(1 for s in device_plays(device_id) if s.live and _finish(s, reason, detail))
 
 
-def watch_over(session: RelaySession, minutes: int) -> None:
-    """Start the "Are you still watching?" clock of a play whose TV can put the question. Every
-    tune-in from a TV is a press of its remote, so the clock starts with the play."""
+def watch_over(session: RelaySession, minutes: int, idle: int = 0) -> None:
+    """Start the "Are you still watching?" clock of a play whose TV can put the question. A
+    tune-in from a TV is a press of its remote, so the clock starts with the play - except one
+    the app made by itself after its picture failed, which carries on from `idle` seconds ago,
+    when the viewer last did something (dev/changelog/2370)."""
     with _lock:
         session.asks, session.ask_after = True, minutes * 60.0
-        session.chose_mono = time.monotonic()
+        session.chose_mono = time.monotonic() - idle
 
 
 def still_watching(session: RelaySession) -> bool:
