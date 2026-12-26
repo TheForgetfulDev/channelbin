@@ -32,7 +32,6 @@ Rules this module holds, each guarded in tests/test_sports_up_next.py:
 """
 import json
 import logging
-import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Optional
@@ -40,6 +39,7 @@ from typing import Optional
 from sqlalchemy import and_, or_
 
 from . import db, sports_feed, sports_match, sports_results
+from .channel_events import says_nothing_on
 from .database import (Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember, ProviderChannel,
                        SportsEvent, SportsFollow, SportsLeague, SportsTeam, SportsUpNextChannel)
 from .db_utils import chunked, retry_on_locked
@@ -68,9 +68,6 @@ NOT_IN_GUIDE_SHORT = 'Not in guide yet'
 #: Past this many more channels a count tells a viewer nothing: a network game is on every local
 #: station of every account, 527 streams for one NBA game (dev/changelog/2341).
 MANY_MORE = 20
-#: A channel's name saying it carries nothing: an event slot whose guide already lists a game its
-#: name has not caught up with (`- NO EVENT STREAMING - | 8K EXCLUSIVE | US: NBA PASS PPV 1`).
-_NOTHING_ON_RE = re.compile(r'\bno\s+(?:event|game|match|stream)', re.IGNORECASE)
 
 
 class NotFollowed(Exception):
@@ -362,7 +359,7 @@ def _where(event, start: datetime, carrying: list, listed: list, chans: dict, na
         ch = chans.get(channel_id)
         if ch is not None:
             health = ch.health if ch.health is not None else -1.0
-            rank = (bool(_NOTHING_ON_RE.search(ch.name)), abs(begin - start), not ch.on_output, -health,
+            rank = (says_nothing_on(ch.name), abs(begin - start), not ch.on_output, -health,
                     not ch.lead, ch.name.lower(), channel_id)
             if ch.key not in best or rank < best[ch.key][0]:
                 best[ch.key] = (rank, ch.name)
