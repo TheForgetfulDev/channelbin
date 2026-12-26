@@ -105,6 +105,75 @@ class _Case(unittest.TestCase):
         return launch
 
 
+class LeftOutIsNamedTests(_Case):
+    """A stretch also names the channels its failover never tried: on a blocked account, or on
+    an account the play's login does not play from (dev/changelog/2362). Until then the chain
+    named only what the walk tried, and "why did it skip that one?" had no answer."""
+
+    def _block(self, account):
+        from app.database import AccountBlock
+        now = datetime.utcnow()
+        db.session.add(AccountBlock(account_id=account.id, start_time=now - timedelta(hours=1),
+                                    stop_time=now + timedelta(hours=1)))
+        db.session.commit()
+
+    def _skipped_after_failover(self, s):
+        with mock.patch.object(feed.subprocess, 'Popen', side_effect=lambda *a, **k: _sleeper()):
+            moved = feed._failover(s, feed.REASON_FFMPEG_EXITED, '')
+        self.assertIsNotNone(moved)
+        self.assertEqual(s.channel_id, self.c.id)
+        return s.stretches[-1].skipped
+
+    def test_a_channel_on_a_blocked_account_is_named_with_the_block(self):
+        s = self.group_session()
+        self._block(self.other)
+        skipped = self._skipped_after_failover(s)
+        self.assertEqual([x['name'] for x in skipped], ['Feed b'], skipped)
+        self.assertIn('Other', skipped[0]['why'])
+        self.assertIn('block', skipped[0]['why'].lower())
+        self.assertNotIn(self.b.id, s.failed_ids, 'a blocked channel did not fail')
+
+    def test_a_channel_outside_the_logins_own_accounts_is_named_with_that(self):
+        s = self.group_session()
+        s.login_accounts = feed.LoginAccounts({self.account.id, self.third.id})
+        skipped = self._skipped_after_failover(s)
+        self.assertEqual(skipped, [{'name': 'Feed b', 'why': "Other is not one of this IPTV output "
+                                                             "login's own accounts."}])
+
+    def test_the_outputs_own_account_list_names_nothing(self):
+        """A choice: the output-wide list is a standing setting, and naming every channel it
+        leaves out on every stretch would bury the ones a person asks about."""
+        s = self.group_session()
+        self.t.sandbox_config({'integrations': {'output_feed': {
+            'enabled': True, 'reserve_seconds': 0,
+            'accounts': [self.account.id, self.third.id]}}})
+        self.assertEqual(self._skipped_after_failover(s), [])
+
+    def test_copies_that_share_a_name_are_one_note_with_each_accounts_reason(self):
+        """A stream's rows on several accounts usually carry one name, and a walk keeps one
+        note a name: the second account's reason must not be lost to the first's."""
+        fourth = make_account('Fourth', max_connections=1)
+        twin = make_channel(fourth, name='Feed b')
+        db.session.commit()
+        s = self.group_session()
+        feed._note_left_out(s, [(self.b, feed._DROP_LOGIN), (twin, feed._DROP_LOGIN)])
+        self.assertEqual(s._skips, [{
+            'name': 'Feed b',
+            'why': "Other is not one of this IPTV output login's own accounts. "
+                   "Fourth is not one of this IPTV output login's own accounts."}])
+
+    def test_the_channel_the_play_is_on_is_never_named(self):
+        s = self.group_session()
+        feed._note_left_out(s, [(self.a, feed._DROP_BLOCKED)])
+        self.assertEqual(s._skips, [])
+
+    def test_nothing_is_kept_outside_a_walk(self):
+        group = make_group('Other feeds', members=[self.a, self.b])
+        self._block(self.other)
+        feed.resolve_play(feed.feed_id_for_group(group.id))
+        self.assertIsNone(feed._left_out_rows.get())
+
+
 class BusyIsNotFailedTests(_Case):
     """dev/docs/BUGS.md 2026-12-13 @ 06:29:35 PM."""
 

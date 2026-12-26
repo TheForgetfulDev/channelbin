@@ -957,6 +957,41 @@ def _tell(device_id: Optional[int], word: str) -> None:
             pass
 
 
+def facts(cfg=None) -> dict:
+    """What the readiness check and the support bundle read of the player API, gathered once
+    (app/readiness.py, app/support_bundle.py; DESIGN-output-feed.md 12, "Self-contained in
+    visibility"). Counts and version strings only, never a TV's name or address. One query
+    while the switch is on, none while it is off."""
+    from .database import PlayerDevice
+    from .player_app import current, is_older, needs_hand_install
+    from . import public_listener
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
+    out = {'switched_on': switched_on(cfg),
+           'output_on': output_feed.is_enabled(output_feed.feed_config(cfg)),
+           'public': public_listener.service_public(cfg, public_listener.SERVICE_PLAYER_API),
+           'tvs_paired': 0, 'tvs_on_now': 0, 'event_streams_open': 0, 'plays_now': 0,
+           'watching_recordings': 0, 'held_build': '', 'app_versions': {},
+           'behind': 0, 'by_hand': 0}
+    if not out['switched_on']:
+        return out
+    newest = current()
+    out['held_build'] = newest.version if newest is not None else ''
+    for (version,) in PlayerDevice.query.with_entities(PlayerDevice.app_version):
+        out['tvs_paired'] += 1
+        version = version or ''
+        out['app_versions'][version or 'not said'] = out['app_versions'].get(version or 'not said', 0) + 1
+        if is_older(version, newest):
+            out['behind'] += 1
+            out['by_hand'] += needs_hand_install(version, newest)
+    out['tvs_on_now'] = len(tvs_on_now())
+    out['event_streams_open'] = listening_count()
+    out['plays_now'] = sum(1 for s in output_feed.live_sessions() if s.device_id is not None)
+    out['watching_recordings'] = len(player_recordings.watching())
+    return out
+
+
 def catalog_may_have_changed() -> None:
     """An owner changed something (output_feed.forget_answers()): every open stream reads its
     versions again shortly. A put_nowait per stream and nothing else; nothing with no TV on."""

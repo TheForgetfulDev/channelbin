@@ -18,9 +18,9 @@ USER, PASS = 'tv', 'sofa'
 class RelayLiveChecksScenario(CaptureCase):
     config = {'watchdog': {'fast_delivery_window_seconds': 20, 'stall_timeout_seconds': 15}}
 
-    def _watch_group(self):
+    def _watch_group(self, reserve=0):
         self.configure({'integrations': {'output_feed': {
-            'enabled': True, 'max_viewers': 1, 'reserve_seconds': 0}}})
+            'enabled': True, 'max_viewers': 1, 'reserve_seconds': reserve}}})
         ensure_login(USER, PASS)
         first, second = self.channel('cove-tv'), self.channel('reed-tv')
         group = self.group([first, second])
@@ -69,6 +69,34 @@ class RelayLiveChecksScenario(CaptureCase):
         self.assertEqual(play.failovers[0][2], feed.REASON_PLACEHOLDER, play.failovers)
         self.assertTrue(play.live, play.to_dict())
         self.assertEqual(play.channel_id, second.id)
+
+    def test_none_of_the_offline_clip_reaches_the_tv(self):
+        """dev/docs/BUGS.md 2026-12-26: on a 1 s reserve, production's, the whole 600 s clip
+        had gone to the TV by the time its ffmpeg exited and the relay knew it for the clip;
+        the TV then played ten minutes of black ahead of the next channel. Its bytes are held
+        from their first half second, dropped on the verdict, and the next channel's
+        timestamps carry on from what the TV was sent, not from the end of the clip."""
+        first, second, group = self._watch_group(reserve=1)
+        from app.database import Channel
+        db.session.get(Channel, first.id).health_score = 90.0
+        db.session.get(Channel, second.id).health_score = 50.0
+        db.session.commit()
+        self.sim.inject('placeholder', self.label(first.id), clip_seconds=600.0,
+                        start=at(-5), end=at(900))
+        with self.assertLogs('app.output_feed', 'INFO') as logs:
+            play = self._tune(group, 'capture-clip-held-tv')
+            self.wait_for(lambda: play.failovers, 60,
+                          lambda: f'the play to leave the clip: {play.to_dict()}')
+        self.assertEqual(play.failovers[0][2], feed.REASON_PLACEHOLDER, play.failovers)
+        self.assertTrue(any('holding it back from the player' in line for line in logs.output),
+                        'the clip was never held')
+        # The clip is about 14 MB (600 s at 193 kb/s); all of it was still in the ring.
+        self.assertGreater(play.clip_bytes_kept_back, 12_000_000)
+        self.wait_for(lambda: play.channel_id == second.id and play.state == feed.STATE_STREAMING,
+                      60, lambda: f'the second channel to play: {play.to_dict()}')
+        self.assertLess(play.clock.end, 300.0,
+                        'the second channel started after the clip\'s ten minutes of timestamps')
+        self.assertTrue(play.live, play.to_dict())
 
 
 if __name__ == '__main__':

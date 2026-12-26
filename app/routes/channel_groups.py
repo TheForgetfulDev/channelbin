@@ -993,6 +993,15 @@ def _build_group_timeline(group, job):
                             'source': rec_names[ev.recording_id], 'source_url': rec_urls[ev.recording_id],
                             'channel_links': event_links.get(ev.id)})
 
+    if group is not None:
+        # The IPTV output plays of the group's own guide row, each stretch named for the
+        # member it was on (dev/changelog/2363). Its own row's plays and nothing else: a play
+        # that reached a member through another row (the member's own, a game's) is that
+        # row's, as a test another check ran is that check's (dev/changelog/790).
+        from .. import output_feed
+        from ..output_feed_view import feed_plays
+        for ts, play in feed_plays(output_feed.feed_id_for_group(group.id), load_config()):
+            entries.append({'kind': 'play', 'ts': ts, 'obj': None, 'play': play})
     entries.sort(key=lambda e: e['ts'], reverse=True)
     return entries
 

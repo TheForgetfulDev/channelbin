@@ -1559,8 +1559,11 @@ def support_summary(sections=SUMMARY_SECTIONS, log_records=SUMMARY_LOG_RECORDS_D
 
     def output_feed():
         from .output_feed import bundle_facts
+        from .player_api import facts as player_api_facts
         return {'note': _SUMMARY_OUTPUT_FEED_NOTE,
-                **_redact_deep(bundle_facts(cfg), sanitizer)}
+                **_redact_deep(bundle_facts(cfg), sanitizer),
+                # ChannelBin TV's way in plays through the output, so its counts sit with it.
+                'player_api': player_api_facts(cfg)}
 
     def log_section():
         if log_error is not None:
@@ -1785,6 +1788,16 @@ def build_support_bundle(include_names: bool = False) -> bytes:
         except Exception as exc:
             log.error('Support bundle: output_feed.json failed: %s', exc)
             errors['output_feed.json'] = str(exc)
+
+        # The player API's own lines (DESIGN-output-feed.md section 12): its switches, how
+        # many TVs are paired, on and listening, and how many run each app build. Counts and
+        # version strings only: no TV's name, address or login.
+        try:
+            from .player_api import facts as player_api_facts
+            _write_json('player_api.json', player_api_facts(load_config()))
+        except Exception as exc:
+            log.error('Support bundle: player_api.json failed: %s', exc)
+            errors['player_api.json'] = str(exc)
 
         # Last, not first: its redaction disclosure reports how many account-name
         # occurrences were swept out of free text, and its filesystem_check reports what

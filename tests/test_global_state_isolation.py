@@ -63,7 +63,7 @@ RESET = {
     'app/provider_lineups.py': {'_refreshing'},
     'app/logo_cache.py': {'_next_sweep_at', '_fetching'},
     'app/lineup_conversion.py': {'_retry_at'},
-    'app/host_checks.py': {'_triggers', '_current', '_next_at', '_next_at_utc',
+    'app/host_checks.py': {'_line', '_triggers', '_current', '_next_at', '_next_at_utc',
                            '_worker', '_finished', '_spacing_seen'},
     'app/account_stats.py': {'_catch_up'},
     'app/kept_facts.py': {'_answers'},
@@ -76,22 +76,22 @@ RESET = {
                               '_now_tag_channel_ids_cache'},
     'app/channel_tester.py': {'_state', '_eta_smoother', '_eta_last_sample'},
     'app/concatenator.py': {'_concat_progress', '_active_concats'},
-    'app/connection_limits.py': {'_seat_of'},
+    'app/connection_limits.py': {'_seat_of', '_holders'},
     'app/config.py': {'_restart_needed'},
     'app/examples.py': {'_loading', '_last'},
     'app/fs_utils.py': {'_last_logged_outcome'},
     # output_feed.reset_for_tests() resets the engine with it (pip_engine.reset_for_tests).
     'app/pip_engine.py': {'_pairs', '_gpu_why'},
-    'app/capture_readers.py': {'_readers', '_first', '_closed', '_verdicts'},
+    'app/capture_readers.py': {'_marks', '_readers', '_first', '_closed', '_verdicts'},
     'app/player_recordings.py': {'_changes', '_file_grants'},
     'app/output_feed.py': {'_own_starting', '_sessions', '_internal', '_redirects', '_refused', '_login_starting', '_login_changes', '_list_fetched',
                            '_lineup_changes', '_lineup_now', '_accounts_changes', '_accounts_now',
-                           '_reaper', '_play_queue', '_log_writer', '_last_prune_mono', '_shutdown_lines', '_writer_app',
+                           '_play_queue', '_log_writer', '_last_prune_mono', '_shutdown_lines', '_writer_app',
                            '_answers', '_answer_builds', '_answers_generation', '_samples',
                            '_samples_folder_swept'},
     'app/postprocessor.py': {'_analysis_progress'},
     'app/public_listener.py': {'_server', '_thread'},
-    'app/preview.py': {'_sessions', '_reaper'},
+    'app/preview.py': {'_sessions'},
     'app/probe.py': {'_missing_reported'},
     'app/readiness.py': {'_ondemand', '_nav_cache'},
     'app/routes/system.py': {'_last_stats'},
@@ -171,6 +171,13 @@ def _process_globals(path):
             or (isinstance(value, ast.List) and not value.elts)
             or (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                 and value.func.id in ('set', 'dict', 'list') and not value.args)
+            # The collections that start empty: `deque()` / `deque(maxlen=N)`, and a
+            # `defaultdict(factory)`, whose one argument is its factory and not its content.
+            # `connection_limits._holders` was one, went unseen here, and a seat left in it
+            # turned one red capture scenario into fifteen (dev/docs/BUGS.md 2026-12-26).
+            or (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                and ((value.func.id in ('deque', 'OrderedDict', 'Counter') and not value.args)
+                     or (value.func.id == 'defaultdict' and len(value.args) <= 1)))
         )
         if is_empty:
             empty_containers.add(targets[0].id)
@@ -254,6 +261,18 @@ class ResetRestoresPristineStateTests(unittest.TestCase):
             time.monotonic() + 3600, {1: frozenset({1})})
         self.t = make_test_app()
         self.assertEqual(channel_search._now_tag_channel_ids_cache, {})
+
+    def test_a_seat_left_held_does_not_survive_into_the_next_app(self):
+        """Guards dev/docs/BUGS.md 2026-12-26 (one red capture scenario turned the plays of
+        every scenario after it red): a test that fails while its recording is running never
+        releases the recording's seat, and the next test's account has the same id."""
+        from app import connection_limits
+        connection_limits._holders[('login', 1)].append(('recording', 1))
+        connection_limits._seat_of[('recording', 1)] = (1, ('login', 1))
+        self.t = make_test_app()
+        self.assertEqual(dict(connection_limits._holders), {},
+                         'a leaked seat refuses the next test\'s plays as "at its connection limit"')
+        self.assertEqual(connection_limits._seat_of, {})
 
     def test_the_reset_runs_before_create_app_not_after(self):
         """Ordering matters: create_app() and anything it triggers must already see clean

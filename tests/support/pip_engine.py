@@ -152,9 +152,22 @@ class PipPlayCase(PipEngineCase):
         before = {s.id for s in feed.live_sessions()}
         resp = self.play(feed_id)
         s = next(x for x in feed.live_sessions() if x.id not in before)
-        self.assertIsNotNone(s.combined, 'the play is on its two pictures combined')
+        self.assertIsNotNone(s.combined, self._why_not_combined(s))
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING, 20), s)
         return resp, s
+
+    def _why_not_combined(self, s) -> str:
+        """What a tune-in that answered 200 and is not on its combined picture is on, for the
+        failure's message. It failed once in a full suite with nothing to say which
+        (2026-12-24); a seat an earlier test left on both accounts gives exactly that, and is
+        named here (dev/changelog/2361)."""
+        pair = engine._pairs.get(self.row.id)
+        panes = ({role: (p.pane.state, p.pane.name, p.live) for role, p in pair.pictures.items()}
+                 if pair is not None else None)
+        return ('the play is not on its two pictures combined: '
+                f'state={s.state} card={s.card_state!r} {s.card_text!r} reason={s.reason} '
+                f'detail={s.detail!r} combine_off={s.combine_off!r} channel={s.channel_id} '
+                f'pictures={panes} seats={dict(connlim._holders)} gpu={self.gpu!r}')
 
     def assert_nothing_left(self, *sessions):
         self.assertTrue(wait_for(lambda: not feed._internal and not engine._pairs, 15),

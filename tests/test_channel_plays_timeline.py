@@ -190,6 +190,78 @@ class ChannelTimelineTests(_Case):
         self.assertEqual(self.timeline(self.page(self.a)).count('10.0.0.14'), 1)
 
 
+class GroupTimelineTests(_Case):
+    """A merged channel's Activity lists the plays of its own guide row, each stretch named for
+    the member it was on, and no play that reached a member some other way (dev/changelog/2363)."""
+
+    def setUp(self):
+        super().setUp()
+        self.group = seed.make_group('Six and Nine', members=[self.a, self.b])
+        db.session.commit()
+        self.row = feed.feed_id_for_group(self.group.id)
+
+    def group_page(self, hist=None):
+        q = f'&hist={hist}' if hist else ''
+        resp = self.client.get(f'/channel-groups/{self.group.id}?tab=activity&timeline_per_page=all{q}')
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        if 'class="act-list' not in html:
+            return ''       # nothing on the timeline for that filter
+        start = html.index('class="act-list')
+        return html[start:html.index('</ul>', start)]
+
+    def own_play(self, **kw):
+        p = self.play(label=f'merged channel {self.group.id} (Six and Nine)', **kw)
+        p.feed_id = self.row
+        return p
+
+    def test_every_stretch_of_its_own_rows_play_is_there_named_for_its_member(self):
+        p = self.own_play(moves=1, account_seconds='{"1": 600, "2": 600}')
+        self.stretch(p, 0, self.a, 'skyline-main', 'cdn.skyline.test:8080', feed.REASON_NO_DATA)
+        self.stretch(p, 1, self.b, 'harbor-spare', 'edge.harbor.test', feed.REASON_CLIENT_GONE)
+        db.session.commit()
+        html = self.group_page()
+        self.assertEqual(html.count('IPTV output play'), 2, html)
+        self.assertIn(f'<a href="/channels/{self.a.id}">Channel Six</a>', html)
+        self.assertIn(f'<a href="/channels/{self.b.id}">Channel Nine</a>', html)
+        self.assertIn('login skyline-main on cdn.skyline.test:8080', html)
+        self.assertIn('Left it: ' + feed.REASON_TEXT[feed.REASON_NO_DATA], html)
+        self.assertIn('IPTV output play', self.group_page(hist='plays'))
+        self.assertNotIn('IPTV output play', self.group_page(hist='tests'))
+
+    def test_a_play_that_reached_a_member_through_another_row_is_not_the_groups(self):
+        p = self.play(account_seconds='{"1": 600}')          # feed id 999999: some other row
+        self.stretch(p, 0, self.a, 'skyline-main', 'cdn.skyline.test', feed.REASON_CLIENT_GONE)
+        db.session.commit()
+        self.assertNotIn('IPTV output play', self.group_page())
+
+    def test_a_running_play_of_the_row_is_there_from_memory(self):
+        s = feed.RelaySession(
+            id='live-g', feed_id=self.row, label='x', client='10.0.0.9', group_id=self.group.id,
+            channel_id=self.b.id, channel_name=self.b.name, account_id=self.other.id,
+            ring=feed.Ring(feed.READ_CHUNK * 2, 0), started_mono=time.monotonic(), app=self.t.app)
+        leg = feed.PlayStretch(self.b.id, self.b.name, self.other.id, host='cdn.live.test',
+                               login_name='live-login', started_at=datetime.utcnow(),
+                               started_mono=time.monotonic())
+        s.stretches.append(leg)
+        s._leg = leg
+        s.state = feed.STATE_STREAMING
+        with feed._lock:
+            feed._sessions[s.id] = s
+        html = self.group_page()
+        self.assertRegex(html, r'b-running[^>]*>\s*Playing\s*<')
+        self.assertIn('Channel Nine', html)
+        self.assertIn('Watching now', html)
+
+    def test_a_redirect_mode_tune_in_to_the_row_is_there(self):
+        p = self.own_play(kind=FEED_PLAY_REDIRECTED, channel=self.a)
+        db.session.commit()
+        self.assertIsNotNone(p.id)
+        html = self.group_page()
+        self.assertIn('sent straight to the provider', html)
+        self.assertIn('Channel Six', html)
+
+
 class LoginsCardTests(_Case):
     def setUp(self):
         super().setUp()

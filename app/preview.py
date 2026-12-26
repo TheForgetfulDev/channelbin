@@ -88,6 +88,7 @@ from .proc_utils import (FEED_PREVIEW_SEGMENT_RE, PREVIEW_PLAYLIST, PREVIEW_SEGM
                          feed_preview_names, iter_stderr_error_lines, read_stderr_tail,
                          stderr_cause, strip_level_tag, terminate_or_kill)
 from .recording_story import http_answer, plain_cause
+from .session_reaper import SessionReaper
 from .url_utils import mask_creds_in_text
 
 log = logging.getLogger(__name__)
@@ -466,7 +467,6 @@ _lock = threading.Lock()
 # session id -> PreviewSession. At most one is live; ended ones are kept (bounded) so the
 # browser can still ask WHY the session it was playing stopped after the playlist is gone.
 _sessions: dict = {}
-_reaper: Optional[threading.Thread] = None
 _KEEP_ENDED = 5
 _REAP_INTERVAL = 0.5
 
@@ -1682,39 +1682,30 @@ def _roll_if_unresolved(session: PreviewSession, tail: str) -> None:
                                     stderr_tail=tail, login_id=session.login_id)
 
 
-def _reap_loop():
-    global _reaper
-    while True:
-        time.sleep(_REAP_INTERVAL)
-        with _lock:
-            live = [s for s in _sessions.values() if s.live]
-            if not live:
-                # Exit and deregister under the SAME lock _ensure_reaper() checks, so a
-                # session starting right now either sees this thread alive and about to
-                # loop, or sees None and starts a new one. Never a live session with no reaper.
-                _reaper = None
-                return
-        for s in live:
-            _check(s)
+# What this module shares with the IPTV output's relay, and what is each one's own on purpose,
+# is written once, above app/output_feed.py's `_reaper_work_locked` (dev/changelog/2365). In
+# short: the reaper thread is shared (app/session_reaper.py); `_launch`, `_check`, `_finish`,
+# `stop_all`, `preempt_for_account`, `_prune_ended_locked` and `get_session` are this module's
+# own, because a preview is a rolling HLS window for a browser and a play is one stream for an
+# IPTV player.
+
+def _reaper_work_locked() -> Optional[list]:
+    """The live sessions, or None when there is none (session_reaper.SessionReaper)."""
+    return [s for s in _sessions.values() if s.live] or None
+
+
+#: The preview's reaper: session_reaper's one loop over this module's sessions and `_check`.
+_reaper = SessionReaper('preview-reaper', _lock, lambda: _REAP_INTERVAL, _reaper_work_locked,
+                        lambda session: _check(session), noun='Preview')
 
 
 def _ensure_reaper():
-    global _reaper
-    with _lock:
-        if _reaper is not None:
-            return
-        _reaper = threading.Thread(target=_reap_loop, name='preview-reaper', daemon=True)
-        _reaper.start()
+    _reaper.ensure()
 
 
 def wait_for_reaper(timeout: float = 5.0) -> bool:
     """Block until the reaper thread has exited (no live session). True if it has."""
-    with _lock:
-        thread = _reaper
-    if thread is None:
-        return True
-    thread.join(timeout)
-    return not thread.is_alive()
+    return _reaper.wait(timeout)
 
 
 def reset_for_tests():

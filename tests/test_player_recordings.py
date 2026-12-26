@@ -667,7 +667,7 @@ class GiveWayTests(_Case):
         self.assertIn('output_feed.recording_starting(rec.made_by_login_id, rec.id, rec.program_title or rec.name)', start)
         self.assertLess(start.index('output_feed.recording_starting('),
                         start.index('_try_acquire_slot_with_preemption('))
-        self.assertIn('_give_way_to_recordings()', inspect.getsource(feed._reap_loop))
+        self.assertIn('_give_way_to_recordings()', inspect.getsource(feed._reap_turn))
         self.assertIn(feed.REASON_OWN_RECORDING, feed.CREDITED_ENDS)
 
     def test_a_play_its_own_recording_took_the_seat_of_names_the_recording(self):
