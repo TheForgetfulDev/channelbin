@@ -52,7 +52,7 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages', 'reopen', 'channel_events', 'coming')
+                'messages', 'reopen', 'channel_events', 'coming', 'hides')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -641,10 +641,14 @@ def _catalog_built(cfg, login) -> dict:
     """The login's channel list and its version: the output's own catalog, arranged and
     numbered as an IPTV player on this login gets it. The version is a hash of everything in
     it, so it moves when and only when the list a TV would draw does."""
+    from .output_arrangement import tv_hiding
     rows = output_feed.catalog(cfg, login=login)
+    hiding = tv_hiding()
     by_category: dict = {}
     for cid, name in output_feed.categories(rows):
-        by_category[cid] = {'id': int(cid), 'name': name, 'channels': []}
+        hours = hiding.get(int(cid))
+        by_category[cid] = {'id': int(cid), 'name': name, 'channels': [],
+                            'hides': {'hours_before': hours} if hours is not None else None}
     for row in rows:
         by_category[str(row.category_id)]['channels'].append({
             'feed_id': row.feed_id, 'name': row.sent_name, 'number': row.num,
@@ -707,21 +711,52 @@ def _event_view(event) -> dict:
             'game': {'id': game.id, 'name': game.name, 'league': game.league} if game is not None else None}
 
 
-def _channel_events_built(cfg, login, now: datetime) -> dict:
+def _channel_events_built(cfg, login, now: datetime) -> list:
     from .channel_events import events_on
+    from .output_arrangement import tv_hiding
     rows = output_feed.catalog(cfg, login=login)
-    return {str(feed_id): {'state': one.state, 'guide': one.guide,
-                           'events': [_event_view(e) for e in one.events if e.stop is None or e.stop > now]}
-            for feed_id, one in events_on(rows, cfg, login.accounts, now).items()}
+    hiding = tv_hiding()
+    found = events_on(rows, cfg, login.accounts, now)
+    return [(row.feed_id, found[row.feed_id], hiding.get(row.category_id),
+             {'state': found[row.feed_id].state, 'guide': found[row.feed_id].guide,
+              'events': [_event_view(e) for e in found[row.feed_id].events if e.stop is None or e.stop > now]})
+            for row in rows]
+
+
+def watched_feeds() -> set:
+    """The feed ids someone is watching now, on a TV or any other IPTV player."""
+    return {session.feed_id for session in output_feed.live_sessions()}
 
 
 def channel_events(cfg, login, now: Optional[datetime] = None) -> dict:
     """{feed id as text: {state, guide, events}} for every channel of the login: what is really on
     it and when, with its guide's filler left out (app/channel_events.py). Kept for a minute beside
-    the catalog, and never part of its version, which would then move with every event."""
+    the catalog, and never part of its version, which would then move with every event.
+
+    In a category that hides its channels with nothing on, each channel that can be hidden also has
+    `shown`, the times it is up, and `over`, an event just over that may be running long. Those two
+    are worked out at each ask, since who is watching what is not kept."""
+    from .channel_events import WATCHED_FOR, GRACE, last_over, shown_times
+    from .tz_utils import get_display_tz
     now = now or datetime.utcnow()
-    return output_feed.kept_answer(('player-events',) + output_feed.login_key(login),
+    kept = output_feed.kept_answer(('player-events',) + output_feed.login_key(login),
                                    lambda: _channel_events_built(cfg, login, now))
+    watched, tz, out = watched_feeds(), get_display_tz(), {}
+    for feed_id, one, hours, view in kept:
+        times = shown_times(one, hours, now, tz, feed_id in watched) if hours is not None else None
+        if times is not None:
+            view = {**view, 'shown': [{'from': utc_text(start), 'until': utc_text(until)} for start, until in times],
+                    'over': None}
+            # Asked again here: one can end in the minute the rest is kept for.
+            over = last_over([*one.events, *([one.over] if one.over is not None else [])], now)
+            until = over.stop + GRACE if over is not None else now
+            if over is not None and feed_id in watched:
+                until = max(until, now + WATCHED_FOR)
+            until = min([until, *(e.start for e in one.events if e.start is not None and e.start > now)])
+            if until > now:
+                view['over'] = {**_event_view(over), 'until': utc_text(until)}
+        out[str(feed_id)] = view
+    return out
 
 
 def guide_version() -> str:

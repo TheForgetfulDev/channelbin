@@ -74,6 +74,34 @@ class _Case(unittest.TestCase):
         return h.split(start)[1].split('</section>')[0]
 
 
+class ChannelBinTvTests(_Case):
+    """The On ChannelBin TV card (DESIGN-own-player.md 15.1): two settings, everyone's alone."""
+    def card(self, **kw):
+        return self.section(self.page(**kw), 'id="ct-tvcard"')
+
+    def test_it_starts_off_where_the_name_says_nothing_of_events(self):
+        c = self.card()
+        self.assertNotIn(' checked', c)
+        self.assertIn('Default: <code>Off</code>', c)
+        self.assertNotIn('data-changed', c)
+        self.assertNotIn('ct-tv-now', c)
+        self.assertRegex(c, r'id="ct-tv-hours"[^>]* disabled')
+        self.assertNotIn('earch', c, 'ChannelBin TV has no search')
+
+    def test_turned_on_it_counts_what_is_hidden(self):
+        cat = OutputCategory.query.filter_by(source_name='Sports').one().id
+        output_arrangement.set_tv(cat, hide=True, hours=5)
+        c = self.card()
+        self.assertEqual(c.count('data-changed="true"'), 2)
+        self.assertIn('value="5"', c)
+        self.assertIn('Right now 1 of the 1 channels it sends is hidden', c)
+
+    def test_for_a_login_it_is_shown_and_not_changed_and_a_collection_has_it_too(self):
+        login = OutputFeedLogin.query.first().id
+        self.assertEqual(self.card(login=login).count(' disabled'), 2)
+        self.assertIn('Hours before an event', self.card(cat_id=self.films))
+
+
 class HeaderTests(_Case):
     def test_the_page_has_one_header_of_its_own(self):
         h = self.page()

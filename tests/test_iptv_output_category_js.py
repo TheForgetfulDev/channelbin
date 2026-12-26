@@ -166,6 +166,13 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertIn('2 IPTV players watching a channel in it right now are cut.', self.obs['hide_confirm'])
         self.assertEqual(self.obs['hide_posts'][0], self.post(f"{API}/categories/{i['sports']}/hidden", {'hidden': True}))
 
+    def test_the_channelbin_tv_card(self):
+        i = self.obs['ids']
+        url = f"{API}/categories/{i['sports']}/channelbin-tv"
+        self.assertEqual(self.obs['tv_posts'], [self.post(url, {'hide': True}), self.post(url, {'hours': 3})])
+        self.assertIn('from 0 to 48', self.obs['tv_bad_hours'])
+        self.assertEqual(self.obs['tv_focus'], 'ct-tv-hide', 'a keyboard stays on the switch it used')
+
     def test_a_phone_gets_the_rows_as_cards(self):
         """design/standard.md 4.10: the table's own rows are the cards: the name with one line
         under it, the status chip only when it is not Included, and the menu alone, which holds

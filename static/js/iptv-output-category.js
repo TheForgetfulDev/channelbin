@@ -302,6 +302,8 @@
   const refresh = () => inTurn(swapPage);
   async function swapPage() {
     let doc;
+    // The swap replaces the control just used: a keyboard stays where it was.
+    const at = document.activeElement?.closest('#ct-settings') ? document.activeElement.id : '';
     try {
       doc = await swapFromServer(['#ct-head', '#ct-bar', '#ct-note', '#ct-settings']);
     } catch (err) {
@@ -318,6 +320,7 @@
     if (!next || !next.items.length !== !B.items.length) { window.location.reload(); return; }
     B = { ...next, columns: B.columns, columns_pref: B.columns_pref };
     fill();
+    if (at && document.activeElement === document.body) document.getElementById(at)?.focus({ preventScroll: true });
   }
 
   async function saved(url, body, said) {
@@ -331,6 +334,20 @@
       fail(err);
       return false;
     }
+  }
+
+  // What ChannelBin TV alone does with the category. A refused save draws the stored answer again.
+  async function setTv(body, said) {
+    if (!await saved(catUrl('channelbin-tv'), body, said)) await refresh();
+  }
+  function setTvHours(input) {
+    const hours = input.value.trim() === '' ? NaN : Number(input.value);
+    if (!Number.isInteger(hours) || hours < 0 || hours > Number(input.max)) {
+      showToast(`The hours before an event are a whole number from 0 to ${input.max}, which is as far ahead as ChannelBin looks for events.`, { type: 'error' });
+      return refresh();
+    }
+    return setTv({ hours }, (d) => (d.hours ? `A hidden channel appears ${counted(d.hours, 'hour')} before its event on ChannelBin TV.`
+      : 'A hidden channel appears when its event starts on ChannelBin TV.'));
   }
 
   const itemOf = (t) => B.items.find((r) => String(r.id) === t.dataset.id);
@@ -686,6 +703,11 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       followHref(null, url.toString());
     } else if (t.dataset.act === 'item-on') {
       setOn(Number(t.dataset.id), t.checked, t);
+    } else if (t.id === 'ct-tv-hide') {
+      setTv({ hide: t.checked }, (d) => (d.hide ? `ChannelBin TV hides the channels in ${d.name} that have nothing on.`
+        : `ChannelBin TV shows every channel in ${d.name}.`));
+    } else if (t.id === 'ct-tv-hours') {
+      setTvHours(t);
     }
   });
   // A row's menu and the category's own are the bottom sheet on a phone (design/standard.md

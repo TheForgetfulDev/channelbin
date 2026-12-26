@@ -31,11 +31,12 @@ from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_SORTS, DYNAMIC_TRIG
                        OutputFeedLogin, OutputLoginItem, ProviderChannel)
 from .fmt_utils import counted, join_labels
 from .health_bands import failing_threshold
-from .output_arrangement import (NAME_MAX, Arrangement, category_name, item_sorts_of, logins_with_own,
-                                 renamable, sent_names_now, source_key)
+from .output_arrangement import (NAME_MAX, TV_HOURS_BEFORE, TV_HOURS_MAX, Arrangement, category_name,
+                                 item_sorts_of, logins_with_own, renamable, sent_names_now, source_key, tv_hides,
+                                 tv_hides_by_itself, tv_hours)
 from .output_feed_view import (KIND_TEXT, RowFacts, channel_url_maker, feed_state, numbered_summary,
                                page_logo, seen_sessions)
-from .tz_utils import format_local
+from .tz_utils import format_local, get_display_tz
 
 #: Where a channel stands on the output (_status()), each named: sent and playable, sent and a
 #: play would fail right now, held back by its category being hidden, switched off by the owner,
@@ -1035,6 +1036,28 @@ def _with_logos(items: list, build: dict) -> list:
     return items
 
 
+def _tv_view(cat, build: dict, cfg: dict) -> dict:
+    """The On ChannelBin TV card of a category's Settings tab: its two settings beside what each
+    starts as, and how many of the channels it sends ChannelBin TV hides right now, from the answer
+    the TVs are sent (channel_events.shown_times()). Reads nothing more while hiding is off."""
+    from datetime import datetime
+    from .channel_events import events_on, is_hidden, shown_times
+    from .player_api import watched_feeds
+    hides, hours = tv_hides(cat), tv_hours(cat)
+    out = {'hide': hides, 'hide_default': tv_hides_by_itself(cat), 'hours': hours, 'hours_default': TV_HOURS_BEFORE,
+           'hours_max': TV_HOURS_MAX, 'hidden': 0, 'total': 0}
+    if hides:
+        rows = [row for row in build['by_feed'].values() if row.category_id == cat.id and row.offered]
+        login, now = build['login_row'], datetime.utcnow()
+        accounts = output_feed.accounts_of(login) if login is not None else None
+        watched, tz = watched_feeds(), get_display_tz()
+        found = events_on(rows, cfg, accounts, now)
+        out['total'] = len(rows)
+        out['hidden'] = sum(is_hidden(shown_times(found[row.feed_id], hours, now, tz, row.feed_id in watched), now)
+                            for row in rows)
+    return out
+
+
 def category_context(cfg: dict, category_id: int, login_id=None):
     """Everything templates/iptv_output_category.html draws for one category, or None when there
     is no such category. Its table is drawn by static/js/iptv-output-category.js from `boot`."""
@@ -1078,7 +1101,7 @@ def category_context(cfg: dict, category_id: int, login_id=None):
             'login': common['login'], 'name_max': NAME_MAX,
             'status_words': {k: list(v) for k, v in STATUS_WORDS.items()}}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note=sort_note, boot=boot,
-                source=None, bar=None, sent_everyone=build['sent_everyone'])
+                source=None, bar=None, sent_everyone=build['sent_everyone'], tv=_tv_view(cat, build, cfg))
 
 
 def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> dict:
@@ -1133,7 +1156,7 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
             'status_words': {k: list(v) for k, v in DYNAMIC_STATUS_WORDS.items()},
             'bar': bar}
     return dict(common, category=view, lead=lead, item_sort=item_sort, sort_note='', boot=boot, source=source,
-                bar=bar, sent_everyone=build['sent_everyone'])
+                bar=bar, sent_everyone=build['sent_everyone'], tv=_tv_view(cat, build, cfg))
 
 
 def _category_badge(view: dict, login) -> dict:

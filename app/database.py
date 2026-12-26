@@ -5196,6 +5196,12 @@ class OutputCategory(db.Model):
     # no such setting (a league's, ChannelBin's own), whose channels keep their positions.
     item_sort     = db.Column(db.String(16))
     item_sort_dir = db.Column(db.Integer, nullable=False, default=1, server_default=db.text('1'))
+    # Whether ChannelBin TV hides its channels that have nothing on, and how many hours before an
+    # event one comes up (output_arrangement.tv_hides(), tv_hours()). NULL is nobody has chosen, so
+    # a later rename of the category still decides. No other IPTV player reads either, and neither
+    # is `hidden`.
+    tv_hide_quiet   = db.Column(db.Boolean)
+    tv_hours_before = db.Column(db.Integer)
 
 
 class OutputItem(db.Model):

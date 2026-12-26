@@ -3,6 +3,7 @@ ChannelBin TV's event guide hides, sorts and names rows by.
 
   - TitleTests: which titles are filler, and the programs that must never read as filler.
   - JudgeTests: the four answers from listings, names and matches, with no database.
+  - ShownTests: the times a channel is up in a category that hides the ones with nothing on.
   - ReadTests: the same through the database: which matches count, a sports channel, a merged one,
     and a fixed number of queries however many channels.
   - ApiTests: what GET /catalog sends.
@@ -11,12 +12,13 @@ import json
 import unittest
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import event as sa_event
 
 import app.output_feed as feed
-from app import channel_events as ce, db, sports_feed
-from app.database import SportsEvent, SportsFeedChannel, SportsLeague
+from app import channel_events as ce, db, output_arrangement as arr, player_api, sports_feed
+from app.database import OutputCategory, SportsEvent, SportsFeedChannel, SportsLeague
 from tests.support import seed
 from tests.support.app import make_test_app
 from tests.support.player_api import PlayerCase
@@ -216,6 +218,61 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual([e.title for e in got.events], ['Sooner', 'Later'])
 
 
+class ShownTests(unittest.TestCase):
+    """When a channel is up in a category that hides the ones with nothing on (15.2)."""
+    TZ = ZoneInfo('America/New_York')
+
+    def times(self, one, hours=2, watched=False, now=NOW):
+        return ce.shown_times(one, hours, now, self.TZ, watched)
+
+    def test_from_the_hours_before_to_an_hour_after(self):
+        got = _judge('X', [_item('Gulls @ Bears', 5, 3)])
+        self.assertEqual(self.times(got), ((_at(3), _at(9)),))
+        self.assertEqual(self.times(got, 0), ((_at(5), _at(9)),))
+        for hours, hidden in ((2.99, True), (3, False), (8.99, False), (9, True)):
+            self.assertIs(ce.is_hidden(self.times(got), _at(hours)), hidden, hours)
+
+    def test_two_events_whose_times_touch_are_one_stretch(self):
+        got = _judge('X', [_item('Gulls @ Bears', 1, 2), _item('Owls @ Foxes', 6, 2), _item('Cats @ Dogs', 20, 2)])
+        self.assertEqual(self.times(got), ((_at(-1), _at(9)), (_at(18), _at(23))))
+
+    def test_an_event_just_over_keeps_its_channel_up_an_hour(self):
+        filler = _blocks('Game Has Ended', 0, 20)
+        got = _judge('X', [_item('Gulls @ Bears', -3.5, 3)] + filler)
+        self.assertEqual((got.state, got.events, got.over.title), (ce.STATE_QUIET, (), 'Gulls @ Bears'))
+        self.assertEqual(self.times(got), ((_at(-5.5), _at(0.5)),))
+        old = _judge('X', [_item('Gulls @ Bears', -5, 3)] + filler)
+        self.assertEqual((old.over.title, self.times(old)), ('Gulls @ Bears', ()))
+        self.assertIsNone(_judge('X', [_item('Gulls @ Bears', -10, 3)] + filler).over)
+
+    def test_nothing_is_just_over_while_the_next_event_is_on(self):
+        got = _judge('X', [_item('Gulls @ Bears', -4, 3), _item('Owls @ Foxes', -1, 3)])
+        self.assertIsNone(got.over)
+
+    def test_a_game_only_the_name_gives_is_just_over_too(self):
+        got = _judge(SLOT, named=[(True, GAME, (_at(-3), _at(-0.5)))])
+        self.assertEqual((got.over.game, self.times(got)), (GAME, ((_at(-5), _at(0.5)),)))
+        self.assertIsNone(_judge(SLOT, named=[(False, GAME, (_at(-3), _at(-0.5)))]).over)
+
+    def test_a_day_with_no_time_is_that_whole_day_here(self):
+        one = ce.ChannelEvents(ce.STATE_EVENTS, False, (ce.Event(ce.FROM_NAME, 'X', day=date(2026, 12, 27)),))
+        day = ((datetime(2026, 12, 27, 5), datetime(2026, 12, 28, 5)),)
+        self.assertEqual(self.times(one), day)
+        self.assertEqual(self.times(one, 48), day)
+
+    def test_nothing_on_is_hidden_and_an_ordinary_channel_never_is(self):
+        for state in (ce.STATE_QUIET, ce.STATE_UNKNOWN):
+            self.assertEqual(self.times(ce.ChannelEvents(state, True)), ())
+        self.assertTrue(ce.is_hidden((), NOW))
+        ordinary = ce.ChannelEvents(ce.STATE_ORDINARY, True)
+        self.assertIsNone(self.times(ordinary, watched=True))
+        self.assertFalse(ce.is_hidden(None, NOW))
+
+    def test_one_being_watched_stays_up(self):
+        self.assertEqual(self.times(ce.ChannelEvents(ce.STATE_UNKNOWN, False), watched=True),
+                         ((NOW - ce.CLOCK_SLACK, NOW + ce.WATCHED_FOR),))
+
+
 class ReadTests(unittest.TestCase):
     def setUp(self):
         self.t = make_test_app(csrf=False)
@@ -376,6 +433,11 @@ class ReadTests(unittest.TestCase):
 
 
 class ApiTests(PlayerCase):
+    def setUp(self):
+        super().setUp()
+        self.alpha_feed = feed.feed_id_of(self.alpha)
+        arr.reconcile()
+
     def test_the_catalog_sends_it_for_every_channel(self):
         now = datetime.utcnow().replace(microsecond=0)
         seed.make_epg_entry(self.alpha, title='Gulls @ Bears', start_time=now + timedelta(hours=1), duration_minutes=180)
@@ -392,8 +454,90 @@ class ApiTests(PlayerCase):
         again = self.api(f'/catalog?have={got["version"]}').get_json()
         self.assertEqual((again['changed'], again['events']), (False, got['events']))
 
+    def hide(self, body, code=200):
+        cat = self.tv()[0]['id']
+        got = self.client.post(f'/api/iptv-output/arrange/categories/{cat}/channelbin-tv', json=body)
+        self.assertEqual(got.status_code, code, got.get_json())
+        return got.get_json()
+
+    def tv(self):
+        """(alpha's category, what is told of alpha) as a TV gets them."""
+        got = self.api('/catalog').get_json()
+        fid = self.alpha_feed
+        cat = next(c for c in got['categories'] if any(ch['feed_id'] == fid for ch in c['channels']))
+        return cat, got['events'][str(fid)], got['version']
+
+    def test_a_category_that_hides_says_when_each_channel_is_up(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        seed.make_epg_entry(self.alpha, title='Gulls @ Bears', start_time=now + timedelta(hours=5), duration_minutes=120)
+        db.session.commit()
+        feed.forget_answers()
+        cat, one, version = self.tv()
+        self.assertIsNone(cat['hides'])
+        self.assertNotIn('shown', one)
+        self.assertEqual(self.hide({'hide': True})['hours'], 2)
+        cat, one, moved = self.tv()
+        self.assertEqual(cat['hides'], {'hours_before': 2})
+        self.assertEqual((one['shown'], one['over']), ([{'from': (now + timedelta(hours=3)).isoformat() + 'Z',
+                                                         'until': (now + timedelta(hours=8)).isoformat() + 'Z'}], None))
+        self.assertNotEqual(moved, version, 'an open TV is told')
+        self.hide({'hours': 0})
+        self.assertEqual(self.tv()[1]['shown'][0]['from'], (now + timedelta(hours=5)).isoformat() + 'Z')
+        self.hide({'hide': False})
+        self.assertNotIn('shown', self.tv()[1])
+
+    def test_one_just_over_and_one_being_watched(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        seed.make_epg_entry(self.alpha, title='Gulls @ Bears', start_time=now - timedelta(hours=4), duration_minutes=150)
+        db.session.commit()
+        self.hide({'hide': True})
+        self.assertEqual((self.tv()[1]['shown'], self.tv()[1]['over']), ([], None))
+        self.tv_play()
+        one = self.tv()[1]          # who is watching is asked each time, never kept
+        self.assertEqual(one['over']['title'], 'Gulls @ Bears')
+        self.assertEqual(len(one['shown']), 1)
+        self.assertEqual(one['over']['until'], one['shown'][0]['until'])
+        self.assertGreater(one['over']['until'], (now + timedelta(minutes=29)).isoformat())
+
+    def test_one_that_ends_while_the_answer_is_kept(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        seed.make_epg_entry(self.alpha, title='Gulls @ Bears', start_time=now - timedelta(minutes=119), duration_minutes=120)
+        db.session.commit()
+        self.hide({'hide': True})
+        cfg, fid = self._cfg(), str(self.alpha_feed)
+        login = feed.feed_login_by_id(cfg['integrations']['output_feed'], self.login.id)
+        self.assertIsNone(player_api.channel_events(cfg, login, now)[fid]['over'])
+        later = player_api.channel_events(cfg, login, now + timedelta(minutes=2))[fid]
+        self.assertEqual(later['over']['title'], 'Gulls @ Bears')
+
+    def test_a_running_long_box_stops_at_the_next_event(self):
+        now = datetime.utcnow().replace(microsecond=0)
+        for start, minutes, title in ((-180, 170, 'Gulls @ Bears'), (20, 120, 'Owls @ Foxes')):
+            seed.make_epg_entry(self.alpha, title=title, start_time=now + timedelta(minutes=start), duration_minutes=minutes)
+        db.session.commit()
+        self.hide({'hide': True})
+        self.assertEqual(self.tv()[1]['over']['until'], (now + timedelta(minutes=20)).isoformat() + 'Z')
+
+    def test_what_the_setting_refuses(self):
+        for body in ({}, {'hide': 1}, {'hours': True}, {'hours': 'x'}, {'hours': 1.5}, {'hours': -1}, {'hours': 49}):
+            self.hide(body, 400)
+        self.hide({'hide': True, 'login': self.login.id}, 409)
+
+    def test_it_starts_on_by_the_name_until_a_person_chooses(self):
+        cat = OutputCategory(origin='arrived', source_name='US| NFL PPV')
+        self.assertTrue(arr.tv_hides(cat))
+        cat.name = 'Football'
+        self.assertTrue(arr.tv_hides(cat), 'the name it arrives with still says so')
+        cat.tv_hide_quiet = False
+        self.assertFalse(arr.tv_hides(cat))
+        cat = OutputCategory(origin='made', name='News', tv_hide_quiet=True)
+        self.assertTrue(arr.tv_hides(cat))
+        cat.tv_hide_quiet = None
+        self.assertFalse(arr.tv_hides(cat))
+
     def test_hello_says_so(self):
-        self.assertIn('channel_events', self.api('/hello').get_json()['capabilities'])
+        got = self.api('/hello').get_json()['capabilities']
+        self.assertTrue({'channel_events', 'hides'} <= set(got))
 
 
 if __name__ == '__main__':

@@ -242,6 +242,19 @@
   {% endif %}
 
 </div>
+
+{#- What ChannelBin TV alone does with the category (DESIGN-own-player.md 15.1): under the small
+    cards and across the page, since a setting's row needs the width. #}
+<section class="card" data-section="channelbin-tv" id="ct-tvcard">
+  <div class="card-head"><h2>{{ m.icon_tile('nav-iptv-output', 'violet') }}On ChannelBin TV</h2>
+    <p class="card-note">For events: games, pay-per-view and anything else that is on once. A channel ChannelBin knows is on all day, such as NHL Network, is never hidden. Only ChannelBin TV changes. Every other IPTV player keeps this category's channels, order and numbers.</p></div>
+  <div class="card-body"><div class="card-settings">
+    {% call m.field_shell('', 'Hide channels with nothing on', 'A channel appears before its event, and stays for an hour after its listed end or for as long as someone is watching it. On the TV, a row at the end of the category says how many are hidden, and OK on it shows them. A channel is hidden too when neither its guide nor its name says what is on. Starts on for pay-per-view and event categories, off for the rest.', tier='basic', pref='tv-hide', pref_default='On' if tv.hide_default else 'Off', pref_changed=tv.hide != tv.hide_default) %}<label class="switch{{ ' tip-plain' if login else '' }}"{% if login %} data-tip="Hide channels with nothing on.&#10;{{ everyone_why }}"{% endif %}><input type="checkbox" id="ct-tv-hide" aria-label="Hide channels with nothing on"{{ ' checked' if tv.hide else '' }}{{ ' disabled' if login else '' }}><span class="knob"></span></label>{% endcall %}
+    {% call m.field_shell('', 'Hours before an event', 'How early a hidden channel appears.', tier='basic', pref='tv-hours', pref_default=tv.hours_default ~ '', pref_changed=tv.hours != tv.hours_default) %}<input type="number" class="form-control" id="ct-tv-hours" min="0" max="{{ tv.hours_max }}" step="1" inputmode="numeric" value="{{ tv.hours }}" aria-label="Hours before an event"{{ ' disabled' if login or not tv.hide else '' }}>{% endcall %}
+  </div>
+  {% if tv.hide and tv.total %}<p class="card-note" id="ct-tv-now">{% if tv.hidden %}Right now {{ tv.hidden }} of the {{ tv.total }} channels {{ who ~ ' gets' if login else 'it sends' }} {{ 'is' if tv.hidden == 1 else 'are' }} hidden on ChannelBin TV.{% else %}Nothing in it is hidden right now.{% endif %}</p>{% endif %}
+  </div>
+</section>
 </div>
 {% endblock %}
 
