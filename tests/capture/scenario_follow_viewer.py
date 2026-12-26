@@ -6,9 +6,11 @@ diagnostic must never harm the capture it is diagnosing, so the capture is judge
 as scenario_stall_restart judges one nobody watched: the answer key's reading of what was
 captured agrees with ChannelBin's own figures, the only content lost is what the trickle
 withheld, and the join drops nothing the segments held. And the viewer's side: the follower on
-the stalled segment ends by name when the recorder moves on, the next one picks up the new
-segment and says why the recording moved in the recording's own words, and the last one ends
-when the capture does.
+the stalled segment gives way to the recording the moment the recorder reports the stall
+(app/capture_readers.py's rule, dev/changelog/2321: a reader is dropped at the first stall of
+the segment it reads, before the recorder has moved on), the next one picks up the new segment
+and says why the recording moved in the recording's own words, and the last one ends when the
+capture does.
 """
 from app import preview
 from app.database import REC_STATUS_COMPLETED, RESTART_SUCCEEDED, STALL_DETECTED
@@ -56,9 +58,9 @@ class FollowViewerScenario(CaptureCase):
         self.wait_event(rid, STALL_DETECTED, 60)
         self.sim.clear(trickle)
 
-        # The recorder moved on; the follower on the stalled segment ends by name.
+        # The follower on the stalled segment gives way by name, and is not let back onto it.
         self.wait_for(lambda: not s1.live, 30, lambda: f'the first follower to end ({s1.to_dict()})')
-        self.assertEqual(s1.reason, preview.REASON_SEGMENT_CHANGED, s1.to_dict())
+        self.assertEqual(s1.reason, preview.REASON_GAVE_WAY, s1.to_dict())
 
         second, s2 = self._follow(rid, {'live': True, 'moved_from': stalled_segment}, 60)
         self.assertGreater(second['capture']['segment_number'], stalled_segment)

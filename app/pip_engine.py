@@ -173,7 +173,9 @@ class PictureBuffer:
         self._cv = threading.Condition()
 
     # What output_feed asks of a ring.
-    def append(self, data: bytes, now: Optional[float] = None) -> None:
+    def append(self, data: bytes, now: Optional[float] = None, at: Optional[float] = None) -> None:
+        """`at` is the relay's timestamp stamp for its own Ring (output_feed.Ring.append);
+        nothing here reads it."""
         now = time.monotonic() if now is None else now
         with self._cv:
             self._chunks.append((self._next_seq, now, self.source_no, data))

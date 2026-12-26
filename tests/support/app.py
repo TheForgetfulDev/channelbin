@@ -507,10 +507,14 @@ def reset_module_globals():
     # next module's recording with the same id.
     import app.recorder as recorder
     recorder._copy_memory.clear()
-    # Where each held seat was counted. A seat a module's test took and never released
-    # would otherwise be released into the wrong pool by the next module's teardown; the
-    # holder lists themselves are cleared by the tests that take seats.
+    # Where each held seat was counted, and the seats themselves. A seat a test took and
+    # never released (a capture scenario that failed while its recording was running: the
+    # teardown kills the recording without going through its normal end) would otherwise be
+    # counted against the next test's account with the same id, whose plays are then refused
+    # as "at its connection limit" (dev/docs/BUGS.md 2026-12-26: one red capture scenario
+    # turned the 14 after it red).
     connection_limits._seat_of.clear()
+    connection_limits._holders.clear()
     # rebuild_in_progress() True makes the dashboard's background-activity indicator read
     # 'active' when the next module expects 'hidden'.
     search_index._rebuilding = False

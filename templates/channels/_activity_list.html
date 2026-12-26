@@ -12,7 +12,9 @@
                            recording_event, channel_event, group_event, copy_observation (a
                            fact about the stream observed on another account's copy:
                            {label, copy_channel_id}, no obj) or play (a channel's own stretch
-                           of an IPTV output play: {play}, no obj, output_feed_view.channel_plays()).
+                           of an IPTV output play, or on a merged channel's page a stretch of
+                           a play of its own guide row: {play}, no obj,
+                           output_feed_view.channel_plays() and feed_plays()).
                            `scope` on an entry that moved the health score is {short, long},
                            whose fact it was (app/stream_outcome.py); `ran_by` on a test is
                            what ran it (app/test_sources.py).
@@ -97,7 +99,7 @@
       {#- A channel's own stretch of an IPTV output play (output_feed_view.channel_plays(),
           dev/changelog/2020). #}
       {% set p = entry.play %}
-      <div class="row-name">{{ p.name }}{{ after_name }}</div>
+      <div class="row-name">{% if p.name_url %}<a href="{{ p.name_url }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}{{ after_name }}</div>
       <div class="row-sub">
         <span>IPTV output play</span>
         {{ aop.play_account(p.leg.account) }}{{ aop.login_host(p.leg.login, p.leg.host) }}

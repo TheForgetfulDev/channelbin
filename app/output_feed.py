@@ -119,7 +119,7 @@ from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
 from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck, OutputClock,
-                         SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
+                         SlowDeliveryCheck, VideoArrivalMonitor, arriving_like_placeholder, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
                          read_capture_messages, read_capture_progress_line,
@@ -127,6 +127,7 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
                          terminate_or_kill, video_stopped_detail)
+from .session_reaper import SessionReaper
 from .url_utils import mask_creds_in_text
 from .json_numbers import is_whole
 
@@ -365,6 +366,8 @@ RESERVE_BYTES_PER_SECOND = 1_000_000
 #: How much of the ring the reserve may fill before the validation refuses it, and how full
 #: the ring gets before a chunk is released ahead of its reserve (Ring.take).
 RESERVE_RING_SHARE = 0.75
+#: How often a response waiting on a held source looks again when nothing wakes it.
+HOLD_POLL_SECONDS = 0.25
 #: How long a tune-in at the viewer cap, or at a seat another play of the output holds, waits
 #: for that play to end before it is refused. An IPTV player changing channel asks for the new
 #: channel before ChannelBin has seen the old connection close: prod measured the old play
@@ -1754,6 +1757,23 @@ def _group_why(group, why: str) -> str:
     return _GROUP_WHY[why]
 
 
+#: While a walk re-asks what a play can move to (_resolve_again, move_by_hand): the channel rows
+#: the resolvers left out before any ranking, for the next stretch to name with the ones the
+#: walk tried (_note_left_out, dev/changelog/2362). None outside a walk, where nothing is kept.
+_left_out_rows: contextvars.ContextVar = contextvars.ContextVar('output_feed_left_out_rows',
+                                                                default=None)
+
+
+def _leave_out(rows, why: str) -> None:
+    """A resolver's filter point: `rows` (channel rows) are out of this pick for `why`, a
+    _DROP_BLOCKED or _DROP_LOGIN. Memory only, and nothing at all outside a walk."""
+    kept = _left_out_rows.get()
+    if kept is None:
+        return
+    for row in rows:
+        kept.setdefault(row.id, (row, why))
+
+
 def _drop_allowed(allowed) -> str:
     """The _DROP_* for a channel the account list `allowed` leaves out: the login's own when it
     is one (LoginAccounts), so the refusal names whose list it was, else the output's."""
@@ -1775,10 +1795,13 @@ def _members_for_feed(group, blocked, allowed, game=None):
         members = [m for m in members if m.id in game]
         if not members:
             return [], _DROP_OTHER_GAME
-    kept, _skipped = split_blocked(members, blocked)
+    kept, skipped = split_blocked(members, blocked)
+    _leave_out(skipped, _DROP_BLOCKED)
     if not kept:
         return [], _DROP_BLOCKED
     if allowed is not None:
+        if isinstance(allowed, LoginAccounts):
+            _leave_out([m for m in kept if m.account_id not in allowed], _DROP_LOGIN)
         kept = [m for m in kept if m.account_id in allowed]
         if not kept:
             return [], _drop_allowed(allowed)
@@ -3058,6 +3081,8 @@ def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
         if own_why == _DROP_FAILED:
             drops.add(own_why)
             continue
+        if own_why in (_DROP_BLOCKED, _DROP_LOGIN):
+            _leave_out([ch], own_why)
         copies = [c for c in walk.copies_of.get(ch.id, ()) if c.id not in exclude_ids]
         candidates = ([] if own_why else [ch]) + copies
         if not candidates:
@@ -3216,6 +3241,11 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
         play.member = ch
         return play
     blocked = blocked_account_ids_now()
+    if not own_allowed and isinstance(allowed, LoginAccounts):
+        _leave_out([ch], _DROP_LOGIN)
+    _leave_out([c for c in copies if c.account_id in blocked], _DROP_BLOCKED)
+    if isinstance(allowed, LoginAccounts):
+        _leave_out([c for c in copies if c.account_id not in allowed], _DROP_LOGIN)
     copies = narrow_copies(copies, blocked, allowed)
     play.copies = bool(copies)
     left = [c for c in ([ch] if own_allowed else []) + copies if c.id not in exclude_ids]
@@ -3241,6 +3271,10 @@ def _channel_play(play: 'Play', ch, allowed, exclude_ids, viewer_id, cfg) -> 'Pl
                else f'{own} is blocked right now.' if ch.account_id in blocked
                else f'{own} had no connection free.')
         play.copy_why = f'Started on the copy of "{ch.name}" on {other}: {why}'
+        if own_allowed and ch.account_id in blocked:
+            # Passed over for a copy because of the block: only now, since a blocked channel
+            # with no usable copy is still the pick, so its refusal names its own account.
+            _leave_out([ch], _DROP_BLOCKED)
     return play
 
 
@@ -3329,7 +3363,14 @@ class Ring:
     `dropped_unripe` is the part of `dropped` that was evicted before it had aged the
     reserve: more arrived inside the reserve than the ring holds, faster than the viewer took
     what the pressure released (REASON_BUFFER_TOO_SMALL). The rest of `dropped` had been the
-    viewer's to take for a while (REASON_CLIENT_TOO_SLOW)."""
+    viewer's to take for a while (REASON_CLIENT_TOO_SLOW).
+
+    A source can be held (hold_source()): nothing of it is released, ripe or not, while its
+    bytes are arriving the way the provider's offline clip does, until the relay knows which
+    it is (_judge_opening(), dev/docs/BUGS.md 2026-12-26). The hold gives way to the ring as
+    the reserve does: past `pressure` the oldest chunk goes out whatever is held. Each chunk
+    carries the number of the source it came from (counted up at mark()) and the stream's
+    latest timestamp when it arrived, so clear() can say how far the player was really sent."""
 
     def __init__(self, capacity: int, reserve: float):
         self.capacity = max(int(capacity), READ_CHUNK)
@@ -3345,21 +3386,30 @@ class Ring:
         # whether the next SOURCE_MARK is kept for that (hold_for_reader()).
         self.reader = 0
         self.holding = False
+        # The source appending now, the first source held (None: none is), and the source and
+        # timestamp of the last chunk taken.
+        self.source = 0
+        self.held: Optional[int] = None
+        self._taken: tuple = (0, None)
         self._cv = threading.Condition()
 
-    def append(self, data: bytes, now: Optional[float] = None) -> None:
+    def append(self, data: bytes, now: Optional[float] = None, at: Optional[float] = None) -> None:
+        """`at` is the latest timestamp in the stream once `data` is counted (OutputClock.end)."""
         now = time.monotonic() if now is None else now
         with self._cv:
-            self._chunks.append((now, data))
-            self.size += len(data)
-            self.total_in += len(data)
-            while self.size > self.capacity and len(self._chunks) > 1:
-                arrived, old = self._chunks.popleft()
-                self.size -= len(old)
-                self.dropped += len(old)
-                if arrived + self.reserve > now:
-                    self.dropped_unripe += len(old)
-            self._cv.notify_all()
+            self._append_locked(data, now, at)
+
+    def _append_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
+        self._chunks.append((now, data, self.source, at))
+        self.size += len(data)
+        self.total_in += len(data)
+        while self.size > self.capacity and len(self._chunks) > 1:
+            arrived, old, _source, _at = self._chunks.popleft()
+            self.size -= len(old)
+            self.dropped += len(old)
+            if arrived + self.reserve > now:
+                self.dropped_unripe += len(old)
+        self._cv.notify_all()
 
     def take(self, timeout: float, now: Optional[float] = None,
              reader: Optional[int] = None) -> Optional[bytes]:
@@ -3374,17 +3424,23 @@ class Ring:
                     raise ReaderGone
                 now = time.monotonic()
                 if self._chunks:
-                    arrived, data = self._chunks[0]
+                    arrived, data, source, at = self._chunks[0]
                     if reader is not None and self.holding and data is SOURCE_MARK:
                         raise ReaderGone
                     ripe = arrived + self.reserve <= now
-                    if ripe or self.size > self.pressure:
+                    held = self._held_locked(source, data)
+                    if (ripe and not held) or self.size > self.pressure:
                         self._chunks.popleft()
                         self.size -= len(data)
-                        if not ripe:
+                        if not ripe or held:
                             self.released_early += len(data)
+                        if data is not SOURCE_MARK:
+                            self._taken = (source, at)
                         return data
-                    wait = min(arrived + self.reserve - now, deadline - now)
+                    # A held chunk waits for hold_source(False), drop_held() or clear(), which
+                    # notify, or for the next mark(), whose append does.
+                    wait = min(arrived + self.reserve - now if not ripe else HOLD_POLL_SECONDS,
+                               deadline - now)
                 else:
                     wait = deadline - now
                 if wait <= 0:
@@ -3399,7 +3455,38 @@ class Ring:
         with self._cv:
             if not self._chunks:
                 return 0.0
-            return max(0.0, now - (self._chunks[0][0] + self.reserve))
+            arrived, data, source, _at = self._chunks[0]
+            if self._held_locked(source, data):
+                return 0.0      # the relay is keeping it back, not the player leaving it
+            return max(0.0, now - (arrived + self.reserve))
+
+    def _held_locked(self, source: int, data) -> bool:
+        return self.held is not None and source >= self.held and data is not SOURCE_MARK
+
+    def hold_source(self, on: bool) -> None:
+        """Keep back everything of the source appending now, or let it go again."""
+        with self._cv:
+            self.held = self.source if on else None
+            self._cv.notify_all()
+
+    @property
+    def holding_source(self) -> bool:
+        return self.held is not None
+
+    def drop_held(self) -> tuple:
+        """Drop what is queued of the held source and end the hold; what came before it stays.
+        (bytes dropped, the stream's latest timestamp taken from that source or None when none
+        of it was, for OutputClock.rewind()). (0, None) with no hold."""
+        with self._cv:
+            if self.held is None:
+                return 0, None
+            kept = deque(c for c in self._chunks if not self._held_locked(c[2], c[1]))
+            dropped = self.size - sum(len(c[1]) for c in kept)
+            self._chunks, self.size, held = kept, self.size - dropped, self.held
+            self.held = None
+            self._cv.notify_all()
+            source, at = self._taken
+            return dropped, (at if source >= held else None)
 
     def wake(self) -> None:
         with self._cv:
@@ -3407,7 +3494,11 @@ class Ring:
 
     def mark(self) -> None:
         """Put SOURCE_MARK in the queue: the bytes after it come from another ffmpeg. It is
-        zero-length, so it changes no count and is released in order with the bytes around it."""
+        zero-length, so it changes no count and is released in order with the bytes around it.
+        A hold on the source before it ends here: what is left of that one goes out."""
+        with self._cv:
+            self.source += 1
+            self.held = None
         self.append(SOURCE_MARK)
 
     def hold_for_reader(self) -> None:
@@ -3424,7 +3515,7 @@ class Ring:
         with self._cv:
             if not self.holding:
                 return None
-            starts = [i for i, (_arrived, data) in enumerate(self._chunks) if data is SOURCE_MARK]
+            starts = [i for i, chunk in enumerate(self._chunks) if chunk[1] is SOURCE_MARK]
             for _ in range(starts[-1] + 1 if starts else 0):
                 self.size -= len(self._chunks.popleft()[1])
             self.holding = False
@@ -3446,11 +3537,16 @@ class Ring:
             self.reserve = max(float(reserve), 0.0)
             self._cv.notify_all()
 
-    def clear(self) -> None:
+    def clear(self) -> Optional[float]:
+        """Drop everything queued and any hold. The stream's latest timestamp that was taken
+        from the source appending now, None when nothing of it was (OutputClock.rewind())."""
         with self._cv:
             self._chunks.clear()
             self.size = 0
+            self.held = None
             self._cv.notify_all()
+            source, at = self._taken
+            return at if source == self.source else None
 
 
 @dataclass
@@ -3483,6 +3579,16 @@ class RelaySession:
     fast_ratio: float = 0.0
     fast_window: float = 120.0
     placeholder_ratio: float = 0.0
+    # The opening hold (_judge_opening): the ffmpeg being judged (a provider's channel in its
+    # opening, else None), when its first bytes arrived, since when it has been held, and how
+    # many bytes held as arriving like the offline clip this play was never sent.
+    _opening_proc: Optional[object] = field(default=None, repr=False)
+    _source_first_mono: Optional[float] = field(default=None, repr=False)
+    _held_since: Optional[float] = field(default=None, repr=False)
+    # The ffmpeg whose remaining bytes are thrown away: one the offline-clip verdict has
+    # left, whose reader may still be draining its pipe.
+    _discard_proc: Optional[object] = field(default=None, repr=False)
+    clip_bytes_kept_back: int = 0
     fast_delivery: Optional[FastDeliveryCheck] = field(default=None, repr=False)
     video: Optional[VideoArrivalMonitor] = field(default=None, repr=False)
     # Whether this play has been sent a video frame at all, on any channel: until it has, a
@@ -3883,7 +3989,6 @@ _lineup_now: dict = {}
 #: takes when it registers.
 _accounts_changes: dict = {}
 _accounts_now: dict = {}
-_reaper: Optional[threading.Thread] = None
 _play_queue: list = []        # lines of Recent plays waiting for the writer thread
 #: (app, line) of each play ended REASON_SHUTDOWN, until spool_shutdown_plays() files them.
 _shutdown_lines: list = []
@@ -5124,6 +5229,19 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             session.video = VideoArrivalMonitor(session.stall_timeout)
             session.bytes_in = 0
             session.slow_read_mono = 0.0
+            # A provider's channel is watched for the offline clip from its first byte;
+            # ChannelBin's own pictures and a combined picture are not a provider's feed, and
+            # a picture-in-picture picture's bytes go to a decoder through its own buffer
+            # (pip_engine.PictureBuffer), which has no hold: its clip is still left at the
+            # exit, and shows as that picture's pane until then.
+            judged = (account_id is not None and session.combined is None
+                      and session.placeholder_ratio > 0 and isinstance(session.ring, Ring))
+            # A source still held when the play leaves it never got the clean exit that makes
+            # it the clip, and is not sent on either: whatever it was, the play has moved off
+            # it, and its bytes would reach the player ahead of the next channel.
+            _drop_held_locked(session)
+            session._opening_proc = proc if judged else None
+            session._source_first_mono = session._held_since = None
             _close_phase_locked(session)
             if account_id is not None:
                 session._phase = (proc, account_id, session.launched_mono)
@@ -5162,9 +5280,17 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
                 return
             if not chunk:
                 return
-            session.ring.append(chunk)
-            session.clock.feed(chunk, proc)
             now = time.monotonic()
+            # The clock first, so the chunk carries the timestamp it brought the stream to and
+            # the hold is decided before a response can take it.
+            if session._discard_proc is proc:
+                continue    # the tail of a source the clip verdict left: drained, never queued
+            session.clock.feed(chunk, proc)
+            if session._opening_proc is proc:
+                if not _append_judged(session, proc, chunk, now):
+                    continue
+            else:
+                session.ring.append(chunk, now, at=session.clock.end)
             sample = session.sample
             if sample is not None:
                 _sample_take(session, sample, chunk, now)
@@ -5182,6 +5308,103 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
             out.close()
         except OSError:
             pass   # the pipe is already gone with the process
+
+
+#: How long after a channel's first byte its arrival is judged (_judge_opening). The clip is
+#: over in about 6 s; after this a channel that was never held is a feed, and a step in its
+#: timestamps an hour later must not be read as the clip arriving.
+OPENING_JUDGE_SECONDS = 30.0
+#: The longest a hold lasts. A 600 s clip at watchdog.placeholder_content_ratio's 10 times real
+#: time takes 60 s to arrive; a source still held and still running after that is let go, since
+#: a player sent nothing for longer gives up on the play.
+OPENING_HOLD_MAX_SECONDS = 60.0
+
+
+def _drop_held_locked(session: RelaySession) -> int:
+    """Drop what the ring still holds back of the source playing now, put the clock back to
+    what the player was sent of it, and count the bytes. 0 with no hold. Caller holds _lock."""
+    ring = session.ring
+    if not isinstance(ring, Ring) or not ring.holding_source:
+        return 0
+    dropped, sent_to = ring.drop_held()
+    session.clock.rewind(sent_to)
+    session.clip_bytes_kept_back += dropped
+    session._opening_proc = session._held_since = None
+    log.warning('Viewer %s: %s of the channel it is leaving arrived the way a provider\'s '
+                'offline clip does and was still held back, so the player was never sent it',
+                session.id, fmt_bytes(dropped))
+    return dropped
+
+
+def _append_judged(session: RelaySession, proc, chunk: bytes, now: float) -> bool:
+    """The reader's append for a channel in its opening: judge, then queue, under _lock, so a
+    verdict or a change of source cannot fall between the two. False when the chunk was not
+    queued because the play has left this ffmpeg."""
+    with _lock:
+        if session._discard_proc is proc:
+            return False
+        said = _judge_opening_locked(session, proc, now)
+        session.ring.append(chunk, now, at=session.clock.end)
+    if said:
+        log.info(*said)
+    return True
+
+
+def _judge_opening(session: RelaySession, proc, now: float) -> None:
+    """The reaper's turn at a hold: a feed that went quiet is let go by the clock alone."""
+    with _lock:
+        said = _judge_opening_locked(session, proc, now)
+    if said:
+        log.info(*said)
+
+
+def _judge_opening_locked(session: RelaySession, proc, now: float) -> Optional[tuple]:
+    """Hold the playing channel's bytes back while they arrive the way the provider's offline
+    clip does, and let them go when they no longer do (proc_utils.arriving_like_placeholder(),
+    Ring.hold_source()). Program is counted from the stream's own timestamps as the bytes
+    arrive, so nothing waits on ffmpeg's progress line. Returns a log line's arguments when
+    the hold changed, for the caller to say outside the lock.
+
+    The clip is 600 s of black sent in about 6 s; the relay knows it for the clip only when
+    its ffmpeg exits, and by then a ring releasing on a 1 s reserve had sent all of it to the
+    TV, which played ten minutes of black before the next channel (dev/docs/BUGS.md
+    2026-12-26). Held, none of it goes: a clean exit is the verdict and clears the ring
+    (_check), and any other way off the channel drops what is held (_drop_held_locked). A
+    real feed that opened with more than the allowance is held for the few seconds it takes
+    real time to catch up, and then plays whole.
+
+    Only `proc`'s own opening is judged (`_opening_proc`): OPENING_JUDGE_SECONDS after its
+    first byte a channel never held is no longer looked at, and a hold older than
+    OPENING_HOLD_MAX_SECONDS is let go. Caller holds _lock, which _adopt() holds to change
+    the source, so the ring's source, the clock's and `_opening_proc` are read as one."""
+    if session._opening_proc is not proc:
+        return None
+    if session._source_first_mono is None:
+        session._source_first_mono = now
+    content = session.clock.source_seconds()
+    wall = now - session._source_first_mono
+    holding = session.ring.holding_source
+    suspect = arriving_like_placeholder(content, wall, session.placeholder_ratio)
+    if holding and now - (session._held_since or now) > OPENING_HOLD_MAX_SECONDS:
+        session.ring.hold_source(False)
+        session._opening_proc = session._held_since = None
+        return ('Viewer %s: "%s" has been held back for %.0fs without ending as the offline '
+                'clip does; what was held is going to the player', session.id,
+                session.channel_name, OPENING_HOLD_MAX_SECONDS)
+    if not suspect and not holding and wall > OPENING_JUDGE_SECONDS:
+        session._opening_proc = None
+        return None
+    if suspect == holding:
+        return None
+    session.ring.hold_source(suspect)
+    session._held_since = now if suspect else None
+    if suspect:
+        return ('Viewer %s: "%s" opened with %.0fs of program in %.1fs, which is how a '
+                'provider\'s offline clip arrives; holding it back from the player until it '
+                'is known which it is', session.id, session.channel_name, content, wall)
+    return ('Viewer %s: "%s" has slowed to a live feed\'s pace (%.0fs of program in %.1fs) '
+            'and is not the offline clip; what was held is going to the player',
+            session.id, session.channel_name, content or 0.0, wall)
 
 
 # ── What a play is receiving ───────────────────────────────────────────────────────────────
@@ -5274,7 +5497,9 @@ def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
         path = session.stderr_path
         ring = session.ring
         buffer = {'bytes_held': ring.size, 'bytes_dropped': ring.dropped,
-                  'bytes_released_early': ring.released_early, 'reserve_seconds': ring.reserve}
+                  'bytes_released_early': ring.released_early, 'reserve_seconds': ring.reserve,
+                  'holding_opening': isinstance(ring, Ring) and ring.holding_source,
+                  'clip_bytes_kept_back': session.clip_bytes_kept_back}
         bytes_in, bytes_sent = session.bytes_in, session.bytes_sent
     return {
         'player': player_readings(session, now),
@@ -6749,8 +6974,21 @@ def _check(session: RelaySession) -> None:
         placeholder = _placeholder_verdict(session, rc, now)
         if placeholder:
             # What is still in the ring is the clip: the player is never sent more of it than
-            # it already took.
-            session.ring.clear()
+            # it already took, which is none of it when the opening hold caught it
+            # (_judge_opening). The clock goes back to what was sent, so the next channel does
+            # not start ten minutes of timestamps ahead of the player.
+            with _lock:
+                # Its reader may still be draining the pipe: nothing more of it is queued.
+                session._discard_proc = proc
+                session._opening_proc = session._held_since = None
+                kept = session.ring.size
+                sent_to = session.ring.clear()
+                if isinstance(session.ring, Ring):
+                    session.clock.rewind(sent_to)
+                    session.clip_bytes_kept_back += kept
+            if isinstance(session.ring, Ring):
+                log.info('Viewer %s: %s of the offline clip on "%s" was kept back from the '
+                         'player', session.id, fmt_bytes(kept), session.channel_name)
             _member_died(session, REASON_PLACEHOLDER, placeholder)
             return
         tail = mask_creds_in_text(read_stderr_tail(session.stderr_path))
@@ -6764,6 +7002,8 @@ def _check(session: RelaySession) -> None:
             _roll_if_unresolved(session, tail)
             _member_died(session, REASON_CONNECT_TIMEOUT, tail)
         return
+    if session._opening_proc is proc and session.ring.holding_source:
+        _judge_opening(session, proc, now)
     if session.last_data_mono is not None and now - session.last_data_mono > session.stall_timeout:
         _member_died(session, REASON_NO_DATA, f'no data for {session.stall_timeout:.0f}s')
         return
@@ -6841,6 +7081,17 @@ def _placeholder_verdict(session: RelaySession, rc: int, now: float) -> str:
     if not session.placeholder_ratio or rc != 0:
         return ''
     content = read_capture_content_position(session.stderr_path)
+    if session._opening_proc is not None and session.ring.holding_source:
+        # Held as arriving like the clip, and now a clean exit: that is the clip. The hold's
+        # own line is stricter than the ratio below, and it counts from the first byte where
+        # this counts from the launch, so a slow connect cannot turn a held clip into an
+        # ordinary exit. With no progress line to read, the bytes' own timestamps say how
+        # much program it was.
+        held_content = session.clock.source_seconds()
+        content = content if content is not None else held_content
+        since = session._source_first_mono or session.launched_mono
+        if content:
+            return placeholder_detail(content, max(now - since, 0.1))
     wall = now - session.launched_mono
     if not classify_placeholder_segment(content, wall, rc, True, session.placeholder_ratio):
         return ''
@@ -7827,9 +8078,10 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
     stays = f'It stays on "{session.channel_name}".'
     full = []
     while True:
-        play = resolve_play(session.feed_id, cfg, exclude_ids=frozenset(exclude),
-                            event_id=session.event_id, viewer_id=session.id, preview=session.preview,
-                            accounts=session.login_accounts)
+        with _noting_left_out(session):
+            play = resolve_play(session.feed_id, cfg, exclude_ids=frozenset(exclude),
+                                event_id=session.event_id, viewer_id=session.id, preview=session.preview,
+                                accounts=session.login_accounts)
         # A member already excluded would loop here forever; it is no next channel either.
         if play is None or play.member is None or play.member.id in exclude:
             break
@@ -7904,57 +8156,78 @@ def play_notes(session: 'RelaySession') -> str:
         return ' '.join(session.notes)
 
 
-def _reap_loop():
-    global _reaper
-    while True:
-        time.sleep(_REAP_INTERVAL)
-        engine = _pip_engine()
-        with _lock:
-            live = _all_live_locked()
-            # A pair with no session left is still the engine's to close after its linger.
-            if not live and engine.idle_locked():
-                _reaper = None
-                return
-        for s in live:
-            try:
-                _check(s)
-            except Exception:                           # noqa: BLE001 - the loop must outlive one session's failure
-                log.exception('Viewer %s: reaper check failed', s.id)
+# ── This module and app/preview.py ─────────────────────────────────────────────────────────
+#
+# Both hold sessions that own an ffmpeg and a provider connection, and both name the same
+# functions for it. Read side by side on 2026-12-26 (dev/changelog/2365):
+#
+# * ONE mechanism, shared: the reaper thread (app/session_reaper.py). What each asks of a
+#   provider is shared below both already: proc_utils.input_args() for the connect, and
+#   connection_limits for the seat.
+# * Each module's own, ON PURPOSE - do not merge these:
+#   - `_launch`: the relay stream-copies to a pipe for one member of a walk, takes a viewer
+#     seat through the play's carriers and can be asked again for the next member; the preview
+#     writes a rolling HLS window to a folder for one watched session per owner. Two products.
+#   - `_check`: the relay judges a ring, an IPTV player's reading and the recorder's live
+#     checks (tests/test_stream_check_parity.py holds those to the recorder's); the preview
+#     judges a playlist appearing and a browser's polling.
+#   - `_finish`, `stop_all`: each tears down what only it holds (the ring, samples, the
+#     picture-in-picture engine and the screen clips here; the HLS folder there).
+#   - `preempt_for_account`: a play may move to another channel and tells the person twice; a
+#     preview just ends.
+#   - `_prune_ended_locked`: the newest ended plays here, the newest per owner there.
+#   - `get_session`: one line over each module's own dict.
+# * NOT the same and not on purpose: `_roll_if_unresolved`. The preview's also stamps a login
+#   whose credentials the server refused (account_links.note_refusal_for_holder()), as the
+#   recorder's watchdog and the channel test do. The relay's does not. It is in the backlog
+#   with what has to be measured first.
+
+def _reaper_work_locked() -> Optional[list]:
+    """Every live session, the plays and the picture-in-picture pictures, for the reaper's
+    turn; None when there is none and the engine holds no pair either, which ends the thread
+    (session_reaper.SessionReaper). A pair with no session left is still the engine's to
+    close after its linger, so it keeps the thread on an empty list."""
+    live = _all_live_locked()
+    if not live and _pip_engine().idle_locked():
+        return None
+    return live
+
+
+def _reap_turn() -> None:
+    """What the reaper tends after the sessions, each turn: the picture-in-picture engine,
+    plays that give way to a login's own recording, and the samples being taken. One failing
+    does not stop the next."""
+    try:
+        _pip_engine().tick()
+    except Exception:                               # noqa: BLE001 - the turn must outlive the engine's failure
+        log.exception('Picture in picture: the engine\'s turn failed')
+    if _own_starting:
         try:
-            engine.tick()
-        except Exception:                               # noqa: BLE001 - the loop must outlive the engine's failure
-            log.exception('Picture in picture: the engine\'s turn failed')
-        if _own_starting:
-            try:
-                _give_way_to_recordings()
-            except Exception:                           # noqa: BLE001 - the loop must outlive one turn's failure
-                log.exception('IPTV output: making room for a login\'s own recording failed')
-        if _samples:
-            try:
-                _tend_samples(folder=True)
-            except OSError as exc:
-                log.warning('A play\'s sample could not be tended: %s', exc)
+            _give_way_to_recordings()
+        except Exception:                           # noqa: BLE001 - the turn must outlive one part's failure
+            log.exception('IPTV output: making room for a login\'s own recording failed')
+    if _samples:
+        try:
+            _tend_samples(folder=True)
+        except OSError as exc:
+            log.warning('A play\'s sample could not be tended: %s', exc)
+
+
+#: The relay's reaper: session_reaper's one loop over this module's sessions, `_check` and
+#: `_reap_turn` (dev/changelog/2365). The preview has its own instance over its own.
+_reaper = SessionReaper('relay-reaper', _lock, lambda: _REAP_INTERVAL, _reaper_work_locked,
+                        lambda session: _check(session), turn=lambda: _reap_turn(), noun='Viewer')
 
 
 def _ensure_reaper():
-    global _reaper
     # A sample kept after the last play ended waits for the next play's reaper to go.
     if _samples:
         _tend_samples()
-    with _lock:
-        if _reaper is not None:
-            return
-        _reaper = threading.Thread(target=_reap_loop, name='relay-reaper', daemon=True)
-        _reaper.start()
+    _reaper.ensure()
 
 
 def wait_for_reaper(timeout: float = 5.0) -> bool:
-    with _lock:
-        thread = _reaper
-    if thread is None:
-        return True
-    thread.join(timeout)
-    return not thread.is_alive()
+    return _reaper.wait(timeout)
 
 
 # ── The waiting screen ─────────────────────────────────────────────────────────────────────
@@ -8495,8 +8768,62 @@ def _resolve_again(session: RelaySession, cfg: dict, exclude_ids, event_id=None)
     own source (pip_engine.Picture.resolve), which a feed id does not name."""
     if session.picture is not None:
         return session.picture.resolve(cfg, exclude_ids, event_id, session.id)
-    return resolve_play(session.feed_id, cfg, exclude_ids=exclude_ids, event_id=event_id,
-                        viewer_id=session.id, preview=session.preview, accounts=session.login_accounts)
+    with _noting_left_out(session):
+        return resolve_play(session.feed_id, cfg, exclude_ids=exclude_ids, event_id=event_id,
+                            viewer_id=session.id, preview=session.preview,
+                            accounts=session.login_accounts)
+
+
+class _noting_left_out:
+    """Around one re-ask of what `session` can move to: what the resolvers left out for a
+    blocked account or for the login's own account list is kept for the next stretch, beside
+    the channels the walk tried (_note_skip), so "why did it skip that one?" has an answer when
+    the reason was a block (dev/changelog/2362). The channel the play is on is never named:
+    it is not being passed over, it is being left."""
+
+    def __init__(self, session: RelaySession):
+        self.session = session
+
+    def __enter__(self):
+        self.rows = {}
+        self.token = _left_out_rows.set(self.rows)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        _left_out_rows.reset(self.token)
+        if exc_type is None and self.rows:
+            _note_left_out(self.session, list(self.rows.values()))
+        return False
+
+
+def _note_left_out(session: RelaySession, left_out: list) -> None:
+    """_note_skip() for each (channel row, _DROP_BLOCKED or _DROP_LOGIN) a resolver left out,
+    in the words a refusal uses for the same thing (account_blocks.blocked_reason(), and
+    _channel_play()'s sentence for a login's list). One read of the blocks per account, not
+    per channel. Requires an app context."""
+    from .account_blocks import blocked_reason
+    sentences: dict = {}
+    by_name: dict = {}
+    for row, why in left_out:
+        if row.id == session.channel_id:
+            continue
+        key = (row.account_id, why)
+        if key not in sentences:
+            account = row.account.name if row.account else f'account {row.account_id}'
+            if why == _DROP_BLOCKED:
+                said = blocked_reason(row.account_id, account, capital=True)
+                sentences[key] = f'{said}.' if said else f'{account} is blocked right now.'
+            elif why == _DROP_LOGIN:
+                sentences[key] = f"{account} is not one of this IPTV output login's own accounts."
+            else:
+                raise ValueError(f'unknown left-out reason {why!r}')
+        said = by_name.setdefault(row.name, [])
+        if sentences[key] not in said:
+            said.append(sentences[key])
+    # One note a name: a stream's copies on several accounts share their name, and
+    # _note_skip() keeps one entry for each.
+    for name, said in by_name.items():
+        _note_skip(session, name, ' '.join(said))
 
 
 def _all_live_locked() -> list:

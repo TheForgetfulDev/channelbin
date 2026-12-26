@@ -1,6 +1,7 @@
 """The simulator over real HTTP: what each endpoint answers, what the ledger records, and that
 stopping it leaves nothing running (dev/changelog/1217, DESIGN-simulator.md §3.2, §5).
 """
+import datetime as dt
 import json
 import os
 import shutil
@@ -146,7 +147,13 @@ class OtherHostTests(_Served):
                          .status_code, 401)
 
     def test_guide_site_serves_plain_and_gzipped_the_same_document(self):
+        # The guide's window starts on the hour (provider.window()), so two fetches either side
+        # of the top of an hour are two different documents. The clock is held still: this
+        # test failed on the public repo's sync run of 2026-12-26, asking at 13:59:59 and
+        # 14:00:01 (dev/docs/BUGS.md 2026-12-26).
+        self.sim.set_clock(dt.datetime(2026, 12, 26, 13, 59, 59))
         plain = requests.get(self.sim.guide_site_url('listings'), timeout=10).content
+        self.sim.set_clock(dt.datetime(2026, 12, 26, 13, 59, 59, 900000))
         gz = requests.get(self.sim.guide_site_url('listings', gzipped=True), timeout=10).content
         self.assertEqual(zlib.decompress(gz, 16 + zlib.MAX_WBITS), plain)
 

@@ -342,6 +342,11 @@ class OutputClock:
         self._lost = False
         self._seen = False
         self._near = 0.0
+        # Where the clock stood when the source feeding now took over, and that source's own
+        # first and latest timestamps (source_seconds(), rewind()).
+        self._base = 0.0
+        self._first = None
+        self._last = None
 
     def new_source(self, source) -> None:
         """The next bytes are `source`'s: packets start again at its first byte."""
@@ -351,6 +356,28 @@ class OutputClock:
             self._lost = False
             self._seen = False
             self._near = self.end
+            self._base = self.end
+            self._first = self._last = None
+
+    def source_seconds(self) -> Optional[float]:
+        """How much program the source feeding now has sent, by its own timestamps; None
+        before its first one or when its bytes could not be read."""
+        with self._lock:
+            if self._first is None or self._last is None:
+                return None
+            return max(0.0, self._last - self._first)
+
+    def rewind(self, to: Optional[float] = None) -> None:
+        """The source feeding now was dropped and not all of it was sent on: the clock goes
+        back to `to`, the latest timestamp that did go out, or to where it stood before this
+        source when none of it did. Nothing more is read from that source. Without this the
+        next source would start after timestamps no player was ever sent: ten minutes ahead,
+        after the provider's offline clip."""
+        with self._lock:
+            self.end = self._base if to is None else max(self._base, min(to, self.end))
+            self._near = self.end
+            self._lost = True
+            self._carry = b''
 
     def resume_at(self) -> float:
         """Where the next source's timestamps should start, 0 when nothing has been sent."""
@@ -364,7 +391,7 @@ class OutputClock:
     def _read(self, chunk: bytes) -> None:
         data = self._carry + chunk if self._carry else chunk
         whole = len(data) - len(data) % _TS_PACKET
-        latest = None
+        latest = earliest = None
         for at in range(0, whole, _TS_PACKET):
             if not data[at + 1] & 0x40:
                 continue
@@ -378,9 +405,15 @@ class OutputClock:
             seconds = self._unwrapped(pts)
             if latest is None or seconds > latest:
                 latest = seconds
+            if earliest is None or seconds < earliest:
+                earliest = seconds
         self._carry = data[whole:]
         if latest is None:
             return
+        if self._first is None:
+            self._first = earliest
+        if self._last is None or latest > self._last:
+            self._last = latest
         # A source's own latest, never the play's highest: a source started without the offset
         # (nothing should be) moves the clock back with it, and the one after carries on from
         # what was really sent last. Past 13 hours of play such a source reads as a wrap ahead
@@ -2162,6 +2195,33 @@ def classify_placeholder_segment(content_seconds, wall_seconds, exit_code, proc_
     if content_seconds <= 0 or wall_seconds <= 0:
         return False
     return content_seconds > wall_seconds * factor
+
+
+#: How much program a real feed may open with at once and not read as the offline clip
+#: arriving. A provider opens a connection with 13 to 29 s of the channel in one burst
+#: (dev/changelog/942, 997); this leaves half as much again over the largest measured.
+OPENING_BURST_ALLOWANCE_SECONDS = 45.0
+
+
+def arriving_like_placeholder(content_seconds, wall_seconds, factor) -> bool:
+    """Is a connection that is still open sending program the way the provider's offline clip
+    does: more than an opening burst and then `factor` times real time, the ratio
+    classify_placeholder_segment() judges a finished connection by?
+
+    Not a verdict: only the clean exit makes it the clip, and that is still asked of
+    classify_placeholder_segment(). This is what lets a reader hold bytes back while the
+    answer is a few seconds away, so the clip is not passed on before it is known for one
+    (dev/docs/BUGS.md 2026-12-26). The measured clip is 600 s of program in 6 s, 100 times real
+    time, and crosses this line 0.5 s in; a real feed's opening burst never reaches the
+    allowance, and one that did would fall back under the line within seconds, since after the
+    burst it arrives at real time. Pure. An unmeasured side is False, as it is there."""
+    if not factor or factor <= 0:
+        return False
+    if content_seconds is None or wall_seconds is None:
+        return False
+    if content_seconds <= 0 or wall_seconds < 0:
+        return False
+    return content_seconds > OPENING_BURST_ALLOWANCE_SECONDS + wall_seconds * factor
 
 
 def placeholder_detail(content_seconds: float, wall_seconds: float) -> str:

@@ -176,10 +176,15 @@ def is_older(version: str, build: Optional[AppBuild]) -> bool:
     return theirs is not None and ours is not None and theirs < ours
 
 
+def needs_hand_install(version: str, build: Optional[AppBuild]) -> bool:
+    """Whether a TV on `version` is behind `build` and too old to install it by itself."""
+    return is_older(version, build) and _order(version) < _order(FIRST_SELF_UPDATING)
+
+
 def behind_words(version: str, build: Optional[AppBuild]) -> str:
     """What the TVs card says of a TV's version beside `build`: '' when it is not behind."""
     if not is_older(version, build):
         return ''
-    if _order(version) < _order(FIRST_SELF_UPDATING):
+    if needs_hand_install(version, build):
         return f'too old to update itself: install {build.version} on it by hand once'
     return 'older'

@@ -974,6 +974,83 @@ class EventTests(PlayerCase):
         self.assertEqual(player_api.listening_count(), 0)
 
 
+class ReadinessAndBundleTests(PlayerCase):
+    """The player API's own readiness line and support-bundle lines (DESIGN-output-feed.md 12,
+    "Self-contained in visibility"; dev/changelog/2364)."""
+
+    def _check(self):
+        from types import SimpleNamespace
+        from app import readiness
+        return readiness._check_player_api(SimpleNamespace(player=player_api.facts(self._cfg())))
+
+    def _held(self, version):
+        from app import player_app
+        return mock.patch.object(player_app, 'current',
+                                 return_value=player_app.AppBuild(version, 12, '', 0, None))
+
+    def test_a_paired_tv_on_a_working_setup_is_ready_and_counted(self):
+        from app import readiness
+        result = self._check()
+        self.assertEqual(result.status, readiness.READY)
+        self.assertIn('1 TV paired', result.found)
+
+    def test_on_while_the_iptv_output_is_off_is_a_problem(self):
+        from app import readiness
+        self.t.sandbox_config({'integrations': {'output_feed': {'enabled': False},
+                                                'player_api': {'enabled': True}}})
+        result = self._check()
+        self.assertEqual(result.status, readiness.PROBLEM)
+        self.assertIn('every TV is refused', result.found)
+
+    def test_a_tv_too_old_to_update_itself_needs_attention_and_says_what_to_install(self):
+        from app import readiness
+        with self._held('0.5.0'):       # the rig's TV said 0.1.0, before the first self-updater
+            result = self._check()
+        self.assertEqual(result.status, readiness.ATTENTION)
+        self.assertIn('1 paired TV runs a ChannelBin TV build too old to update itself', result.found)
+        self.assertIn('Install 0.5.0', result.found)
+
+    def test_a_tv_that_will_update_itself_is_ready_and_said(self):
+        from app import readiness
+        db.session.get(PlayerDevice, self.device_id).app_version = '0.4.2'
+        db.session.commit()
+        with self._held('0.5.0'):
+            result = self._check()
+        self.assertEqual(result.status, readiness.READY)
+        self.assertIn('1 is on an older build and will offer 0.5.0 by itself', result.found)
+
+    def test_switched_off_is_ready_and_reads_no_tv(self):
+        """READY, not NOTHING: the capability it stands behind is an IPTV player's too."""
+        from app import readiness
+        self.t.sandbox_config({'integrations': {'output_feed': {'enabled': True},
+                                                'player_api': {'enabled': False}}})
+        with mock.patch.object(PlayerDevice, 'query', new_callable=mock.PropertyMock,
+                               side_effect=AssertionError('read the TVs while off')):
+            result = self._check()
+        self.assertEqual(result.status, readiness.READY)
+
+    def test_the_check_is_registered_behind_a_capability(self):
+        from app import readiness
+        self.assertIn('player_api', readiness.CHECKS_BY_ID)
+        self.assertTrue(any('player_api' in cap.needs for cap in readiness.CAPABILITIES))
+        with self.t.app.test_request_context():
+            rows = {r['id']: r for r in readiness.evaluate()['checks']}
+        self.assertEqual(rows['player_api']['status'], readiness.READY)
+
+    def test_the_bundle_carries_counts_and_versions_and_no_tv_by_name(self):
+        import io
+        import zipfile
+        from app.support_bundle import build_support_bundle
+        self.tv_play('p1')
+        raw = zipfile.ZipFile(io.BytesIO(build_support_bundle())).read('player_api.json').decode()
+        data = json.loads(raw)
+        self.assertEqual((data['switched_on'], data['output_on'], data['tvs_paired'], data['plays_now']),
+                         (True, True, 1, 1))
+        self.assertEqual(data['app_versions'], {'0.1.0': 1})
+        self.assertNotIn('Living room', raw)
+        self.assertNotIn('192.168.1.60', raw)
+
+
 class TeardownTests(PlayerCase):
     def test_removing_a_tv_ends_its_plays_and_refuses_its_token(self):
         mine = self.tv_play('mine')

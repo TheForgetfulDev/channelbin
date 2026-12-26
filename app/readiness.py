@@ -242,6 +242,9 @@ class Context:
         # A fixed number of queries when the feed is on, none when it is off.
         from .output_feed import readiness_facts
         self.feed = readiness_facts(self.cfg)
+        # One query while "Let ChannelBin TV apps connect" is on, none while it is off.
+        from . import player_api
+        self.player = player_api.facts(self.cfg)
         # The public port and which services answer on it: config and memory, no query.
         from . import public_listener
         self.public = {'port': public_listener.public_port(self.cfg),
@@ -702,6 +705,37 @@ def _check_output_feed(ctx):
             detail += (f' People outside your network use {ctx.public["url"]} as the server, '
                        f'with their own login.')
     return Result(READY, tested, summary, detail=detail)
+
+
+def _check_player_api(ctx):
+    """The player API, ChannelBin TV's way in (app/player_api.py, DESIGN-output-feed.md 12):
+    switched on while the IPTV output it plays through is off, or a paired TV on a build too
+    old to update itself. READY while its switch is off, never NOTHING: the capability it
+    stands behind is an IPTV player's too, and a NOTHING here would turn that to "not set up"
+    for everyone who has no TV app (_check_gpu's reason, dev/changelog/2364)."""
+    tested = 'Read whether ChannelBin TV apps may connect and which builds the paired TVs run'
+    player = ctx.player
+    if not player['switched_on']:
+        return Result(READY, tested, 'ChannelBin TV apps are not let connect, so there is nothing '
+                                     'of theirs to go wrong')
+    if not player['output_on']:
+        return Result(PROBLEM, tested,
+                      '"Let ChannelBin TV apps connect" is on and the IPTV output is off, so '
+                      'every TV is refused. Turn the IPTV output on, on the IPTV Output page')
+    paired = player['tvs_paired']
+    if player['by_hand']:
+        n = player['by_hand']
+        return Result(ATTENTION, tested,
+                      f'{counted(n, "paired TV")} {"runs" if n == 1 else "run"} a ChannelBin TV '
+                      f'build too old to update itself. Install {player["held_build"]} on '
+                      f'{"it" if n == 1 else "each"} by hand once; the TVs card on the IPTV '
+                      f'Output page says which')
+    found = f'{counted(paired, "TV")} paired, {player["tvs_on_now"]} on now'
+    if player['behind']:
+        n = player['behind']
+        found += (f'; {n} {"is" if n == 1 else "are"} on an older build and will offer '
+                  f'{player["held_build"]} by {"itself" if n == 1 else "themselves"}')
+    return Result(READY, tested, found)
 
 
 def _check_public_port(ctx):
@@ -1207,6 +1241,11 @@ CHECKS = (
                  'the details that page shows. The player then lists the TV Guide\'s channels '
                  'and merged channels, with the guide\'s listings, and a merged channel plays as one channel '
                  'with failover.')),
+    Check('player_api', 'machine', 'ChannelBin TV apps can connect', 'ChannelBin TV', CHEAP,
+          'A TV running the ChannelBin TV app is refused, or stays on a build that cannot '
+          'update itself.',
+          Link('IPTV Output', 'iptv_output.page'), True,
+          _check_player_api),
     Check('public_port', 'machine', 'The public port is ready for your reverse proxy',
           'the public port', CHEAP,
           'An IPTV player or AI app outside your home network cannot reach ChannelBin, or '
@@ -1326,7 +1365,7 @@ CAPABILITIES = (
                _cap('db_local', 'db_write', 'secret_key', 'auth_gate', 'proxy_trust')),
     Capability('clear', 'See every error', _cap('alerts_unread')),
     Capability('tv', 'Watch your channels and merged channels from a third-party IPTV player',
-               _cap('output_feed', 'gpu_overlay')),
+               _cap('output_feed', 'gpu_overlay', 'player_api')),
     Capability('outside', 'Reach the IPTV output, the MCP server or ChannelBin TV from outside '
                'your home network',
                _cap('public_port')),

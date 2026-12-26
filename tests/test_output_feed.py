@@ -1292,6 +1292,42 @@ class PlainChannelCopyPickTests(_FeedCase):
         self.assertEqual(play.copy_why, 'Started on the copy of "HBO" on Second: Acct is not one of '
                                         "this IPTV output login's own accounts.")
 
+    def _left_out(self, **kw):
+        """What a walk's re-ask keeps of the rows the pick left out (dev/changelog/2362)."""
+        rows = {}
+        token = feed._left_out_rows.set(rows)
+        try:
+            feed.resolve_play(self.feed_id, **kw)
+        finally:
+            feed._left_out_rows.reset(token)
+        return {row.id: why for row, why in rows.values()}
+
+    def test_a_walk_keeps_the_copies_left_out_for_a_block(self):
+        from app.account_blocks import add_account_block
+        add_account_block(self.second.id, None)
+        self.assertEqual(self._left_out(), {self.copy.id: feed._DROP_BLOCKED})
+
+    def test_a_blocked_channel_passed_over_for_a_copy_is_kept_and_one_that_is_the_pick_is_not(self):
+        from app.account_blocks import add_account_block
+        add_account_block(self.account.id, None)
+        self.assertEqual(self._left_out(), {self.ch.id: feed._DROP_BLOCKED},
+                         'it plays the copy on Second, and says the block passed HBO over')
+        add_account_block(self.second.id, None)
+        add_account_block(self.third.id, None)
+        left = self._left_out()
+        self.assertNotIn(self.ch.id, left, 'with no copy to use the channel itself is the pick, '
+                                           'and a pick is not also named as passed over')
+        self.assertEqual(set(left), {self.copy.id, self.copy3.id})
+
+    def test_a_walk_keeps_the_rows_left_out_for_the_logins_own_accounts(self):
+        own = feed.LoginAccounts({self.second.id})
+        self.assertEqual(self._left_out(accounts=own),
+                         {self.ch.id: feed._DROP_LOGIN, self.copy3.id: feed._DROP_LOGIN})
+
+    def test_a_walk_keeps_nothing_for_the_outputs_own_list(self):
+        self.t.sandbox_config(_feed_cfg(accounts=[self.account.id, self.third.id]))
+        self.assertEqual(self._left_out(), {})
+
     def test_a_channel_no_allowed_account_carries_is_refused(self):
         outside = make_account('Outside')
         play = feed.resolve_play(self.feed_id, accounts=feed.LoginAccounts({outside.id}))
@@ -2563,6 +2599,15 @@ class RelayCopyCapTests(_Relay):
         source = SimpleNamespace(channel_id=ch.id, group_id=None)
         member, why, _showing = feed._sports_member([source], {self.account.id}, None, frozenset())
         self.assertEqual((member.id, why), (copy.id, ''))
+        # Inside a walk's re-ask, the blocked row is kept for the next stretch to name
+        # (dev/changelog/2362).
+        rows = {}
+        token = feed._left_out_rows.set(rows)
+        try:
+            feed._sports_member([source], {self.account.id}, None, frozenset())
+        finally:
+            feed._left_out_rows.reset(token)
+        self.assertEqual({i: why for i, (_row, why) in rows.items()}, {ch.id: feed._DROP_BLOCKED})
         # Never a copy of a channel that already failed this play: that is its failover's.
         member, why, _showing = feed._sports_member([source], set(), None, frozenset({ch.id}))
         self.assertEqual((member, why), (None, feed._DROP_FAILED))
@@ -2955,9 +3000,9 @@ class HandMoveTests(_Relay):
         session = self._session()
         arrived, append = [], session.ring.append
 
-        def note(data, *args):
+        def note(data, *args, **kwargs):
             arrived.append(data)
-            append(data, *args)
+            append(data, *args, **kwargs)
         with mock.patch.object(session.ring, 'append', side_effect=note):
             body, status = play_moves.move(
                 session, {'keep': 'play', 'reach': 'one', 'reason': 'broadcast', 'note': ''},
