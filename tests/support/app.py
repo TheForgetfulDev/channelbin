@@ -467,6 +467,10 @@ def reset_module_globals():
     # The output feed's relays hold a seat the same way, and its redirect history would
     # otherwise show one module's plays on the next module's dashboard.
     output_feed.reset_for_tests()
+    # Recent plays' writer wakes on its own every half second, so on a busy box it took a
+    # line between a test's request and its flush_play_log(). A test decides when lines are
+    # written; one about the writer waking by itself sets its own interval.
+    output_feed._LOG_INTERVAL = 60.0
     # A pairing code one module left waiting, an event stream's queue and a TV's last-seen
     # stamp are keyed on ids the next module's rows reuse.
     import app.player_api as player_api

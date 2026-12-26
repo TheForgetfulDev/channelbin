@@ -3242,8 +3242,11 @@ def move_source_to_account(source_id: int, account_id: int,
     """A provider's source becomes one account's alone (§15.3, the other way to take it off
     the list): ownership changes, it leaves the list, and every other account reading it
     stops - their listings from it go and their channels re-resolve. Its interval is kept.
-    The caller has checked the account is on the provider. Returns what the other accounts'
-    channels lost. Commits."""
+    A lineup of the provider that used it as its guide has none afterwards
+    (provider_lineups.guide_left_owner()). The caller has checked the account is on the
+    provider. Returns what the other accounts' channels lost. Commits."""
+    from . import provider_lineups
+
     @retry_on_locked()
     def _move_and_commit():
         src = db.session.get(EpgSource, source_id)
@@ -3254,6 +3257,7 @@ def move_source_to_account(source_id: int, account_id: int,
         db.session.flush()
         if pid is not None:
             _renumber_list(provider_list(pid))
+        provider_lineups.guide_left_owner(src)
         present = subscriptions_for([account_id])[account_id]
         added = [] if source_id in present else _write_order(account_id, present + [source_id])
         added += apply_provider_order(account_id)
@@ -3271,6 +3275,7 @@ def move_source_to_account(source_id: int, account_id: int,
         if done is not None:
             affected += done.affected
             switched += done.switched
+    settle_owed_guides(case_sensitive)
     return SourceRemoval(affected, switched, affected - switched)
 
 
@@ -6579,7 +6584,9 @@ def owe_guide_resolve(pc_ids) -> int:
     for chunk in chunked(ids, _CHUNK):
         db.session.execute(
             update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
-            .values(guide_resolve_owed=True).execution_options(synchronize_session=False))
+            .values(guide_resolve_owed=True,
+                    guide_resolve_asks=ProviderChannel.guide_resolve_asks + 1)
+            .execution_options(synchronize_session=False))
     if ids:
         from flask import g, has_request_context
         if has_request_context():
@@ -6670,12 +6677,16 @@ def settle_owed_guides(case_sensitive: bool | None = None, resumed: bool = False
     one led by a yes/no column is not worth keeping). The mark is cleared in its own unit
     only after reresolve_channels() has committed, so a failure or a stop in between leaves
     the channel owing and the next call does it again: a re-resolve is a function of the
-    rows held.
+    rows held. A channel asked for again while this was resolving keeps its mark, since its
+    listings may have been chosen before the change that asked: the clear holds only where
+    ProviderChannel.guide_resolve_asks is still what was read here.
 
     `resumed` is the start-up call, which says what it found. Returns how many channels
     were owed."""
-    ids = [pid for (pid,) in db.session.query(ProviderChannel.id).filter(
-        ProviderChannel.guide_resolve_owed.is_(True)).order_by(ProviderChannel.id)]
+    asks = {pid: n for pid, n in db.session.query(
+        ProviderChannel.id, ProviderChannel.guide_resolve_asks).filter(
+        ProviderChannel.guide_resolve_owed.is_(True)).order_by(ProviderChannel.id)}
+    ids = list(asks)
     if not ids:
         return 0
     if resumed:
@@ -6688,15 +6699,20 @@ def settle_owed_guides(case_sensitive: bool | None = None, resumed: bool = False
         case_sensitive = case_sensitive_matching(load_config())
     reresolve_channels(ids, case_sensitive)
 
-    for chunk in chunked(ids, _CHUNK):
-        @retry_on_locked()
-        def _clear(chunk=chunk):
-            db.session.execute(
-                update(ProviderChannel).where(ProviderChannel.id.in_(chunk))
-                .values(guide_resolve_owed=False)
-                .execution_options(synchronize_session=False))
-            db.session.commit()
-        _clear()
+    by_asks: dict[int, list[int]] = {}
+    for pid, n in asks.items():
+        by_asks.setdefault(n, []).append(pid)
+    for n, mine in by_asks.items():
+        for chunk in chunked(mine, _CHUNK):
+            @retry_on_locked()
+            def _clear(n=n, chunk=chunk):
+                db.session.execute(
+                    update(ProviderChannel).where(ProviderChannel.id.in_(chunk),
+                                                  ProviderChannel.guide_resolve_asks == n)
+                    .values(guide_resolve_owed=False)
+                    .execution_options(synchronize_session=False))
+                db.session.commit()
+            _clear()
     return len(ids)
 
 

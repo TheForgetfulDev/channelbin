@@ -1995,22 +1995,33 @@ CHANNEL_NEEDING_STATUSES = (REC_STATUS_SCHEDULED, REC_STATUS_IN_PROGRESS, REC_ST
                             REC_STATUS_ANALYZING)
 
 
-def delete_recording_row(recording_id: int) -> None:
+def delete_recording_row(recording_id: int, only_status: str = None) -> bool:
     """Delete one recording and unlink everything that names it, as one committed unit: the
     row and detach_recording_references() land in the same commit, so no reader sees the row
     gone and its id still held. A row already gone still has its references unlinked. The
-    caller unschedules its jobs first and removes its files after."""
+    caller unschedules its jobs first and removes its files after.
+
+    With `only_status` the delete is a claim, as recorder._claim_status_row() is: it takes
+    the write lock by matching the row on that status, so a recording that left it in the
+    instant before keeps its row and everything naming it. Returns whether the delete was
+    made, which is always True without `only_status`."""
     from .db_utils import retry_on_locked
 
     @retry_on_locked()
     def _delete_and_commit():
+        if only_status is not None and not Recording.query.filter_by(
+                id=recording_id, status=only_status).update(
+                {Recording.status: only_status}, synchronize_session=False):
+            db.session.rollback()
+            return False
         r = db.session.get(Recording, recording_id)
         detach_recording_references(recording_id)
         if r is not None:
             db.session.delete(r)
         db.session.commit()
+        return True
 
-    _delete_and_commit()
+    return _delete_and_commit()
 
 
 def detach_channel_references(channel_ids, pip_rows: set = None, going=None) -> int:
@@ -2535,6 +2546,9 @@ class ProviderChannel(db.Model):
       first source has not been re-decided since. Set inside the fold's recompute and
       cleared by epg_sources.settle_owed_guides() once the re-resolve has committed, so a
       run that stops in between still owes it (dev/changelog/2039).
+    * `guide_resolve_asks`: how many times that has been asked for, ever. Raised with every
+      set of `guide_resolve_owed`, so the clear can leave a mark that was set again while
+      the re-resolve it is clearing for was running (dev/changelog/2335).
     """
     __tablename__ = 'provider_channels'
     __table_args__ = (
@@ -2566,6 +2580,8 @@ class ProviderChannel(db.Model):
     # epg-override-write-ok: the column definition
     epg_source_override_id = db.Column(db.Integer)
     guide_resolve_owed = db.Column(db.Boolean, nullable=False, default=False,
+                                   server_default=db.text('0'))
+    guide_resolve_asks = db.Column(db.Integer, nullable=False, default=0,
                                    server_default=db.text('0'))
     # ── A person's answers about the channel (app/channel_answers.py, dev/changelog/2042) ──
     #
@@ -2811,8 +2827,8 @@ class ProviderLineupEvent(db.Model):
     """What happened to a lineup, its owner's listing order or its switches: the activity
     a lineup's page shows (DESIGN-provider-lineups.md 3.3, 4.2). `kind` is one of
     provider_lineups.EVENT_KINDS; `extra_data` is JSON for what `detail` does not say. A
-    deleted lineup's rows stay, under its owner, with `lineup_id` kept as the record; an
-    owner's rows go when the owner is deleted."""
+    lineup's rows go when the lineup is deleted, since they are only ever read by its id;
+    the rest of an owner's go when the owner is deleted."""
     __tablename__ = 'provider_lineup_events'
     __table_args__ = (
         db.Index('ix_provider_lineup_events_lineup', 'lineup_id', 'created_at'),
@@ -5302,15 +5318,20 @@ DYNAMIC_TRIGGER_DELETED = 'deleted'
 DYNAMIC_TRIGGERS = (DYNAMIC_TRIGGER_SYNC, DYNAMIC_TRIGGER_EPG, DYNAMIC_TRIGGER_CHECK,
                     DYNAMIC_TRIGGER_HOURLY, DYNAMIC_TRIGGER_EDIT, DYNAMIC_TRIGGER_DELETED)
 #: What happened to one channel in one history line (OutputCategoryChangeRow.kind, 17.11).
-#: Joined and left are a change in what a player is sent; the others a state a channel moved to
-#: while not sent.
+#: Joined and left are a channel coming into the collection and going out of it. Held and unheld
+#: are one that stayed in it and that the bar of the category it is on the output as stopped
+#: sending to players, or let through again (lines written before they existed say left and
+#: joined for those). The others are a state a channel moved to while not sent.
 DYNAMIC_CHANGE_JOINED = 'joined'
 DYNAMIC_CHANGE_LEFT = 'left'
+DYNAMIC_CHANGE_HELD = 'held'
+DYNAMIC_CHANGE_UNHELD = 'unheld'
 DYNAMIC_CHANGE_UNDER = 'under'
 DYNAMIC_CHANGE_WAITING = 'waiting'
 DYNAMIC_CHANGE_NO_MATCH = 'no_match'
-DYNAMIC_CHANGE_KINDS = (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,
-                        DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH)
+DYNAMIC_CHANGE_KINDS = (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_HELD,
+                        DYNAMIC_CHANGE_UNHELD, DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING,
+                        DYNAMIC_CHANGE_NO_MATCH)
 
 
 class ChannelCollection(db.Model):
@@ -5420,7 +5441,8 @@ class OutputDynamicMember(db.Model):
     # on the output as; NULL while it is on (DESIGN-collections.md D20). The category's answer
     # about players: it is never read as whether the channel is in the collection, the
     # collection's check never skips a channel because of it, and no refresh, sweep or upgrade
-    # writes it. Written only by dynamic_categories.set_output_off().
+    # writes it. Written by dynamic_categories.set_output_off(), and carried to the kept row when
+    # two members turn out to be one channel (channel_collections._carry_answers()).
     output_off_at    = db.Column(db.DateTime)
 
     def __init__(self, **kw):

@@ -605,6 +605,31 @@ class ReviewedEdgeTests(_LiveCase):
         self.assertEqual(rec.channel_id, self.c.id)
         self.assertTrue(self.moves(rid)[0]['took_dead_stream'])
 
+    def test_a_group_can_come_back_to_an_account_once_its_block_has_ended(self):
+        """A merged channel's block move never barred the account; this holds that."""
+        grp = self.group(self.a1)
+        rid = self.recording(grp, self.a1)
+        self.block(self.one)
+        self.assertTrue(self.feed_dies(rid, '', reason='blocked', block_move=True)[0])
+        AccountBlock.query.delete()
+        db.session.commit()
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved)
+        self.assertEqual(rec.channel_id, self.a1.id)
+
+    def test_a_group_move_that_cannot_be_written_leaves_the_seat_where_it_was(self):
+        """dev/docs/BUGS.md 2026-12-25 (raise mid-move)."""
+        grp = self.group(self.a1, self.b1, self.c)
+        rid = self.recording(grp, self.a1)
+        self.state.dead_stream_keys.add(duplicate_streams.row_key(self.a1))
+        before = self.seated_on(rid)
+        with mock.patch.object(recorder, 'add_recording_event', side_effect=RuntimeError('locked')), \
+                self.assertLogs('app.recorder', level='ERROR'):
+            moved, rec = self.feed_dies(rid, TIMED_OUT)
+        self.assertFalse(moved)
+        self.assertEqual(rec.channel_id, self.a1.id)
+        self.assertEqual(self.seated_on(rid), before)
+
     def test_the_offline_clip_never_moves_a_group_to_another_row_of_the_same_stream(self):
         grp = self.group(self.a1, self.a2)
         rid = self.recording(grp, self.a1)

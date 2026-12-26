@@ -2,6 +2,7 @@
 query deadlines, scan caps."""
 import contextlib
 import functools
+import json
 import logging
 import os
 import threading
@@ -10,11 +11,27 @@ import time
 from flask import has_request_context
 from flask_sqlalchemy.session import Session as FlaskSQLAlchemySession
 from sqlalchemy import event as sa_event
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DatabaseError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 log = logging.getLogger(__name__)
+
+
+#: Past this many ids, in_ids() binds the list as one value. SQLite refuses a statement with
+#: more than 32,766 bind variables, and a statement may name its ids more than once.
+IN_IDS_MAX_BOUND = 900
+
+
+def in_ids(column, ids):
+    """`column IN (...)` over whole-number ids, however many there are, as one term of one
+    statement: for a statement that has to see all of them at once and so cannot be chunked
+    (chunked() is the usual answer). A long list is bound as one JSON array and read back
+    through json_each(), so it takes one bind variable."""
+    ids = sorted({int(i) for i in ids})
+    if len(ids) <= IN_IDS_MAX_BOUND:
+        return column.in_(ids)
+    return column.in_(select(func.json_each(json.dumps(ids)).table_valued('value').c.value))
 
 
 DEFAULT_CACHE_SIZE_MB = 64

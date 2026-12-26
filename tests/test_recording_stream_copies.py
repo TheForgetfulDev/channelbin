@@ -38,6 +38,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from sqlalchemy.exc import OperationalError  # noqa: E402
+
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.game_rig import GameCase as _Game  # noqa: E402
@@ -510,6 +512,56 @@ class FailureTests(_LiveCase):
         self.assertTrue(move['block_move'] and move['stream_copy'])
         self.assertEqual(self.scored(self.a), [], 'a block counted against the channel')
         self.assertNotIn(self.a.id, self.state.failed_member_ids)
+        self.assertEqual(self.seated_on(rid), {self.acct_b.id})
+
+    def test_it_can_come_back_to_an_account_once_its_block_has_ended(self):
+        """dev/docs/BUGS.md 2026-12-25 (account left for a block): the account was barred
+        for the rest of the recording, though nothing had failed on it."""
+        rid = self.recording()
+        self.block(self.acct_a)
+        self.assertTrue(self.feed_dies(rid, '', reason='blocked', block_move=True)[0])
+        self.fill(self.acct_c)
+        self.assertFalse(self.feed_dies(rid, REFUSED)[0], 'it went back while the block stood')
+        AccountBlock.query.delete()
+        db.session.commit()
+        moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved, 'an account left only for a block was never tried again')
+        self.assertEqual(rec.channel_id, self.a.id)
+
+    def _a_write_that_fails(self):
+        return mock.patch.object(recorder, 'add_recording_event',
+                                 side_effect=OperationalError('UPDATE', {}, Exception('disk I/O error')))
+
+    def test_a_move_that_cannot_be_written_leaves_the_seat_where_the_recording_is(self):
+        """dev/docs/BUGS.md 2026-12-25 (raise mid-move): it raised into the watchdog with the
+        seat on the new account and the row on the old one."""
+        rid = self.recording()
+        with self._a_write_that_fails(), self.assertLogs('app.recorder', level='ERROR') as logs:
+            moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertFalse(moved)
+        self.assertEqual(rec.channel_id, self.a.id)
+        self.assertEqual(self.seated_on(rid), {self.acct_a.id})
+        self.assertIn('stays where it was', '\n'.join(logs.output))
+
+    def test_a_block_move_that_cannot_be_written_goes_back_to_the_blocked_account(self):
+        """That account refuses a new seat, and the capture is still running on it."""
+        rid = self.recording()
+        self.block(self.acct_a)
+        with self._a_write_that_fails(), self.assertLogs('app.recorder', level='ERROR'):
+            moved, rec = self.feed_dies(rid, '', reason='blocked', block_move=True)
+        self.assertFalse(moved)
+        self.assertEqual(self.seated_on(rid), {self.acct_a.id})
+        self.assertTrue(connlim.must_yield_to_block(self.acct_a.id, rid),
+                        'the next block check finds nothing to move')
+
+    def test_a_failure_after_the_move_was_written_is_still_a_move(self):
+        rid = self.recording()
+        with mock.patch('app.health_score.apply_failover_health_observation',
+                        side_effect=RuntimeError('scoring failed')), \
+                self.assertLogs('app.recorder', level='ERROR'):
+            moved, rec = self.feed_dies(rid, REFUSED)
+        self.assertTrue(moved, 'the caller was not told to relaunch on the new channel')
+        self.assertEqual(rec.channel_id, self.b.id)
         self.assertEqual(self.seated_on(rid), {self.acct_b.id})
 
 

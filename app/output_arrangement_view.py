@@ -774,19 +774,25 @@ def history_view(owner, ctx: dict) -> dict:
     from urllib.parse import urlencode
     from . import channel_collections
     from .channel_search import catchange_url_params
-    from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
-                           DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING)
+    from .database import (DYNAMIC_CHANGE_HELD, DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT,
+                           DYNAMIC_CHANGE_NO_MATCH, DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_UNHELD,
+                           DYNAMIC_CHANGE_WAITING)
     base = url_for('channels.channel_browser')
     lines, total = channel_collections.history(owner)
-    under = channel_collections.under_counts([line.id for line in lines])
+    counted_rows = channel_collections.row_counts([line.id for line in lines])
     out = []
     for line in lines:
         counts = []
         for kind, n, one, many in ((DYNAMIC_CHANGE_JOINED, line.joined, 'joined', 'joined'),
                                    (DYNAMIC_CHANGE_LEFT, line.left, 'left', 'left'),
+                                   (DYNAMIC_CHANGE_HELD, counted_rows.get((line.id, DYNAMIC_CHANGE_HELD), 0),
+                                    'held back by the bar', 'held back by the bar'),
+                                   (DYNAMIC_CHANGE_UNHELD, counted_rows.get((line.id, DYNAMIC_CHANGE_UNHELD), 0),
+                                    'no longer held back', 'no longer held back'),
                                    (DYNAMIC_CHANGE_WAITING, line.new_waiting, 'waiting for a check',
                                     'waiting for a check'),
-                                   (DYNAMIC_CHANGE_UNDER, under.get(line.id, 0), 'not sent and now under the bar',
+                                   (DYNAMIC_CHANGE_UNDER, counted_rows.get((line.id, DYNAMIC_CHANGE_UNDER), 0),
+                                    'not sent and now under the bar',
                                     'not sent and now under the bar'),
                                    (DYNAMIC_CHANGE_NO_MATCH, line.no_longer_match, 'no longer matches',
                                     'no longer match')):

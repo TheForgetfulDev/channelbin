@@ -61,7 +61,7 @@ from sqlalchemy import and_, case, event, func, inspect, null, or_, select, upda
 
 from . import db
 from .database import Account, Channel, ChannelGroupMember, Provider
-from .db_utils import chunked, retry_on_locked
+from .db_utils import chunked, in_ids, retry_on_locked
 
 log = logging.getLogger(__name__)
 
@@ -543,7 +543,7 @@ def copies_by_independence(first, copies) -> list:
 
 def _rerank_ids(session, ids, cfg=None) -> int:
     touched = (select(Channel.duplicate_cluster_id)
-               .where(Channel.id.in_(sorted(ids)),
+               .where(in_ids(Channel.id, ids),
                       Channel.duplicate_cluster_id.isnot(None)))
     inputs = _ranking_inputs(cfg, Channel.duplicate_cluster_id.in_(touched))
     ranked = select(

@@ -106,11 +106,10 @@ class AccountDeleteChunkTests(unittest.TestCase):
         self.assertIsNone(db.session.get(Account, self.account_id))
         self.assertEqual(pending_obligations(routes._DELETE_OBLIGATION), [])
 
-    def test_a_recording_that_starts_between_chunks_stops_the_delete_there(self):
-        """The commits between chunks are what let one start; the row it is on is never
-        taken from under it."""
+    def _delete_met_by_a_recording(self):
+        """The delete, with a recording starting on the account after its first chunk.
+        Returns (deleted, why, the recording's id, the row it is on)."""
         from app import long_jobs
-        from app.database import Recording
         last = Channel.query.filter_by(account_id=self.account_id).order_by(
             Channel.id.desc()).first().id
         made = []
@@ -123,14 +122,108 @@ class AccountDeleteChunkTests(unittest.TestCase):
 
         with mock.patch.object(long_jobs, 'report', side_effect=between_chunks):
             deleted, why = self._delete()
+        db.session.expire_all()
+        return deleted, why, made[0], last
+
+    def test_a_recording_that_starts_between_chunks_calls_the_delete_off(self):
+        """dev/docs/BUGS.md 2026-12-25 (account delete refused partway): the account was
+        left owed and unscheduled, so it never synced and went at the next start. The
+        commits between chunks are what let a recording start; the row it is on is never
+        taken from under it."""
+        from app.database import Alert, Recording
+        with self.assertLogs(self.t.app.logger, level='WARNING') as logs:
+            deleted, why, rid, last = self._delete_met_by_a_recording()
         self.assertFalse(deleted)
         self.assertIn('"Live" is recording from this account right now', why)
-        self.assertIn('picks up where it stopped', why)
-        db.session.expire_all()
+        self.assertIn('This delete was called off: the account is kept', why)
+        self.assertIn('was called off', '\n'.join(logs.output))
         self.assertIsNotNone(db.session.get(Channel, last))
-        self.assertEqual(db.session.get(Recording, made[0]).channel_id, last)
-        self.assertEqual(pending_obligations(routes._DELETE_OBLIGATION),
-                         [f'account_delete.{self.account_id}'])
+        self.assertEqual(db.session.get(Account, self.account_id).channel_count,
+                         Channel.query.filter_by(account_id=self.account_id).count())
+        self.assertEqual(db.session.get(Recording, rid).channel_id, last)
+        self.assertEqual(pending_obligations(routes._DELETE_OBLIGATION), [])
+        self.assertEqual(Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED',
+                                               dismissed_at=None).count(), 0)
+        db.session.delete(db.session.get(Recording, rid))
+        db.session.commit()
+        self.assertEqual(routes.resume_interrupted_deletes(self.t.app), 0)
+        self.assertIsNotNone(db.session.get(Account, self.account_id),
+                             'the next start finished a delete nobody asked for again')
+
+    def test_a_called_off_delete_schedules_the_sync_and_its_sources_again(self):
+        from app.database import EpgSource
+        source = EpgSource(kind='url', owner_account_id=self.account_id, name='Guide',
+                           url='http://guide.test/x.xml', refresh_interval_hours=24)
+        db.session.add(source)
+        db.session.commit()
+        sid = source.id
+        with mock.patch('app.scheduler.get_scheduler', return_value=mock.Mock()), \
+                mock.patch('app.scheduler.schedule_account_sync') as sync, \
+                mock.patch('app.scheduler.schedule_epg_source_refresh') as refresh:
+            deleted, *_ = self._delete_met_by_a_recording()
+        self.assertFalse(deleted)
+        self.assertEqual([c.args[1] for c in sync.call_args_list], [self.account_id])
+        self.assertEqual([c.args[1] for c in refresh.call_args_list], [sid])
+
+    def test_a_sync_that_cannot_be_scheduled_again_skips_nothing_after_it(self):
+        with mock.patch('app.scheduler.get_scheduler', return_value=mock.Mock()), \
+                mock.patch('app.scheduler.schedule_account_sync', side_effect=RuntimeError('locked')), \
+                mock.patch.object(routes, 'report_orphaned_guide_groups') as orphans, \
+                self.assertLogs(self.t.app.logger, level='ERROR') as logs:
+            deleted, *_ = self._delete_met_by_a_recording()
+        self.assertFalse(deleted)
+        self.assertIn('scheduling its sync again could not be done', '\n'.join(logs.output))
+        orphans.assert_called_once()
+
+    def test_a_failed_lineup_clean_up_does_not_skip_the_steps_after_it(self):
+        from app import provider_lineups
+        from app.database import ProviderLineup
+        db.session.add(ProviderLineup(name='List', owner_account_id=self.account_id,
+                                      url='http://list.test/x.m3u'))
+        db.session.commit()
+        with mock.patch.object(provider_lineups, 'forget_jobs', side_effect=RuntimeError('locked')), \
+                mock.patch.object(routes, 'report_orphaned_guide_groups') as orphans, \
+                self.assertLogs(self.t.app.logger, level='ERROR'):
+            self.assertEqual(self._delete(), (True, 'Going'))
+        orphans.assert_called_once()
+
+    def test_one_owed_delete_that_fails_at_start_up_does_not_stop_the_next(self):
+        from app.migrations import register_obligation
+        other = seed.make_account('Other').id
+        for account_id in (self.account_id, other):
+            register_obligation(f'{routes._DELETE_OBLIGATION}{account_id}')
+        db.session.commit()
+        with mock.patch.object(routes, '_delete_account_and_jobs',
+                               side_effect=[RuntimeError('locked'), (True, 'Other')]) as delete, \
+                self.assertLogs(self.t.app.logger, level='ERROR'):
+            self.assertEqual(routes.resume_interrupted_deletes(self.t.app), 2)
+        self.assertEqual(delete.call_count, 2)
+
+    def test_an_error_partway_says_so_and_stays_owed(self):
+        from app.database import Alert
+        from app.routes import channels as channel_routes
+        with mock.patch.object(channel_routes, 'delete_channel_chunk',
+                               side_effect=RuntimeError('disk full')):
+            with self.assertRaises(RuntimeError):
+                self._delete()
+        db.session.expire_all()
+        alert = Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED',
+                                      dismissed_at=None).one()
+        self.assertIn('"Going"', alert.title)
+        self.assertEqual(len(pending_obligations(routes._DELETE_OBLIGATION)), 1)
+        self.assertTrue(self._delete()[0])
+        db.session.expire_all()
+        self.assertEqual(Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED',
+                                               dismissed_at=None).count(), 0)
+
+    def test_a_step_that_fails_after_the_delete_does_not_skip_the_ones_after_it(self):
+        with mock.patch.object(routes.channel_hiding, 'refresh_rule_stats_and_commit',
+                               side_effect=RuntimeError('locked')), \
+                mock.patch.object(routes, 'report_orphaned_guide_groups') as orphans, \
+                self.assertLogs(self.t.app.logger, level='ERROR') as logs:
+            self.assertEqual(self._delete(), (True, 'Going'))
+        self.assertIn('the counts of the hide rules could not be done', '\n'.join(logs.output))
+        orphans.assert_called_once()
 
     def test_a_resume_that_is_refused_raises_an_alert_and_stays_owed(self):
         from app.database import Alert

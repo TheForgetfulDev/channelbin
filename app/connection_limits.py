@@ -813,6 +813,30 @@ def describe_pool_holders(login_id: int, account_id: Optional[int] = None,
     return join_labels(labels)
 
 
+def seat_of(holder_kind: str, holder_id) -> Optional[tuple]:
+    """(account the holder came through, pool it is counted in), None when it holds none:
+    what put_seat_back() takes."""
+    with _lock:
+        return _seat_of.get((holder_kind, holder_id))
+
+
+def put_seat_back(holder_kind: str, holder_id, seat: Optional[tuple]) -> None:
+    """Return a holder to the seat seat_of() gave, whatever that pool's limit is now: for a
+    move that took the new seat and then could not be stored, so the stream is where it was.
+    move_seat() cannot do this, because it refuses an account blocked or filled since, and
+    the connection there is in use whether or not it is counted (dev/changelog/2338).
+    `None` leaves the holder with no seat, and one that has given its seat up since (a stop
+    that landed during the move) is left without."""
+    key = (holder_kind, holder_id)
+    with _lock:
+        if key not in _seat_of or _seat_of[key] == seat:
+            return
+        _release_locked(key, None)
+        if seat is not None:
+            _holders[seat[1]].append(key)
+            _seat_of[key] = seat
+
+
 def release(account_id: int, holder_kind: str, holder_id):
     """Release the holder's seat from the pool it was counted in - never re-derived from
     the account's current list."""

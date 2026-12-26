@@ -269,6 +269,19 @@ def _abort_and_delete_files(recording_id):
     delete_files(paths)
 
 
+def _delete_if_still_scheduled(recording_id) -> bool:
+    """Take a recording that has not started off the schedule: the delete behind every
+    button that promises only that. False when it started, or went, since the caller read
+    it, and then nothing of it is touched. The row goes before its jobs do, because the jobs
+    of one that did start are what stop it on time."""
+    if not delete_recording_row(recording_id, only_status=REC_STATUS_SCHEDULED):
+        log.info('Recording %d was not taken off the schedule: it is no longer waiting to '
+                 'start', recording_id, extra={'recording_id': recording_id})
+        return False
+    _unschedule_and_delete_row(recording_id)
+    return True
+
+
 def _unschedule_and_delete_row(recording_id):
     """Permanently remove a Recording row: cancel any pending APScheduler job, unlink
     everything still naming the row, then delete it. Shared by the full-delete route and
@@ -283,6 +296,19 @@ def _unschedule_and_delete_row(recording_id):
     # Cover both's second recording, while ChannelBin's, goes with the first (dev/changelog/1631).
     from ..sports_follow import drop_seconds_of
     drop_seconds_of(recording_id)
+
+
+#: What a button that takes a recording off the schedule says when it is too late.
+_STARTED_MEANWHILE = ('It has already started. Reload to see where it is now; Abort is the '
+                      'button that stops it.')
+
+
+def _too_late_to_cancel(recording_id) -> tuple:
+    """(what to say, status) when _delete_if_still_scheduled() touched nothing: the
+    recording started since the caller read it, or something else already removed it."""
+    if db.session.query(Recording.id).filter(Recording.id == recording_id).first() is None:
+        return 'Recording not found.', 404
+    return _STARTED_MEANWHILE, 409
 
 
 def _wants_file_deletion(payload) -> bool:
@@ -2397,7 +2423,7 @@ def _cancel_analysis(recording_id, rec):
 def cancel_recording(recording_id):
     # No view-level retry_on_locked: the IN_PROGRESS/PAUSED branch owns no commit and
     # a lock-retry would re-run abort_recording + file deletion. The SCHEDULED branch's
-    # row delete is retried inside _unschedule_and_delete_row's own closure.
+    # row delete is retried inside delete_recording_row's own closure.
     rec = db.session.get(Recording, recording_id)
     if rec is None:
         flash('Recording not found.', 'error')
@@ -2414,7 +2440,9 @@ def cancel_recording(recording_id):
         # reached (dev/changelog/1247).
         name = rec.name
         end_capture_wait(recording_id)
-        _unschedule_and_delete_row(recording_id)
+        if not _delete_if_still_scheduled(recording_id):
+            flash(_too_late_to_cancel(recording_id)[0], 'error')
+            return redirect(url_for('recordings.index'))
         log.info('Recording "%s" (#%d) cancelled before it started', name, recording_id)
         flash(f'Recording "{name}" cancelled.', 'success')
     elif rec.status in WINDOW_OPEN_STATUSES:
@@ -2617,8 +2645,7 @@ def cancel_recording_json(recording_id):
     # deleted (dev/changelog/2177). No `expect` is the Abort buttons' call and keeps its meaning.
     expect = (request.get_json(silent=True) or {}).get('expect')
     if expect is not None and rec.status != expect:
-        return jsonify({'error': 'It has already started. Reload to see where it is now; '
-                                 'Abort is the button that stops it.'}), 409
+        return jsonify({'error': _STARTED_MEANWHILE}), 409
 
     if rec.status in WINDOW_OPEN_STATUSES:
         _abort_and_delete_files(recording_id)
@@ -2636,7 +2663,9 @@ def cancel_recording_json(recording_id):
         # A SCHEDULED recording never started, so there is nothing captured to preserve -
         # cancelling it deletes the row rather than marking it ABORTED (dev/changelog/814).
         name = rec.name
-        _unschedule_and_delete_row(recording_id)
+        if not _delete_if_still_scheduled(recording_id):
+            said, status = _too_late_to_cancel(recording_id)
+            return jsonify({'error': said}), status
         log.info('Recording "%s" (#%d) cancelled before it started', name, recording_id)
 
     return jsonify({'success': True})

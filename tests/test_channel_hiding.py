@@ -398,6 +398,33 @@ class DoorTests(_HidingTestCase):
         self.assertEqual(body['hidden'], 2)
         self.assertEqual([d['name'] for d in body['deferred']], ['Protected'])
 
+    def test_a_selection_past_sqlites_variable_limit_is_one_pass(self):
+        """dev/docs/BUGS.md 2026-12-25 (bulk hide): every id was its own bind variable, and
+        SQLite takes 32,766 in a statement. The limit is lowered here so that a selection
+        this small is past it."""
+        from sqlalchemy import event
+        import sqlite3
+        first = seed.make_account(name='Beta')
+        ids = [ch.id for ch in seed.make_channels(first, [f'Bulk {i}' for i in range(1200)])]
+        db.session.commit()
+
+        def lower(conn, _record, _proxy):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 1000)
+
+        def restore(conn, _record):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 32766)
+
+        for name, fn in (('checkout', lower), ('checkin', restore)):
+            event.listen(db.engine, name, fn)
+            self.addCleanup(event.remove, db.engine, name, fn)
+        db.session.remove()
+        resp = self.t.client.post('/api/channels/hide',
+                                  json={'channel_ids': ids, 'override': True})
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+        self.assertEqual(resp.get_json()['hidden'], 1200)
+        db.session.remove()
+        self.assertEqual(Channel.query.filter_by(hidden=True).count(), 1200)
+
     def test_the_bulk_door_un_hides(self):
         ch = self._channel('Coming Back')
         self._hide(ch)

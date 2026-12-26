@@ -65,7 +65,6 @@ ACTIVITY_OF_KIND = {
     pl.EVENT_MOVED: ACTIVITY_CHANGE,
     pl.EVENT_SWITCH: ACTIVITY_CHANGE,
     pl.EVENT_HANDED_OVER: ACTIVITY_CHANGE,
-    pl.EVENT_DELETED: ACTIVITY_CHANGE,
     pl.EVENT_CONVERTED: ACTIVITY_CHANGE,
 }
 #: (key, chip label, what it lists), in the chips' order.

@@ -342,6 +342,28 @@ class TeardownTests(_TwoAccounts):
         self.assertEqual(self._owed(), [])
         self.assertEqual(es.settle_owed_guides(False), 0)
 
+    def test_a_channel_asked_for_again_while_it_is_resolved_stays_owed(self):
+        """dev/docs/BUGS.md 2026-12-25 (guide choice asked for again): the clear took the
+        mark a second change set after the channel had been resolved."""
+        other = seed.make_channel(self.beta, name='Film', epg_channel_id='film.id')
+        db.session.commit()
+        asked, once = self.pc, pc(other)
+        es.owe_guide_resolve([asked, once])
+        db.session.commit()
+        real = es.reresolve_channels
+
+        def asked_again(ids, *args, **kw):
+            out = real(ids, *args, **kw)
+            es.owe_guide_resolve([asked])
+            db.session.commit()
+            return out
+
+        with mock.patch.object(es, 'reresolve_channels', asked_again):
+            self.assertEqual(es.settle_owed_guides(False), 2)
+        self.assertEqual(self._owed(), [asked])
+        es.settle_owed_guides(False)
+        self.assertEqual(self._owed(), [])
+
     def test_a_merge_never_puts_a_second_guide_beside_the_survivors(self):
         fresh = seed.make_channel(self.beta, stream_id=50, name='News again',
                                   epg_channel_id='b2.id')
@@ -356,6 +378,23 @@ class TeardownTests(_TwoAccounts):
         self.assertEqual({e.source_id for e in
                           EpgAlternateEntry.query.filter_by(provider_channel_id=new)},
                          {self.a_src.id})
+
+    def test_the_upgrade_adds_the_count_and_clears_a_gone_lineups_activity_twice_over(self):
+        import sqlite3
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        conn.executescript("""
+            CREATE TABLE provider_channels (id INTEGER PRIMARY KEY);
+            INSERT INTO provider_channels VALUES (1);
+            CREATE TABLE provider_lineups (id INTEGER PRIMARY KEY);
+            INSERT INTO provider_lineups VALUES (5);
+            CREATE TABLE provider_lineup_events (id INTEGER PRIMARY KEY, lineup_id INTEGER);
+            INSERT INTO provider_lineup_events VALUES (1, 4), (2, 5), (3, NULL);""")
+        for _ in range(2):
+            migrations._m209_guide_resolve_asks(conn, conn.cursor())
+        self.assertEqual(conn.execute('SELECT guide_resolve_asks FROM provider_channels').fetchall(), [(0,)])
+        self.assertEqual(conn.execute('SELECT id FROM provider_lineup_events ORDER BY id').fetchall(),
+                         [(2,), (3,)])
 
     def test_the_hook_does_nothing_while_the_upgrade_has_not_folded_the_guide(self):
         db.session.execute(text(migrations._BACKFILL_LEDGER_DDL))

@@ -17,7 +17,7 @@ from ..long_jobs import long_job
 from ..account_links import (configured_seats, create_provider_full, delete_provider_full,
                              hosts_for_accounts, login_hosts_for_logins, logins_for_accounts,
                              move_account_provider, rename_provider, share_login, unshare_login)
-from ..database import Account, EpgSource, Login, Provider
+from ..database import Account, EpgSource, Login, Provider, ProviderLineup
 from ..db_utils import retry_on_locked
 from ..epg_sources import REFRESH_HOURS_CHOICES
 from ..fmt_utils import join_labels, plural
@@ -689,11 +689,18 @@ def give_provider_epg_source_api(provider_id, source_id):
     from ..epg_scorecard import recheck_soon
     from ..epg_sources import move_source_to_account
     name, account_name = source.name, account.name
+    lineups = [f'"{n}"' for (n,) in db.session.query(ProviderLineup.name).filter(
+        ProviderLineup.owner_provider_id == provider_id,
+        ProviderLineup.epg_source_id == source_id).order_by(ProviderLineup.name)]
     done = move_source_to_account(source_id, account_id, _cs())
     recheck_soon(f'EPG source #{source_id} moved to account #{account_id}')
     message = f'"{name}" belongs to {account_name} now, and only it reads it.'
     if done.affected:
         message += f' On the other accounts: {_removal_clause(done)}'
+    if lineups:
+        message += (f' {plural(len(lineups), "Lineup")} {join_labels(lineups)} used it as '
+                    f'{"its" if len(lineups) == 1 else "their"} guide and '
+                    f'{"has" if len(lineups) == 1 else "have"} none now.')
     return jsonify({'success': True, 'message': message})
 
 

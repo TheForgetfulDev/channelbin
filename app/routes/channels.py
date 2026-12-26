@@ -24,12 +24,12 @@ from ..accounts import (
     missing_channels_query, next_sync_map,
 )
 from ..channel_groups import (clear_guide_listings_pins_on, drop_members_without_carrier,
-                              group_channel_ids,
+                              group_channel_ids, memberships_of_channels_q,
                               report_orphaned_guide_groups)
 from .. import (admission, recording_copies, channel_answers, channel_avoids, channel_hiding, check_owner, duplicate_streams, history_filter,
                long_jobs, pip_channels, provider_channels)
 from ..config import load_config
-from ..db_utils import chunked, retry_on_locked
+from ..db_utils import chunked, in_ids, retry_on_locked
 from ..logo_cache import resolve_logo_url, serve_logo
 from ..long_jobs import long_job
 from ..storage_dirs import manual_screenshot_paths
@@ -2142,8 +2142,10 @@ def _missing_delete(account_id, group_id, requested_ids, explicit, cfg, guide_ch
             # exist. Any of them left in the TV Guide with nothing switched on for recording
             # is DESIGN-channel-groups-model.md 15's breach path 3 with nobody present to
             # confirm it, so it gets an alert at the end rather than an action here.
-            groups.update(gid for (gid,) in db.session.query(ChannelGroupMember.group_id)
-                          .filter(ChannelGroupMember.channel_id.in_(chunk)).distinct())
+            # Asked by the row's provider channel, so a row that is not its stream's lead
+            # carrier finds its group too.
+            groups.update(gid for (_cid, gid) in memberships_of_channels_q(
+                ChannelGroupMember.group_id).filter(Channel.id.in_(chunk)))
         chunks = _chain_ordered(ids)
         db.session.rollback()
         return chunks, skipped, refusal, accounts, groups
@@ -2950,7 +2952,7 @@ def hide_channels_bulk():
 
     from ..epg_sources import keyed_channel_ids
     # After the commit, so these read the recomputed answer rather than the pre-flush one.
-    fresh = Channel.query.filter(Channel.id.in_(found)).order_by(Channel.name).all()
+    fresh = Channel.query.filter(in_ids(Channel.id, found)).order_by(Channel.name).all()
     deferred = [{'id': ch.id, 'name': ch.name} for ch in fresh if ch.hidden_deferred]
     hidden = sum(1 for ch in fresh if ch.hidden)
     # How many of the now-visible ones have no guide data left - hiding deleted it and
