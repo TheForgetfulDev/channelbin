@@ -5,6 +5,64 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.67.0 - 2026-12-25
+
+A set of channels can now be saved as a channel collection, with a health check of its own and a place on the IPTV output, and channel groups are now called merged channels, since that is what they do. Every health check is listed on one page, a channel's guide times can be moved by hand, and a guide refresh no longer empties the guide while it runs.
+
+This release also has the first groundwork for ChannelBin TV, an app for watching ChannelBin on a TV. The app is a work in progress and has not been released yet. It is in testing now and will be available soon.
+
+**Added**
+
+- Channel collections: a named set of channels, filled by a saved search, by channels picked by hand, or both. Each has its own health check, history and page, and can be put on the IPTV output as a category. (#389)
+- A Health checks page, under System, lists every health check: the TV Guide's, each merged channel's, each collection's, and those for games coming up, with how the channels did and when each runs next.
+- A default health check profile, in Settings, for every check that names none. (#376)
+- A health check profile can skip channels checked in the last X hours. (#377)
+- A health check can test only channels that have never been checked. (#375)
+- Each test in a channel's history says what ran it, with a link.
+- Set time offset, on a channel's Guide tab, moves one guide source's times for that channel by up to 24 hours either way. Listings already held move at once, and every refresh keeps to it. (#57)
+- A merged channel that is only there to be tested can be turned into a channel collection from its own page, keeping its check and results. One that records from some of its channels can move the rest out.
+- A Back to the top button on every page, on a phone. (#373)
+- Settings for how full the disk may get before it turns amber or red.
+- The MCP tools say in a sentence why a recording failed or was canceled, beside the code.
+- Groundwork for ChannelBin TV: the settings and the API the app will use, off by default. The app is still a work in progress and is not available yet, so there is nothing to connect for now.
+
+**Changed**
+
+- Channel groups are called merged channels everywhere, and what is in one is a channel, not a member. Nothing about how they record or fail over has changed.
+- An IPTV output category filled by a search is now a channel collection that is on the output. Yours are converted at the upgrade and keep their channels, their channel ids in IPTV players, their history and their health check. Categories arranged by hand stay as they are.
+- A channel in a category built on a collection has its own On the output switch.
+- Testing one channel, and a game's button that made a channel group, now make a channel collection.
+- "Problem with this channel?" replaces Move to another channel on Watching now and on a finished play. When a game is on, it starts on keeping the channel off this game.
+- The TV Guide's health check has its own page, separate from merged channels.
+- The best guide source for a channel is now the one that describes more of its listings. How far ahead it runs only breaks a tie.
+- The disk readouts all turn amber at 80% and red at 90%. Home, Maintenance and Readiness used to turn amber at 75%.
+- Restart in Settings also names anyone watching and any recording about to start.
+- A game TheSportsDB no longer lists and ESPN says is postponed or canceled is no longer matched to channels.
+- On a phone held sideways, menus and dialogs use the screen's full height, and the player shows its picture and status line without scrolling.
+
+**Fixed**
+
+- A guide refresh emptied its channels' guide for minutes before filling it again.
+- Compare sources called a schedule that runs a steady time off "Unrelated". It now says Shifted, and by how much. (#385)
+- Some channels held two versions of a program that had already aired.
+- A guide source that had never refreshed kept its channels after its listings ran out, leaving them with an empty guide.
+- When the IPTV output changed a play's source, the stream's timestamps started over, which could freeze the picture in a player.
+- A connection cut at an unlucky moment could end ffmpeg at the reconnect instead of carrying on, in recordings, IPTV output plays and previews.
+- Clearing a number box in Settings saved an empty value, and a refused save left the control showing what was not saved. Empty values already saved go back to their defaults at the upgrade. (#386)
+- Restoring a config backup that turned a service off left its plays running.
+- Switching the IPTV output off the public port left plays from outside running.
+- A lineup switched off, deleted or moved while its file was downloading was stored as if it had not been.
+- A sync could start on an account that was being deleted.
+- Recording a replay of a game kept the game's channels from being checked before it started.
+- A new game could start with a deleted game's automatic checks counted as its own.
+- Setting up a merged channel for recording before any of its channels had a known picture format switched nothing on, with no message.
+- The Failed number on a merged channel's page and the filter it sets listed different channels.
+- A double click on Stop, Cancel or Delete in the Recordings list could say "Recording not found" over one that worked.
+- The TV Guide's Health check tab stopped updating for good after one failed read.
+- On a phone, a menu opened near the bottom of the screen ran behind the tab bar.
+- The last two dates on the Usage charts ran into each other.
+- An address or a request with a number too large or a field of the wrong type gave a server error on some pages. It is now refused properly.
+
 ## 0.66.0 - 2026-12-23
 
 An account's sync can wait its turn behind whatever is running, an end date can be set by hand for a provider that reports a wrong one or none, and the sports pages say which channel a game is taken from and why. Filtering on Search, a group's page and Recordings now works one way, through + Filter, and dialogs and menus stand out from the page in every theme.
