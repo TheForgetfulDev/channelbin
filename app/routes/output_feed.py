@@ -271,7 +271,8 @@ def live(username, password, feed_id):
                                                 login=g.feed_login, public=public)
         else:
             # A sports channel with nothing on is streamed its waiting screen in this mode too.
-            target, session = output_feed.redirect_play(feed_id, client, g.cfg, login=g.feed_login)
+            target, session = output_feed.redirect_play(feed_id, client, g.cfg, login=g.feed_login,
+                                                        player=player)
             if target is not None:
                 return redirect(target, code=302)
     except output_feed.FeedRefused as exc:

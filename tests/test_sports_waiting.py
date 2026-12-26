@@ -464,6 +464,38 @@ class RedirectModeWaitingTests(_Waiting):
             self.assertEqual(screen.mode, ss.MODE_REDIRECT)
             self.assertTrue(screen.words.ticker, 'redirect mode says it cannot tune the player in')
 
+    def test_the_screen_is_a_play_of_its_login(self):
+        """dev/docs/BUGS.md 2026-12-25: a screen started by a redirected tune-in carried no login,
+        so turning the login off left it playing and Recent plays did not say whose it was."""
+        self.read(self.play())
+        s = self.only_session()
+        self.assertEqual((s.feed_login_id, s.feed_login), (self.login.id, USER))
+        self.assertFalse(s.always_relayed, 'still a play this mode may send to the provider')
+        self.assertEqual(feed.stop_login(self.login.id), 1)
+        self.assertEqual(s.reason, feed.REASON_LOGIN_OFF)
+
+    def test_the_screen_counts_against_its_logins_stream_limit(self):
+        """dev/docs/BUGS.md 2026-12-25: each tune-in started another clip with no bound."""
+        self.login.max_streams = 1
+        db.session.commit()
+        self.read(self.play())
+        first = self.only_session()
+        with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0):
+            self.play(expect=503)
+        self.assertEqual(feed.live_sessions(), [first])
+        self.assertEqual(feed._login_starting, {})
+
+    def test_a_login_turned_off_while_its_screen_was_starting_is_refused(self):
+        real = feed.start_waiting
+
+        def turned_off(*a, **k):
+            session = real(*a, **k)
+            feed.stop_login(self.login.id)
+            return session
+        with mock.patch.object(feed, 'start_waiting', turned_off):
+            self.play(expect=401)
+        self.assertEqual(feed.live_sessions(), [])
+
     def test_it_ends_when_the_window_opens_and_the_next_tune_in_is_the_302(self):
         resp = self.play()
         self.read(resp)

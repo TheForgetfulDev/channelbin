@@ -4,10 +4,9 @@ Geometry is dev/mockups/55's look 7 (`55-page.css`, the `.d7-*`, `.badge-disc`, 
 `.tk*` rules) in the pixels of the 1920x1080 picture. app/sports_screen.py decides what is drawn
 (a Screen); this module only draws it.
 
-The picture is drawn with a bleed: MX/MY pixels of extra picture on every side, so the drift
-(a crop window moving up to 14 px) never shows an edge. The mockup scaled the picture up 2.5% to
-hide the edge instead; a bleed keeps every pixel at the mockup's size and spares ffmpeg a per-frame
-scale (dev/changelog/1533).
+Nothing moves the picture itself: a slow drift of a few pixels was there against burn-in and read
+as a shaky camera, so the light band that crosses the screen is the only burn-in protection
+(dev/changelog/2342).
 """
 import logging
 import math
@@ -21,9 +20,6 @@ from .ui_constants import hex_rgb
 log = logging.getLogger(__name__)
 
 W, H = 1920, 1080
-#: The bleed: the drift's reach plus a margin (the largest move is 14 px across, 10 down).
-MX, MY = 16, 12
-CW, CH = W + 2 * MX, H + 2 * MY
 FPS = 30
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -47,10 +43,8 @@ AMBER = (0xd9, 0xa6, 0x2e)
 #: Redirect mode's crawl, in pixels a frame: 240 px/s at 30 fps, whole pixels so every frame of
 #: the text is sharp.
 CRAWL_PX = 8
-#: The shimmer crosses every 10 s and the drift goes round every 30 s, each scaled to a whole
-#: number of cycles inside the loop.
+#: The shimmer crosses every 10 s, scaled to a whole number of cycles inside the loop.
 SHIMMER_FRAMES = 10 * FPS
-DRIFT_FRAMES = 30 * FPS
 #: Every loop is a whole number of these frames: 16 frames at 30 fps are exactly 25 AAC frames of
 #: 1024 samples at 48 kHz, so the clip's audio ends where its video does and a loop's seam leaves
 #: no gap in either but the encoder's own priming (dev/changelog/1533).
@@ -62,8 +56,6 @@ PAGE_FRAMES = 19 * LOOP_UNIT
 #: The checkered flag of a field event moves 60 px/s; one tile is 60 px.
 FLAG_TILE = 60
 FLAG_PX = 2
-#: The drift's keyframes (x, y) in pixels the picture moves, as `dw-drift` in the mockup.
-DRIFT = ((0, 0), (14, -9), (-4, 10), (-14, -4))
 
 TICKER_TOP = 944
 TICKER_H = 100
@@ -554,17 +546,6 @@ def still(screen) -> tuple:
     return cv.img, crawl_left
 
 
-def _bleed(img: Image.Image) -> Image.Image:
-    """The picture with MX/MY of its own edges repeated around it, for the drift to reveal."""
-    out = Image.new('RGB', (CW, CH))
-    out.paste(img, (MX, MY))
-    out.paste(img.crop((0, 0, 1, H)).resize((MX, H)), (0, MY))
-    out.paste(img.crop((W - 1, 0, W, H)).resize((MX, H)), (MX + W, MY))
-    out.paste(out.crop((0, MY, CW, MY + 1)).resize((CW, MY)), (0, 0))
-    out.paste(out.crop((0, MY + H - 1, CW, MY + H)).resize((CW, MY)), (0, MY + H))
-    return out
-
-
 def crawl_pass(screen) -> str:
     """One pass of the ticker's text: its sentences, each ended, with a dot between."""
     return ''.join(f'{s}.   ·   ' for s in screen.words.ticker)
@@ -599,40 +580,16 @@ def _field_hero(screen) -> bool:
     return screen.game.field if screen.game is not None else screen.field
 
 
-def layers(screen, folder: str) -> dict:
-    """Write the clip's layers into `folder` and return what the ffmpeg command needs: the paths,
-    the loop length and each motion's numbers."""
-    picture, crawl_left = still(screen)
-    base = _bleed(picture)
-    frames = loop_frames(screen)
-    out = {'frames': frames, 'base': os.path.join(folder, 'base.png')}
-    if _field_hero(screen):
-        # .d2-flag: the checkered strip across the top, moving, at .9 opacity. Drawn into the
-        # bleed too, so the drift never uncovers a still copy of it.
-        # The tiles start at the picture's top edge, MY into the strip.
-        skip = (FLAG_TILE - MY % FLAG_TILE) % FLAG_TILE
-        flag = _checker((CW + FLAG_TILE, skip + MY + 60), FLAG_TILE // 2, alpha=230)
-        flag = flag.crop((0, skip, CW + FLAG_TILE, skip + MY + 60))
+def _motion_layers(out: dict, folder: str, flag: bool):
+    """Write the pictures ffmpeg moves over a clip of out['frames'] frames into `folder`, and each
+    one's numbers into `out`: the sweep, and with `flag` a field event's checkered strip."""
+    frames = out['frames']
+    if flag:
+        # .d2-flag: the checkered strip across the top, moving, at .9 opacity.
         out['flag'] = os.path.join(folder, 'flag.png')
-        flag.save(out['flag'])
+        _checker((W + FLAG_TILE, 60), FLAG_TILE // 2, alpha=230).save(out['flag'])
         cycles = max(1, round(frames * FLAG_PX / FLAG_TILE))
         out['flag_step'] = FLAG_TILE * cycles / frames
-    base.save(out['base'])
-    if crawl_left is not None:
-        width = _crawl_width(screen)
-        visible = CW - (MX + crawl_left)
-        f = font(600, CRAWL_SIZE)
-        text = crawl_pass(screen)
-        strip_h = TICKER_H - TICKER_BORDER
-        strip = Image.new('RGB', (width + visible, strip_h), TICKER_BG)
-        d = ImageDraw.Draw(strip)
-        y = _baseline((strip_h - sum(f.getmetrics())) / 2, f)
-        for x in range(0, width + visible, width):
-            d.text((x, y), text, font=f, fill=WHITE, anchor='ls')
-        out['crawl'] = os.path.join(folder, 'crawl.png')
-        strip.save(out['crawl'])
-        out.update(crawl_width=width, crawl_visible=visible, crawl_x=MX + crawl_left,
-                   crawl_y=MY + TICKER_TOP + TICKER_BORDER)
     # .sweep: a light band at 100deg, 40% to 60% of the way across, white at .11.
     band = gradient((W, H), 100, [(0, 0), (.4, 0), (.5, 28), (.6, 0), (1, 0)], mode='L')
     box = band.getbbox()
@@ -643,19 +600,32 @@ def layers(screen, folder: str) -> dict:
     sweep.save(out['sweep'])
     out['sweep_left'] = box[0]
     out['shimmer_period'] = _cycles(frames, SHIMMER_FRAMES)
-    out['drift_period'] = _cycles(frames, DRIFT_FRAMES)
+
+
+def layers(screen, folder: str) -> dict:
+    """Write the clip's layers into `folder` and return what the ffmpeg command needs: the paths,
+    the loop length and each motion's numbers."""
+    picture, crawl_left = still(screen)
+    frames = loop_frames(screen)
+    out = {'frames': frames, 'base': os.path.join(folder, 'base.png')}
+    picture.save(out['base'])
+    _motion_layers(out, folder, flag=_field_hero(screen))
+    if crawl_left is not None:
+        width = _crawl_width(screen)
+        visible = W - crawl_left
+        f = font(600, CRAWL_SIZE)
+        text = crawl_pass(screen)
+        strip_h = TICKER_H - TICKER_BORDER
+        strip = Image.new('RGB', (width + visible, strip_h), TICKER_BG)
+        d = ImageDraw.Draw(strip)
+        y = _baseline((strip_h - sum(f.getmetrics())) / 2, f)
+        for x in range(0, width + visible, width):
+            d.text((x, y), text, font=f, fill=WHITE, anchor='ls')
+        out['crawl'] = os.path.join(folder, 'crawl.png')
+        strip.save(out['crawl'])
+        out.update(crawl_width=width, crawl_visible=visible, crawl_x=crawl_left,
+                   crawl_y=TICKER_TOP + TICKER_BORDER)
     return out
-
-
-def drift_expr(axis: int, period: float) -> str:
-    """The crop window's x (axis 0) or y (axis 1) at frame n: the bleed less the picture's move,
-    eased between DRIFT's keyframes (smoothstep, close to CSS ease-in-out), whole pixels."""
-    rest = MX if axis == 0 else MY
-    points = [p[axis] for p in DRIFT] + [DRIFT[0][axis]]
-    seg = ''.join(f'if(eq(ld(1),{i}),{a}+({b}-{a})*ld(3),' for i, (a, b) in enumerate(zip(points, points[1:])))
-    pick = seg + '0' + ')' * (len(points) - 1)
-    return (f'st(0,mod(n,{period:.6f})/{period:.6f}*{len(DRIFT)});st(1,floor(ld(0)));'
-            f'st(2,ld(0)-ld(1));st(3,ld(2)*ld(2)*(3-2*ld(2)));{rest}-floor({pick}+0.5)')
 
 
 def sweep_expr(left: int, period: float) -> str:
@@ -672,7 +642,7 @@ def _still_input(index: int, fmt: str) -> str:
 
 
 def filtergraph(spec: dict) -> str:
-    """The filter_complex for `spec` (layers()). Inputs: 0 the bleed picture, then the crawl, the
+    """The filter_complex for `spec` (layers()). Inputs: 0 the picture, then the crawl, the
     flag and the sweep, each present in that order when the spec has it. Everything stays in
     yuv420p: the same graph in RGB cost 20 s of a 30 s clip's make."""
     parts = [_still_input(0, 'yuv420p') + '[b0]']
@@ -690,9 +660,7 @@ def filtergraph(spec: dict) -> str:
                      f"y=0:eval=frame[b2]")
         cur, n = 'b2', n + 1
     parts.append(_still_input(n, 'yuva420p') + '[sw]')
-    parts.append(f"[{cur}]crop=w={W}:h={H}:x='{drift_expr(0, spec['drift_period'])}':"
-                 f"y='{drift_expr(1, spec['drift_period'])}':exact=1[d]")
-    parts.append(f"[d][sw]overlay=x='{sweep_expr(spec['sweep_left'], spec['shimmer_period'])}':y=0:"
+    parts.append(f"[{cur}][sw]overlay=x='{sweep_expr(spec['sweep_left'], spec['shimmer_period'])}':y=0:"
                  f"eval=frame[v]")
     return ';\n'.join(parts)
 
@@ -724,7 +692,7 @@ def still_graph() -> str:
 
 
 def layer_inputs(spec: dict) -> list:
-    """The image paths filtergraph() reads, in its input order after the bleed picture."""
+    """The image paths filtergraph() reads, in its input order after the picture."""
     return [spec[k] for k in ('crawl', 'flag', 'sweep') if k in spec]
 
 
@@ -734,7 +702,8 @@ def layer_inputs(spec: dict) -> list:
 
 def rotation_pages(pages) -> tuple:
     """The pages a Rotation's clip runs through: its own, repeated until the loop is at least
-    PLAIN_LOOP_FRAMES, so a one-page channel's drift goes round at its usual pace."""
+    PLAIN_LOOP_FRAMES, so a one-page channel's clip meets its seam no more often than a waiting
+    screen's."""
     pages = tuple(pages)
     if not pages:
         raise ValueError('An Up next picture needs at least one page')
@@ -743,7 +712,7 @@ def rotation_pages(pages) -> tuple:
 
 
 def rotation_layers(pages, folder: str) -> dict:
-    """Write an Up next clip's pictures into `folder`: each page's bleed picture, the flag strip
+    """Write an Up next clip's pictures into `folder`: each page's picture, the flag strip
     when a page is a field event's, the sweep. Returns what rotation_graph() needs."""
     shown = rotation_pages(pages)
     frames = PAGE_FRAMES * len(shown)
@@ -753,28 +722,11 @@ def rotation_layers(pages, folder: str) -> dict:
         if page not in drawn:
             picture, _left = still(page)
             drawn[page] = os.path.join(folder, f'page{len(drawn)}.png')
-            _bleed(picture).save(drawn[page])
+            picture.save(drawn[page])
         out['bases'].append(drawn[page])
         if _field_hero(page):
             out['flag_pages'].append(i)
-    if out['flag_pages']:
-        skip = (FLAG_TILE - MY % FLAG_TILE) % FLAG_TILE
-        flag = _checker((CW + FLAG_TILE, skip + MY + 60), FLAG_TILE // 2, alpha=230)
-        flag = flag.crop((0, skip, CW + FLAG_TILE, skip + MY + 60))
-        out['flag'] = os.path.join(folder, 'flag.png')
-        flag.save(out['flag'])
-        cycles = max(1, round(frames * FLAG_PX / FLAG_TILE))
-        out['flag_step'] = FLAG_TILE * cycles / frames
-    band = gradient((W, H), 100, [(0, 0), (.4, 0), (.5, 28), (.6, 0), (1, 0)], mode='L')
-    box = band.getbbox()
-    band = band.crop(box)
-    sweep = Image.new('RGBA', band.size, WHITE + (0,))
-    sweep.putalpha(band)
-    out['sweep'] = os.path.join(folder, 'sweep.png')
-    sweep.save(out['sweep'])
-    out['sweep_left'] = box[0]
-    out['shimmer_period'] = _cycles(frames, SHIMMER_FRAMES)
-    out['drift_period'] = _cycles(frames, DRIFT_FRAMES)
+    _motion_layers(out, folder, flag=bool(out['flag_pages']))
     return out
 
 
@@ -786,7 +738,7 @@ def rotation_inputs(spec: dict) -> list:
 
 def rotation_graph(spec: dict) -> str:
     """The filter_complex for `spec` (rotation_layers()): each page held for PAGE_FRAMES and the
-    pages joined in order, then one drift and one shimmer over the whole loop, so the motion runs
+    pages joined in order, then one shimmer over the whole loop, so it runs
     on across a page turn and the loop's seam is the clip's own. A field event's page has the
     moving flag over it while it is up."""
     pages = len(spec['bases'])
@@ -805,8 +757,6 @@ def rotation_graph(spec: dict) -> str:
                      f"y=0:eval=frame:enable='{on}'[b1]")
         cur, n = 'b1', n + 1
     parts.append(_still_input(n, 'yuva420p') + '[sw]')
-    parts.append(f"[{cur}]crop=w={W}:h={H}:x='{drift_expr(0, spec['drift_period'])}':"
-                 f"y='{drift_expr(1, spec['drift_period'])}':exact=1[d]")
-    parts.append(f"[d][sw]overlay=x='{sweep_expr(spec['sweep_left'], spec['shimmer_period'])}':y=0:"
+    parts.append(f"[{cur}][sw]overlay=x='{sweep_expr(spec['sweep_left'], spec['shimmer_period'])}':y=0:"
                  f"eval=frame[v]")
     return ';\n'.join(parts)

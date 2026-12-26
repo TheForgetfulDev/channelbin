@@ -297,31 +297,16 @@ class LoopTests(unittest.TestCase):
         self.assertGreaterEqual(frames * draw.CRAWL_PX, width)
         self.assertLess(frames * draw.CRAWL_PX - width, draw.CRAWL_PX * draw.LOOP_UNIT)
 
-    def test_the_drift_returns_to_where_it_started(self):
-        def at(axis, n, period=912.0):
-            expr = draw.drift_expr(axis, period)
-            mem = {}
-
-            def st(i, v):
-                mem[i] = v
-                return v
-            env = {'n': n, 'mod': lambda a, b: a % b, 'floor': __import__('math').floor, 'eq': lambda a, b: a == b,
-                   'ld': lambda i: mem[i], 'st': st, 'if': None}
-            # ffmpeg's if(c,a,b) as a Python conditional; ';' sequences.
-            py = expr.replace('if(', 'iff(')
-            env['iff'] = lambda c, a, b: a if c else b
-            out = None
-            for part in py.split(';'):
-                out = eval(part, {}, env)  # noqa: S307 - our own expression
-            return out
-        self.assertEqual((at(0, 0), at(1, 0)), (draw.MX, draw.MY))
-        self.assertEqual((at(0, 912), at(1, 912)), (draw.MX, draw.MY))
-        moved = {(at(0, n), at(1, n)) for n in range(0, 912, 19)}
-        xs = {x for x, _ in moved}
-        self.assertLessEqual(max(xs), draw.MX + 14)
-        self.assertGreaterEqual(min(xs), draw.MX - 14)
-        self.assertGreater(len(moved), 10)
-        self.assertTrue(all(0 <= x <= 2 * draw.MX and 0 <= y <= 2 * draw.MY for x, y in moved))
+    def test_nothing_moves_the_picture(self):
+        """Issue 74: the whole picture drifted a few pixels and looked like a shaky camera. Only
+        the crawl is a moving crop, and it is of its own strip."""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        graph = draw.filtergraph(draw.layers(a_screen(), tmp))
+        self.assertNotIn('crop', graph)
+        self.assertIn('[b0][sw]overlay', graph)
+        graph = draw.rotation_graph(draw.rotation_layers((a_screen(),), tmp))
+        self.assertNotIn('crop', graph)
 
 
 class ClipKeyTests(unittest.TestCase):

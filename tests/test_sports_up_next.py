@@ -27,14 +27,14 @@ from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import ensure_login
-from tests.support.seed import make_account, make_channel  # noqa: E402
+from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 import app.sports_screen as ss  # noqa: E402
 import app.sports_screen_draw as draw  # noqa: E402
 from app import db, sports_feed, sports_up_next as un  # noqa: E402
-from app.database import (OutputFeedPlay, SportsEvent, SportsFollow, SportsLeague, SportsMatch,  # noqa: E402
+from app.database import (OutputFeedPlay, ProviderChannel, SportsEvent, SportsFollow, SportsLeague, SportsMatch,  # noqa: E402
                           SportsTeam, SportsUpNextChannel)
 
 #: The guide the output sends with xmltv_days unset (output_feed.guide_horizon()).
@@ -294,6 +294,68 @@ class PagesTests(_Leagues, unittest.TestCase):
         hero = self.rotation(self.nhl.id).pages[0].game
         self.assertEqual((hero.where, hero.where_short),
                          ('On NHL 01: Gulls @ Bears 7:00 PM ET', 'NHL 01: Gulls @ Bears 7:00 PM ET'))
+
+    def where(self, event):
+        hero = self.rotation(event.league_id).pages[0].game
+        return hero.where, hero.where_short
+
+    def stream(self, ch, **facts):
+        ProviderChannel.query.filter_by(id=_pc_of(ch)).update(facts)
+        db.session.commit()
+
+    def test_a_channel_whose_name_says_nothing_is_on_is_never_named_or_counted(self):
+        """dev/docs/BUGS.md 2026-12-25: the guide of `- NO EVENT STREAMING - | ... NBA PASS PPV 1`
+        already listed the game, and "-" sorts ahead of every other name."""
+        ev = self.game(self.nhl, 3, 1)
+        self.listed(ev, '- NO EVENT STREAMING - | 8K EXCLUSIVE | US: NBA PASS PPV 1')
+        self.listed(ev, 'TSN 4')
+        self.assertEqual(self.where(ev), ('On TSN 4', 'TSN 4'))
+
+    def test_only_channels_that_say_nothing_is_on_names_none_of_them(self):
+        ev = self.game(self.nhl, 3, 1)
+        self.listed(ev, '- NO EVENT STREAMING - | PPV 1')
+        self.listed(ev, 'US | No Game Today')
+        self.assertEqual(self.where(ev), ('Listed on 2 channels', 'On 2 channels'))
+
+    def test_the_channel_named_is_on_the_output_then_the_healthiest(self):
+        ev = self.game(self.nhl, 3, 1)
+        self.listed(ev, 'A Untested')
+        self.stream(self.listed(ev, 'B Healthy'), health_score=95.0)
+        self.assertEqual(self.where(ev)[1], 'B Healthy +1')
+        self.stream(self.listed(ev, 'C Mine'), health_score=40.0, in_guide=True, on_output=True)
+        self.assertEqual(self.where(ev)[1], 'C Mine +2')
+
+    def test_a_stream_on_several_accounts_is_one_channel(self):
+        ev = self.game(self.nhl, 3, 1)
+        ch = self.listed(ev, 'TSN 4')
+        for n in range(3):
+            copy = make_channel(make_account(f'Copy {n}', max_connections=1), name='TSN 4')
+            copy.provider_channel_id = ch.provider_channel_id
+        db.session.commit()
+        self.assertEqual(self.where(ev), ('On TSN 4', 'TSN 4'))
+
+    def test_one_accounts_stale_name_does_not_drop_a_stream_another_names(self):
+        ev = self.game(self.nhl, 3, 1)
+        ch = self.listed(ev, '- NO EVENT STREAMING - | PPV 1')
+        copy = make_channel(make_account('Copy', max_connections=1), name='PPV 1 | Gulls at Bears')
+        copy.provider_channel_id = _pc_of(ch)
+        db.session.commit()
+        self.assertEqual(self.where(ev), ('On PPV 1 | Gulls at Bears', 'PPV 1 | Gulls at Bears'))
+
+    def test_a_channel_is_named_as_the_player_lists_it(self):
+        ev = self.game(self.nhl, 3, 1)
+        self.stream(self.listed(ev, 'A Healthy'), health_score=100.0)
+        two = [self.listed(ev, f'US: ESPN {n}') for n in range(2)]
+        group = make_group(name='My ESPN', members=two)
+        group.on_output = True
+        db.session.commit()
+        self.assertEqual(self.where(ev)[1], 'My ESPN +1')
+        self.stream(self.listed(ev, 'raw name'), name='Lineup name', in_guide=True, on_output=True, health_score=99.0)
+        self.assertEqual(self.where(ev)[1], 'Lineup name +2')
+
+    def test_a_count_too_big_to_help_is_many_more(self):
+        self.assertEqual(un._on('ABC', un.MANY_MORE), (f'On ABC and {un.MANY_MORE} more channels', f'ABC +{un.MANY_MORE}'))
+        self.assertEqual(un._on('ABC', un.MANY_MORE + 1), ('On ABC and many more', 'ABC + more'))
 
     def test_the_pages_are_a_fixed_number_of_queries_whatever_is_drawn(self):
         from sqlalchemy import event
