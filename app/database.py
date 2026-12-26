@@ -5202,6 +5202,9 @@ class OutputCategory(db.Model):
     # is `hidden`.
     tv_hide_quiet   = db.Column(db.Boolean)
     tv_hours_before = db.Column(db.Integer)
+    # Whether ChannelBin TV lists its sports channels by when their games start. Read only through
+    # output_arrangement.tv_sorting(), which leaves out a category sports channels do not arrive in.
+    tv_sort_events  = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
 
 
 class OutputItem(db.Model):

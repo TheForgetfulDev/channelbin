@@ -40,7 +40,7 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
 
 ```json
 {"version": "9f2c41d0a7b3e855", "changed": true, "guide_version": "1798119433",
- "categories": [{"id": 4, "name": "Sports", "hides": null, "channels": [
+ "categories": [{"id": 4, "name": "Sports", "hides": null, "sort": null, "channels": [
      {"feed_id": 140002, "name": "ESPN", "number": 12, "kind": "channel", "logo": "/api/player/v1/logo/31"}]}],
  "on": {"140002": {"now": {"start": "...", "stop": "...", "title": "...", "sub_title": "", "description": "", "category": ""},
                    "next": null}},
@@ -50,6 +50,7 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
 ```
 
 - `hides` on a category is `{"hours_before": 2}` when its channels with nothing on are to be hidden, else `null`. The channels stay in the list, with their numbers: hiding them is the TV's to do, by `shown` below. `hides` in `hello`'s `capabilities` says a server has it.
+- `sort` on a category is `"event_start"` when its sports channels are to be listed by when their games start, else `null`. Leave a category with a value you do not know as it came. The channels are sent in the order every player gets, with their numbers: sorting them is the TV's to do, as below. `event_sort` in `hello`'s `capabilities` says a server has it.
 - `kind` is `channel`, `merged`, `sports`, `up_next` or `pip`.
 - `logo` is a path on this server, or `""`. Fetch it with the token.
 - When `have` is still the version, `changed` is `false` and `categories` is left out. `on` and `events` are always sent.
@@ -72,6 +73,16 @@ In a category that `hides`, each channel that can be hidden also has:
 - `over`: an event whose listed end has passed and that may still be on, with `until` for how long to say so, else `null`.
 
 A channel someone is watching stays up, on this TV or any other player: one of its times runs from a few minutes before now to at least half an hour after. Ask again a minute before an `until` passes, so that a channel being watched does not go.
+
+In a category whose `sort` is `event_start`, list the channels in this order. Those that tie stay in the order they were sent.
+
+1. `up_next` channels.
+2. `sports` channels with an event on now, earliest `start` first. A `sports` channel here has `over` whether or not the category hides, and an event in `over` counts as on, from its own `start`, up to its `until`.
+3. `sports` channels with an event coming, earliest `start` first.
+4. The other `sports` channels.
+5. Everything else, whatever its `events` say.
+
+Sort when the category is opened, and keep that order while someone is in it.
 
 - `guide` is `false` when the channel has no guide or its guide has run out.
 - An event's `from` is `guide`, or `name` when only the channel's name gives it.

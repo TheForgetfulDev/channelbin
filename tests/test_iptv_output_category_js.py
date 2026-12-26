@@ -172,6 +172,8 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['tv_posts'], [self.post(url, {'hide': True}), self.post(url, {'hours': 3})])
         self.assertIn('from 0 to 48', self.obs['tv_bad_hours'])
         self.assertEqual(self.obs['tv_focus'], 'ct-tv-hide', 'a keyboard stays on the switch it used')
+        self.assertEqual(self.obs['tv_sort_posts'], [self.post(url, {'sort': True})])
+        self.assertEqual(self.obs['tv_sort_toast'], 'ChannelBin TV sorts the sports channels in NHL by event start.')
 
     def test_a_phone_gets_the_rows_as_cards(self):
         """design/standard.md 4.10: the table's own rows are the cards: the name with one line

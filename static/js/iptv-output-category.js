@@ -708,6 +708,9 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
         : `ChannelBin TV shows every channel in ${d.name}.`));
     } else if (t.id === 'ct-tv-hours') {
       setTvHours(t);
+    } else if (t.id === 'ct-tv-sort') {
+      setTv({ sort: t.checked }, (d) => (d.sort ? `ChannelBin TV sorts the sports channels in ${d.name} by event start.`
+        : `ChannelBin TV lists ${d.name} in the order players get it.`));
     }
   });
   // A row's menu and the category's own are the bottom sheet on a phone (design/standard.md

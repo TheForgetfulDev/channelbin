@@ -6648,6 +6648,16 @@ def _m213_tv_hides_quiet(conn, cur):
     conn.commit()
 
 
+def _m214_tv_sorts_events(conn, cur):
+    """output_categories.tv_sort_events: whether ChannelBin TV lists a league category's sports
+    channels by when their games start (output_arrangement.tv_sorting()). Off for every category.
+    Re-runnable: the ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_categories)').fetchall()}
+    if have and 'tv_sort_events' not in have:
+        cur.execute('ALTER TABLE output_categories ADD COLUMN tv_sort_events BOOLEAN NOT NULL DEFAULT 0')
+    conn.commit()
+
+
 def _m212_event_channels_on(conn, cur):
     """No schema. "Use PPV, event and team channels" is off by default, and an install that used
     them before the switch existed keeps using them: only a database that is upgraded runs this,
@@ -7747,6 +7757,8 @@ SCHEMA_MIGRATIONS = [
           'existed', _m212_event_channels_on),
     (213, 'output_categories.tv_hide_quiet + tv_hours_before: ChannelBin TV hides the channels of a '
           'category that have nothing on', _m213_tv_hides_quiet),
+    (214, "output_categories.tv_sort_events: ChannelBin TV lists a league's sports channels by when "
+          'their games start', _m214_tv_sorts_events),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -149,6 +149,15 @@ const out = {};
   await tvHours('49');
   out.tv_bad_hours = toast();
   out.tv_posts = posts(mark);
+  /* Sort by event start is on a league's own category alone, so it is put on this one here. */
+  mark = requests.length;
+  const tvSort = Object.assign(d.createElement('input'), { type: 'checkbox', id: 'ct-tv-sort', checked: true });
+  d.getElementById('ct-tvcard').append(tvSort);
+  state.answer = { name: 'NHL', sort: true };
+  await change(tvSort);
+  state.answer = {};
+  out.tv_sort_toast = toast();
+  out.tv_sort_posts = posts(mark);
 
   /* Preview hands its button to the shared player; one that cannot play says why first. */
   mark = requests.length;

@@ -7,6 +7,7 @@ ChannelBin TV's event guide hides, sorts and names rows by.
   - ReadTests: the same through the database: which matches count, a sports channel, a merged one,
     and a fixed number of queries however many channels.
   - ApiTests: what GET /catalog sends.
+  - SortTests: which categories can sort by event start, and what a TV is told of them.
 """
 import json
 import unittest
@@ -18,7 +19,8 @@ from sqlalchemy import event as sa_event
 
 import app.output_feed as feed
 from app import channel_events as ce, db, output_arrangement as arr, player_api, sports_feed
-from app.database import OutputCategory, SportsEvent, SportsFeedChannel, SportsLeague
+from app.database import (OutputCategory, OutputItem, SportsEvent, SportsFeedChannel, SportsFollow, SportsLeague,
+                          SportsUpNextChannel)
 from tests.support import seed
 from tests.support.app import make_test_app
 from tests.support.player_api import PlayerCase
@@ -538,6 +540,107 @@ class ApiTests(PlayerCase):
     def test_hello_says_so(self):
         got = self.api('/hello').get_json()['capabilities']
         self.assertTrue({'channel_events', 'hides'} <= set(got))
+
+
+class SortTests(PlayerCase):
+    """Sort by event start (15.7): for the categories ChannelBin makes for its sports channels, alone."""
+    def setUp(self):
+        super().setUp()
+        self.now = datetime.utcnow().replace(microsecond=0)
+        self.league = SportsLeague(tsdb_id=4380, name='Pretend League', sport='Ice Hockey', feed_league_channels=True)
+        db.session.add(self.league)
+        db.session.flush()
+        db.session.add_all([SportsFollow(league_id=self.league.id, team_tsdb_id=0),
+                            SportsUpNextChannel(league_id=self.league.id, enabled=True),
+                            SportsFeedChannel(league_id=self.league.id, team_tsdb_id=0, number=1),
+                            SportsFeedChannel(league_id=self.league.id, team_tsdb_id=0, number=2)])
+        db.session.commit()
+        arr.reconcile()
+        feed.forget_answers()
+        self.own = OutputCategory.query.filter_by(source_name='Pretend League').one().id
+        self.provider = OutputItem.query.filter_by(item_id=feed.feed_id_of(self.alpha)).one().category_id
+
+    def ask(self, cat, body, code=200):
+        got = self.client.post(f'/api/iptv-output/arrange/categories/{cat}/channelbin-tv', json=body)
+        self.assertEqual(got.status_code, code, got.get_json())
+        return got.get_json()
+
+    def tv(self):
+        got = self.api('/catalog').get_json()
+        return got, {c['id']: c for c in got['categories']}
+
+    def game(self, start, number=1):
+        event = SportsEvent(tsdb_id=9000 + number, league_id=self.league.id, feed_number=number, name='Bears vs Gulls',
+                            home_team_id=1, away_team_id=2, home_name='Bears', away_name='Gulls', start_at=start)
+        db.session.add(event)
+        db.session.commit()
+        feed.forget_answers()
+
+    def test_a_leagues_own_category_and_no_other(self):
+        made = arr.make_category('My channels')['id']
+        self.assertEqual(arr.tv_sortable(), {self.own})
+        for cat in (self.provider, made):
+            self.assertIn("league's own category", self.ask(cat, {'sort': True}, 400)['error'])
+        self.ask(self.own, {'sort': 1}, 400)
+        self.ask(self.own, {'sort': True, 'login': self.login.id}, 409)
+        # A sports channel moved into the owner's category does not make that one ChannelBin's.
+        item = OutputItem.query.filter_by(item_kind='league', item_id=self.league.id).one()
+        arr.move_item(item.id, made, arr.PLACE_BOTTOM)
+        self.assertEqual(arr.tv_sortable(), {self.own})
+
+    def test_not_a_providers_category_of_the_leagues_name_nor_the_owners_that_became_its_home(self):
+        cat = db.session.get(OutputCategory, self.own)
+        cat.item_sort = 'provider'      # what one a provider sent first is made with
+        db.session.commit()
+        self.assertEqual(arr.tv_sortable(), set())
+        cat.item_sort = None
+        made = arr.make_category('My channels')['id']
+        for item in OutputItem.query.filter_by(home_category_id=self.own):
+            item.category_id = item.home_category_id = made
+        db.session.commit()
+        self.assertEqual(arr.tv_sortable(), set())
+
+    def test_a_providers_category_is_made_with_a_sort_of_its_own(self):
+        """What tv_sortable() tells the two apart by, as reconcile() makes them."""
+        self.assertIsNone(db.session.get(OutputCategory, self.own).item_sort)
+        self.assertIsNotNone(db.session.get(OutputCategory, self.provider).item_sort)
+
+    def test_the_tv_is_told_and_the_order_and_numbers_stay(self):
+        before, cats = self.tv()
+        self.assertEqual({c['sort'] for c in cats.values()}, {None})
+        self.assertTrue(self.ask(self.own, {'sort': True})['sort'])
+        after, sorted_cats = self.tv()
+        self.assertEqual({i for i, c in sorted_cats.items() if c['sort'] == 'event_start'}, {self.own})
+        self.assertNotEqual(after['version'], before['version'], 'an open TV is told')
+        self.assertEqual([c['channels'] for c in cats.values()], [c['channels'] for c in sorted_cats.values()])
+        self.assertIsNone(sorted_cats[self.own]['hides'], 'the other settings stay as they were')
+        self.assertFalse(self.ask(self.own, {'sort': False})['sort'])
+        self.assertEqual(self.tv()[1], cats)
+
+    def test_one_stored_on_a_category_that_can_not_have_it_is_not_read(self):
+        db.session.get(OutputCategory, self.provider).tv_sort_events = True
+        db.session.commit()
+        self.assertEqual(arr.tv_sorting(), set())
+
+    def test_a_sports_channel_says_what_is_just_over_and_no_other_does(self):
+        start = self.now - sports_feed.MATCHUP_LENGTH - timedelta(minutes=20)
+        self.game(start)
+        self.game(self.now + timedelta(hours=2), number=2)
+        cat = self.tv()[1][self.own]
+        numbered = [str(c['feed_id']) for c in cat['channels'] if c['kind'] == 'sports']
+        self.assertEqual(len(numbered), 2)
+        self.assertFalse(any('over' in one for one in self.tv()[0]['events'].values()))
+        self.ask(self.own, {'sort': True})
+        events = self.tv()[0]['events']
+        self.assertEqual({f for f, one in events.items() if 'over' in one}, set(numbered))
+        over = events[numbered[0]]['over']
+        self.assertEqual(over['start'], start.isoformat() + 'Z')
+        self.assertGreater(over['until'], self.now.isoformat())
+        self.assertIsNone(events[numbered[1]]['over'])
+        self.assertNotIn('shown', events[numbered[0]], 'nothing is hidden by a sort')
+
+    def test_hello_says_so(self):
+        self.assertIn('event_sort', self.api('/hello').get_json()['capabilities'])
 
 
 if __name__ == '__main__':

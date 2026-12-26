@@ -426,22 +426,25 @@ def arrange_category_hidden(category_id):
 
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/channelbin-tv', methods=['POST'])
 def arrange_category_tv(category_id):
-    """What ChannelBin TV does with the category's channels that have nothing on
-    (output_arrangement.set_tv()): `hide`, `hours`, or both. Everyone's alone."""
+    """What ChannelBin TV does with the category (output_arrangement.set_tv()): any of `hide` and
+    `hours`, for its channels with nothing on, and `sort`, by event start. Everyone's alone."""
     from ..output_arrangement import set_tv
     data = request.get_json(silent=True) or {}
     bad = _everyone_only(data)
     if bad:
         return bad
-    hide, hours = data.get('hide'), data.get('hours')
-    if hide is None and hours is None:
-        return jsonify({'error': 'Say whether to hide them, or how many hours before an event'}), 400
+    hide, hours, sort = data.get('hide'), data.get('hours'), data.get('sort')
+    if hide is None and hours is None and sort is None:
+        return jsonify({'error': 'Say whether to hide them, how many hours before an event, or whether to sort them'}), 400
+    if sort is not None and not isinstance(sort, bool):
+        return jsonify({'error': 'Say whether to sort them'}), 400
     if hide is not None and not isinstance(hide, bool):
         return jsonify({'error': 'Say whether to hide them'}), 400
     if hours is not None and not is_whole(hours):
         return jsonify({'error': 'The hours before an event must be a whole number'}), 400
-    return _arranged(set_tv, category_id, hide, hours,
-                     what='ChannelBin TV hides channels with nothing on in "{name}": {hide}, {hours} h before an event')
+    return _arranged(set_tv, category_id, hide, hours, sort,
+                     what='ChannelBin TV in "{name}": hides channels with nothing on: {hide}, {hours} h before an '
+                          'event; sorts by event start: {sort}')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/logins/<int:login_id>/back', methods=['POST'])

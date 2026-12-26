@@ -52,7 +52,7 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages', 'reopen', 'channel_events', 'coming', 'hides')
+                'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -124,6 +124,9 @@ _KIND_NAMES = {
 }
 
 ROUTE_PREFIX = '/api/player/v1'
+
+#: A category's `sort` in the catalog: its sports channels are listed by when their games start.
+SORT_EVENT_START = 'event_start'
 
 
 def player_config(cfg=None) -> dict:
@@ -641,14 +644,15 @@ def _catalog_built(cfg, login) -> dict:
     """The login's channel list and its version: the output's own catalog, arranged and
     numbered as an IPTV player on this login gets it. The version is a hash of everything in
     it, so it moves when and only when the list a TV would draw does."""
-    from .output_arrangement import tv_hiding
+    from .output_arrangement import tv_hiding, tv_sorting
     rows = output_feed.catalog(cfg, login=login)
-    hiding = tv_hiding()
+    hiding, sorting = tv_hiding(), tv_sorting()
     by_category: dict = {}
     for cid, name in output_feed.categories(rows):
         hours = hiding.get(int(cid))
         by_category[cid] = {'id': int(cid), 'name': name, 'channels': [],
-                            'hides': {'hours_before': hours} if hours is not None else None}
+                            'hides': {'hours_before': hours} if hours is not None else None,
+                            'sort': SORT_EVENT_START if int(cid) in sorting else None}
     for row in rows:
         by_category[str(row.category_id)]['channels'].append({
             'feed_id': row.feed_id, 'name': row.sent_name, 'number': row.num,
@@ -713,11 +717,12 @@ def _event_view(event) -> dict:
 
 def _channel_events_built(cfg, login, now: datetime) -> list:
     from .channel_events import events_on
-    from .output_arrangement import tv_hiding
+    from .output_arrangement import tv_hiding, tv_sorting
     rows = output_feed.catalog(cfg, login=login)
-    hiding = tv_hiding()
+    hiding, sorting = tv_hiding(), tv_sorting()
     found = events_on(rows, cfg, login.accounts, now)
     return [(row.feed_id, found[row.feed_id], hiding.get(row.category_id),
+             row.kind == output_feed.KIND_SPORTS and row.category_id in sorting,
              {'state': found[row.feed_id].state, 'guide': found[row.feed_id].guide,
               'events': [_event_view(e) for e in found[row.feed_id].events if e.stop is None or e.stop > now]})
             for row in rows]
@@ -734,19 +739,21 @@ def channel_events(cfg, login, now: Optional[datetime] = None) -> dict:
     the catalog, and never part of its version, which would then move with every event.
 
     In a category that hides its channels with nothing on, each channel that can be hidden also has
-    `shown`, the times it is up, and `over`, an event just over that may be running long. Those two
-    are worked out at each ask, since who is watching what is not kept."""
+    `shown`, the times it is up, and `over`, an event just over that may be running long. A sports
+    channel in a category sorted by event start has `over` too, which keeps its place there. Those
+    two are worked out at each ask, since who is watching what is not kept."""
     from .channel_events import WATCHED_FOR, GRACE, last_over, shown_times
     from .tz_utils import get_display_tz
     now = now or datetime.utcnow()
     kept = output_feed.kept_answer(('player-events',) + output_feed.login_key(login),
                                    lambda: _channel_events_built(cfg, login, now))
     watched, tz, out = watched_feeds(), get_display_tz(), {}
-    for feed_id, one, hours, view in kept:
+    for feed_id, one, hours, sorts, view in kept:
         times = shown_times(one, hours, now, tz, feed_id in watched) if hours is not None else None
         if times is not None:
-            view = {**view, 'shown': [{'from': utc_text(start), 'until': utc_text(until)} for start, until in times],
-                    'over': None}
+            view = {**view, 'shown': [{'from': utc_text(start), 'until': utc_text(until)} for start, until in times]}
+        if times is not None or sorts:
+            view = {**view, 'over': None}
             # Asked again here: one can end in the minute the rest is kept for.
             over = last_over([*one.events, *([one.over] if one.over is not None else [])], now)
             until = over.stop + GRACE if over is not None else now
