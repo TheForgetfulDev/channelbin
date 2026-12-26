@@ -9,6 +9,7 @@ from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, url_for, abort
 from sqlalchemy.orm import selectinload
 
+from ..json_numbers import is_whole, whole_number
 from .. import (db, health_bands, channel_hiding, check_line, duplicate_streams, channel_collections, history_filter,
                 output_feed, pip_channels)
 from ..database import (
@@ -74,7 +75,6 @@ from .channel_tests import (
     tally_tests, _recur_label, _fmt_et,
     ANY_JOB,
 )
-from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -1772,7 +1772,7 @@ def build_group_detail_context(group, job):
     per_page = request.args.get('timeline_per_page', '25')
     if per_page not in CHANNEL_HEALTH_PAGE_SIZES:
         per_page = '25'
-    page = request.args.get('timeline_page', 1, type=int)
+    page = request.args.get('timeline_page', 1, type=whole_number)
 
     def page_url(**args):
         """This page's own address, for the timeline's chips and pages."""
@@ -2473,7 +2473,7 @@ def _row_id(value):
     if isinstance(value, bool) or not isinstance(value, (int, str)):
         return None
     try:
-        return int(value)
+        return whole_number(value)
     except ValueError:
         return None
 
@@ -2824,7 +2824,7 @@ def set_group_format(group_id):
         if not _RESOLUTION_RE.match(resolution):
             return jsonify({'error': 'Resolution must look like "1920x1080".'}), 400
         try:
-            fps = int(data.get('fps'))
+            fps = whole_number(data.get('fps'))
         except (TypeError, ValueError):
             return jsonify({'error': 'Frame rate must be a whole number.'}), 400
         if fps <= 0:
@@ -2956,7 +2956,7 @@ def promote_group(group_id):
         if not _RESOLUTION_RE.match(resolution):
             return jsonify({'error': 'Pick a format to pin, like "1920x1080".'}), 400
         try:
-            fps = int(data.get('fps'))
+            fps = whole_number(data.get('fps'))
         except (TypeError, ValueError):
             return jsonify({'error': 'Frame rate must be a whole number.'}), 400
         if fps <= 0:
@@ -3551,8 +3551,8 @@ def group_record_context(group_id):
 def suggest():
     """Candidates likely to be the same logical channel as the seed. Seed with
     ?channel_id=N, or ?group_id=N (union of suggestions across all members)."""
-    channel_id = request.args.get('channel_id', type=int)
-    group_id = request.args.get('group_id', type=int)
+    channel_id = request.args.get('channel_id', type=whole_number)
+    group_id = request.args.get('group_id', type=whole_number)
 
     group = None
     if channel_id:

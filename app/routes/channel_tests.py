@@ -7,6 +7,7 @@ from flask import (
     send_from_directory, current_app, make_response, url_for,
 )
 
+from ..json_numbers import whole_number, whole_number_or_none
 from .. import db
 from ..fmt_utils import iso_or_none
 from ..database import (
@@ -489,7 +490,7 @@ def channel_measured_formats():
     ids = []
     for part in raw:
         part = part.strip()
-        if part.isdecimal():
+        if part.isdecimal() and whole_number_or_none(part) is not None:
             ids.append(int(part))
     # The id list arrives from the client, so it is bounded here the same way the delete
     # scopes are - this is one modal's selection, not a sweep.
@@ -623,7 +624,7 @@ def _parse_schedule(data):
 
     if recurring:
         try:
-            recur_day = int(data.get('recur_day'))
+            recur_day = whole_number(data.get('recur_day'))
             if recur_day not in range(0, 8):
                 raise ValueError
             if not use_window:
@@ -806,7 +807,9 @@ def create_on_demand_job():
     channel_ids = data.get('channel_ids') or []
     action = data.get('action', 'start')   # 'start' | 'schedule' | 'queue'
     profile_id_raw = data.get('profile_id')
-    profile_id = int(profile_id_raw) if profile_id_raw not in (None, '') else None
+    profile_id = whole_number_or_none(profile_id_raw) if profile_id_raw not in (None, '') else None
+    if profile_id is None and profile_id_raw not in (None, ''):
+        return jsonify({'error': 'profile_id must be a health check profile id'}), 400
     if profile_id is not None and db.session.get(HealthCheckProfile, profile_id) is None:
         profile_id = None
 
@@ -1104,7 +1107,9 @@ def update_on_demand_job_profile(job_id):
     if job is None:
         return jsonify({'error': 'Job not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('profile_id')
-    profile_id = int(raw) if raw not in (None, '') else None
+    profile_id = whole_number_or_none(raw) if raw not in (None, '') else None
+    if profile_id is None and raw not in (None, ''):
+        return jsonify({'error': 'profile_id must be a health check profile id'}), 400
     if profile_id is not None and db.session.get(HealthCheckProfile, profile_id) is None:
         return jsonify({'error': 'Profile not found'}), 404
     job.profile_id = profile_id
@@ -1388,7 +1393,7 @@ def test_selected_on_demand_job(job_id):
     if not isinstance(requested, list) or not requested:
         return jsonify({'error': 'No channels selected'}), 400
     try:
-        requested_ids = {int(c) for c in requested}
+        requested_ids = {whole_number(c) for c in requested}
     except (ValueError, TypeError):
         return jsonify({'error': 'Invalid channel_ids'}), 400
 

@@ -96,6 +96,8 @@ def _observe():
             'and_across': {**g, 'filters': [['prov', 'Northwind'], ['len', 'u30']]},
             'words': {**g, 'text': 'game'},
             'channel': {'page': 'channel', 'epg': one_epg, 'filters': [['len', 'o3']]},
+            'nothing': {**g, 'filters': [['rating', 'TV-14'], ['len', 'u30']]},
+            'channel_nothing': {'page': 'channel', 'epg': one_epg, 'filters': [['rating', 'TV-14']]},
         }
         with open(os.path.join(tmp, 'cases.json'), 'w', encoding='utf-8') as f:
             json.dump(cases, f)
@@ -177,6 +179,19 @@ class GuideFilterTests(unittest.TestCase):
         self.assertIn('Searching the 2 rows of your guide for "game".', line['text'])
         self.assertIn('grain=airings', line['href'])
         self.assertTrue(line['href'].endswith('q=game'))
+
+    def test_a_filter_that_matches_nothing_keeps_the_span_above_the_grid(self):
+        """dev/docs/BUGS.md 2026-12-26: the hidden grid measured zero wide and the readout
+        said one time twice, "4:00 PM - 4:00 PM". The TV Guide and a channel's What's on."""
+        shown = self.obs['none']['readout']
+        self.assertRegex(shown, r'^\S.* - \S')
+        for name in ('nothing', 'channel_nothing'):
+            case = self.obs[name]
+            self.assertTrue(case['empty_state'], name)
+            start, _, stop = case['readout'].partition(' - ')
+            self.assertTrue(start and stop, case['readout'])
+            self.assertNotEqual(start, stop, name)
+        self.assertEqual(self.obs['nothing']['readout'], shown)
 
     def test_a_channels_whats_on_offers_only_what_is_about_a_program(self):
         case = self.obs['channel']

@@ -26,7 +26,7 @@ const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 
 const JS = ['util.js', 'guide.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-function boot({ tz = null, profileChoices = null, editWindow = null } = {}) {
+function boot({ tz = null, profileChoices = null, editWindow = null, hangSave = false } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(`jsdomError: ${e.message}`));
@@ -35,8 +35,14 @@ function boot({ tz = null, profileChoices = null, editWindow = null } = {}) {
   const nameRequests = [];
   const editPosts = [];
   const editWindowRequests = [];
+  const savePosts = [];
   const fetchStub = (target, init) => {
     const href = String(target);
+    // A save that is still out: the record dialog's own POST never answers.
+    if (hangSave && init && init.method === 'POST' && !href.includes('/api/')) {
+      savePosts.push(href);
+      return new Promise(() => {});
+    }
     let payload = href.includes('/api/guide/epg') ? { channels: [] } : [];
     // The record modal's rename for a picked profile (dev/changelog/1161): answered with a
     // name that says which profile asked, so a stale or wrong answer is visible.
@@ -124,7 +130,7 @@ function boot({ tz = null, profileChoices = null, editWindow = null } = {}) {
   const change = (el, v) => { el.value = v; el.dispatchEvent(new window.Event('change', { bubbles: true })); };
 
   return {
-    window, document, errors, $, nameRequests, editPosts, editWindowRequests,
+    window, document, errors, $, nameRequests, editPosts, editWindowRequests, savePosts,
     typeName: (v) => type($('#modal-name'), v),
     nameValue: () => $('#modal-name').value,
     openModal: (prog, ch, opts) => window.openModal(prog, ch, opts),
@@ -577,6 +583,22 @@ await record('dialog_by_status', async () => {
     if (seen[status].active) c.window.eval('closeActiveRecModal && closeActiveRecModal()');
   }
   return { errors: c.errors, seen, statuses: Object.values(vocab) };
+});
+
+/* ── A Save while an earlier save is still out says so (dev/docs/BUGS.md 2026-12-26) ─ */
+await record('save_while_one_is_out', async () => {
+  const c = boot({ hangSave: true });
+  c.openModal(PROG, CH);
+  await settle(c.window);
+  c.submit();
+  await settle(c.window);
+  // The dialog is opened on another program while the first save has not answered.
+  c.openModal({ ...PROG, id: 502, title: 'Another Program', suggested_name: 'Another Program' }, CH);
+  await settle(c.window);
+  c.submit();
+  await settle(c.window);
+  return { errors: c.errors, posts: c.savePosts.length, second: c.errorText(),
+           shown: c.$('#modal-error').style.display !== 'none' };
 });
 
 console.log(JSON.stringify(out));

@@ -11,6 +11,7 @@ import os
 
 from flask import Blueprint, jsonify, request, send_file, url_for
 
+from ..json_numbers import whole_number
 from .. import preview
 
 log = logging.getLogger(__name__)
@@ -145,7 +146,7 @@ def preview_stop(session_id):
 
 @preview_bp.route('/api/preview/<session_id>/index.m3u8')
 def preview_playlist(session_id):
-    path = preview.touch_playlist(session_id, request.args.get('round', type=int))
+    path = preview.touch_playlist(session_id, request.args.get('round', type=whole_number))
     if path is None:
         return jsonify({'error': 'No such preview, or it has stopped'}), 404
     resp = send_file(path, mimetype=PLAYLIST_MIMETYPE, conditional=False)

@@ -42,6 +42,7 @@ from urllib.parse import urlencode
 
 from flask import Blueprint, jsonify, request
 
+from ..json_numbers import whole_number
 from .. import db, health_bands
 from ..channel_search import (DEFAULT_FIELDS, DEFAULT_PAGE_SIZE, DEFAULT_SORT,
                               PAGE_SIZE_OPTIONS, configured_page_size,
@@ -749,7 +750,7 @@ def airing_record_context_api(epg_id):
     # The explicit group, when the row that was clicked is a group's row. Validated against
     # the memberships already fetched above, so a hand-typed id cannot point a recording at a
     # group the showing has nothing to do with.
-    asked_group = request.args.get('group', type=int)
+    asked_group = request.args.get('group', type=whole_number)
     chosen_group = None
     if asked_group is not None:
         chosen_group = next((g for g in groups if g.id == asked_group), None)

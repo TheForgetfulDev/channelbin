@@ -2835,5 +2835,46 @@ class UncarriedRowTests(_PageJs, unittest.TestCase):
             self.assertNotIn('is-removed', self.obs[form]['classes'].split(), form)
 
 
+class CollectionDialogsTests(_PageJs, unittest.TestCase):
+    """Search's Make a channel collection and Add to a channel collection dialogs, and their
+    "Also put it on the IPTV output" box (dev/changelog/2262): what each posts and says. The
+    routes behind them are tests/test_channel_collections.py::OnTheOutputTests."""
+
+    SCENARIO = 'collection_dialogs'
+    ALSO = 'Also put it on the IPTV output, as a category that takes its name'
+
+    def test_make_with_no_name_posts_nothing_and_asks_for_one(self):
+        self.assertEqual(self.obs['make_empty_name'], {'posts': 0, 'toasts': ['Type a name.']})
+
+    def test_make_posts_the_search_and_leaves_the_output_alone_unless_ticked(self):
+        plain = self.obs['make_plain']
+        self.assertTrue(plain['shown'])
+        self.assertEqual(plain['label'], self.ALSO)
+        self.assertEqual(plain['posts'], 1)
+        self.assertEqual((plain['body']['name'], plain['body']['on_output']), ('Racing', False))
+        self.assertIsInstance(plain['body']['search'], str)
+        self.assertEqual(plain['said']['message'], 'Racing was made with 3 channels.')
+
+    def test_make_with_the_box_ticked_asks_for_the_output_and_says_the_category(self):
+        on = self.obs['make_on_output']
+        self.assertEqual(on['posts'], 1)
+        self.assertIs(on['body']['on_output'], True)
+        self.assertEqual(on['said']['message'],
+                         'Racing was made with 3 channels. It is on the IPTV output as the category Racing.')
+
+    def test_add_offers_the_collections_there_are_and_posts_the_ticked_channel(self):
+        add = self.obs['add']
+        self.assertTrue(add['shown'])
+        self.assertEqual(add['title'], 'Add 1 channel to a channel collection')
+        self.assertEqual(add['offers'], ['Films (2 channels)'])
+        self.assertEqual(add['label'], self.ALSO)
+        self.assertEqual(add['posts'], 1)
+        self.assertEqual(add['body'], {'name': 'Picked', 'channel_ids': [add['ticked_id']], 'on_output': True})
+        self.assertEqual(len(add['toasts']), 1)
+        self.assertIn('1 channel was added to Picked, a new channel collection with a health check of its own.',
+                      add['toasts'][0])
+        self.assertIn('It is on the IPTV output as the category Picked.', add['toasts'][0])
+
+
 if __name__ == '__main__':
     unittest.main()

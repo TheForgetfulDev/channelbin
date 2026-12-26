@@ -14,10 +14,10 @@ from app.database import (RECORDING_CREATED, REC_STATUS_COMPLETED, REC_STATUS_CO
                           REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, RECORDING_SOURCE_TV,
                           OutputFeedLogin, PlayerDevice, Recording, RecordingEvent)
 from tests.support.seed import make_epg_entry, make_recording
-from tests.test_player_api import _PlayerCase
+from tests.support.player_api import PlayerCase
 
 
-class _Case(_PlayerCase):
+class _Case(PlayerCase):
     def setUp(self):
         super().setUp()
         preview.reset_for_tests()

@@ -1439,6 +1439,7 @@ let labelDebounce = null;
 
 // Live output: the day and time range currently on screen, read from scroll position. It is
 // never replaced by an input - clicking it opens the day picker below instead.
+let readoutView = null;   // the grid's scroll position and width when it was last on screen
 function updateReadout() {
   const dayEl = document.getElementById('guide-readout-day');
   const timeEl = document.getElementById('guide-readout-time');
@@ -1454,8 +1455,12 @@ function updateReadout() {
   }
 
   const area = document.getElementById('guide-program-area');
-  const scrollLeft = area ? area.scrollLeft : 0;
-  const viewWidth = area ? area.clientWidth : 0;
+  // While a filter that matches nothing hides the grid (showEmptyState) the area measures
+  // zero wide, which would read as one time twice. The span last seen stands until the grid
+  // is back.
+  if (area && area.clientWidth > 0) readoutView = { scrollLeft: area.scrollLeft, viewWidth: area.clientWidth };
+  if (!readoutView) return;
+  const { scrollLeft, viewWidth } = readoutView;
   const visStart = new Date(windowStart.getTime() + (scrollLeft / PIXELS_PER_MINUTE) * 60000);
   const visEnd = new Date(visStart.getTime() + (viewWidth / PIXELS_PER_MINUTE) * 60000);
 
@@ -3777,13 +3782,18 @@ document.addEventListener('DOMContentLoaded', function () {
   // new recording's detail page (the page's own recording was just deleted server-side).
   document.getElementById('modal-form').addEventListener('submit', async function(e) {
     e.preventDefault();
+    // One request per click: a second submit while the first is out would schedule twice.
+    // Said in the dialog, which may be one opened on another program since: a Save that did
+    // nothing and said nothing reads as saved.
+    if (_modalSubmitting) {
+      showModalError('An earlier save has not finished yet. Try again in a moment.');
+      return;
+    }
     document.getElementById('modal-error').style.display = 'none';
     const data = new URLSearchParams(new FormData(this));
     // Which page the dialog was opened on, for the new recording's creation event. The
     // server reads it against its own list and never trusts it for anything else.
     data.set('source', GUIDE_CONFIG.recordSource || '');
-    // One request per click: a second submit while the first is out would schedule twice.
-    if (_modalSubmitting) return;
     _modalSubmitting = true;
     try {
       await submitModalForm(this, data);

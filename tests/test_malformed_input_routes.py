@@ -398,5 +398,117 @@ class Scan20261224Tests(_ClientCase):
         self.assertEqual(check_skip.parse(check_skip.HOURS_MAX), (check_skip.HOURS_MAX, None))
 
 
+class QueryNumberTests(_ClientCase):
+    """A number in a query string, or digits sent as text in a body, past what SQLite stores is
+    read as no number at all: the route answers as it does for any other value that names
+    nothing, never a 500 from the bind (dev/docs/BUGS.md 2026-12-26, dev/changelog/2346)."""
+
+    LONG = '9' * 30
+
+    def setUp(self):
+        super().setUp()
+        from tests.support.seed import seed_all
+        seed_all()
+        db.session.commit()
+
+    def test_the_reader_stops_at_what_sqlite_stores(self):
+        from app.json_numbers import MAX_MAGNITUDE, whole_number, whole_number_or_none
+        self.assertEqual(whole_number(str(MAX_MAGNITUDE)), MAX_MAGNITUDE)
+        self.assertEqual(whole_number(f'-{MAX_MAGNITUDE}'), -MAX_MAGNITUDE)
+        self.assertEqual(whole_number(' 12 '), 12)
+        for bad in (str(MAX_MAGNITUDE + 1), self.LONG, 'abc', '', None, True):
+            with self.assertRaises((ValueError, TypeError), msg=repr(bad)):
+                whole_number(bad)
+            self.assertIsNone(whole_number_or_none(bad), repr(bad))
+
+    def test_no_route_reads_a_query_number_with_a_bare_int(self):
+        """`request.args.get(name, type=int)` binds a number of any length. A new read takes
+        `type=whole_number` (app/json_numbers.py)."""
+        import glob
+        import os
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app')
+        files = glob.glob(os.path.join(root, '**', '*.py'), recursive=True)
+        self.assertGreater(len(files), 100)
+        offenders = []
+        for path in files:
+            with open(path, encoding='utf-8') as fh:
+                for n, line in enumerate(fh, 1):
+                    if 'type=int' in line and 'json_numbers' not in path:
+                        offenders.append(f'{os.path.relpath(path, root)}:{n}')
+        self.assertEqual(offenders, [])
+
+    def test_the_routes_that_bound_a_long_number_answer_without_a_500(self):
+        long = self.LONG
+        gets = (f'/channels?coll={long}', f'/channels?f.catchange={long}.added', f'/channels?outcat={long}',
+                f'/channels?f.event={long}', f'/channels?rule={long}',
+                f'/api/sports/leagues/1/auto-check?events={long}',
+                f'/api/account-blocks/options?recording_id={long}',
+                f'/api/providers/join-preview?account_ids={long}',
+                f'/api/channel-tests/formats?channel_ids={long}',
+                f'/api/channels/1/tests?after={long}',
+                f'/api/channels/1/epg-offset?source_id={long}',
+                f'/api/channels/1/epg-key/lookup?source_id={long}',
+                f'/api/channel-hide-rules?account_id={long}',
+                f'/api/channel-hide-rules/categories?account_id={long}',
+                f'/channels/missing-delete/preview?channel_ids={long}')
+        for path in gets:
+            res = self.client.get(path)
+            self.assertLess(res.status_code, 500, path)
+        posts = (('/api/sports/events/1/wrong', {'match_ids': [long]}),
+                 ('/api/sports/events/1/remove', {'channel_ids': [long]}),
+                 ('/channels/missing-delete', {'account_id': long}),
+                 ('/channels/missing-delete', {'channel_ids': [long]}),
+                 ('/channels/1/profile', {'profile_id': long}))
+        for path, body in posts:
+            res = self.client.post(path, json=body)
+            self.assertLess(res.status_code, 500, f'{path} {body}')
+
+    def test_the_record_dialogs_account_blocks_leave_out_a_long_id(self):
+        """A form read, which the whole-map sweep of GET routes cannot reach: the id went
+        into `set_recording_blocks()`'s query as it came."""
+        from werkzeug.datastructures import MultiDict
+        from app.routes.recordings import _parse_block_form
+        form = MultiDict([('block_accounts_loaded', '1'), ('block_account_ids', self.LONG),
+                          ('block_account_ids', '4'), ('block_slots_4', self.LONG),
+                          ('block_account_ids', '5'), ('block_slots_5', '2')])
+        self.assertEqual(_parse_block_form(form), {4: None, 5: 2})
+
+    def test_a_long_run_of_digits_typed_as_a_search_still_searches(self):
+        res = self.client.get(f'/api/channels/search?q={self.LONG}')
+        self.assertEqual(res.status_code, 200, res.get_json())
+
+    def test_every_page_and_read_takes_every_query_name_as_a_long_number(self):
+        """Whole url_map, every name any route reads from the query string sent at once as a
+        30-digit number. One request a route, so a name a route refuses first hides the ones
+        after it; the named cases above are the ones known to have reached a bind."""
+        import glob
+        import os
+        import re
+        from app import channel_search
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app')
+        names = set()
+        for path in glob.glob(os.path.join(root, '**', '*.py'), recursive=True):
+            with open(path, encoding='utf-8') as fh:
+                src = fh.read()
+            names |= set(re.findall(r"args\.get(?:list)?\(\s*'([\w.]+)'", src))
+        names |= {f'f.{d}' for d in channel_search.DIMENSIONS}
+        self.assertGreater(len(names), 60)
+        query = {name: self.LONG for name in names}
+        offenders, swept = [], 0
+        for rule in self.t.app.url_map.iter_rules():
+            if 'GET' not in (rule.methods or ()) or rule.endpoint in ('static', 'logs.logs_stream'):
+                continue
+            values = {a: (1 if type(c).__name__ in ('IntegerConverter', 'FloatConverter') else 'x')
+                      for a, c in rule._converters.items()}
+            path = rule.build(values, append_unknown=False)[1]
+            self.assertNotIn('<', path)
+            swept += 1
+            status = self.client.get(path, query_string=query).status_code
+            if status >= 500:
+                offenders.append(f'{path} -> {status}')
+        self.assertGreater(swept, 150, 'the sweep reached too few routes to prove anything')
+        self.assertEqual(offenders, [])
+
+
 if __name__ == '__main__':
     unittest.main()

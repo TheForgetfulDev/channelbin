@@ -40,6 +40,7 @@ import re
 
 from flask import Blueprint, Response, current_app, g, jsonify, request, send_file
 
+from ..json_numbers import whole_number
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
 from .. import player_messages, player_recordings, playback, preview
 from .. import proxy_trust
@@ -249,7 +250,7 @@ def guide():
     """Programs for the channels and hours a TV is about to draw: `feeds` (feed ids, commas
     between), `from` and `to` (UTC)."""
     try:
-        feed_ids = [int(x) for x in (request.args.get('feeds') or '').split(',') if x.strip()]
+        feed_ids = [whole_number(x) for x in (request.args.get('feeds') or '').split(',') if x.strip()]
     except ValueError:
         return jsonify({'error': '"feeds" must be feed ids with commas between them.'}), 400
     if not feed_ids or len(feed_ids) > player_api.GUIDE_MAX_FEEDS:

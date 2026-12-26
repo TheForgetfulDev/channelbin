@@ -9,6 +9,7 @@ import logging
 
 from flask import Blueprint, abort, jsonify, render_template, request, url_for
 
+from ..json_numbers import is_whole, whole_number
 from .. import auto_rules, auto_rules_view, db
 from ..fmt_utils import plural
 from ..database import (
@@ -16,7 +17,6 @@ from ..database import (
     RULE_MATCH_SKIPPED_LIMIT, RULE_MATCH_SKIPPED_REPEAT, RULE_MATCH_SKIPPED_REPLAY,
     RULE_MATCH_USER_MODIFIED, RecordingProfile,
 )
-from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ def rule_page(rule_id):
     (rule-detail.js). `tab` is one of the page's tabs, the first when absent or not one."""
     ctx = auto_rules_view.page_context(
         rule_id, hist=request.args.get('hist', 'all'),
-        shown=request.args.get('shown', auto_rules_view.HISTORY_PAGE, type=int))
+        shown=request.args.get('shown', auto_rules_view.HISTORY_PAGE, type=whole_number))
     if ctx is None:
         abort(404)
     tab = request.args.get('tab')

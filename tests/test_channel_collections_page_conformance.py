@@ -97,6 +97,50 @@ class ListPageTests(_Case):
             'Daily': {'asked': False, 'before': [{}], 'sent': [{}]},
             'Once': {'asked': True, 'before': [], 'sent': [{'keep_schedule': True}]}}})
 
+    def test_the_quick_chips_and_the_row_menu_ask_and_send_what_they_say(self):
+        """The list's script (static/js/channel-collections.js), which only a browser check
+        had driven (dev/changelog/2262, 2352): the quick chips, Put on and Take off the IPTV
+        output, and a delete that names the category it takes off the output."""
+        from app import dynamic_categories
+        cc.make_collection('Films', 'f.cat=Movies')
+        picks = cc.make_collection('Picks', None, self.ids[:1])
+        dynamic_categories.put_on_output(picks['id'])
+        if shutil.which('node') is None or not os.path.isdir(os.path.join(REPO, 'node_modules', 'jsdom')):
+            self.skipTest('node or jsdom not installed')
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as fh:
+                fh.write(self.page('/channel-collections'))
+            proc = subprocess.run([shutil.which('node'), os.path.join(REPO, 'tests/support/channel_collections_list.mjs'),
+                                   tmp, REPO, 'menu'], capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+        seen = json.loads(proc.stdout)
+        self.assertEqual(seen['errors'], [])
+        self.assertEqual(seen['quick'], {
+            'out': {'rows': ['Picks'], 'count': '1', 'pressed': ['out']},
+            'search': {'rows': ['Films'], 'count': '1', 'pressed': ['search']},
+            'all': {'rows': ['Films', 'Picks'], 'count': '2', 'pressed': ['all']}})
+        films, picks = seen['acts']['Films'], seen['acts']['Picks']
+        self.assertEqual((films['offered'], picks['offered']), (['on-output'], ['off-output']))
+        # Nothing is sent before the person answers.
+        for act in (films['output'], films['delete'], picks['output'], picks['delete']):
+            self.assertEqual(act['before_answer'], 0, act)
+        self.assertEqual(films['output']['title'], 'Put Films on the IPTV output')
+        self.assertIn('IPTV players get its channels as a category called Films', films['output']['text'])
+        self.assertEqual(films['output']['sent'],
+                         [{'url': '/api/channel-collections/ID/output', 'method': 'POST', 'body': {'on': True}}])
+        self.assertEqual(picks['output']['title'], 'Take Picks off the IPTV output')
+        self.assertIn('The category Picks is removed.', picks['output']['text'])
+        self.assertEqual(picks['output']['sent'],
+                         [{'url': '/api/channel-collections/ID/output', 'method': 'POST', 'body': {'on': False}}])
+        # A delete names the category that goes with it, and only then says the person was told.
+        self.assertNotIn('IPTV output', films['delete']['text'])
+        self.assertEqual(films['delete']['sent'],
+                         [{'url': '/api/channel-collections/ID', 'method': 'DELETE', 'body': {'off_output': False}}])
+        self.assertIn('It is on the IPTV output as the category Picks, which is taken off the output with it.',
+                      picks['delete']['text'])
+        self.assertEqual(picks['delete']['sent'],
+                         [{'url': '/api/channel-collections/ID', 'method': 'DELETE', 'body': {'off_output': True}}])
+
     def test_the_thing_is_called_a_channel_collection_everywhere_a_person_reads_it(self):
         cc.make_collection('Films', 'f.cat=Movies')
         text = re.sub(r'<script.*?</script>', '', self.page('/channel-collections'), flags=re.S)

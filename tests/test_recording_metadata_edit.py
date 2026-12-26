@@ -428,5 +428,41 @@ class ProgramCardTests(_Base):
         self.assertIn('Off via its profile', html)
 
 
+@unittest.skipIf(__import__('shutil').which('node') is None, 'node not installed')
+@unittest.skipIf(not os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                'node_modules', 'jsdom')), 'jsdom not installed (npm install)')
+class SaveThenRereadTests(_Base):
+    """The page after an Edit details save that worked (dev/docs/BUGS.md 2026-12-26): a
+    re-read that fails loads the page whole. It used to leave "Saved" over the old details,
+    its error written into the dialog that had just closed."""
+
+    def _drive(self, reread):
+        import shutil
+        import subprocess
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rec = self._rec(program_title='MLB Baseball', status='COMPLETED')
+        html = self.t.client.get(f'/recordings/{rec.id}').get_data(as_text=True)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as f:
+            f.write(html)
+        proc = subprocess.run(['node', os.path.join(repo, 'tests', 'support', 'recording_save_reread.mjs'),
+                               tmp, repo, reread], capture_output=True, text=True, timeout=60, cwd=repo)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+        seen = json.loads(proc.stdout)
+        self.assertEqual(seen['errors'], [])
+        self.assertEqual(len(seen['posts']), 1, seen)
+        self.assertFalse(seen['dialog_open'])
+        return seen
+
+    def test_a_reread_that_works_swaps_the_page_and_loads_nothing(self):
+        seen = self._drive('ok')
+        self.assertEqual((seen['rereads'], seen['reloads']), (1, 0), seen)
+
+    def test_a_reread_that_fails_loads_the_page_whole(self):
+        seen = self._drive('fail')
+        self.assertEqual((seen['rereads'], seen['reloads']), (1, 1), seen)
+
+
 if __name__ == '__main__':
     unittest.main()

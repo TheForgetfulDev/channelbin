@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, render_template, request, redirect, url_for, jsonify
 from sqlalchemy.orm import selectinload
 
+from ..json_numbers import whole_number
 from .. import db
 from ..database import (Account, Channel, ChannelGroup, EPGEntry, EpgSource,
                         Recording, RecordingProfile, Tag, SavedSearch,
@@ -317,7 +318,7 @@ def suggested_name_api():
     profile_id = data.get('profile_id')
     if profile_id not in (None, ''):
         try:
-            profile = db.session.get(RecordingProfile, int(profile_id))
+            profile = db.session.get(RecordingProfile, whole_number(profile_id))
         except (TypeError, ValueError):
             return jsonify({'error': 'profile_id must be a profile id.'}), 400
         if profile is None:
@@ -803,8 +804,8 @@ def epg_api():
     # once per cell and get_display_tz() is a load_config() (dev/docs/BUGS.md 2026-08-05).
     tz = get_display_tz()
 
-    channel_id_param = request.args.get('channel_id', type=int)
-    group_id_param = request.args.get('group_id', type=int)
+    channel_id_param = request.args.get('channel_id', type=whole_number)
+    group_id_param = request.args.get('group_id', type=whole_number)
     # The group page's What's On card: the group's row plus every distinct schedule its
     # channels carry, judged against it (dev/changelog/1324).
     want_schedules = bool(group_id_param) and request.args.get('schedules') == '1'

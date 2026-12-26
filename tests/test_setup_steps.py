@@ -296,7 +296,12 @@ class DashboardBannerTests(_Case):
         html = resp.get_data(as_text=True)
         self.assertIn('<div id="dash-setup">', html)
         self.assertNotIn('gs-banner', html)
-        self.assertIn('banner left out', '\n'.join(logs.output))
+        self.assertIn('in place of the banner', '\n'.join(logs.output))
+        # dev/docs/BUGS.md 2026-12-26: a banner that was only missing read as nothing left to
+        # set up.
+        wrapper = html.split('<div id="dash-setup">', 1)[1].split('page-head', 1)[0]
+        self.assertIn('The setup steps could not be read just now', wrapper)
+        self.assertIn('href="/readiness"', wrapper)
 
     def test_a_set_up_install_keeps_the_empty_wrapper_and_no_banner(self):
         acc = self.synced_account()
@@ -306,6 +311,7 @@ class DashboardBannerTests(_Case):
         html = self.get_dashboard()
         self.assertIn('<div id="dash-setup">', html)
         self.assertNotIn('gs-banner', html)
+        self.assertNotIn('could not be read', html)
 
 
 class OptionalStepTests(_Case):

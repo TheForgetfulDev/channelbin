@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from flask import (Blueprint, render_template, request, redirect, url_for, flash, current_app,
                    abort, jsonify)
 
+from ..json_numbers import is_whole, whole_number
 from .. import admission, long_jobs, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
 from ..long_jobs import long_job
 from ..accounts import (DELETE_OBLIGATION, NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
@@ -82,7 +83,6 @@ from ..ui_constants import DEFAULT_COLOR, PRESET_COLORS
 from ..url_utils import mask_url_path
 from .channels import _DELETE_CHUNK_SIZE
 from .providers import account_provider, login_shares, providers_section, sibling_blocks
-from ..json_numbers import is_whole
 
 accounts_bp = Blueprint('accounts', __name__)
 
@@ -755,7 +755,7 @@ def _account_detail_payload(account, cfg, stats):
         account_activity.entries(account), account_activity.bucket_of,
         account_activity.ACTIVITY_FILTERS, act_filter, _activity_url)
     page = account_activity.ACTIVITY_PAGE
-    act_shown = max(page, min(request.args.get('shown', page, type=int) or page,
+    act_shown = max(page, min(request.args.get('shown', page, type=whole_number) or page,
                               len(act_entries) or page))
     logins = login_views(account.id, cfg)
     total_syncs = _sync_log_totals(account_ids).get(account.id, 0)
@@ -1029,7 +1029,7 @@ def _add_provider_choice(data) -> tuple[int | None, str | None]:
         _check_provider_name(name)
         return None, name
     try:
-        pid = int(choice)
+        pid = whole_number(choice)
     except (TypeError, ValueError):
         raise ValueError('Pick a provider from the list.')
     if db.session.get(Provider, pid) is None:
@@ -2096,7 +2096,7 @@ def _block_stop(data, now, what):
         if data.get('until'):
             stop = parse_form_time(str(data['until']), str(data.get('until_utc') or ''))
         else:
-            stop = now + timedelta(minutes=int(data.get('minutes')))
+            stop = now + timedelta(minutes=whole_number(data.get('minutes')))
     except (TypeError, ValueError, OverflowError):
         return None, (jsonify({'error': f'Say how long to block {what} for.'}), 400)
     if stop <= now:
@@ -2126,7 +2126,7 @@ def block_account_api(account_id):
         slots = None
     else:
         try:
-            slots = int(slots)
+            slots = whole_number(slots)
         except (TypeError, ValueError):
             return jsonify({'error': 'Slots must be a whole number.'}), 400
         if slots < 1:
@@ -3188,7 +3188,7 @@ def move_epg_source_to_provider_api(account_id, source_id):
     if not interval:
         raw = (request.get_json(silent=True) or {}).get('refresh_interval_hours')
         try:
-            interval = int(raw)
+            interval = whole_number(raw)
         except (TypeError, ValueError):
             interval = None
         if interval not in REFRESH_HOURS_CHOICES:
@@ -3422,7 +3422,7 @@ def epg_source_review(source_id):
     view = request.args.get('view', 'proposals')
     if view not in _REVIEW_VIEWS:
         view = 'proposals'
-    only_account = request.args.get('account', type=int)
+    only_account = request.args.get('account', type=whole_number)
 
     result, new, disagree = _review_proposals(source, True, False)
     rejected = rejected_name_matches(source_id)
@@ -3568,7 +3568,7 @@ def name_match_picks_api(source_id):
         return err
     _result, new, _disagree = _review_proposals(source, request.args.get('single') == '1',
                                                 request.args.get('unguided') == '1',
-                                                request.args.get('account', type=int))
+                                                request.args.get('account', type=whole_number))
     return jsonify({'success': True, 'picks': [
         {'channel_id': p.channel.id, 'xml_id': p.entry.xml_id} for p in new]})
 
@@ -3596,7 +3596,7 @@ def _review_picks(data) -> list[tuple[int, str]]:
     raw = data.get('picks')
     for p in raw if isinstance(raw, list) else []:
         try:
-            picks.append((int(p['channel_id']), str(p['xml_id'])))
+            picks.append((whole_number(p['channel_id']), str(p['xml_id'])))
         except (KeyError, TypeError, ValueError):
             continue
     return picks
@@ -3664,8 +3664,8 @@ def ignore_shared_id_api(source_id):
         return err
     data = request.get_json(silent=True) or {}
     try:
-        account_id = int(data.get('account_id'))
-        ids = [int(c) for c in data.get('channel_ids') or []]
+        account_id = whole_number(data.get('account_id'))
+        ids = [whole_number(c) for c in data.get('channel_ids') or []]
     except (TypeError, ValueError):
         return jsonify({'error': 'Bad request.'}), 400
     xml_id = str(data.get('xml_id') or '').strip()
@@ -3701,7 +3701,7 @@ def propose_again_api(source_id):
     raw = (request.get_json(silent=True) or {}).get('channel_ids')
     for cid in raw if isinstance(raw, list) else []:
         try:
-            ids.append(int(cid))
+            ids.append(whole_number(cid))
         except (TypeError, ValueError):
             continue
     if not ids:

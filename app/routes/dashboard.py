@@ -602,8 +602,9 @@ def dashboard():
         setup = setup_steps.evaluate()
     except Exception as exc:                              # noqa: BLE001 - logged; never break the page
         # The banner is a pointer, not the page: a Readiness context that cannot be built
-        # costs the banner, never the page under it. nav_summary() makes the same call.
-        log.warning('Home: setup steps could not be read, banner left out: %s', exc)
+        # costs the banner, never the page under it, and the page says so in its place.
+        # nav_summary() makes the same call.
+        log.warning('Home: setup steps could not be read, the page says so in place of the banner: %s', exc)
         setup = None
     # After setup's own evaluation, which warms the Readiness cache, and before any row.
     attention = _attention()
