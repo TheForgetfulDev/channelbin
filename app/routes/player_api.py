@@ -299,10 +299,9 @@ def stream(feed_id):
     if output_feed.device_plays(device.id, play_id):
         return jsonify({'error': output_feed.PLAY_ID_REUSED}), 409
     client = request.remote_addr or ''
-    player = client if proxy_trust.is_trusted(request) else ''
     try:
         session = output_feed.start_session(
-            feed_id, client, g.cfg, player=player, login=login,
+            feed_id, client, g.cfg, login=login,
             public=public_listener.is_public(request),
             device=output_feed.PlayDevice(device.id, device.name, play_id))
     except output_feed.FeedRefused as exc:
