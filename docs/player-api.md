@@ -80,7 +80,7 @@ No event says when one changes. Ask again about once a minute while they are on 
 
 `GET /stream/<feed_id>.ts?play=<play id>&asks=1`
 
-The body is a never-ending MPEG-TS, the same relay an IPTV player gets, in every output mode. `play` is an id the app makes up for this play (a UUID): every later request about the play names it, and a new play needs a new id. `asks=1` says this app can put "Are you still watching?" on screen, below; leave it out if it cannot. Start a play only when a person asked for one: each start counts as the viewer picking a channel.
+The body is a never-ending MPEG-TS, the same relay an IPTV player gets, in every output mode. `play` is an id the app makes up for this play (a UUID): every later request about the play names it, and a new play needs a new id. `asks=1` says this app can put "Are you still watching?" on screen, below; leave it out if it cannot. Start a play only when a person asked for one: each start counts as the viewer picking a channel. The one exception is a player that failed on damaged video or audio: the app may open the channel again by itself, a few times, with a new `play` and `&idle=<seconds>`, how long ago the viewer last did something, so the wait below carries on.
 
 A play that cannot start answers with a status and a sentence: `404` no such channel, `409` nothing can play it right now, `503` a limit was reached. A login with "Tell its IPTV player the whole reason" off gets a short sentence.
 
@@ -114,7 +114,7 @@ Events say that something changed; the routes say what is true. Nothing is repla
 
 A TV left on holds a connection. Each login has a wait, 4 hours unless its owner changed it. Once that long has passed since the viewer last picked something, ChannelBin sends `play-ending`, and 5 minutes later it stops the play with `reason: "not_watching"` unless someone answers with `POST /plays/<play>/still-watching`. The picture carries on until then.
 
-Starting a play, the answer and a `move` this TV asks for each start the wait again. Nothing ChannelBin does by itself does: not a move to another channel, a waiting screen, or a new event stream. ChannelBin keeps the time, so show the countdown from `seconds` and wait for `play-ended`. After a reconnect, `GET /plays/<play>` says whether the question is up.
+Starting a play, the answer and a `move` this TV asks for each start the wait again. A play started with `idle` carries on the wait instead; a server that does not know `idle` starts it again. Nothing ChannelBin does by itself does: not a move to another channel, a waiting screen, or a new event stream. ChannelBin keeps the time, so show the countdown from `seconds` and wait for `play-ended`. After a reconnect, `GET /plays/<play>` says whether the question is up.
 
 An app that did not send `asks=1` is never asked and never stopped for this. `still_watching` in `hello`'s `capabilities` says a server has it. Playing a recording is not covered.
 

@@ -170,6 +170,17 @@ class ToldTests(_AskCase):
             self.assertEqual((s.asks, s.ask_after), expected)
         self.assertIn('still_watching', self.api('/hello').get_json()['capabilities'])
 
+    def test_a_channel_the_app_opened_again_carries_on_the_wait(self):
+        fid = feed.feed_id_of(self.alpha)
+        for n, (idle, already) in enumerate((('&idle=7200', 7200), ('', 0), ('&idle=-5', 0), ('&idle=soon', 0),
+                                             ('&idle=' + '9' * 40, 0))):
+            s = self.tv_play(f'x{n}')
+            with mock.patch.object(feed, 'start_session', return_value=s), \
+                    mock.patch.object(feed, 'stream', return_value=iter([b''])), \
+                    mock.patch.object(feed.time, 'monotonic', return_value=self.now):
+                self.assertEqual(self.api(f'/stream/{fid}.ts?play=again-{n}&asks=1{idle}').status_code, 200)
+            self.assertEqual(self.now - s.chose_mono, already, idle)
+
 
 class LoginTests(_AskCase):
     def save(self, value):
