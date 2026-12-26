@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import ClassVar, Optional
 
 from . import sports_words
 from .fmt_utils import counted, fmt_bytes
@@ -149,6 +149,13 @@ def league_color(league) -> str:
     return LEAGUE_COLORS.get(getattr(league, 'tsdb_id', None)) or ACCENT
 
 
+#: Which drawing a page gets (sports_screen_draw.still()).
+LAYOUT_SCREEN = 'screen'
+LAYOUT_STRIPES = 'stripes'
+LAYOUT_RACE = 'race'
+LAYOUT_TABLE = 'table'
+
+
 @dataclass(frozen=True)
 class Side:
     """One team as the screen draws it."""
@@ -197,6 +204,7 @@ class Words:
 class Screen:
     """One waiting screen: what dev/mockups/55's look 7 draws, and nothing it does not, so a hash
     of it keys the clip (clip_key())."""
+    layout: ClassVar[str] = LAYOUT_SCREEN
     channel: str
     #: The color of a one-color hero (no game, or a field event) and of a field event's stripes.
     color: str
@@ -212,12 +220,102 @@ class Screen:
 
 
 @dataclass(frozen=True)
+class Mark:
+    """A league's mark on an Up next stripe: its downloaded badge, or its sport's icon (a meaning
+    in app/icons.py) while there is none."""
+    icon: str
+    badge: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Stripe:
+    """One edge-to-edge row of an Up next page. `ends` are the colors of its two ends, `when` what
+    its left says, `right` its right end: where the game is on, or with `score` its result."""
+    game: Game
+    ends: tuple
+    when: str
+    right: str = ''
+    score: bool = False
+    #: The league, named under the time beside its mark, where a page mixes leagues.
+    mark: Optional[Mark] = None
+    league: str = ''
+
+
+@dataclass(frozen=True)
+class StripesPage:
+    """An Up next page of up to STRIPES_A_PAGE rows (dev/mockups/113, dev/changelog/2368): a list of
+    every league, titled big at the top left with `sub` under it, or one league's results, with
+    `kicker` as a waiting screen has it."""
+    layout: ClassVar[str] = LAYOUT_STRIPES
+    game: ClassVar[None] = None
+    later: ClassVar[tuple] = ()
+    field: ClassVar[bool] = False
+    channel: str
+    color: str
+    stripes: tuple
+    title: str = ''
+    sub: str = ''
+    kicker: str = ''
+
+
+@dataclass(frozen=True)
+class RacePage:
+    """A league's last race: its first ten as (place, name, team, gap), or `note` when there is no
+    finishing order to show."""
+    layout: ClassVar[str] = LAYOUT_RACE
+    game: ClassVar[None] = None
+    later: ClassVar[tuple] = ()
+    field: ClassVar[bool] = True
+    channel: str
+    color: str
+    kicker: str
+    title: str
+    when: str
+    rows: tuple = ()
+    note: str = ''
+
+
+@dataclass(frozen=True)
+class TableRow:
+    """One team of a league table: its place, then played, won, drawn, lost, goals and points as
+    said, and its last results as letters."""
+    place: int
+    side: Side
+    numbers: tuple
+    form: str = ''
+
+
+@dataclass(frozen=True)
+class TablePage:
+    """The top of a league's table."""
+    layout: ClassVar[str] = LAYOUT_TABLE
+    game: ClassVar[None] = None
+    later: ClassVar[tuple] = ()
+    field: ClassVar[bool] = False
+    channel: str
+    color: str
+    kicker: str
+    rows: tuple
+
+
+#: How many stripes fill an Up next page.
+STRIPES_A_PAGE = 8
+
+
+@dataclass(frozen=True)
 class Rotation:
     """An Up next channel's picture (app/sports_up_next.py, dev/changelog/1614): its pages in
-    order, each drawn as a waiting screen is and up for sports_screen_draw.PAGE_FRAMES, the whole
-    looped. A hash of it keys its clip, as a Screen's does."""
+    order, each a Screen, StripesPage, RacePage or TablePage, up for sports_screen_draw.PAGE_FRAMES
+    with its number and a countdown when there is more than one, the whole looped. A hash of it keys
+    its clip, as a Screen's does."""
     channel: str
     pages: tuple
+
+    @property
+    def spoils(self) -> bool:
+        """A page of it shows a result or a table."""
+        return any(p.layout in (LAYOUT_RACE, LAYOUT_TABLE) or (p.layout == LAYOUT_STRIPES and any(s.score for s in p.stripes))
+                   for p in self.pages)
 
 
 def _cap(text: str) -> str:
@@ -417,7 +515,7 @@ SCREEN_GAMES_DRAWN = 4
 
 #: Part of every clip's key: raise it when the drawing or the encode changes, so no clip made the
 #: old way is served again.
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 #: A clip nothing has asked for in this long is pruned (unless a live session plays it).
 CLIP_KEEP = timedelta(days=1)
 #: The longest a make may take before it is stopped as stuck. A 30 s clip takes about 10 s here.
@@ -455,6 +553,19 @@ def pages_of(screen) -> tuple:
     return screen.pages if isinstance(screen, Rotation) else (screen,)
 
 
+def _art(page) -> list:
+    """Every downloaded picture `page` draws, in the order it draws them."""
+    games = ([page.game] if page.game else []) + list(page.later)
+    sides, badges = [side for game in games for side in (game.away, game.home)], []
+    if page.layout == LAYOUT_STRIPES:
+        for stripe in page.stripes:
+            sides += [stripe.game.away, stripe.game.home]
+            badges.append(stripe.mark.badge if stripe.mark else None)
+    elif page.layout == LAYOUT_TABLE:
+        sides += [row.side for row in page.rows]
+    return [p for p in [side.badge for side in sides if side is not None] + badges if p]
+
+
 def clip_key(screen) -> str:
     """A hash of everything drawn, of a Screen or a Rotation: the words, the names, the colors,
     the layout, and each badge file as it is on disk now, so a stale clip is never served and a
@@ -464,15 +575,12 @@ def clip_key(screen) -> str:
     parts = [f'layout {LAYOUT_VERSION}', repr(screen)]
     if isinstance(screen, Rotation):
         parts.append(f'page {PAGE_FRAMES}')
-    for page in pages_of(screen):
-        for game in ([page.game] if page.game else []) + list(page.later):
-            for side in (game.away, game.home):
-                if side is not None and side.badge:
-                    try:
-                        st = os.stat(side.badge)
-                        parts.append(f'{side.badge} {st.st_size} {int(st.st_mtime)}')
-                    except OSError:
-                        parts.append(f'{side.badge} gone')
+    for path in dict.fromkeys(p for page in pages_of(screen) for p in _art(page)):
+        try:
+            st = os.stat(path)
+            parts.append(f'{path} {st.st_size} {int(st.st_mtime)}')
+        except OSError:
+            parts.append(f'{path} gone')
     return hashlib.sha256('\n'.join(parts).encode()).hexdigest()[:20]
 
 
@@ -580,7 +688,8 @@ def render_clip(cfg: dict, screen, path: str, *, still: bool = False, background
     what = _what(screen)
     try:
         if still:
-            pictures, graph, frames = draw.still_layers(pages_of(screen)[0], work), draw.still_graph(), STILL_FRAMES
+            pages = pages_of(screen)
+            pictures, graph, frames = draw.still_layers(pages[0], work, len(pages)), draw.still_graph(), STILL_FRAMES
         elif isinstance(screen, Rotation):
             spec = draw.rotation_layers(screen.pages, work)
             pictures, graph, frames = draw.rotation_inputs(spec), draw.rotation_graph(spec), spec['frames']

@@ -213,12 +213,13 @@ class IptvOutputPageConformanceTests(FeedCase):
         html = _panel(self.render(), 'settings')
         self.assertIn('<section class="card setlist" id="of-settings" data-view="basic"', html)
         rows = re.findall(r'<div class="frow" data-path="([^"]+)" data-tier="(\w*)"', html)
-        self.assertEqual(len(rows), 11)
+        self.assertEqual(len(rows), 12)
         self.assertEqual(rows[0], ('integrations.output_feed.enabled', 'basic'))
         self.assertIn('data-act="power-switch"', html[:html.index('integrations.output_feed.mode')])
         self.assertEqual([t for _p, t in rows if t not in ('basic', 'advanced')], [])
-        self.assertEqual([p.rsplit('.', 1)[1] for p, t in rows if t == 'basic'], ['enabled', 'mode', 'max_viewers'])
-        self.assertEqual(html.count('class="fl-desc"'), 11)
+        self.assertEqual([p.rsplit('.', 1)[1] for p, t in rows if t == 'basic'], ['enabled', 'mode', 'max_viewers',
+                                                                                    'up_next_results'])
+        self.assertEqual(html.count('class="fl-desc"'), 12)
 
     def test_off_is_a_banner_with_the_one_primary_action(self):
         html = self.render(enabled=False)

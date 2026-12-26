@@ -164,7 +164,7 @@ def _badge_urls(cfg: dict, now: datetime) -> list:
         return marks
     from .sports_feed import screen_team_ids, served_channels
     from .sports_up_next import team_ids as up_next_team_ids
-    ids = screen_team_ids(now) | up_next_team_ids(now)
+    ids = screen_team_ids(now) | up_next_team_ids(now, cfg)
     league_urls = []
     if sports_logos_on(fcfg):
         served = served_channels()
