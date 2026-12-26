@@ -41,7 +41,7 @@ from tests.support.seed import one_stream  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
-from app import channel_avoids, play_moves  # noqa: E402
+from app import channel_avoids, play_moves, player_api  # noqa: E402
 from app import db  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (Alert, ChannelGroupEvent, RecordingEvent, XtreamAccount,  # noqa: E402
@@ -4174,11 +4174,9 @@ class DashboardRightNowTests(_FeedCase):
                          {'success': True, 'count': 0, 'html': ''})
 
 
-class ChannelChangeTakeOverTests(_Relay):
-    """dev/docs/BUGS.md 2026-11-26 @ 12:53:03 AM: an IPTV player changing channel kept the old
-    connection open 10 to 27 s, past SWITCH_GRACE_SECONDS, so the new channel was held or
-    refused by the play it replaced. With flask.behind_proxy on, the address names the player,
-    and its own old play is ended at once."""
+class _TakeOver(_Relay):
+    """What the two take-over classes share: the reverse proxy believed, so an address names one
+    player, and two channels to change between."""
 
     def setUp(self):
         super().setUp()
@@ -4207,6 +4205,12 @@ class ChannelChangeTakeOverTests(_Relay):
         with session._teardown_lock:
             pass
         return session.live, session.reason
+
+class ChannelChangeTakeOverTests(_TakeOver):
+    """dev/docs/BUGS.md 2026-11-26 @ 12:53:03 AM: an IPTV player changing channel kept the old
+    connection open 10 to 27 s, past SWITCH_GRACE_SECONDS, so the new channel was held or
+    refused by the play it replaced. With flask.behind_proxy on, the address names the player,
+    and its own old play is ended at once."""
 
     def test_a_channel_change_takes_the_old_plays_seat_and_never_a_copy_on_another_account(self):
         """A plain channel with a copy of its stream elsewhere (dev/changelog/1876): the seat
@@ -4357,6 +4361,128 @@ class ChannelChangeTakeOverTests(_Relay):
         with mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3):
             self._play_from('10.0.0.5', feed.feed_id_of(ch3), expect=503)
         self.assertEqual(len(feed.live_sessions()), 2)
+
+
+class TwoTvsOneAddressTests(_TakeOver):
+    """dev/docs/BUGS.md 2026-12-25: two paired TVs on one login that reach ChannelBin from one
+    address were taken for one player, and starting a channel on one ended the other's play."""
+
+    HOUSE = '192.168.1.254'
+
+    def setUp(self):
+        super().setUp()
+        self.config()
+        player_api.reset_for_tests()
+        self.addCleanup(player_api.reset_for_tests)
+        self.living, self.bedroom = self._pair('Living room'), self._pair('Bedroom')
+        self.plays = 0
+
+    def config(self, **over):
+        cfg = _feed_cfg(**over)
+        cfg['integrations']['player_api'] = {'enabled': True}
+        self.t.sandbox_config(cfg)
+
+    def _pair(self, name):
+        made = player_api.start_pairing(self.HOUSE, '0.14.0')
+        player_api.claim(made['code'], name, self.login.id)
+        return player_api.poll_pairing(made['code'], made['poll'])[1]['token']
+
+    def _tv(self, token, channel, expect=200):
+        """`token`'s TV starts `channel`: its play when it starts, else the refusal's body."""
+        self.plays += 1
+        play_id = f'p-{self.plays}'
+        resp = self.client.get(f'/api/player/v1/stream/{feed.feed_id_of(channel)}.ts?play={play_id}',
+                               headers={'Authorization': f'Bearer {token}'},
+                               environ_base={'REMOTE_ADDR': self.HOUSE})
+        self.assertEqual(resp.status_code, expect)
+        if expect != 200:
+            return resp.get_json()
+        self.open.append(resp)
+        return next(s for s in feed.live_sessions() if s.play_id == play_id)
+
+    def _short_grace(self):
+        patcher = mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 0.3)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _third(self):
+        ch = self._clip_channel('Third', account=make_account('Third', max_connections=1))
+        ch.in_guide = True
+        db.session.commit()
+        return ch
+
+    def test_a_second_tv_never_takes_the_first_ones_connection(self):
+        self._short_grace()
+        ch, ch2 = self._two_channels(same_account=True)
+        first = self._tv(self.living, ch)
+        said = self._tv(self.bedroom, ch2, expect=409)
+        self.assertTrue(first.live)
+        self.assertIn('Acct', said['error'], 'the refusal names the account that is full')
+
+    def test_a_second_tv_plays_the_copy_on_another_account(self):
+        ch, ch2 = self._two_channels(same_account=True)
+        other = make_account('Other', max_connections=1)
+        copy = self._clip_channel('Second', account=other)
+        one_stream(ch2, copy)
+        db.session.commit()
+        first = self._tv(self.living, ch)
+        second = self._tv(self.bedroom, ch2)
+        self.assertTrue(first.live)
+        self.assertEqual((second.channel_id, second.account_id), (copy.id, other.id))
+
+    def test_a_second_tv_at_the_player_cap_or_the_logins_limit_ends_nothing(self):
+        self._short_grace()
+        ch, ch2 = self._two_channels()
+        first = self._tv(self.living, ch)
+        self.config(max_viewers=1)
+        self._tv(self.bedroom, ch2, expect=503)
+        self.assertTrue(first.live)
+        self.config()
+        self.login.max_streams = 1
+        db.session.commit()
+        self._tv(self.bedroom, ch2, expect=503)
+        self.assertTrue(first.live)
+
+    def test_a_tv_changing_channel_ends_its_own_play_and_not_the_other_tvs(self):
+        self.login.max_streams = 2
+        db.session.commit()
+        ch, ch2 = self._two_channels()
+        third = self._third()
+        living, old = self._tv(self.living, ch), self._tv(self.bedroom, ch2)
+        asked = time.monotonic()
+        self._tv(self.bedroom, third)
+        self.assertLess(time.monotonic() - asked, feed.SWITCH_GRACE_SECONDS / 2)
+        self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
+        self.assertTrue(living.live)
+
+    def test_a_tv_changes_channel_at_once_where_no_proxy_is_believed(self):
+        from app import proxy_trust
+        self.t.app.config[proxy_trust.CONFIG_KEY] = proxy_trust.Policy()
+        self._short_grace()
+        ch, ch2 = self._two_channels(same_account=True)
+        old = self._tv(self.living, ch)
+        self._tv(self.living, ch2)
+        self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
+
+    def test_a_tv_goes_straight_back_to_its_last_channel(self):
+        self._short_grace()
+        ch, ch2 = self._two_channels(same_account=True)
+        self._tv(self.living, ch)
+        second = self._tv(self.living, ch2)
+        self._tv(self.living, ch)
+        self.assertEqual(self._ended(second), (False, feed.REASON_REPLACED))
+
+    def test_an_iptv_player_beside_a_tv_and_the_tv_never_end_each_other(self):
+        self._short_grace()
+        ch, ch2 = self._two_channels(same_account=True)
+        tv = self._tv(self.living, ch)
+        self._play_from(self.HOUSE, feed.feed_id_of(ch2), expect=409)
+        self.assertTrue(tv.live)
+        feed.stop_session(tv.id)
+        self._play_from(self.HOUSE, feed.feed_id_of(ch2))
+        player = self._session()
+        self._tv(self.living, ch, expect=409)
+        self.assertTrue(player.live)
 
 
 if __name__ == '__main__':

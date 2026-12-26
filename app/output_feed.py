@@ -320,6 +320,17 @@ class PlayDevice(NamedTuple):
     id: int
     name: str
     play_id: str
+
+
+#: What a paired TV's RelaySession.player starts with. No address starts this way.
+_TV_PLAYER = 'tv:'
+
+
+def tv_player(device_id: int) -> str:
+    """RelaySession.player for a paired TV: the TV itself, by its player_devices row id."""
+    return f'{_TV_PLAYER}{device_id}'
+
+
 #: A sample of what a play sends its player (start_sample()): how long it may run, how many
 #: bytes it may hold, and how long a finished one is kept for its download. Bounded because it
 #: is a file in the temp folder, written by the play's own reader.
@@ -3621,9 +3632,11 @@ class RelaySession:
     # resolves with resolve_play(preview=True), relays in every mode because it cannot tune in
     # again, and raises no alert when refused - the preview names the refusal itself.
     preview: bool = False
-    # The IPTV player's address when it names one player - the request's reverse proxy was
-    # believed (app/proxy_trust.py), so the address is the player's and not a proxy's - else ''. Only ever compared with
-    # another play's, to tell the play a player is changing channel from (_take_over).
+    # Which player the play is on, only ever compared with another play's, to tell the play a
+    # player is changing channel from (_take_over). A paired TV's is its own (tv_player()),
+    # wherever it is. An IPTV player's is its address when that names one player - the request's
+    # reverse proxy was believed (app/proxy_trust.py), so the address is the player's and not a
+    # proxy's - else ''.
     player: str = ''
     # The feed id of the play this one ended when it took over from its player's last one
     # (_take_over), None if it never did.
@@ -3649,7 +3662,7 @@ class RelaySession:
     # The paired TV the play is on (app/player_api.py, dev/changelog/2292): its player_devices
     # row id, its name as it was, and the id the TV's app made up for this play, which every
     # request the TV makes about the play names. None and '' for any other play. Never read as
-    # the login (two TVs may share one) or as `player`, which is an address.
+    # the login (two TVs may share one).
     device_id: Optional[int] = None
     device_name: str = ''
     play_id: str = ''
@@ -4059,11 +4072,14 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
     limit, 409 when nothing is playable (a blocked account, the allowlist, the connection
     limit) and 500 when ffmpeg could not start. Requires an app context; the returned session
     is registered and reaped. `preview` is a browser preview's play (RelaySession.preview), in
-    every mode. `player` is RelaySession.player: the address when it names one IPTV player,
-    else ''. `login` is the login the player came in on, None for a browser preview. `public`
+    every mode. `player` is RelaySession.player for an IPTV player: the address when it names
+    one, else ''. A paired TV is told by `device` and never by its address. `login` is the login the player came in on, None for a browser preview. `public`
     is RelaySession.public. `device` is the paired TV the play is for (PlayDevice), which is
     relayed in every mode.
     """
+    if device is not None:
+        # Two TVs in one house, or behind one proxy, are one address and may share a login.
+        player = tv_player(device.id)
     room = _LoginRoom(login) if login is not None else None
     token = _tuning_login.set(login)
     public_token = _tuning_public.set(public)
@@ -4675,7 +4691,8 @@ def _leaving_play(session: RelaySession) -> Optional[RelaySession]:
     channel that play took over from. That last is what a second player behind one address
     does when it tunes back in to the channel it was cut from, and ending the play that cut it
     would start the two cutting each other on every retry; a person flipping back to the last
-    channel waits as any tune-in did before (dev/changelog/1744). Only a play on the same login
+    channel waits as any tune-in did before (dev/changelog/1744). A paired TV is known by its own
+    id (tv_player()), so no second player can be taken for it and it flips back at once. Only a play on the same login
     is the same player's: two users behind one address are two logins (dev/changelog/1760)."""
     if session.preview or session.internal:
         return None
@@ -4698,7 +4715,8 @@ def _leaving_play_of(player: str, login_id: Optional[int], feed_id: int,
     if len(mine) != 1 or (counted_only and not mine[0].counted):
         return None
     old = mine[0]
-    if old.replaced_feed_id is not None and old.replaced_feed_id == feed_id:
+    if (old.replaced_feed_id is not None and old.replaced_feed_id == feed_id
+            and not player.startswith(_TV_PLAYER)):
         return None
     return old
 
