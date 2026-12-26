@@ -52,7 +52,7 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages', 'reopen', 'channel_events')
+                'messages', 'reopen', 'channel_events', 'coming')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6

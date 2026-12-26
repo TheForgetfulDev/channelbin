@@ -95,6 +95,22 @@ A program is `start`, `stop`, `title`, `sub_title`, `description`, `category`, `
 
 No event says when one changes. Ask again about once a minute while they are on screen.
 
+`GET /coming` says which games are coming on each of the login's Up next channels (`kind` `up_next`), soonest first, so a guide can show the games themselves on that row (`coming` in `hello`'s `capabilities` says a server has it). In `/guide` such a channel's programs are 2-hour blocks that all carry its name.
+
+```json
+{"channels": {"170001": [
+   {"id": 4821, "name": "Boston Bruins at New York Rangers", "short": "Bruins at Rangers", "league": "",
+    "start": "2026-12-27T00:00:00Z", "stop": "2026-12-27T03:00:00Z", "where": "On NHL 1"}]}}
+```
+
+- `short` leaves the teams' cities out, for a small box.
+- `league` is empty on a league's own channel, and the game's league on the channel for everything followed.
+- `where` says where it is on, or that nothing carries it yet, in words to show as they are.
+- A game that is on now is listed until its `stop`, which is an estimate.
+- A channel with no games coming has an empty list. The answer can be up to a minute old. It takes a moment to work out, so do not wait for it before drawing the channel list. Ask again every 15 minutes or so, and when the guide changes.
+
+`GET /watch-game?feed_id=<the Up next channel>&game=<id>` says which of this TV's channels to play for one of those games: `{"channel": {"feed_id", "name"}, "why_not": ""}`, or `{"channel": null, "why_not": "<sentence>"}` when it has not started or none of the TV's channels has it. Play the `feed_id` like any other. Ask on the viewer's OK, not before: the answer is for that moment. `404` when the game is no longer on that channel.
+
 ## Playing
 
 `GET /stream/<feed_id>.ts?play=<play id>&asks=1`
@@ -181,7 +197,7 @@ A program in `/catalog`'s `on` and in `/guide` carries `id`, the listing's own i
 
 | Request | Answer |
 |---|---|
-| `GET /record-options?feed_id=` (and `&program=<id>` for a program other than the one on now) | What Record offers there, each already planned: `{"options": [...], "held": {...}}`. An option is `{"what": "program" \| "game", "id", "title", "sub_title", "line", "start", "stop", "starts_now", "verdict": "ok" \| "warn" \| "hard", "warnings": [sentences], "default", "refused", "takes_this_play", "takes_text"}`. `refused` is a sentence when this login may not make it (it would run more of the login's own recordings at once than the login may play streams). `held` (`{"recording", "state", "line"}`) says a recording of it already exists: show that in place of Record. `409` with a sentence when nothing there can be recorded |
+| `GET /record-options?feed_id=` (and `&program=<id>` for a program other than the one on now, or `&game=<id>` for a game of an Up next channel, from `/coming`) | What Record offers there, each already planned: `{"options": [...], "held": {...}}`. An option is `{"what": "program" \| "game", "id", "title", "sub_title", "line", "start", "stop", "starts_now", "verdict": "ok" \| "warn" \| "hard", "warnings": [sentences], "default", "refused", "takes_this_play", "takes_text"}`. `refused` is a sentence when this login may not make it (it would run more of the login's own recordings at once than the login may play streams). `held` (`{"recording", "state", "line"}`) says a recording of it already exists: show that in place of Record. `409` with a sentence when nothing there can be recorded |
 | `GET /plays/<play>/record-options` | The same, for what this TV's play is showing. `takes_this_play` and `takes_text` then say what recording it now would do to the picture |
 | `POST /record`, body `{"id", "feed_id", "accept": ["warn"], "play"}` | Make the recording. Always show the option, its warnings and `takes_text` and ask first; `accept` lists the verdicts the viewer read and pressed Record over. ChannelBin plans it again: when the plan is now worse than what was accepted nothing is made and the answer is `409` with the new `option`. On success: `{"recording": {...}, "text": "Recording NFL Football until 7:30 PM."}` |
 | `GET /recordings` (`?limit=`, `?before=<id>` to page the finished ones) | `{"version", "recording": [...], "finished": [...], "more_finished", "scheduled": [...]}`: what is recording now, what finished (newest first) and what is scheduled (soonest first). Built from ChannelBin's own records: no file is touched |

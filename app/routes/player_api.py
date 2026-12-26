@@ -42,7 +42,7 @@ from flask import Blueprint, Response, current_app, g, jsonify, request, send_fi
 
 from ..json_numbers import whole_number
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
-from .. import player_messages, player_recordings, playback, preview
+from .. import player_games, player_messages, player_recordings, playback, preview
 from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
@@ -269,6 +269,14 @@ def facts():
     """What ChannelBin knows of each of the login's channels (app/player_facts.py): health, the last
     check, what the picture measured, a free connection and what is being recorded."""
     return jsonify(player_facts.answer(g.cfg, g.device.login, g.player_whole))
+
+
+@player_api_bp.route('/coming')
+def coming():
+    """The coming games of the login's Up next channels, for their rows in the guide. Apart from
+    /catalog, which every TV waits for before it can draw anything: working the games out took
+    about a quarter of a second on the dev box (dev/changelog/2375)."""
+    return jsonify({'channels': player_games.coming(g.cfg, g.device.login)})
 
 
 @player_api_bp.route('/logo/<int:channel_id>')
@@ -518,8 +526,9 @@ def _feed_id_arg():
     return int(raw) if raw.isdecimal() and len(raw) <= _ID_DIGITS else None
 
 
-def _program_arg():
-    raw = request.args.get('program')
+def _whole_arg(name: str):
+    """(the id in the query as `name`, or None for none; whether what was sent is an id)."""
+    raw = request.args.get(name)
     if raw is None or raw == '':
         return None, True
     return (int(raw), True) if raw.isdecimal() and len(raw) <= _ID_DIGITS else (None, False)
@@ -528,16 +537,30 @@ def _program_arg():
 @player_api_bp.route('/record-options')
 def record_options():
     """What Record offers for one of the login's channels: `feed_id`, and `program` (a
-    listing's id from the guide) for a program other than the one on now."""
+    listing's id from the guide) for a program other than the one on now, or `game` (an id from
+    `coming`) for a game of an Up next channel."""
     feed_id = _feed_id_arg()
-    program_id, good = _program_arg()
-    if feed_id is None or not good:
-        return jsonify({'error': 'Send "feed_id", and "program" as a program id when given.'}), 400
+    (program_id, good), (game_id, game_good) = _whole_arg('program'), _whole_arg('game')
+    if feed_id is None or not good or not game_good:
+        return jsonify({'error': 'Send "feed_id", and "program" or "game" as an id when given.'}), 400
     try:
         return jsonify(player_recordings.record_options(g.cfg, g.device, feed_id, g.player_whole,
-                                                        program_id=program_id))
+                                                        program_id=program_id, game_id=game_id))
     except player_recordings.Refused as exc:
         return _refusal(exc)
+
+
+@player_api_bp.route('/watch-game')
+def watch_game():
+    """Which of this TV's channels plays a game of an Up next channel: `feed_id`, the Up next
+    channel, and `game`, an id from its `coming`."""
+    feed_id, (game_id, good) = _feed_id_arg(), _whole_arg('game')
+    if feed_id is None or game_id is None or not good:
+        return jsonify({'error': 'Send "feed_id" and "game".'}), 400
+    found = player_games.watch(g.cfg, g.device.login, feed_id, game_id)
+    if found is None:
+        return jsonify({'error': player_games.NOT_COMING}), 404
+    return jsonify(found)
 
 
 @player_api_bp.route('/plays/<play_id>/record-options')

@@ -126,6 +126,22 @@ class RouteCacheFidelityTests(unittest.TestCase):
         except Exception as exc:  # noqa: BLE001 - the failure is the comparable value
             return f'<{type(exc).__name__}>'
 
+    def test_an_app_keeps_its_own_converters(self):
+        """dev/docs/BUGS.md 2026-12-26 05:37: a bare Flask() that registered the player API's blueprint first
+        left its unbounded `int` in the real app's rules for the rest of the process."""
+        from werkzeug.routing import IntegerConverter, Map, Rule
+
+        class Bounded(IntegerConverter):
+            pass
+
+        routecache.install()
+        rule = '/an-app-keeps-its-own-converters/<int:n>'
+        kinds = []
+        for converters in (None, {'int': Bounded}, None):
+            table = Map([Rule(rule, endpoint='x')], converters=converters)
+            kinds.append(type(next(table.iter_rules())._converters['n']))
+        self.assertEqual(kinds, [IntegerConverter, Bounded, IntegerConverter])
+
     def test_a_missing_value_is_a_build_error_on_a_memoized_app(self):
         """dev/docs/BUGS.md 2026-11-10: a replayed rule had no `arguments`.
 
