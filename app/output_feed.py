@@ -59,7 +59,7 @@ tests/test_output_feed.py:
   A screen that cannot be made is refused by name, with no alert: neither is a fault.
 
 * A fourth kind is an Up next channel (app/sports_up_next.py, dev/changelog/1614): ChannelBin's
-  own picture of the coming games and nothing else, so it is streamed through ChannelBin in every
+  own picture of the coming games (and, when switched on, results) and nothing else, so it is streamed through ChannelBin in every
   mode, takes no provider seat and is not counted against max_viewers (STATE_SHOWING). Its clip
   is made on tune-in, as a waiting screen's is, and a play swaps in the new one when what it
   shows changes. Its ids start at
@@ -2427,9 +2427,11 @@ def guide_programs(rows, cfg=None, now: Optional[datetime] = None, accounts: Opt
             if inside(filler.start, filler.stop):
                 yield GuideProgram(feed_id_for_sports(filler.row_id), filler.start, filler.stop,
                                    filler.title, '', filler.description)
+    from .sports_results import results_on as shows_results
+    results_on = shows_results({'integrations': {'output_feed': fcfg}})
     for row in rows:
         if row.kind == KIND_UP_NEXT:
-            for program in _up_next_programs(row, now, days):
+            for program in _up_next_programs(row, now, days, results_on):
                 if inside(program.start, program.stop):
                     yield program
     pips = [row for row in rows if row.kind == KIND_PIP]
@@ -2472,14 +2474,15 @@ def xmltv_lines(rows, cfg=None, now: Optional[datetime] = None, accounts: Option
 UP_NEXT_BLOCK = timedelta(hours=2)
 
 
-def _up_next_programs(row, now: datetime, days: int):
+def _up_next_programs(row, now: datetime, days: int, results_on: bool):
     """An Up next channel's programs: blocks of UP_NEXT_BLOCK on the clock's even hours across
     the window, each naming what the channel shows. No query."""
     ch = row.row
     what = ('the coming games in every league you follow' if ch.everything
             else f'the coming {ch.league.name} games')
-    desc = (f'ChannelBin\'s own picture of {what}, with when and where each is on: a new page '
-            'every 10 seconds. Schedule from TheSportsDB.')
+    desc = (f'ChannelBin\'s own picture of {what}, with when and where each is on'
+            + (', then the latest results' if results_on else '') + ': a new page every 10 seconds. '
+            + ('Schedule and results' if results_on else 'Schedule') + ' from TheSportsDB.')
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= timedelta(hours=start.hour % 2)
     end = now + timedelta(days=days)
@@ -3720,6 +3723,10 @@ class RelaySession:
     screen_held: Optional[str] = None
     waiting_for: str = ''
     left_screen_at: Optional[datetime] = None
+    # The clip_key() of the picture being made to take over from the one playing (_redraw_later()).
+    redraw_key: str = ''
+    # The Up next picture playing shows a result (sports_screen.Rotation.spoils).
+    screen_spoils: bool = False
     screen_seconds: float = 0.0
     # An Up next channel's number (sports_up_next.UpNext.number) on a play of one: its clips'
     # owner. None for anything else.
@@ -8293,6 +8300,7 @@ def _set_screen(session: RelaySession, screen, path: str, still: bool, held: str
     with _lock:
         session.screen_path, session.screen_key, session.screen_still = path, key, still
         if isinstance(screen, ss.Rotation):
+            session.screen_spoils = screen.spoils
             return
         session.screen_state, session.screen_held = screen.state, held
         session.waiting_for = screen.game.name if screen.game is not None else ''
@@ -8451,7 +8459,9 @@ def _make_moving_later(session: RelaySession, cfg: dict, screen, held: str = Non
         key = ss.clip_key(screen)
         with session._swap_lock:
             with _lock:
-                current = session.own_picture and session.screen_still and session.screen_key == key
+                # A play with a newer picture on its way (redraw_key) waits for that one.
+                current = (session.own_picture and session.screen_still and session.screen_key == key
+                           and not session.redraw_key)
             if current:
                 _swap_clip(session, screen, path, False, cfg, held)
     threading.Thread(target=_make, daemon=True, name=f'relay-screen-{session.id}').start()
@@ -8473,7 +8483,8 @@ def _clip_owner(session: RelaySession):
 # same ffmpeg shape and reader as a waiting screen, so every end works as it does for a relay.
 # Its clip is made on tune-in, never ahead (dev/changelog/1615): the play starts on the quick
 # still of its first page while the moving clip is made behind it. Every SCREEN_RECHECK_SECONDS the play asks again,
-# and swaps in the new picture when what it shows has changed.
+# and swaps in the new picture when what it shows has changed, once it is made: the one playing stays
+# on until then, so a change never sends a viewer back to a still first page (dev/changelog/2369).
 
 def _rotation_of(play_or_ch, cfg: dict):
     from .sports_up_next import rotations
@@ -8526,7 +8537,7 @@ def start_showing(play: Play, client: str, cfg: dict) -> RelaySession:
 
 def _recheck_showing(session: RelaySession) -> None:
     """An Up next play's turn to ask again: ended by name when the channel is no longer served,
-    else the new picture swapped in when what it shows has changed."""
+    else the new picture made and swapped in when what it shows has changed."""
     from .config import load_config
     ss = _screen_mod()
     cfg = load_config()
@@ -8535,17 +8546,70 @@ def _recheck_showing(session: RelaySession) -> None:
         _finish(session, REASON_TAKEN_OFF)
         return
     rotation = _rotation_of(play, cfg)
-    if ss.clip_key(rotation) == session.screen_key:
+    key = ss.clip_key(rotation)
+    if session.screen_spoils and not rotation.spoils:
+        # Results were turned off, or the last one aged out: off the screen now, not once the new
+        # picture is made.
+        _take_results_off(session, cfg, rotation)
         return
+    with _lock:
+        if key in (session.screen_key, session.redraw_key):
+            if key == session.screen_key:
+                session.redraw_key = ''     # it changed back: the one on the way is not wanted
+            return
+        session.redraw_key = key
+    _prune_clips(cfg)
+    _redraw_later(session, cfg, rotation, key)
+
+
+def _take_results_off(session: RelaySession, cfg: dict, rotation) -> None:
+    """Swap an Up next play's scores for the quick still of `rotation`, which has none, and the moving
+    clip when it is made. The play ends when even that cannot be made: a score is never left on."""
+    with _lock:
+        session.redraw_key = ''
     try:
-        path, still = _clip_for(cfg, ss.up_next_owner(session.up_next_number), rotation)
-    except ss.ClipFailed as exc:
-        log.warning('Viewer %s: %s keeps its picture, its new one could not be made: %s', session.id,
-                    session.label, exc)
-        _note_once(session, f'The Up next picture could not be redrawn, so it kept what it showed ({exc}).')
+        path, still = _clip_for(cfg, _screen_mod().up_next_owner(session.up_next_number), rotation)
+    except _screen_mod().ClipFailed as exc:
+        _finish(session, REASON_PICTURE_FAILED, detail=str(exc))
         return
     if _swap_clip(session, rotation, path, still, cfg) and still:
         _make_moving_later(session, cfg, rotation)
+
+
+def _redraw_later(session: RelaySession, cfg: dict, rotation, key: str) -> None:
+    """Make an Up next play's new picture on a thread of its own, at a low priority, and swap it in
+    when it is made, unless what the play should show has changed again since."""
+    def _make():
+        try:
+            _made()
+        except Exception as exc:                        # noqa: BLE001 - one play's picture, never the feed
+            log.exception('Viewer %s: %s could not be redrawn', session.id, session.label)
+            with _lock:
+                if session.redraw_key == key:
+                    session.redraw_key = ''
+            _note_once(session, f'The Up next picture could not be redrawn ({type(exc).__name__}).')
+            _end_if_stranded(session, exc)
+
+    def _made():
+        ss = _screen_mod()
+        try:
+            path = ss.make_clip(cfg, ss.up_next_owner(session.up_next_number), rotation, background=True)
+        except ss.ClipFailed as exc:
+            with _lock:
+                if session.redraw_key == key:
+                    session.redraw_key = ''     # the next re-check tries again
+            log.warning('Viewer %s: %s keeps its picture, its new one could not be made: %s', session.id,
+                        session.label, exc)
+            _note_once(session, f'The Up next picture could not be redrawn, so it kept what it showed ({exc}).')
+            return
+        with session._swap_lock:
+            with _lock:
+                wanted = session.live and session.redraw_key == key
+                if wanted:
+                    session.redraw_key = ''
+            if wanted:
+                _swap_clip(session, rotation, path, False, cfg)
+    threading.Thread(target=_make, daemon=True, name=f'relay-redraw-{session.id}').start()
 
 
 def recheck_waiting(held_only: bool = False) -> int:
@@ -8624,18 +8688,22 @@ def _recheck(session: RelaySession) -> None:
     except Exception as exc:                            # noqa: BLE001 - one play's re-check, never the feed
         log.exception('Viewer %s: %s could not ask again what it shows', session.id,
                       session.own_picture_name or session.label)
-        with _lock:
-            stranded = (session.live and session.proc is None and not session._finishing
-                        and not (session._failing_over or session._moving or session._carding))
-            own = session.state in OWN_PICTURE_STATES
-        if stranded:
-            # The swap had stopped its clip: never a live play with no ffmpeg, which the
-            # reaper would skip for good.
-            _finish(session, _clip_failed_reason(session) if own else REASON_LAUNCH_FAILED,
-                    detail=f'{type(exc).__name__}: {exc}')
+        _end_if_stranded(session, exc)
     finally:
         with _lock:
             session._rechecking = False
+
+
+def _end_if_stranded(session: RelaySession, exc: Exception) -> None:
+    """After `exc` broke a swap: end the play when the swap had stopped its clip. Never a live play
+    with no ffmpeg, which the reaper would skip for good."""
+    with _lock:
+        stranded = (session.live and session.proc is None and not session._finishing
+                    and not (session._failing_over or session._moving or session._carding))
+        own = session.state in OWN_PICTURE_STATES
+    if stranded:
+        _finish(session, _clip_failed_reason(session) if own else REASON_LAUNCH_FAILED,
+                detail=f'{type(exc).__name__}: {exc}')
 
 
 def _recheck_locked(session: RelaySession) -> None:

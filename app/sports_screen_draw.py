@@ -288,7 +288,7 @@ def badge_problem(path) -> str:
     return ''
 
 
-def _decoded_badge(badge, box: int):
+def _decoded_badge(badge, box: int, instead: str = "team's code"):
     """The badge fitted into `box`, or None when there is none or its file cannot be decoded: the
     disc then shows the team's code, as it does with no badge. A badge is a download, and one bad
     file must not cost a channel its whole waiting screen (dev/docs/BUGS.md 2026-11-15 01:36 PM)."""
@@ -298,7 +298,7 @@ def _decoded_badge(badge, box: int):
         return _badge_image(badge[0], box, badge[1])
     except _BAD_BADGE as exc:
         log.warning('The badge %s cannot be read as a picture (%s), so the waiting screen draws the '
-                    "team's code in its place", badge[0], exc)
+                    '%s in its place', badge[0], exc, instead)
         return None
 
 
@@ -388,7 +388,7 @@ def _bug(cv: _Canvas, channel: str):
 def _kicker(cv: _Canvas, text: str, top: int = 136) -> int:
     """`.d2-kicker` in look 7: an uppercase pill. Returns the bottom of the pill."""
     text = text.upper()
-    f, text = fit_line(text, 700, 38, 1600, 24, spacing_em=.08)
+    f, text = fit_line(text, 700, 38, 1400, 24, spacing_em=.08)
     spacing = .08 * f.size
     width = _length(text, f, spacing) + 68
     height = sum(f.getmetrics()) + 24
@@ -498,10 +498,181 @@ def _ticker_bar(cv: _Canvas, label: str) -> int:
     return right
 
 
-def still(screen) -> tuple:
-    """(picture, crawl_left): the 1920x1080 still of `screen`, everything that does not move, and
-    where the ticker's crawl starts (None with no ticker)."""
+# ---------------------------------------------------------------------------
+# The Up next pages of rows (dev/mockups/113, dev/changelog/2368)
+# ---------------------------------------------------------------------------
+
+#: The stripes start under the page number's ring and eight fill the picture.
+STRIPES_TOP, STRIPE_PITCH, STRIPE_H = 252, 100, 88
+#: A league's mark on its light tile, where the stripes of a mixed list have one.
+MARK_X, MARK_SIZE = 322, 76
+TILE = (0xf4, 0xf5, 0xf7)
+TILE_ICON = (0x2a, 0x2e, 0x36)
+#: A table's last results, by letter.
+FORM_FILL = {'W': (0x2e, 0x9e, 0x5b), 'D': (0x6b, 0x72, 0x80), 'L': (0xc0, 0x3a, 0x3a)}
+TABLE_COLUMNS = (('Played', 960), ('Won', 1080), ('Drawn', 1200), ('Lost', 1310), ('Goals', 1440), ('Points', 1590))
+
+
+def _mid(cv: _Canvas, x: float, cy: float, text: str, f, fill, anchor: str = 'l'):
+    """A line of text centered on `cy`."""
+    cv.text((x, _baseline(cy - sum(f.getmetrics()) / 2, f)), text, f, fill, anchor=anchor + 's')
+
+
+def _league_mark(cv: _Canvas, x: int, y: int, mark):
+    """A league's badge on a light tile, or its sport's icon while there is none."""
+    from .icon_draw import icon_mask
+    size = MARK_SIZE
+    tile = _aa_mask((size, size), lambda d, s: d.rounded_rectangle((0, 0, size * s - 1, size * s - 1), radius=10 * s,
+                                                                   fill=255))
+    cv.img.paste(TILE, (x, y), tile)
+    im = _decoded_badge(_badge_for(mark.badge), size - 12, "sport's icon")
+    if im is not None:
+        cv.img.paste(im, (x + (size - im.width) // 2, y + (size - im.height) // 2), im)
+        return
+    inner = size - 20
+    cv.img.paste(TILE_ICON, (x + 10, y + 10), icon_mask(mark.icon, inner))
+
+
+def _stripe(cv: _Canvas, top: int, row):
+    """One event as an edge-to-edge stripe: `_band`, taller, with room for its league."""
+    game = row.game
+    left, end = (hex_rgb(c) for c in row.ends)
+    stops = [(0, left), (.15, left), (.1515, BAND_MID), (.8485, BAND_MID), (.85, end), (1, end)]
+    cv.img.paste(gradient((W, STRIPE_H), 100, stops), (0, top))
+    cy = top + STRIPE_H // 2
+    for side, cx in ((game.away, 150), (game.home, W - 150)):
+        if side is None:
+            cv.img.paste(_checker((64, 64), 16).convert('RGB'), (cx - 32, cy - 32))
+        else:
+            badge_disc(cv, cx, cy, side, inner=62, border=5, ring=3, code_size=22, drop=False)
+    x, name_x = (424, 690) if row.mark else (330, 640)
+    if row.mark:
+        _league_mark(cv, MARK_X, top + (STRIPE_H - MARK_SIZE) // 2, row.mark)
+    f, when = fit_line(row.when, 700, 36, name_x - x - 20, 24)
+    _mid(cv, x, cy - (15 if row.league else 0), when, f, LIVE if game.live else SOFT)
+    if row.league:
+        fl, league = fit_line(row.league, 600, 23, name_x - x - 20, 20)
+        _mid(cv, x, cy + 22, league, fl, LATER)
+    # What is on the right gets the room the name can spare at its smallest: a channel's number is at
+    # the end of its name, the part a cut would take.
+    spare = 1600 - 36 - name_x - font(600, 26).getlength(game.name)
+    fr, right = fit_line(row.right, *((800, 44, 330, 30) if row.score else (600, 28, min(420, max(280, spare)), 22)))
+    _mid(cv, 1600, cy, right, fr, WHITE if row.score else SOFT, 'r')
+    f, name = fit_line(game.name, 600, 38, 1600 - fr.getlength(right) - 36 - name_x, 26)
+    _mid(cv, name_x, cy, name, f, WHITE)
+
+
+def _stripes_page(cv: _Canvas, page):
+    if page.title:
+        f, title = fit_line(page.title, 700, 60, 1100, 40)
+        cv.text((110, _baseline(70, f, 64)), title, f, WHITE, shadow=True)
+        fs, sub = fit_line(page.sub, 600, 32, 1100, 24)
+        cv.text((110, _baseline(134, fs, 40)), sub, fs, WHITE, alpha=230, shadow=True)
+    else:
+        _kicker(cv, page.kicker)
+    cv.shadow_pass()
+    for i, row in enumerate(page.stripes):
+        _stripe(cv, STRIPES_TOP + i * STRIPE_PITCH, row)
+
+
+def _race_page(cv: _Canvas, page):
+    """The first ten of a race in two columns, or the page's note in their place."""
+    y = _solo_title(cv, page.title, _kicker(cv, page.kicker) + 22)
+    cv.shadow_pass()
+    f, when = fit_line(page.when, 400, 32, W - 320, 26)
+    cv.text((W / 2, _baseline(y + 4, f)), when, f, WHITE, anchor='ms', alpha=217)
+    if not page.rows:
+        _empty(cv, page.note)
+        return
+    top = max(420, round(y + 4 + sum(f.getmetrics()) + 20))
+    for i, (place, name, team, gap) in enumerate(page.rows[:10]):
+        x, y = (110 if i < 5 else 980), top + (i % 5) * 96
+        cy = y + 41
+        cv.draw.rectangle((x, y, x + 830, y + 82), fill=BAND_MID)
+        cv.draw.rectangle((x, y, x + 90, y + 82), fill=hex_rgb(page.color))
+        cv.draw.text((x + 45, cy), str(place), font=font(800, 42), fill=WHITE, anchor='mm')
+        fg, gap = fit_line(gap, 600, 30, 240, 22)
+        cv.draw.text((x + 806, cy), gap, font=fg, fill=SOFT, anchor='rm')
+        room = 806 - 116 - fg.getlength(gap) - 24
+        fn, name = fit_line(name, 700, 36, room, 26)
+        cv.draw.text((x + 116, cy - (14 if team else 0)), name, font=fn, fill=WHITE, anchor='lm')
+        if team:
+            ft, team = fit_line(team, 400, 26, room, 20)
+            cv.draw.text((x + 116, cy + 22), team, font=ft, fill=SOFT, anchor='lm')
+
+
+def _table_page(cv: _Canvas, page):
+    top = _kicker(cv, page.kicker) + 60
+    f = font(700, 26)
+    for name, x in TABLE_COLUMNS + (('Last five', 1735),):
+        cv.draw.text((x, top), name, font=f, fill=SOFT, anchor='mm')
+    for i, row in enumerate(page.rows):
+        y = top + 34 + i * 112
+        cy = y + 49
+        cv.draw.rectangle((0, y, W, y + 98), fill=BAND_MID)
+        cv.draw.rectangle((0, y, 96, y + 98), fill=hex_rgb(row.side.colors[0]))
+        cv.draw.text((48, cy), str(row.place), font=font(800, 48), fill=WHITE, anchor='mm')
+        badge_disc(cv, 170, cy, row.side, inner=60, border=5, ring=3, code_size=20, drop=False)
+        fn, name = fit_line(row.side.name, 700, 40, 640, 28)
+        cv.draw.text((236, cy), name, font=fn, fill=WHITE, anchor='lm')
+        for (head, x), n in zip(TABLE_COLUMNS, row.numbers):
+            bold = head == 'Points'
+            cv.draw.text((x, cy), str(n), font=font(800, 44) if bold else font(600, 34), fill=WHITE if bold else SOFT,
+                         anchor='mm')
+        for k, letter in enumerate(row.form[:5]):
+            cx = 1655 + k * 40
+            cv.draw.ellipse((cx - 17, cy - 17, cx + 17, cy + 17), fill=FORM_FILL.get(letter, BAND_MID))
+            cv.draw.text((cx, cy), letter, font=font(700, 20), fill=WHITE, anchor='mm')
+
+
+_PAGES = {'stripes': _stripes_page, 'race': _race_page, 'table': _table_page}
+
+
+#: The page number and its countdown: a ring at the top right, under the channel's name.
+RING_X, RING_Y, RING_D, RING_W = W - 110 - 112, 128, 112, 8
+#: How many of the ring's frames sit side by side in the one picture ffmpeg reads them from.
+RING_COLS = 19
+
+
+def _ring_mask(gone: float, alpha: int) -> Image.Image:
+    """The ring with `gone` of it (0 to 1) emptied, clockwise from the top."""
+    def paint(d, s):
+        if gone < 1:
+            inset = (RING_D / 2 - 49 - RING_W / 2) * s
+            d.arc((inset, inset, RING_D * s - 1 - inset, RING_D * s - 1 - inset), -90 + 360 * gone, 270,
+                  fill=alpha, width=RING_W * s)
+    return _aa_mask((RING_D, RING_D), paint)
+
+
+def _page_number(cv: _Canvas, number: tuple):
+    """`number` is (which page, of how many): "2/4" on a dark disc with the ring's faint track. The
+    ring that empties over it is the clip's (rotation_layers())."""
+    at = (RING_X, RING_Y)
+    cv.img.paste(BLACK, at, _disc_mask(RING_D).point(lambda v: v * 45 // 100))
+    cv.img.paste(WHITE, at, _ring_mask(0, 64))
+    f, text = fit_line(f'{number[0]}/{number[1]}', 700, 34, 84, 20)
+    cv.draw.text((RING_X + RING_D / 2, RING_Y + RING_D / 2), text, font=f, fill=WHITE, anchor='mm')
+
+
+def still(screen, number: tuple = None) -> tuple:
+    """(picture, crawl_left): the 1920x1080 still of `screen`, a Screen or one of an Up next
+    channel's other pages, everything that does not move, and where the ticker's crawl starts (None
+    with no ticker). `number` is an Up next page's (which, of how many)."""
     cv = _Canvas()
+    if screen.layout in _PAGES:
+        _hero(cv, screen, None)
+        _bug(cv, screen.channel)
+        _PAGES[screen.layout](cv, screen)
+        crawl_left = None
+    else:
+        crawl_left = _screen_page(cv, screen)
+    if number is not None:
+        _page_number(cv, number)
+    return cv.img, crawl_left
+
+
+def _screen_page(cv: _Canvas, screen):
+    """A waiting screen's look: the next game big and the later ones under it."""
     words = screen.words
     game = screen.game
     _hero(cv, screen, game)
@@ -543,7 +714,7 @@ def still(screen) -> tuple:
             _note(cv, words.note)
     crawl_left = _ticker_bar(cv, words.ticker_label) if words.ticker else None
     cv.shadow_pass()
-    return cv.img, crawl_left
+    return crawl_left
 
 
 def crawl_pass(screen) -> str:
@@ -665,10 +836,13 @@ def filtergraph(spec: dict) -> str:
     return ';\n'.join(parts)
 
 
-def still_layers(screen, folder: str) -> list:
-    """The quick still's one picture: the whole 1920x1080 frame at rest, the ticker's text and a
-    field event's flag drawn where they start. Returns [path]."""
-    picture, crawl_left = still(screen)
+def still_layers(screen, folder: str, pages: int = 1) -> list:
+    """The quick still's one picture: the whole 1920x1080 frame at rest, the ticker's text, a
+    field event's flag and, on the first of several Up next `pages`, the whole ring drawn where they
+    start. Returns [path]."""
+    picture, crawl_left = still(screen, (1, pages) if pages > 1 else None)
+    if pages > 1:
+        picture.paste(WHITE, (RING_X, RING_Y), _ring_mask(0, 255))
     if crawl_left is not None:
         f = font(600, CRAWL_SIZE)
         strip_h = TICKER_H - TICKER_BORDER
@@ -711,36 +885,53 @@ def rotation_pages(pages) -> tuple:
     return pages * reps
 
 
+def _ring_sheet(path: str):
+    """Every frame of a page's countdown in one picture, RING_COLS to a row: one image read once,
+    which rotation_graph() crops its way through."""
+    sheet = Image.new('L', (RING_COLS * RING_D, math.ceil(PAGE_FRAMES / RING_COLS) * RING_D), 0)
+    for n in range(PAGE_FRAMES):
+        sheet.paste(_ring_mask(n / PAGE_FRAMES, 255), (n % RING_COLS * RING_D, n // RING_COLS * RING_D))
+    ring = Image.new('RGBA', sheet.size, WHITE + (0,))
+    ring.putalpha(sheet)
+    ring.save(path)
+
+
 def rotation_layers(pages, folder: str) -> dict:
-    """Write an Up next clip's pictures into `folder`: each page's picture, the flag strip
-    when a page is a field event's, the sweep. Returns what rotation_graph() needs."""
+    """Write an Up next clip's pictures into `folder`: each page's picture with its number, the
+    flag strip when a page is a field event's, the countdown when there is more than one page, the
+    sweep. Returns what rotation_graph() needs."""
+    pages = tuple(pages)
     shown = rotation_pages(pages)
     frames = PAGE_FRAMES * len(shown)
     out = {'frames': frames, 'bases': [], 'flag_pages': []}
     drawn = {}
     for i, page in enumerate(shown):
-        if page not in drawn:
-            picture, _left = still(page)
-            drawn[page] = os.path.join(folder, f'page{len(drawn)}.png')
-            picture.save(drawn[page])
-        out['bases'].append(drawn[page])
+        which = i % len(pages)
+        if which not in drawn:
+            picture, _left = still(page, (which + 1, len(pages)) if len(pages) > 1 else None)
+            drawn[which] = os.path.join(folder, f'page{which}.png')
+            picture.save(drawn[which])
+        out['bases'].append(drawn[which])
         if _field_hero(page):
             out['flag_pages'].append(i)
+    if len(pages) > 1:
+        out['ring'] = os.path.join(folder, 'ring.png')
+        _ring_sheet(out['ring'])
     _motion_layers(out, folder, flag=bool(out['flag_pages']))
     return out
 
 
 def rotation_inputs(spec: dict) -> list:
-    """The image paths rotation_graph() reads, in its input order: each page, then the flag when
-    there is one, then the sweep."""
-    return list(spec['bases']) + ([spec['flag']] if 'flag' in spec else []) + [spec['sweep']]
+    """The image paths rotation_graph() reads, in its input order: each page, then the flag and
+    the ring when there is one, then the sweep."""
+    return list(spec['bases']) + [spec[k] for k in ('flag', 'ring', 'sweep') if k in spec]
 
 
 def rotation_graph(spec: dict) -> str:
     """The filter_complex for `spec` (rotation_layers()): each page held for PAGE_FRAMES and the
-    pages joined in order, then one shimmer over the whole loop, so it runs
-    on across a page turn and the loop's seam is the clip's own. A field event's page has the
-    moving flag over it while it is up."""
+    pages joined in order, the countdown starting again with each, then one shimmer over the whole
+    loop, so it runs on across a page turn and the loop's seam is the clip's own. A field event's
+    page has the moving flag over it while it is up."""
     pages = len(spec['bases'])
     # Each page a finite loop of its one frame. concat's output is set back to 1/FPS before its
     # frames are numbered: in its own time base the numbers land at the clip's first instant,
@@ -756,6 +947,13 @@ def rotation_graph(spec: dict) -> str:
         parts.append(f"[{cur}][fl]overlay=x='floor(mod(n*{spec['flag_step']:.6f},{FLAG_TILE}))-{FLAG_TILE}':"
                      f"y=0:eval=frame:enable='{on}'[b1]")
         cur, n = 'b1', n + 1
+    if 'ring' in spec:
+        frame = f'mod(n,{PAGE_FRAMES})'
+        parts.append(_still_input(n, 'yuva420p')
+                     + f",crop=w={RING_D}:h={RING_D}:x='mod({frame},{RING_COLS})*{RING_D}':"
+                     f"y='floor({frame}/{RING_COLS})*{RING_D}'[rg]")
+        parts.append(f'[{cur}][rg]overlay=x={RING_X}:y={RING_Y}[b2]')
+        cur, n = 'b2', n + 1
     parts.append(_still_input(n, 'yuva420p') + '[sw]')
     parts.append(f"[{cur}][sw]overlay=x='{sweep_expr(spec['sweep_left'], spec['shimmer_period'])}':y=0:"
                  f"eval=frame[v]")

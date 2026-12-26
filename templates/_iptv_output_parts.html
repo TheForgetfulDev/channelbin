@@ -27,7 +27,7 @@
 {%- endmacro %}
 
 {% macro play_status(s) -%}
-{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
+{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games, and of the latest results when they are turned on.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
 {%- endmacro %}
 
 {#- A play's account, linked to its page. -#}
@@ -43,7 +43,7 @@
 {#- What a live play shows: the program, the game or its own picture. Activity's Watching now
     table and the top bar's list say it in the same words. -#}
 {% macro play_program(s) -%}
-{%- if s.showing %}<span class="t">The coming games</span>{% elif s.pip %}<span class="t">{{ s.pip.big }}</span><span class="s">and {{ s.pip.small }}</span>{% elif s.on_card %}<span class="t">Nothing set up</span>{% elif s.waiting %}<span class="t">{{ s.waiting_text }}</span>{% elif s.program %}<span class="t">{{ s.program }}</span>{% if s.program_times %}<span class="s">{{ s.program_times }}</span>{% endif %}{% else %}<span class="sp-none">No listing in the guide right now</span>{% endif %}
+{%- if s.showing %}<span class="t">The Up next picture</span>{% elif s.pip %}<span class="t">{{ s.pip.big }}</span><span class="s">and {{ s.pip.small }}</span>{% elif s.on_card %}<span class="t">Nothing set up</span>{% elif s.waiting %}<span class="t">{{ s.waiting_text }}</span>{% elif s.program %}<span class="t">{{ s.program }}</span>{% if s.program_times %}<span class="s">{{ s.program_times }}</span>{% endif %}{% else %}<span class="sp-none">No listing in the guide right now</span>{% endif %}
 {%- endmacro %}
 
 {#- Where a live play on a channel plays from: the channel, its account, the provider login and

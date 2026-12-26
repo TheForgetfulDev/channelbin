@@ -160,10 +160,11 @@ def retry_after_seconds(value) -> int:
     return min(MAX_BACKOFF_SECONDS, max(MIN_RETRY_AFTER_SECONDS, seconds))
 
 
-def _call(endpoint: str, params: dict, list_key: str) -> Answer:
+def _call(endpoint: str, params: dict, list_key: str, blank_is_empty: bool = False) -> Answer:
     """One call. Never raises, and a failure is a named outcome rather than an empty list: a 429 or
-    a refusal must not be read as "no games". Log and reason text is built from the endpoint and its
-    parameters, never the URL."""
+    a refusal must not be read as "no games". `blank_is_empty` is for lookuptable, which answers a
+    league it has no table for with a 200 and no body at all. Log and
+    reason text is built from the endpoint and its parameters, never the URL."""
     url = f'{BASE_URL}/{FREE_KEY}/{endpoint}.php'
     try:
         resp = requests.get(url, params=params, timeout=TIMEOUT_SECONDS,
@@ -179,6 +180,8 @@ def _call(endpoint: str, params: dict, list_key: str) -> Answer:
     if resp.status_code != 200:
         return Answer(SPORTS_FETCH_REFUSED,
                       reason=f'HTTP {resp.status_code}, and the answer was not a schedule.')
+    if blank_is_empty and not resp.text.strip():
+        return Answer(SPORTS_FETCH_OK, empty=True)
     try:
         data = resp.json()
     except ValueError:
@@ -326,6 +329,7 @@ def parse_event(row: dict, league_tsdb_id: int):
     name = _text(row.get('strEvent'))
     if name is None:
         return None, 'no name'
+    from .sports_results import result_fields
     return {
         'tsdb_id': tsdb_id, 'season': _text(row.get('strSeason')), 'round': _round_number(row.get('intRound')),
         'name': name, 'home_team_id': _int(row.get('idHomeTeam')), 'away_team_id': _int(row.get('idAwayTeam')),
@@ -334,6 +338,8 @@ def parse_event(row: dict, league_tsdb_id: int):
         'start_at': start, 'local_date': local_date or start.date(), 'status': _text(row.get('strStatus')),
         'postponed': (_text(row.get('strPostponed')) or '').lower() == 'yes',
         'poster_url': _text(row.get('strPoster')), 'thumb_url': _text(row.get('strThumb')),
+        # Only for one that is over, and only an Up next channel ever shows it (app/sports_results.py).
+        **result_fields(row, bool(_int(row.get('idHomeTeam')) or _int(row.get('idAwayTeam')))),
     }, ''
 
 
@@ -609,8 +615,13 @@ def _apply_round(row: SportsFetch, league: SportsLeague, answer: Answer, season:
         row.next_due_at = _round_next_due(starts, now, settings, offset)
 
     # Walk forward until an event falls past the horizon or a round comes back empty (4.3).
+    # Not into a round already read and all played: an old round asked for again, for a missing result
+    # (app/sports_results.py), would set off a read of every round since.
     if parsed and starts and max(starts) <= now + timedelta(days=settings['horizon_days']):
-        _ensure_fetch(f'round:{league.tsdb_id}:{season}:{number + 1}', SPORTS_KIND_ROUND, league.id, now)
+        ahead = f'round:{league.tsdb_id}:{season}:{number + 1}'
+        known = SportsFetch.query.filter_by(target=ahead).first()
+        if known is None or known.next_due_at is not None or not known.row_count:
+            _ensure_fetch(ahead, SPORTS_KIND_ROUND, league.id, now)
     _ensure_team_rows(league, parsed, now)
     if outcome in (SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST):
         _ask_teams_next(league, _teams_without_a_game(league, season, number, outcome, now), now)
@@ -1076,9 +1087,21 @@ def tick(now: datetime = None) -> str:
             # ahead of every team lookup; a team's badge waits until no call at all is due. At the
             # same pace either way (app/sports_images.py).
             from .sports_images import fetch_next
-            image = fetch_next(cfg, settings, now, recordings_only=due is not None)
-            if image or due is None:
-                return image or 'idle'
+            image = fetch_next(cfg, settings, now, recordings_only=True)
+            if image:
+                return image
+            # Then a result or a table an Up next channel would show, which nothing waits on, so it
+            # never holds up the schedule (app/sports_results.py).
+            from .sports_results import ask_due_guarded, fetch_league_facts_guarded
+            if ask_due_guarded(cfg, now):
+                due = _due_query(now).first()
+                db.session.rollback()
+            else:
+                facts = fetch_league_facts_guarded(cfg, settings, now)
+                if facts:
+                    return facts
+            if due is None:
+                return fetch_next(cfg, settings, now) or 'idle'
         fetch_id, target, kind, league_tsdb_id, league_id = due.id, due.target, due.kind, due.tsdb_id, due.league_id
         answer = _call_for(kind, target, league_tsdb_id)
         log.info('TheSportsDB %s: %s%s', target, answer.outcome, f' ({answer.reason})' if answer.reason else '')
@@ -1193,8 +1216,10 @@ def _prune(settings: dict, now: datetime):
     state = _state()
     keep = settings['history_keep_days']
     cutoff = now - timedelta(days=keep)
+    # A racing series' last race can be months back, and its Up next channel always shows it.
+    from .sports_results import races_to_keep
     old = SportsEvent.query.filter(
-        or_(SportsEvent.start_at < cutoff,
+        or_(and_(SportsEvent.start_at < cutoff, SportsEvent.id.notin_(races_to_keep(load_config(), now))),
             and_(SportsEvent.start_at.is_(None), SportsEvent.local_date < cutoff.date()),
             SportsEvent.missing_since < now - timedelta(days=MISSING_KEEP_DAYS)))
     # A game's answers go with it, since its id can be handed to the next game stored

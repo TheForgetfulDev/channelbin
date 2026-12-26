@@ -84,6 +84,8 @@ class FakeSportsDB:
             FIELD_LEAGUE_ID, 'Pretend Racing', 'Motorsport', alternate='', country='')}
         self.rounds = {}     # (league, season, round) -> [rows]
         self.next_event = {}  # league -> [rows]
+        self.past_event = {}  # league -> [rows]
+        self.tables = {}     # league -> [rows], lookuptable's top five
         self.teams = {}      # id -> row
         self.team_search = {}  # lowercased name -> [rows]
         self.games = {}      # event id -> row, for a game no round lists
@@ -138,6 +140,8 @@ class FakeSportsDB:
                     return self._send(503, '<html>Service Unavailable</html>', 'text/html')
                 if fake.fault == 'not_json':
                     return self._send(200, '<html>Hello</html>', 'text/html')
+                if endpoint == 'lookuptable' and int(query['l']) not in fake.tables:
+                    return self._send(200, '')  # no body at all (measured 2026-11-13)
                 return self._send(200, json.dumps(fake.answer(endpoint, query)))
 
         self._server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -165,6 +169,10 @@ class FakeSportsDB:
             return {'leagues': [row] if row else None}
         if endpoint == 'eventsnextleague':
             return {'events': self.next_event.get(int(query['id'])) or None}
+        if endpoint == 'eventspastleague':
+            return {'events': self.past_event.get(int(query['id'])) or None}
+        if endpoint == 'lookuptable':
+            return {'table': self.tables[int(query['l'])]}
         if endpoint == 'eventsround':
             key = (int(query['id']), query['s'], int(query['r']))
             rows = list(self.rounds.get(key) or [])

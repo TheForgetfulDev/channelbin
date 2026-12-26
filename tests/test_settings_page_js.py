@@ -396,7 +396,7 @@ def _feed_gated():
                                              'max_viewers', 'idle_seconds',
                                              'max_session_hours', 'xmltv_days',
                                              'sports_before_minutes', 'sports_after_minutes',
-                                             'sports_logos')}
+                                             'sports_logos', 'up_next_results')}
     out[f'{of}.held_seats'] = f'{off} and How the IPTV player gets the stream is Proxy'
     return out
 

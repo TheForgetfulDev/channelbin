@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
@@ -201,15 +202,73 @@ class PagesTests(_Leagues, unittest.TestCase):
         self.assertEqual(rot.pages[0].state, ss.STATE_NONE)
         self.assertEqual(rot.pages[0].words.kicker, 'No games scheduled')
 
-    def test_everything_is_a_page_per_league_soonest_first_and_names_a_quiet_league(self):
+    def test_everything_is_one_list_by_start_time_with_each_league_named(self):
+        """Mockup 113 round 2: "One list, eight stripes", "Logo and name" (dev/changelog/2369)."""
         self.game(self.nhl, 30, 1)
         self.game(self.f1, 5, 2, field=True)
+        self.game(self.nhl, -1, 3).home_team_id = 103       # another pair, so not one game listed twice
         self.league(4391, 'NFL')
+        db.session.commit()
+        page, = self.rotation(un.EVERYTHING).pages
+        self.assertEqual((page.layout, page.title), (ss.LAYOUT_STRIPES, 'On now and coming up'))
+        self.assertEqual([s.league for s in page.stripes], ['NHL', 'Formula 1', 'NHL'])
+        self.assertEqual([s.mark for s in page.stripes],
+                         [ss.Mark('sport-ice-hockey'), ss.Mark('sport-motorsport'), ss.Mark('sport-ice-hockey')])
+        self.assertEqual(page.stripes[0].when, 'On now')
+        self.assertEqual(page.stripes[1].ends, (ss.LEAGUE_COLORS[4370],) * 2)
+        self.assertEqual(page.stripes[2].right, un.NOT_IN_GUIDE_SHORT)
+
+    def test_everything_covers_three_days_however_many_pages_that_is(self):
+        for n in range(20):
+            self.game(self.nhl, 1 + 3 * n, n)
+        self.game(self.nhl, 24 * un.MIXED_DAYS + 5, 50)
         rot = self.rotation(un.EVERYTHING)
-        self.assertEqual([p.words.kicker for p in rot.pages], ['Formula 1 - next race', 'NHL - next game'])
-        self.assertTrue(rot.pages[0].field)
-        self.assertIn('Nothing in the next 7 days: NFL.', rot.pages[0].words.note)
-        self.assertIn('Schedule from TheSportsDB', rot.pages[1].words.note)
+        self.assertEqual([len(p.stripes) for p in rot.pages], [8, 8, 4])
+        self.assertRegex(rot.pages[2].stripes[-1].when, r'^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d')
+
+    def test_a_stripe_names_the_weekday_of_a_game_in_the_next_year_too(self):
+        """date_label() spells another year's day "Jan 1, 2100", with no weekday in it."""
+        self.game(self.nhl, 0, 1)
+        SportsEvent.query.update({'start_at': datetime(2100, 1, 2, 0, 0), 'local_date': datetime(2100, 1, 1).date()})
+        db.session.commit()
+        un.set_up_next(un.EVERYTHING, True)
+        page, = un.rotations(un.channels(), datetime(2099, 12, 30, 17, 0), {})[un.EVERYTHING].pages
+        self.assertRegex(page.stripes[0].when, r'^Fri \d')
+
+    def test_everything_with_three_empty_days_shows_the_next_eight_games(self):
+        for n in range(10):
+            self.game(self.nhl, 24 * un.MIXED_DAYS + 2 + n, n)
+        page, = self.rotation(un.EVERYTHING).pages
+        self.assertEqual((page.title, len(page.stripes)), ('Coming up', un.MIXED_FALLBACK))
+
+    def test_no_page_has_a_line_at_its_foot(self):
+        self.game(self.nhl, 3, 1)
+        self.assertEqual(self.rotation(self.nhl.id).pages[0].words.note, '')
+
+    def test_a_game_listed_twice_is_one_stripe_and_the_one_more_channels_list(self):
+        """Two ids for one game, home and away swapped on one of them (dev/changelog/2368)."""
+        first = self.game(self.nhl, 3, 1)
+        again = self.game(self.nhl, 3, 2)
+        again.home_name, again.away_name = first.away_name, first.home_name
+        again.home_team_id, again.away_team_id = first.away_team_id, first.home_team_id
+        db.session.commit()
+        self.listed(again, 'TSN 4')
+        page, = self.rotation(un.EVERYTHING).pages
+        self.assertEqual([s.right for s in page.stripes], ['TSN 4'])
+        self.assertEqual(self.rotation(self.nhl.id).pages[0].later, ())
+
+    def test_a_page_says_the_time_it_covers(self):
+        pages = un._Pages({}, datetime(2099, 3, 2, 17, 0), [], set(), [])
+        pages.tz, pages.h24 = NY, False
+
+        def span(*starts):
+            return pages.span([(None, (s, s + timedelta(hours=3))) for s in starts])
+        day = datetime(2099, 3, 2)
+        self.assertEqual(span(day + timedelta(hours=18), day + timedelta(hours=21)), 'Mon Mar 2, 1:00 PM to 4:00 PM')
+        self.assertEqual(span(day + timedelta(hours=18)), 'Mon Mar 2, 1:00 PM')
+        self.assertEqual(span(day + timedelta(hours=16), day + timedelta(hours=21)), 'Mon Mar 2, up to 4:00 PM')
+        self.assertEqual(span(day + timedelta(hours=18), day + timedelta(hours=42)), 'Mon Mar 2, 1:00 PM to Tue Mar 3, 1:00 PM')
+        self.assertEqual(span(day + timedelta(hours=16)), 'Mon Mar 2')
 
     def follow_only_bears(self):
         """The NHL followed through one team only, with a Bears game and another game that has
@@ -227,11 +286,8 @@ class PagesTests(_Leagues, unittest.TestCase):
     def test_a_team_follow_shows_only_that_teams_games_on_everything(self):
         bears, _other = self.follow_only_bears()
         rot = self.rotation(un.EVERYTHING)
-        nhl = [p for p in rot.pages if p.words.kicker.startswith('NHL')]
-        self.assertEqual(len(nhl), 1)
-        self.assertEqual(nhl[0].words.headline, nhl[0].game.name)
-        self.assertEqual(nhl[0].later, ())
-        self.assertNotIn('Panthers', nhl[0].game.name)
+        self.assertEqual([s.game.name for p in rot.pages for s in p.stripes],
+                         ['Harborview Gulls at Ironvale Bears'])
 
     def test_a_team_follow_shows_only_that_teams_games_on_its_leagues_channel(self):
         self.follow_only_bears()
@@ -374,7 +430,9 @@ class PagesTests(_Leagues, unittest.TestCase):
                 event.remove(Engine, 'before_cursor_execute', tick)
             return n[0]
 
-        cfg = {'sports_data': {'download_images': True}}
+        cfg = {'sports_data': {'download_images': True}, **_cfg(up_next_results=True)}
+        self.game(self.nhl, -30, 900).home_score = 3
+        SportsEvent.query.filter_by(tsdb_id=70900).update({'home_score': 3, 'away_score': 1})
         un.set_up_next(un.EVERYTHING, True)
         un.set_up_next(self.nhl.id, True)
         for team in SportsTeam.query.all():
@@ -392,6 +450,8 @@ class PagesTests(_Leagues, unittest.TestCase):
                                           badge_url=f'https://www.thesportsdb.com/images/a{n}.png'))
                 db.session.commit()
             self.listed(ev, f'Listing {n}')
+            self.game(self.nhl, -20 - n, 100 + n)
+            SportsEvent.query.filter_by(tsdb_id=70100 + n).update({'home_score': n, 'away_score': 1})
         for k in range(4):
             self.league(5000 + k, f'Extra {k}')
         large = count(lambda: un.rotations(un.channels(), datetime.utcnow(), cfg))
@@ -540,6 +600,47 @@ class DrawTests(unittest.TestCase):
         self.assertNotEqual(ss.clip_key(ss.Rotation('x', (plain,))), ss.clip_key(ss.Rotation('x', (without,))))
 
 
+    def test_every_sports_icon_draws(self):
+        from app.icon_draw import icon_mask
+        from app.sports_view import SPORT_ICONS
+        for name in {*SPORT_ICONS.values(), 'sport-other'}:
+            filled = sum(icon_mask(name, 48).histogram()[128:])
+            self.assertTrue(200 < filled < 48 * 48 * .9, f'{name}: {filled} of its pixels are inked')
+
+    def test_the_ring_empties_clockwise_from_the_top(self):
+        def inked(gone):
+            ring, d = draw._ring_mask(gone, 255), draw.RING_D
+            right, left = ring.crop((d // 2 + 4, 0, d, d)), ring.crop((0, 0, d // 2 - 4, d))
+            return right.getbbox() is not None, left.getbbox() is not None
+        self.assertEqual([inked(g) for g in (0, .5, 1)], [(True, True), (False, True), (False, False)])
+
+    def test_a_leagues_badge_takes_the_place_of_its_sports_icon(self):
+        from PIL import Image
+        path = os.path.join(make_tmp(self), 'badge.png')
+        Image.new('RGBA', (64, 64), (0, 200, 0, 255)).save(path)
+
+        def middle(mark):
+            cv = draw._Canvas()
+            draw._league_mark(cv, 0, 0, mark)
+            return cv.img.getpixel((draw.MARK_SIZE // 2, 8))
+        self.assertEqual(middle(ss.Mark('sport-other', path))[:3], (0, 200, 0))
+        self.assertEqual(middle(ss.Mark('sport-other'))[:3], draw.TILE)
+
+    def test_a_results_table_and_race_page_draw_and_key_on_what_they_say(self):
+        side = ss.Side('Harborview Gulls', 'HAR', ('#0038a8', '#ffffff'))
+        game = ss.Game('Harborview Gulls at Ironvale Bears', 'Today', '', '', side, side)
+
+        def pages(score, place, gap):
+            return (ss.StripesPage('Up next', '#0038a8', (ss.Stripe(game, ('#0038a8', '#c8102e'), 'Today', score, True,
+                                                                    ss.Mark('sport-other'), 'NHL'),), 'Latest results'),
+                    ss.TablePage('Up next', '#0038a8', 'Top of the table', (
+                        ss.TableRow(place, side, (1, 1, 0, 0, '2-0', 3), 'WDL'),)),
+                    ss.RacePage('Up next', '#0038a8', 'Last race', 'A Race', 'Today', ((1, 'A. Driver', 'Team', gap),)))
+        for one, other in zip(pages('3 - 1', 1, '1.0'), pages('4 - 1', 2, '2.0')):
+            self.assertNotEqual(draw.still(one)[0].tobytes(), draw.still(other)[0].tobytes(), one.layout)
+            self.assertNotEqual(ss.clip_key(ss.Rotation('x', (one,))), ss.clip_key(ss.Rotation('x', (other,))))
+
+
 @unittest.skipUnless(_HAVE_FFMPEG, 'ffmpeg not available')
 class RotationClipTests(unittest.TestCase):
     """dev/changelog/1614: concat's output was numbered in its own time base, so the encode's -r
@@ -561,6 +662,20 @@ class RotationClipTests(unittest.TestCase):
         (r1, b1), (r2, b2) = means
         self.assertGreater(r1, b1, 'the first page is the red one')
         self.assertGreater(b2, r2, 'the second page is the blue one')
+
+        def ring(n):
+            """Mean brightness of the ring's right and left halves on frame `n`."""
+            w, half = draw.RING_D, draw.RING_D // 2
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', out, '-vf',
+                                  f'select=eq(n\\,{n}),crop={w}:{w}:{draw.RING_X}:{draw.RING_Y},format=gray',
+                                  '-fps_mode', 'passthrough', '-frames:v', '1', '-f', 'rawvideo', '-'],
+                                 capture_output=True, check=True).stdout
+            return (sum(sum(raw[y * w + half + 8:(y + 1) * w]) for y in range(w)),
+                    sum(sum(raw[y * w:y * w + half - 8]) for y in range(w)))
+        for start in (0, 16):
+            (r0, l0), (r9, l9) = ring(start), ring(start + 9)
+            self.assertLess(r9, r0 * .8, 'half way through a page the ring has emptied down its right side')
+            self.assertGreater(l9, l0 * .8, 'and its left side is still there')
 
 
 def make_tmp(test):
@@ -691,8 +806,109 @@ class PlayTests(_Leagues, unittest.TestCase):
         self.assertTrue(s.live)
         self.assertTrue(_wait(lambda: not s.screen_still))
         self.assertFalse(os.path.exists(old), 'the picture it left is deleted: no job clears the folder')
-        self.assertEqual([r[1] for r in self.renders], [True, False, True, False],
-                         'each picture is made on the play, its quick still first')
+        self.assertEqual([r[1] for r in self.renders], [True, False, False],
+                         'only the tune-in shows a still: the old picture plays until the new one is made')
+
+    def test_the_old_picture_plays_on_while_the_new_one_is_made_and_is_asked_for_once(self):
+        """dev/changelog/2369: a change sent the viewer back to a still of the first page."""
+        self.play()
+        s = self.only_session()
+        self.assertTrue(_wait(lambda: not s.screen_still))
+        key, go, asked = s.screen_key, threading.Event(), []
+
+        def slow(cfg, screen, path, **kw):
+            asked.append(path)
+            go.wait(20)
+            self._fake_render(cfg, screen, path, **kw)
+        self.addCleanup(go.set)
+        with mock.patch.object(ss, 'render_clip', slow):
+            self.game(self.nhl, 2, 2)
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: asked))
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: not s.recheck_due and not s._rechecking))
+            self.assertEqual((s.screen_key, s.screen_still, s.live), (key, False, True))
+            self.assertEqual(len(asked), 1)
+            go.set()
+            self.assertTrue(_wait(lambda: s.screen_key != key))
+        self.assertFalse(s.screen_still)
+
+    def with_results_on(self):
+        self.t.sandbox_config(_cfg(max_viewers=1, up_next_results=True))
+        self.game(self.nhl, -20, 9)
+        SportsEvent.query.filter_by(tsdb_id=70009).update({'home_score': 3, 'away_score': 1})
+        db.session.commit()
+
+    def test_turning_results_off_takes_the_scores_off_before_the_new_picture_is_made(self):
+        self.with_results_on()
+        self.play()
+        s = self.only_session()
+        self.assertTrue(_wait(lambda: not s.screen_still))
+        self.assertTrue(s.screen_spoils)
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(cfg, screen, path, *, still=False, background=False):
+            if not still:
+                go.wait(20)
+            self._fake_render(cfg, screen, path, still=still)
+        with mock.patch.object(ss, 'render_clip', slow):
+            self.t.sandbox_config(self.FEED)
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: not s.screen_spoils))
+            self.assertTrue(s.live and s.screen_still)
+            go.set()
+            self.assertTrue(_wait(lambda: not s.screen_still))
+
+    def test_a_play_ends_rather_than_leave_a_score_on(self):
+        self.with_results_on()
+        self.play()
+        s = self.only_session()
+        self.assertTrue(_wait(lambda: not s.screen_still))
+        with mock.patch.object(ss, 'render_clip', side_effect=ss.ClipFailed('the disk is full')):
+            self.t.sandbox_config(self.FEED)
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: not s.live))
+        self.assertEqual(s.reason, feed.REASON_PICTURE_FAILED)
+
+    def test_an_outdated_moving_clip_is_not_put_on_while_a_newer_one_is_made(self):
+        first, second, shown = threading.Event(), threading.Event(), []
+        self.addCleanup(first.set)
+        self.addCleanup(second.set)
+
+        def slow(cfg, screen, path, *, still=False, background=False):
+            if not still:
+                shown.append(path)
+                (first if len(shown) == 1 else second).wait(20)
+            self._fake_render(cfg, screen, path, still=still)
+        with mock.patch.object(ss, 'render_clip', slow):
+            self.play()
+            s = self.only_session()
+            self.assertTrue(_wait(lambda: len(shown) == 1))
+            self.game(self.nhl, 2, 2)
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: len(shown) == 2))
+            first.set()
+            self.assertTrue(_wait(lambda: os.path.exists(shown[0])))
+            self.assertFalse(_wait(lambda: not s.screen_still, timeout=1.0), 'the outdated clip stays off')
+            second.set()
+            self.assertTrue(_wait(lambda: not s.screen_still))
+        self.assertEqual(s.screen_path, shown[1])
+
+    def test_a_redraw_that_breaks_is_said_and_tried_again(self):
+        self.play()
+        s = self.only_session()
+        self.assertTrue(_wait(lambda: not s.screen_still))
+        key = s.screen_key
+        self.game(self.nhl, 2, 2)
+        with mock.patch.object(ss, 'render_clip', side_effect=RuntimeError('boom')), \
+                self.assertLogs('app.output_feed', 'ERROR'):
+            s.recheck_due = True
+            self.assertTrue(_wait(lambda: any('could not be redrawn' in n for n in s.notes)))
+        self.assertTrue(_wait(lambda: not s.redraw_key))
+        s.recheck_due = True
+        self.assertTrue(_wait(lambda: s.screen_key != key))
+        self.assertTrue(s.live)
 
     def test_unfollowing_its_league_cuts_a_league_channel_play_at_once(self):
         self.feed_id = feed.feed_id_for_up_next(un.set_up_next(self.nhl.id, True))

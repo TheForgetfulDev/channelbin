@@ -665,6 +665,7 @@ class SportsDefaultRebuildTests(unittest.TestCase):
         ('sports_feed_channels', 'enabled', '0'), ('sports_leagues', 'feed_league_channels', '0'),
         ('sports_teams', 'own_names', "'[]'"),
         ('sports_up_next_channels', 'enabled', '0'),
+        ('sports_events', 'result_tries', '0'),
         ('sports_leagues', 'espn_enabled', '1'), ('sports_source_games', 'session', "''"),
         ('sports_source_games', 'networks', "'[]'"), ('sports_source_teams', 'names', "'[]'"),
         ('sports_source_fetches', 'dropped_count', '0'), ('sports_source_state', 'backoff_seconds', '0'),

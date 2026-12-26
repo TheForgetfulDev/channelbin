@@ -480,7 +480,8 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
                        else url_for('sports.league_page', league_id=ch.league.id))
         view['sub'] = (f'{KIND_TEXT[row.kind]} - every league you follow' if ch.everything
                        else f'{KIND_TEXT[row.kind]} - {ch.league.name}')
-        view['note'] = ('ChannelBin\'s own picture of the coming games, a new page every 10 seconds. It '
+        view['note'] = ('ChannelBin\'s own picture of the coming games, and of the latest results when '
+                        'they are turned on under Settings here, a new page every 10 seconds. It '
                         'uses no connection to your IPTV provider.')
         if row.left_out:
             view['problem'] = f'Not on the output: {row.left_out}.'
@@ -1640,6 +1641,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'accounts': _accounts(rows, sessions, accounts, cfg, fcfg),
         'feedcfg': fcfg,
         'sports_logos': output_feed.sports_logos_on(fcfg),
+        'up_next_results': fcfg.get('up_next_results') is True,
         'modes': MODE_LABELS,
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),

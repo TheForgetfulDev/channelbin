@@ -1,11 +1,19 @@
 """The Up next channels on the output feed (dev/changelog/1614).
 
-An Up next channel is always ChannelBin's own picture: the coming games, a page every 10 s, each
-page drawn as a sports channel's waiting screen is (dev/mockups/55's look 7: the next game big in
-its two teams' colors and badges, the later ones as stripes), with where each game is on. There
-is one for everything followed and one per league. app/output_feed.py serves them as its fourth
-kind of feed channel; this module is which ones are served, their switch and what their pages
-show. Their clips are made on tune-in, never ahead (dev/changelog/1615).
+An Up next channel is always ChannelBin's own picture, a page every 10 s with its number and a ring
+that empties until the next one, saying where each game is on. There is one per league and one for
+everything followed. app/output_feed.py serves them as its fourth kind of feed channel; this module
+is which ones are served, their switch and what their pages show. Their clips are made on tune-in,
+never ahead (dev/changelog/1615).
+
+What each shows (dev/mockups/113, dev/changelog/2369):
+
+* One league's: its next game big in its two teams' colors and badges with the later ones as stripes
+  under it, as a waiting screen is drawn (dev/mockups/55's look 7).
+* The one for everything: every league in one list by start time, eight stripes a page, each with its
+  league's logo and name, for the next MIXED_DAYS days however many pages that is.
+* Both, while the results switch is on (app/sports_results.py): after the games, the latest results
+  eight to a page, and on a league's own its last race's finishing order or the top of its table.
 
 Rules this module holds, each guarded in tests/test_sports_up_next.py:
 
@@ -17,22 +25,25 @@ Rules this module holds, each guarded in tests/test_sports_up_next.py:
 * The switch is a person's, written by set_up_next() and nothing else, and off until turned on.
   A league's channel is served while its switch is on and something in the league is followed,
   read where it is served, as a sports channel's is.
-* Every page credits TheSportsDB and says where "on" comes from, and a league with nothing in the
-  next UP_NEXT_DAYS is named on the page for everything rather than silently missing from it.
+* No page has a line at its foot (dev/changelog/2368): TheSportsDB is credited in the
+  channel's guide entry and on the Sports pages.
+* A game TheSportsDB lists twice is one stripe (sports_results.same_event()).
+* A score is shown only while the results switch is on.
 """
+import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import and_, or_
 
-from . import db, sports_feed, sports_match
+from . import db, sports_feed, sports_match, sports_results
 from .database import (Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember, ProviderChannel,
                        SportsEvent, SportsFollow, SportsLeague, SportsTeam, SportsUpNextChannel)
 from .db_utils import chunked, retry_on_locked
-from .fmt_utils import counted, join_labels
+from .fmt_utils import counted
 
 log = logging.getLogger(__name__)
 
@@ -44,8 +55,12 @@ NAME = 'Up next'
 UP_NEXT_DAYS = 7
 #: A league's own channel pages through up to this many pages of its coming games.
 LEAGUE_PAGES = 3
-#: The words at the foot of every page: where its facts come from.
-CREDIT = 'Schedule from TheSportsDB. Where it is on: your guide.'
+#: The list of every league holds this many days of games. When they have none, the next
+#: MIXED_FALLBACK games of the UP_NEXT_DAYS after them.
+MIXED_DAYS = 3
+MIXED_FALLBACK = 8
+#: A table page has room for this many; the free key answers five.
+TABLE_ROWS = 6
 #: Why a league's switched-on channel is not served (output_feed.FeedRow.left_out).
 LEFT_OUT_UNFOLLOWED = 'nothing in its league is followed any more'
 NOT_IN_GUIDE = 'Not in your guide yet'
@@ -185,8 +200,8 @@ def _games_by_league(league_ids, now: datetime) -> dict:
     within UP_NEXT_DAYS, in start order, each at the time its sports channel's block gives it
     (sports_feed.event_window over its listings). A league followed whole shows all its games, one
     where only teams are followed shows those teams' games, as a sports channel and
-    sports_feed.followed_coming() do: the switch says the channel "shows the games you follow".
-    Four queries."""
+    sports_feed.followed_coming() do: the switch says the channel "shows the games you follow". Of a
+    game listed twice, the one more channels list. Four queries."""
     if not league_ids:
         return {}
     scope = sports_feed.follow_scope()
@@ -203,8 +218,13 @@ def _games_by_league(league_ids, now: datetime) -> dict:
         window = sports_feed.event_window(event, listings.get(event.id, ()))
         if window is not None and window[1] > now:
             timed.append((event, window))
+    kept = {}
+    for event, window in timed:
+        key = sports_results.same_event(event)
+        if key not in kept or len(listings.get(event.id, ())) > len(listings.get(kept[key][0].id, ())):
+            kept[key] = (event, window)
     out = {}
-    for event, window in sorted(timed, key=lambda p: (p[1][0], p[0].id)):
+    for event, window in sorted(kept.values(), key=lambda p: (p[1][0], p[0].id)):
         out.setdefault(event.league_id, []).append((event, window))
     return out
 
@@ -214,18 +234,59 @@ def _followed_game(event, scope: dict) -> bool:
     return whole or bool({event.home_team_id, event.away_team_id} & teams)
 
 
-def _drawn(chans: list, by_league: dict, followed: list) -> dict:
-    """{channel number: [(league, [(event, window)] for each page)]}: what each channel draws."""
-    from .sports_screen import SCREEN_GAMES_DRAWN as PAGE
+@dataclass
+class _Shown:
+    """What one channel draws: its coming [(event, window)] in start order, then with results on the
+    finished events newest first, a league's last race and its table (sports_results.read_table())."""
+    games: list
+    results: list = field(default_factory=list)
+    race: Optional[SportsEvent] = None
+    table: list = field(default_factory=list)
+
+    def events(self) -> list:
+        return [e for e, _w in self.games] + self.results + ([self.race] if self.race else [])
+
+    def team_ids(self) -> set:
+        return ({i for e in self.events() for i in (e.home_team_id, e.away_team_id) if i}
+                | {row[1] for row in self.table})
+
+
+def _shown(chans: list, now: datetime, cfg: dict) -> tuple:
+    """({channel number: _Shown}, {league id: every followed league, when the channel for everything
+    is one of `chans`}). A fixed number of queries whatever is followed."""
+    from .sports_screen import SCREEN_GAMES_DRAWN
+    followed_ids = _followed() if any(ch.everything for ch in chans) else set()
+    followed = ({lg.id: lg for lg in SportsLeague.query.filter(SportsLeague.id.in_(followed_ids)).all()}
+                if followed_ids else {})
+    own = {ch.league.id: ch.league for ch in chans if not ch.everything}
+    by_league = _games_by_league(set(followed) | set(own), now)
+    done, races = {}, {}
+    results_on = sports_results.results_on(cfg)
+    if results_on:
+        done = sports_results.results(set(followed) | set(own), now, sports_feed.follow_scope())
+        # One that has ended is a result, however long its listing runs on. By the game and not its id: of
+        # one listed twice, the list and the results can each have kept a different id.
+        over = {sports_results.same_event(e) for events in done.values() for e in events}
+        by_league = {k: [g for g in games if sports_results.same_event(g[0]) not in over] for k, games in by_league.items()}
+        on_now = {e.id for games in by_league.values() for e, window in games if window[0] <= now}
+        races = sports_results.last_races({lg.id for lg in own.values() if lg.sport == sports_results.MOTORSPORT},
+                                          now, on_now)
     out = {}
     for ch in chans:
         if ch.everything:
-            firsts = [(lg, by_league[lg.id][:PAGE]) for lg in followed if by_league.get(lg.id)]
-            out[ch.number] = sorted(firsts, key=lambda p: (p[1][0][1][0], p[0].name.lower()))
+            games = sorted((g for i in followed for g in by_league.get(i, ())), key=lambda p: (p[1][0], p[0].id))
+            soon = [g for g in games if g[1][0] < now + timedelta(days=MIXED_DAYS)]
+            newest = sorted((e for i in followed for e in done.get(i, ()) if e.home_score is not None
+                             or sports_results.race_of(e)), key=lambda e: (e.start_at, -e.id), reverse=True)
+            out[ch.number] = _Shown(soon or games[:MIXED_FALLBACK], newest[:sports_results.EVERY_LEAGUE_RESULTS])
         else:
-            games = by_league.get(ch.league.id, [])[:PAGE * LEAGUE_PAGES]
-            out[ch.number] = [(ch.league, games[i:i + PAGE]) for i in range(0, len(games), PAGE)]
-    return out
+            race = races.get(ch.league.id)
+            table = (json.loads(ch.league.standings) if results_on and ch.league.standings
+                     and ch.league.sport == sports_results.SOCCER else [])
+            out[ch.number] = _Shown(by_league.get(ch.league.id, [])[:SCREEN_GAMES_DRAWN * LEAGUE_PAGES],
+                                    [e for e in done.get(ch.league.id, ()) if race is None or e.id != race.id],
+                                    race, table[:TABLE_ROWS])
+    return out, followed
 
 
 @dataclass(frozen=True)
@@ -319,17 +380,17 @@ def _where(event, start: datetime, carrying: list, listed: list, chans: dict, na
 
 class _Pages:
     """What every page of one pass draws from: the teams, the badges, the sports channels and the
-    guide listings, each read once for every game drawn."""
+    guide listings, each read once for every game drawn. `events` are the coming ones, `leagues`
+    those whose badge a stripe shows."""
 
-    def __init__(self, cfg: dict, now: datetime, events: list):
+    def __init__(self, cfg: dict, now: datetime, events: list, team_ids: set, leagues):
         from .sports_images import badge_paths
         from .tz_utils import get_display_tz, is_24h
         self.cfg, self.now = cfg, now
         self.tz, self.h24 = get_display_tz(), is_24h()
-        team_ids = {i for e in events for i in (e.home_team_id, e.away_team_id) if i}
         self.teams = ({t.tsdb_id: t for t in SportsTeam.query.filter(SportsTeam.tsdb_id.in_(team_ids)).all()}
                       if team_ids else {})
-        self.badges = badge_paths(cfg, [t.badge_url for t in self.teams.values()])
+        self.badges = badge_paths(cfg, [t.badge_url for t in self.teams.values()] + [lg.badge_url for lg in leagues])
         served = sports_feed.served_channels()
         self.carriers = sports_feed.carriers(served, events)
         self.listings = sports_match.listing_windows([e.id for e in events], now)
@@ -354,25 +415,115 @@ class _Pages:
         return drawn, when
 
 
-def _page(ch: UpNext, league, games: list, first: bool, note: str, pages: _Pages):
+    def result(self, event, league):
+        """One finished event as a stripe, its score away then home as its name reads."""
+        from .sports_screen import Stripe, game_of
+        game = replace(game_of(event, self.teams, self.cfg, self.now, self.tz, self.h24, self.badges), clock='')
+        said = (f'{event.away_score} - {event.home_score}' if not game.field
+                else f'{sports_results.race_of(event)["winner"]} won')
+        return Stripe(game, _ends(game, league), game.day, said, True)
+
+    def marked(self, stripe, league):
+        """`stripe` with its league's mark and name, for a page that mixes leagues."""
+        from .sports_screen import Mark
+        from .sports_view import SPORT_ICONS
+        return replace(stripe, mark=Mark(SPORT_ICONS.get(league.sport, 'sport-other'), self.badges.get(league.badge_url)),
+                       league=league.name)
+
+    def span(self, games: list) -> str:
+        """The time a page of the list covers: 'Fri Nov 27, 1:00 PM to 4:30 PM'."""
+        from .tz_utils import format_local, to_local
+
+        def said(at):
+            local = to_local(at, self.tz)
+            return local.strftime('%a %b ') + str(local.day), format_local(at, 'clock', tz=self.tz, h24=self.h24)
+        first, last = games[0][1][0], games[-1][1][0]
+        (day, clock), (end_day, end_clock) = said(max(first, self.now)), said(last)
+        end = end_clock if end_day == day else f'{end_day}, {end_clock}'
+        if first <= self.now:
+            return f'{day}, up to {end}' if last > self.now else day
+        return f'{day}, {clock}' + (f' to {end}' if (end_day, end_clock) != (day, clock) else '')
+
+
+def _ends(game, league) -> tuple:
+    from .sports_screen import league_color
+    return (league_color(league),) * 2 if game.field else (game.away.colors[0], game.home.colors[0])
+
+
+def _eights(rows: list) -> list:
+    from .sports_screen import STRIPES_A_PAGE
+    return [rows[i:i + STRIPES_A_PAGE] for i in range(0, len(rows), STRIPES_A_PAGE)]
+
+
+def _league_page(ch: UpNext, games: list, first: bool, pages: _Pages):
+    """The next game big, the later ones under it."""
     from .sports_screen import MODE_PROXY, STATE_NEXT, Screen, Words, league_color
     from .sports_view import _noun
+    league = ch.league
     drawn = [pages.game(e, w) for e, w in games]
     hero, when = drawn[0]
-    one = _noun(league, [e for e, _w in games])[0]
-    if ch.everything:
-        kicker = f'{league.name} - ' + ('on now' if hero.live else f'next {one}')
-    elif hero.live:
-        kicker = 'On now'
-    else:
-        kicker = f'Next {one}' if first else 'Coming up'
+    kicker = 'On now' if hero.live else f'Next {_noun(league, [e for e, _w in games])[0]}' if first else 'Coming up'
     color = league_color(league) if hero.field else hero.home.colors[0]
-    words = Words(kicker=kicker, headline=hero.name, when=when, note=note, live=hero.live)
+    words = Words(kicker=kicker, headline=hero.name, when=when, note='', live=hero.live)
     return Screen(ch.name, color, STATE_NEXT, MODE_PROXY, words, hero, tuple(g for g, _w in drawn[1:]),
                   hero.field, later_label=f'Later in {league.name}')
 
 
-def _nothing(ch: UpNext, followed: list):
+def _mixed_page(ch: UpNext, games: list, followed: dict, pages: _Pages):
+    """Eight games of any league, by start time."""
+    from .sports_screen import ACCENT, Stripe, StripesPage
+    from .tz_utils import to_local
+    stripes = []
+    for event, window in games:
+        league = followed[event.league_id]
+        game, _when = pages.game(event, window)
+        # A weekday is enough of a date here: the page's own line has the rest, and the list is a week at most.
+        day = (game.day if game.day in ('Today', 'Tomorrow') or not game.clock
+               else to_local(event.start_at, pages.tz).strftime('%a'))
+        when = 'On now' if game.live else game.clock if day == 'Today' and game.clock else f'{day} {game.clock}'.strip()
+        stripes.append(pages.marked(Stripe(game, _ends(game, league), when, game.where_short), league))
+    title = 'On now and coming up' if stripes[0].game.live else 'Coming up'
+    return StripesPage(ch.name, ACCENT, tuple(stripes), title, pages.span(games))
+
+
+def _result_pages(ch: UpNext, shown: _Shown, followed: dict, pages: _Pages) -> list:
+    from .sports_screen import ACCENT, StripesPage, league_color
+    out = []
+    for rows in _eights(shown.results):
+        if ch.everything:
+            stripes = tuple(pages.marked(pages.result(e, followed[e.league_id]), followed[e.league_id]) for e in rows)
+            out.append(StripesPage(ch.name, ACCENT, stripes, 'Latest results', 'Newest first'))
+        else:
+            out.append(StripesPage(ch.name, league_color(ch.league), tuple(pages.result(e, ch.league) for e in rows),
+                                   kicker='Latest results'))
+    return out
+
+
+def _race_page(ch: UpNext, event, pages: _Pages):
+    from .sports_data import event_game_name
+    from .sports_screen import RacePage, league_color
+    from .sports_view import event_when
+    race = sports_results.race_of(event)
+    day, _clock = event_when(event, pages.now, pages.tz, pages.h24)
+    note = '' if race.get('rows') else 'TheSportsDB has not listed the finishing order.'
+    if race and note:
+        note = f'{race["winner"]} won. {note}'
+    return RacePage(ch.name, league_color(ch.league), 'Last race', event_game_name(event),
+                    ', '.join(x for x in (day, event.venue or event.city) if x),
+                    tuple(tuple(row) for row in race.get('rows', ())), note)
+
+
+def _table_page(ch: UpNext, table: list, pages: _Pages):
+    from .sports_screen import TablePage, TableRow, _side, league_color, side_colors, team_colors
+    rows = []
+    for place, team_id, name, played, won, drawn, lost, scored, against, points, form in table:
+        team = pages.teams.get(team_id)
+        side = _side(name, team, side_colors([], team_colors(team)).home, pages.cfg, pages.badges)
+        rows.append(TableRow(place, side, (played, won, drawn, lost, f'{scored}-{against}', points), form))
+    return TablePage(ch.name, league_color(ch.league), 'Top of the table', tuple(rows))
+
+
+def _nothing(ch: UpNext, followed):
     from .sports_screen import ACCENT, MODE_PROXY, STATE_NONE, Screen, Words, league_color
     from .sports_view import _noun
     if ch.everything:
@@ -393,41 +544,39 @@ def _nothing(ch: UpNext, followed: list):
 def rotations(chans: list, now: datetime, cfg: dict) -> dict:
     """{channel number: sports_screen.Rotation} for each of `chans` (channels()), as it draws at
     `now`. A fixed number of queries whatever is followed or drawn."""
-    from .sports_screen import Rotation
+    from .sports_screen import SCREEN_GAMES_DRAWN, Rotation
     if not chans:
         return {}
-    want_all = any(ch.everything for ch in chans)
-    followed_ids = _followed() if want_all else set()
-    followed = (sorted(SportsLeague.query.filter(SportsLeague.id.in_(followed_ids)).all(),
-                       key=lambda lg: (lg.name.lower(), lg.id)) if followed_ids else [])
-    league_ids = followed_ids | {ch.league.id for ch in chans if not ch.everything}
-    by_league = _games_by_league(league_ids, now)
-    drawn = _drawn(chans, by_league, followed)
-    events = list({e.id: e for pages in drawn.values() for _lg, games in pages for e, _w in games}.values())
-    pages = _Pages(cfg, now, events)
+    shown, followed = _shown(chans, now, cfg)
+    coming = list({e.id: e for s in shown.values() for e, _w in s.games}.values())
+    pages = _Pages(cfg, now, coming, {i for s in shown.values() for i in s.team_ids()}, followed.values())
     out = {}
     for ch in chans:
-        note = CREDIT
-        if ch.everything:
-            quiet = [lg.name for lg in followed if not by_league.get(lg.id)]
-            if quiet:
-                note += f' Nothing in the next {UP_NEXT_DAYS} days: {join_labels(quiet)}.'
-        shown = [_page(ch, league, games, i == 0, note, pages) for i, (league, games) in enumerate(drawn[ch.number])]
-        out[ch.number] = Rotation(ch.name, tuple(shown) or (_nothing(ch, followed),))
+        s = shown[ch.number]
+        if not s.games:
+            drawn = [_nothing(ch, followed)]
+        elif ch.everything:
+            drawn = [_mixed_page(ch, games, followed, pages) for games in _eights(s.games)]
+        else:
+            drawn = [_league_page(ch, s.games[i:i + SCREEN_GAMES_DRAWN], i == 0, pages)
+                     for i in range(0, len(s.games), SCREEN_GAMES_DRAWN)]
+        drawn += _result_pages(ch, s, followed, pages)
+        if s.race is not None:
+            drawn.append(_race_page(ch, s.race, pages))
+        if s.table:
+            drawn.append(_table_page(ch, s.table, pages))
+        out[ch.number] = Rotation(ch.name, tuple(drawn))
     return out
 
 
-def team_ids(now: datetime) -> set:
+def team_ids(now: datetime, cfg: dict = None) -> set:
     """The TheSportsDB ids of the teams an Up next channel that is on would draw now, for the
     badges the image worker downloads (app/sports_images.py). A few queries; one with none on."""
     chans = channels()
     if not chans:
         return set()
-    want_all = any(ch.everything for ch in chans)
-    followed_ids = _followed() if want_all else set()
-    followed = (sorted(SportsLeague.query.filter(SportsLeague.id.in_(followed_ids)).all(),
-                       key=lambda lg: (lg.name.lower(), lg.id)) if followed_ids else [])
-    by_league = _games_by_league(followed_ids | {ch.league.id for ch in chans if not ch.everything}, now)
-    drawn = _drawn(chans, by_league, followed)
-    return {i for pages in drawn.values() for _lg, games in pages for e, _w in games
-            for i in (e.home_team_id, e.away_team_id) if i}
+    if cfg is None:
+        from .config import load_config
+        cfg = load_config()
+    shown, _followed_leagues = _shown(chans, now, cfg)
+    return {i for s in shown.values() for i in s.team_ids()}
