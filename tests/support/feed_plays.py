@@ -96,9 +96,11 @@ class ClipPlayCase(unittest.TestCase):
 
     def play(self, feed_id=None, expect=200):
         resp = self.client.get(f'/live/{USER}/{PASS}/{feed_id or self.feed_id}.ts')
-        self.assertEqual(resp.status_code, expect, resp.get_data(as_text=True)[:300] if expect != 200 else '')
-        if expect == 200:
+        if resp.status_code == 200 or expect == 200:
+            # A play's body never ends, so a play that was not meant to start is closed, not read.
             self.open.append(resp)
+            self.assertEqual(resp.status_code, expect)
+        self.assertEqual(resp.status_code, expect, resp.get_data(as_text=True)[:300] if expect != 200 else '')
         return resp
 
     @staticmethod

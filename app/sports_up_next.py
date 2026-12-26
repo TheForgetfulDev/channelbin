@@ -21,13 +21,17 @@ Rules this module holds, each guarded in tests/test_sports_up_next.py:
   next UP_NEXT_DAYS is named on the page for everything rather than silently missing from it.
 """
 import logging
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import and_, or_
+
 from . import db, sports_feed, sports_match
-from .database import Channel, SportsEvent, SportsFollow, SportsLeague, SportsTeam, SportsUpNextChannel
-from .db_utils import retry_on_locked
+from .database import (Channel, ChannelGroup, ChannelGroupMember, OutputDynamicMember, ProviderChannel,
+                       SportsEvent, SportsFollow, SportsLeague, SportsTeam, SportsUpNextChannel)
+from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted, join_labels
 
 log = logging.getLogger(__name__)
@@ -46,6 +50,12 @@ CREDIT = 'Schedule from TheSportsDB. Where it is on: your guide.'
 LEFT_OUT_UNFOLLOWED = 'nothing in its league is followed any more'
 NOT_IN_GUIDE = 'Not in your guide yet'
 NOT_IN_GUIDE_SHORT = 'Not in guide yet'
+#: Past this many more channels a count tells a viewer nothing: a network game is on every local
+#: station of every account, 527 streams for one NBA game (dev/changelog/2341).
+MANY_MORE = 20
+#: A channel's name saying it carries nothing: an event slot whose guide already lists a game its
+#: name has not caught up with (`- NO EVENT STREAMING - | 8K EXCLUSIVE | US: NBA PASS PPV 1`).
+_NOTHING_ON_RE = re.compile(r'\bno\s+(?:event|game|match|stream)', re.IGNORECASE)
 
 
 class NotFollowed(Exception):
@@ -218,30 +228,93 @@ def _drawn(chans: list, by_league: dict, followed: list) -> dict:
     return out
 
 
-def _where(event, start: datetime, carrying: list, listed: list, names: dict, named=None) -> tuple:
-    """(long, short): where a game is on. ChannelBin's own sports channel carrying it, else the
-    channel whose guide lists it nearest its start and how many more, else, for a game no guide
-    lists, the channel whose name mentions it that Record would take (`named`, a NameSource,
-    dev/changelog/1643), else not in the guide."""
+@dataclass(frozen=True)
+class _Listed:
+    """A channel a game is listed on, as _where() orders it. `key` is what counts as one channel:
+    the stream, which every account carrying it shares, or the merged channel an IPTV player has it
+    in. `name` is what a player lists it as; `lead` is False for a copy whose own name stands in."""
+    name: str
+    key: tuple
+    on_output: bool
+    health: Optional[float]
+    lead: bool = True
+
+
+def _listed_channels(channel_ids) -> dict:
+    """{channel id: _Listed}. Three queries, the first one per 5,000 channels: the channels, the
+    merged channels on the IPTV output that hold them, and what its dynamic categories send."""
+    if not channel_ids:
+        return {}
+    from .dynamic_categories import sent_filter
+    dynamic = db.session.query(OutputDynamicMember.provider_channel_id,
+                               OutputDynamicMember.group_id).filter(sent_filter()).all()
+    sent, sent_groups = {pc for pc, _g in dynamic if pc}, {g for _pc, g in dynamic if g}
+    merged = {}
+    for pc, group_id, name in (
+            db.session.query(ChannelGroupMember.provider_channel_id, ChannelGroup.id, ChannelGroup.name)
+            .join(ChannelGroup, ChannelGroup.id == ChannelGroupMember.group_id)
+            .filter(or_(and_(ChannelGroup.in_guide.is_(True), ChannelGroup.on_output.is_(True)),
+                        ChannelGroup.id.in_(sent_groups)))
+            .order_by(ChannelGroup.id).all()):
+        merged.setdefault(pc, (group_id, name))
+    out = {}
+    for some in chunked(sorted(channel_ids), 5000):
+        for channel_id, own, pc, lineup, lead, in_guide, on, health in (
+                db.session.query(Channel.id, Channel.name, ProviderChannel.id, ProviderChannel.name,
+                                 ProviderChannel.lead_channel_id, ProviderChannel.in_guide,
+                                 ProviderChannel.on_output, ProviderChannel.health_score)
+                .join(ProviderChannel, ProviderChannel.id == Channel.provider_channel_id)
+                .filter(Channel.id.in_(some)).all()):
+            alone = bool(in_guide and on) or pc in sent
+            if pc in merged and not alone:
+                group_id, name = merged[pc]
+                out[channel_id] = _Listed(name, ('merged', group_id), True, health)
+            else:
+                out[channel_id] = _Listed(lineup or own, ('stream', pc), alone, health,
+                                          bool(lineup) or lead in (None, channel_id))
+    return out
+
+
+def _on(first: str, more: int, what: str = 'more channel') -> tuple:
+    """(long, short): on `first` and `more` others."""
+    if not more:
+        return f'On {first}', first
+    if more > MANY_MORE:
+        return f'On {first} and many more', f'{first} + more'
+    return f'On {first} and {counted(more, what)}', f'{first} +{more}'
+
+
+def _where(event, start: datetime, carrying: list, listed: list, chans: dict, named=None) -> tuple:
+    """(long, short): where a game is on. ChannelBin's own sports channel carrying it, else a
+    channel whose guide lists it and how many more, else, for a game no guide lists, the channel
+    whose name mentions it that Record would take (`named`, a NameSource, dev/changelog/1643), else
+    not in the guide.
+
+    Of the channels listing it, the one named is the nearest its start, then one on the IPTV output,
+    which the person watching this can tune to, then the healthiest. One whose name says nothing is
+    on is never named or counted, unless another account's name for the same stream has caught up. A
+    stream counts once however many accounts carry it."""
     if carrying:
-        first, more = carrying[0].name, len(carrying) - 1
-        return (f'On {first}' + (f' and {counted(more, "other channel")}' if more else ''),
-                f'{first} +{more}' if more else first)
-    nearest = {}
+        return _on(carrying[0].name, len(carrying) - 1, 'other channel')
+    best = {}
     for channel_id, _a, begin, _e, _listed in sports_feed.with_the_game(listed, event):
-        if channel_id in names:
-            off = abs(begin - start)
-            nearest[channel_id] = min(off, nearest.get(channel_id, off))
-    found = sorted(nearest, key=lambda c: (nearest[c], names[c].lower()))
-    if not found and named is not None:
-        first, more = named.pick.named.said_by, len({n.channel_id for n in named.names}) - 1
-        return (f'On {first}' + (f' and {counted(more, "more channel")}' if more else ''),
-                f'{first} +{more}' if more else first)
-    if not found:
-        return NOT_IN_GUIDE, NOT_IN_GUIDE_SHORT
-    first, more = names[found[0]], len(found) - 1
-    return (f'On {first}' + (f' and {counted(more, "more channel")}' if more else ''),
-            f'{first} +{more}' if more else first)
+        ch = chans.get(channel_id)
+        if ch is not None:
+            health = ch.health if ch.health is not None else -1.0
+            rank = (bool(_NOTHING_ON_RE.search(ch.name)), abs(begin - start), not ch.on_output, -health,
+                    not ch.lead, ch.name.lower(), channel_id)
+            if ch.key not in best or rank < best[ch.key][0]:
+                best[ch.key] = (rank, ch.name)
+    found = sorted(v for v in best.values() if not v[0][0])
+    if found:
+        return _on(found[0][1], len(found) - 1)
+    if best:
+        # Listed, but on nothing whose name a person would tune to.
+        n = counted(len(best), 'channel')
+        return f'Listed on {n}', f'On {n}'
+    if named is not None:
+        return _on(named.pick.named.said_by, len({n.channel_id for n in named.names}) - 1)
+    return NOT_IN_GUIDE, NOT_IN_GUIDE_SHORT
 
 
 class _Pages:
@@ -262,8 +335,7 @@ class _Pages:
         self.listings = sports_match.listing_windows([e.id for e in events], now)
         self.named = sports_feed.name_sources({e.league_id for e in events}, now) if events else {}
         channel_ids = {row[0] for rows in self.listings.values() for row in rows}
-        self.names = (dict(db.session.query(Channel.id, Channel.name).filter(Channel.id.in_(channel_ids)).all())
-                      if channel_ids else {})
+        self.chans = _listed_channels(channel_ids)
 
     def game(self, event, window) -> tuple:
         """(Game, when): the game as a page draws it, a stripe's "On now" included, and the
@@ -271,7 +343,7 @@ class _Pages:
         from .sports_screen import game_of
         game = game_of(event, self.teams, self.cfg, self.now, self.tz, self.h24, self.badges)
         where, short = _where(event, window[0], self.carriers.get(event.id, []),
-                              self.listings.get(event.id, []), self.names,
+                              self.listings.get(event.id, []), self.chans,
                               None if self.listings.get(event.id) else self.named.get(event.id))
         live = window[0] <= self.now
         when = ((f'Started {game.clock}' if game.clock else 'On now') if live

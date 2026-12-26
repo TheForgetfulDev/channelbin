@@ -1187,18 +1187,18 @@ def max_streams_problem(value) -> str:
 
 #: The login the tune-in on this thread came in on, for the lines a refusal or a redirect
 #: writes to Recent plays: every one of those is written inside the tune-in's own call
-#: (start_session, redirect_play), which sets this for its duration.
+#: (_begin, redirect_play), which sets this for its duration.
 _tuning_login: contextvars.ContextVar = contextvars.ContextVar('output_feed_tuning_login',
                                                               default=None)
 
 
-#: And whether it came in on the public port (app/public_listener.py), set by start_session
+#: And whether it came in on the public port (app/public_listener.py), set by _begin
 #: for the same duration.
 _tuning_public: contextvars.ContextVar = contextvars.ContextVar('output_feed_tuning_public',
                                                                default=False)
 
 
-#: And the TV it is for, when a ChannelBin TV app asked (PlayDevice), set by start_session for
+#: And the TV it is for, when a ChannelBin TV app asked (PlayDevice), set by _begin for
 #: the same duration.
 _tuning_device: contextvars.ContextVar = contextvars.ContextVar('output_feed_tuning_device',
                                                                default=None)
@@ -3642,9 +3642,8 @@ class RelaySession:
     # (_take_over), None if it never did.
     replaced_feed_id: Optional[int] = None
     # The IPTV output login the play came in on (FeedLogin.feed_login_id): None for a browser
-    # preview, a picture of ChannelBin's own, and a waiting screen redirect mode streams
-    # (redirect_play), which takes no seat. Never read as the player's
-    # address - two users behind one address are two logins - and never the seat holder id
+    # preview, and for a waiting screen, card or Up next picture until _begin() puts it on.
+    # Never read as the player's address - two users behind one address are two logins - and never the seat holder id
     # some functions call `viewer_id` (dev/changelog/1760).
     feed_login_id: Optional[int] = None
     # That login's username as it was, for Watching now and Recent plays; '' with no login.
@@ -4080,12 +4079,23 @@ def start_session(feed_id: int, client: str, cfg=None, preview: bool = False,
     if device is not None:
         # Two TVs in one house, or behind one proxy, are one address and may share a login.
         player = tv_player(device.id)
+    return _begin(feed_id, cfg, lambda room: _start_session(feed_id, client, cfg, preview, player, login, room),
+                  player=player, login=login, public=public, device=device)
+
+
+def _begin(feed_id: int, cfg, build, *, player: str = '', login: Optional[FeedLogin] = None,
+           public: bool = False, device: Optional[PlayDevice] = None) -> RelaySession:
+    """The one way a tune-in's play comes to be on its login: `build(room)` makes and registers it,
+    and here it takes its player, its login and its TV under the lock, or is ended by name when
+    the login was turned off or changed while it was starting. `room` (None with no login) is the
+    login's stream limit, which `build` claims once it knows the play may start.
+    start_session()'s, and redirect_play()'s waiting screen."""
     room = _LoginRoom(login) if login is not None else None
     token = _tuning_login.set(login)
     public_token = _tuning_public.set(public)
     device_token = _tuning_device.set(device)
     try:
-        session = _start_session(feed_id, client, cfg, preview, player, login, room)
+        session = build(room)
         gone = rechosen = outside = reused = False
         # The output's list as it is now, read before the lock, for a login whose accounts were
         # set back to it while this play was starting (_LoginRoom.accounts_moved_locked).
@@ -8837,7 +8847,8 @@ def head_status(feed_id: int, cfg, login: FeedLogin) -> int:
     return 409
 
 
-def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin] = None) -> tuple:
+def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin] = None,
+                  player: str = '') -> tuple:
     """Redirect mode's answer to a tune-in: (provider URL, None) to send the player to, or
     (None, session) for a sports channel with nothing to play, whose waiting screen is
     ChannelBin's own bytes and so is streamed in this mode too: it never takes a seat and never
@@ -8845,7 +8856,8 @@ def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin
     opens (REASON_WINDOW_OPENED), and the next tune-in is the 302. Requires an app context.
     Raises FeedRefused as redirect_target() does. Only a login with `provider_direct` is ever
     redirected, and never on the public port (relays_for); `login` names it on the lines this
-    writes."""
+    writes, and a waiting screen is one of its plays like any other (_begin): counted against its
+    stream limit, ended when it is turned off or changed. `player` is RelaySession.player."""
     from .config import load_config
     cfg = cfg or load_config()
     token = _tuning_login.set(login)
@@ -8865,7 +8877,11 @@ def redirect_play(feed_id: int, client: str, cfg=None, login: Optional[FeedLogin
         if play is not None and play.member is None and play.own_accounts and login is not None:
             _outside_login_accounts(play, login, client)
         if play is not None and play.sports and play.member is None and not play.fault:
-            return None, start_waiting(play, client, cfg)
+            def waiting(room):
+                if room is not None:
+                    room.claim(play, client, player, alert=True)
+                return start_waiting(play, client, cfg)
+            return None, _begin(feed_id, cfg, waiting, player=player, login=login)
         return redirect_target(feed_id, client, cfg, play=play), None
     finally:
         _tuning_login.reset(token)

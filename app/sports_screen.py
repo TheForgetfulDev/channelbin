@@ -417,7 +417,7 @@ SCREEN_GAMES_DRAWN = 4
 
 #: Part of every clip's key: raise it when the drawing or the encode changes, so no clip made the
 #: old way is served again.
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 #: A clip nothing has asked for in this long is pruned (unless a live session plays it).
 CLIP_KEEP = timedelta(days=1)
 #: The longest a make may take before it is stopped as stuck. A 30 s clip takes about 10 s here.
