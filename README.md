@@ -834,7 +834,8 @@ page's History shows it. At home there is no lockout. claude.ai, ChatGPT and the
 still cannot connect: they expect to sign in a way ChannelBin does not offer, so the public port
 reaches only apps you run yourself, such as Claude Code.
 
-**ChannelBin TV on the public port.** With **ChannelBin TV answers on it** on, the ChannelBin TV
+**ChannelBin TV on the public port.** ChannelBin TV is a work in progress and has not been released
+yet. It is in testing and will be available soon. With **ChannelBin TV answers on it** on, the ChannelBin TV
 app on a TV in another house connects to your proxy's address, which the TVs card on the IPTV
 Output page shows. Pairing works as at home, except that the TV shows no QR code: the person
 there reads you the code on the screen and you type it into **Add a TV**. Four things hold on
