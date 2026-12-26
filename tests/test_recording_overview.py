@@ -248,8 +248,11 @@ class FrameFindingsTests(_Page):
 
     def test_a_banners_separator_never_starts_a_line(self):
         css = open(CSS).read()
-        self.assertIn('.banner-parts > span:not(:last-child)::after', css)
+        # Nor ends one (dev/changelog/2356): the dot is the next part's, cut off where that
+        # part starts a line. tests/test_layout_slips.py holds the rule.
+        self.assertIn('clip-path: inset(-4px -4px -4px var(--dot-w))', css)
         self.assertNotIn('.banner-parts > span + span::before', css)
+        self.assertNotIn('.banner-parts > span:not(:last-child)::after', css)
 
     def test_a_detail_header_held_sideways_is_one_row(self):
         css = open(CSS).read()

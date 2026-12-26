@@ -1116,6 +1116,10 @@ async function swapFromServer(selectors, url = location.href) {
     const fresh = doc.querySelector(sel);
     if (current && fresh) current.outerHTML = fresh.outerHTML;
   });
+  // The tab's title is the page's too: a rename swapped the heading and left the old name on
+  // the tab until a reload. Only when the page re-read is this one, and never a page the
+  // request was sent on to (an expired sign-in answers with the sign-in page).
+  if (url === location.href && !res.redirected && doc.title && doc.title !== document.title) document.title = doc.title;
   const box = typing && document.getElementById(typing.id);
   if (box && box !== active) {
     box.value = typing.value;

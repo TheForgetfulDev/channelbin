@@ -160,11 +160,14 @@ class PhoneSearchLooksTests(unittest.TestCase):
             self.assertIn(where, drawn)
 
     def test_the_search_zone_stays_a_card_on_a_phone(self):
+        """Drawn by its two halves since dev/changelog/2357, so the box can stick past the
+        filter row (tests/test_layout_slips.py holds the halves)."""
         phone = _phone_block(_page_css())
-        rule = re.search(r'\.cs-bar\.nav-panel\s*\{([^}]*)\}', phone)
-        self.assertIsNotNone(rule)
-        self.assertNotIn('border: none', rule.group(1))
-        self.assertNotIn('background-color: transparent', rule.group(1))
+        for half in ('.cs-stick', '.well'):
+            rule = re.search(r'\.cs-bar\.nav-panel ' + re.escape(half) + r'\s*\{([^}]*)\}', phone)
+            self.assertIsNotNone(rule, half)
+            self.assertIn('border: 1px solid var(--border)', rule.group(1))
+            self.assertNotIn('background-color: transparent', rule.group(1))
 
     def test_what_sticks_carries_the_cards_fill(self):
         """The part that sticks painted var(--bg0) across the card, which is why the card

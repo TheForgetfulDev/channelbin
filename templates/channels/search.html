@@ -78,6 +78,39 @@
   <aside class="rail" id="rail" hidden></aside>
 
   <div class="cs-main">
+    {# The three action banners sit ABOVE the search card, never between the controls and the
+       list (dev/changelog/2354): a banner says what this visit is for, which is read before
+       the search is. #}
+    {# The SECOND action context (DESIGN-channel-search.md §3): "you came here to replace
+       scheduled recording X". Like `add_to_group` it narrows nothing and never becomes a
+       chip - it changes what a row's Record button does. Served HIDDEN, which is the
+       nothing-active state; renderReplaceBar() turns it on when the state carries one, so
+       JS upgrades the page rather than being required to calm it down. The name is rendered
+       from the server's own lookup, never from anything in the URL. #}
+    <div class="cs-replace-bar" id="replace-bar" style="display:none">
+      <span class="cs-replace-lbl" id="replace-lbl"></span>
+      <button class="btn btn-sm" id="replace-x" type="button"
+              data-tip="Stop replacing that recording. The search itself is left alone, and the scheduled recording stays as it is.">{{ icon('close') }}</button>
+    </div>
+
+    {# The THIRD action context (DESIGN-channel-search.md §3, dev/changelog/1189): making an
+       auto-record rule, or changing one rule's search. Served hidden, like the replace bar;
+       renderRuleBar() draws it from the server's own resolution of the rule. #}
+    <div class="cs-replace-bar" id="rule-bar" style="display:none">
+      <span class="cs-replace-lbl" id="rule-lbl"></span>
+      <button class="btn btn-sm btn-primary" id="rule-save" type="button" style="display:none">Save to rule</button>
+      <button class="btn btn-sm" id="rule-x" type="button">{{ icon('close') }}</button>
+    </div>
+
+    {# The FOURTH action context (DESIGN-collections.md D18, dev/changelog/2260): filling a channel
+       collection, or changing the search that fills one. Served hidden; renderCollBar() draws it
+       from the server's own resolution of the collection. A Channels search only. #}
+    <div class="cs-replace-bar" id="coll-bar" style="display:none">
+      <span class="cs-replace-lbl" id="coll-lbl"></span>
+      <button class="btn btn-sm btn-primary" id="coll-save" type="button" style="display:none">Save to channel collection</button>
+      <button class="btn btn-sm" id="coll-x" type="button">{{ icon('close') }}</button>
+    </div>
+
     {# `nav-panel` draws the whole search zone as one card: the question, the box and the
        filter row read as one thing being filled in rather than as four unrelated bands of
        chrome. At both widths since dev/changelog/2004; on a phone the part that sticks
@@ -171,7 +204,7 @@
        about a search that already ran, this one is a standing condition of the page.
        Fed by window.__applySearchReadiness off the /api/nav-status poll, so it appears and
        clears on its own as a sync starts and finishes. Served HIDDEN - the nothing-active
-       state, same rule as replace-bar below. dev/changelog/427. #}
+       state, same rule as replace-bar above. dev/changelog/427. #}
     <div class="cs-degraded-bar" id="cs-degraded" style="display:none" role="status"></div>
 
     <div class="missing-bar">
@@ -183,36 +216,6 @@
       <button class="btn btn-sm btn-danger" id="review-dup-btn" type="button"
               data-tip="Resolves channels IN YOUR GUIDE that play the same stream address while listed as different channels. That list is guide-scoped: each of them has a TV Guide row of its own. The same channel on two of your accounts is one guide row and is not listed.">{{ icon('delete') }} Review Duplicates&#8230;</button>
       {% endif %}
-    </div>
-
-    {# The SECOND action context (DESIGN-channel-search.md §3): "you came here to replace
-       scheduled recording X". Like `add_to_group` it narrows nothing and never becomes a
-       chip - it changes what a row's Record button does. Served HIDDEN, which is the
-       nothing-active state; renderReplaceBar() turns it on when the state carries one, so
-       JS upgrades the page rather than being required to calm it down. The name is rendered
-       from the server's own lookup, never from anything in the URL. #}
-    <div class="cs-replace-bar" id="replace-bar" style="display:none">
-      <span class="cs-replace-lbl" id="replace-lbl"></span>
-      <button class="btn btn-sm" id="replace-x" type="button"
-              data-tip="Stop replacing that recording. The search itself is left alone, and the scheduled recording stays as it is.">{{ icon('close') }}</button>
-    </div>
-
-    {# The THIRD action context (DESIGN-channel-search.md §3, dev/changelog/1189): making an
-       auto-record rule, or changing one rule's search. Served hidden, like the replace bar;
-       renderRuleBar() draws it from the server's own resolution of the rule. #}
-    <div class="cs-replace-bar" id="rule-bar" style="display:none">
-      <span class="cs-replace-lbl" id="rule-lbl"></span>
-      <button class="btn btn-sm btn-primary" id="rule-save" type="button" style="display:none">Save to rule</button>
-      <button class="btn btn-sm" id="rule-x" type="button">{{ icon('close') }}</button>
-    </div>
-
-    {# The FOURTH action context (DESIGN-collections.md D18, dev/changelog/2260): filling a channel
-       collection, or changing the search that fills one. Served hidden; renderCollBar() draws it
-       from the server's own resolution of the collection. A Channels search only. #}
-    <div class="cs-replace-bar" id="coll-bar" style="display:none">
-      <span class="cs-replace-lbl" id="coll-lbl"></span>
-      <button class="btn btn-sm btn-primary" id="coll-save" type="button" style="display:none">Save to channel collection</button>
-      <button class="btn btn-sm" id="coll-x" type="button">{{ icon('close') }}</button>
     </div>
 
     <div class="cb-all">

@@ -27,7 +27,7 @@ if a later step has a problem the banner says so on a line of its own. The banne
 buttons. **Get started** opens the full list of steps, and the second button goes straight to
 the page where the next step is done.
 
-![A new install: the Get started banner reads "1 of 4 done" and "Next: Add your IPTV account(s)", with Get started and Accounts buttons and a progress bar, above the empty tiles.](screenshots/dashboard-get-started.png)
+![A new install: the Get started banner reads "1 of 4 done" and "Next: Add your IPTV account(s)", with Get started and Accounts buttons and a progress bar, above Home's empty tiles.](screenshots/dashboard-get-started.png)
 
 The four steps are:
 
@@ -36,7 +36,7 @@ The four steps are:
 3. Add a channel to the TV Guide
 4. Record something
 
-![The Get started page on a new install: step 1, Add your IPTV account(s), is open with an Accounts button and the box that offers free example channels; step 2, This machine can record, is ticked; steps 3 and 4 wait for the steps before them.](screenshots/get-started.png)
+![The Get started page on a new install: step 1, Add your IPTV account(s), is open with an Accounts button and the box that offers free example channels; step 2, Set up this machine to record, is ticked; steps 3 and 4 wait for the steps before them.](screenshots/get-started.png)
 
 Each step is checked against what is actually set up every time the page loads. You never tick
 anything off by hand, and nothing can be dismissed. A step is done because the thing exists, so
