@@ -751,10 +751,58 @@ class MoveTests(_PlayerCase):
         self.assertEqual([c.args[2] for c in move.call_args_list], ['the TV "Living room"', 'Watching now'])
         self.assertEqual([c.args[3] for c in move.call_args_list],
                          [channel_avoids.SOURCE_TV, channel_avoids.SOURCE_MOVE])
-        self.assertEqual(move.call_args_list[0].kwargs, {'whole': True, 'rule': play_moves.OWNER_RULE})
+        self.assertEqual(move.call_args_list[0].kwargs, {'whole': True, 'rule': play_moves.OWNER_RULE, 'reopen': False})
         self.assertEqual(move.call_args_list[1].kwargs, {})
         self.assertEqual(tv_move, {'moved': True})
         self.assertEqual(page_move, {'success': True, 'moved': True})
+
+    def test_a_moved_play_is_opened_again_once_and_only_by_its_own_tv(self):
+        s = self.tv_play()
+        again = '/plays/play-1/stream.ts'
+        self.assertEqual(self.api(again).status_code, 409, 'nothing has moved')
+
+        def moves(session, *_args, **kwargs):
+            self.assertIs(kwargs['reopen'], True)
+            session.ring.hold_for_reader()
+            session.ring.mark()
+            session.ring.append(b'new channel')
+            return {'moved': True}, 200
+        with mock.patch.object(play_moves, 'move', side_effect=moves):
+            self.assertEqual(self.send('/plays/play-1/move', {'keep': 'play', 'reopen': True}).get_json(),
+                             {'moved': True, 'reopen': True})
+        other, _id = self.pair('Den')
+        self.assertEqual(self.api(again, token=other).status_code, 404)
+        self.assertEqual(self.client.head(V1 + again, headers=self.auth()).status_code, 200)
+        r = self.api(again)
+        self.assertEqual((r.status_code, r.mimetype), (200, 'video/mp2t'))
+        self.assertEqual(next(iter(r.response)), b'new channel')
+        self.assertEqual(self.api(again).status_code, 409, 'once')
+        r.close()
+        self.assertFalse(s.live)
+        self.assertEqual(self.api(again).status_code, 409)
+
+    def test_a_move_that_ends_on_the_card_is_opened_again_too(self):
+        s = self.tv_play()
+        s.fails_over = True
+
+        def to_card(*_args, **kwargs):
+            self.assertIs(kwargs['reopen'], True)
+            s.ring.hold_for_reader()
+            s.ring.mark()
+            return feed.MoveResult(s.channel_id, s.channel_name, '', feed.MOVE_TO_CARD)
+        self.assertIs(self.api('/plays/play-1').get_json()['reopen'], False)
+        with mock.patch.object(feed, 'move_by_hand', side_effect=to_card):
+            r = self.send('/plays/play-1/move', {'keep': 'play', 'reach': 'one', 'reason': 'broadcast',
+                                                 'reopen': True})
+        self.assertEqual((r.status_code, r.get_json()['reopen']), (409, True), r.get_json())
+        self.assertIs(self.api('/plays/play-1').get_json()['reopen'], True, 'for a TV that never heard')
+
+    def test_a_tv_that_does_not_ask_keeps_its_stream(self):
+        self.tv_play()
+        with mock.patch.object(play_moves, 'move', return_value=({'moved': True}, 200)) as move:
+            for said in ({}, {'reopen': 'yes'}):
+                self.assertEqual(self.send('/plays/play-1/move', said).get_json(), {'moved': True})
+        self.assertEqual([c.kwargs['reopen'] for c in move.call_args_list], [False, False])
 
     def test_a_single_channel_has_nowhere_to_move_from_the_tv_either(self):
         self.tv_play()
@@ -788,7 +836,7 @@ class MoveTests(_PlayerCase):
         self.assertNotIn('Acct', json.dumps(got))
         with mock.patch.object(play_moves, 'move', return_value=({'moved': True}, 200)) as move:
             self.send('/plays/play-1/move', {'keep': 'play'})
-        self.assertEqual(move.call_args.kwargs, {'whole': False, 'rule': play_moves.OWNER_RULE})
+        self.assertEqual(move.call_args.kwargs, {'whole': False, 'rule': play_moves.OWNER_RULE, 'reopen': False})
 
     def test_a_refused_move_says_its_whole_sentence_only_when_asked_whole(self):
         s = self.tv_play()

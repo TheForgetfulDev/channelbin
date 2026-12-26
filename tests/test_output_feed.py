@@ -41,7 +41,7 @@ from tests.support.seed import one_stream  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
 import app.output_feed as feed  # noqa: E402
-from app import channel_avoids  # noqa: E402
+from app import channel_avoids, play_moves  # noqa: E402
 from app import db  # noqa: E402
 from app.config import load_config  # noqa: E402
 from app.database import (Alert, ChannelGroupEvent, RecordingEvent, XtreamAccount,  # noqa: E402
@@ -2840,6 +2840,48 @@ class SportsScreenRuleTests(_FeedCase):
         self.assertEqual(thread.call_count, 1)
 
 
+class RingReaderTests(unittest.TestCase):
+    """Who may read a play's ring across a move its TV asked for (dev/changelog/2328)."""
+
+    def _held(self):
+        ring = feed.Ring(feed.READ_CHUNK * 8, 0)
+        ring.append(b'old')
+        ring.hold_for_reader()
+        ring.mark()
+        ring.append(b'new')
+        return ring
+
+    def test_the_old_response_reads_up_to_the_new_source_and_no_further(self):
+        ring = self._held()
+        self.assertEqual(ring.take(0, reader=0), b'old')
+        with self.assertRaises(feed.ReaderGone):
+            ring.take(0, reader=0)
+        self.assertFalse(ring.ends_with(0))
+        self.assertEqual(ring.take_up(), 1)
+        self.assertEqual(ring.take(0, reader=1), b'new')
+
+    def test_what_is_left_of_the_old_channels_is_dropped(self):
+        ring = self._held()
+        ring.mark()
+        ring.append(b'newest')
+        self.assertEqual(ring.take_up(), 1)
+        self.assertEqual((ring.size, ring.take(0, reader=1)), (6, b'newest'))
+        with self.assertRaises(feed.ReaderGone):
+            ring.take(0, reader=0)
+        self.assertEqual((ring.ends_with(0), ring.ends_with(1)), (False, True))
+
+    def test_nothing_is_held_without_a_move(self):
+        ring = feed.Ring(feed.READ_CHUNK * 8, 0)
+        ring.mark()
+        ring.append(b'x')
+        self.assertIsNone(ring.take_up())
+        self.assertIs(ring.take(0, reader=0), feed.SOURCE_MARK)
+        self.assertTrue(ring.ends_with(0))
+
+    def test_a_tv_that_never_comes_back_reads_as_idle(self):
+        self.assertGreater(self._held().untaken_age(time.monotonic() + 40), 30)
+
+
 class HandMoveTests(_Relay):
     """Watching now's "Move to another channel" (output_feed.move_by_hand, dev/changelog/1675):
     a play moves off the channel it is on at a person's word and never comes back to it, and what
@@ -2903,6 +2945,49 @@ class HandMoveTests(_Relay):
         group_event = ChannelGroupEvent.query.filter_by(group_id=group.id,
                                                         event_type=GROUP_VIEWER_FAILOVER).one()
         self.assertIn('by hand', group_event.detail)
+
+    def test_a_move_that_is_reopened_ends_the_old_response_and_plays_on_the_new_one(self):
+        """The old response gets nothing of the channel moved to: a provider's opening burst is
+        the picture's head start, and it starts at a keyframe (dev/changelog/2328)."""
+        _other, a, b, group = self._group()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        arrived, append = [], session.ring.append
+
+        def note(data, *args):
+            arrived.append(data)
+            append(data, *args)
+        with mock.patch.object(session.ring, 'append', side_effect=note):
+            body, status = play_moves.move(
+                session, {'keep': 'play', 'reach': 'one', 'reason': 'broadcast', 'note': ''},
+                'the TV "Den"', channel_avoids.SOURCE_TV, reopen=True)
+            self.assertEqual((status, body['moved'], session.channel_id), (200, True, b.id))
+            for _chunk in resp.response:
+                pass
+            _wait(lambda: arrived[-1] is not feed.SOURCE_MARK, 10)
+        mark = max(i for i, data in enumerate(arrived) if data is feed.SOURCE_MARK)
+        resp.close()
+        self.assertTrue(session.live, 'the old response closing does not end the play')
+        reader = session.ring.take_up()
+        body = feed.stream(session, reader=reader)
+        self.assertIs(next(body), arrived[mark + 1], 'the new channel is kept from its first byte')
+        self.assertIsNone(session.ring.take_up(), 'once')
+        body.close()
+        self.assertFalse(session.live)
+        self.assertEqual(session.reason, feed.REASON_CLIENT_GONE)
+
+    def test_a_refused_move_holds_nothing_back(self):
+        a = self._clip_channel('Feed a', clip='a.ts')
+        group = make_group('One feed', members=[a])
+        db.session.commit()
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        with self.assertRaises(feed.FeedRefused):
+            feed.move_by_hand(session.id, reopen=True)
+        self.assertFalse(session.ring.holding)
+        self._read(resp, 1)
 
     def test_a_tvs_move_says_so_and_names_the_account_when_both_copies_have_one_name(self):
         """dev/changelog/2302: a move asked from a paired TV was worded as one from Watching now,

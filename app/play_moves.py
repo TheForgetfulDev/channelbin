@@ -192,7 +192,7 @@ def _as_set(rule: MoveRule, data: dict, event_id) -> dict:
 
 
 def move(session, data: dict, where: str, source: str, whole: bool = True,
-         rule: MoveRule = OWNER_RULE) -> tuple:
+         rule: MoveRule = OWNER_RULE, reopen: bool = False) -> tuple:
     """Move `session` with the stop-using dialog's answer (output_feed.move_by_hand,
     dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
     `channel_id`, the channel the dialog was opened on. `where` is where the person asked from,
@@ -202,7 +202,7 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
     is written for the owner: False (a TV on a login without full_refusals) gets its kind only.
     `rule` is what whoever asks may do, checked here and not only where the button is drawn: a
     move not allowed is refused with nothing kept, and an answer the owner set replaces the one
-    sent.
+    sent. `reopen` is output_feed.move_by_hand()'s; the caller says so in its reply.
 
     The answer is kept FIRST, in its own unit, and only then is the play asked to move
     (dev/changelog/2018), so a move that is refused, ends the play or finds the play already
@@ -260,7 +260,7 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
         return kept_but(why)
     try:
         done = output_feed.move_by_hand(session.id, answer, expect_channel=channel_id,
-                                        reason=_move_reason(source))
+                                        reason=_move_reason(source), reopen=reopen)
     except output_feed.FeedRefused as exc:
         why_not = exc.message if whole else exc.short_message
         if kept is None:

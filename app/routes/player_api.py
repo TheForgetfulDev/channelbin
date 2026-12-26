@@ -432,10 +432,31 @@ def play_move(play_id):
         # Someone is there, wherever the move ends up. First, since a move can take long enough
         # for the time to answer to run out under it.
         output_feed.still_watching(session)
-    body, status = play_moves.move(session, request.get_json(silent=True) or {},
-                                   f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
-                                   whole=g.player_whole, rule=rule)
+    data = request.get_json(silent=True) or {}
+    reopen = data.get('reopen') is True
+    body, status = play_moves.move(session, data, f'the TV "{g.device.name}"', channel_avoids.SOURCE_TV,
+                                   whole=g.player_whole, rule=rule, reopen=reopen)
+    if reopen and session.live and session.ring.holding:
+        # On a refusal too: a play left on its card changed what it plays as well.
+        body['reopen'] = True
     return jsonify(body), status
+
+
+@player_api_bp.route('/plays/<play_id>/stream.ts')
+def play_stream(play_id):
+    """The play on a new response, from the first byte of what it moved to: for a TV whose `move`
+    said `reopen`, so it lets go of what it still holds of the old channel."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    if request.method == 'HEAD':
+        return Response(b'', mimetype='video/mp2t', headers={'Cache-Control': 'no-cache'})
+    reader = session.ring.take_up() if session.live else None
+    if reader is None:
+        return jsonify({'error': 'That play has already ended.' if not session.live else
+                        'That play has not moved, so there is nothing to open again.'}), 409
+    return Response(output_feed.stream(session, reader=reader), mimetype='video/mp2t',
+                    headers={'Cache-Control': 'no-cache'}, direct_passthrough=True)
 
 
 @player_api_bp.route('/plays/<play_id>/still-watching', methods=['POST'])
