@@ -1208,9 +1208,30 @@ def tv_hiding() -> dict:
     return {cat.id: tv_hours(cat) for cat in OutputCategory.query.all() if tv_hides(cat)}
 
 
-def set_tv(category_id: int, hide: bool = None, hours: int = None) -> dict:
-    """What ChannelBin TV does with a category's channels that have nothing on, for every login:
-    None leaves that half as it is. No other IPTV player changes. Its own commit. Raises Refused."""
+def tv_sortable() -> set:
+    """The categories ChannelBin TV can sort by event start: the ones ChannelBin makes for a
+    league's sports channels, numbered or a team's. Those channels arrive in it, and it was made for
+    them, which `item_sort` NULL records (item_sorts_of()): a provider's category of the league's
+    name, one the owner made and one they moved a sports channel into are not among them. One query."""
+    from . import output_feed as of
+    return {cid for (cid,) in db.session.query(OutputCategory.id)
+            .join(OutputItem, OutputItem.home_category_id == OutputCategory.id)
+            .filter(OutputCategory.origin == OUTPUT_CATEGORY_ARRIVED, OutputCategory.item_sort.is_(None), or_(
+                OutputItem.item_kind == OUTPUT_ITEM_LEAGUE,
+                (OutputItem.item_kind == OUTPUT_ITEM_FEED) & (OutputItem.item_id >= of.SPORTS_FEED_BASE)
+                & (OutputItem.item_id < of.UP_NEXT_FEED_BASE))).distinct()}
+
+
+def tv_sorting() -> set:
+    """The categories ChannelBin TV does sort by event start. Two queries at most."""
+    on = {cid for (cid,) in db.session.query(OutputCategory.id).filter(OutputCategory.tv_sort_events.is_(True))}
+    return on & tv_sortable() if on else on
+
+
+def set_tv(category_id: int, hide: bool = None, hours: int = None, sort: bool = None) -> dict:
+    """What ChannelBin TV does with a category, for every login: whether it hides the channels with
+    nothing on, how early one comes up, and whether it sorts by event start (tv_sortable() alone).
+    None leaves that one as it is. No other IPTV player changes. Its own commit. Raises Refused."""
     if hours is not None and not 0 <= hours <= TV_HOURS_MAX:
         raise Refused(f'The hours before an event must be from 0 to {TV_HOURS_MAX}. '
                       f'ChannelBin looks {TV_HOURS_MAX} hours ahead for events.', 400)
@@ -1220,12 +1241,18 @@ def set_tv(category_id: int, hide: bool = None, hours: int = None) -> dict:
         cat = db.session.get(OutputCategory, category_id)
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
+        if sort is not None:
+            if category_id not in tv_sortable():
+                raise Refused("Only a league's own category, the one ChannelBin makes for its sports channels, "
+                              'can be sorted by event start.')
+            cat.tv_sort_events = sort
         if hide is not None:
             cat.tv_hide_quiet = hide
         if hours is not None:
             cat.tv_hours_before = hours
         db.session.commit()
-        return {'name': category_name(cat), 'hide': tv_hides(cat), 'hours': tv_hours(cat)}
+        return {'name': category_name(cat), 'hide': tv_hides(cat), 'hours': tv_hours(cat),
+                'sort': bool(cat.tv_sort_events)}
 
     return _set_and_commit()
 
