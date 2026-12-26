@@ -1245,7 +1245,11 @@ CHECKS = (
           'A TV running the ChannelBin TV app is refused, or stays on a build that cannot '
           'update itself.',
           Link('IPTV Output', 'iptv_output.page'), True,
-          _check_player_api),
+          _check_player_api,
+          # A nudge, not a claim about the install: the TVs card already says which TV is
+          # behind, and a TV paired once and left in a drawer must not hold the Readiness
+          # badge up for good (dev/changelog/2364).
+          advisory=True),
     Check('public_port', 'machine', 'The public port is ready for your reverse proxy',
           'the public port', CHEAP,
           'An IPTV player or AI app outside your home network cannot reach ChannelBin, or '

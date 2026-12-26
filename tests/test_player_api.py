@@ -1032,6 +1032,8 @@ class ReadinessAndBundleTests(PlayerCase):
     def test_the_check_is_registered_behind_a_capability(self):
         from app import readiness
         self.assertIn('player_api', readiness.CHECKS_BY_ID)
+        self.assertTrue(readiness.CHECKS_BY_ID['player_api'].advisory,
+                        'an old TV build is a nudge: it must not hold the Readiness badge up')
         self.assertTrue(any('player_api' in cap.needs for cap in readiness.CAPABILITIES))
         with self.t.app.test_request_context():
             rows = {r['id']: r for r in readiness.evaluate()['checks']}
