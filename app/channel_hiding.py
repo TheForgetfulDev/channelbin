@@ -68,7 +68,7 @@ from .database import (Account, Channel, ChannelEvent, ChannelGroupMember, Chann
                        ProviderChannel,
                        HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
                        HIDE_TARGET_NAME_GLOB)
-from .db_utils import retry_on_locked
+from .db_utils import in_ids, retry_on_locked
 
 log = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def _scope_terms(channel_ids=None, account_id=None) -> list:
     reach - which is what keeps a guide toggle off the full-table scan."""
     terms = []
     if channel_ids is not None:
-        terms.append(Channel.id.in_(sorted({int(cid) for cid in channel_ids})))
+        terms.append(in_ids(Channel.id, channel_ids))
     if account_id is not None:
         terms.append(Channel.account_id == int(account_id))
     return terms
@@ -278,8 +278,8 @@ def _reason_expr(resolved: ResolvedRules):
         else_=null())
 
 
-#: The most rows a whole-table pass re-ranks by id (duplicate_streams.rerank() binds every id
-#: in one statement); past it the pass runs the whole-table recompute instead.
+#: The most rows a whole-table pass re-ranks by id (duplicate_streams.rerank()); past it the
+#: pass runs the whole-table recompute instead.
 RERANK_MAX = 5000
 
 
@@ -366,9 +366,8 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
     # session's after-flush re-rank never sees. A scoped pass re-ranks its own channels'
     # clusters. A whole-table pass re-ranks the clusters of the rows whose answer moved, an
     # index seek each, where the whole-table recompute took 2 s (dev/changelog/1946); past
-    # RERANK_MAX rows it runs that recompute instead, since a re-rank names every id in one
-    # statement. An account's pass is always followed by the recompute (a sync runs it after
-    # its upserts).
+    # RERANK_MAX rows it runs that recompute instead. An account's pass is always followed by
+    # the recompute (a sync runs it after its upserts).
     if channel_ids is not None:
         duplicate_streams.rerank(channel_ids)
     elif account_id is None and changed > RERANK_MAX:
@@ -383,7 +382,7 @@ def recompute(channel_ids=None, account_id=None, resolved=None) -> int:
     elif channel_ids is not None:
         touched_account_ids = [
             row[0] for row in db.session.query(Channel.account_id)
-            .filter(Channel.id.in_(channel_ids)).distinct().all()]
+            .filter(in_ids(Channel.id, channel_ids)).distinct().all()]
     else:
         touched_account_ids = None   # whole table: every account
     refresh_hidden_channel_counts(touched_account_ids)
@@ -939,7 +938,7 @@ def channels_in_any_group(channel_ids) -> set:
     # in_any_group_expr() gives in SQL.
     rows = db.session.execute(
         select(Channel.id).where(
-            Channel.id.in_(ids),
+            in_ids(Channel.id, ids),
             Channel.provider_channel_id.in_(select(ChannelGroupMember.provider_channel_id))
         )).all()
     return {row[0] for row in rows}

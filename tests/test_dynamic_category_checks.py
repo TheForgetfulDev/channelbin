@@ -22,7 +22,7 @@ from tests.support.seed import make_channel, make_channel_test, make_test_job  #
 from tests.test_dynamic_categories import _Case, USER, PASS, coll_of  # noqa: E402,F401
 
 from app import check_owner, check_window, db, dynamic_categories as dc, output_arrangement  # noqa: E402
-from app.database import (DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,  # noqa: E402
+from app.database import (DYNAMIC_CHANGE_HELD, DYNAMIC_CHANGE_UNDER,  # noqa: E402
                           DYNAMIC_CHANGE_WAITING, DYNAMIC_IN, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_SYNC,
                           DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OD_JOB_STATUS_QUEUED, OD_JOB_STATUS_RUNNING,
                           OD_JOB_STATUS_SCHEDULED, TEST_STATUS_CANCELLED, TEST_STATUS_COMPLETED,
@@ -119,17 +119,46 @@ class RefreshWithABarTests(_BarCase):
         self.check('Cinema')
         self.check('Action', TEST_STATUS_FAILED)
         done = dc.set_bar(cat_id, True, None, None)
-        self.assertEqual(done['refresh']['left'], 2)
+        self.assertEqual((done['refresh']['left'], done['refresh']['held']), (0, 2))
         self.assertEqual(self.states(cat_id), {'Cinema': DYNAMIC_IN, 'Action': DYNAMIC_UNDER_BAR,
                                                'Drama': DYNAMIC_WAITING})
         self.assertEqual(self.member(cat_id, 'Drama').reason, dc.REASON_NEVER_CHECKED)
         self.assertEqual(self.member(cat_id, 'Action').reason, dc.REASON_FAILED_CHECK)
         self.assertEqual(self.names(), ['News', 'Cinema'])
         line = self.lines(cat_id)[-1]
-        self.assertEqual((line.joined, line.left, line.new_waiting), (0, 2, 0))
+        self.assertEqual((line.joined, line.left, line.new_waiting), (0, 0, 0))
         rows = self.rows_of(line)
-        self.assertEqual([(k, n) for k, n, _r in rows], [(DYNAMIC_CHANGE_LEFT, 'Action'), (DYNAMIC_CHANGE_LEFT, 'Drama')])
+        self.assertEqual([(k, n) for k, n, _r in rows], [(DYNAMIC_CHANGE_HELD, 'Action'), (DYNAMIC_CHANGE_HELD, 'Drama')])
         self.assertEqual(rows[1][2], dc.REASON_NEVER_CHECKED)
+        self.assertEqual(self.history_counts(cat_id), ['2 held back by the bar'])
+        # Each count on the line opens exactly those channels in Search.
+        self.assertEqual(self.found(line.id, DYNAMIC_CHANGE_HELD), ['Action', 'Drama'])
+
+    def history_counts(self, cat_id):
+        from app import output_arrangement_view as view
+        with self.t.app.test_request_context():
+            lines = view.history_view(dc.owner_of_category(cat_id), {'tz': None, 'h24': False})['lines']
+        return [c['text'] for c in lines[0]['counts']]
+
+    def found(self, line_id, kind):
+        from werkzeug.datastructures import MultiDict
+        from app.channel_search import SearchState, catchange_url_params, search
+        state = SearchState.from_params(MultiDict(catchange_url_params(line_id, kind)))
+        return sorted(ch.name for ch in search(state, want_counts=False, want_facets=False).rows)
+
+    def test_a_held_back_channel_that_is_left_out_or_stops_matching_has_left(self):
+        cat_id = self.make()
+        dc.set_bar(cat_id, True, None, None)
+        self.check('Cinema')
+        self.check('Action')
+        cc.refresh([dc.owner_of_category(cat_id)])
+        self.assertEqual(self.history_counts(cat_id), ['2 no longer held back'])
+        cc.set_left_out(self.member(cat_id, 'Cinema').id, True)
+        self.assertEqual(self.history_counts(cat_id), ['1 left'])
+        db.session.get(Channel, self.ids['Action']).category_name = 'Elsewhere'
+        db.session.commit()
+        cc.refresh([dc.owner_of_category(cat_id)])
+        self.assertEqual(self.history_counts(cat_id), ['1 left'])
 
     def test_a_channel_comes_back_on_the_next_check_it_passes(self):
         cat_id = self.make()
@@ -138,7 +167,7 @@ class RefreshWithABarTests(_BarCase):
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_UNDER_BAR)
         self.check('Action', ago_minutes=1)
         out = cc.refresh([dc.owner_of_category(cat_id)], DYNAMIC_TRIGGER_CHECK)[dc.owner_of_category(cat_id)]
-        self.assertEqual((out.joined, out.left), (1, 0))
+        self.assertEqual((out.joined, out.left, out.unheld), (0, 0, 1))
         self.assertEqual(self.states(cat_id)['Action'], DYNAMIC_IN)
         self.assertIn('Action', self.names())
         self.assertEqual(self.lines(cat_id)[-1].trigger, DYNAMIC_TRIGGER_CHECK)
@@ -211,7 +240,7 @@ class RefreshWithABarTests(_BarCase):
         dc.set_bar(cat_id, True, 80, 1080)
         self.assertEqual(set(self.states(cat_id).values()), {DYNAMIC_WAITING})
         done = dc.set_bar(cat_id, False, None, None)
-        self.assertEqual(done['refresh']['joined'], 3)
+        self.assertEqual((done['refresh']['joined'], done['refresh']['unheld']), (0, 3))
         self.assertEqual(set(self.states(cat_id).values()), {DYNAMIC_IN})
 
     def test_a_left_out_channel_is_judged_and_stays_unsent(self):

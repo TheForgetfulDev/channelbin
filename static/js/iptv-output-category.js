@@ -578,7 +578,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
           min_height: height ? Number(height) : null }, (done) => {
           const r = done.refresh || {};
           if (r.queued) return `The bar is saved. Waiting to judge the channels against it: ${r.waiting_for} is running.`;
-          return `The bar is saved: ${r.joined || 0} now sent, ${r.left || 0} no longer sent.`;
+          return `The bar is saved: ${(r.joined || 0) + (r.unheld || 0)} now sent, ${(r.left || 0) + (r.held || 0)} no longer sent.`;
         }).then((ok) => { if (ok) close(); });
         return false;
       } },

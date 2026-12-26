@@ -273,7 +273,11 @@
     if (done.queued) return `Waiting to refresh: ${done.waiting_for} is running. The search runs by itself when that finishes.`;
     if (done.error) return '';
     const n = (done.joined || 0) + (done.left || 0) + (done.no_longer_match || 0);
-    return n ? `The search ran: ${done.joined} joined, ${done.left} left.` : 'The search ran. Nothing joined or left.';
+    // Channels that stayed in it, by the bar of the category it is on the output as.
+    const bar = [done.held && `${done.held} held back by the bar`,
+      done.unheld && `${done.unheld} no longer held back`].filter(Boolean);
+    const said = n ? `The search ran: ${done.joined} joined, ${done.left} left` : 'The search ran. Nothing joined or left';
+    return `${[said, ...bar].join(', ')}.`;
   });
   async function clearSearch() {
     const yes = await confirmModal({

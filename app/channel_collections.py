@@ -56,8 +56,9 @@ from urllib.parse import urlencode
 from sqlalchemy.exc import SQLAlchemyError
 
 from . import admission, db
-from .database import (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH,
-                       DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_WAITING, DYNAMIC_IN, DYNAMIC_NO_MATCH,
+from .database import (DYNAMIC_CHANGE_HELD, DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_KINDS,
+                       DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_NO_MATCH, DYNAMIC_CHANGE_UNDER,
+                       DYNAMIC_CHANGE_UNHELD, DYNAMIC_CHANGE_WAITING, DYNAMIC_IN, DYNAMIC_NO_MATCH,
                        DYNAMIC_TRIGGER_DELETED, DYNAMIC_TRIGGER_EDIT, DYNAMIC_TRIGGER_HOURLY,
                        DYNAMIC_TRIGGERS, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OD_JOB_STATUS_QUEUED,
                        OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED, Channel, ChannelCollection,
@@ -241,7 +242,12 @@ def set_left_out(member_id: int, left_out: bool, kind: str = None) -> dict:
         owner = owner_of(member)
         moved = (member.left_out_at is not None) != left_out
         if moved:
-            member.left_out_at = datetime.utcnow() if left_out else None
+            now = datetime.utcnow()
+            member.left_out_at = now if left_out else None
+            if not left_out and member.added_at is not None:
+                # Putting back a channel you added is adding it again: the date is what
+                # _carry_answers() asks which of two answers is the newer.
+                member.added_at = now
             db.session.commit()
         else:
             db.session.rollback()
@@ -360,7 +366,7 @@ def add_channels(owner: Owner, channel_ids, carrying: str = '') -> dict:
                                                    added_at=now, **owner.key()))
                 added += 1
             elif member.added_at is None or member.left_out_at is not None:
-                member.added_at = member.added_at or now
+                member.added_at = now
                 member.left_out_at = None
                 added += 1
         db.session.commit()
@@ -667,6 +673,8 @@ class Refreshed:
     no_longer_match: int = 0
     under_bar: int = 0
     waiting: int = 0
+    held: int = 0
+    unheld: int = 0
     error: str = ''
     changes: list = field(default_factory=list, repr=False)
 
@@ -676,7 +684,8 @@ class Refreshed:
 
     def payload(self) -> dict:
         return {'joined': self.joined, 'left': self.left, 'no_longer_match': self.no_longer_match,
-                'under_bar': self.under_bar, 'waiting': self.waiting, 'error': self.error}
+                'under_bar': self.under_bar, 'waiting': self.waiting, 'held': self.held,
+                'unheld': self.unheld, 'error': self.error}
 
 
 def has_any() -> bool:
@@ -776,10 +785,11 @@ def refresh(owners=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str = '')
         if r.error:
             log.warning('%s %d was not refreshed: %s', r.owner.noun.capitalize(), r.owner.id, r.error)
         elif r.changed:
-            log.info('%s %d refreshed (%s%s): %d joined, %d left, %d no longer match, %d moved '
-                     'under the bar, %d waiting for a check', r.owner.noun.capitalize(), r.owner.id,
-                     trigger, f', {label}' if label else '', r.joined, r.left, r.no_longer_match,
-                     r.under_bar, r.waiting)
+            log.info('%s %d refreshed (%s%s): %d joined, %d left, %d held back by the bar, %d no '
+                     'longer held back, %d no longer match, %d moved under the bar while not '
+                     'sent, %d waiting for a check', r.owner.noun.capitalize(), r.owner.id,
+                     trigger, f', {label}' if label else '', r.joined, r.left,
+                     r.held, r.unheld, r.no_longer_match, r.under_bar, r.waiting)
     return done
 
 
@@ -826,8 +836,7 @@ def _write_change(owner: Owner, now: datetime, trigger: str, label: str, changes
     db.session.add(line)
     db.session.flush()
     for kind, channel_id, name, reason, group_id in changes:
-        if kind not in (DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANGE_LEFT, DYNAMIC_CHANGE_UNDER,
-                        DYNAMIC_CHANGE_WAITING, DYNAMIC_CHANGE_NO_MATCH):
+        if kind not in DYNAMIC_CHANGE_KINDS:
             raise ValueError(f'unknown category change kind {kind!r}')
         fallback = f'merged channel #{group_id}' if group_id is not None else f'channel #{channel_id}'
         db.session.add(OutputCategoryChangeRow(change_id=line.id, channel_id=channel_id, group_id=group_id,
@@ -839,6 +848,22 @@ def _write_change(owner: Owner, now: datetime, trigger: str, label: str, changes
 #: The history kind of a state a channel moved to while a player was not sent it.
 _HELD_KIND = {DYNAMIC_UNDER_BAR: DYNAMIC_CHANGE_UNDER, DYNAMIC_WAITING: DYNAMIC_CHANGE_WAITING,
               DYNAMIC_NO_MATCH: DYNAMIC_CHANGE_NO_MATCH}
+
+
+def _sent_change(member: OutputDynamicMember, sent: bool, was: str) -> tuple:
+    """(kind, reason) of the history line for a member whose "sent" answer just became `sent`,
+    from the state it was in before this refresh (`was`): whether it came into the collection
+    or went out of it, or stayed in it with its category's bar holding it back."""
+    if sent:
+        held = was in (DYNAMIC_UNDER_BAR, DYNAMIC_WAITING)
+        return (DYNAMIC_CHANGE_UNHELD if held else DYNAMIC_CHANGE_JOINED), None
+    if member.left_out_at is not None:
+        return DYNAMIC_CHANGE_LEFT, REASON_LEFT_OUT
+    if member.state in (DYNAMIC_UNDER_BAR, DYNAMIC_WAITING):
+        return DYNAMIC_CHANGE_HELD, member.reason
+    if member.state == DYNAMIC_NO_MATCH:
+        return DYNAMIC_CHANGE_LEFT, member.reason
+    raise ValueError(f'a channel in state {member.state!r} that nobody left out is sent')
 
 
 #: The two kinds of row a member names, as the first half of the refresh's keys.
@@ -1005,7 +1030,8 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
                     reason = REASON_UNLISTED
                 else:
                     reason = REASON_NO_MATCH
-            moved = member.state != target
+            was = member.state
+            moved = was != target
             if moved:
                 if target == DYNAMIC_NO_MATCH:
                     # The last refresh that still found it.
@@ -1017,11 +1043,8 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
                 member.reason = reason
             sent = _sent(member)
             if sent != member.sent:
-                if sent:
-                    changes.append((DYNAMIC_CHANGE_JOINED, channel_id, names.get(key), None, group_id))
-                else:
-                    why = REASON_LEFT_OUT if member.state == DYNAMIC_IN else member.reason
-                    changes.append((DYNAMIC_CHANGE_LEFT, channel_id, names.get(key), why, group_id))
+                kind, why = _sent_change(member, sent, was)
+                changes.append((kind, channel_id, names.get(key), why, group_id))
                 member.sent = sent
             elif moved and target != DYNAMIC_IN:
                 # A state it moved to while not sent.
@@ -1038,6 +1061,8 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
         out.no_longer_match = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_NO_MATCH)
         out.under_bar = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_UNDER)
         out.waiting = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_WAITING)
+        out.held = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_HELD)
+        out.unheld = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_UNHELD)
         return out
 
     return _run_and_commit()
@@ -1049,6 +1074,7 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
 HISTORY_KEEP_DAYS = 90
 #: What happened to a channel in a history line, in words, by its kind.
 CHANGE_WORDS = {DYNAMIC_CHANGE_JOINED: 'Joined', DYNAMIC_CHANGE_LEFT: 'Left',
+                DYNAMIC_CHANGE_HELD: 'Held back', DYNAMIC_CHANGE_UNHELD: 'No longer held back',
                 DYNAMIC_CHANGE_UNDER: 'Under the bar', DYNAMIC_CHANGE_WAITING: 'Waiting for a check',
                 DYNAMIC_CHANGE_NO_MATCH: 'No longer matches'}
 
@@ -1060,16 +1086,21 @@ def history(owner: Owner, limit: int = 30) -> tuple:
     return lines, q.count()
 
 
-def under_counts(change_ids) -> dict:
-    """{history line id: how many channels it names as moving under the bar while a player was
-    not sent them}. The line keeps no count of its own for them. One grouped query."""
+#: The kinds a history line keeps no count of its own for.
+_COUNTED_FROM_ROWS = (DYNAMIC_CHANGE_UNDER, DYNAMIC_CHANGE_HELD, DYNAMIC_CHANGE_UNHELD)
+
+
+def row_counts(change_ids) -> dict:
+    """{(history line id, kind): how many channels it names}, for the kinds the line itself
+    has no count of (_COUNTED_FROM_ROWS). One grouped query."""
     ids = list(change_ids)
     if not ids:
         return {}
-    return dict(db.session.query(OutputCategoryChangeRow.change_id, db.func.count(OutputCategoryChangeRow.id))
-                .filter(OutputCategoryChangeRow.change_id.in_(ids),
-                        OutputCategoryChangeRow.kind == DYNAMIC_CHANGE_UNDER)
-                .group_by(OutputCategoryChangeRow.change_id).all())
+    row = OutputCategoryChangeRow
+    return {(change_id, kind): n for change_id, kind, n in
+            db.session.query(row.change_id, row.kind, db.func.count(row.id))
+            .filter(row.change_id.in_(ids), row.kind.in_(_COUNTED_FROM_ROWS))
+            .group_by(row.change_id, row.kind)}
 
 
 def change_rows(change_id: int, limit: int = 200) -> tuple:
@@ -1196,12 +1227,29 @@ def forget_groups(group_ids, reason: str = REASON_DELETED) -> int:
     return len(gone)
 
 
+def _carry_answers(keep: OutputDynamicMember, going: OutputDynamicMember) -> None:
+    """Give `keep` what a person answered on `going`, a row of the same collection about to
+    be deleted because both are one channel now. Between "added by hand" and "left out" the
+    most recent answer wins; an "added by hand" that loses is still kept under it, as
+    set_left_out() keeps it, so putting the channel back finds it. A health check or a
+    playing switch that is off on either stays off. No commit."""
+    answers = [(m.left_out_at or m.added_at, m.left_out_at is not None)
+               for m in (keep, going) if m.left_out_at or m.added_at]
+    if answers:
+        at, out = max(answers)
+        keep.left_out_at = at if out else None
+    keep.added_at = keep.added_at or going.added_at
+    keep.check_off_at = keep.check_off_at or going.check_off_at
+    keep.output_off_at = keep.output_off_at or going.output_off_at
+
+
 def carry_member(old_provider_channel_id: int, new_provider_channel_id: int, why: str = REASON_REPLACED,
                  label: str = 'a channel was replaced') -> int:
     """A provider channel's place went to another: a channel replaced by its successor, or one
     merged into another by the fold (repoint_merged()). Each of its member rows moves to the
     new channel, so the feed id a player has keeps playing (17.4), unless the new channel
-    already has a row in that category, which is then the one kept: the old row goes, and when
+    already has a row in that category, which is then the one kept: it takes what a person
+    answered on the old one (_carry_answers()), the old row goes, and when
     a player was sent it the category's history says it left and why. Mutates without
     committing: called inside the replacement's own unit. How many rows moved or went."""
     from .output_feed import forget_lineup_ids
@@ -1212,7 +1260,7 @@ def carry_member(old_provider_channel_id: int, new_provider_channel_id: int, why
         OutputDynamicMember.provider_channel_id == old_provider_channel_id).all()
     if not old:
         return 0
-    have = {owner_of(m) for m in OutputDynamicMember.query.filter(
+    have = {owner_of(m): m for m in OutputDynamicMember.query.filter(
         OutputDynamicMember.provider_channel_id == new_provider_channel_id)}
     # The row the old channel showed as. A channel the fold merged has given its rows to the
     # new one by now, so the line then names the channel it became, which is the same stream.
@@ -1223,7 +1271,9 @@ def carry_member(old_provider_channel_id: int, new_provider_channel_id: int, why
     now = datetime.utcnow()
     dropped = []
     for member in old:
-        if owner_of(member) in have:
+        kept = have.get(owner_of(member))
+        if kept is not None:
+            _carry_answers(kept, member)
             if member.sent:
                 _write_change(owner_of(member), now, DYNAMIC_TRIGGER_EDIT, label,
                               [(DYNAMIC_CHANGE_LEFT, lead.id if lead else None,

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import app.output_feed as feed
-from app import db, playback, player_api, player_recordings, preview
+from app import database, db, playback, player_api, player_recordings, preview
 from app.database import (RECORDING_CREATED, REC_STATUS_COMPLETED, REC_STATUS_CONVERTING,
                           REC_STATUS_IN_PROGRESS, REC_STATUS_SCHEDULED, RECORDING_SOURCE_TV,
                           OutputFeedLogin, PlayerDevice, Recording, RecordingEvent)
@@ -354,12 +354,31 @@ class CancelTests(_Case):
     def test_a_prompt_shown_for_a_scheduled_one_never_stops_one_that_has_started(self):
         rec = self.own()
         with mock.patch('app.routes.recordings._abort_and_delete_files') as abort, \
-                mock.patch('app.routes.recordings._unschedule_and_delete_row') as unschedule:
+                mock.patch('app.routes.recordings._delete_if_still_scheduled') as unschedule:
             resp = self.send(f'/recordings/{rec.id}/cancel', {'expect': 'scheduled', 'keep': False})
             self.assertEqual(resp.status_code, 409)
             self.assertEqual(resp.get_json()['cancel'], 'running')
             abort.assert_not_called()
             unschedule.assert_not_called()
+
+    def test_one_that_starts_between_the_check_and_the_delete_keeps_its_row(self):
+        """dev/docs/BUGS.md 2026-12-25 (cancel against a start)."""
+        rec = self.own(status=REC_STATUS_SCHEDULED, start_time=datetime.utcnow() + timedelta(hours=2),
+                       stop_time=datetime.utcnow() + timedelta(hours=3))
+        rid = rec.id
+        real = database.delete_recording_row
+
+        def starts_first(recording_id, **kw):
+            Recording.query.filter_by(id=recording_id).update({'status': REC_STATUS_IN_PROGRESS})
+            db.session.commit()
+            return real(recording_id, **kw)
+
+        with mock.patch('app.routes.recordings.delete_recording_row', starts_first):
+            resp = self.send(f'/recordings/{rid}/cancel', {'expect': 'scheduled'})
+        self.assertEqual(resp.status_code, 409, resp.get_json())
+        self.assertEqual(resp.get_json()['cancel'], 'running')
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Recording, rid).status, REC_STATUS_IN_PROGRESS)
 
     def test_only_a_recording_its_own_login_made_from_a_tv(self):
         website = make_recording(status=REC_STATUS_SCHEDULED, channel_id=self.alpha.id)
@@ -367,7 +386,7 @@ class CancelTests(_Case):
                                      made_by_login_id=self.login.id + 50, made_by_device='Den')
         finished = self.own(status=REC_STATUS_COMPLETED)
         db.session.commit()
-        with mock.patch('app.routes.recordings._unschedule_and_delete_row') as unschedule:
+        with mock.patch('app.routes.recordings._delete_if_still_scheduled') as unschedule:
             for rec in (website, other_login):
                 resp = self.send(f'/recordings/{rec.id}/cancel', {'keep': True})
                 self.assertEqual(resp.status_code, 403)

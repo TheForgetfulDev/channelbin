@@ -154,7 +154,8 @@ class RecordingState:
     # Streams this run found dead for a reason that is the stream's: no copy of one is tried,
     # and a game's next channel is never one.
     dead_stream_keys: set = field(default_factory=set)
-    # Accounts a copy move already left this run, so a later move never goes back to one.
+    # Accounts a copy move left this run because the stream failed there, so a later move
+    # never goes back to one. An account left for a block is not among them.
     copy_left_accounts: set = field(default_factory=set)
 
 
@@ -3724,7 +3725,45 @@ def failover_group_member(app, recording_id: int, reason: str, demote: bool = Fa
     Only rewrites channel_id/url and swaps connection slots; the caller owns
     killing/launching ffmpeg (this keeps every non-idempotent side effect out of
     the retry-wrapped DB closure below).
+
+    Never raises for a move that failed partway: it runs on the watchdog's thread, where a
+    raise ends the supervision of a live capture. The seat moves before the row is written,
+    so a write that fails (the database locked past its retries) puts the seat back on the
+    account the row still names and answers False, which is each caller's ordinary wait or
+    stay. The answer follows the row: one that was written before something later failed did
+    move, and the caller has to relaunch on it.
     """
+    from . import connection_limits as connlim
+    with app.app_context():
+        def _channel_now():
+            return db.session.query(Recording.channel_id).filter(
+                Recording.id == recording_id).scalar()
+
+        seat = connlim.seat_of('recording', recording_id)
+        before = _channel_now()
+        db.session.rollback()
+        try:
+            return _fail_over(app, recording_id, reason, demote=demote,
+                              score_departure=score_departure, block_move=block_move,
+                              target_channel_id=target_channel_id)
+        except Exception:
+            now = _channel_now()
+            moved = now is not None and now != before
+            if moved:
+                log.exception('Recording %d: it moved to channel %s, and a step after the '
+                              'move failed (%s)', recording_id, now, reason,
+                              extra={'recording_id': recording_id})
+            else:
+                connlim.put_seat_back('recording', recording_id, seat)
+                log.exception('Recording %d: moving it to another channel failed (%s). It '
+                              'stays where it was, with its connection seat',
+                              recording_id, reason, extra={'recording_id': recording_id})
+            return moved
+
+
+def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_departure: bool,
+               block_move: bool, target_channel_id: Optional[int]) -> bool:
+    """failover_group_member()'s move itself, in a session of its own."""
     with app.app_context():
         rec = db.session.get(Recording, recording_id)
         if rec is None:
@@ -4395,8 +4434,11 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
         db.session.commit()
 
     _switch_to_copy_and_commit()
-    state.copy_left_accounts.add(old_account_id)
     if not block_move:
+        # Not for a block: nothing failed there, and while the block stands the account is
+        # left out by the block itself (recording_copies.usable_copies()), so the recording
+        # can come back once it has ended.
+        state.copy_left_accounts.add(old_account_id)
         state.failed_member_ids.add(old_channel.id)
         event_id = None
         if score_departure:

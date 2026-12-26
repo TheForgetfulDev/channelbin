@@ -671,6 +671,9 @@ def recording_segment(recording_id, session_id, segment):
         return jsonify({'error': 'No such segment.'}), 404    # rolled out of the window
 
 
+_CHANGED_SINCE = 'It has changed since you were asked. Look at it again.'
+
+
 @player_api_bp.route('/recordings/<int:recording_id>/cancel', methods=['POST'])
 def recording_cancel(recording_id):
     """Take back a recording this TV's login made from a TV, and no other: one that has not
@@ -680,7 +683,7 @@ def recording_cancel(recording_id):
     so a prompt that said "take it off the schedule" never deletes one that has started."""
     from ..database import Recording
     from ..recorder import stop_recording
-    from .recordings import _abort_and_delete_files, _unschedule_and_delete_row
+    from .recordings import _abort_and_delete_files, _delete_if_still_scheduled
     login = g.device.login
     try:
         # Taking back is part of recording: a login that may not record may not cancel.
@@ -697,11 +700,17 @@ def recording_cancel(recording_id):
         return jsonify({'error': 'It is past the point where a TV can take it back.' if mine
                         else player_recordings.NOT_YOURS}), 409 if mine else 403
     if data.get('expect') not in (None, kind):
-        return jsonify({'error': 'It has changed since you were asked. Look at it again.',
+        return jsonify({'error': _CHANGED_SINCE,
                         'cancel': kind}), 409
     name = rec.name
     if kind == player_recordings.CANCEL_SCHEDULED:
-        _unschedule_and_delete_row(recording_id)
+        if not _delete_if_still_scheduled(recording_id):
+            db.session.expire_all()
+            rec = db.session.get(Recording, recording_id)
+            if rec is None:
+                return jsonify({'error': player_recordings.NO_RECORDING}), 404
+            return jsonify({'error': _CHANGED_SINCE,
+                            'cancel': player_recordings.cancel_kind(rec, login)}), 409
         text = f'"{name}" was taken off the schedule.'
     elif kind == player_recordings.CANCEL_RUNNING:
         keep = data.get('keep')

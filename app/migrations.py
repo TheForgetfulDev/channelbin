@@ -6619,6 +6619,23 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m209_guide_resolve_asks(conn, cur):
+    """provider_channels.guide_resolve_asks (epg_sources.settle_owed_guides(),
+    dev/changelog/2335): starts at 0 on every row, a channel owed a guide choice now
+    included, since only a change of it is ever asked about. And the activity rows of
+    lineups that are gone, which nothing can show (provider_lineups._delete_rows(),
+    dev/changelog/2332). Re-runnable from the top."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(provider_channels)').fetchall()}
+    if have and 'guide_resolve_asks' not in have:
+        cur.execute('ALTER TABLE provider_channels '
+                    'ADD COLUMN guide_resolve_asks INTEGER NOT NULL DEFAULT 0')
+    if cur.execute("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN "
+                   "('provider_lineup_events', 'provider_lineups')").fetchone()[0] == 2:
+        cur.execute('DELETE FROM provider_lineup_events WHERE lineup_id IS NOT NULL '
+                    'AND lineup_id NOT IN (SELECT id FROM provider_lineups)')
+    conn.commit()
+
+
 def _m208_player_messages(conn, cur):
     """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
     read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
@@ -7665,6 +7682,8 @@ SCHEMA_MIGRATIONS = [
           '"Are you still watching?"', _m207_still_watching),
     (208, 'player_messages + player_message_tvs: messages sent to ChannelBin TVs, and which TVs have '
           'read each', _m208_player_messages),
+    (209, 'provider_channels.guide_resolve_asks: a guide choice asked for again while one is being '
+          'made is not lost; the activity of deleted lineups goes', _m209_guide_resolve_asks),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -18,7 +18,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,7 +29,8 @@ from app import epg_sources as es  # noqa: E402
 from app import provider_lineups as pl  # noqa: E402
 from app.accounts import _parse_m3u_as_streams  # noqa: E402
 from app.database import (  # noqa: E402
-    Alert, Channel, ChannelHideRule, Provider, ProviderChannel, ProviderLineup,
+    Alert, Channel, ChannelHideRule, EpgSource, EpgSourceSubscription, Provider,
+    ProviderChannel, ProviderLineup,
     ProviderLineupEntry, ProviderLineupEvent, ProviderListingOrder, LINEUP_REFRESH_FAILED,
     LINEUP_REFRESH_OK, LINEUP_REFRESH_REFUSED, LISTING_ORDER_OWN_LISTS)
 from tests.support import make_test_app  # noqa: E402
@@ -472,6 +473,103 @@ class OwnerTests(_Case):
         self.assertEqual(ProviderLineupEntry.query.count(), 0)
         self.assertEqual(ProviderListingOrder.query.count(), 0)
         self.assertIsNone(db.session.get(ProviderChannel, ghost))
+
+    def test_a_deleted_lineups_activity_goes_with_it_and_no_other_lineups(self):
+        """dev/docs/BUGS.md 2026-12-25 (left by a deleted lineup): nothing can show these
+        rows once the lineup is gone."""
+        self.channel(self.alpha, 10)
+        self.fold()
+        gone, kept = self.lineup(), self.lineup(name='Kept')
+        self.store(gone, [line(10, 'Sports One')])
+        gone_id, kept_id = gone.id, kept.id
+        with self.assertLogs('app.provider_lineups', level='INFO') as logs:
+            pl.delete_lineup(db.session.get(ProviderLineup, gone_id))
+        db.session.commit()
+        self.assertEqual({e.lineup_id for e in ProviderLineupEvent.query}, {kept_id})
+        self.assertIn('lineup "Curated" deleted', '\n'.join(logs.output))
+
+    def test_an_alert_raised_as_the_delete_commits_is_cleared(self):
+        self.channel(self.alpha, 10)
+        self.fold()
+        lineup_id = self.lineup().id
+        lu = db.session.get(ProviderLineup, lineup_id)
+        lu.last_status, lu.last_error = LINEUP_REFRESH_FAILED, 'It did not answer.'
+        db.session.commit()
+        from app import accounts
+        real = accounts._raise_or_resolve_standing_alert
+
+        def deleted_first(*args, **kw):
+            if kw['active']:
+                pl.delete_lineup(db.session.get(ProviderLineup, lineup_id))
+                db.session.commit()
+                pl.forget_jobs([lineup_id])
+            return real(*args, **kw)
+
+        with mock.patch.object(accounts, '_raise_or_resolve_standing_alert', deleted_first):
+            pl._update_alert(lineup_id)
+        self.assertEqual(Alert.query.filter_by(alert_type=pl.ALERT_REFRESH_FAILED).count(), 1)
+        self.assertEqual(Alert.query.filter_by(alert_type=pl.ALERT_REFRESH_FAILED,
+                                               dismissed_at=None).count(), 0)
+
+    def _guide(self, **owner):
+        source = EpgSource(kind='url', name='List guide', url='http://guide.test/x.xml',
+                           refresh_interval_hours=24, **owner)
+        db.session.add(source)
+        db.session.commit()
+        return source.id
+
+    def _listed(self, source_id, xml_id):
+        """The guide's directory and one program for `xml_id`."""
+        from app.accounts import import_source
+        start = self.now.strftime('%Y%m%d%H0000 +0000')
+        stop = (self.now + timedelta(hours=2)).strftime('%Y%m%d%H0000 +0000')
+        import_source(db.session.get(EpgSource, source_id),
+                      (f'<tv><channel id="{xml_id}"><display-name>x</display-name></channel>'
+                       f'<programme start="{start}" stop="{stop}" channel="{xml_id}">'
+                       f'<title>News</title></programme></tv>').encode(), epg_days=3, cfg={})
+
+    def test_giving_its_guide_to_one_account_takes_it_off_the_lineup_and_says_so(self):
+        """dev/docs/BUGS.md 2026-12-25 (lineup guide its owner does not own)."""
+        a = self.channel(self.alpha, 10)
+        self.channel(self.bravo, 20)
+        self.fold()
+        guide = self._guide(owner_provider_id=self.northwind.id)
+        for account in (self.alpha, self.bravo):
+            db.session.add(EpgSourceSubscription(source_id=guide, account_id=account.id, priority=9))
+        db.session.commit()
+        lu = self.lineup(epg_source_id=guide)
+        self.store(lu, [dict(line(10, 'Sports One'), guide_id='sports.one'), line(20, 'Kids')])
+        self._listed(guide, 'sports.one')
+        db.session.expire_all()
+        self.assertEqual(self.pc_of(a).epg_source_id, guide)
+        resp = self.client.post(
+            f'/api/providers/{self.northwind.id}/epg-sources/{guide}/give',
+            json={'account_id': self.alpha.id})
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        self.assertIn('Lineup "Curated" used it as its guide', resp.get_json()['message'])
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(ProviderLineup, lu.id).epg_source_id)
+        said = self.events(pl.EVENT_EDITED)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn('"List guide", belongs to northwind-alpha', said[0])
+        self.assertIsNone(self.pc_of(a).epg_source_id,
+                          'it still shows a guide only the lineup said was its own')
+        self.assertFalse(ProviderChannel.query.filter_by(guide_resolve_owed=True).count())
+        self.assertEqual(self.entries(lu)[0].guide_id, 'sports.one')
+
+    def test_a_lineup_that_follows_its_account_onto_a_provider_leaves_the_accounts_guide(self):
+        self.channel(self.solo, 10)
+        self.fold()
+        guide = self._guide(owner_account_id=self.solo.id)
+        lu = self.lineup(owner=pl.account_owner(self.solo.id), epg_source_id=guide)
+        self.store(lu, [line(10, 'Solo Ten')])
+        links.set_account_provider(self.solo.id, self.northwind.id)
+        db.session.expire_all()
+        lu = db.session.get(ProviderLineup, lu.id)
+        self.assertEqual(pl.owner_of(lu), self.owner)
+        self.assertIsNone(lu.epg_source_id)
+        self.assertEqual(db.session.get(EpgSource, guide).owner_account_id, self.solo.id)
+        self.assertIn('belongs to solo', self.events(pl.EVENT_EDITED)[-1])
 
     def test_deleting_the_provider_takes_its_lineups_and_names_them(self):
         a = self.channel(self.alpha, 10)

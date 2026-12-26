@@ -71,7 +71,6 @@ EVENT_REFRESHED = 'refreshed'
 EVENT_REFRESH_FAILED = 'refresh_failed'
 EVENT_CAME_BACK = 'came_back'
 EVENT_LEFT = 'left'
-EVENT_DELETED = 'deleted'
 EVENT_OVERRIDE_LOST = 'override_lost'
 EVENT_ENTRY_OVERRIDE = 'entry_override'
 EVENT_HANDED_OVER = 'handed_over'
@@ -79,7 +78,7 @@ EVENT_GUIDE_IDS = 'guide_ids_changed'
 EVENT_CONVERTED = 'converted'
 EVENT_KINDS = (EVENT_ADDED, EVENT_EDITED, EVENT_ENABLED, EVENT_DISABLED, EVENT_MOVED,
                EVENT_SWITCH, EVENT_REFRESHED, EVENT_REFRESH_FAILED, EVENT_CAME_BACK, EVENT_LEFT,
-               EVENT_DELETED, EVENT_OVERRIDE_LOST, EVENT_ENTRY_OVERRIDE, EVENT_HANDED_OVER,
+               EVENT_OVERRIDE_LOST, EVENT_ENTRY_OVERRIDE, EVENT_HANDED_OVER,
                EVENT_GUIDE_IDS, EVENT_CONVERTED)
 
 SWITCH_SHOW_OUTSIDE = 'show_outside_lineups'
@@ -761,9 +760,11 @@ def _forget_guides_without_row(pc_ids) -> int:
 
 
 def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> list:
-    """Delete these lineups of one owner with their entries and their rows of the order.
-    With `owner_goes` the owner's whole activity is deleted too, since nothing could show it
-    and a provider's id can be issued again; the log keeps the line. Returns [(id, name)]."""
+    """Delete these lineups of one owner with their entries, their activity and their rows
+    of the order. A lineup's activity is read by its id alone, so nothing could show it once
+    the lineup is gone; the log keeps the line that says it was deleted. With `owner_goes`
+    the owner's own activity (its switches and its order) is deleted too, since a provider's
+    id can be issued again. Returns [(id, name)]."""
     gone = [(lu.id, lu.name) for lu in lineups]
     ids = [lid for lid, _name in gone]
     if owner_goes:
@@ -774,8 +775,9 @@ def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> l
     if not ids:
         return []
     options = {'synchronize_session': False}
-    db.session.execute(delete(ProviderLineupEntry).where(ProviderLineupEntry.lineup_id.in_(ids)),
-                       execution_options=options)
+    for model in (ProviderLineupEntry, ProviderLineupEvent):
+        db.session.execute(delete(model).where(model.lineup_id.in_(ids)),
+                           execution_options=options)
     # A lineup that was an account holds that account's old usage and its report.
     from . import account_stats
     account_stats.forget_lineups(ids)
@@ -783,11 +785,7 @@ def _delete_rows(owner: Owner, lineups, why: str, owner_goes: bool = False) -> l
                        execution_options=options)
     _leave_order(owner, ids)
     for lineup in lineups:
-        if owner_goes:
-            log.info('Lineups: "%s" deleted%s', lineup.name, why)
-        else:
-            add_event(owner, EVENT_DELETED, f'Lineup "{lineup.name}" deleted{why}.',
-                      lineup_id=lineup.id)
+        log.info('Lineups (%s): lineup "%s" deleted%s', owner_name(owner), lineup.name, why)
         db.session.delete(lineup)
     db.session.flush()
     return gone
@@ -1242,6 +1240,9 @@ def _hand_to_provider(lineup: ProviderLineup, provider_id: int, account_name: st
               f'{account_name}, which owned it, joined that provider, so its stream ids are '
               "the provider's.", lineup_id=lineup.id)
     db.session.flush()
+    source = db.session.get(EpgSource, lineup.epg_source_id) if lineup.epg_source_id else None
+    if source is not None:
+        guide_left_owner(source)
 
 
 def _pointed_provider_channels():
@@ -1300,6 +1301,35 @@ def sources_deleted(source_ids) -> None:
     db.session.execute(
         update(ProviderLineup).where(ProviderLineup.epg_source_id.in_(ids))
         .values(epg_source_id=None), execution_options={'synchronize_session': False})
+
+
+def guide_left_owner(source: EpgSource) -> int:
+    """This EPG source, or a lineup that names it as its guide, has just changed owner: a
+    lineup whose owner is no longer the source's gives the guide up (_clean_source() lets a
+    person choose only a source the lineup's owner owns), says so in its activity, and the
+    channels it named owe a fresh choice of guide from the listings held. The source stays
+    where it was moved: taking it along would change what every account reading it shows.
+    Returns how many lineups gave it up. Does not commit."""
+    from .epg_sources import owe_guide_resolve
+    owned = (source.owner_provider_id, source.owner_account_id)
+    lineups = [lu for lu in db.session.execute(select(ProviderLineup).where(
+        ProviderLineup.epg_source_id == source.id)).scalars() if tuple(owner_of(lu)) != owned]
+    for lineup in lineups:
+        owner = owner_of(lineup)
+        belongs = owner_name(Owner(*owned))
+        lineup.epg_source_id = None
+        add_event(owner, EVENT_EDITED,
+                  f'Lineup "{lineup.name}" has no guide now: its guide, EPG source '
+                  f'"{source.name}", belongs to {belongs}, and a lineup can only use a guide '
+                  f'that belongs to {owner_name(owner)}. Its lines keep their guide ids, which '
+                  'are used again when you choose a guide for it.',
+                  lineup_id=lineup.id, extra={'changed': ['epg_source_id']})
+        owe_guide_resolve(db.session.execute(
+            select(ProviderLineupEntry.provider_channel_id)
+            .where(ProviderLineupEntry.lineup_id == lineup.id,
+                   ProviderLineupEntry.provider_channel_id.isnot(None)).distinct()).scalars())
+    db.session.flush()
+    return len(lineups)
 
 
 # ── The refresh ───────────────────────────────────────────────────────────────
@@ -1494,6 +1524,12 @@ def _update_alert(lineup_id: int) -> None:
     _raise_or_resolve_standing_alert(
         'PROVIDER_LINEUP_REFRESH_FAILED', source=_alert_source(lineup_id), active=failed,
         title=f'Lineup "{lineup.name}" was not refreshed' if failed else '', body=body)
+    # A delete that committed while this was being raised has already cleared the lineup's
+    # alerts (forget_jobs()), so one raised after it is cleared here or by nobody.
+    if failed and db.session.execute(
+            select(ProviderLineup.id).where(ProviderLineup.id == lineup_id)).first() is None:
+        _raise_or_resolve_standing_alert('PROVIDER_LINEUP_REFRESH_FAILED',
+                                         source=_alert_source(lineup_id), active=False)
 
 
 def _move_rekeyed_listings(owner: Owner, lineup: ProviderLineup, rekeyed: dict,

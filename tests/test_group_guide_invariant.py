@@ -463,6 +463,30 @@ class NoHumanPresentTests(_Base):
         self.assertEqual(1, Alert.query.filter_by(
             alert_type='GROUP_GUIDE_NO_RECORDING_MEMBER').count())
 
+    def test_a_row_that_is_not_its_streams_lead_finds_its_merged_channel_too(self):
+        """dev/docs/BUGS.md 2026-12-25 (missing delete of a copy): the groups were looked up
+        by the lead row. The group may not record this channel through the lead row's account,
+        so the row that goes is the one it recorded from."""
+        from datetime import datetime, timedelta
+        from app import db
+        from app.database import Alert, ChannelGroupMemberAccountOff
+        old = datetime.utcnow() - timedelta(days=365)
+        other = make_account(name='Second', last_sync_at=datetime.utcnow())
+        self.acct.last_sync_at = datetime.utcnow()
+        lead = make_channel(self.acct, name='Kept', last_seen_at=datetime.utcnow())
+        copy = make_channel(other, name='Copy', last_seen_at=old, provider_channel=False)
+        copy.provider_channel_id = lead.provider_channel_id  # provider-channel-write-ok: test fixture
+        grp = make_group(name='G', members=[lead], in_guide=True, recording=True)
+        grp.memberships[0].account_offs.append(
+            ChannelGroupMemberAccountOff(account_id=self.acct.id))
+        db.session.commit()
+        self.assertEqual(grp.memberships[0].channel_id, lead.id)
+        resp = self.client.post('/channels/missing-delete', json={'channel_ids': [copy.id]})
+        self.assertEqual(200, resp.status_code, _json(resp))
+        self.assertEqual((1, 1), (_json(resp)['deleted_count'], _json(resp)['broken_guide_groups']))
+        self.assertEqual(1, Alert.query.filter_by(
+            alert_type='GROUP_GUIDE_NO_RECORDING_MEMBER').count())
+
     def test_a_group_that_keeps_an_enabled_member_is_not_reported(self):
         from datetime import datetime, timedelta
         from app import db

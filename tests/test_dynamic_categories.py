@@ -564,6 +564,54 @@ class TeardownTests(_Case):
         # A player was sent the row that went, so the history says it left and why.
         self.assertEqual(self.rows_of(self.lines(cat_id)[-1]), [(DYNAMIC_CHANGE_LEFT, 'Action', cc.REASON_REPLACED)])
 
+    def _merged(self, answers, onto):
+        """Action's row carried onto Cinema's, each first given `answers` / `onto`
+        ({column: hours ago}). Returns the row kept."""
+        cat_id = self.make()
+        now = datetime.utcnow()
+        for name, given in (('Action', answers), ('Cinema', onto)):
+            member = self.member(cat_id, name)
+            for column, hours in given.items():
+                setattr(member, column, now - timedelta(hours=hours))
+            db.session.commit()
+        cc.carry_member(self.pc('Action'), self.pc('Cinema'))
+        db.session.commit()
+        db.session.remove()
+        return self.member(cat_id, 'Cinema')
+
+    def test_an_answer_on_the_row_that_goes_is_carried_to_the_one_kept(self):
+        """dev/docs/BUGS.md 2026-12-25 (added by hand, then merged): every answer of the
+        person's on the row that went was lost."""
+        kept = self._merged({'added_at': 2, 'check_off_at': 1, 'output_off_at': 1}, {})
+        self.assertIsNotNone(kept.added_at)
+        self.assertIsNone(kept.left_out_at)
+        self.assertIsNotNone(kept.check_off_at)
+        self.assertIsNotNone(kept.output_off_at)
+
+    def test_the_newest_of_added_and_left_out_wins(self):
+        self.assertIsNone(self._merged({'added_at': 1}, {'left_out_at': 5}).left_out_at)
+
+    def test_a_newer_left_out_wins_and_keeps_the_added_under_it(self):
+        kept = self._merged({'left_out_at': 1}, {'added_at': 5})
+        self.assertIsNotNone(kept.left_out_at)
+        self.assertIsNotNone(kept.added_at)
+
+    def test_an_older_answer_on_the_row_that_goes_changes_nothing(self):
+        kept = self._merged({'left_out_at': 5}, {'added_at': 1})
+        self.assertIsNone(kept.left_out_at)
+
+    def test_putting_back_a_channel_you_added_is_the_newer_answer(self):
+        cat_id = self.make()
+        member = self.member(cat_id, 'Action')
+        member.added_at = datetime.utcnow() - timedelta(days=9)
+        db.session.commit()
+        member_id = member.id
+        cc.set_left_out(member_id, True)
+        cc.set_left_out(member_id, False)
+        db.session.remove()
+        self.assertGreater(db.session.get(OutputDynamicMember, member_id).added_at,
+                           datetime.utcnow() - timedelta(minutes=5))
+
     def test_deleting_the_category_takes_the_collection_off_the_output_and_keeps_it(self):
         """dev/changelog/2262: the category's own rows go (its settings, its item, each
         channel's On the output answer); the collection, its channels with their ids, its

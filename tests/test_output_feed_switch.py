@@ -167,6 +167,7 @@ class PlayLogTests(_Case):
         self.assertFalse(feed.stop_session(s.id))
 
     def test_the_writer_thread_writes_without_being_asked(self):
+        feed._LOG_INTERVAL = 0.05       # put back before the next test (tests/support/app.py)
         s = self.session(feed.feed_id_of(self.alpha))
         feed.stop_session(s.id)
         deadline = time.monotonic() + 10
