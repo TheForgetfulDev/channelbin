@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from flask import (Blueprint, abort, current_app, flash, jsonify, redirect, render_template,
                    request, url_for)
 
+from ..json_numbers import whole_number
 from .. import admission, db, lineup_conversion
 from ..long_jobs import long_job
 from ..account_links import (configured_seats, create_provider_full, delete_provider_full,
@@ -204,7 +205,7 @@ def _account_ids(data) -> list:
     if not isinstance(raw, list):
         raise ValueError('account_ids must be a list.')
     try:
-        return [int(a) for a in raw]
+        return [whole_number(a) for a in raw]
     except (TypeError, ValueError):
         raise ValueError('account_ids must be account ids.')
 
@@ -253,8 +254,8 @@ def provider_join_preview_api():
     §15.5): `?account_ids=1,2`, and `provider_id` for an existing provider (none for one
     being created). Reads only."""
     try:
-        ids = [int(a) for a in (request.args.get('account_ids') or '').split(',') if a.strip()]
-        pid = request.args.get('provider_id', type=int)
+        ids = [whole_number(a) for a in (request.args.get('account_ids') or '').split(',') if a.strip()]
+        pid = request.args.get('provider_id', type=whole_number)
     except ValueError:
         return jsonify({'error': 'account_ids must be account ids.'}), 400
     if pid is not None and db.session.get(Provider, pid) is None:
@@ -385,7 +386,7 @@ def add_provider_account_api(provider_id):
     provider stops sharing the logins it shared there."""
     data = request.get_json(silent=True) or {}
     try:
-        account_id = int(data.get('account_id'))
+        account_id = whole_number(data.get('account_id'))
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id is required.'}), 400
     provider = db.session.get(Provider, provider_id)
@@ -450,7 +451,7 @@ def share_login_api(login_id):
     """Add a login to another account on the same provider. Body: `account_id`."""
     data = request.get_json(silent=True) or {}
     try:
-        account_id = int(data.get('account_id'))
+        account_id = whole_number(data.get('account_id'))
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id is required.'}), 400
     asked = lineup_conversion.ask_first(data, account_id, login_shared=login_id)
@@ -677,7 +678,7 @@ def give_provider_epg_source_api(provider_id, source_id):
     if err:
         return err
     try:
-        account_id = int((request.get_json(silent=True) or {}).get('account_id'))
+        account_id = whole_number((request.get_json(silent=True) or {}).get('account_id'))
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id is required.'}), 400
     account = db.session.get(Account, account_id)

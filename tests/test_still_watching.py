@@ -9,12 +9,12 @@ import app.output_feed as feed
 from app import db, player_api
 from app.database import GUEST_MOVE_OFF, OutputFeedLogin
 from app.output_feed_view import _ask_line
-from tests.test_player_api import _PlayerCase
+from tests.support.player_api import PlayerCase
 
 HOUR = 3600.0
 
 
-class _AskCase(_PlayerCase):
+class _AskCase(PlayerCase):
     def setUp(self):
         super().setUp()
         self.now = float(int(time.monotonic()))     # whole, so a boundary is met exactly

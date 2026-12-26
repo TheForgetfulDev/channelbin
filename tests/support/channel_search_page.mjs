@@ -103,7 +103,16 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
     let payload = { success: true };
     let status = 200;
     let park = false;
-    if (href.includes('/api/settings/search-index/rebuild') && rebuildAnswer) {
+    if (href.includes('/api/channel-collections') && method === 'GET') {
+      payload = { success: true, collections: [
+        { id: 5, name: 'Films', channels: 2, by_search: false, url: '/channel-collections/5' }] };
+    } else if (href.endsWith('/api/channel-collections') && method === 'POST') {
+      // What the route answers for a new collection, with its category when the caller
+      // asked for the IPTV output too (app/routes/channel_collections.py).
+      payload = { success: true, id: 9, name: body.name, url: '/channel-collections/9',
+                  refresh: { joined: 3 }, added: { added: (body.channel_ids || []).length } };
+      if (body.on_output) payload.category = { id: 4, name: body.name, url: '/iptv-output/categories/4' };
+    } else if (href.includes('/api/settings/search-index/rebuild') && rebuildAnswer) {
       ({ status, payload } = rebuildAnswer);
     } else if (href.includes('/api/auto-rules') && method === 'PUT' && ruleAnswers && ruleAnswers.length) {
       // A scenario's own answers to Save to rule, in order - the 409 that names the
@@ -1552,6 +1561,99 @@ async function guideActionScenario() {
     '#ch-list [data-act="group-add-guide"], #ch-list [data-act="group-in-guide"]').length;
   obs.group_rows_on_screen = c.$$('#ch-list .arow.is-group').length;
   obs.errors = c.errors;
+  return obs;
+}
+
+/* ── Search's two channel collection dialogs: Make (the whole search) and Add to (the ticked
+   channels), each with "Also put it on the IPTV output" (dev/changelog/2262). What each
+   posts with the box ticked and not, and what it says afterwards. */
+async function collectionDialogsScenario() {
+  const c = boot();
+  await c.settle();
+  const obs = {};
+  const dialog = (title) => c.$$('.modal').find((m) => (m.querySelector('.modal-head h2') || {}).textContent.startsWith(title)) || null;
+  const collPosts = () => c.posts().filter((p) => p.url.endsWith('/api/channel-collections'));
+  const pending = () => {
+    const raw = c.window.sessionStorage.getItem('app-pending-toast');
+    c.window.sessionStorage.removeItem('app-pending-toast');
+    return raw ? JSON.parse(raw) : null;
+  };
+  const make = async (name, tick) => {
+    const n = collPosts().length;
+    c.click(c.$('#sel-mkcoll'));
+    await c.wait(30);
+    const m = dialog('Make a channel collection');
+    if (!m) return { shown: false };
+    const box = m.querySelector('[data-also-out]');
+    const label = box ? box.closest('label').textContent.replace(/\s+/g, ' ').trim() : '';
+    if (box) box.checked = tick;
+    m.querySelector('#mkcoll-name').value = name;
+    c.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Make it'));
+    await c.wait(60);
+    const post = collPosts().slice(n);
+    return { shown: true, label, posts: post.length, body: (post[0] || {}).body || null, said: pending() };
+  };
+  obs.make_empty_name = await (async () => {
+    const n = collPosts().length;
+    c.toasts.length = 0;
+    c.click(c.$('#sel-mkcoll'));
+    await c.wait(30);
+    const m = dialog('Make a channel collection');
+    m.querySelector('#mkcoll-name').value = '  ';
+    c.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Make it'));
+    await c.wait(30);
+    const seen = { posts: collPosts().length - n, toasts: c.toasts.slice() };
+    c.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Cancel'));
+    await c.wait(30);
+    return seen;
+  })();
+  obs.make_plain = await make('Racing', false);
+  // A second boot: a save that worked holds the dialog's one-request mark until the page leaves.
+  const c2 = boot();
+  await c2.settle();
+  obs.make_on_output = await (async () => {
+    c2.click(c2.$('#sel-mkcoll'));
+    await c2.wait(30);
+    const m = c2.$$('.modal').find((x) => (x.querySelector('.modal-head h2') || {}).textContent === 'Make a channel collection');
+    m.querySelector('[data-also-out]').checked = true;
+    m.querySelector('#mkcoll-name').value = 'Racing';
+    c2.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Make it'));
+    await c2.wait(60);
+    const post = c2.posts().filter((p) => p.url.endsWith('/api/channel-collections'));
+    const raw = c2.window.sessionStorage.getItem('app-pending-toast');
+    return { posts: post.length, body: (post[0] || {}).body || null, said: raw ? JSON.parse(raw) : null };
+  })();
+
+  // Add to a channel collection: one ticked channel, a new collection, the box ticked.
+  const c3 = boot();
+  await c3.settle();
+  const box = c3.$$('#ch-list input[type=checkbox]').find((b) => b.dataset.id !== undefined);
+  box.checked = true;
+  c3.change(box);
+  await c3.wait(20);
+  c3.toasts.length = 0;
+  c3.click(c3.$('#sel-coll'));
+  await c3.wait(40);
+  const add = c3.$$('.modal').find((x) => ((x.querySelector('.modal-head h2') || {}).textContent || '').includes('to a channel collection'));
+  obs.add = { shown: !!add };
+  if (add) {
+    obs.add.title = add.querySelector('.modal-head h2').textContent.trim();
+    obs.add.offers = [...add.querySelectorAll('#addcoll-pick option')].map((o) => o.textContent.trim());
+    obs.add.label = add.querySelector('[data-also-out]').closest('label').textContent.replace(/\s+/g, ' ').trim();
+    add.querySelector('[data-also-out]').checked = true;
+    const name = add.querySelector('#addcoll-name');
+    name.value = 'Picked';
+    name.dispatchEvent(new c3.window.Event('input', { bubbles: true }));
+    c3.click([...add.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Add'));
+    await c3.wait(60);
+    const post = c3.posts().filter((p) => p.url.endsWith('/api/channel-collections'));
+    obs.add.posts = post.length;
+    obs.add.body = (post[0] || {}).body || null;
+    obs.add.ticked_id = Number(box.dataset.id);
+    obs.add.toasts = c3.toasts.slice();
+  }
+  // A page that leaves for the new collection is a navigation jsdom does not implement.
+  obs.errors = [...c.errors, ...c2.errors, ...c3.errors].filter((e) => !/navigation/i.test(e));
   return obs;
 }
 
@@ -3004,6 +3106,7 @@ const run = async () => {
     ['context', contextScenario],
     ['rule_errand', ruleErrandScenario],
     ['guide_action', guideActionScenario],
+    ['collection_dialogs', collectionDialogsScenario],
     ['mobile', mobileScenario],
     ['mobile_sheets', mobileSheetsScenario],
     ['airing', airingScenario],

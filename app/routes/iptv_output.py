@@ -14,13 +14,13 @@ from flask import (Blueprint, abort, current_app, get_template_attribute, jsonif
                    send_file)
 from sqlalchemy.exc import IntegrityError
 
+from ..json_numbers import is_whole, whole_number
 from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, player_messages, proxy_trust
 from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
 from ..database import GUEST_MOVES, Account, OutputFeedLogin
 from ..db_utils import retry_on_locked
 from ..fmt_utils import counted
-from ..json_numbers import is_whole
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def arrange_page():
     (DESIGN-output-feed.md 16.10, dev/changelog/1800, 1867); `?login=<id>` is one login's version
     (16.6, dev/changelog/1804). A login that is gone shows everyone's, and the page says so."""
     from ..output_arrangement_view import arrange_context
-    login_id = request.args.get('login', type=int)
+    login_id = request.args.get('login', type=whole_number)
     cfg = load_config()
     ctx = arrange_context(cfg, login_id)
     return render_template('iptv_output_arrange.html', **ctx,
@@ -76,7 +76,7 @@ def arrange_category_page(category_id):
     from ..output_arrangement_view import category_context
     from .recordings import read_section_pref
     cfg = load_config()
-    ctx = category_context(cfg, category_id, request.args.get('login', type=int))
+    ctx = category_context(cfg, category_id, request.args.get('login', type=whole_number))
     if ctx is None:
         abort(404)
     pref = DYNAMIC_COLUMNS_PREF if ctx['category']['dynamic'] else CATEGORY_COLUMNS_PREF
@@ -769,7 +769,7 @@ def past_play_options(play_id):
     A game pruned since offers only the answers that need no game, and `game_note` says so."""
     from .. import channel_avoids
     from ..database import Channel, SportsEvent
-    channel_id = request.args.get('channel_id', type=int)
+    channel_id = request.args.get('channel_id', type=whole_number)
     _play, leg, failed = _past_play(play_id, channel_id)
     if failed:
         return failed
@@ -850,7 +850,7 @@ def set_account(account_id):
 
     if 'held' in data:
         try:
-            held = int(data['held'])
+            held = whole_number(data['held'])
         except (TypeError, ValueError):
             return jsonify({'error': 'The number of connections must be a whole number'}), 400
         if held < 0:

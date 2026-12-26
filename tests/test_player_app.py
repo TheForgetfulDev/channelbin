@@ -9,7 +9,7 @@ import zipfile
 from app import player_app
 from app.storage_dirs import configured_write_dirs
 from tests.support.csrf import csrf_token
-from tests.test_player_api import V1, _PlayerCase
+from tests.support.player_api import V1, PlayerCase
 
 
 def apk(version='0.4.0', code=7, package=player_app.PACKAGE, entry=player_app.VERSION_ENTRY,
@@ -22,7 +22,7 @@ def apk(version='0.4.0', code=7, package=player_app.PACKAGE, entry=player_app.VE
     return out.getvalue()
 
 
-class _AppCase(_PlayerCase):
+class _AppCase(PlayerCase):
     PAGE = '/api/iptv-output/tv-app'
 
     def upload(self, data, name='app-release.apk'):

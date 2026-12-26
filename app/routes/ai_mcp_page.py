@@ -12,6 +12,7 @@ import sys
 
 from flask import Blueprint, jsonify, render_template, request, url_for
 
+from ..json_numbers import whole_number
 from .. import database as dbm
 from .. import history_filter, mcp_history, mcp_tools, output_feed_view, public_listener
 from ..auth import new_api_key
@@ -125,7 +126,7 @@ def page():
     chips, kept = history_filter.apply(every, mcp_history.bucket_of,
                                        mcp_history.FILTERS, hist, _url)
     page_size = mcp_history.PAGE
-    shown = max(page_size, min(request.args.get('shown', page_size, type=int) or page_size,
+    shown = max(page_size, min(request.args.get('shown', page_size, type=whole_number) or page_size,
                                len(kept) or page_size))
     scope = mcp_cfg.get('api_key_scope')
     last = mcp_history.last_request()

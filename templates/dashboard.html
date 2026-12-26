@@ -118,6 +118,17 @@
       {% if lead.link %}<a class="btn gs-b-second" href="{{ lead.link.url }}">{{ lead.link.label }} <span class="arw">{{ icon('forward') }}</span></a>{% endif %}
     </div>
   </div>
+  {%- elif not setup %}
+  {#- The steps could not be read (the route logged why): said here, since a banner that is
+      only missing reads as nothing left to set up (dev/changelog/2348). -#}
+  <div class="notice-banner notice-banner-warn">{{ icon('warning') }}
+    <div class="notice-banner-body">
+      <div class="notice-banner-title">The setup steps could not be read just now</div>
+      <div class="notice-banner-sub">Home cannot say whether anything is left to set up. The reason is in the log.
+        The Readiness check checks the same things.</div>
+    </div>
+    <a class="btn btn-sm" href="{{ url_for('system.readiness_page') }}">Readiness check <span class="arw">{{ icon('forward') }}</span></a>
+  </div>
   {%- endif %}
 </div>
 

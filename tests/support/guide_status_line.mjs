@@ -58,6 +58,12 @@ async function runCase(spec) {
   window.HTMLElement.prototype.scrollIntoView = () => {};
   // jsdom fires DOMContentLoaded after this constructor returns, so the scripts evaluated
   // here register for it and boot exactly as they do in a browser.
+  // jsdom lays nothing out. The program area is 900px wide while its grid is shown and
+  // measures nothing while the empty state hides it, as in a browser.
+  const area = doc.getElementById('guide-program-area');
+  Object.defineProperty(area, 'clientWidth', {
+    configurable: true, get: () => (doc.getElementById('guide-wrap').hidden ? 0 : 900),
+  });
   window.eval(JS.join('\n'));
   window.fetchAndRender();
 
@@ -85,6 +91,7 @@ async function runCase(spec) {
     slots_drawn: slots,
     line: doc.getElementById('guide-sb-counts').textContent.replace(/\s+/g, ' ').trim(),
     empty_state: !doc.getElementById('guide-empty').hidden,
+    readout: doc.getElementById('guide-readout-time').textContent.trim(),
     values,
     lit,
     searchall: (() => {

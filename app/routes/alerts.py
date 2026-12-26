@@ -22,6 +22,7 @@ from flask import Blueprint, jsonify, render_template, request, url_for
 from sqlalchemy import case, func
 from sqlalchemy.exc import IntegrityError
 
+from ..json_numbers import whole_number
 from .. import db
 from ..alerts import (ALERT_TYPES, HIDDEN_FROM_ALERT, SELF_CLEARING_ALERT_TYPES,
                       SEVERITY_CHIPS, SEVERITY_ORDER, hidden_kinds, is_self_clearing,
@@ -244,7 +245,7 @@ def alert_center():
     the bell's Show details: that alert's details start open, and a dismissed one brings the
     dismissed alerts in with it so it is on the page."""
     include_dismissed = request.args.get('include_dismissed') == '1'
-    open_id = request.args.get('open', type=int)
+    open_id = request.args.get('open', type=whole_number)
     if open_id is not None and not include_dismissed:
         target = db.session.get(Alert, open_id)
         include_dismissed = bool(target and target.dismissed_at is not None)
@@ -276,7 +277,7 @@ def api_alerts():
     return jsonify(alert_rows(
         unread_only=request.args.get('unread_only') == '1',
         include_dismissed=request.args.get('include_dismissed') == '1',
-        limit=request.args.get('limit', ALERTS_LIMIT_DEFAULT, type=int)))
+        limit=request.args.get('limit', ALERTS_LIMIT_DEFAULT, type=whole_number)))
 
 
 #: The bell's order: the worst first, then the newest. INFO comes last and is never counted.

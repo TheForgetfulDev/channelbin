@@ -577,3 +577,19 @@ class EditPickBeforeAnswerTests(_Base, unittest.TestCase):
     def test_the_pick_is_padded_once_the_window_arrives(self):
         self.assertEqual(self.obs['before'], '2026-08-10T17:00')
         self.assertEqual(self.obs['stop'], '2026-08-10T17:15')
+
+
+class SaveWhileOneIsOutTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-26: with one program's save still out, a Save on another
+    program returned without a word, which reads as saved."""
+
+    def test_the_second_save_posts_nothing_and_says_why(self):
+        if shutil.which('node') is None or not os.path.isdir(JSDOM):
+            raise unittest.SkipTest('node or jsdom not installed')
+        seen = _observe()['save_while_one_is_out']
+        self.assertNotIn('error', seen, seen.get('error'))
+        self.assertEqual(seen['errors'], [])
+        self.assertEqual(seen['posts'], 1)
+        self.assertTrue(seen['shown'])
+        self.assertIn('An earlier save has not finished yet', seen['second'])
+

@@ -11,12 +11,12 @@ from unittest import mock
 from app import db, player_api, player_messages
 from app.database import OutputFeedLogin, PlayerDevice, PlayerMessage, PlayerMessageTv
 from tests.support.output_feed import add_login, both_on
-from tests.test_player_api import _PlayerCase
+from tests.support.player_api import PlayerCase
 
 URL = '/api/iptv-output/messages'
 
 
-class _MessageCase(_PlayerCase):
+class _MessageCase(PlayerCase):
     """Two TVs on the owner's login and one on Kim's. The rig's own TV is the one that is on."""
 
     def setUp(self):
@@ -269,7 +269,7 @@ class OwnerTests(_MessageCase):
         self.assertEqual(few.queries, many.queries)
 
 
-class MigrationTests(_PlayerCase):
+class MigrationTests(PlayerCase):
     def test_step_208_makes_the_models_tables_and_runs_twice(self):
         from app.migrations import _m208_player_messages
         conn = sqlite3.connect(':memory:')

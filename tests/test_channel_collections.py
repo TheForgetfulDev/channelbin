@@ -319,6 +319,20 @@ class RouteTests(_Case):
         db.session.remove()
         self.assertIsNone(db.session.get(ChannelCollection, coll_id).delete_at)
 
+    def test_an_edit_with_a_name_and_a_delete_date_is_refused_whole(self):
+        """dev/docs/BUGS.md 2026-12-26: the name was saved, the date dropped, and the answer
+        said the save worked."""
+        coll_id = self.make()
+        before = db.session.get(ChannelCollection, coll_id).name
+        when = (datetime.utcnow() + timedelta(days=2)).replace(microsecond=0)
+        res = self.post(f'/api/channel-collections/{coll_id}',
+                        {'name': 'Another name', 'delete_at': f'{when.isoformat()}Z'})
+        self.assertEqual(res.status_code, 400, res.get_json())
+        self.assertIn('one at a time', res.get_json()['error'])
+        db.session.remove()
+        coll = db.session.get(ChannelCollection, coll_id)
+        self.assertEqual((coll.name, coll.delete_at), (before, None))
+
 
 class TeardownTests(_Case):
     def test_deleting_a_collection_takes_its_members_history_and_check(self):

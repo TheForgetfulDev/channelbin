@@ -2075,17 +2075,29 @@ window.onScheduleSaved = () => window.location.reload();
             ? `Saved, and ${escHtml(m.nfo_name || 'the metadata file')} was rewritten.`
             : 'Saved.');
         }
-        await swapFromServer(['#panel-program', '#panel-eventlog']);
-        if (window.__applySectionLayout) window.__applySectionLayout();
-        if (window.__applyEvList) window.__applyEvList();
-        if (window.__applyEvDisclosures) window.__applyEvDisclosures();
-        if (window.__applyTabCounts) window.__applyTabCounts();
       } catch (e) {
         err.textContent = e.message || 'Could not save.';
         err.hidden = false;
         busy = false;
+        return;
       }
+      await rereadAfterSave();
     }
+  }
+
+  // The page after a save that worked. A re-read that fails is no failed save: the page is
+  // loaded whole, so it never goes on showing the details as they were under "Saved".
+  async function rereadAfterSave() {
+    try {
+      await swapFromServer(['#panel-program', '#panel-eventlog']);
+    } catch (e) {
+      window.location.reload();
+      return;
+    }
+    if (window.__applySectionLayout) window.__applySectionLayout();
+    if (window.__applyEvList) window.__applyEvList();
+    if (window.__applyEvDisclosures) window.__applyEvDisclosures();
+    if (window.__applyTabCounts) window.__applyTabCounts();
   }
 
   // Wrong match and its Undo (dev/changelog/1464). Delegated for the same reason as Edit
@@ -2109,14 +2121,11 @@ window.onScheduleSaved = () => window.location.reload();
       const what = removed ? 'Match removed' : 'Match put back';
       showToast(res.sidecar_rewritten
         ? `${what}, and ${escHtml(m.nfo_name || 'the metadata file')} was rewritten.` : `${what}.`);
-      await swapFromServer(['#panel-program', '#panel-eventlog']);
-      if (window.__applySectionLayout) window.__applySectionLayout();
-      if (window.__applyEvList) window.__applyEvList();
-      if (window.__applyEvDisclosures) window.__applyEvDisclosures();
-      if (window.__applyTabCounts) window.__applyTabCounts();
     } catch (e) {
       showToast(e.message || 'Could not save.', { type: 'error' });
+      return;
     }
+    await rereadAfterSave();
   }
 
   document.addEventListener('click', (e) => {

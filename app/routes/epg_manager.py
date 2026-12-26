@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 from flask import Blueprint, abort, current_app, jsonify, render_template, request
 from sqlalchemy import func, or_
 
+from ..json_numbers import is_whole, whole_number
 from .. import db
 from ..database import (Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry,
                         EpgAlternateEntry, EpgScan, EpgScanLink, EpgScanSchedule,
@@ -37,7 +38,6 @@ from ..epg_sources import (CMP_DESCRIPTIONS, CMP_IDENTICAL, CMP_MOSTLY, CMP_NO_O
 from ..config import load_config
 from ..fmt_utils import counted, iso_or_none, plural
 from ..tz_utils import date_label, format_local, get_display_tz, is_24h
-from ..json_numbers import is_whole
 
 epg_manager_bp = Blueprint('epg_manager', __name__)
 
@@ -100,7 +100,7 @@ def epg_manager():
                if source_ids else [])
     providers = Provider.query.order_by(func.lower(Provider.name), Provider.id).all()
     lists = provider_lists_view([p.id for p in providers])
-    group_id = request.args.get('group_id', type=int)
+    group_id = request.args.get('group_id', type=whole_number)
     group = db.session.get(ChannelGroup, group_id) if group_id else None
     if group_id and group is None:
         abort(404)
@@ -124,8 +124,8 @@ def epg_manager():
                                 'owner_provider_id': s.owner_provider_id,
                                 'expires_on': iso_or_none(s.expires_on)}
                     for s in sources},
-        'scope': {'account': request.args.get('account', type=int),
-                  'provider': request.args.get('provider', type=int)},
+        'scope': {'account': request.args.get('account', type=whole_number),
+                  'provider': request.args.get('provider', type=whole_number)},
         'tab': request.args.get('tab') or ('similar' if group else None),
         'group': {'id': group.id, 'name': group.name} if group else None,
         # The compare-sources page's verdict words, for the Channels badges and the scan's links.
@@ -366,7 +366,7 @@ def pin_channels_api(account_id):
     if err:
         return err
     try:
-        ids = [int(c) for c in data.get('channel_ids') or []]
+        ids = [whole_number(c) for c in data.get('channel_ids') or []]
     except (TypeError, ValueError):
         return jsonify({'error': 'channel_ids must be channel ids.'}), 400
     if not ids:
@@ -391,7 +391,7 @@ def use_better_source_api(account_id):
     if source is None:
         return jsonify({'error': 'source_id is required.'}), 400
     try:
-        shown = list(dict.fromkeys(int(c) for c in data.get('channel_ids') or []))
+        shown = list(dict.fromkeys(whole_number(c) for c in data.get('channel_ids') or []))
     except (TypeError, ValueError):
         return jsonify({'error': 'channel_ids must be channel ids.'}), 400
     if not shown:
@@ -625,16 +625,16 @@ def similar_api():
     kind = request.args.get('kind') or ''
     if kind not in KINDS:
         kind = ''
-    group_id = request.args.get('group_id', type=int)
+    group_id = request.args.get('group_id', type=whole_number)
     if group_id and db.session.get(ChannelGroup, group_id) is None:
         return jsonify({'error': 'Merged channel not found.'}), 404
     body = {'success': True, 'scan': _scan_dict(scan), 'result': _scan_dict(result)}
     if result is None:
         return jsonify({**body, 'clusters': [], 'counts': {}, 'total': 0, 'page': 1,
                         'pages': 1, 'per_page': PER_PAGE})
-    view = similar_view(result, kind, request.args.get('source', type=int), group_id,
+    view = similar_view(result, kind, request.args.get('source', type=whole_number), group_id,
                         (request.args.get('q') or '').strip()[:100],
-                        max(request.args.get('page', 1, type=int) or 1, 1))
+                        max(request.args.get('page', 1, type=whole_number) or 1, 1))
     return jsonify({**body, **view})
 
 

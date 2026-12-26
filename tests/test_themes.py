@@ -102,6 +102,21 @@ class TokenSetTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(REPO, 'app', 'base16', 'LICENSE')))
 
 
+class LightDangerButtonTests(unittest.TestCase):
+    def test_a_danger_buttons_words_read_on_its_fill(self):
+        """dev/docs/BUGS.md 2026-12-26: `.btn-danger` is `--bad` words on the button's
+        `--bg2` fill, and ChannelBin Light's read 4.46:1, under the 4.5 for text."""
+        light = themes.LIGHT
+        self.assertGreaterEqual(themes.contrast(light['bad'], light['bg2']), 4.5)
+        self.assertEqual(light['bad-rgb'], ','.join(str(v) for v in themes._hex2rgb(light['bad'])))
+        self.assertIn(light['bad-rgb'], light['bad-soft'])
+        self.assertEqual(light['live'], light['bad'])
+        with open(os.path.join(REPO, 'static', 'css', 'style.css'), encoding='utf-8') as fh:
+            css = fh.read()
+        self.assertIn('.btn-danger { color: var(--bad); }', css)
+        self.assertRegex(css, r'\.btn \{[^}]*background: var\(--bg2\)')
+
+
 class MapTests(unittest.TestCase):
     def test_a_fill_carries_white(self):
         for s in themes.shipped_schemes():

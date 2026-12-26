@@ -10,6 +10,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
                    abort, current_app)
 from werkzeug.datastructures import MultiDict
 
+from ..json_numbers import is_whole, whole_number, whole_number_or_none
 from .. import db
 from ..database import (
     Account, Channel, ChannelGroup, ChannelGroupMember, EPGEntry, Recording,
@@ -91,7 +92,6 @@ CHANNEL_SEARCH_AIRING_CARD_FIELDS_PREF = 'channel_search_airing_card_fields_v2'
 GROUP_INTRO_SEEN_PREF = 'group_intro_seen_version'
 from .channel_tests import _serialize_dup_groups, guide_check_note, schedule_phrase
 from ..channel_tester import get_status, health_check_profile_payload, health_check_signature
-from ..json_numbers import is_whole
 
 channels_bp = Blueprint('channels', __name__)
 
@@ -438,7 +438,7 @@ def _replace_rec_context():
     decorates. Only a SCHEDULED recording is replaceable - replacing one that is already
     running would mean deleting a capture in progress.
     """
-    rec_id = request.args.get('replace_rec', type=int)
+    rec_id = request.args.get('replace_rec', type=whole_number)
     if rec_id is None:
         return None
     rec = db.session.get(Recording, rec_id)
@@ -457,7 +457,8 @@ def _event_labels():
     from ..sports_view import event_noun
     from ..sports_data import event_game_name
     # isdecimal: true only of what int() reads, where isdigit is also true of a superscript.
-    ids = sorted({int(v) for k in ('f.event', 'x.event') for v in request.args.getlist(k) if v.isdecimal()})
+    ids = sorted({int(v) for k in ('f.event', 'x.event') for v in request.args.getlist(k)
+                  if v.isdecimal() and whole_number_or_none(v) is not None})
     if not ids:
         return {}
     events = SportsEvent.query.filter(SportsEvent.tsdb_id.in_(ids)).all()
@@ -498,7 +499,7 @@ def _coll_context():
     id, name, addresses, whether a search fills it already and whether it holds anything, or
     None for a collection that is gone."""
     from ..database import ChannelCollection, OutputDynamicMember
-    value = request.args.get('coll', type=int)
+    value = request.args.get('coll', type=whole_number)
     if not value:
         return None
     coll = db.session.get(ChannelCollection, value)
@@ -984,7 +985,7 @@ def _history_list(channel_id, query, keys, sort_arg, dir_arg, shown_arg, tiebrea
     if k not in keys:
         k = default
     way = {'asc': 1, 'desc': -1}.get(request.args.get(dir_arg), keys[k].start)
-    shown = max(HISTORY_STEP, request.args.get(shown_arg, HISTORY_STEP, type=int) or 0)
+    shown = max(HISTORY_STEP, request.args.get(shown_arg, HISTORY_STEP, type=whole_number) or 0)
     total = query.order_by(None).count()
     expr = keys[k].expr
     rows = (query.order_by(None)
@@ -1518,7 +1519,7 @@ def channel_detail(channel_id):
         history_filter.TIMELINE_FILTERS, timeline_hist,
         lambda key: _history_url(channel_id, hist=(key if key != history_filter.ALL else None),
                                  shown=None))
-    timeline_shown = max(HISTORY_STEP, request.args.get('shown', HISTORY_STEP, type=int) or 0)
+    timeline_shown = max(HISTORY_STEP, request.args.get('shown', HISTORY_STEP, type=whole_number) or 0)
     timeline_entries = all_timeline_entries[:timeline_shown]
     timeline_more = len(all_timeline_entries) - len(timeline_entries)
     timeline_view = {
@@ -1869,7 +1870,7 @@ def _parse_requested_ids(raw):
             # bool is an int subclass and True would silently read as channel 1.
             if isinstance(item, bool):
                 raise TypeError
-            cid = int(item)
+            cid = whole_number(item)
         except (TypeError, ValueError):
             raise _BadRequestedIds('channel_ids must be a list of channel ids')
         if cid not in seen:
@@ -1969,8 +1970,8 @@ def missing_delete_preview():
     same group/health-check page's own selection-delete, narrowed to just the channels
     picked there rather than the whole group. `check=guide` scopes it to what the TV Guide's
     own health check tests, for that check's page."""
-    account_id = request.args.get('account_id', type=int)
-    group_id = request.args.get('group_id', type=int)
+    account_id = request.args.get('account_id', type=whole_number)
+    group_id = request.args.get('group_id', type=whole_number)
     try:
         guide_check = _parse_check_scope(request.args.get('check'))
         requested_ids = _parse_requested_ids(request.args.get('channel_ids'))
@@ -2081,8 +2082,8 @@ def missing_delete():
     raw_account_id = body.get('account_id')
     raw_group_id = body.get('group_id')
     try:
-        account_id = int(raw_account_id) if raw_account_id not in (None, '') else None
-        group_id = int(raw_group_id) if raw_group_id not in (None, '') else None
+        account_id = whole_number(raw_account_id) if raw_account_id not in (None, '') else None
+        group_id = whole_number(raw_group_id) if raw_group_id not in (None, '') else None
     except (TypeError, ValueError):
         return jsonify({'error': 'account_id and group_id must be whole numbers'}), 400
     try:
@@ -2399,7 +2400,7 @@ def test_channel_now(channel_id):
     raw_profile = (request.get_json(silent=True) or {}).get('profile_id')
     if raw_profile not in (None, ''):
         try:
-            profile = db.session.get(HealthCheckProfile, int(raw_profile))
+            profile = db.session.get(HealthCheckProfile, whole_number(raw_profile))
         except (TypeError, ValueError):
             profile = None
         if profile is None:
@@ -2445,7 +2446,7 @@ def channel_tests_json(channel_id):
         rows = q.order_by(ChannelTest.id.desc()).limit(_TESTS_PAGE).all()[::-1]
     else:
         try:
-            after = int(raw_after)
+            after = whole_number(raw_after)
         except ValueError:
             return jsonify({'error': 'after must be a test id'}), 400
         rows = q.filter(ChannelTest.id > after).order_by(ChannelTest.id).limit(_TESTS_PAGE).all()
@@ -2498,7 +2499,7 @@ def _subscribed_source(channel, raw_source_id):
     only meaningful in a file the channel is matched against. None otherwise."""
     from ..database import EpgSource, EpgSourceSubscription
     try:
-        source_id = int(raw_source_id)
+        source_id = whole_number(raw_source_id)
     except (TypeError, ValueError):
         return None
     if EpgSourceSubscription.query.filter_by(source_id=source_id,
@@ -2668,7 +2669,9 @@ def update_channel_default_profile(channel_id):
     if channel is None:
         return jsonify({'error': 'Channel not found'}), 404
     raw = (request.get_json(silent=True) or {}).get('profile_id')
-    profile_id = int(raw) if raw not in (None, '') else None
+    profile_id = whole_number_or_none(raw) if raw not in (None, '') else None
+    if profile_id is None and raw not in (None, ''):
+        return jsonify({'error': 'profile_id must be a recording profile id'}), 400
     channel_answers.store(channel, default_profile_id=profile_id)
     db.session.commit()
     return jsonify({'success': True, 'default_profile_id': channel.default_profile_id})
@@ -2704,7 +2707,7 @@ def update_health_adjustment(channel_id):
 
     data = request.get_json(silent=True) or {}
     try:
-        adjustment = int(data.get('adjustment') or 0)
+        adjustment = whole_number(data.get('adjustment') or 0)
     except (TypeError, ValueError):
         adjustment = 0
     set_manual_adjustment(channel, adjustment, data.get('note'))
@@ -3077,7 +3080,7 @@ def channel_guide_compare(channel_id):
     active, comps = channel_source_comparisons(channel)
     first_source = first_sources_of([channel]).get(channel.id)
     active_source = db.session.get(EpgSource, first_source) if first_source else None
-    pick = request.args.get('source', type=int)
+    pick = request.args.get('source', type=whole_number)
     chosen = next((c for c in comps if c.source.id == pick), comps[0] if comps else None)
     diff_only = request.args.get('diff') == '1'
     tz, h24 = get_display_tz(), is_24h()

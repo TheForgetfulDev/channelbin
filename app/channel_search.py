@@ -80,6 +80,7 @@ from .database import (Account, AccountSyncLog, Channel, ChannelGroup,
                        ProviderLineupEntry, Tag,
                        LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NONE, SYNC_LOG_IMPORTED, SYNC_LOG_SKIPPED)
 from .fmt_utils import lower_first
+from .json_numbers import whole_number_or_none
 from .provider_lineups import (NO_LIST_RULES as _NO_LIST_RULES, SWITCH_LABELS as _SWITCH_LABELS,
                               SWITCH_SHOW_OUTSIDE as _SHOW_OUTSIDE,
                               SWITCH_SHOW_UNCARRIED as _SHOW_UNCARRIED,
@@ -605,9 +606,8 @@ def parse_when_next(value: str):
     raw_n, unit = parts
     if unit not in WHEN_UNITS:
         return None
-    try:
-        n = int(raw_n)
-    except (TypeError, ValueError):
+    n = whole_number_or_none(raw_n)
+    if n is None:
         return None
     if n <= 0:
         return None
@@ -685,11 +685,8 @@ def parse_duration(value: str):
         raw = (raw or '').strip()
         if not raw:
             return None
-        try:
-            n = int(raw)
-        except (TypeError, ValueError):
-            return None
-        return n if n >= 0 else None
+        n = whole_number_or_none(raw)
+        return n if n is not None and n >= 0 else None
 
     lo, hi = _parse_bound(raw_min), _parse_bound(raw_max)
     if lo is None and hi is None:
@@ -1277,7 +1274,8 @@ def rule_context_value(value):
     value = (value or '').strip()
     if value == RULE_CONTEXT_NEW:
         return value
-    return str(int(value)) if value.isdecimal() and int(value) > 0 else None
+    number = whole_number_or_none(value) if value.isdecimal() else None
+    return str(number) if number else None
 
 
 # ---------------------------------------------------------------------------
@@ -1429,18 +1427,12 @@ def describe_state(state, *, account_names=None, channel_names=None, gone=None, 
 
 
 def _positive_int(value, default: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return default
-    return parsed if parsed > 0 else default
+    parsed = whole_number_or_none(value)
+    return parsed if parsed is not None and parsed > 0 else default
 
 
 def _optional_int(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+    return whole_number_or_none(value)
 
 
 # ---------------------------------------------------------------------------
@@ -2502,9 +2494,10 @@ def catchange_parts(value: str):
     """(change id, kind) of a `catchange` value, `<change id>.<kind>`, or None when it is not one."""
     from .database import DYNAMIC_CHANGE_KINDS
     head, _, kind = (value or '').partition('.')
-    if not head.isdecimal() or kind not in DYNAMIC_CHANGE_KINDS:
+    change_id = whole_number_or_none(head) if head.isdecimal() else None
+    if change_id is None or kind not in DYNAMIC_CHANGE_KINDS:
         return None
-    return int(head), kind
+    return change_id, kind
 
 
 def _catchange_predicate(value: str):

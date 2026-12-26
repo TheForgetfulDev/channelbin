@@ -173,7 +173,7 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     {%- endif %}
     {%- endif %}
     {%- if not tv_api_on %}
-    <p class="card-note side-empty">The ChannelBin TV app talks with ChannelBin both ways: it is told why a play stopped or moved, and can move off a channel from the remote. Turn this on to pair a TV.{% if tvs %} {{ tvs | length }} paired TV{{ '' if tvs | length == 1 else 's' }} cannot connect while it is off.{% endif %}</p>
+    <p class="card-note side-empty">The ChannelBin TV app has not been released yet. It is in testing and will be available soon. It talks with ChannelBin both ways: it is told why a play stopped or moved, and can move off a channel from the remote. Turn this on to pair a TV.{% if tvs %} {{ tvs | length }} paired TV{{ '' if tvs | length == 1 else 's' }} cannot connect while it is off.{% endif %}</p>
     {%- elif not is_on %}
     <p class="card-note side-empty">A TV can connect once the IPTV output is on: it plays the output's channels.</p>
     {%- endif %}

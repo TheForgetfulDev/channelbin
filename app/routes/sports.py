@@ -5,10 +5,11 @@ import time
 
 from flask import Blueprint, abort, jsonify, render_template, request, url_for
 
+from ..json_numbers import is_whole, whole_number, whole_number_or_none
 from .. import channel_avoids, check_skip, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
 from ..database import SportsLeague
+from ..db_utils import in_ids
 from ..fmt_utils import iso_or_none, join_labels
-from ..json_numbers import is_whole
 
 sports_bp = Blueprint('sports', __name__)
 log = logging.getLogger(__name__)
@@ -194,7 +195,7 @@ def lookup():
         return jsonify({'error': 'That link is not a league or a team. Links look like '
                                  'https://www.thesportsdb.com/league/4391-NFL or '
                                  'https://www.thesportsdb.com/team/134936-philadelphia-eagles.'}), 400
-    if kind == 'league' and not str(value).isdecimal():
+    if kind == 'league' and not (str(value).isdecimal() and whole_number_or_none(str(value)) is not None):
         return jsonify({'error': 'That is not a league number.'}), 400
     if kind == 'league':
         # A league already here is answered from what is stored, with no call (dev/changelog/1641).
@@ -306,7 +307,7 @@ def set_feed_channel(league_id):
     if not isinstance(data.get('enabled'), bool):
         return jsonify({'error': 'enabled must be true or false.'}), 400
     try:
-        team_id = int(data.get('team_id') or 0)
+        team_id = whole_number(data.get('team_id') or 0)
     except (TypeError, ValueError):
         return jsonify({'error': 'team_id must be a number.'}), 400
     if team_id < 0:
@@ -354,7 +355,7 @@ def set_up_next():
     if not isinstance(data.get('enabled'), bool):
         return jsonify({'error': 'enabled must be true or false.'}), 400
     try:
-        league_id = int(data.get('league_id') or 0)
+        league_id = whole_number(data.get('league_id') or 0)
     except (TypeError, ValueError):
         return jsonify({'error': 'league_id must be a number.'}), 400
     if league_id < 0:
@@ -458,11 +459,11 @@ def _game_time_changes(data: dict, league: bool) -> dict:
         if (league or key.endswith('_format')) and value in ('', None):
             # On Sports an empty format is "none chosen yet" (dev/changelog/1807).
             out[key] = None
-        elif key in ('cover_both_minutes', 'wait_hours') and isinstance(value, str) and value.strip().isdecimal():
-            out[key] = int(value.strip())
-        elif key == 'check_profile' and isinstance(value, str) and value.strip().isdecimal():
+        elif (key in ('cover_both_minutes', 'wait_hours', 'check_profile') and isinstance(value, str)
+              and value.strip().isdecimal() and whole_number_or_none(value.strip()) is not None):
             # A profile's id comes from a select as text; game_check.PROFILE_GLOBAL stays as sent.
-            out[key] = int(value.strip())
+            # Digits past what SQLite stores stay text, which the save refuses in its own words.
+            out[key] = whole_number(value.strip())
         else:
             out[key] = value
     return out
@@ -545,10 +546,10 @@ def league_auto_check(league_id):
     now = datetime.utcnow()
     rule = sports_times.Rules(cfg).of(league.tsdb_id)
     try:
-        ids = [int(i) for i in (request.args.get('events') or '').split(',') if i.strip()]
+        ids = [whole_number(i) for i in (request.args.get('events') or '').split(',') if i.strip()]
     except ValueError:
         return jsonify({'error': 'events must be a list of numbers.'}), 400
-    events = (SportsEvent.query.filter(SportsEvent.id.in_(ids), SportsEvent.league_id == league.id).all()
+    events = (SportsEvent.query.filter(in_ids(SportsEvent.id, ids), SportsEvent.league_id == league.id).all()
               if ids else [])
     one, many = sports_view.league_nouns(league)
     follows = SportsFollow.query.filter_by(league_id=league.id).all()
@@ -720,7 +721,9 @@ def set_skip_minutes(league_id):
     if value == '':
         value = None
     elif isinstance(value, str) and value.strip().isdecimal():
-        value = int(value.strip())
+        # Digits past what SQLite stores stay text, which the save below refuses.
+        number = whole_number_or_none(value.strip())
+        value = value if number is None else number
     try:
         skips = sports_skips.set_minutes(league.tsdb_id, data.get('length'), value)
     except ValueError as exc:
@@ -737,7 +740,7 @@ def set_skip_minutes(league_id):
 def _ids(raw):
     if not isinstance(raw, list):
         raise ValueError('match_ids must be a list.')
-    return [int(i) for i in raw]
+    return [whole_number(i) for i in raw]
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/listings')
@@ -809,7 +812,7 @@ def event_channels(event_id):
     if event is None:
         return jsonify({'error': 'That game is no longer stored.'}), 404
     rec = None
-    rid = request.args.get('recording', type=int)
+    rid = request.args.get('recording', type=whole_number)
     if rid is not None:
         rec = db.session.get(Recording, rid)
         found = recording_live_game(rec) if rec is not None else None
@@ -1045,7 +1048,7 @@ def stop_game_check(event_id):
 def _channel_ids(raw) -> list:
     if not isinstance(raw, list):
         raise ValueError('channel_ids must be a list.')
-    return [int(i) for i in raw]
+    return [whole_number(i) for i in raw]
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/remove-options')
@@ -1059,7 +1062,7 @@ def remove_options(event_id):
     if event is None:
         return jsonify({'error': 'That game is no longer stored.'}), 404
     try:
-        ids = [int(x) for x in (request.args.get('channel_ids') or '').split(',') if x.strip()]
+        ids = [whole_number(x) for x in (request.args.get('channel_ids') or '').split(',') if x.strip()]
     except ValueError:
         return jsonify({'error': 'channel_ids must be numbers.'}), 400
     if not ids:

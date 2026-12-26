@@ -18,11 +18,11 @@ from app.database import (GUEST_MOVE_CHOOSE, GUEST_MOVE_OFF, GUEST_MOVE_SET, Cha
 from app.output_feed_view import _waiting_text
 from app.sports_screen import HELD_CHANNELS_FAILED, HELD_NO_CONNECTION, HELD_NO_SLOT
 from tests.support.output_feed import FeedCase
-from tests.test_player_api import _PlayerCase
+from tests.support.player_api import PlayerCase
 from tests.test_public_listener import public_cfg
 
 
-class _GuestCase(_PlayerCase):
+class _GuestCase(PlayerCase):
     def guest(self, how, keep='game', on=True):
         row = db.session.get(OutputFeedLogin, self.login.id)
         row.is_guest, row.guest_move, row.guest_move_keep = on, how, keep
@@ -219,7 +219,7 @@ class LoginFormTests(_GuestCase):
                          .fetchone(), (0, 'set', 'game'))
 
 
-class WaitingWordsTests(_PlayerCase):
+class WaitingWordsTests(PlayerCase):
     def test_a_tv_not_told_whole_reasons_gets_a_waiting_sentence_of_its_own(self):
         """dev/docs/BUGS.md 2026-12-25: the owner's sentence, which can name a setting, went to
         every TV."""

@@ -58,7 +58,7 @@ from ..screenshot import capture_screenshot
 from ..storage_dirs import THUMBNAILS, image_dir
 from ..url_utils import mask_creds as _mask_creds_str
 from .. import fmt_utils, recording_page, recording_story, seat_moves
-from ..json_numbers import is_whole
+from ..json_numbers import is_whole, whole_number, whole_number_or_none
 
 recordings_bp = Blueprint('recordings', __name__)
 log = logging.getLogger(__name__)
@@ -381,10 +381,12 @@ def _parse_block_form(form):
     wanted = {}
     for raw in form.getlist('block_account_ids'):
         raw = raw.strip()
-        if not raw.isdecimal():
+        account_id = whole_number_or_none(raw) if raw.isdecimal() else None
+        if account_id is None:
             continue
         slots_raw = (form.get(f'block_slots_{raw}') or '').strip()
-        wanted[int(raw)] = int(slots_raw) if slots_raw.isdecimal() and int(slots_raw) > 0 else None
+        slots = whole_number_or_none(slots_raw) if slots_raw.isdecimal() else None
+        wanted[account_id] = slots if slots else None
     return wanted
 
 
@@ -2343,7 +2345,7 @@ def _why_segment_ended(recording_id: int, segment_number) -> str:
     """The recording's own account of why `segment_number` ended: its stall and failover
     events, then the segment's end, as written. '' when nothing names it."""
     try:
-        segment_number = int(segment_number)
+        segment_number = whole_number(segment_number)
     except (TypeError, ValueError):
         return ''
     seg = (RecordingSegment.query
@@ -2723,7 +2725,7 @@ def new_recording_json():
     cfg = load_config()
 
     channel_id_raw = request.form.get('channel_id', '').strip()
-    channel_id = int(channel_id_raw) if channel_id_raw.isdecimal() else None
+    channel_id = whole_number_or_none(channel_id_raw) if channel_id_raw.isdecimal() else None
     if channel_id is None:
         # URL matching is correct here and deliberately left alone by the URL-drift work
         # (DESIGN-url-drift.md 2/3): this branch only runs when the form supplied no
@@ -2737,22 +2739,22 @@ def new_recording_json():
     # Parsed before the group block below, which needs it to discount the recording
     # being replaced when it reads the window's existing commitments.
     replace_raw = request.form.get('replace_recording_id', '').strip()
-    replace_recording_id = int(replace_raw) if replace_raw.isdecimal() else None
+    replace_recording_id = whole_number_or_none(replace_raw) if replace_raw.isdecimal() else None
     wanted_blocks = _parse_block_form(request.form)
 
     # Group-backed recording (created from a channel-group guide row): channel_id must
     # be a member; the best member is re-resolved at record start (app/recorder.py).
     group_id_raw = request.form.get('group_id', '').strip()
-    group_id = int(group_id_raw) if group_id_raw.isdecimal() else None
+    group_id = whole_number_or_none(group_id_raw) if group_id_raw.isdecimal() else None
     source_epg_id_raw = request.form.get('source_epg_id', '').strip()
-    source_epg_id = int(source_epg_id_raw) if source_epg_id_raw.isdecimal() else None
+    source_epg_id = whole_number_or_none(source_epg_id_raw) if source_epg_id_raw.isdecimal() else None
     entry = db.session.get(EPGEntry, source_epg_id) if source_epg_id is not None else None
     group_id, channel_id = settle_group(
         cfg, group_id, channel_id, start_utc, stop_utc, listed=entry,
         exclude_recording_id=replace_recording_id, pending_blocks=wanted_blocks)
 
     profile_id_raw = request.form.get('profile_id', '').strip()
-    profile_id = int(profile_id_raw) if profile_id_raw.isdecimal() else None
+    profile_id = whole_number_or_none(profile_id_raw) if profile_id_raw.isdecimal() else None
     try:
         move_known, move_when_full = _parse_move_form(request.form)
     except ValueError as exc:
@@ -2766,7 +2768,7 @@ def new_recording_json():
             return jsonify({'error': 'Only SCHEDULED recordings can be replaced.'}), 400
 
     sports_event_raw = request.form.get('sports_event_id', '').strip()
-    sports_event_id = int(sports_event_raw) if sports_event_raw.isdecimal() else None
+    sports_event_id = whole_number_or_none(sports_event_raw) if sports_event_raw.isdecimal() else None
     force = request.form.get('force') == '1'
     if not force:
         warnings = _pending_recording_warnings(
@@ -3012,7 +3014,7 @@ def edit_recording_json(recording_id):
             channel_id, member_reason = resolved, reason
 
     profile_id_raw = request.form.get('profile_id', '').strip()
-    profile_id = int(profile_id_raw) if profile_id_raw.isdecimal() else None
+    profile_id = whole_number_or_none(profile_id_raw) if profile_id_raw.isdecimal() else None
     try:
         move_known, move_when_full = _parse_move_form(request.form)
     except ValueError as exc:
@@ -3076,7 +3078,8 @@ def account_block_options():
     `recording_id` - which of them that recording already blocks."""
     from ..account_blocks import account_limits
     rid = request.args.get('recording_id', '').strip()
-    current = recording_blocks(int(rid)) if rid.isdecimal() else {}
+    rid = whole_number_or_none(rid) if rid.isdecimal() else None
+    current = recording_blocks(rid) if rid is not None else {}
     accounts = Account.query.order_by(Account.name).all()
     limits = account_limits([a.id for a in accounts])
     return jsonify({'success': True, 'accounts': [{
@@ -3101,9 +3104,9 @@ def _parse_blocks(items):
     wanted = {}
     for item in items or []:
         try:
-            aid = int(item.get('account_id'))
+            aid = whole_number(item.get('account_id'))
             slots = item.get('slots')
-            slots = None if slots in (None, '') else int(slots)
+            slots = None if slots in (None, '') else whole_number(slots)
         except (AttributeError, TypeError, ValueError):
             return None, 'Each block needs an account_id and optional slots.'
         if slots is not None and slots < 1:
@@ -3254,7 +3257,7 @@ def switch_recording_channel(recording_id):
         return jsonify({'error': 'This recording is not being captured by this process.'}), 400
     data = request.get_json(silent=True) or {}
     try:
-        channel_id = int(data.get('channel_id'))
+        channel_id = whole_number(data.get('channel_id'))
     except (TypeError, ValueError):
         return jsonify({'error': 'Pick the channel to switch to.'}), 400
     leave = data.get('leave') or 'keep'

@@ -15,6 +15,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import func
 
+from ..json_numbers import whole_number
 from .. import channel_hiding, db
 from ..database import (Account, Channel, ChannelHideRule,
                         HIDE_TARGETS, HIDE_TARGET_CATEGORY_GLOB, HIDE_TARGET_CATEGORY_EXACT,
@@ -95,7 +96,7 @@ def _parse_account_id(data, key='account_id'):
     if raw in (None, '', 'null'):
         return None
     try:
-        account_id = int(raw)
+        account_id = whole_number(raw)
     except (TypeError, ValueError):
         raise ValueError('account_id must be an account id or null for a global rule')
     if db.session.get(Account, account_id) is None:
@@ -158,7 +159,7 @@ def hide_rules_page():
     prefill = None
     target = request.args.get('new')
     if target in HIDE_TARGETS and request.args.get('pattern'):
-        account = request.args.get('account', type=int)
+        account = request.args.get('account', type=whole_number)
         # An account that is given has to be one of them: text that is not an id opens no
         # form, it never widens the rule to every account.
         if ((account is None and 'account' not in request.args)

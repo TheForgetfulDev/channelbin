@@ -29,6 +29,27 @@ def is_whole(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def whole_number(text) -> int:
+    """A whole number read from text (a query-string value, digits sent as a JSON string), or
+    ValueError when it is not one or is past what SQLite stores. `request.args.get(name,
+    type=whole_number)` reads a too-long number as absent, like any other value that is not a
+    number; a bare `type=int` would bind it and answer 500 (dev/changelog/2346)."""
+    if isinstance(text, bool):
+        raise ValueError('not a whole number')
+    number = int(text)
+    if abs(number) > MAX_MAGNITUDE:
+        raise ValueError('past what SQLite stores')
+    return number
+
+
+def whole_number_or_none(text):
+    """whole_number(), with None where it would raise."""
+    try:
+        return whole_number(text)
+    except (TypeError, ValueError):
+        return None
+
+
 def number_problem(body):
     """NUMBER_PROBLEM when any number anywhere in a parsed JSON body is non-finite or larger
     than MAX_MAGNITUDE, TEXT_PROBLEM when any string or key in it cannot be encoded, else

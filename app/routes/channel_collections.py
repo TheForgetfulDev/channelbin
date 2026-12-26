@@ -149,6 +149,10 @@ def collection_api(collection_id):
         schedule_group_deletes()
         return answer
     data = request.get_json(silent=True) or {}
+    if 'name' in data and 'delete_at' in data:
+        # Each is its own save with its own refusals, so a body with both would report one
+        # and drop the other (dev/changelog/2345).
+        return jsonify({'error': 'Send a name or a delete_at, one at a time'}), 400
     if 'name' in data:
         if not isinstance(data['name'], str):
             return jsonify({'error': 'Send the name as text'}), 400

@@ -15,6 +15,7 @@ from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from flask import (Blueprint, render_template, request, redirect, url_for, flash,
                    jsonify, send_file, current_app, session)
 
+from ..json_numbers import is_whole, whole_number
 from .. import db, health_bands, nav, output_feed, public_listener, themes
 from ..config import (load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
@@ -42,7 +43,6 @@ from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVE
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
-from ..json_numbers import is_whole
 from ..version import __version__
 
 settings_bp = Blueprint('settings', __name__)
@@ -1197,7 +1197,7 @@ def api_restart_check():
     list, plus the version and instance id that say whether an image update took.
     `?minutes=` widens how soon a recording may start, for a caller whose restart takes
     longer than the button's."""
-    minutes = request.args.get('minutes', RESTART_STARTING_SOON_MINUTES, type=int)
+    minutes = request.args.get('minutes', RESTART_STARTING_SOON_MINUTES, type=whole_number)
     if not 0 <= minutes <= 24 * 60:
         return jsonify({'error': 'minutes must be between 0 and 1440'}), 400
     working, parked = _restart_recordings()
@@ -1539,7 +1539,7 @@ def _preview_program(args):
     elif src == 'epg':
         from ..database import db, EPGEntry
         from ..provider_channels import lead_rows
-        entry = db.session.get(EPGEntry, args.get('epg_id', type=int) or 0)
+        entry = db.session.get(EPGEntry, args.get('epg_id', type=whole_number) or 0)
         # The row a listing shows on is its provider channel's lead carrier.
         shown = (lead_rows([entry.provider_channel_id]).get(entry.provider_channel_id)
                  if entry is not None else None)

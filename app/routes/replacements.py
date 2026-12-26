@@ -8,6 +8,7 @@ import logging
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..json_numbers import whole_number
 from .. import channel_successors as successors
 from ..config import load_config
 from ..fmt_utils import counted
@@ -43,7 +44,7 @@ def inject_replacement_count():
 @replacements_bp.route('/channels/replacements')
 def review_page():
     return render_template('channels/replacements.html', payload=successors.review_payload(),
-                           group_filter=request.args.get('group', type=int))
+                           group_filter=request.args.get('group', type=whole_number))
 
 
 def _carry_from(body):
@@ -74,7 +75,7 @@ def _pairs_from(body):
         if not isinstance(picked, bool):
             raise ValueError('picked must be true or false')
         try:
-            pairs.append((int(p['old_id']), int(p['new_id']), picked))
+            pairs.append((whole_number(p['old_id']), whole_number(p['new_id']), picked))
         except (KeyError, TypeError, ValueError):
             raise ValueError('Each pair names old_id and new_id') from None
     return pairs

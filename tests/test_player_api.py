@@ -13,51 +13,11 @@ from app.database import (EPG_SOURCE_KINDS, AccountBlock, ChannelGroupMemberAcco
                           OutputFeedLogin, PlayerDevice, Tag, TagPattern)
 from tests.support.app import make_test_app
 from tests.support.csrf import csrf_token
-from tests.support.output_feed import PASS, USER, FeedCase, add_login, both_on
+from tests.support.output_feed import PASS, USER, add_login, both_on
+from tests.support.player_api import V1, PlayerCase
 from tests.support.seed import make_channel, make_channel_test, make_group, make_recording, one_stream
 
-V1 = '/api/player/v1'
-
-
-class _PlayerCase(FeedCase):
-    FEED = both_on()
-
-    def setUp(self):
-        super().setUp()
-        player_api.reset_for_tests()
-        self.addCleanup(player_api.reset_for_tests)
-        self.token, self.device_id = self.pair('Living room')
-
-    def pair(self, name, login=None):
-        """Pair a TV the way one pairs: a code, a person's yes, the TV's next poll."""
-        made = player_api.start_pairing('192.168.1.60', '0.1.0')
-        player_api.claim(made['code'], name, (login or self.login).id)
-        status, found = player_api.poll_pairing(made['code'], made['poll'])
-        self.assertEqual(status, player_api.PAIR_DONE)
-        return found['token'], found['device']['id']
-
-    def auth(self, token=None):
-        return {'Authorization': f'Bearer {token or self.token}'}
-
-    def api(self, path, token=None, **kwargs):
-        return self.client.get(V1 + path, headers=self.auth(token), **kwargs)
-
-    def send(self, path, body=None, token=None):
-        return self.client.post(V1 + path, json=body or {}, headers=self.auth(token))
-
-    def tv_play(self, play_id='play-1', device_id=None, feed_id=None):
-        """A live play of this TV's, registered as start_session() leaves one."""
-        s = self.session(feed_id or feed.feed_id_of(self.alpha))
-        s.device_id, s.device_name, s.play_id = device_id or self.device_id, 'Living room', play_id
-        s.feed_login_id, s.feed_login = self.login.id, self.login.username
-        return s
-
-    def _cfg(self):
-        from app.config import load_config
-        return load_config()
-
-
-class GateTests(_PlayerCase):
+class GateTests(PlayerCase):
     def test_everything_is_404_while_the_player_api_is_off(self):
         self.t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
         for path in ('/hello', '/catalog', '/events', '/plays/x'):
@@ -195,7 +155,7 @@ class CsrfAndSessionTests(unittest.TestCase):
         return load_config()
 
 
-class PairingTests(_PlayerCase):
+class PairingTests(PlayerCase):
     def start(self):
         r = self.client.post(V1 + '/pair', json={'app_version': '0.2.0'})
         self.assertEqual(r.status_code, 200)
@@ -281,7 +241,7 @@ class PairingTests(_PlayerCase):
         self.assertEqual(PlayerDevice.query.filter_by(login_id=self.login.id).count(), 2)
 
 
-class CatalogTests(_PlayerCase):
+class CatalogTests(PlayerCase):
     def test_the_channels_are_the_logins_own_as_an_iptv_player_gets_them(self):
         got = self.api('/catalog').get_json()
         mine = [(c['feed_id'], c['number'], c['name']) for cat in got['categories'] for c in cat['channels']]
@@ -367,7 +327,7 @@ class CatalogTests(_PlayerCase):
         self.assertEqual(got['programs'][str(fid)][0]['title'], 'Shared <program>')
 
 
-class FactsTests(_PlayerCase):
+class FactsTests(PlayerCase):
     """GET /facts: what the TV guide's marks are drawn from (app/player_facts.py)."""
 
     def facts(self, channel=None):
@@ -530,7 +490,7 @@ class FactsTests(_PlayerCase):
         self.assertEqual(got['tags'], [])
 
 
-class HalfSurrogateTests(_PlayerCase):
+class HalfSurrogateTests(PlayerCase):
     def test_text_nothing_can_encode_is_refused_not_a_500(self):
         """dev/docs/BUGS.md 2026-12-24: `"\\ud800"` is JSON that json.loads reads and sha256 and
         SQLite cannot take. The open pairing poll answered 500 to anyone."""
@@ -542,7 +502,7 @@ class HalfSurrogateTests(_PlayerCase):
         self.assertEqual(resp.status_code, 400)
 
 
-class StreamTests(_PlayerCase):
+class StreamTests(PlayerCase):
     def start(self, play='abc-123', mode=None, **kwargs):
         if mode:
             self.t.sandbox_config(both_on(mode=mode))
@@ -652,7 +612,7 @@ class StreamTests(_PlayerCase):
         self.assertEqual(got.to_dict()['device_name'], 'Den')
 
 
-class PlayRouteTests(_PlayerCase):
+class PlayRouteTests(PlayerCase):
     def test_a_tv_reads_its_own_play_and_nobody_elses(self):
         self.tv_play('mine')
         other_token, other_id = self.pair('Bedroom')
@@ -736,7 +696,7 @@ class PlayRouteTests(_PlayerCase):
         self.assertNotIn('detail', self.api('/plays/play-1').get_json())
 
 
-class MoveTests(_PlayerCase):
+class MoveTests(PlayerCase):
     def test_the_tv_and_the_page_ask_the_one_function(self):
         s = self.tv_play()
         with mock.patch.object(play_moves, 'options', return_value=({'streams': []}, 200)) as options, \
@@ -850,7 +810,7 @@ class MoveTests(_PlayerCase):
         self.assertEqual(short, ({'error': feed.SHORT_REFUSALS[409]}, 409))
 
 
-class KeptAnswersTests(_PlayerCase):
+class KeptAnswersTests(PlayerCase):
     """A TV's readings arrive every ten seconds: they must not throw away the output's kept
     channel list and guide, or run the arrangement's reconcile, as an owner's write does."""
 
@@ -866,7 +826,7 @@ class KeptAnswersTests(_PlayerCase):
             forget.assert_called()
 
 
-class EventTests(_PlayerCase):
+class EventTests(PlayerCase):
     def setUp(self):
         super().setUp()
         for name, value in (('EVENT_TICK_SECONDS', 0.01), ('EVENT_SETTLE_SECONDS', 0.0)):
@@ -1014,7 +974,7 @@ class EventTests(_PlayerCase):
         self.assertEqual(player_api.listening_count(), 0)
 
 
-class TeardownTests(_PlayerCase):
+class TeardownTests(PlayerCase):
     def test_removing_a_tv_ends_its_plays_and_refuses_its_token(self):
         mine = self.tv_play('mine')
         _, other_id = self.pair('Bedroom')
@@ -1067,7 +1027,7 @@ class TeardownTests(_PlayerCase):
         write.assert_not_called()
 
 
-class PageTests(_PlayerCase):
+class PageTests(PlayerCase):
     def test_the_tvs_card_lists_each_tv_with_its_login(self):
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertIn('id="of-tvs"', page)
@@ -1086,6 +1046,15 @@ class PageTests(_PlayerCase):
         page = self.client.get('/iptv-output').get_data(as_text=True)
         self.assertNotIn('data-act="tv-add"', page)
         self.assertIn('1 paired TV cannot connect while it is off.', page)
+
+    def test_the_card_and_the_setting_say_the_app_is_still_in_testing(self):
+        """Until ChannelBin TV is released (dev/changelog/2349). The README and
+        docs/player-api.md say the same in their own words ("has not been released yet"),
+        and all four lose it together."""
+        said = 'The ChannelBin TV app has not been released yet. It is in testing and will be available soon.'
+        self.t.sandbox_config({'integrations': {'output_feed': {'enabled': True}}})
+        self.assertIn(said, self.client.get('/iptv-output').get_data(as_text=True))
+        self.assertIn(said, self.client.get('/settings').get_data(as_text=True))
 
     def test_the_tv_count_does_not_change_the_pages_queries(self):
         from tests.support.iocount import IOCounter, all_engines
