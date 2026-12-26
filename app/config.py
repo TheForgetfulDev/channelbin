@@ -610,6 +610,10 @@ _DEFAULTS = {
             # ChannelBin's own until it is downloaded; Up next and picture-in-picture channels
             # always carry ChannelBin's (output_feed.sports_logos_on, dev/changelog/1857).
             'sports_logos': True,
+            # True = the Up next channels show results and tables too, after the coming games
+            # (sports_results.results_on, dev/changelog/2369). Off: a score spoils a game not
+            # watched yet. Read per picture.
+            'up_next_results': False,
             # True = it answers on the public port too (public.port). Every play there is
             # relayed whatever `mode` says. Read per request.
             'public': False,

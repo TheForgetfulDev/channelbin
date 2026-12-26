@@ -6619,6 +6619,25 @@ def _m204_player_devices(conn, cur):
     conn.commit()
 
 
+def _m210_sports_results(conn, cur):
+    """Results and tables for the Up next channels (app/sports_results.py, dev/changelog/2369). Nothing
+    is backfilled: a stored game's score was never kept, and the worker asks for the last week's once
+    the switch is on. Guarded, so the step re-runs from the top."""
+    for table, column, ddl in (
+            ('sports_events', 'home_score', 'ALTER TABLE sports_events ADD COLUMN home_score INTEGER'),
+            ('sports_events', 'away_score', 'ALTER TABLE sports_events ADD COLUMN away_score INTEGER'),
+            ('sports_events', 'race_result', 'ALTER TABLE sports_events ADD COLUMN race_result TEXT'),
+            ('sports_events', 'result_tries',
+             'ALTER TABLE sports_events ADD COLUMN result_tries INTEGER NOT NULL DEFAULT 0'),
+            ('sports_events', 'result_next_at', 'ALTER TABLE sports_events ADD COLUMN result_next_at DATETIME'),
+            ('sports_leagues', 'standings', 'ALTER TABLE sports_leagues ADD COLUMN standings TEXT'),
+            ('sports_leagues', 'facts_next_at', 'ALTER TABLE sports_leagues ADD COLUMN facts_next_at DATETIME')):
+        have = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if have and column not in have:
+            cur.execute(ddl)
+    conn.commit()
+
+
 def _m209_guide_resolve_asks(conn, cur):
     """provider_channels.guide_resolve_asks (epg_sources.settle_owed_guides(),
     dev/changelog/2335): starts at 0 on every row, a channel owed a guide choice now
@@ -7684,6 +7703,8 @@ SCHEMA_MIGRATIONS = [
           'read each', _m208_player_messages),
     (209, 'provider_channels.guide_resolve_asks: a guide choice asked for again while one is being '
           'made is not lost; the activity of deleted lineups goes', _m209_guide_resolve_asks),
+    (210, 'sports_events.home_score, away_score, race_result + sports_leagues.standings: results and '
+          'tables for the Up next channels', _m210_sports_results),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

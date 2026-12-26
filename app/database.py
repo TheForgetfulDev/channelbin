@@ -4754,6 +4754,8 @@ SPORTS_KIND_ROUND = 'round'
 SPORTS_KIND_TEAM = 'team'
 # One stored game re-read by its number, after a cut round answer left it out (lookupevent).
 SPORTS_KIND_EVENT = 'event'
+# How a series' last race was found (app/sports_results.py). Never a queue row's kind.
+SPORTS_KIND_PAST = 'past'
 # One game the guide names, looked up by name and day where a round answer was cut (searchevents).
 SPORTS_KIND_SEARCH = 'search'
 # One team's next game, home or away, where a round answer was cut (eventsnext, dev/changelog/1553).
@@ -4793,6 +4795,11 @@ class SportsLeague(db.Model):
     # for the whole install (`sports_data.espn_enabled`). Off, its ESPN calls stop and its ESPN facts
     # are not used or shown. Written only by sports_espn.set_league_enabled().
     espn_enabled = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
+    # The top of a soccer league's table, JSON (sports_results.read_table()), NULL when TheSportsDB has
+    # none, and when it, or a racing series' last race, is next asked for. Read and written only for the
+    # Up next channels, while they show results.
+    standings     = db.Column(db.Text)
+    facts_next_at = db.Column(db.DateTime)
 
 
 class SportsLeagueCategory(db.Model):
@@ -5842,6 +5849,14 @@ class SportsEvent(db.Model):
     # stored before this was recorded: that is not known, and never guessed.
     found_by           = db.Column(db.String(16))
     found_via          = db.Column(db.String(96))
+    # The result, from an answer that says the event is over: a game's score, or a race's finishing
+    # order as JSON (sports_results.read_race()). Shown on the Up next channels while their switch is
+    # on and nowhere else. `result_tries` and `result_next_at` are the asks made for one still missing.
+    home_score         = db.Column(db.Integer)
+    away_score         = db.Column(db.Integer)
+    race_result        = db.Column(db.Text)
+    result_tries       = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    result_next_at     = db.Column(db.DateTime)
 
 
 # A match's strength, kind and airing (DESIGN-sports-data.md 6, 9).
