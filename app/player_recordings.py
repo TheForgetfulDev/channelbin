@@ -368,16 +368,20 @@ def _takes_play(login, option: '_Option', play, now: datetime) -> str:
 
 
 def record_options(cfg, device, feed_id: int, whole: bool, program_id=None, play=None,
-                   now: Optional[datetime] = None) -> dict:
+                   now: Optional[datetime] = None, game_id=None) -> dict:
     """What a Record press on `feed_id` offers this TV, each already planned. `play` is the
-    TV's own play the press came from, or None for one from the channel list. Raises Refused."""
-    from .tz_utils import get_display_tz, is_24h
+    TV's own play the press came from, or None for one from the channel list. `game_id` is a game
+    on an Up next channel's row, the one thing such a channel has to record. Raises Refused."""
     login = device.login
     may_record(login)
     now = now or datetime.utcnow()
     row = _row_of(cfg, login, feed_id)
     if row is None:
         raise Refused('No such channel on this TV.', 404)
+    if game_id is not None:
+        _coming_game(cfg, login, row, game_id, now)
+        found, held, why = _options(cfg, row, None, game_id, None)
+        return _offer(login, found, held or (None if found else _held_for_game(game_id, now)), why, whole, play, now)
     if row.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_PIP):
         raise Refused(NOTHING_TO_RECORD, 409)
     if row.kind not in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP, output_feed.KIND_SPORTS,
@@ -387,6 +391,35 @@ def record_options(cfg, device, feed_id: int, whole: bool, program_id=None, play
     if program_id is not None and entry is None:
         raise Refused('That program is no longer in the guide for this channel.', 404)
     found, held, why = _options(cfg, row, entry, _game_of(row, entry, play, now), _group_id_of(row))
+    return _offer(login, found, held, why, whole, play, now)
+
+
+def _coming_game(cfg, login, row, game_id: int, now: datetime) -> None:
+    """Raises Refused unless `row` is an Up next channel showing this game: a TV may record the games
+    its own channels list, and no other by its id."""
+    from .player_games import NOT_COMING, on_channel
+    if row.kind != output_feed.KIND_UP_NEXT:
+        raise Refused('Only an Up next channel has games to pick.', 400)
+    if on_channel(cfg, login, row.feed_id, game_id, now) is None:
+        raise Refused(NOT_COMING, 404)
+
+
+def _held_for_game(event_id: int, now: datetime) -> Optional[Recording]:
+    """The recording that already holds a game, scheduled or capturing."""
+    from .database import SportsEvent
+    from .sports_view import _held_by_event
+    from .tz_utils import get_display_tz, is_24h
+    event = db.session.get(SportsEvent, event_id)
+    if event is None:
+        return None
+    main = (_held_by_event([event], now, get_display_tz(), is_24h()).get(event_id) or {}).get('main')
+    held = db.session.get(Recording, main['id']) if main is not None else None
+    return held if held is not None and held.status in (REC_STATUS_SCHEDULED,) + WINDOW_OPEN_STATUSES else None
+
+
+def _offer(login, found, held, why: str, whole: bool, play, now: datetime) -> dict:
+    """_options()' answer as the TV gets it. Raises Refused when there is nothing."""
+    from .tz_utils import get_display_tz, is_24h
     tz, h24 = get_display_tz(), is_24h()
     out = {'options': [o.view(whole, now, tz, h24, default=i == 0) for i, o in enumerate(found)]}
     if held is not None:
@@ -433,8 +466,9 @@ def record(cfg, device, data: dict, whole: bool, play=None) -> dict:
             raise Refused('That program is no longer in the guide for this channel.', 409)
         found, _held, why = _options(cfg, row, entry, None, _group_id_of(row))
     else:
-        entry = _entry_for(row, None, now)
-        if _game_of(row, entry, play, now) != number:
+        if row.kind == output_feed.KIND_UP_NEXT:
+            _coming_game(cfg, login, row, number, now)
+        elif _game_of(row, _entry_for(row, None, now), play, now) != number:
             raise Refused('That game is not on this channel now.', 409)
         found, _held, why = _options(cfg, row, None, number, _group_id_of(row))
     option = next((o for o in found if o.id == option_id), None)

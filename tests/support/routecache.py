@@ -59,7 +59,10 @@ def _cache_key(rule):
     - if it ever does, the fidelity test is what catches it.
     """
     defaults = rule.defaults or {}
-    return (rule.rule, rule.subdomain, rule.host, rule.merge_slashes,
+    # Two apps can spell one rule with different converters: the app's own `int` is bounded, a bare
+    # Flask()'s is not (dev/changelog/2375).
+    converters = frozenset(rule.map.converters.items()) if '<' in rule.rule else None
+    return (converters, rule.rule, rule.subdomain, rule.host, rule.merge_slashes,
             rule.map.host_matching,
             tuple(sorted(((k, repr(v)) for k, v in defaults.items()))))
 
