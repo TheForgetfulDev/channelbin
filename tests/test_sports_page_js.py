@@ -137,6 +137,10 @@ class SportsPageScriptTests(unittest.TestCase):
         self.assertTrue(self.obs['only_team_checked'])
         self.assertEqual(self.obs['follow_body'], [{'tsdb_id': 9001, 'team_ids': [11]}])
 
+    def test_the_event_channels_switch_saves_as_it_is_flipped(self):
+        self.assertIs(self.obs['event_switch_was'], False)
+        self.assertEqual(self.obs['event_switch_body'], [['PUT', {'enabled': True}]])
+
     def test_the_dialog_is_named_for_leagues_and_teams(self):
         """dev/changelog/1497. The header's button is Follow a league, the page's one main action
         (design/standard.md 4.1); the dialog it opens follows a league or a team in it."""

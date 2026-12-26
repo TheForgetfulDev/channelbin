@@ -861,6 +861,12 @@ def playing_now(served: Served, now: datetime, event_id: int = None, before: tim
     for event, window in windows:
         if window is not None and window[0] - before <= now < window[1]:
             when = '' if window[0] <= now else f', {_when(window[0], now)}'
+            off = sports_match.left_off_counts([event.id]).get(event.id)
+            if off:
+                from .event_channels import left_off_words
+                return NowPlaying(event=event, why_none=(
+                    f'{event_game_name(event)} has no channel it may play from{when}: '
+                    f'{left_off_words(off, event_word(served.league, [event])).rstrip(".")}'))
             return NowPlaying(event=event, why_none=(
                 f"no stream is found yet for {event_game_name(event)}{when}: none of your channels' "
                 f'guides lists it right now'))

@@ -407,6 +407,8 @@ class _Showing:
     # `channel_id` is another account's row of the listing's provider channel than the one
     # its listings stand on (_stand_off_kept_rows()), which the planner is told.
     stand_in: bool = False
+    # The channel's category, and so whether "Use PPV, event and team channels" is about it.
+    category: str = ''
 
 
 @dataclass
@@ -1204,6 +1206,10 @@ def _prepare_rule(rule_id, run):
                         moved)
     if problems is _CHANGED:
         return _abandon(rule_id, 'it changed while it was being checked')
+    # After the moves, which follow a recording already made wherever its channel's guide goes.
+    from .auto_rules_sports import scope_of
+    if scope_of(rule) is not None:
+        showings = _without_left_off(programs, showings, ledger)
     return _Prepared(rule_id=rule_id, revision=revision, settings=settings, now=now, rows=rows,
                      showings=showings, slots=slots, outcome=outcome, problems=problems,
                      moved=moved, state=state)
@@ -1219,7 +1225,8 @@ def _showings(entries, wins) -> list:
                .filter(ChannelGroup.id.in_(won_ids))} if won_ids else {})
     group_names = {gid: g.name for gid, g in groups.items()}
     channel_rows = {c.id: c for c in db.session.query(
-        Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment
+        Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment,
+        Channel.category_name
     ).filter(Channel.id.in_(sorted({e.channel_id for e in entries})))} if entries else {}
     showings = []
     for e in entries:
@@ -1231,8 +1238,27 @@ def _showings(entries, wins) -> list:
             entry_id=e.id, channel_id=e.channel_id, channel_name=ch.name, group_id=gid,
             group_name=group_names.get(gid), title=e.title, sub_title=e.sub_title,
             title_key=title_key(e.title), episode_raw=title_key(e.sub_title),
-            start=e.start, stop=e.stop, score=effective_score(ch)))
+            start=e.start, stop=e.stop, score=effective_score(ch), category=ch.category_name or ''))
     return showings
+
+
+def _left_off(showing) -> bool:
+    """Whether a showing is one "Use PPV, event and team channels" leaves out while it is off: on
+    a PPV, event or team channel itself, never on a merged channel, which the person built."""
+    from .event_channels import is_event_category
+    return showing.group_id is None and is_event_category(showing.category)
+
+
+def _without_left_off(programs, showings, ledger) -> list:
+    """`showings` without those the switch leaves out, for a rule that names a league. A pick
+    already scheduled keeps its showings: turning the switch off changes what is chosen from now
+    on and never a recording already made (dev/changelog/2372)."""
+    from .event_channels import used_for_sports
+    if used_for_sports():
+        return showings
+    kept = {id(s) for p in programs for s in p.showings
+            if (row := ledger.get(p.identity)) is not None and row.action == RULE_MATCH_SCHEDULED}
+    return [s for s in showings if id(s) in kept or not _left_off(s)]
 
 
 def _episode_fills(rows, slots) -> list:
@@ -2019,6 +2045,7 @@ PICK_NONE = 'none'          # nothing to record; `why` says which of the WHY_* i
 WHY_ENDED = 'ended'         # every listing has ended
 WHY_UNSURE = 'unsure'       # listings ahead, none a strong enough match to pick for a person
 WHY_NO_START = 'no_start'   # only an event channel names it, with no start to stand behind
+WHY_LEFT_OFF = 'left_off'   # only channels "Use PPV, event and team channels" leaves out, and it is off
 WHY_UNLISTED = 'unlisted'   # nothing in the guide or any channel's name
 WHY_UNKNOWN = 'unknown'     # the game is not in the window a pick reads
 
@@ -2300,7 +2327,7 @@ def channel_reason(program, used) -> tuple:
     if tied == 1:
         return CHANNEL_HEALTH, (f'{among}, this one has the best health score ({used.score}).{quality}'
                                 ), used.score, 1
-    untested = (f' {UNSCORED_NEUTRAL} is what a channel with no health check yet scores, so a health check would '
+    untested = (f' {UNSCORED_NEUTRAL} is what a channel with no health score yet counts as, so a health check would '
                 'tell them apart.' if used.score == UNSCORED_NEUTRAL else '')
     return CHANNEL_TIE, (f'{among}, {tied} share the best health score ({used.score}) and nothing else tells them '
                          f'apart, so this is the first of them ChannelBin read.{untested}{quality}'
@@ -2357,6 +2384,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     from .channel_search import GRAIN_AIRINGS, DimensionFilter, SearchContext, SearchState, default_standing_for
     from .config import load_config
     from .database import SportsEvent
+    from .event_channels import used_for_sports
     now = now or datetime.utcnow()
     cfg = cfg or load_config()
     event = db.session.get(SportsEvent, event_id)
@@ -2382,6 +2410,8 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
         starts = {start for _channel, start in listings}
         entries = [e for e in entries if e.start in starts]
     showings = _showings(entries, wins)
+    if not used_for_sports(cfg):
+        showings = [s for s in showings if not _left_off(s)]
     members = _group_member_ids(showings)
     if listings is not None:
         showings = _held(showings, listings, members)
@@ -2416,7 +2446,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
                                why=pick_reason(game, program, ranked), play_sources=play_sources)
     if listings is not None:
         return GameSources(GamePick(PICK_NONE, game=game, why=WHY_UNSURE if game.id in games.listed
-                                    else WHY_UNLISTED))
+                                    else WHY_LEFT_OFF if games.only_left_off(game.id) else WHY_UNLISTED))
     if game.id in games.listed:
         return GameSources(GamePick(PICK_NONE, game=game, why=WHY_UNSURE if showings else WHY_ENDED))
     pick = name_pick(games, game)
@@ -2430,7 +2460,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
                            [_event_showing(pick, n) for n in named], why=name_reason(named))
     if games.named_by.get(game.id):
         return GameSources(GamePick(PICK_NONE, game=game, why=WHY_NO_START, said=event_pick(games, game)[1]))
-    return GameSources(GamePick(PICK_NONE, game=game, why=WHY_UNLISTED))
+    return GameSources(GamePick(PICK_NONE, game=game, why=WHY_LEFT_OFF if games.only_left_off(game.id) else WHY_UNLISTED))
 
 
 #: How far an event pick's start may now read from where its recording sits before the rule says
@@ -2511,7 +2541,9 @@ def _event_drift(row, game, games, judge, revision) -> str:
     names = ({n.channel_id for n in games.named_by.get(game.id, ())}
              | {n.stands_in_for for n in games.named_by.get(game.id, ())
                 if n.stands_in_for is not None})
-    if row.channel_id not in names:
+    # A channel the switch leaves out still names it, whichever account's row is recorded.
+    off = games.named_left_off.get(game.id, ())
+    if row.channel_id not in names and not (off and of_rows([row.channel_id]).get(row.channel_id) in off):
         reason = 'renamed'
         sentence = (f'"{title}", {judge._when(row.start)}: its event channel no longer names the {games.one(game)}, so '
                     'the recording may catch whatever the channel shows next. It keeps its slot; check '
@@ -3216,7 +3248,11 @@ def unrecordable_games(games, scope, now, is_held, recordable=None) -> list:
 def unrecordable_reason(missing, scope, games) -> str:
     """Why the rule cannot record these games, as the start of a sentence ending in a comma."""
     it = 'it' if len(missing) == 1 else 'them'
-    if not any(g.id in games.named for g in missing):
+    if any(g.id in games.left_off or (scope.event_channels and g.id in games.named_left_off) for g in missing):
+        from .event_channels import SWITCH_NAME
+        return (f'Only PPV, event or team channels carry {it if len(missing) == 1 else "some of them"}, and '
+                f'using those channels is switched off ({SWITCH_NAME}, under Settings on the Sports page),')
+    if not any(g.id in games.named or g.id in games.named_left_off for g in missing):
         return f'No guide listing and no event channel names {it},'
     if scope.event_channels:
         return (f'No guide listing names {it}, and no event channel naming {it} is one this rule can '
@@ -3250,7 +3286,7 @@ def _game_alert_after_run(rule_id, revision, settings, judge, now, state):
                     f'{games}. {unrecordable_reason(missing, judge.scope, judge.games)} so this rule '
                     f'cannot record {"it" if len(missing) == 1 else "them"}. If a channel you know of carries '
                     f'{"it" if len(missing) == 1 else "one"}, record that channel by hand. This '
-                    'clears itself when a listing or an event channel appears, or it starts.')
+                    'clears itself when a channel it can use appears, or it starts.')
     _unless_rule_moved(rule_id, revision)
 
 

@@ -132,6 +132,11 @@ The score runs from 0 to 100 and is shown with a band: **Great** (90 and up), **
 up), **Fair** (50 and up) and **Poor** (below 50). It is a running average over the channel's whole life, so
 one bad night does not sink a good channel, and recent results count more than old ones.
 
+A check of a PPV, event or team channel counts only while its game is on, from the start to four
+hours after. Outside that the channel is usually dark or showing something else, so the check
+neither raises nor lowers the score, and its row in the channel's history says which game it was
+outside of. If no game in the week around the check is listed on the channel, the check counts.
+
 Watching a channel through the IPTV output counts too. When your IPTV player stays on a channel
 for 5 minutes or more and then leaves for an ordinary reason (you changed channel, turned the TV
 off, or a recording needed the connection), the channel's score goes up the way a recording that
@@ -425,6 +430,16 @@ differently.
   replays.
 
 ChannelBin checks your guide again about a minute after any of these changes.
+
+**PPV, event and team channels.** Many providers have channels set up for one event or one team.
+They usually show nothing until the game starts, so they get less testing than your other
+channels, but the picture is often good. **Use PPV, event and team channels**, on the Sports page
+under **Settings**, decides whether games are taken from them. With it off, Record, auto-record
+rules for a league, the sports channels on your IPTV output and health checks of a game all skip
+them, and a recording never moves to one. Recordings already scheduled, channels you pick yourself
+and merged channels you built still use them. A game that is only on these channels says so on its
+row. It starts off on a new install, and stays on if you were using ChannelBin before the setting
+existed.
 
 **Sports channels in an IPTV player.** With the [IPTV output](#watching-your-channels-in-an-iptv-player)
 on, a followed team or league can have a channel of its own that plays the game from the same

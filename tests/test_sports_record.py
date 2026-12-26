@@ -275,9 +275,9 @@ class PickReasonTests(Case):
         self.assertEqual((why.listing, why.channel, why.listing_channels, why.game_channels, why.tied),
                          ('widest', 'tie', 3, 5, 3))
         self.assertIn('the one most channels carry: 3 of the 5 that list it, across 2 listings', why.text)
-        self.assertIn('3 share the best health score (50)', why.text)
-        self.assertIn('no health check yet', why.text)
-        self.assertEqual(why.extra()['picked']['score'], 50)
+        self.assertIn('3 share the best health score (80)', why.text)
+        self.assertIn('80 is what a channel with no health score yet counts as', why.text)
+        self.assertEqual(why.extra()['picked']['score'], 80)
 
     def test_the_best_health_score_alone(self):
         rig = Rig()

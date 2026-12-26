@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from . import check_skip
+from . import check_skip, event_channels, sports_match
 from .fmt_utils import counted, iso_or_none
 from .sports_times import QUALITY_FORMAT
 from .json_numbers import is_whole
@@ -591,7 +591,11 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     rows = _screen(found.channels, now, now)
     cands = [r.candidate for r in rows if not r.out]
     began = event.guide_start or event.start_at
-    if not rows and began is not None and began < now:
+    left_off = 0 if rows else sports_match.left_off_counts(
+        [event.id], ended=began is not None and began < now).get(event.id, 0)
+    if left_off:
+        why = event_channels.left_off_words(left_off, one)
+    elif not rows and began is not None and began < now:
         why = (f'No channel in your guide carries this {one} now or carried it at its start, so there is '
                f'nothing to check. Your guide drops listings a day or so after they end.')
     elif not rows:

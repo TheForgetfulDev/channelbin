@@ -27,7 +27,7 @@ window.channelTable = (() => {
   // bar the value misses, in words.
   function scoreHtml(r, o = {}) {
     if (r.score == null) {
-      return `<span class="text-muted tip-plain" data-tip="${escHtml(`No score.\nA score needs at least one completed test or recording${o.noneTip || ''}.`)}">-</span>`;
+      return `<span class="text-muted tip-plain" data-tip="${escHtml(`No score.\nA score needs at least one completed test or recording${o.noneTip || ''}. A test of an event or team channel counts only during its game.`)}">-</span>`;
     }
     return short(o.miss, `<span class="num hb-text ${healthBandCss(r.score)}">${icon('health-score')}${r.score}</span>`);
   }

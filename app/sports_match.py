@@ -30,7 +30,7 @@ from datetime import datetime, time, timedelta
 
 from sqlalchemy import and_, or_
 
-from . import admission, channel_avoids, db, event_names, sports_skips, sports_words
+from . import admission, channel_avoids, db, event_channels, event_names, sports_skips, sports_words
 from .duplicate_streams import own_key
 from .database import (
     Account, Channel, EPGEntry, ProviderChannel, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
@@ -2441,7 +2441,7 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         # Automated recordings of a game follow the time it goes by (dev/changelog/1631).
         from .sports_follow import follow_guarded
         followed = follow_guarded(now=now)
-        _queue_rule_checks(league_ids)
+        queue_rule_checks(league_ids)
         # A guide match is what gives a field event its time, so a league's numbered channels on
         # the output feed take their new games here as well as at a schedule update.
         from .output_feed import guide_horizon
@@ -2497,7 +2497,7 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         admission.release(ticket)
 
 
-def _queue_rule_checks(league_ids: list):
+def queue_rule_checks(league_ids: list, why: str = 'TheSportsDB matches were updated'):
     """A rule that names a league judges its listings by these matches (design 10), and the guide
     import's own check can run before this matcher has caught up with it. So a run over a league an
     enabled rule names asks for one more check, which several asks fold into (dev/changelog/1490)."""
@@ -2509,7 +2509,7 @@ def _queue_rule_checks(league_ids: list):
     db.session.rollback()
     if named is not None:
         from .auto_rules import queue_evaluation
-        queue_evaluation('TheSportsDB matches were updated')
+        queue_evaluation(why)
 
 
 def _clock():
@@ -2722,6 +2722,51 @@ def on_lead(query):
             .join(Channel, Channel.id == ProviderChannel.lead_channel_id))
 
 
+def left_off():
+    """A match whose channel "Use PPV, event and team channels" leaves out, switched on or not, as
+    a SQL expression over SportsMatch: the stream's lead row, which is the row it shows as, is in
+    such a category. A guide match of a stream with Recording on in a merged channel is not: the
+    person built that channel by hand, and a game is taken from the merged channel. A match read
+    from a channel's name is always taken from the channel itself, so it has no such pass."""
+    from .database import ChannelGroupMember
+    lead, pc = db.aliased(Channel), db.aliased(ProviderChannel)
+    event = (db.session.query(pc.id).join(lead, lead.id == pc.lead_channel_id)
+             .filter(pc.id == SportsMatch.provider_channel_id, db.func.is_event_category(lead.category_name))
+             .correlate(SportsMatch).exists())
+    merged = (db.session.query(ChannelGroupMember.id)
+              .filter(ChannelGroupMember.provider_channel_id == SportsMatch.provider_channel_id,
+                      ChannelGroupMember.recording_enabled.is_(True))
+              .correlate(SportsMatch).exists())
+    return and_(event, or_(SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME, ~merged))
+
+
+def not_left_off():
+    """The filter every reader that offers a game's channels puts beside _offered(). The matcher
+    never asks it: a match is stored either way, so switching it on brings the channels back at
+    once (dev/changelog/2372)."""
+    return db.true() if event_channels.used_for_sports() else ~left_off()
+
+
+def left_off_counts(event_ids: list, ended: bool = False) -> dict:
+    """{event id: how many provider channels carry or name it and are left out by the switch}, for
+    a page to say so, `ended` counting listings that are over too. Empty, with no query, while the
+    switch is on."""
+    if not event_ids or event_channels.used_for_sports():
+        return {}
+    out = {}
+    for chunk in chunked(sorted(set(event_ids)), 900):
+        out.update(on_lead(db.session.query(
+            SportsMatch.event_id, db.func.count(db.distinct(SportsMatch.provider_channel_id))))
+            .filter(SportsMatch.event_id.in_(chunk), SportsMatch.gone_since.is_(None),
+                    SportsMatch.rejected_at.is_(None), SportsMatch.strength == SPORTS_MATCH_STRONG,
+                    SportsMatch.airing != SPORTS_AIRING_REPLAY,
+                    or_(ended, SportsMatch.program_stop_time.is_(None),
+                        SportsMatch.program_stop_time > datetime.utcnow()),
+                    _offered(), left_off())
+            .group_by(SportsMatch.event_id).all())
+    return out
+
+
 def on_carriers(query, kept_off: bool = False):
     """`query` over SportsMatch joined to Channel as EVERY account's row of the stream each match
     is of: for a reader that needs the rows a game can be taken from. A row of a stream that
@@ -2753,7 +2798,7 @@ def carrying_channels(event_ids: list, now: datetime = None) -> dict:
     out = {}
     for event_id, cid in (on_carriers(_live_matches().with_entities(SportsMatch.event_id, Channel.id))
                           .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-                          .filter(SportsMatch.event_id.in_(event_ids), _offered(),
+                          .filter(SportsMatch.event_id.in_(event_ids), _offered(), not_left_off(),
                                   _carrying(now or datetime.utcnow())).distinct()):
         out.setdefault(event_id, set()).add(cid)
     return out
@@ -2771,7 +2816,7 @@ def carried_at_start(event_ids: list) -> dict:
     out = {}
     for event_id, cid in (on_carriers(_live_matches().with_entities(SportsMatch.event_id, Channel.id))
                           .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-                          .filter(SportsMatch.event_id.in_(event_ids), _offered(), _carrying(began)).distinct()):
+                          .filter(SportsMatch.event_id.in_(event_ids), _offered(), not_left_off(), _carrying(began)).distinct()):
         out.setdefault(event_id, set()).add(cid)
     return out
 
@@ -2783,7 +2828,7 @@ def carrying_ends(event_id: int, now: datetime = None) -> dict:
     out = {}
     for cid, stop in (on_carriers(_live_matches().with_entities(Channel.id, SportsMatch.program_stop_time))
                       .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-                      .filter(SportsMatch.event_id == event_id, _offered(),
+                      .filter(SportsMatch.event_id == event_id, _offered(), not_left_off(),
                               _carrying(now or datetime.utcnow()))):
         if stop is not None and (cid not in out or stop > out[cid]):
             out[cid] = stop
@@ -2828,7 +2873,7 @@ def game_counts(event_ids: list, now: datetime = None) -> dict:
     per_stream = (on_lead(per_stream)
         .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
         .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
-                SportsMatch.gone_since.is_(None), _offered())
+                SportsMatch.gone_since.is_(None), _offered(), not_left_off())
         .group_by(SportsMatch.event_id, SportsMatch.provider_channel_id).subquery())
 
     def ranked(i):
@@ -2861,7 +2906,7 @@ def _windows_query(event_ids: list):
     account's row of the listing's stream (on_carriers())."""
     return (on_carriers(_playable().with_entities(SportsMatch.event_id, Channel.id, Channel.account_id,
                                                   SportsMatch.program_start_time, SportsMatch.program_stop_time))
-            .filter(SportsMatch.event_id.in_(event_ids), _offered()))
+            .filter(SportsMatch.event_id.in_(event_ids), _offered(), not_left_off()))
 
 
 def _timed(event_ids: list, rows, now: datetime, rules) -> list:
@@ -3093,7 +3138,7 @@ def name_counts(event_ids: list) -> dict:
         db.func.max(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)).label('live')))
     per_stream = (on_lead(per_stream)
         .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
-                SportsMatch.gone_since.is_(None), _offered())
+                SportsMatch.gone_since.is_(None), _offered(), not_left_off())
         .group_by(SportsMatch.event_id, SportsMatch.provider_channel_id).subquery())
     rows = (db.session.query(per_stream.c.event_id, db.func.sum(per_stream.c.kept), db.func.sum(per_stream.c.live),
                              db.func.sum(1 - per_stream.c.kept))
@@ -3156,7 +3201,7 @@ def provider_counts(event_ids: list) -> list:
             rows = (on_carriers(db.session.query(SportsMatch.event_id, Channel.account_id,
                                                  SportsMatch.provider_channel_id, which))
                     .filter(SportsMatch.event_id.in_(chunk), SportsMatch.kind == kind,
-                            SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None), _offered()))
+                            SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None), _offered(), not_left_off()))
             for event_id, account_id, stream, source_id in rows:
                 group = groups.get(group_of.get(account_id))
                 if group is None:
@@ -3289,7 +3334,7 @@ def name_rows(event_id: int) -> list:
                                          *_STREAM_COLS, channel_avoids.one_copy_answer()), kept_off=True)
             .join(Account, Account.id == Channel.account_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
-                    SportsMatch.gone_since.is_(None), _offered())
+                    SportsMatch.gone_since.is_(None), _offered(), not_left_off())
             .order_by(db.case((SportsMatch.strength == SPORTS_MATCH_WEAK, 1), else_=0), Channel.name).all())
     by_stream, marked = {}, []
     for m, *rest in rows:
@@ -3366,7 +3411,7 @@ def listing_sections(event_id: int, tz, h24: bool, now: datetime = None) -> dict
             .join(Account, Account.id == Channel.account_id)
             .join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
             .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
-                    SportsMatch.gone_since.is_(None), _offered())
+                    SportsMatch.gone_since.is_(None), _offered(), not_left_off())
             .order_by(SportsMatch.program_start_time, Channel.name).all())
     ok, marked = [], []
     for m, rank, *rest in rows:

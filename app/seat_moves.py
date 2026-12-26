@@ -161,18 +161,24 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     """[(Channel, tier)] a SCHEDULED single-channel recording whose account `full_account_id`
     has no connection right now may move to at start, best first. Every one is on an account
     with a recording seat free now, shares no login with the full account, carries no other
-    live recording, is not hidden and is not on a failing streak. Advisory, like every seat
+    live recording, is not hidden and is not on a failing streak, and for a game is not one "Use PPV, event and
+    team channels" leaves out. Advisory, like every seat
     read outside connection_limits' lock: the caller still has to take the seat."""
     from . import connection_limits as connlim
     from .account_links import login_siblings
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, effective_score, is_streaking
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
+    from .event_channels import is_event_category, used_for_sports
+    from .sports_match import recording_event
     ids = same_program_channel_ids(rec)
     if not ids:
         return []
     near = {full_account_id} | set(login_siblings([full_account_id]).get(full_account_id, {}))
     channels = [ch for ch in Channel.query.filter(Channel.id.in_(ids)).all()
                 if ch.account_id not in near and not ch.hidden]
+    if channels and not used_for_sports(cfg) and recording_event(rec) is not None:
+        # A game is never moved to a channel games are not taken from.
+        channels = [ch for ch in channels if not is_event_category(ch.category_name)]
     streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
                                                 DEFAULT_FAILING_STREAK_THRESHOLD)
     channels = [ch for ch in channels if not is_streaking(ch, streak)]

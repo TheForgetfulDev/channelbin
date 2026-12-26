@@ -242,6 +242,13 @@ def current_wal_size_bytes():
     return wal_size_bytes(uri[len(_SQLITE_URI_PREFIX):])
 
 
+def _add_sql_functions(dbapi_conn):
+    """The app's own SQL functions, which SQLite keeps per connection, so they are added in both
+    halves below exactly as a pragma is. A query using one fails on a connection without it."""
+    from .event_channels import is_event_category
+    dbapi_conn.create_function('is_event_category', 1, is_event_category, deterministic=True)
+
+
 def register_sqlite_pragmas(engine, cache_size_mb=DEFAULT_CACHE_SIZE_MB,
                             wal_size_limit_mb=DEFAULT_WAL_SIZE_LIMIT_MB):
     """Arm WAL, a busy timeout, a real page cache and the WAL size limit on every connection.
@@ -280,6 +287,7 @@ def register_sqlite_pragmas(engine, cache_size_mb=DEFAULT_CACHE_SIZE_MB,
         cursor.execute(f'PRAGMA cache_size={cache_size}')
         cursor.execute(f'PRAGMA journal_size_limit={wal_limit}')
         cursor.close()
+        _add_sql_functions(dbapi_conn)
 
 
 def configure_sqlite_pragmas(engine, cache_size_mb=DEFAULT_CACHE_SIZE_MB,
@@ -305,6 +313,7 @@ def configure_sqlite_pragmas(engine, cache_size_mb=DEFAULT_CACHE_SIZE_MB,
         conn.execute(text('PRAGMA busy_timeout=10000'))
         conn.execute(text(f'PRAGMA cache_size={cache_size}'))
         conn.execute(text(f'PRAGMA journal_size_limit={wal_limit}'))
+        _add_sql_functions(conn.connection.driver_connection)
 
 
 #: Seconds between repeats of one pool's exhaustion warning. The condition persists for as

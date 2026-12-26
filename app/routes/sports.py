@@ -346,6 +346,25 @@ def set_league_espn(league_id):
     return jsonify({'success': True})
 
 
+@sports_bp.route('/api/sports/event-channels', methods=['PUT'])
+def set_event_channels():
+    """A person's switch for taking games from PPV, event and team channels
+    (app/event_channels.py, dev/changelog/2372). Everything that picks a game's channel reads it
+    as it picks; the rules that name a league are checked again now rather than at the next sweep."""
+    from .. import event_channels
+    from ..game_auto_check import forget_looks
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data.get('enabled'), bool):
+        return jsonify({'error': 'enabled must be true or false.'}), 400
+    event_channels.set_used_for_sports(data['enabled'])
+    # A game's automatic check is due again when a match is new, and a switched-on channel's is not.
+    forget_looks()
+    log.info('Sports: %s turned %s', event_channels.SWITCH_NAME, 'on' if data['enabled'] else 'off')
+    sports_match.queue_rule_checks([i for (i,) in db.session.query(SportsLeague.id)],
+                                   f'{event_channels.SWITCH_NAME} was changed')
+    return jsonify({'success': True, 'enabled': data['enabled']})
+
+
 @sports_bp.route('/api/sports/up-next', methods=['PUT'])
 def set_up_next():
     """Turn an Up next channel on the output feed on or off: a league's (`league_id`), or the one

@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import func, or_
 
-from . import channel_avoids, db, game_check, sports_espn, sports_match, sports_skips, sports_words
+from . import channel_avoids, db, event_channels, game_check, sports_espn, sports_match, sports_skips, sports_words
 from .database import (
     SPORTS_FETCH_CAPPED, SPORTS_FETCH_CAPPED_PAST, SPORTS_FETCH_EMPTY, SPORTS_FETCH_OK, SPORTS_FETCH_RATE_LIMITED, SPORTS_FETCH_REFUSED,
     SPORTS_FETCH_CHANGED, SPORTS_FETCH_SHRUNK, SPORTS_KIND_ESPN_SEARCH, SPORTS_KIND_EVENT, SPORTS_KIND_LEAGUE, SPORTS_KIND_NEXT, SPORTS_KIND_ROUND, SPORTS_KIND_SEARCH,
@@ -1037,6 +1037,17 @@ UNKNOWN_STATUSES = {STATUS_FAILED: True, STATUS_SLOW: True, STATUS_FILLING: True
                     STATUS_OK: False, STATUS_OFF: False}
 
 
+def _missing_words(shown, in_guide, rest='') -> str:
+    """The line under In your guide while some of the events are not: how many wait on the provider,
+    and how many are only on channels the person switched off, which waiting does not bring."""
+    missing = [e.id for e in shown if e.id not in in_guide]
+    off = len(sports_match.left_off_counts(missing))
+    parts = [f'{off} only on PPV, event or team channels, switched off'] if off else []
+    if len(missing) > off:
+        parts.insert(0, f'{rest if rest and not off else len(missing) - off} appear when your provider lists them')
+    return '; '.join(parts)
+
+
 def _all_stats(base, in_guide, unknown, now, tz) -> list:
     """The Events tab's big numbers (design/standard.md 4.6): today, this week, in your guide and
     the next one up, each counted from the events listed. `unknown` says some league's schedule
@@ -1056,7 +1067,7 @@ def _all_stats(base, in_guide, unknown, now, tz) -> list:
             (f'{leagues_line}. An update did not finish' if unknown else leagues_line) if week
             else none or 'Nothing on in the next 7 days'),
            ('nav-guide', 'green', n(in_guide) if week else n(week), 'In your guide',
-            'The rest appear when your provider lists them' if len(week) > len(in_guide)
+            _missing_words(week, in_guide, 'The rest') if len(week) > len(in_guide)
             else 'Every event this week' if week else none or 'Nothing to find yet')]
     nxt = next(((row, e) for row, e in base if row['time'] and still_ahead(e, now, tz)), None)
     if nxt is not None:
@@ -1191,6 +1202,7 @@ def all_context(games: str = GAMES_ALL, every: bool = False, tab: str = ALL_TAB_
         'quiet': quiet, 'picker': picker_context(None, cfg, now, tz),
         'providers': providers_card(ids, 'event', 'events'),
         'times': default_times_card(leagues, rules, h24),
+        'event_channels_on': event_channels.used_for_sports(cfg),
         'kept': (kept := channel_avoids.standing_list(tz, h24)),
         # The Kept off tab's filter values the rows have, in their order. A label no row has is
         # never on the page: "Not this game" there would say game of a race (dev/changelog/1568).
@@ -1281,7 +1293,7 @@ def _league_stats(league, shown, in_guide, nxt, rule, one, many, now, tz, h24) -
     sample, agreed = league.trust_sample or 0, league.trust_agreed or 0
     out = [('airings', 'blue', str(len(shown)), f'Upcoming {many}', 'From TheSportsDB'),
            ('nav-guide', 'green', str(len(in_guide)), 'In your guide',
-            f'{len(shown) - len(in_guide)} appear when your provider lists them' if len(shown) > len(in_guide)
+            _missing_words(shown, in_guide) if len(shown) > len(in_guide)
             else f'Every upcoming {one}' if shown else f'No {many} to find yet'),
            ('time', 'violet', f'{agreed}/{sample}' if sample else '-', 'Start times matched',
             'TheSportsDB against your guide' if sample else 'Not measured yet')]
@@ -1556,12 +1568,13 @@ NAMES_TIP = ("No listing at its time names it, but each of these channels' names
              'starts on them. Open the list to see each one.')
 
 
-def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
+def _guide_cell(event, c, n, checked_at, guide_end, now, tz, left_off=0) -> dict:
     """What the Where it's on column says for one event: its guide listings, else the event channels
     naming it (design 6.8), else why there are none. Every state is named, so an empty cell is never the
     rendering of "not checked". `names_only` picks the dialog's title and the row menu's wording.
     "Live" leads a count whose channels carry the game now, so it is never missed at the end, and a
-    count that is not live never says it (dev/changelog/1845)."""
+    count that is not live never says it (dev/changelog/1845). `left_off` is how many channels the
+    switch for PPV, event and team channels leaves out (sports_match.left_off_counts())."""
     kept, wrong_names = (n['channels'], n['wrong']) if n else (0, 0)
     also = f'Also named by {counted(kept, "event channel")}' if kept else ''
     if c and c['channels']:
@@ -1609,8 +1622,11 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz) -> dict:
         live = n['live']
         how = 'Matched by channel name only' if live else 'Replays, matched by channel name only'
         return {'state': 'names', 'text': f'{"Live on" if live else "On"} {counted(live or kept, "event channel")}',
-                'sub': f"{how}. Your guide doesn't reach it yet" if past_guide else how, 'sub_tip': NAMES_TIP,
+                'sub': f"{how}. Your guide's listings don't reach it yet" if past_guide else how, 'sub_tip': NAMES_TIP,
                 'also': '', 'open': True, 'names_only': True}
+    if left_off:
+        return {'state': 'left_off', 'text': f'On {counted(left_off, "PPV, event or team channel")}', 'open': False,
+                'sub': 'Not used: these channels are switched off under Settings on the Sports page.'}
     if wrong_names:
         return {'state': 'names_wrong', 'text': 'On 0 event channels', 'also': '', 'open': True, 'names_only': True,
                 'sub': f'All {counted(wrong_names, "event channel")} removed from it. Open to undo.'}
@@ -1660,13 +1676,15 @@ def _enrich_games(rows, events, counts, names, checked_at, cfg, now, tz, h24, le
     game_check.summaries() for `events` when the page already holds it."""
     guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
     live = _live_now(events, counts, cfg, now, tz, h24)
-    acts = _record_rows(events, counts, names, guide_end, ones, now, tz, h24)
+    left_off = sports_match.left_off_counts([e.id for e in events])
+    acts = _record_rows(events, counts, names, guide_end, ones, now, tz, h24, left_off)
     for row, event in zip(rows, events):
         c = counts.get(event.id)
         row['id'] = event.id
         row['league_id'] = event.league_id
         row['tsdb_url'] = f'https://www.thesportsdb.com/event/{event.tsdb_id}'
-        row['guide'] = _guide_cell(event, c, names.get(event.id), checked_at, guide_end, now, tz)
+        row['guide'] = _guide_cell(event, c, names.get(event.id), checked_at, guide_end, now, tz,
+                                   left_off.get(event.id, 0))
         row['live'] = live.get(event.id)
         row['guide_time'] = (format_local(event.guide_start, 'clock', tz=tz, h24=h24)
                              if row['guide']['state'] == 'found' and row['time'] and sports_match.time_disagrees(event)
@@ -1856,7 +1874,10 @@ def listings_view(event, league, cfg: dict, now: datetime, tz, h24: bool) -> dic
     return {'every': found['every'], 'sections': sections,
             'removed': {'count': found['removed_every'], 'rows': found['removed']},
             'summary': summary_view(s, league.name if league is not None else '', one, now) if s else None,
-            'summary_kind': summary_kind, 'one': one}
+            'summary_kind': summary_kind, 'one': one,
+            # The channels the switch leaves out of every number above, said once at the top.
+            'left_off': (f'Not counted here: {event_channels.left_off_words(off, one)}'
+                         if (off := sports_match.left_off_counts([event.id]).get(event.id)) else '')}
 
 
 # ---------------------------------------------------------------------------
@@ -1985,7 +2006,7 @@ def _listings_ahead(event_ids, now) -> dict:
             .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
                     SportsMatch.rejected_at.is_(None), SportsMatch.gone_since.is_(None),
                     SportsMatch.program_start_time.isnot(None), SportsMatch.program_stop_time > now,
-                    sports_match._offered()).all())
+                    sports_match._offered(), sports_match.not_left_off()).all())
     out = {}
     for eid, tkey, ep, start, stop, cid, airing, strength in rows:
         out.setdefault(eid, []).append((tkey or '', ep or '', start, stop, cid, airing, strength == SPORTS_MATCH_STRONG))
@@ -2016,9 +2037,10 @@ def _preview_pick(event, listings):
     return None, None
 
 
-def pick_why(why, one, guide_end, now, tz, said='') -> str:
+def pick_why(why, one, guide_end, now, tz, said='', left_off=0) -> str:
     """Why Record has nothing to record, every auto_rules.WHY_* named. `said` is event_pick()'s
-    sentence for WHY_NO_START, which names the one start that is missing."""
+    sentence for WHY_NO_START, which names the one start that is missing; `left_off` how many
+    channels WHY_LEFT_OFF is about, 0 when the caller has not counted them."""
     from . import auto_rules as ar
     reach = f' Your guide reaches {day_label(guide_end, now, tz)}.' if guide_end else ''
     if why == ar.WHY_ENDED:
@@ -2030,6 +2052,8 @@ def pick_why(why, one, guide_end, now, tz, said='') -> str:
         said = said or ('An event channel names it, but there is no start time ChannelBin can stand behind.')
         return (f'This {one} has no listing in your guide. {said} Event channels naming it shows the channel, '
                 'if you want to schedule it by hand.')
+    if why == ar.WHY_LEFT_OFF:
+        return event_channels.left_off_words(left_off, one)
     if why == ar.WHY_UNLISTED:
         return f'This {one} is not in your guide yet, so there is nothing to record.{reach} ChannelBin looks again after each guide update.'
     if why == ar.WHY_UNKNOWN:
@@ -2054,15 +2078,17 @@ def game_record_row(event, league, one, now, tz, h24) -> dict:
     return _record_rows([event], counts, names, guide_end, {event.id: one}, now, tz, h24).get(event.id) or {}
 
 
-def _record_rows(events, counts, names, guide_end, ones, now, tz, h24) -> dict:
+def _record_rows(events, counts, names, guide_end, ones, now, tz, h24, left_off=None) -> dict:
     """{event id: {record, held, replay_held, search}} for each shown game: Record's label or why it
     is greyed, the game's recording for the pill and Manage recording, and Search programs' link or
     why not. `ones` is {event id: its league's word for one}. A fixed number of queries for any
     number of games and leagues; an event channel's pick needs its leagues' GameIndex, read once,
-    only when some game has nothing but an event channel."""
+    only when some game has nothing but an event channel. `left_off` is sports_match.left_off_counts()
+    when the caller already has it."""
     from . import auto_rules as ar
     held = _held_by_event(events, now, tz, h24)
     ahead = _listings_ahead([e.id for e in events], now)
+    off = left_off if left_off is not None else sports_match.left_off_counts([e.id for e in events])
     named_only = [e for e in events if not (counts.get(e.id) or {}).get('channels')
                   and not (counts.get(e.id) or {}).get('wrong') and (names.get(e.id) or {}).get('channels')]
     games = None
@@ -2079,10 +2105,11 @@ def _record_rows(events, counts, names, guide_end, ones, now, tz, h24) -> dict:
                           {'why': (f"Programs searches guide listings, and this {one} has none yet: only an event "
                                    f"channel's name mentions it. Event channels naming it shows that channel."
                                    if (names.get(e.id) or {}).get('channels') else
+                                   event_channels.left_off_words(off[e.id], one) if off.get(e.id) else
                                    f'This {one} has no listing in your guide, so a search would find nothing.'
                                    + (f' Your guide reaches {day_label(guide_end, now, tz)}.' if guide_end else ''))})}
         if row['held'] is None:
-            button = _record_button(e, c, ahead.get(e.id, ()), games, guide_end, one, now, tz)
+            button = _record_button(e, c, ahead.get(e.id, ()), games, guide_end, one, now, tz, off.get(e.id, 0))
             if button.pop('replay', False) and row['replay_held'] is not None:
                 # Record would pick the replay the game already has a recording of: that recording
                 # is the game's now, and Manage recording takes Record's place.
@@ -2611,11 +2638,11 @@ def record_mark(event_id, entry):
     return row[0] if row is not None else None
 
 
-def _record_button(event, c, listings, games, guide_end, one, now, tz) -> dict:
+def _record_button(event, c, listings, games, guide_end, one, now, tz, left_off=0) -> dict:
     """{label} for a Record that records, or {label, why} for a greyed one."""
     from . import auto_rules as ar
     from .auto_rules_sports import event_pick
-    said = ''
+    said, nothing = '', ar.WHY_LEFT_OFF if left_off else ar.WHY_UNLISTED
     kind, start = _preview_pick(event, listings)
     if kind is not None:
         label = 'Record the replay' if kind == ar.PICK_REPLAY else 'Record'
@@ -2629,10 +2656,10 @@ def _record_button(event, c, listings, games, guide_end, one, now, tz) -> dict:
         pick, said = event_pick(games, games.games[event.id])
         if pick is not None and pick.stop > now:
             return {'label': 'Record now' if pick.start <= now else 'Record'}
-        why = ar.WHY_ENDED if pick is not None else (ar.WHY_NO_START if games.named_by.get(event.id) else ar.WHY_UNLISTED)
+        why = ar.WHY_ENDED if pick is not None else (ar.WHY_NO_START if games.named_by.get(event.id) else nothing)
     else:
-        why = ar.WHY_UNLISTED
-    return {'label': 'Record', 'why': pick_why(why, one, guide_end, now, tz, said)}
+        why = nothing
+    return {'label': 'Record', 'why': pick_why(why, one, guide_end, now, tz, said, left_off)}
 
 
 def category_dialog(rows: list, league) -> dict:

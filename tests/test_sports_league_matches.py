@@ -76,7 +76,9 @@ class LeaguePageCase(unittest.TestCase):
     def setUp(self):
         self.t = make_test_app(csrf=False)
         self.addCleanup(self.t.cleanup)
-        self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'}})
+        # The pages here are about event channels, which a new install leaves out.
+        self.t.sandbox_config({'display': {'timezone': 'America/New_York', 'time_format': '12h'},
+                               'sports_data': {'use_event_channels': True}})
         self.client = self.t.client
 
     def page(self, league_id):
@@ -258,7 +260,7 @@ class EventChannelTests(LeaguePageCase):
         db.session.commit()
         text = self.page(league.id)
         self.assertIn('Live on 1 event channel', text)
-        self.assertIn('Matched by channel name only. Your guide doesn&#39;t reach it yet', text)
+        self.assertIn('Matched by channel name only. Your guide&#39;s listings don&#39;t reach it yet', text)
 
     def test_a_game_with_listings_also_counts_its_event_channels(self):
         league, (soon_ev, _), ch, soon = seed_league()
@@ -635,6 +637,7 @@ class LeaguePageScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         t = make_test_app(csrf=False)
+        t.sandbox_config({'sports_data': {'use_event_channels': True}})
         try:
             league, (soon_ev, _), ch, soon = seed_league(tsdb_id=5093)
             for c in ch[:3]:

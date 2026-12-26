@@ -622,6 +622,7 @@ sports_data:                             # the schedules on the Sports Schedules
   download_images: true                  # a matched recording's poster and background, for media servers
   espn_enabled: true                     # keep ESPN's schedule beside TheSportsDB's; off, ESPN is never called
   espn_call_spacing_seconds: 3           # between calls to ESPN, plus or minus a second
+  use_event_channels: false              # take games from PPV, event and team channels too; they usually work only once the game starts
   game_times:                            # which time a game goes by when TheSportsDB and the guide disagree
     go_by: tsdb                          # tsdb, guide or both (cover both times)
     cover_both_minutes: 90               # under both: starts this far apart or closer are one recording

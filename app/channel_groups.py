@@ -20,8 +20,12 @@ log = logging.getLogger(__name__)
 
 # Ranking-only neutral score for members that have never been observed. Display
 # code deliberately shows "untested" instead (e.g. routes/channels.py channel
-# detail) - do not reuse this constant for display.
-UNSCORED_NEUTRAL = 50
+# detail) - do not reuse this constant for display. 80 is where such a channel belongs on
+# prod's scores, not the middle of the scale (dev/changelog/2372): a pass scores about 100 and
+# a failure about 10, so 86% of scored ordinary channels sit at 90 or more, and 90% of them
+# passed their first check. Unscored ranks above one that keeps failing now and then, and below
+# one known to work. static/js/create-group-modal.js holds the same number.
+UNSCORED_NEUTRAL = 80
 
 # Ranking-only fallback for the consecutive-FAILED-test streak that demotes a member
 # to last-resort (dev/changelog/478) - mirrors channel_testing.failing_streak_threshold's
@@ -72,7 +76,7 @@ def read_row_page_size():
 
 
 def effective_score(channel) -> int:
-    """0-100 ranking score: lifetime health score (neutral 50 if never observed)
+    """0-100 ranking score: lifetime health score (UNSCORED_NEUTRAL if never observed)
     plus the manual adjustment, clamped."""
     base = channel.health_score if channel.health_score is not None else UNSCORED_NEUTRAL
     return int(round(max(0, min(100, base + (channel.manual_health_adjustment or 0)))))

@@ -24,7 +24,7 @@ from sqlalchemy import func
 
 from flask import url_for
 
-from . import admission, auto_rules, db, history_filter
+from . import admission, auto_rules, db, event_channels, history_filter
 from .database import (
     Account, AutoRule, CANCEL_BEFORE_START, CANCEL_DURING_CAPTURE, CANCEL_GROUP_CHANGE,
     Channel, ChannelGroup, EPGEntry, REC_STATUS_ABORTED, REC_STATUS_COMPLETED,
@@ -746,6 +746,11 @@ def _rule_cell(game, rows, games, where, unrecordable, search_url, scope, rule_i
         lead = rows[0]
         text = ''.join(t for t, _cls in lead['detail'])
         return {'badge': lead['badge'], 'subs': [text] if text else []}
+    if where['state'] == 'left_off':
+        return {'badge': ('b-fail', 'Nothing to record') if game in unrecordable else ('b-abort', 'Waiting'),
+                'subs': ['No channel this rule may use has it.'
+                         if game.id in games.left_off or scope.event_channels else
+                         'Only a channel\'s name gives it, and this rule does not record from event channels.']}
     if game in unrecordable:
         minutes = max(0, int((game.start - now).total_seconds() // 60))
         soon = counted(minutes // 60, 'hour') if minutes >= 120 else counted(minutes, 'minute')
@@ -820,6 +825,7 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
     events = {e.id: e for e in SportsEvent.query.filter(SportsEvent.id.in_(ids))} if ids else {}
     counts = sports_match.game_counts(ids)
     names = sports_match.name_counts(ids)
+    left_off = sports_match.left_off_counts(ids)
     state = db.session.get(SportsState, 1)
     checked_at = state.last_match_at if state is not None else None
     guide_end = db.session.query(func.max(EPGEntry.start_time)).scalar()
@@ -836,7 +842,8 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
     nets = networks_for(list(events.values()), {league.id: league} if league is not None else {}, cfg)
     rows = []
     for g in shown:
-        where = _guide_cell(events[g.id], counts.get(g.id), names.get(g.id), checked_at, guide_end, now, tz)
+        where = _guide_cell(events[g.id], counts.get(g.id), names.get(g.id), checked_at, guide_end, now, tz,
+                            left_off.get(g.id, 0))
         rows.append({
             'when': _game_when(g, now, tz, h24),
             'title': g.title,
@@ -856,6 +863,7 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
     return {
         'one': one, 'many': many, 'a_one': sports_words.a(one),
         'rows': rows, 'horizon': horizon, 'trust': trust, 'event_channels': scope.event_channels,
+        'event_channels_on': event_channels.used_for_sports(cfg),
         'league_url': url_for('sports.league_page', league_id=scope.league_id) if league else None,
         'unrecordable': [(g.title, _game_when(g, now, tz, h24)) for g in unrecordable],
         'unrecordable_reason': (unrecordable_reason(unrecordable, scope, games) if unrecordable else ''),

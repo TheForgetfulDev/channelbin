@@ -246,6 +246,15 @@
     {{ game_times_rows(times, false, 'game') }}
     <p class="card-note sp-block-note">{{ times.overrides }}</p>
   </div>
+  {#- One switch for every league (app/event_channels.py, dev/changelog/2372). -#}
+  <div class="set-block" id="sp-event-channels">
+    <div class="band"><span class="band-name">Channels a game is taken from</span></div>
+    <div class="card-settings">
+      <div class="frow" data-tier="basic"><div class="fl"><div class="fl-label"><span class="fl-name">Use PPV, event and team channels</span></div>
+        <div class="fl-desc">These are the channels a provider sets up for one event or one team, ESPN+ and League Pass among them. They get less testing than other channels because they usually don't work until the game starts, but the picture is often good. When this is off, Record, auto-record rules for a league, the sports channels on your IPTV output, a recording that has to move to another channel, and health checks of a game all skip them. Recordings already scheduled, channels you pick yourself, and merged channels you built still use them.</div></div>
+        <div class="fr-side"><div class="fr-ctl"><label class="switch"><input type="checkbox" data-act="event-channels" aria-label="Use PPV, event and team channels"{{ ' checked' if event_channels_on else '' }}><span class="knob"></span></label></div></div></div>
+    </div>
+  </div>
   <div class="card-foot"><span>Schedule data from TheSportsDB</span><a class="card-foot-link" href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB {{ icon('forward') }}</a></div>
 </section>
 </div>
