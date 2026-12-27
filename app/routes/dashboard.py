@@ -641,8 +641,8 @@ def dashboard():
     feed_cfg = output_feed.feed_config(cfg)
     feed_on = output_feed.is_enabled(feed_cfg)
     watching, feed_sig = [], ''
+    from ..output_feed_view import STATE_ON, seen_sessions, watching_card, watching_rows
     if feed_on:
-        from ..output_feed_view import STATE_ON, seen_sessions, watching_rows
         feed_sig = feed_signature(seen_sessions(feed_cfg, STATE_ON), output_feed.mode_of(feed_cfg))
         watching = watching_rows(cfg)
     sections = [k for k in HOME_SECTIONS if feed_on or k != HOME_FEED_SECTION]
@@ -670,7 +670,7 @@ def dashboard():
         'dashboard.html',
         accounts=accounts, health_check=health_check, guide_check=guide_check,
         next_check_words=_next_check_words(checks, now, guide_check),
-        feed_on=feed_on, watching=watching, feed_sig=feed_sig,
+        feed_on=feed_on, **watching_card(watching), feed_sig=feed_sig,
         feed_mode=output_feed.mode_of(feed_cfg) if feed_on else '',
         acct_stats=acct_stats, epg_findings=epg_findings,
         chart=account_stats_view.home_chart(cfg),

@@ -647,7 +647,8 @@ def watching_list():
     the listings, which the nav poll of every open tab must not."""
     rows = output_feed_view.watching_rows(load_config())
     draw = get_template_attribute('_iptv_output_parts.html', 'watching_pop_rows')
-    return jsonify({'success': True, 'count': len(rows), 'html': str(draw(rows))})
+    return jsonify({'success': True, 'count': len(rows),
+                    'html': str(draw(output_feed_view.connection_groups(rows)))})
 
 
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/stop', methods=['POST'])
@@ -746,7 +747,11 @@ def _answered(reply):
 def move_play_options(session_id):
     """What the stop-using dialog needs to move a play (static/js/avoid-channel.js,
     dev/changelog/1889): play_moves.options(), which a paired TV's Move panel asks too."""
-    return _answered(play_moves.options(output_feed.get_session(session_id)))
+    session = output_feed.get_session(session_id)
+    body, status = play_moves.options(session)
+    if status == 200:
+        body['others'] = play_moves.others_along(session)
+    return _answered((body, status))
 
 
 @iptv_output_bp.route('/api/iptv-output/plays/<session_id>/move', methods=['POST'])
@@ -755,7 +760,7 @@ def move_play(session_id):
     which a paired TV's Move panel asks too, so the page and the TV cannot answer differently."""
     from .. import channel_avoids
     return _answered(play_moves.move(output_feed.get_session(session_id), request.get_json(silent=True) or {},
-                                     'Watching now', channel_avoids.SOURCE_MOVE))
+                                     'Watching now', channel_avoids.SOURCE_MOVE, name_others=True))
 
 
 def _past_play(play_id: int, channel_id):

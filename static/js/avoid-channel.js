@@ -41,7 +41,10 @@ function openAvoidDialog(ctx) {
   // A live play starts on the server's keep_default (this game when it has one,
   // dev/changelog/2296); every other answer stays in the list.
   const startScope = keepOf(ctx.keepDefault) ? ctx.keepDefault : keeps[0].code;
-  const st = { reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
+  // Who else is on the play's provider connection: the owner's move takes them along unless the
+  // switch is turned off. It is on each time the dialog opens (DESIGN-shared-connection.md 6).
+  const others = ctx.others || [];
+  const st = { everyone: true, reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
   const one = game ? game.one : 'game';
   const what = many ? counted(streams.length, 'channel') : `"${first.name}"`;
   const thisGame = !play ? ` It also stops counting for ${game.name}.` : '';
@@ -96,6 +99,20 @@ function openAvoidDialog(ctx) {
     }
     return `${lead} ${what}${on} ${many ? 'stop' : 'stops'} counting for ${avoidInline(keepOf(st.scope).label)}, kept as "${r}". Undo it from the channel's page, or from Removed in any ${one} it reached.`.trim();
   }
+  function alongField() {
+    const n = others.length;
+    const goes = others.filter((o) => !o.stays);
+    const stays = others.filter((o) => o.stays);
+    // Both answers are drawn in one place and the other one is hidden, so the row is as tall
+    // either way and the switch does not move under the pointer.
+    const list = (on, lines) => `<ul${on ? '' : ' aria-hidden="true"'}>${lines.map((t) => `<li>${escHtml(t)}</li>`).join('')}</ul>`;
+    const both = list(st.everyone, [...goes.map((o) => `${o.who} moves too, to the next best channel for ${o.name}.`),
+        ...stays.map((o) => `${o.who} stays: ${o.name} has no other channel to move to.`)])
+      + list(!st.everyone, [...goes, ...stays].map((o) => `${o.who} stays on this channel.`));
+    return fieldRow({ label: 'Move the others too',
+      meta: `${n === 1 ? '1 other person is' : `${n} other people are`} on this connection.<div class="av-along">${both}</div>`,
+      control: `<label class="switch"><input type="checkbox" data-av="everyone" aria-label="Move the others too"${st.everyone ? ' checked' : ''}><span class="knob"></span></label>` });
+  }
   const draw = () => {
     if (!st.reachTouched) st.reach = st.reason ? reasonOf(st.reason).reach : (play ? 'one' : 'stream');
     const r = st.reason ? reasonOf(st.reason) : null;
@@ -114,6 +131,7 @@ function openAvoidDialog(ctx) {
         ${fieldRow({ label: play ? 'Avoid this channel for' : 'Keep it off', meta: escHtml(keepOf(st.scope).sub), wide: true,
     control: `<select data-av="scope">${keeps.map((k) => avoidOpt(k.code, k.label, st.scope === k.code)).join('')}</select>` })}
         ${reachShown() ? fieldRow({ label: 'Which copies', meta: reachMeta(), wide: true, control: reachCtl }) : ''}
+        ${others.length ? alongField() : ''}
         ${fieldRow({ full: true, label: 'What this will do', meta: `<span data-av-what>${escHtml(summary())}</span>` })}
       </fieldset>`;
     modal.footNote.textContent = blocked();
@@ -122,6 +140,7 @@ function openAvoidDialog(ctx) {
     const k = e.target.dataset.av;
     if (!k || k === 'note') return;
     const v = e.target.value;
+    if (k === 'everyone') st.everyone = e.target.checked;
     if (k === 'reason') st.reason = v;
     if (k === 'scope') st.scope = v;
     if (k === 'reach') {
@@ -134,6 +153,8 @@ function openAvoidDialog(ctx) {
       }
     }
     draw();
+    // Drawn again: the keyboard stays on the switch it just flipped.
+    if (k === 'everyone') body.querySelector('[data-av="everyone"]').focus();
   });
   body.addEventListener('input', (e) => {
     if (e.target.dataset.av !== 'note') return;
@@ -150,6 +171,7 @@ function openAvoidDialog(ctx) {
     const ids = [];
     copiesChosen().forEach((cp) => cp.channel_ids.forEach((i) => ids.push(i)));
     const answer = { keep: st.scope, reach: st.reach, reason: st.reason, note: st.note.trim(), channel_ids: ids };
+    if (others.length) answer.others = st.everyone;
     const said = summary();
     // An answer the server did not keep keeps the dialog open, with why beside its buttons.
     ctx.send(answer, said)
@@ -204,7 +226,7 @@ async function moveOffPlay({ id, client, name }) {
     let asked = false;
     const modal = openAvoidDialog({
       mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, client, playName: name,
-      playAccount: opts.play_account, keepDefault: opts.keep_default,
+      playAccount: opts.play_account, keepDefault: opts.keep_default, others: opts.others,
       send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
         { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
         .then((r) => {

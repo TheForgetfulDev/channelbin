@@ -27,10 +27,13 @@ class MoveRule:
     database.GUEST_MOVES, and `keep` the owner's answer when that is GUEST_MOVE_SET."""
     how: str = GUEST_MOVE_CHOOSE
     keep: str = ''
+    # Whether a move takes everyone on the same provider connection along: the owner's does, and
+    # a guest's moves the guest alone (DESIGN-shared-connection.md 6).
+    takes_others: bool = False
 
 
 #: The owner's: the website, and a TV on a login that is not a guest's.
-OWNER_RULE = MoveRule()
+OWNER_RULE = MoveRule(takes_others=True)
 
 
 def move_rule(login) -> MoveRule:
@@ -55,6 +58,19 @@ def _set_keep(keep: str, keeps: list, game) -> str:
     game, league or sport answer is just this play for a play that is of no game."""
     from . import channel_avoids
     return keep if any(k['code'] == keep for k in keeps) else channel_avoids.default_keep(game is not None)
+
+
+def others_along(session) -> list:
+    """The other people on `session`'s connection, for the dialog's "Move the others too": who each
+    is, what it asked for, and whether it `stays` because its channel has no other one to go to.
+    For the owner's website only, never a TV: no login is told who else is watching."""
+    from .config import load_config
+    from .output_feed_view import play_names
+    others = output_feed.others_on(session)
+    names, _games = play_names(load_config(), [{'feed_id': s.feed_id} for s in others])
+    return [{'who': output_feed.viewer_words(s), 'name': names.get(s.feed_id, {}).get('name') or s.label,
+             'stays': output_feed.move_offer(s) != output_feed.MOVE_OFFERED}
+            for s in others]
 
 
 def options(session, rule: MoveRule = OWNER_RULE) -> tuple:
@@ -177,6 +193,26 @@ def _moved_to(done, whole: bool) -> str:
     return f'Moved to another copy of "{done.to_name}".'
 
 
+def _others_said(others: list) -> str:
+    """What became of the other people on the connection, for the owner's toast; '' with none."""
+    out = []
+    moved = [o.who for o in others if o.outcome == output_feed.MOVE_MOVED]
+    if moved:
+        out.append(f'{join_labels(moved)} moved too.')
+    for o in others:
+        if o.outcome == output_feed.MOVE_MOVED:
+            continue
+        if o.outcome == output_feed.MOVE_STAYED:
+            out.append(f'{o.who} stayed: {lower_first(o.why)}')
+        elif o.outcome == output_feed.MOVE_ENDED:
+            out.append(f'Nothing else would start for {o.who}, so that play ended.')
+        elif o.outcome == output_feed.MOVE_TO_CARD:
+            out.append(f'Nothing else would start for {o.who}, so it is showing its card.')
+        else:
+            raise ValueError(f'Unknown move outcome "{o.outcome}"')
+    return ' '.join(out)
+
+
 def _as_set(rule: MoveRule, data: dict, event_id) -> dict:
     """A move's body with the owner's answer in place of whatever the TV sent, for the play's game
     `event_id`. Which copies it covers is the reason's own, never the TV's to widen."""
@@ -192,7 +228,7 @@ def _as_set(rule: MoveRule, data: dict, event_id) -> dict:
 
 
 def move(session, data: dict, where: str, source: str, whole: bool = True,
-         rule: MoveRule = OWNER_RULE, reopen: bool = False) -> tuple:
+         rule: MoveRule = OWNER_RULE, reopen: bool = False, name_others: bool = False) -> tuple:
     """Move `session` with the stop-using dialog's answer (output_feed.move_by_hand,
     dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
     `channel_id`, the channel the dialog was opened on. `where` is where the person asked from,
@@ -203,6 +239,10 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
     `rule` is what whoever asks may do, checked here and not only where the button is drawn: a
     move not allowed is refused with nothing kept, and an answer the owner set replaces the one
     sent. `reopen` is output_feed.move_by_hand()'s; the caller says so in its reply.
+
+    A rule that `takes_others` moves everyone on the same connection, unless `others` in the body
+    is false (the website dialog's switch). `name_others` is whether the reply says what became of
+    each: the website's, and never a TV's.
 
     The answer is kept FIRST, in its own unit, and only then is the play asked to move
     (dev/changelog/2018), so a move that is refused, ends the play or finds the play already
@@ -260,18 +300,22 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
         return kept_but(why)
     try:
         done = output_feed.move_by_hand(session.id, answer, expect_channel=channel_id,
-                                        reason=_move_reason(source), reopen=reopen)
+                                        reason=_move_reason(source), reopen=reopen,
+                                        others=rule.takes_others and data.get('others') is not False)
     except output_feed.FeedRefused as exc:
         why_not = exc.message if whole else exc.short_message
         if kept is None:
             return {'error': why_not}, exc.status
         return kept_but(f'It could not move: {why_not}')
+    others = _others_said(done.others) if name_others else ''
     if done.outcome in (output_feed.MOVE_ENDED, output_feed.MOVE_TO_CARD):
         if done.outcome == output_feed.MOVE_ENDED:
             why = ' '.join(x for x in (session.reason_text(), session.detail if whole else '') if x)
             said = f'Nothing else would start, so the play ended. {why}'.strip()
         else:
             said = 'Nothing else would start, so it is showing its card. It tries again by itself.'
+        if others:
+            said = f'{said} {others}'
         if kept is None:
             return {'error': said}, 409
         return kept_but(said)
@@ -282,6 +326,10 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
     log.info('IPTV output: play %s moved by hand from %s to "%s", asked from %s (%s, %s, %s; %d other '
              'copies marked)', session.id, left, done.to_name, where, choice, answer.reach, answer.reason,
              kept.copies_marked if kept else 0)
+    log_others = ', '.join(f'{o.who}: {o.outcome}' for o in done.others)
+    if log_others:
+        log.info('IPTV output: with play %s, the others on its connection: %s', session.id, log_others)
     return {'moved': True, 'moved_to': done.to_name, 'left': done.from_name,
             'left_channel_id': done.from_id, 'kept': kept.outcome if kept else None,
-            'warning': False, 'message': f'{_moved_to(done, whole)} {said}'}, 200
+            'warning': False,
+            'message': ' '.join(x for x in (_moved_to(done, whole), others, said) if x)}, 200

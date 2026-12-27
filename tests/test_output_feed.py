@@ -2691,6 +2691,12 @@ class SettleAndScoreRuleTests(_FeedCase):
                     mock.patch.object(feed.time, 'sleep') as sleep:
                 feed._settle(self._session(_left=left), member)
             self.assertEqual(sleep.call_count, 0, (left, full))
+        # Nor for a channel a shared connection already receives: the play joins it.
+        with mock.patch.object(feed.connlim, 'at_limit', return_value=True), \
+                mock.patch.object(feed, 'receiving', return_value=frozenset({7})), \
+                mock.patch.object(feed.time, 'sleep') as sleep:
+            feed._settle(self._session(_left=(self._pool(), now)), member)
+        sleep.assert_not_called()
 
     def test_a_failover_settles_before_it_launches(self):
         """The wait has to come before the open it protects."""
@@ -2774,6 +2780,7 @@ class SettleAndScoreRuleTests(_FeedCase):
         for session, reason in ((self._stretch(bytes_in=0), feed.REASON_CLIENT_GONE),
                                 (self._stretch(preview=True), feed.REASON_CLIENT_GONE),
                                 (self._stretch(), feed.REASON_MOVED_BY_HAND), (self._stretch(), feed.REASON_MOVED_BY_TV),
+                                (self._stretch(), feed.REASON_MOVED_ALONG),
                                 (self._stretch(_stretch=None), feed.REASON_CLIENT_GONE)):
             self.assertEqual(self._credit(session, reason), (None, None), reason)
 
@@ -3087,14 +3094,15 @@ class HandMoveTests(_Relay):
                                           'your hidden channels.')
 
     def test_only_the_words_tell_a_tvs_move_from_the_websites(self):
-        """A branch naming one of MOVED_BY_PERSON and not the other treats a TV's move as a failure:
+        """A branch naming one of MOVED_BY_PERSON and not the others treats a TV's move as a failure:
         the waiting screen, the copies with no connection free."""
         import ast
         import inspect
         one_only = set()
         for fn in [n for n in ast.walk(ast.parse(inspect.getsource(feed))) if isinstance(n, ast.FunctionDef)]:
             for cmp in [n for n in ast.walk(fn) if isinstance(n, ast.Compare)]:
-                if any(isinstance(n, ast.Name) and n.id in ('REASON_MOVED_BY_HAND', 'REASON_MOVED_BY_TV')
+                if any(isinstance(n, ast.Name) and n.id in ('REASON_MOVED_BY_HAND', 'REASON_MOVED_BY_TV',
+                                                                     'REASON_MOVED_ALONG')
                        for n in ast.walk(cmp)):
                     one_only.add(fn.name)
         self.assertEqual(one_only, {'_died_phrase', 'move_text'})
@@ -4061,7 +4069,7 @@ class DashboardAndBundleTests(_FeedCase):
         html = self.client.get('/').get_data(as_text=True)
         self.assertIn('id="h-watching"', html)
         card = re.search(r'id="h-watching".*?</section>', html, re.S).group(0)
-        self.assertEqual(card.count('class="band-row side-row"'), 1)
+        self.assertEqual(card.count('class="band-row side-row side-stack"'), 1)
         self.assertIn('>Connecting</span>', card)
         self.assertIn('10.0.0.9', card)
         self.assertNotIn('recording 7 took the connection', html)
@@ -4135,8 +4143,8 @@ class DashboardRightNowTests(_FeedCase):
         self._session('live')
         self._ended('fresh', 5, 'ended a moment ago')
         viewers = self._viewers()
-        self.assertEqual(viewers.count('class="band-row side-row"'), 1)
-        self.assertIn('Watching', viewers)
+        self.assertEqual(viewers.count('class="band-row side-row side-stack"'), 1)
+        self.assertIn('Connecting</span>', viewers)
         self.assertNotIn('ended a moment ago', viewers)
 
     def test_a_refused_play_is_not_listed(self):
@@ -4914,6 +4922,256 @@ class SharedConnectionTests(_Relay):
         self.assertTrue(ts_join_points(whole)[1], 'and a keyframe follows')
         joiner = next(s for s in feed.live_sessions() if s is not first)
         self.assertEqual(joiner._shifts, {}, 'a fresh response is sent the timestamps as they are')
+
+    # ── Moving everyone, the account's time, and the pages (dev/changelog/2397) ──
+
+    def _one_account_group(self):
+        """A merged channel whose two channels are on the one account, which has one connection."""
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts')
+        a.health_score, b.health_score = 90.0, 50.0
+        a.in_guide = True
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        return a, b, group
+
+    def _ask_move(self, play, expect=200, **body):
+        sent = {'keep': 'play', 'reach': 'one', 'reason': 'picture', 'channel_id': play.channel_id, **body}
+        resp = self.client.post(f'/api/iptv-output/plays/{play.id}/move', json=sent)
+        self.assertEqual(resp.status_code, expect, resp.get_json())
+        return resp.get_json()
+
+    def test_the_owners_move_takes_everyone_on_an_account_with_one_connection(self):
+        """The next channel is on the account's only connection, so it is free only once both
+        have left: the seat goes with the play asked about and the other joins it there."""
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        old = receiver(first)
+        body = self._ask_move(second)
+        self.assertEqual((first.channel_id, second.channel_id), (b.id, b.id))
+        self.assertTrue(first.live and second.live)
+        self.assertFalse(old.live)
+        self.assertIs(receiver(first), receiver(second))
+        self.assertEqual(self._viewer_seats(self.account), [seat_holder(first)])
+        self.assertEqual([s.failed_ids for s in (first, second)], [{a.id}, {a.id}])
+        self.assertFalse(first._failing_over or second._failing_over)
+        self.assertFalse(first._swap_lock.locked() or second._swap_lock.locked())
+        self.assertIn(f'10.0.0.5 ({USER}) moved too.', body['message'])
+        self.assertIn(f'along with 10.0.0.6 ({USER})', feed.play_notes(first), 'the owner\'s pages say who asked')
+        self.assertEqual(feed.play_notes(second), '')
+        for resp in self.open:
+            self.assertTrue(self._read(resp, 1))
+
+    def test_with_the_switch_off_only_the_play_asked_about_moves(self):
+        other, a, b, group, _rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        body = self._ask_move(second, others=False)
+        self.assertEqual((first.channel_id, second.channel_id), (a.id, b.id))
+        self.assertNotIn('10.0.0.5', body['message'])
+
+    def test_one_with_nowhere_to_go_stays_and_keeps_the_connection(self):
+        other, a, b, group, _rec = self._two_account_group()
+        a.in_guide = True
+        db.session.commit()
+        group_id = feed.feed_id_for_group(group.id)
+        self._read(self._play_from('10.0.0.5', group_id), 1)
+        self._read(self._play_from('10.0.0.6', group_id), 1)
+        self._read(self._play_from('10.0.0.7', feed.feed_id_of(a)), 1)
+        by = {s.client: s for s in feed.live_sessions()}
+        conn = receiver(by['10.0.0.7'])
+        options = self.client.get(f'/api/iptv-output/plays/{by["10.0.0.5"].id}/move-options').get_json()
+        self.assertEqual([(o['who'], o['name'], o['stays']) for o in options['others']],
+                         [(f'10.0.0.6 ({USER})', 'Game feeds', False), (f'10.0.0.7 ({USER})', 'Feed a', True)])
+        body = self._ask_move(by['10.0.0.5'])
+        self.assertEqual({c: s.channel_id for c, s in by.items()},
+                         {'10.0.0.5': b.id, '10.0.0.6': b.id, '10.0.0.7': a.id})
+        self.assertTrue(conn.live)
+        self.assertIs(receiver(by['10.0.0.7']), conn)
+        self.assertIn(f'10.0.0.7 ({USER}) stayed: this is a single channel', body['message'])
+        self.assertEqual(by['10.0.0.7'].failed_ids, set())
+
+    def test_a_move_refused_for_the_play_asked_about_moves_nobody(self):
+        a, b, group = self._one_account_group()
+        group_id = feed.feed_id_for_group(group.id)
+        self._read(self._play_from('10.0.0.5', group_id), 1)
+        self._read(self._play_from('10.0.0.7', feed.feed_id_of(a)), 1)
+        by = {s.client: s for s in feed.live_sessions()}
+        # The one that must stay holds the account's only connection.
+        self._ask_move(by['10.0.0.5'], expect=409)
+        self.assertEqual([s.channel_id for s in by.values()], [a.id, a.id])
+        self.assertTrue(all(s.live and not s._failing_over and not s.failed_ids for s in by.values()))
+        self.assertFalse(any(s._swap_lock.locked() for s in by.values()))
+
+    def _dies_while_deciding(self, name, play):
+        """`play`'s connection drops by itself while the move asked for it reads what `name`
+        answers, and the reaper has moved everyone before the answer comes back."""
+        real = getattr(feed, name)
+
+        def dies(*args, **kwargs):
+            conn = receiver(play)
+            try:
+                return real(*args, **kwargs)
+            finally:
+                if conn is not None and conn.live and conn.channel_name == 'Feed a':
+                    feed._connection_died(conn, feed.REASON_NO_DATA, '')
+        return mock.patch.object(feed, name, side_effect=dies)
+
+    def test_a_connection_that_drops_while_a_move_is_decided_moves_everyone_once(self):
+        for name, others in (('_all_can_leave', True), ('_next_channel_or_refuse', False)):
+            with self.subTest(name):
+                a, b, group = self._one_account_group()
+                first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+                with self._dies_while_deciding(name, second):
+                    body = self._ask_move(second, expect=409, others=others)
+                self.assertIn('It had already moved to "Feed b" by itself.', body['error'])
+                self.assertEqual([s.channel_id for s in (first, second)], [b.id, b.id])
+                self.assertTrue(first.live and second.live)
+                self.assertFalse(any(s._failing_over or s._swap_lock.locked() for s in (first, second)))
+                self.assertTrue(all(a.id in s.failed_ids and b.id not in s.failed_ids for s in (first, second)))
+                for resp in self.open:
+                    resp.close()
+                self.assertTrue(_wait(lambda: not feed.live_sessions(), 5))
+                self.open.clear()
+                a.in_guide = False
+                db.session.commit()
+
+    def test_one_whose_player_leaves_during_the_move_is_not_said_to_have_ended(self):
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        real = feed._failover
+
+        def leaves(session, *args, **kwargs):
+            if session is first:
+                feed._finish(session, feed.REASON_CLIENT_GONE)
+                return None
+            return real(session, *args, **kwargs)
+        with mock.patch.object(feed, '_failover', side_effect=leaves):
+            body = self._ask_move(second)
+        self.assertNotIn('10.0.0.5', body['message'])
+        self.assertFalse(first._swap_lock.locked())
+
+    def test_a_person_who_left_and_came_back_is_named_once(self):
+        ch = self._clip_channel('Shared')
+        session = feed.RelaySession(id='s1', feed_id=1, label='x', client='10.0.0.5', group_id=None,
+                                    channel_id=ch.id, channel_name='Shared', account_id=self.account.id,
+                                    ring=feed.Ring(1024, 0))
+        session.shared_with = {
+            'p1': {'login': 'mia', 'who': '10.0.0.6', 'seconds': 300.0},
+            'p2': {'login': 'mia', 'who': '10.0.0.6', 'seconds': 3600.0},
+            'p3': {'login': 'zoe', 'who': '10.0.0.7', 'seconds': 4.0}}
+        self.assertEqual(json.loads(feed._shared_entry(session)),
+                         [{'login': 'mia', 'who': '10.0.0.6', 'seconds': 3900}])
+
+    def test_a_guests_move_never_takes_the_others(self):
+        from app import channel_avoids, play_moves
+        from app.database import GUEST_MOVE_CHOOSE
+        other, a, b, group, _rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        answer = {'keep': 'play', 'reach': 'one', 'reason': 'picture', 'others': True}
+        body, status = play_moves.move(second, answer, 'the TV "Den"', channel_avoids.SOURCE_TV,
+                                       rule=play_moves.MoveRule(GUEST_MOVE_CHOOSE))
+        self.assertEqual(status, 200, body)
+        self.assertEqual((first.channel_id, second.channel_id), (a.id, b.id))
+
+    def test_an_owners_tv_takes_the_others_and_is_not_told_who_they_are(self):
+        from app import channel_avoids, play_moves
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        body, status = play_moves.move(second, {'keep': 'play', 'reach': 'one', 'reason': 'picture'},
+                                       'the TV "Den"', channel_avoids.SOURCE_TV)
+        self.assertEqual(status, 200, body)
+        self.assertEqual((first.channel_id, second.channel_id), (b.id, b.id))
+        self.assertNotIn('10.0.0.5', json.dumps(body))
+        # A TV app may keep quiet about moved_by_tv, so the one that did not ask gets its own code.
+        self.assertEqual([[m.reason for m in s.failovers] for s in (first, second)],
+                         [[feed.REASON_MOVED_ALONG], [feed.REASON_MOVED_BY_TV]])
+        said = feed.move_text('Feed a', 'Feed b', feed.REASON_MOVED_ALONG)
+        self.assertEqual(said, 'Moved from "Feed a" to "Feed b" by hand.')
+
+    def test_the_accounts_time_is_counted_once_and_each_play_keeps_its_own(self):
+        from app import account_stats
+        from app.database import AccountStatDay, OutputFeedPlay, OutputFeedPlayStretch
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        conn = receiver(first)
+        with feed._lock:
+            # On it since 100 and 60 seconds ago; the first is about to leave.
+            now = time.monotonic()
+            conn._counted_to = now - 100
+            for s, ago in ((first, 100), (second, 60)):
+                conn._aboard[s.id] = (s, now - ago)
+                s._phase = (conn, self.account.id, now - ago)
+                s.started_mono = now - ago
+        self.open[0].close()
+        self.assertTrue(_wait(lambda: not first.live, 5))
+        with feed._lock:
+            conn._counted_to -= 40    # and 40 seconds later the second does
+            _s, since = conn._aboard[second.id]
+            conn._aboard[second.id] = (second, since - 40)
+            second._phase = (conn, self.account.id, since - 40)
+            second.started_mono -= 40
+        self.open[1].close()
+        self.assertTrue(_wait(lambda: not second.live, 5))
+        feed.flush_play_log()
+        db.session.remove()
+        lines = {p.client: p for p in OutputFeedPlay.query.all()}
+        legs = {leg.play_id: leg for leg in OutputFeedPlayStretch.query.all()}
+        got = {c: (legs[p.id].seconds, legs[p.id].account_seconds) for c, p in lines.items()}
+        for have, want in zip(got['10.0.0.5'] + got['10.0.0.6'], (100, 100, 100, 40)):
+            self.assertAlmostEqual(have, want, delta=5)
+        shared = json.loads(lines['10.0.0.5'].shared_with)
+        self.assertEqual([(x['login'], x['who']) for x in shared], [(USER, '10.0.0.6')])
+        self.assertAlmostEqual(shared[0]['seconds'], 60, delta=5)
+        account_stats.refresh_ledger()
+        db.session.remove()
+        self.assertAlmostEqual(sum(d.output_seconds for d in AccountStatDay.query.all()), 140, delta=8)
+
+    def test_a_connection_is_one_row_on_every_page_with_a_line_for_each_person(self):
+        a, b, group = self._one_account_group()
+        self._read(self._play_from('10.0.0.5', feed.feed_id_for_group(group.id)), 1)
+        self._read(self._play_from('10.0.0.6', feed.feed_id_of(a)), 1)
+        self.assertTrue(_wait(lambda: all(s.state == feed.STATE_STREAMING for s in feed.live_sessions()), 5))
+        db.session.remove()
+        for path, card in (('/iptv-output', 'of-watching'), ('/', 'h-watching')):
+            html = self.client.get(path).get_data(as_text=True)
+            text = html.split(f'id="{card}"')[1].split('</section>')[0]
+            self.assertEqual(text.count('side-stack'), 1, path)
+            self.assertEqual(text.count('class="side-person"'), 2, path)
+            self.assertIn('2 watching', text)
+            self.assertIn('on 1 connection<', text)
+            self.assertIn('on the channel itself', text)
+            self.assertEqual(text.count('data-act="stop"'), 2, 'each person has a menu')
+            self.assertIn('data-others="[&#34;10.0.0.6&#34;]"', text)
+        activity = self.client.get('/iptv-output?tab=activity').get_data(as_text=True)
+        self.assertIn('On 1 connection · up to', activity)
+        table = activity.split('id="of-watching-all"')[1].split('</section>')[0]
+        self.assertEqual(table.count('One connection'), 1)
+        self.assertEqual(table.count('The connection above'), 2)
+        self.assertNotIn('Not shared', table)
+        got = self.client.get('/api/iptv-output/watching').get_json()
+        self.assertEqual((got['count'], got['html'].count('class="pop-row"'), got['html'].count('pop-who')), (2, 1, 2))
+        from app.routes.accounts import holder_views
+        with self.t.app.test_request_context():
+            seat = holder_views({'k': connlim.account_holders(self.account.id) and [
+                ('viewer', receiver(feed.live_sessions()[0]).id, None)]}, self.account.id, None)['k']
+        self.assertEqual([line[0][0] for line in seat],
+                         ['2 watching', f'IPTV player 10.0.0.5 ({USER})', f'IPTV player 10.0.0.6 ({USER})'])
+
+    def test_a_finished_play_says_who_it_shared_with(self):
+        from app import output_feed_view
+        from app.database import OutputFeedPlay
+
+        def said(seconds, *shared):
+            return output_feed_view.shared_text(OutputFeedPlay(
+                id=1, seconds=seconds, feed_login='den', shared_with=json.dumps(
+                    [{'login': login, 'who': who, 'seconds': n} for login, who, n in shared]) if shared else None))
+        self.assertEqual(said(900), '')
+        self.assertEqual(said(9000, ('mia', '10.0.0.6', 4800)), ', shared with mia for 1h 20m')
+        self.assertEqual(said(4805, ('mia', '10.0.0.6', 4800)), ', all of it shared with mia')
+        self.assertEqual(said(4800, ('den', 'Bedroom', 4800)), ', all of it shared with Bedroom')
+        self.assertIn('and 1 other', said(9000, *((f'u{n}', '', 4800) for n in range(4))))
 
     def test_watching_now_reads_the_channels_ffmpeg_from_the_connection(self):
         ch = self._clip_channel('Shared')

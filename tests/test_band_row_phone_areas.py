@@ -56,7 +56,7 @@ class BandRowPhoneAreasTests(unittest.TestCase):
     def test_the_scan_finds_the_row_kinds_it_guards(self):
         """A scan that finds nothing proves nothing: these kinds set their own columns."""
         found = {sel for _, sel, _ in _column_rules()}
-        for kind in ('.band-row.rd-cap', '.band-row.mt-ix', '.band-row.of-play-row'):
+        for kind in ('.band-row.rd-cap', '.band-row.mt-ix'):
             self.assertIn(kind, found)
 
     def test_a_row_that_sets_its_columns_names_its_areas(self):

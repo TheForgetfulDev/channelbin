@@ -523,7 +523,7 @@ def holder_views(held_by: dict, account_id, names) -> dict:
     """{key: [what holds each seat]} for the Logins card (dev/changelog/2020): `held_by` is
     {key: [(holder kind, holder id, account it came through or None)]}, from
     connection_limits.pool_holders() or account_holders(). Each holder is a list of parts,
-    (words, link or ''): a recording links to its page, a health test and a live preview to
+    (words, link or ''), and a shared connection several (who is on it, one a line): a recording links to its page, a health test and a live preview to
     the channel, an IPTV player to Watching now and the channel it plays, a holder that came
     through another account sharing the login names that account (`names`, {id: name}, None
     when no other account can hold one). A holder no longer known (it ended between the two
@@ -557,16 +557,19 @@ def holder_views(held_by: dict, account_id, names) -> dict:
             parts = [('Live preview of', ''), channel(previews[hid].channel_id, previews[hid].channel_name)]
         elif kind == 'viewer' and hid in plays and plays[hid].channel_id is not None:
             s = plays[hid]
+            on_it = output_feed.plays_on(s)
+            if len(on_it) > 1:
+                # A shared connection: one seat, and everyone on it named under it.
+                return [[(f'{len(on_it)} watching', ''), channel(s.channel_id, s.channel_name)],
+                        *([(f'IPTV player {output_feed.viewer_words(p)}', url_for('iptv_output.page'))]
+                          for p in on_it)]
             if s.fan is not None:
-                # A shared connection: the seat is every play's that is on it.
-                on_it = output_feed.plays_on(s)
-                who = (f'IPTV player {on_it[0].client}' if len(on_it) == 1 and on_it[0].client
-                       else 'IPTV player' if len(on_it) < 2 else f'{len(on_it)} IPTV players')
-                lead = (who, url_for('iptv_output.page'))
+                lead = (f'IPTV player {output_feed.viewer_words(on_it[0])}' if on_it else 'IPTV player',
+                        url_for('iptv_output.page'))
             elif s.internal:
                 lead = ('Picture-in-picture picture', url_for('iptv_output.page', tab=TAB_PIP))
             else:
-                lead = (f'IPTV player {s.client}' if s.client else 'IPTV player', url_for('iptv_output.page'))
+                lead = (f'IPTV player {output_feed.viewer_words(s)}', url_for('iptv_output.page'))
             parts = [lead, ('on', ''), channel(s.channel_id, s.channel_name)]
         elif kind in connlim.HOLDER_LABELS:
             # Ended, or between channels, since the seat was read.
@@ -574,11 +577,15 @@ def holder_views(held_by: dict, account_id, names) -> dict:
             parts = [(f'{word[:1].upper()}{word[1:]}', '')]
         else:
             raise ValueError(f'Unknown seat holder kind "{kind}"')
-        if names is not None and owner not in (None, account_id):
-            parts.append((f'on account {names.get(owner, f"account {owner}")}', ''))
-        return parts
+        return [parts]
 
-    return {key: [view(kind, hid, owner) for kind, hid, owner in held]
+    def lines(kind, hid, owner):
+        out = view(kind, hid, owner)
+        if names is not None and owner not in (None, account_id):
+            out[0].append((f'on account {names.get(owner, f"account {owner}")}', ''))
+        return out
+
+    return {key: [line for kind, hid, owner in held for line in lines(kind, hid, owner)]
             for key, held in held_by.items()}
 
 
