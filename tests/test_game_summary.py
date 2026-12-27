@@ -313,6 +313,40 @@ class PagesTests(SummaryCase):
         self.assertIn('1 works, 1 failed, 1 not checked', nxt)
 
 
+class PageCostTests(SummaryCase):
+    """What the Sports page builds per channel carrying its games: thousands on a busy Sunday
+    (dev/changelog/2391)."""
+
+    def test_no_whole_channel_or_check_is_built_for_a_carrying_channel(self):
+        from sqlalchemy import event
+        from app.database import Channel, ChannelTest
+        for _ in range(3):
+            self.check(self.carrier(), 'COMPLETED', '1920x1080', 60)
+        db.session.commit()
+        db.session.remove()
+        built = []
+
+        def note(target, _context):
+            built.append(type(target).__name__)
+        for model in (Channel, ChannelTest):
+            event.listen(model, 'load', note)
+            self.addCleanup(event.remove, model, 'load', note)
+        page = self.t.client.get('/sports').get_data(as_text=True)
+        self.assertIn('3 of 3', page.replace('All 3', '3 of 3'))
+        self.assertEqual(built, [])
+
+    def test_a_games_start_is_worked_out_once_not_per_listing(self):
+        from unittest import mock
+        from app import sports_feed
+        at = self.kickoff
+        listings = [(i, 1, at, at + timedelta(hours=3), at) for i in range(50)]
+        listings += [(98, 1, at, None, at), (99, 1, at, at + timedelta(hours=3), at - timedelta(hours=6))]
+        with mock.patch.object(sports_feed, '_anchor', wraps=sports_feed._anchor) as anchor:
+            mine = sports_feed._game_listings(self.event, listings)
+        self.assertEqual([r[0] for r in mine], list(range(50)))
+        self.assertEqual(anchor.call_count, 1)
+
+
 class HealthBandTests(SummaryCase):
     """dev/docs/BUGS.md 2026-12-18 @ 10:57:18 AM: the game summary's health badge was always Poor's
     color, red at 100, on the league page and the Sports page, since the pages imported the row

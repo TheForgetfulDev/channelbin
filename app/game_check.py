@@ -1461,10 +1461,10 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     at its start (Summary.at_start), one more query for every such game together."""
     from . import db
     from .channel_groups import effective_score, format_key
-    from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, SportsLeague
+    from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, ChannelTest, SportsLeague
     from .game_quality import _BITRATE_QUALITIES, Choice, judge, load_window
     from .test_lookup import latest_tests_by_channel
-    from .duplicate_streams import own_key, stream_keys
+    from .duplicate_streams import own_key, stream_key
     from .sports_match import carried_at_start, carrying_channels
     from .sports_times import SIDE_RECORD, Rules
     events = [e for e in events if e is not None]
@@ -1476,9 +1476,16 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     ids = sorted(set().union(*carried.values())) if carried else []
     if not ids:
         return {}
-    channels = {c.id: c for c in Channel.query.filter(Channel.id.in_(ids))}
-    stream_of = stream_keys(ids)
-    latest = latest_tests_by_channel(ids)
+    # Only the columns read here and by judge(): a busy Sunday is thousands of channels, and whole
+    # rows of them and their tests were most of what this cost (dev/changelog/2391).
+    channels = {c.id: c for c in db.session.query(
+        Channel.id, Channel.account_id, Channel.health_score, Channel.manual_health_adjustment,
+        stream_key().label('stream')).filter(Channel.id.in_(ids))}
+    stream_of = {c.id: c.stream for c in channels.values()}
+    latest = latest_tests_by_channel(ids, columns=(
+        ChannelTest.status, ChannelTest.error_detail, ChannelTest.resolution, ChannelTest.fps,
+        ChannelTest.bitrate_kbps, ChannelTest.bits_per_pixel_frame, ChannelTest.test_started_at,
+        ChannelTest.test_ended_at))
     tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
                 .filter(SportsLeague.id.in_({e.league_id for e in events})))
     rules = Rules(cfg)

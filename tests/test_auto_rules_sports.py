@@ -683,6 +683,39 @@ class EventChannelTests(_EventCase):
         self.assertEqual(found[g.id].pick.start, self.kickoff)
         self.assertEqual(found[g.id].pick.source, 'tsdb')
 
+    def test_the_names_only_read_answers_as_the_whole_index_does(self):
+        """name_sources() reads each listing's times once, not once per channel (dev/changelog/2391):
+        the pick, its length from the league's longest strong listing, and which games count as
+        listed are the whole index's."""
+        from app.auto_rules_sports import GameIndex, name_pick, name_sources, named_order
+        now = datetime.utcnow()
+        only_named, listed, weak, gone = (self.game(tsdb_id=7100 + i) for i in range(4))
+        for i, g in enumerate((only_named, listed, weak, gone)):
+            self.named(g, self.channel(f'PFL | 0{i} - Gulls at Bears 8pm'), start=self.kickoff)
+        self.listing(listed, [self.channel('Harbor 1'), self.channel('Harbor 2')], 'PFL Football', self.kickoff)
+        self.listing(weak, [self.channel('Harbor 3')], 'Football', self.kickoff)
+        self.listing(gone, [self.channel('Harbor 4')], 'PFL: Gulls at Bears', self.kickoff)
+        guide = SportsMatch.query.filter_by(kind='guide')
+        # Longer than DEFAULT_GAME_LENGTH, so a length that was not read would show in the pick.
+        guide.filter_by(event_id=listed.id).update({'program_stop_time': self.kickoff + timedelta(hours=9)})
+        # Longer still and neither may count: one is weak, the other has left the guide.
+        guide.filter_by(event_id=weak.id).update({'program_stop_time': self.kickoff + timedelta(hours=11),
+                                                  'strength': SPORTS_MATCH_WEAK})
+        guide.filter_by(event_id=gone.id).update({'program_stop_time': self.kickoff + timedelta(hours=12),
+                                                  'gone_since': now})
+        db.session.commit()
+        whole = GameIndex.load([self.league.id], now)
+        names = GameIndex.load([self.league.id], now, names_only=True)
+        for field in ('games', 'listed', 'named', 'named_by', 'named_left_off', 'longest'):
+            self.assertEqual(getattr(names, field), getattr(whole, field), field)
+        self.assertEqual(names.listed, {listed.id, weak.id})
+        found = name_sources([self.league.id], now)
+        self.assertEqual(set(found), {only_named.id, gone.id})
+        for eid, source in found.items():
+            self.assertEqual(source.pick, name_pick(whole, whole.games[eid]))
+            self.assertEqual(source.names, tuple(named_order(whole, whole.games[eid])))
+            self.assertEqual(source.pick.stop - source.pick.start, timedelta(hours=9))
+
     def test_a_bare_clock_is_scheduled_at_thesportsdbs_time_unconfirmed_whatever_the_trust(self):
         """The league's answer decides, not its measured trust: none measured here (dev/changelog/1630)."""
         sports_times.set_league(self.league.tsdb_id, {'wait_hours': 48})

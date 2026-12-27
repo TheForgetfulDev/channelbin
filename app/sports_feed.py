@@ -914,7 +914,9 @@ def _starts_with_game(event, listed_at) -> bool:
 
 
 def _game_listings(event, listings) -> list:
-    return [row for row in listings if row[3] is not None and _starts_with_game(event, row[4])]
+    """The `listings` that are the game itself and have an end. The game's start is worked out once
+    for all of them (with_the_game()), never per listing (dev/changelog/2391)."""
+    return [row for row in with_the_game(listings, event) if row[3] is not None]
 
 
 def live_now_end(event, listings, now: datetime, after: timedelta, named=None) -> Optional[datetime]:

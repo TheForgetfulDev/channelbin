@@ -253,6 +253,24 @@ class LookupTests(_Case):
         self.assertEqual(count([self.b.id]), count([self.b.id] + [ch.id for ch in extra]))
 
 
+class ColumnsTests(_Case):
+    """`columns` reads the same tests as the whole rows, copies included (dev/changelog/2391)."""
+
+    def test_the_same_test_for_every_row_and_nothing_else_of_it(self):
+        for ch, scope in ((self.a, SCOPE_STREAM), (self.b, SCOPE_ACCOUNT), (self.solo, SCOPE_STREAM)):
+            seed.make_channel_test(ch, all_null=False, status=TEST_STATUS_COMPLETED,
+                                   resolution='1280x720', fps=59.94, scope=scope)
+        db.session.commit()
+        ids = [ch.id for ch in (self.a, self.b, self.c, self.solo)]
+        whole = latest_tests_by_channel(ids)
+        some = latest_tests_by_channel(ids, columns=(ChannelTest.status, ChannelTest.fps))
+        self.assertEqual(set(whole), set(ids))
+        self.assertEqual({c: (t.id, t.status, t.fps) for c, t in some.items()},
+                         {c: (t.id, t.status, t.fps) for c, t in whole.items()})
+        with self.assertRaises(AttributeError):
+            some[self.a.id].resolution
+
+
 class FoldAndPickTests(_Case):
 
     def test_targets_fold_by_stream_in_the_order_a_run_takes_them(self):

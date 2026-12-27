@@ -222,7 +222,9 @@ class WaitingScreenToGameTests(_Waiting):
         self.assertIn('Harborview Gulls at Ironvale Bears', s.label)
         self.assertEqual(s.ring.reserve, 0.0)
         self.assertIsNotNone(clip_proc.poll())
-        self.assertFalse(os.path.exists(moving), "the screen's clip is deleted once nothing plays it")
+        # Deleted after the launch, which the first bytes can beat (dev/changelog/2392).
+        self.assertTrue(_wait(lambda: not os.path.exists(moving), 10),
+                        "the screen's clip is deleted once nothing plays it")
         before = s.bytes_sent
         self.read(resp, 3)
         self.assertGreater(s.bytes_sent, before)
@@ -261,6 +263,9 @@ class WaitingScreenToGameTests(_Waiting):
         # The plain play's end asks the held screen again at once, not at its next turn.
         with mock.patch.object(feed, 'SCREEN_RECHECK_SECONDS', 3600):
             self.assertTrue(_wait(lambda: s.state != feed.STATE_WAITING, 15), s)
+        # Leaving the screen comes first: the play's one seat then passes to its connection, and the
+        # play is put on that once it is up (output_feed._join_or_open, dev/changelog/2392).
+        self.assertTrue(_wait(lambda: s.conn is not None, 15), s)
         self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(s)])
 
     def test_no_seat_keeps_it_on_the_screen_saying_so(self):
