@@ -107,10 +107,13 @@ def is_filler_title(title: Optional[str]) -> bool:
 
 @dataclass(frozen=True)
 class Game:
-    """The matched game: its id and league, its name as ChannelBin says it (Away at Home)."""
+    """The matched game: its id and league, its name as ChannelBin says it (Away at Home), and that
+    with the teams' cities left out, on a sports channel alone ('' anywhere else): only those rows
+    are named after their game (output_arrangement.tv_games())."""
     id: int
     name: str
     league: str
+    short: str = ''
 
 
 @dataclass(frozen=True)
@@ -388,14 +391,18 @@ def _of_sports_channels(rows: list, cfg, accounts, now: datetime) -> dict:
     from .channel_groups import blocked_account_ids_now
     from .sports_data import event_game_name
     from .sports_feed import guide_programs
+    from .sports_up_next import short_name, teams_of
     if not rows:
         return {}
     allowed = output_feed.play_accounts(output_feed.feed_config(cfg), accounts)
     league = {row.row.row.id: row.row.league.name for row in rows}
     found = {row_id: [] for row_id in league}
-    for program in guide_programs([row.row for row in rows], now - KEEP_OVER, (HORIZON + KEEP_OVER) / timedelta(days=1),
-                                  blocked=blocked_account_ids_now(), allowed=allowed, asked_at=now):
-        game = Game(program.event.id, event_game_name(program.event), league[program.row_id])
+    programs = guide_programs([row.row for row in rows], now - KEEP_OVER, (HORIZON + KEEP_OVER) / timedelta(days=1),
+                              blocked=blocked_account_ids_now(), allowed=allowed, asked_at=now)
+    teams = teams_of([program.event for program in programs])
+    for program in programs:
+        game = Game(program.event.id, event_game_name(program.event), league[program.row_id],
+                    short_name(program.event, teams))
         found[program.row_id].append(Event(FROM_GUIDE, program.title, program.start, program.stop, game=game))
     out = {}
     for row in rows:

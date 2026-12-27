@@ -5206,6 +5206,10 @@ class OutputCategory(db.Model):
     # turns it off. It is on for every category and means something only for the ones
     # output_arrangement.tv_sortable() names, so read it through tv_sorting().
     tv_sort_events  = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
+    # Whether ChannelBin TV names a sports channel's row after the game on it, and whether the ones
+    # with the same game are one row. As tv_sort_events: read them through tv_games().
+    tv_name_games   = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
+    tv_one_row      = db.Column(db.Boolean, nullable=False, default=True, server_default=db.text('1'))
 
 
 class OutputItem(db.Model):

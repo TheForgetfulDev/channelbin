@@ -40,17 +40,18 @@ The TV shows the code, and a QR code for the server's address plus `pair_path`. 
 
 ```json
 {"version": "9f2c41d0a7b3e855", "changed": true, "guide_version": "1798119433",
- "categories": [{"id": 4, "name": "Sports", "hides": null, "sort": null, "channels": [
+ "categories": [{"id": 4, "name": "Sports", "hides": null, "sort": null, "games": null, "channels": [
      {"feed_id": 140002, "name": "ESPN", "number": 12, "kind": "channel", "logo": "/api/player/v1/logo/31"}]}],
  "on": {"140002": {"now": {"start": "...", "stop": "...", "title": "...", "sub_title": "", "description": "", "category": ""},
                    "next": null}},
  "events": {"140002": {"state": "events", "guide": true, "events": [
      {"start": "...", "stop": "...", "day": null, "title": "Gulls @ Bears", "from": "guide",
-      "game": {"id": 812, "name": "Gulls at Bears", "league": "NHL"}}]}}}
+      "game": {"id": 812, "name": "Gulls at Bears", "league": "NHL", "short": ""}}]}}}
 ```
 
 - `hides` on a category is `{"hours_before": 2}` when its channels with nothing on are to be hidden, else `null`. The channels stay in the list, with their numbers: hiding them is the TV's to do, by `shown` below. `hides` in `hello`'s `capabilities` says a server has it.
 - `sort` on a category is `"event_start"` when its sports channels are to be listed by when their games start, else `null`. Leave a category with a value you do not know as it came. The channels are sent in the order every player gets, with their numbers: sorting them is the TV's to do, as below. `event_sort` in `hello`'s `capabilities` says a server has it.
+- `games` on a category is `{"hours_before": 2, "name": true, "one_row": true}` when its sports channels' rows go by their games, else `null`, as below. `game_rows` in `hello`'s `capabilities` says a server has it.
 - `kind` is `channel`, `merged`, `sports`, `up_next` or `pip`.
 - `logo` is a path on this server, or `""`. Fetch it with the token.
 - When `have` is still the version, `changed` is `false` and `categories` is left out. `on` and `events` are always sent.
@@ -84,10 +85,15 @@ In a category whose `sort` is `event_start`, list the channels in this order. Th
 
 Sort when the category is opened, and keep that order while someone is in it.
 
+In a category with `games`, each `sports` channel's row is for one game: the one on now, else the one in `over` up to its `until` (sent here too, whether or not the category hides or sorts), else the next one once it starts within `hours_before` hours. With none, and on any other `kind`, the row stays the channel's own.
+
+- `name`: call the row by the game's `short`, or its `name` when `short` is empty. Keep the channel's own name in sight.
+- `one_row`: the `sports` channels of the category whose rows are for the same `game.id` are one row. It is the first of them in the order they are listed, and it plays that one. They all take the game from the same source. Offer the others some other way, such as holding OK. When the viewer is on one that would go under another's row, leave it until they move.
+
 - `guide` is `false` when the channel has no guide or its guide has run out.
 - An event's `from` is `guide`, or `name` when only the channel's name gives it.
 - `start` and `stop` are `null` when the name gives a date but no time zone. `day` is then that date, as the name writes it, and `null` otherwise.
-- `game` is the game ChannelBin matched, or `null`. Two channels with the same `game.id` carry the same game.
+- `game` is the game ChannelBin matched, or `null`. Two channels with the same `game.id` carry the same game. Its `short` leaves the teams' cities out, on `sports` channels alone; it is empty on any other.
 - The answer can be up to a minute old.
 
 `GET /guide?feeds=140002,140004&from=2026-12-24T13:00:00Z&to=2026-12-24T17:00:00Z` answers `{"version": "...", "programs": {"140002": [program, ...]}}` for the channels among `feeds` that are this login's, up to 200 at a time. The guide holds nothing that has already ended, so a `from` in the past is read as now.

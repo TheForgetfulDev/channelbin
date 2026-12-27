@@ -8,6 +8,7 @@ ChannelBin TV's event guide hides, sorts and names rows by.
     and a fixed number of queries however many channels.
   - ApiTests: what GET /catalog sends.
   - SortTests: which categories can sort by event start, and what a TV is told of them.
+  - GameRowTests: naming a row after its game and one row per game, in the same categories.
 """
 import json
 import sqlite3
@@ -21,7 +22,7 @@ from sqlalchemy import event as sa_event
 import app.output_feed as feed
 from app import channel_events as ce, db, output_arrangement as arr, player_api, sports_feed
 from app.database import (OutputCategory, OutputItem, SportsEvent, SportsFeedChannel, SportsFollow, SportsLeague,
-                          SportsUpNextChannel)
+                          SportsTeam, SportsUpNextChannel)
 from tests.support import seed
 from tests.support.app import make_test_app
 from tests.support.player_api import PlayerCase
@@ -402,7 +403,7 @@ class ReadTests(unittest.TestCase):
         game = self.game(2, feed_number=1)
         got = self.on(*rows)
         self.assertEqual([(e.start, e.game) for e in got[101].events],
-                         [(game.start_at, ce.Game(game.id, 'Gulls at Bears', 'Pretend League'))])
+                         [(game.start_at, ce.Game(game.id, 'Gulls at Bears', 'Pretend League', 'Gulls at Bears'))])
         self.assertEqual(got[102], ce.ChannelEvents(ce.STATE_QUIET, True))
 
     def test_every_kind_of_row_is_answered(self):
@@ -543,8 +544,8 @@ class ApiTests(PlayerCase):
         self.assertTrue({'channel_events', 'hides'} <= set(got))
 
 
-class SortTests(PlayerCase):
-    """Sort by event start (15.7): for the categories ChannelBin makes for its sports channels, alone."""
+class _LeagueCase(PlayerCase):
+    """A league with two numbered sports channels, in the category ChannelBin makes for them."""
     def setUp(self):
         super().setUp()
         self.now = datetime.utcnow().replace(microsecond=0)
@@ -577,6 +578,9 @@ class SortTests(PlayerCase):
         db.session.commit()
         feed.forget_answers()
 
+
+class SortTests(_LeagueCase):
+    """Sort by event start (15.7): for the categories ChannelBin makes for its sports channels, alone."""
     def test_a_leagues_own_category_and_no_other(self):
         made = arr.make_category('My channels')['id']
         self.assertEqual(arr.tv_sortable(), {self.own})
@@ -629,7 +633,7 @@ class SortTests(PlayerCase):
         start = self.now - sports_feed.MATCHUP_LENGTH - timedelta(minutes=20)
         self.game(start)
         self.game(self.now + timedelta(hours=2), number=2)
-        self.ask(self.own, {'sort': False})
+        self.ask(self.own, {'sort': False, 'name_games': False, 'one_row': False})
         cat = self.tv()[1][self.own]
         numbered = [str(c['feed_id']) for c in cat['channels'] if c['kind'] == 'sports']
         self.assertEqual(len(numbered), 2)
@@ -669,6 +673,73 @@ class SortTests(PlayerCase):
 
     def test_hello_says_so(self):
         self.assertIn('event_sort', self.api('/hello').get_json()['capabilities'])
+
+
+class GameRowTests(_LeagueCase):
+    """Name a row after its game, and one row per game (15.8): a league's own category alone."""
+
+    def test_both_start_on_in_the_leagues_own_category_and_no_other(self):
+        told = {i: c['games'] for i, c in self.tv()[1].items()}
+        self.assertEqual(told.pop(self.own), {'hours_before': arr.TV_HOURS_BEFORE, 'name': True, 'one_row': True})
+        self.assertTrue(told)
+        self.assertEqual(set(told.values()), {None})
+        for body in ({'name_games': True}, {'one_row': False}):
+            self.assertIn("league's own category", self.ask(self.provider, body, 400)['error'])
+
+    def test_each_is_its_own_switch_and_an_open_tv_is_told(self):
+        before = self.tv()[0]['version']
+        self.assertFalse(self.ask(self.own, {'name_games': False})['name_games'])
+        got, cats = self.tv()
+        self.assertNotEqual(got['version'], before)
+        self.assertEqual(cats[self.own]['games'], {'hours_before': 2, 'name': False, 'one_row': True})
+        self.assertEqual(cats[self.own]['sort'], 'event_start', 'the other settings stay as they were')
+        self.ask(self.own, {'hours': 5})
+        self.assertEqual(self.tv()[1][self.own]['games']['hours_before'], 5)
+        self.assertFalse(self.ask(self.own, {'one_row': False})['one_row'])
+        self.assertIsNone(self.tv()[1][self.own]['games'])
+        self.assertTrue(self.ask(self.own, {'name_games': True})['name_games'])
+
+    def test_what_it_refuses(self):
+        for body in ({'name_games': 1}, {'one_row': 'yes'}, {}):
+            self.ask(self.own, body, 400)
+        self.ask(self.own, {'one_row': False, 'login': self.login.id}, 409)
+
+    def test_the_game_comes_with_its_short_name_and_the_same_id_on_each_channel(self):
+        db.session.add_all([SportsTeam(tsdb_id=1, full_name='Mill Bears', city='Mill'),
+                            SportsTeam(tsdb_id=2, full_name='Port Gulls', city='Port'),
+                            SportsFollow(league_id=self.league.id, team_tsdb_id=1),
+                            SportsFeedChannel(league_id=self.league.id, team_tsdb_id=1, number=0, enabled=True)])
+        db.session.commit()
+        arr.reconcile()
+        self.game(self.now + timedelta(hours=1))
+        event = SportsEvent.query.one()
+        event.home_name, event.away_name = 'Mill Bears', 'Port Gulls'
+        db.session.commit()
+        feed.forget_answers()
+        events = self.tv()[0]['events'].values()
+        games = [e['game'] for one in events for e in one['events'] if e['game']]
+        self.assertEqual(games, [{'id': event.id, 'name': 'Port Gulls at Mill Bears', 'league': 'Pretend League',
+                                  'short': 'Gulls at Bears'}] * 2)
+
+    def test_a_game_just_over_is_told_with_its_game_though_nothing_sorts_or_hides(self):
+        self.game(self.now - sports_feed.MATCHUP_LENGTH - timedelta(minutes=20))
+        self.ask(self.own, {'sort': False})
+        overs = [one['over'] for one in self.tv()[0]['events'].values() if one.get('over')]
+        self.assertEqual([over['game']['id'] for over in overs], [SportsEvent.query.one().id])
+
+    def test_migration_216_adds_both_on_and_picks_up_a_run_that_stopped(self):
+        from app.migrations import _m216_tv_names_games
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        cur = conn.cursor()
+        cur.execute('CREATE TABLE output_categories (id INTEGER PRIMARY KEY, tv_name_games BOOLEAN NOT NULL DEFAULT 1)')
+        cur.execute('INSERT INTO output_categories (id, tv_name_games) VALUES (1, 0)')
+        for _ in range(2):
+            _m216_tv_names_games(conn, cur)
+            self.assertEqual(cur.execute('SELECT tv_name_games, tv_one_row FROM output_categories').fetchall(), [(0, 1)])
+
+    def test_hello_says_so(self):
+        self.assertIn('game_rows', self.api('/hello').get_json()['capabilities'])
 
 
 if __name__ == '__main__':

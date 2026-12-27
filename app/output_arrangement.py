@@ -1188,6 +1188,9 @@ TV_HOURS_BEFORE = 2
 TV_HOURS_MAX = 48
 #: Whether ChannelBin TV sorts a league's own category by event start until a person says otherwise.
 TV_SORTS = OutputCategory.tv_sort_events.default.arg
+#: The same for naming a row after its game, and for one row per game.
+TV_NAMES = OutputCategory.tv_name_games.default.arg
+TV_ONE_ROW = OutputCategory.tv_one_row.default.arg
 
 
 def tv_hides_by_itself(cat) -> bool:
@@ -1211,7 +1214,7 @@ def tv_hiding() -> dict:
 
 
 def tv_sortable() -> set:
-    """The categories ChannelBin TV can sort by event start: the ones ChannelBin makes for a
+    """The categories ChannelBin TV can sort by event start and name rows after games in: the ones ChannelBin makes for a
     league's sports channels, numbered or a team's. Those channels arrive in it, and it was made for
     them, which `item_sort` NULL records (item_sorts_of()): a provider's category of the league's
     name, one the owner made and one they moved a sports channel into are not among them. One query."""
@@ -1230,9 +1233,21 @@ def tv_sorting() -> set:
     return on & tv_sortable() if on else on
 
 
-def set_tv(category_id: int, hide: bool = None, hours: int = None, sort: bool = None) -> dict:
+def tv_games() -> dict:
+    """{category id: {'hours_before', 'name', 'one_row'}} of the categories where ChannelBin TV names
+    a sports channel's row after its game, shows one row per game, or both. `hours_before` is how
+    early a game counts, the hours a hidden channel comes up by. Two queries at most."""
+    on = OutputCategory.query.filter(or_(OutputCategory.tv_name_games.is_(True), OutputCategory.tv_one_row.is_(True))).all()
+    can = tv_sortable() if on else set()
+    return {cat.id: {'hours_before': tv_hours(cat), 'name': bool(cat.tv_name_games), 'one_row': bool(cat.tv_one_row)}
+            for cat in on if cat.id in can}
+
+
+def set_tv(category_id: int, hide: bool = None, hours: int = None, sort: bool = None, name_games: bool = None,
+           one_row: bool = None) -> dict:
     """What ChannelBin TV does with a category, for every login: whether it hides the channels with
-    nothing on, how early one comes up, and whether it sorts by event start (tv_sortable() alone).
+    nothing on, how early one comes up, and in tv_sortable() alone whether it sorts by event start,
+    names a row after its game and shows one row per game.
     None leaves that one as it is. No other IPTV player changes. Its own commit. Raises Refused."""
     if hours is not None and not 0 <= hours <= TV_HOURS_MAX:
         raise Refused(f'The hours before an event must be from 0 to {TV_HOURS_MAX}. '
@@ -1243,18 +1258,24 @@ def set_tv(category_id: int, hide: bool = None, hours: int = None, sort: bool = 
         cat = db.session.get(OutputCategory, category_id)
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
+        if (sort, name_games, one_row) != (None, None, None) and category_id not in tv_sortable():
+            raise Refused("Only a league's own category, the one ChannelBin makes for its sports channels, "
+                          'can be sorted by event start or show its games as rows.')
         if sort is not None:
-            if category_id not in tv_sortable():
-                raise Refused("Only a league's own category, the one ChannelBin makes for its sports channels, "
-                              'can be sorted by event start.')
             cat.tv_sort_events = sort
+        if name_games is not None:
+            cat.tv_name_games = name_games
+        if one_row is not None:
+            cat.tv_one_row = one_row
         if hide is not None:
             cat.tv_hide_quiet = hide
         if hours is not None:
             cat.tv_hours_before = hours
         db.session.commit()
+        games = tv_games().get(cat.id, {})
         return {'name': category_name(cat), 'hide': tv_hides(cat), 'hours': tv_hours(cat),
-                'sort': cat.id in tv_sorting()}
+                'sort': cat.id in tv_sorting(), 'name_games': games.get('name', False),
+                'one_row': games.get('one_row', False)}
 
     return _set_and_commit()
 

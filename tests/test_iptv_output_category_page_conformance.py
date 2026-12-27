@@ -105,9 +105,11 @@ class ChannelBinTvTests(_Case):
         self.assertNotIn(why, self.card())
         self.assertIn('Hours before an event', self.card(cat_id=self.films))
 
-    def test_only_a_leagues_own_category_sorts_by_event_start(self):
+    def test_only_a_leagues_own_category_sorts_by_event_start_and_goes_by_its_games(self):
         for cat_id in (None, self.made, self.films):
-            self.assertNotIn('ct-tv-sort', self.card(cat_id=cat_id))
+            c = self.card(cat_id=cat_id)
+            for own in ('ct-tv-sort', 'ct-tv-names', 'ct-tv-one-row', 'go by its game'):
+                self.assertNotIn(own, c)
         league = SportsLeague(tsdb_id=4380, name='NHL', sport='Ice Hockey', feed_league_channels=True)
         db.session.add(league)
         db.session.flush()
@@ -118,14 +120,25 @@ class ChannelBinTvTests(_Case):
         feed.forget_answers()
         nhl = OutputCategory.query.filter_by(source_name='NHL').one().id
         c = self.card(cat_id=nhl)
-        self.assertRegex(c, r'id="ct-tv-sort"[^>]* checked')
+        for one in ('ct-tv-sort', 'ct-tv-names', 'ct-tv-one-row'):
+            self.assertRegex(c, rf'id="{one}"[^>]* checked')
+        self.assertNotRegex(c, r'id="ct-tv-hours"[^>]* disabled', 'the hours count for the games, with hiding off')
         self.assertIn('Default: <code>On</code>', c)
         self.assertNotIn('data-changed', c)
         output_arrangement.set_tv(nhl, sort=False)
         c = self.card(cat_id=nhl)
-        self.assertNotIn(' checked', c)
+        self.assertNotRegex(c, r'id="ct-tv-sort"[^>]* checked')
         self.assertEqual(c.count('data-changed="true"'), 1)
-        self.assertRegex(self.card(cat_id=nhl, login=OutputFeedLogin.query.first().id), r'id="ct-tv-sort"[^>]* disabled')
+        output_arrangement.set_tv(nhl, name_games=False)
+        self.assertNotRegex(self.card(cat_id=nhl), r'id="ct-tv-hours"[^>]* disabled')
+        output_arrangement.set_tv(nhl, one_row=False)
+        c = self.card(cat_id=nhl)
+        self.assertNotIn(' checked', c)
+        self.assertEqual(c.count('data-changed="true"'), 3)
+        self.assertRegex(c, r'id="ct-tv-hours"[^>]* disabled')
+        c = self.card(cat_id=nhl, login=OutputFeedLogin.query.first().id)
+        for one in ('ct-tv-sort', 'ct-tv-names', 'ct-tv-one-row'):
+            self.assertRegex(c, rf'id="{one}"[^>]* disabled')
 
 
 class HeaderTests(_Case):

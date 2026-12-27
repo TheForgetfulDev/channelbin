@@ -603,7 +603,15 @@ def _nickname(name: str, team) -> str:
     return rest or name
 
 
-def _short_name(event, teams: dict) -> str:
+def teams_of(events) -> dict:
+    """{TheSportsDB team id: SportsTeam} for the teams of `events`, for short_name(). One query."""
+    ids = {i for e in events for i in (e.home_team_id, e.away_team_id) if i}
+    return {t.tsdb_id: t for t in SportsTeam.query.filter(SportsTeam.tsdb_id.in_(ids)).all()} if ids else {}
+
+
+def short_name(event, teams: dict) -> str:
+    """'Gulls at Bears' of 'Port Gulls at Mill Bears': the game with its teams' cities left out, as
+    ChannelBin TV's guide names one. `teams` is teams_of()."""
     from .sports_data import event_game_name, event_shape_is_matchup
     if not (event_shape_is_matchup(event) and event.away_name and event.home_name):
         return event_game_name(event)
@@ -620,10 +628,9 @@ def coming(chans: list, now: datetime, cfg: dict) -> dict:
         return {}
     shown, followed = _shown(chans, now, cfg, whole_week=True)
     events = list({e.id: e for s in shown.values() for e, _w in s.games}.values())
-    ids = {i for e in events for i in (e.home_team_id, e.away_team_id) if i}
-    teams = {t.tsdb_id: t for t in SportsTeam.query.filter(SportsTeam.tsdb_id.in_(ids)).all()} if ids else {}
+    teams = teams_of(events)
     places = _Places(now, events)
-    return {ch.number: [Coming(e.id, event_game_name(e), _short_name(e, teams),
+    return {ch.number: [Coming(e.id, event_game_name(e), short_name(e, teams),
                                followed[e.league_id].name if ch.everything else '',
                                window[0], window[1], places.of(e, window)[0])
                         for e, window in shown[ch.number].games]

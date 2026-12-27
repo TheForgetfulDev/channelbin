@@ -427,24 +427,30 @@ def arrange_category_hidden(category_id):
 @iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/channelbin-tv', methods=['POST'])
 def arrange_category_tv(category_id):
     """What ChannelBin TV does with the category (output_arrangement.set_tv()): any of `hide` and
-    `hours`, for its channels with nothing on, and `sort`, by event start. Everyone's alone."""
+    `hours`, for its channels with nothing on, `sort`, by event start, `name_games`, a row after its
+    game, and `one_row`, one for each game. Everyone's alone."""
     from ..output_arrangement import set_tv
     data = request.get_json(silent=True) or {}
     bad = _everyone_only(data)
     if bad:
         return bad
     hide, hours, sort = data.get('hide'), data.get('hours'), data.get('sort')
-    if hide is None and hours is None and sort is None:
-        return jsonify({'error': 'Say whether to hide them, how many hours before an event, or whether to sort them'}), 400
+    name_games, one_row = data.get('name_games'), data.get('one_row')
+    if all(x is None for x in (hide, hours, sort, name_games, one_row)):
+        return jsonify({'error': 'Say whether to hide them, how many hours before an event, whether to sort them, '
+                                 'or how to show their games'}), 400
+    if any(x is not None and not isinstance(x, bool) for x in (name_games, one_row)):
+        return jsonify({'error': 'Say whether to show their games so'}), 400
     if sort is not None and not isinstance(sort, bool):
         return jsonify({'error': 'Say whether to sort them'}), 400
     if hide is not None and not isinstance(hide, bool):
         return jsonify({'error': 'Say whether to hide them'}), 400
     if hours is not None and not is_whole(hours):
         return jsonify({'error': 'The hours before an event must be a whole number'}), 400
-    return _arranged(set_tv, category_id, hide, hours, sort,
+    return _arranged(set_tv, category_id, hide, hours, sort, name_games, one_row,
                      what='ChannelBin TV in "{name}": hides channels with nothing on: {hide}, {hours} h before an '
-                          'event; sorts by event start: {sort}')
+                          'event; sorts by event start: {sort}; names rows after games: {name_games}; one row per '
+                          'game: {one_row}')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/logins/<int:login_id>/back', methods=['POST'])

@@ -158,6 +158,28 @@ const out = {};
   state.answer = {};
   out.tv_sort_toast = toast();
   out.tv_sort_posts = posts(mark);
+  mark = requests.length;
+  out.tv_hours_said = [];
+  for (const [hide, one_row, hours] of [[false, true, 3], [true, true, 1], [true, false, 0]]) {
+    state.answer = { name: 'NHL', hide, one_row, name_games: false, hours };
+    await tvHours(String(hours));
+    out.tv_hours_said.push(toast());
+  }
+  state.answer = {};
+  /* And the two about games, which are on the same categories. */
+  out.tv_games = [];
+  for (const [id, key] of [['ct-tv-names', 'name_games'], ['ct-tv-one-row', 'one_row']]) {
+    for (const checked of [true, false]) {
+      mark = requests.length;
+      const input = Object.assign(d.createElement('input'), { type: 'checkbox', id, checked });
+      d.getElementById('ct-tvcard').append(input);
+      state.answer = { name: 'NHL', [key]: checked };
+      await change(input);
+      state.answer = {};
+      out.tv_games.push([posts(mark), toast()]);
+      input.remove();
+    }
+  }
 
   /* Preview hands its button to the shared player; one that cannot play says why first. */
   mark = requests.length;
