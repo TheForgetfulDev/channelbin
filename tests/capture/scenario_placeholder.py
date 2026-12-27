@@ -11,9 +11,10 @@ Guards the placeholder discard (dev/docs/BUGS.md 2026-09-14 06:10 AM): with
 `classify_placeholder_segment` answering "not a placeholder", the clip is joined into the
 finished file and the scenario fails on the joined file's placeholder seconds.
 """
+import time
 import unittest
 
-from app.database import REC_STATUS_COMPLETED, SEGMENT_DISCARDED
+from app.database import DIAGNOSTICS, REC_STATUS_COMPLETED, SEGMENT_DISCARDED
 
 from .support import CHANNEL_LOOP, PLACEHOLDER_LOOP, CaptureCase, at
 
@@ -47,6 +48,28 @@ class PlaceholderScenario(CaptureCase):
         self.assertEqual(joined.placeholder_seconds, 0.0, joined.describe())
         self.assertNotIn(PLACEHOLDER_LOOP, joined.profiles)
         self.assertAlmostEqual(joined.distinct_seconds, answer.distinct_seconds, delta=0.3)
+
+    def test_a_clip_given_to_a_reconnect_is_cut_off_the_end_of_its_segment(self):
+        """dev/docs/BUGS.md 2026-12-27: the feed drops mid-segment and ffmpeg's own reconnect is
+        answered with the clip, so the segment holds the channel and then ten minutes of black."""
+        ch = self.channel()
+        rid = self.record(ch, seconds=110)
+        self.wait_capturing(rid, 40)
+        time.sleep(70)
+        clip = self.sim.inject('placeholder', self.label(ch.id), clip_seconds=600.0,
+                               start=at(-1), end=at(600))
+        self.assertEqual(self.sim.cut(self.username('cove-tv')), 1)
+        self.wait_for(lambda: [e for e in self.events(rid, DIAGNOSTICS)
+                               if 'offline clip' in (e.detail or '')], 60,
+                      lambda: f'the clip to be cut off: {self.event_types(rid)}')
+        self.sim.clear(clip)
+        rec = self.finish(rid, 200)
+        self.assertEqual(rec.status, REC_STATUS_COMPLETED, self.event_types(rid))
+        self.assertFalse(self.segments(rid)[0].excluded, 'the channel ahead of the clip was thrown away')
+        joined = self.answer_joined(rid)
+        # To ffmpeg's half-second progress line, a pipe's worth of the clip on top.
+        self.assertLess(joined.placeholder_seconds, 10.0, joined.describe())
+        self.assertGreater(joined.distinct_seconds, 60.0, joined.describe())
 
 
 if __name__ == '__main__':

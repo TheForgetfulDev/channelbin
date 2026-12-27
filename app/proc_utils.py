@@ -296,6 +296,13 @@ MPEGTS_FIRST_TS_SECONDS = 1.4
 RESUME_GAP_SECONDS = 0.5
 _PTS_WRAP = 1 << 33
 _TS_PACKET = 188
+#: The longest step between two timestamps in a row that OutputClock counts as program that
+#: arrived. Pictures and sound come many times a second, so a longer one is the stream's clock
+#: moving (a provider resetting it, ffmpeg closing a gap at a reconnect), not minutes of program.
+FLOW_STEP_MAX_SECONDS = 2.0
+#: How far a timestamp may fall behind the highest and still be the same stretch: sound and
+#: pictures are interleaved up to a few seconds apart. Further back is the clock moving too.
+FLOW_BACK_MAX_SECONDS = 10.0
 #: One MPEG-TS packet, for a caller that cuts a stream on packet edges.
 TS_PACKET = _TS_PACKET
 
@@ -349,6 +356,8 @@ class OutputClock:
         self._base = 0.0
         self._first = None
         self._last = None
+        # The timestamp feed() counts the next step of program from.
+        self._flow_at = None
 
     def new_source(self, source) -> None:
         """The next bytes are `source`'s: packets start again at its first byte."""
@@ -359,7 +368,7 @@ class OutputClock:
             self._seen = False
             self._near = self.end
             self._base = self.end
-            self._first = self._last = None
+            self._first = self._last = self._flow_at = None
 
     def source_seconds(self) -> Optional[float]:
         """How much program the source feeding now has sent, by its own timestamps; None
@@ -406,12 +415,26 @@ class OutputClock:
         """Where the next source's timestamps should start, 0 when nothing has been sent."""
         return self.end + RESUME_GAP_SECONDS if self.end > 0 else 0.0
 
-    def feed(self, chunk: bytes, source) -> None:
+    def feed(self, chunk: bytes, source) -> float:
+        """Read `chunk`. Returns the seconds of program it brought: the small steps between its
+        timestamps added up, so one jump in them, however far, adds nothing (ArrivalMeter)."""
         with self._lock:
             if source is self._source and not self._lost:
-                self._read(chunk)
+                return self._read(chunk)
+        return 0.0
 
-    def _read(self, chunk: bytes) -> None:
+    def _flow(self, seconds: float) -> float:
+        step = seconds - self._flow_at if self._flow_at is not None else None
+        if step is None or step > FLOW_STEP_MAX_SECONDS or step < -FLOW_BACK_MAX_SECONDS:
+            self._flow_at = seconds
+            return 0.0
+        if step <= 0:
+            return 0.0
+        self._flow_at = seconds
+        return step
+
+    def _read(self, chunk: bytes) -> float:
+        flow = 0.0
         data = self._carry + chunk if self._carry else chunk
         whole = len(data) - len(data) % _TS_PACKET
         latest = earliest = None
@@ -421,18 +444,19 @@ class OutputClock:
             if data[at] != 0x47:
                 self._lost = True
                 self._carry = b''
-                return
+                return flow
             pts = _pes_pts(data, at)
             if pts is None:
                 continue
             seconds = self._unwrapped(pts)
+            flow += self._flow(seconds)
             if latest is None or seconds > latest:
                 latest = seconds
             if earliest is None or seconds < earliest:
                 earliest = seconds
         self._carry = data[whole:]
         if latest is None:
-            return
+            return flow
         if self._first is None:
             self._first = earliest
         if self._last is None or latest > self._last:
@@ -445,6 +469,7 @@ class OutputClock:
             self.end = latest
         self._seen = True
         self._near = self.end
+        return flow
 
     def _unwrapped(self, pts: int) -> float:
         turns = round((self._near * 90000 - pts) / _PTS_WRAP)
@@ -2337,6 +2362,119 @@ def arriving_like_placeholder(content_seconds, wall_seconds, factor) -> bool:
     if content_seconds <= 0 or wall_seconds < 0:
         return False
     return content_seconds > OPENING_BURST_ALLOWANCE_SECONDS + wall_seconds * factor
+
+
+#: How long after a connection's first bytes the rest of its opening may take to start.
+_OPENING_PAUSE_SECONDS = 10.0
+
+
+class ArrivalMeter:
+    """arriving_like_placeholder() asked of one burst at any moment of a connection's life, not of
+    the connection as a whole. A provider can hand over its offline clip hours in, to ffmpeg's own
+    reconnect: 600 s of clip on two hours of program moves the whole run's average from 1.0x to
+    1.2x real time, and says nothing (dev/docs/BUGS.md 2026-12-27).
+
+    add() takes each arrival. A burst begins at the first arrival after which more than `factor`
+    times real time has come in, and is over, however long it was, once real time at that rate
+    has caught up with it, so a live feed starts a new one at nearly every arrival and its hours
+    never count. A connection's first burst begins at its first byte, though that brought next to
+    nothing and the rest came a moment later, so a clip that opens a channel is held whole.
+
+    `since` is when the burst began, `content` the program it has brought, and `before` whatever
+    the caller said stood just before its first arrival (a timestamp, a file's size). Pure except
+    for the times it is handed."""
+
+    def __init__(self):
+        self.since: Optional[float] = None
+        self.content = 0.0
+        self.before = None
+        self.let_go = False
+        self._total = 0.0
+
+    def add(self, seconds: float, now: float, factor: float, before=None,
+            start: Optional[float] = None) -> bool:
+        """Count `seconds` of program that arrived at `now`, or between `start` and `now` for a
+        caller that looks only every few seconds. True while the burst arrives like the clip."""
+        opening = (self._total < FLOW_STEP_MAX_SECONDS and self.since is not None
+                   and now - self.since < _OPENING_PAUSE_SECONDS)
+        if self.since is None or (not opening and self.content <= (now - self.since) * factor):
+            self.since = now if start is None else start
+            self.content, self.before, self.let_go = 0.0, before, False
+        self.content += max(0.0, seconds)
+        self._total += max(0.0, seconds)
+        return not self.let_go and arriving_like_placeholder(self.content, now - self.since, factor)
+
+    def give_up(self) -> None:
+        """This burst is not to be suspected again. The next one is judged as usual."""
+        self.let_go = True
+
+
+#: Fewest video frames a second a channel is taken to send, for CaptureArrival.
+_SLOWEST_FRAME_RATE = 24.0
+
+
+class CaptureArrival:
+    """ArrivalMeter for a recording, read from its ffmpeg's progress at each of the watchdog's
+    looks: is the segment being written now ending in the provider's offline clip, and how big
+    was its file before the clip? The relay reads the same thing from the bytes as they pass.
+
+    ffmpeg's content position jumps with the stream's clock, so the program counted between two
+    looks is never more than the video frames that arrived in them could fill. A stream with no
+    video, or a spool that could not be read, is not judged."""
+
+    def __init__(self, factor: float):
+        self.factor = factor
+        self.meter = ArrivalMeter()
+        self.suspect = False
+        self.began: Optional[int] = None    # last_burst_start(), once the process has exited
+        self._last = None       # (time, content position, video frames, file size)
+
+    def update(self, position, frames, size: int, now: Optional[float] = None) -> bool:
+        """One look. True while what is arriving comes in the way the clip does."""
+        if not self.factor or self.factor <= 0 or position is None or frames is None:
+            return self.suspect
+        now = time.monotonic() if now is None else now
+        if self._last is not None:
+            at, was, counted, held = self._last
+            seconds = min(position - was, (frames - counted) / _SLOWEST_FRAME_RATE)
+            self.suspect = self.meter.add(seconds, now, self.factor, before=held, start=at)
+        self._last = (now, position, frames, size)
+        return self.suspect
+
+
+#: How often ffmpeg writes a progress line, and how much program between two of them is a burst: four
+#: times real time. A pause in a burst is this many quiet lines at most.
+_PROGRESS_EVERY_SECONDS = 0.5
+_BURST_STEP_SECONDS = 2.0
+_BURST_PAUSE_LINES = 4
+#: Far more than the lines of a clip that arrives at 10 times real time (60 s of them, 12 KB).
+_BURST_LOOKBACK_BYTES = 65536
+_PROGRESS_STEP_RE = re.compile(
+    rb'frame=\s*(\d+)\s[^\r\n]*?size=\s*(\d+)Ki?B\s+time=(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)')
+
+
+def last_burst_start(path) -> Optional[int]:
+    """How big a finished capture's file was when the last burst of program began, in bytes, read
+    from the progress lines ffmpeg left in its stderr spool twice a second: to the half second,
+    where a poll of the file every few seconds leaves up to a minute of the burst ahead of its own
+    mark (CaptureArrival). None when the lines cannot be read, show no burst longer than a
+    connection opens with, or do not reach back to where it began."""
+    raw = _read_spool_end(path, _BURST_LOOKBACK_BYTES)
+    if raw is None:
+        return None
+    lines = [(int(f), int(kib) * 1024, int(h) * 3600 + int(m) * 60 + float(s))
+             for f, kib, h, m, s in _PROGRESS_STEP_RE.findall(raw)]
+    start, quiet, content = None, 0, 0.0
+    for i in range(len(lines) - 1, 0, -1):
+        (was_f, was_size, was_t), now = lines[i - 1], lines[i]
+        step = min(now[2] - was_t, (now[0] - was_f) / _SLOWEST_FRAME_RATE)
+        if step >= _BURST_STEP_SECONDS:
+            start, quiet, content = was_size, 0, content + step
+        elif start is not None:
+            quiet += 1
+            if quiet > _BURST_PAUSE_LINES:
+                return start if content > OPENING_BURST_ALLOWANCE_SECONDS else None
+    return None
 
 
 def placeholder_detail(content_seconds: float, wall_seconds: float) -> str:

@@ -3,6 +3,7 @@
 picture stops while its sound flows, and one that answers with the provider's offline clip.
 Each time the play moves to the other member, naming the check that moved it.
 """
+import time
 import unittest
 
 import app.output_feed as feed
@@ -96,6 +97,32 @@ class RelayLiveChecksScenario(CaptureCase):
                       60, lambda: f'the second channel to play: {play.to_dict()}')
         self.assertLess(play.clock.end, 300.0,
                         'the second channel started after the clip\'s ten minutes of timestamps')
+        self.assertTrue(play.live, play.to_dict())
+
+    def test_the_clip_given_to_a_reconnect_mid_play_never_reaches_the_tv(self):
+        """dev/docs/BUGS.md 2026-12-27: the feed drops well into a play, ffmpeg reconnects by
+        itself, and the provider answers that with the clip. Over the whole play it was a burst
+        of 1.2 times real time, so it was sent on, and the next channel after it."""
+        first, second, group = self._watch_group(reserve=1)
+        play = self._tune(group, 'capture-clip-mid-play-tv')
+        self.wait_for(lambda: play.state == feed.STATE_STREAMING, 40, 'the play to reach the TV')
+        playing = play.channel_id
+        other = second.id if playing == first.id else first.id
+        # Past the 30 s a channel's opening used to be judged for, and far enough in that the
+        # clip is under ten times the whole run's length.
+        started = time.monotonic()
+        self.wait_for(lambda: time.monotonic() - started > 75, 90, 'the play to be well under way')
+        self.assertEqual((play.channel_id, play.failovers), (playing, []))
+        reached = play.clock.end
+        self.sim.inject('placeholder', self.label(playing), clip_seconds=600.0,
+                        start=at(-1), end=at(900))
+        self.assertEqual(sum(self.sim.cut(self.username(p)) for p in ('cove-tv', 'reed-tv')), 1)
+        self.wait_for(lambda: play.failovers, 60, lambda: f'the play to leave the clip: {play.to_dict()}')
+        self.assertEqual(play.failovers[0][2], feed.REASON_PLACEHOLDER, play.failovers)
+        self.assertGreater(play.clip_bytes_kept_back, 14_000_000, 'part of the clip was sent')
+        self.wait_for(lambda: play.channel_id == other and play.state == feed.STATE_STREAMING,
+                      60, lambda: f'the other channel to play: {play.to_dict()}')
+        self.assertLess(play.clock.end, reached + 120.0, 'the clip\'s ten minutes are in the timeline')
         self.assertTrue(play.live, play.to_dict())
 
 

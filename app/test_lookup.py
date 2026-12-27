@@ -29,6 +29,38 @@ from .duplicate_streams import own_key
 ANY_JOB = object()
 
 
+#: What a health check that found sound and no video says on its own row.
+NO_PICTURE_DETAIL = 'No picture: this channel sent sound only'
+
+
+def no_picture(test) -> bool:
+    """Whether `test` (a ChannelTest or None) worked and measured sound with no video at all: a
+    radio channel, or a TV channel sending only its sound (dev/docs/BUGS.md 2026-12-27). Never
+    true of a check that failed, one with no ffprobe to ask, or no check: those say nothing about
+    a picture. Read from what was measured, so checks from before NO_PICTURE_DETAIL count."""
+    return (test is not None and test.status == TEST_STATUS_COMPLETED and not test.resolution
+            and not test.video_codec and bool(test.audio_codec))
+
+
+def no_picture_ids(channel_ids, latest=None) -> frozenset:
+    """The ones among a game's `channel_ids` to leave out because their latest check found no
+    picture, or none of them when no channel among them has one: then sound is all there is.
+    `latest` is latest_tests_by_channel() over them, read here when not handed in."""
+    ids = {c for c in channel_ids if c is not None}
+    latest = latest_tests_by_channel(ids) if latest is None else latest
+    without = frozenset(c for c in ids if no_picture(latest.get(c)))
+    return without if len(without) < len(ids) else frozenset()
+
+
+def no_picture_rows(channel_ids, latest) -> frozenset:
+    """no_picture_ids() with every other account's row of those streams, for a pick that may take
+    a copy. Two more queries, only when there is one."""
+    without = no_picture_ids(channel_ids, latest)
+    if not without:
+        return without
+    return without.union(*stream_rows(without).values())
+
+
 def _chunks(ids, size=900):
     return chunked(list(ids), size)
 

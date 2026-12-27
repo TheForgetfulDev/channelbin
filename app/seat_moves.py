@@ -14,7 +14,8 @@ recording is not governed by it at start: the group already chooses among the ch
 put in it. A rule's schedule-time move is, whatever its first choice is.
 
 The order is the health tiers below, then health score, with a channel a person set to be tried
-last (`channel_avoids.tried_last()`) after every other whatever its check said. A channel nobody has tested is tried
+last (`channel_avoids.tried_last()`) after every other whatever its check said, and one whose
+latest check found no picture never for a game while another has one. A channel nobody has tested is tried
 after one whose latest check passed and before one whose latest check failed: a recording on
 an unknown feed beats no recording at all. A channel on a failing streak is never taken.
 """
@@ -35,16 +36,20 @@ LEVEL_GLOBAL = 'global'
 TIER_PASSED = 0
 TIER_UNTESTED = 1
 TIER_FAILED = 2
+TIER_NO_PICTURE = 3    # its latest check worked and found sound with no video (test_lookup.no_picture())
 
 #: Where a channel stands among all of a game's channels, before anything else is compared
 #: (auto_rules._place_showings(), dev/changelog/2388). A health score alone moves nothing.
 PLACE_USUAL = 0     # its latest check passed, or it has not been checked
 PLACE_FAILED = 1    # its latest check failed
 PLACE_LAST = 2      # a person set it to be tried last
+PLACE_NO_PICTURE = 3    # its latest check found no picture; skipped while another channel has one
 
 
 def place_of(last: bool, tier: int) -> int:
     """The PLACE_* of a single channel: `last` is channel_avoids.tried_last(), `tier` its TIER_*."""
+    if tier == TIER_NO_PICTURE:
+        return PLACE_NO_PICTURE
     if last:
         return PLACE_LAST
     return PLACE_FAILED if tier == TIER_FAILED else PLACE_USUAL
@@ -54,6 +59,7 @@ TIER_WORDS = {
     TIER_PASSED: 'its latest health check passed',
     TIER_UNTESTED: 'it has not been health checked',
     TIER_FAILED: 'its latest health check failed, and no channel with a better one was free',
+    TIER_NO_PICTURE: 'its latest health check found no picture, and no channel with one was free',
 }
 
 
@@ -120,11 +126,12 @@ def health_tier(latest_test) -> int:
     latest_tests_by_channel) or None. A canceled test, and one still running (written FAILED
     until it ends, with no test_ended_at), say nothing about the feed yet, so they read as
     untested."""
+    from .test_lookup import no_picture
     if (latest_test is None or latest_test.status == TEST_STATUS_CANCELLED
             or latest_test.test_ended_at is None):
         return TIER_UNTESTED
     if latest_test.status == TEST_STATUS_COMPLETED:
-        return TIER_PASSED
+        return TIER_NO_PICTURE if no_picture(latest_test) else TIER_PASSED
     return TIER_FAILED
 
 
@@ -177,7 +184,7 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     has no connection right now may move to at start, best first. Every one is on an account
     with a recording seat free now, shares no login with the full account, carries no other
     live recording, is not hidden and is not on a failing streak, and for a game is not one "Use PPV, event and
-    team channels" leaves out. Advisory, like every seat
+    team channels" leaves out nor one whose latest check found no picture. Advisory, like every seat
     read outside connection_limits' lock: the caller still has to take the seat."""
     from . import connection_limits as connlim
     from .account_links import login_siblings
@@ -186,15 +193,21 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
     from .event_channels import is_event_category, used_for_sports
     from .sports_match import recording_event
+    from .test_lookup import no_picture_ids
     ids = same_program_channel_ids(rec)
     if not ids:
         return []
     near = {full_account_id} | set(login_siblings([full_account_id]).get(full_account_id, {}))
     channels = [ch for ch in Channel.query.filter(Channel.id.in_(ids)).all()
                 if ch.account_id not in near and not ch.hidden]
-    if channels and not used_for_sports(cfg) and recording_event(rec) is not None:
+    game = bool(channels) and recording_event(rec) is not None
+    if game and not used_for_sports(cfg):
         # A game is never moved to a channel games are not taken from.
         channels = [ch for ch in channels if not is_event_category(ch.category_name)]
+    if game:
+        # Nor to one that sends sound and no picture, unless its own is one.
+        without = no_picture_ids([ch.id for ch in channels] + [rec.channel_id])
+        channels = [ch for ch in channels if ch.id not in without]
     streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
                                                 DEFAULT_FAILING_STREAK_THRESHOLD)
     channels = [ch for ch in channels if not is_streaking(ch, streak)]

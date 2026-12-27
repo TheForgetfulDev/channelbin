@@ -106,6 +106,69 @@ class ClassifierTests(unittest.TestCase):
         self.assertFalse(classify_placeholder_segment(600.0, 5.0, 0, True, 0))
 
 
+class CaptureArrivalTests(unittest.TestCase):
+    """dev/docs/BUGS.md 2026-12-27: whether a segment is ending in the clip, from the watchdog's
+    looks at ffmpeg's progress every few seconds."""
+
+    def looks(self, *steps):
+        """(suspect at the end, the arrival) over `steps`: (seconds since the last look, seconds of
+        content, frames, bytes) each on top of an hour of the channel at real time."""
+        from app.proc_utils import CaptureArrival
+        arrival, now, position, frames, size = CaptureArrival(10), 1000.0, 0.0, 0, 0
+        for wall, content, count, grew in ((5, 5, 150, 188_000),) * 720 + steps:
+            now, position, frames, size = now + wall, position + content, frames + count, size + grew
+            suspect = arrival.update(position, frames, size, now=now)
+        return suspect, arrival
+
+    def test_the_clip_an_hour_in_is_seen_and_where_it_began(self):
+        suspect, arrival = self.looks((5, 580, 17400, 14_000_000), (2, 20, 600, 472_616))
+        self.assertTrue(suspect)
+        self.assertEqual(arrival.meter.before, 720 * 188_000)
+        self.assertAlmostEqual(arrival.meter.content, 600, delta=1)
+
+    def test_what_a_live_channel_does_is_not_the_clip(self):
+        for name, step in (('a late look', (120, 120, 3600, 4_512_000)),
+                           ('a jump of its clock', (5, 26 * 3600, 150, 188_000)),
+                           ('a reconnect\'s buffer', (5, 30, 900, 1_128_000)),
+                           ('sound alone', (5, 600, 0, 188_000))):
+            with self.subTest(name):
+                self.assertFalse(self.looks(step)[0])
+
+    def spool(self, *steps):
+        """A stderr spool of ffmpeg 7.1's progress lines: 60 s of a channel at real time, then
+        `steps` of (seconds of program, frames, KiB) every half second."""
+        fd, path = tempfile.mkstemp()
+        self.addCleanup(os.unlink, path)
+        frames = kib = at = 0
+        with os.fdopen(fd, 'w') as fh:
+            for seconds, count, grew in ((0.5, 15, 500),) * 120 + steps:
+                at, frames, kib = at + seconds, frames + count, kib + grew
+                fh.write(f'frame={frames:5d} fps= 30 q=-1.0 size={kib:8d}KiB time={int(at // 3600):02d}:'
+                         f'{int(at % 3600 // 60):02d}:{at % 60:05.2f} bitrate= 900.0kbits/s speed=   1x    \r')
+        return path
+
+    def test_where_the_clip_began_is_read_from_ffmpegs_own_lines(self):
+        """A clip that began just before a look left 46 to 56 s of black ahead of the look's mark."""
+        from app.proc_utils import last_burst_start
+        channel = 120 * 500 * 1024
+        clip = ((40.0, 1200, 960),) + ((50.0, 1500, 1200),) * 11 + ((10.0, 300, 240),)
+        self.assertEqual(last_burst_start(self.spool(*clip)), channel)
+        paused = ((0.0, 0, 0),) * 3
+        self.assertEqual(last_burst_start(self.spool(*paused, *clip[:5], *paused, *clip[5:], *paused)), channel)
+        for name, steps in (('a live channel', ()), ('a reconnect\'s buffer', ((25.0, 750, 9000),)),
+                            ('a jump of its clock', ((7200.0, 15, 500),)),
+                            ('sound alone', ((50.0, 0, 100),) * 12)):
+            with self.subTest(name):
+                self.assertIsNone(last_burst_start(self.spool(*steps)))
+        self.assertIsNone(last_burst_start('/nowhere'))
+
+    def test_a_look_that_reads_nothing_is_a_gap(self):
+        from app.proc_utils import CaptureArrival
+        arrival = CaptureArrival(10)
+        self.assertFalse(arrival.update(None, None, 0, now=1.0))
+        self.assertFalse(CaptureArrival(0).update(600.0, 18000, 14_472_616, now=1.0))
+
+
 class _PlaceholderDbCase(unittest.TestCase):
     """One recording whose segment rows can be shaped per test."""
 
@@ -458,6 +521,59 @@ class WatchdogDiscardTests(unittest.TestCase):
             recording_id=self.rid, event_type=SEGMENT_DISCARDED).one()
         self.assertIn('placeholder', evt.detail.lower())
         self.assertIn('real time', evt.detail)
+
+    def _ends_in_the_clip(self, seconds=400.0, before=188 * 1000):
+        """The watchdog's look at the file's arrival, as a clip that began `before` bytes in
+        leaves it."""
+        def update(arrival, position, frames, size, now=None):
+            arrival.meter.content, arrival.meter.since = seconds, time.monotonic() - 5
+            arrival.meter.before = before
+            arrival.suspect = True
+            return True
+        return mock.patch('app.proc_utils.CaptureArrival.update', update)
+
+    def _cuts(self):
+        return [e for e in RecordingEvent.query.filter_by(recording_id=self.rid, event_type='DIAGNOSTICS')
+                if 'offline_clip_cut' in (e.extra_data or '')]
+
+    def test_a_clip_on_the_end_of_a_segment_is_cut_off_and_said(self):
+        """dev/docs/BUGS.md 2026-12-27: ffmpeg's own reconnect was handed the clip two hours in."""
+        size = os.path.getsize(self.seg_path)
+        with self._ends_in_the_clip(before=188 * 1000 + 40), \
+             mock.patch.object(WatchdogThread, '_classify_placeholder', return_value=None):
+            seg = self._run()
+        self.assertIsNone(seg.excluded_reason, 'the channel ahead of the clip was thrown away')
+        self.assertEqual((os.path.getsize(self.seg_path), seg.bytes_recorded), (188 * 1000, 188 * 1000))
+        self.assertGreater(size, 188 * 1000)
+        (said,) = self._cuts()
+        self.assertIn("ended with the provider's offline clip", said.detail)
+
+    def test_the_cut_is_where_ffmpegs_lines_say_the_clip_began(self):
+        """Its spool is deleted before the segment is judged, so it is read at the exit."""
+        def began(path):
+            self.assertTrue(path and os.path.exists(path), 'the spool was already gone')
+            return 188 * 500
+        with self._ends_in_the_clip(before=188 * 1000), mock.patch('app.watchdog.last_burst_start', began), \
+             mock.patch.object(WatchdogThread, '_classify_placeholder', return_value=None):
+            self._run()
+        self.assertEqual(os.path.getsize(self.seg_path), 188 * 500)
+
+    def test_a_file_that_cannot_be_cut_is_kept_whole(self):
+        size = os.path.getsize(self.seg_path)
+        with self._ends_in_the_clip(), mock.patch('app.watchdog.os.truncate', side_effect=OSError('read-only')), \
+             mock.patch.object(WatchdogThread, '_classify_placeholder', return_value=None), \
+             self.assertLogs('app.watchdog', 'WARNING') as logs:
+            seg = self._run()
+        self.assertEqual((os.path.getsize(self.seg_path), seg.bytes_recorded), (size, size))
+        self.assertEqual(self._cuts(), [])
+        self.assertTrue(any('could not be cut off its file' in line for line in logs.output))
+
+    def test_a_channel_that_ends_by_itself_is_not_cut(self):
+        size = os.path.getsize(self.seg_path)
+        with mock.patch.object(WatchdogThread, '_classify_placeholder', return_value=None):
+            self._run()
+        self.assertEqual(os.path.getsize(self.seg_path), size)
+        self.assertEqual(self._cuts(), [])
 
     def test_a_disabled_detector_keeps_the_segment(self):
         seg = self._run(ratio=0)
