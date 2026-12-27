@@ -271,11 +271,12 @@ class OwnerTests(_MessageCase):
 
 class MigrationTests(PlayerCase):
     def test_step_208_makes_the_models_tables_and_runs_twice(self):
-        from app.migrations import _m208_player_messages
+        from app.migrations import _m208_player_messages, _m220_restart_notice
         conn = sqlite3.connect(':memory:')
         self.addCleanup(conn.close)
         for _ in range(2):
             _m208_player_messages(conn, conn.cursor())
+            _m220_restart_notice(conn, conn.cursor())
         for model in (PlayerMessage, PlayerMessageTv):
             table = model.__tablename__
             info = conn.execute(f'PRAGMA table_info({table})').fetchall()

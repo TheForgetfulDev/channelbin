@@ -5299,6 +5299,9 @@ class PlayerMessage(db.Model):
     text       = db.Column(db.Text, nullable=False)
     sent_at    = db.Column(db.DateTime, nullable=False)
     expires_at = db.Column(db.DateTime)
+    # ChannelBin's own word that it is about to restart, deleted by the start that follows
+    # (player_messages.clear_restart_notices(), dev/changelog/2398).
+    restart_notice = db.Column(db.Boolean, nullable=False, default=False, server_default='0')
 
 
 class PlayerMessageTv(db.Model):

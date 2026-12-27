@@ -6,12 +6,13 @@ import re
 import signal
 import subprocess
 import threading
-import uuid
+import time
 import yaml
 from datetime import datetime, timedelta
 from io import BytesIO
 
 from ruamel.yaml.error import YAMLError as RoundTripYAMLError
+from sqlalchemy.exc import SQLAlchemyError
 from flask import (Blueprint, render_template, request, redirect, url_for, flash,
                    jsonify, send_file, current_app, session)
 
@@ -43,7 +44,7 @@ from ..alerts import (ALERT_TYPES, HIDDEN_FROM_NOTIFY, RETIRED_ALERT_TYPES, SEVE
 from ..notifications import (SERVICE_LABELS, SERVICE_URL_HINTS, dismiss_placeholder_url_alert,
                              dismiss_send_failure_alert)
 from ..tz_utils import get_display_tz, format_local, to_local, to_naive_utc, parse_hhmm
-from ..version import __version__
+from ..version import INSTANCE_ID, __version__
 
 settings_bp = Blueprint('settings', __name__)
 log = logging.getLogger(__name__)
@@ -1003,16 +1004,16 @@ def api_settings_reveal():
     return jsonify({'success': True, 'value': value if isinstance(value, str) else ''})
 
 
-# Minted once per process, at import. The restart-wait modal holds the value the POST
+# Minted once per process (app/version.py). The restart-wait modal holds the value the POST
 # below answered with and reloads when a heartbeat reports a different one - proof the
 # process was replaced, rather than an inference from catching a failed poll, which a
 # container restart faster than one poll interval never produced (dev/changelog/1022).
-_INSTANCE_ID = uuid.uuid4().hex
+_INSTANCE_ID = INSTANCE_ID
 
 
 @settings_bp.route('/api/settings/restart-status')
 def api_restart_status():
-    return jsonify({'restart_needed': is_restart_needed(), 'instance_id': _INSTANCE_ID})
+    return jsonify({'restart_needed': is_restart_needed(), 'instance_id': _INSTANCE_ID, 'held': _restart_held})
 
 
 # What each blocking status means to a human deciding whether to restart anyway.
@@ -1056,17 +1057,31 @@ def _restart_parked_rows(parked=None):
     } for r in parked]
 
 
+#: How long people at a TV have to read that ChannelBin is about to restart (dev/changelog/2398).
+RESTART_NOTICE_SECONDS = 10
+_restart_lock = threading.Lock()
+_restart_at = None      # when the restart already asked for happens, on time.monotonic()
+_restart_held = []      # what began while the last one waited, and stopped it
+
+
 def _restart_viewer_rows():
     """Everyone a restart would cut off: IPTV output and ChannelBin TV plays, and what is
     playing in a browser tab. A play sent straight to the provider (redirect mode) is not
-    here - it does not run through ChannelBin, so a restart leaves it playing."""
-    from .. import output_feed, preview
+    here - it does not run through ChannelBin, so a restart leaves it playing. A TV whose app
+    plays on by itself afterwards still counts, and its row says so."""
+    from .. import output_feed, player_messages, preview
+    from ..database import PlayerDevice
+    sessions = [s for s in output_feed.live_sessions() if not s.preview]
+    on_tvs = {s.device_id for s in sessions if s.device_id is not None}
+    back = {i for i, version in PlayerDevice.query.with_entities(PlayerDevice.id, PlayerDevice.app_version)
+            .filter(PlayerDevice.id.in_(on_tvs)) if player_messages.comes_back(version)} if on_tvs else set()
     # A browser preview of an output channel is a play of its own; its tab is named below.
     rows = [{
         'id': None, 'kind': 'viewer', 'name': s.channel_name or s.label, 'status': 'WATCHING',
         'label': f'Someone is watching {s.channel_name or s.label}'
-                 + (f' on the login "{s.feed_login}"' if s.feed_login else ''),
-    } for s in output_feed.live_sessions() if not s.preview]
+                 + (f' on the login "{s.feed_login}"' if s.feed_login else '')
+                 + ('; that TV plays it again by itself afterwards' if s.device_id in back else ''),
+    } for s in sessions]
     tab = preview.live_session()
     if tab is not None:
         rows.append({'id': None, 'kind': 'viewer', 'name': tab.channel_name, 'status': 'WATCHING',
@@ -1223,6 +1238,65 @@ def api_restart_now():
             'parked': _restart_parked_rows(parked),
         }), 409
 
+    starts_in, tvs = _announce_and_restart(force)
+    return jsonify({'success': True, 'forced': bool(rows), 'instance_id': _INSTANCE_ID,
+                    'starts_in': starts_in, 'tvs_told': tvs})
+
+
+def _announce_and_restart(force):
+    """Tell the TVs that are on, and restart once they have had time to read it: at once with
+    none on. (seconds until it happens, how many TVs were told). A second press while one is
+    waiting starts no second restart."""
+    global _restart_at, _restart_held
+    from .. import player_api, player_messages
+    with _restart_lock:
+        now = time.monotonic()
+        if _restart_at is not None and now < _restart_at:
+            return math.ceil(_restart_at - now), 0
+        _restart_held = []
+        try:
+            told = player_messages.send_restart_notice(player_api.tvs_on_now())
+        except SQLAlchemyError as exc:
+            # A notice that cannot be written must not stop the restart someone asked for.
+            db.session.rollback()
+            log.warning('Restarting without telling the TVs first: %s', exc)
+            told = []
+        if told:
+            player_api.messages_changed(told)
+            _restart_at = now + RESTART_NOTICE_SECONDS
+            timer = threading.Timer(RESTART_NOTICE_SECONDS, _restart_after_notice,
+                                    args=(current_app._get_current_object(), force))
+            timer.daemon = True
+            timer.start()
+            return RESTART_NOTICE_SECONDS, len(told)
+    _restart_now()
+    return 0, 0
+
+
+def _restart_after_notice(app, force):
+    """The TVs have had their seconds. Someone may have begun to watch or record in them, and
+    a restart nobody forced is not for them either: it is called off, and the waiting dialog
+    says why (`held` in restart-status)."""
+    global _restart_at, _restart_held
+    if not force:
+        from .. import player_api, player_messages
+        with app.app_context():
+            try:
+                rows = _restart_blocking_rows(_restart_recordings()[0])
+                if rows:
+                    player_api.messages_changed(player_messages.clear_restart_notices())
+            except SQLAlchemyError as exc:
+                log.warning('Restarting without looking again at what is running: %s', exc)
+                rows = []
+        if rows:
+            with _restart_lock:
+                _restart_at, _restart_held = None, [r['label'] for r in rows]
+            log.info('The restart was called off: %s', '; '.join(_restart_held))
+            return
+    _restart_now()
+
+
+def _restart_now():
     if os.environ.get('CHANNELBIN_DOCKER'):
         # Inside the container, docker/entrypoint.sh execs straight into this process -
         # it IS tini's monitored child, not a detached background service. Shelling out
@@ -1232,10 +1306,9 @@ def api_restart_now():
         # it back - the same SIGTERM path run.py's handler already uses when restart.sh
         # sends it outside a container.
         _schedule_self_restart()
-        return jsonify({'success': True, 'forced': bool(rows), 'instance_id': _INSTANCE_ID})
-
-    # This route is the enforcement point, so the script is always invoked with --force:
-    # its own busy guard would otherwise refuse a restart already approved here, and the
+        return
+    # api_restart_now is the enforcement point, so the script is always invoked with --force:
+    # its own busy guard would otherwise refuse a restart already approved there, and the
     # refusal would be invisible (Popen output goes to DEVNULL and the exit code is never
     # collected - the UI would report a restart that never happened).
     base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
@@ -1245,7 +1318,6 @@ def api_restart_now():
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
-    return jsonify({'success': True, 'forced': bool(rows), 'instance_id': _INSTANCE_ID})
 
 
 def _schedule_self_restart():
@@ -1253,6 +1325,18 @@ def _schedule_self_restart():
     time to reach the client first. run.py's own handler kills live captures/conversions
     before the process exits."""
     threading.Timer(0.5, os.kill, args=(os.getpid(), signal.SIGTERM)).start()
+
+
+@settings_bp.route('/api/settings/restart-notice', methods=['POST', 'DELETE'])
+def api_restart_notice():
+    """For whatever restarts ChannelBin from outside it, an image update above all: tell the TVs
+    that are on (POST), or take it back when the restart is not happening (DELETE). Restarts
+    nothing."""
+    from .. import player_api, player_messages
+    told = (player_messages.send_restart_notice(player_api.tvs_on_now()) if request.method == 'POST'
+            else player_messages.clear_restart_notices())
+    player_api.messages_changed(told)
+    return jsonify({'success': True, 'tvs': len(told)})
 
 
 # ---------------------------------------------------------------------------

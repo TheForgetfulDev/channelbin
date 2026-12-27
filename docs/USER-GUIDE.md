@@ -593,7 +593,9 @@ right:
   post it anywhere public: a recording name or a program title can still say more than you
   meant.
 - **Service control**: restart ChannelBin. It asks first when that would interrupt a recording or
-  other work, cut off someone watching, or make a recording about to start late.
+  other work, cut off someone watching, or make a recording about to start late. Anyone with
+  ChannelBin TV open is told 10 seconds before. From version 0.20.0 of the app, what they were
+  watching comes back by itself. If someone starts watching in those 10 seconds, it asks again.
 
 **Jobs** lists everything ChannelBin runs on a schedule (syncs, health checks, recordings, clean-up
 tasks) with when each runs next, and lets you run one now or skip its next run. Health checks

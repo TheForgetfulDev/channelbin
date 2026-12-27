@@ -31,7 +31,7 @@ const RESTART = '/api/settings/restart';
    what restart-parked answers: a list of rows, or null for a failed lookup. */
 function boot({
   page = 'page.html', beats = ['old'], restartAnswer = { success: true, instance_id: 'old' },
-  restartStatus = 200, parked = [],
+  restartStatus = 200, parked = [], held = [],
 } = {}) {
   const errors = [];
   let reloads = 0;
@@ -61,7 +61,7 @@ function boot({
       beat += 1;
       heartbeats.push(id);
       if (id === null) return Promise.reject(new TypeError('Failed to fetch'));
-      return respond({ restart_needed: false, instance_id: id });
+      return respond({ restart_needed: false, instance_id: id, held });
     }
     if (href.includes(RESTART_PARKED)) {
       if (parked === null) return Promise.reject(new TypeError('Failed to fetch'));
@@ -137,6 +137,25 @@ await record('fast', async () => {
   await c.restart();
   await c.wait(200);
   return { errors: c.errors, reloads: c.reloads(), status: c.statusText(), heartbeats: c.heartbeats };
+});
+
+/* TVs were told first: the dialog counts down to the restart, then waits as it always does. */
+await record('told', async () => {
+  const c = boot({ beats: ['old'], restartAnswer: { success: true, instance_id: 'old', starts_in: 10, tvs_told: 2 } });
+  await c.restart();
+  await c.wait(20);
+  const before = c.statusText();
+  c.advanceClock(11000);
+  await c.wait(60);
+  return { errors: c.errors, reloads: c.reloads(), before, after: c.statusText() };
+});
+
+/* Someone began to watch meanwhile: it was called off, and the dialog says over what. */
+await record('held', async () => {
+  const c = boot({ beats: ['old'], held: ['Someone is watching <b>News</b>'], restartAnswer: { success: true, instance_id: 'old', starts_in: 10, tvs_told: 1 } });
+  await c.restart();
+  await c.wait(40);
+  return { errors: c.errors, reloads: c.reloads(), text: c.confirmText(), waiting: c.statusText(), button: c.$('#btn-restart-now').disabled };
 });
 
 /* The old process keeps answering: nothing reloads, and the timer still counts. */

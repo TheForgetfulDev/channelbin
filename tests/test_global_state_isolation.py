@@ -94,6 +94,7 @@ RESET = {
     'app/preview.py': {'_sessions'},
     'app/probe.py': {'_missing_reported'},
     'app/readiness.py': {'_ondemand', '_nav_cache'},
+    'app/routes/settings.py': {'_restart_at', '_restart_held'},
     'app/routes/system.py': {'_last_stats'},
     'app/routes/sports.py': {'_checked_leagues', '_checked_teams'},
     'app/sports_screen.py': {'_making', '_procs'},

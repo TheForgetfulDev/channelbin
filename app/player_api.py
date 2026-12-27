@@ -53,7 +53,7 @@ API_VERSION = 1
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
                 'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort', 'game_rows',
-                'settings')
+                'settings', 'instance')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6

@@ -6760,6 +6760,14 @@ def _m209_guide_resolve_asks(conn, cur):
     conn.commit()
 
 
+def _m220_restart_notice(conn, cur):
+    """player_messages.restart_notice: which messages are ChannelBin's own word that it is about to
+    restart (app/player_messages.py, dev/changelog/2398). None of the ones there are."""
+    if not _has_column(cur, 'player_messages', 'restart_notice'):
+        cur.execute('ALTER TABLE player_messages ADD COLUMN restart_notice BOOLEAN NOT NULL DEFAULT 0')
+    conn.commit()
+
+
 def _m208_player_messages(conn, cur):
     """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
     read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
@@ -7828,6 +7836,8 @@ SCHEMA_MIGRATIONS = [
      _m218_shared_time),
     (219, 'output_feed_play_stretches.rode_recording_id: a stretch of a play read from a recording\'s file',
      _m219_stretch_rode_recording),
+    (220, 'player_messages.restart_notice: the notice a restart sends the TVs, which the next start '
+          'takes down', _m220_restart_notice),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

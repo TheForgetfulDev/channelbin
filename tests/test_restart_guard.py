@@ -702,10 +702,10 @@ class RestartInstanceIdTests(unittest.TestCase):
     def test_the_id_is_minted_per_process_not_per_request(self):
         """A fresh import - what a new process does - mints a different id."""
         import app.routes.settings as settings_mod
-        spec = importlib.util.find_spec('app.routes.settings')
+        spec = importlib.util.find_spec('app.version')
         fresh = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fresh)
-        self.assertNotEqual(fresh._INSTANCE_ID, settings_mod._INSTANCE_ID)
+        self.assertNotEqual(fresh.INSTANCE_ID, settings_mod._INSTANCE_ID)
 
 
 class OrphanedChannelTestReconcileTests(unittest.TestCase):
