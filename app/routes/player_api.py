@@ -46,7 +46,7 @@ from .. import player_games, player_messages, player_recordings, player_settings
 from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
-from ..version import __version__
+from ..version import INSTANCE_ID, __version__
 from .output_feed import wrong_login, logo_response, sports_logo_response
 
 log = logging.getLogger(__name__)
@@ -172,6 +172,8 @@ def hello():
            'capabilities': list(player_api.CAPABILITIES), 'paired': g.device is not None}
     if g.device is not None:
         out['version'] = __version__
+        # Another one after a restart: how a TV tells ChannelBin being back from it not having gone yet.
+        out['instance'] = INSTANCE_ID
         out['device'] = _device_view(g.device)
         out['may'] = player_recordings.capabilities_of(g.device.login)
         if request.method == 'POST':

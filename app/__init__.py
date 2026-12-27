@@ -399,6 +399,8 @@ def create_app(config_overrides=None, start_scheduler=True):
         _move_main_output_login()
         from . import output_feed
         output_feed.recover_shutdown_plays(app)
+        from . import player_messages
+        player_messages.clear_restart_notices()
         if tags_table_is_new:
             _seed_default_tags()
         if fresh:

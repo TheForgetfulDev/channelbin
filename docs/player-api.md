@@ -25,7 +25,7 @@ No token, a wrong token and a login turned off all answer the same `401 {"error"
 
 | Request | Answer |
 |---|---|
-| `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `device: {id, name}` and `may: {"record", "recordings"}`, what its login lets a TV do with recordings |
+| `GET /hello` (open) | `{"name": "ChannelBin", "api": 1, "capabilities": [...], "paired": false}`. With a valid token: `paired: true`, `version`, `instance`, `device: {id, name}` and `may: {"record", "recordings"}`, what its login lets a TV do with recordings |
 | `POST /hello`, body `{"decoders": {"video": ["h264", "hevc"], "audio": ["aac", "ac3"]}}` | The same answer, and ChannelBin keeps what this TV can decode (ffprobe's codec names). Send it at every start. A recording is judged against it when the TV asks to play one; a TV that never said is judged as a browser is |
 | `POST /pair` (open), body `{"app_version": "0.1.0"}` | `{"code": "K7QM2X", "poll": "<secret>", "expires_in": 600, "pair_path": "/iptv-output?pair=K7QM2X"}` |
 | `POST /pair/poll` (open), body `{"code", "poll"}` | `{"status": "waiting"}`, or once a person has typed the code `{"status": "paired", "token": "...", "device": {id, name}}`. `404` when the code ran out or was already collected |
@@ -189,6 +189,17 @@ Whoever runs ChannelBin can write a message to the people watching ("Restarting 
 | `POST /messages/<id>/read` | Someone pressed OK. Answers the messages left, or `404` when it was deleted meanwhile: take it down either way |
 
 Show each until a person answers it, over whatever is on screen, and take down one that is no longer in the list. `text` may hold line breaks. Each TV answers for itself: a message read on one TV of a login is still shown on its others. Send `read` only for a press, never for having drawn it.
+
+## When ChannelBin restarts
+
+A restart ends every play. The app is what brings it back: ChannelBin remembers no play across one.
+
+- **Before it.** With warning, each TV that is on is sent a message saying so, in `GET /messages` like any other. ChannelBin deletes it as it starts again, so ask for `/messages` when it is back and the notice goes by itself.
+- **As it stops.** A play may end with `reason: "shutdown"`. The event can be missed, and a crash sends none: a stream that ends or fails with `GET /plays/<play>` unanswered, or answered `404` for a play that had been on screen, means the same.
+- **Until it is back.** Ask `GET /hello` every 2 seconds or so. `instance` is another text each time ChannelBin starts, so after a `shutdown` wait for one that is not the one you knew: the old one goes on answering for a moment. `instance` in `capabilities` says a server has it.
+- **Then** start the channel again with a new `play` id and `idle`. Do not ask for the old `play` id again: the new ChannelBin would start it as a new play.
+
+Do not start it if the viewer has left the channel meanwhile, and stop trying after a while.
 
 ## Settings
 

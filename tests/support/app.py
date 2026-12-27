@@ -475,6 +475,10 @@ def reset_module_globals():
     # stamp are keyed on ids the next module's rows reuse.
     import app.player_api as player_api
     player_api.reset_for_tests()
+    # A restart one module left counting down would answer the next one's restart request.
+    import app.routes.settings as settings_routes
+    settings_routes._restart_at = None
+    settings_routes._restart_held = []
     # The recordings list's own change count is one module's, not the next one's.
     import app.player_recordings as player_recordings
     player_recordings._changes = 0

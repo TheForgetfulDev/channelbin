@@ -9,6 +9,9 @@ later is not sent it.
 
 A TV is told only that something changed (the event stream's `messages-changed`); what it is to
 show is always unread(), so a message survives a dropped connection and a restart.
+
+One kind is ChannelBin's own: the notice that it is about to restart (send_restart_notice(),
+dev/changelog/2398). The start that follows deletes it, so it goes off every TV by itself.
 """
 import logging
 import re
@@ -35,6 +38,14 @@ KEEPS = {
 
 #: The first version of the app that shows a message.
 FIRST_APP = (0, 12)
+#: The first that opens what it was playing again by itself once ChannelBin is back.
+COMES_BACK_APP = (0, 20)
+
+RESTART_COMES_BACK = 'ChannelBin is about to restart. What you are watching will come back by itself.'
+RESTART_STOPS = ('ChannelBin is about to restart. What you are watching will stop for a moment. '
+                 'Play it again once ChannelBin is back.')
+#: How long a restart notice stays up when no restart follows. An image update downloads first.
+RESTART_NOTICE_LASTS = timedelta(minutes=30)
 
 
 class MessageRefused(Exception):
@@ -43,11 +54,24 @@ class MessageRefused(Exception):
         self.message, self.status = message, status
 
 
-def app_too_old(version: Optional[str]) -> bool:
-    """Whether a TV's app, as it names its version ('0.11.0', '0.12.0-dev'), is from before
-    messages. One that names no version it can be read from is taken as new enough."""
+def _app_number(version: Optional[str]) -> Optional[tuple]:
+    """(0, 12) for an app that names its version '0.12.0' or '0.12.0-dev', None for one that
+    names none it can be read from."""
     found = re.match(r'(\d{1,6})\.(\d{1,6})', version or '')
-    return found is not None and (int(found[1]), int(found[2])) < FIRST_APP
+    return (int(found[1]), int(found[2])) if found is not None else None
+
+
+def app_too_old(version: Optional[str]) -> bool:
+    """Whether a TV's app is from before messages. One with no version is taken as new enough."""
+    number = _app_number(version)
+    return number is not None and number < FIRST_APP
+
+
+def comes_back(version: Optional[str]) -> bool:
+    """Whether a TV's app plays on by itself after a restart. One with no version is not
+    promised to."""
+    number = _app_number(version)
+    return number is not None and number >= COMES_BACK_APP
 
 
 def clean_text(text) -> str:
@@ -109,6 +133,67 @@ def send(text, login_ids, keep, on_now) -> dict:
     sent = _send_and_commit()
     log.info('Player API: message %d sent to %s', sent['id'], counted(len(sent['device_ids']), 'TV'))
     return sent
+
+
+def send_restart_notice(on_now) -> list:
+    """Tell the TVs that are on (`on_now`, player_api.tvs_on_now()) that ChannelBin is about to
+    restart, each in the words true of its app, in place of any notice still up. Returns the ids
+    of the TVs told; none is an answer, not a refusal."""
+    from . import db
+    from .database import OutputFeedLogin, PlayerDevice, PlayerMessage, PlayerMessageTv
+
+    @retry_on_locked()
+    def _send_and_commit():
+        _delete_restart_notices()
+        tvs = (PlayerDevice.query.join(OutputFeedLogin, OutputFeedLogin.id == PlayerDevice.login_id)
+               .filter(OutputFeedLogin.enabled.is_(True), PlayerDevice.id.in_(list(on_now))).all())
+        tvs = [tv for tv in tvs if not app_too_old(tv.app_version)]
+        now = datetime.utcnow()
+        for text, back in ((RESTART_COMES_BACK, True), (RESTART_STOPS, False)):
+            ids = [tv.id for tv in tvs if comes_back(tv.app_version) == back]
+            if not ids:
+                continue
+            row = PlayerMessage(text=text, sent_at=now, expires_at=now + RESTART_NOTICE_LASTS,
+                                restart_notice=True)
+            db.session.add(row)
+            db.session.flush()
+            db.session.add_all([PlayerMessageTv(message_id=row.id, device_id=i) for i in ids])
+        told = [tv.id for tv in tvs]
+        db.session.commit()
+        return told
+
+    told = _send_and_commit()
+    if told:
+        log.info('Player API: told %s that ChannelBin is about to restart', counted(len(told), 'TV'))
+    return told
+
+
+def _delete_restart_notices() -> list:
+    """In the caller's transaction (no commit here). The ids of the TVs one was sent to."""
+    from . import db
+    from .database import PlayerMessage, PlayerMessageTv
+    ids = [i for (i,) in db.session.query(PlayerMessage.id).filter(PlayerMessage.restart_notice.is_(True))]
+    if not ids:
+        return []
+    sent_to = [i for (i,) in db.session.query(PlayerMessageTv.device_id)
+               .filter(PlayerMessageTv.message_id.in_(ids)).distinct()]
+    PlayerMessageTv.query.filter(PlayerMessageTv.message_id.in_(ids)).delete(synchronize_session=False)
+    PlayerMessage.query.filter(PlayerMessage.id.in_(ids)).delete(synchronize_session=False)
+    return sent_to
+
+
+def clear_restart_notices() -> list:
+    """Take the restart notice off every TV: ChannelBin has started, or is not restarting after
+    all. Returns the ids of the TVs it was sent to."""
+    from . import db
+
+    @retry_on_locked()
+    def _clear_and_commit():
+        sent_to = _delete_restart_notices()
+        db.session.commit()
+        return sent_to
+
+    return _clear_and_commit()
 
 
 def _unread_query(device_id: int, now: datetime):

@@ -23,7 +23,7 @@
   const RESTART_POLL_MS = 1500;
   const RESTART_SLOW_AFTER_MS = 45000;
 
-  const showRestartWaitModal = (oldInstanceId) => {
+  const showRestartWaitModal = (oldInstanceId, startsIn, tvsTold, onHeld) => {
     const body = document.createElement('div');
     body.className = 'restart-wait';
     body.innerHTML = '<div class="spinner mnt-spinner"></div>' +
@@ -39,8 +39,10 @@
     let slowWarned = false;
     let stopped = false;
 
-    const waitingText = () =>
-      `Waiting for the service to come back online... (${Math.round((Date.now() - startedAt) / 1000)}s)`;
+    // The TVs were told first, and are given a few seconds to read it.
+    const waitingText = () => (Date.now() - startedAt < (startsIn || 0) * 1000 ?
+      `${tvsTold ? `Told ${tvsTold} TV${tvsTold === 1 ? '' : 's'}. ` : ''}Restarting in ${Math.ceil(startsIn - (Date.now() - startedAt) / 1000)}s` :
+      `Waiting for the service to come back online... (${Math.round((Date.now() - startedAt) / 1000)}s)`);
 
     const addReloadButton = () => {
       const warn = document.createElement('div');
@@ -68,6 +70,13 @@
       jsonFetch('/api/settings/restart-status')
         .then((data) => {
           if (stopped) return;
+          if (startsIn && onHeld && data && data.held && data.held.length) {
+            stopped = true;
+            modal.remove();
+            syncScrollLock();
+            onHeld(data.held);
+            return;
+          }
           if (isBack(data)) {
             stopped = true;
             statusEl.textContent = 'Back online - reloading...';
@@ -107,6 +116,15 @@
        <ul class="blocking-list">${parked.map((r) => `<li>${escHtml(r.label)}</li>`).join('')}</ul>`
     : '');
 
+  // Someone began to watch or record in the seconds the TVs were given.
+  const showHeld = (held) => buildModal({
+    title: 'ChannelBin was not restarted',
+    body: `<p>This began while the TVs were being told:</p>
+           <ul class="blocking-list">${held.map((h) => `<li>${escHtml(h)}</li>`).join('')}</ul>
+           <p>Press Restart again to choose whether to restart anyway.</p>`,
+    footer: [{ label: 'Close', class: 'btn' }],
+  });
+
   const doRestart = (btn, label, force) => {
     btn.disabled = true;
     btn.textContent = 'Restarting...';
@@ -118,7 +136,8 @@
       method: 'POST',
       body: JSON.stringify({ force }),
     })
-      .then((data) => showRestartWaitModal(data && data.instance_id))
+      .then((data) => showRestartWaitModal(data && data.instance_id, data && data.starts_in, data && data.tvs_told,
+        (held) => { resetBtn(); showHeld(held); }))
       .catch((e) => {
         const blocking = e.data && e.data.blocking;
         if (e.status === 409 && blocking && blocking.length && !force) {
@@ -136,7 +155,8 @@
                    rebuild has to start over, and search runs slower until it finishes; a health
                    check or channel test loses the channels it has not reached; an account sync
                    fetches its playlist and guide data again from the start; a recording about to
-                   start may start late; anyone watching is cut off.</p>
+                   start may start late; anyone watching is cut off, and has to play it again unless
+                   the list says otherwise.</p>
                    <ul class="blocking-list">${blocking.map((r) =>
                      `<li>${escHtml(r.label)}</li>`).join('')}</ul>
                    ${parkedSection(e.data.parked)}`,
@@ -178,7 +198,7 @@
              <p class="text-muted">The server refuses while a capture, join, conversion,
              search index rebuild, health check, channel test or account sync is running, while
              someone is watching, or when a recording is about to start, and will say what is
-             blocking it.</p>
+             blocking it. Anyone with ChannelBin TV open is told first.</p>
              ${parkedHtml}`,
       footer: [
         { label: 'Cancel', class: 'btn' },

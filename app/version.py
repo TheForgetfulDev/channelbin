@@ -19,6 +19,10 @@ The release number stays on its own literal line below: the release procedure an
 dev tools find it with `^__version__\\s*=\\s*'...'`, which the `+=` line does not match.
 """
 import os
+import uuid
+
+#: Another one in every process: what tells ChannelBin after a restart from ChannelBin before it.
+INSTANCE_ID = uuid.uuid4().hex
 
 
 def _build_stamp():

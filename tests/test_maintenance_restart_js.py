@@ -208,5 +208,23 @@ class RestartBannerButtonTests(_Base, unittest.TestCase):
         self.assertEqual(self.obs['status'], 'Back online - reloading...')
 
 
+@unittest.skipUnless(shutil.which('node') and os.path.isdir(JSDOM), 'needs node and jsdom')
+class TvsToldFirstTests(unittest.TestCase):
+    """dev/changelog/2398: a restart that told TVs first says so while it waits."""
+
+    def test_the_dialog_counts_down_and_then_waits(self):
+        got = _observe()['told']
+        self.assertEqual((got.get('error'), got['errors'], got['reloads']), (None, [], 0))
+        self.assertRegex(got['before'], r'^Told 2 TVs\. Restarting in (9|10)s$')
+        self.assertIn('Waiting for the service', got['after'])
+
+    def test_one_called_off_says_over_what(self):
+        got = _observe()['held']
+        self.assertEqual((got.get('error'), got['errors'], got['reloads'], got['waiting'], got['button']),
+                         (None, [], 0, '', False))
+        self.assertIn('ChannelBin was not restarted', got['text'])
+        self.assertIn('Someone is watching <b>News</b>', got['text'])
+
+
 if __name__ == '__main__':
     unittest.main()
