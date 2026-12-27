@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.output_feed import ensure_login
+from tests.support.output_feed import ensure_login, receiver, seat_holder
 from tests.support.seed import make_account, make_channel, make_group, make_guide_match  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
@@ -234,7 +234,7 @@ class GroupPreviewTests(_FeedPreview):
         self.assertEqual(play.client, feed.PREVIEW_CLIENT)
         self.assertEqual(play.channel_id, a.id)
         # The play holds the seat; the preview session holds none of its own.
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', play.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(play)])
         self.assertEqual(st['now_playing'], '"Feed 0"')
 
         self.assertIn('round=1', st['playlist_url'])
@@ -268,7 +268,7 @@ class GroupPreviewTests(_FeedPreview):
         first = session.proc
         first_files = feed_preview_names(1)[0].rsplit('.', 1)[0]
         play = self.only_play()
-        play.proc.kill()
+        receiver(play).proc.kill()
         st = self.wait_ready(sid, 2)
         self.assertEqual(play.channel_id, b.id)
         self.assertEqual(st['now_playing'], '"Feed 1"')
@@ -283,7 +283,7 @@ class GroupPreviewTests(_FeedPreview):
         self.wait_ready(sid)
         session = preview.get_session(sid)
         proc = session.proc
-        self.only_play().proc.kill()      # the group's one channel dies: nothing left
+        receiver(self.only_play()).proc.kill()      # the group's one channel dies: nothing left
         self.assertTrue(_wait(lambda: self.status(sid)['state'] == preview.STATE_STOPPED), self.status(sid))
         st = self.status(sid)
         self.assertEqual(st['reason'], preview.REASON_PLAY_ENDED)
@@ -454,7 +454,7 @@ class SportsPreviewTests(_FeedPreview):
         self.assertTrue(play.live, 'a preview relays the game in redirect mode, in place')
         self.assertEqual(play.channel_id, ch.id)
         self.assertEqual(st['now_playing'], '"Local game"')
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', play.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(play)])
 
 
 

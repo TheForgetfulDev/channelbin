@@ -23,7 +23,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.output_feed import add_login  # noqa: E402
+from tests.support.output_feed import add_login, receiver  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_epg_entry, make_group  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
@@ -242,8 +242,8 @@ class StretchTests(_Case):
 
     def _leave(self, s, reason):
         with feed._lock:
-            proc = s.proc
-            s.proc = s.reader = None
+            proc = receiver(s).proc
+            receiver(s).proc = receiver(s).reader = None
             feed._claim_stretch_end(s, reason)
         proc.kill()
         proc.wait()

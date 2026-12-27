@@ -296,6 +296,8 @@ MPEGTS_FIRST_TS_SECONDS = 1.4
 RESUME_GAP_SECONDS = 0.5
 _PTS_WRAP = 1 << 33
 _TS_PACKET = 188
+#: One MPEG-TS packet, for a caller that cuts a stream on packet edges.
+TS_PACKET = _TS_PACKET
 
 
 def resume_ts_args(resume_at: float) -> list:
@@ -379,6 +381,27 @@ class OutputClock:
             self._lost = True
             self._carry = b''
 
+    def start_at(self, end: float) -> None:
+        """Start a clock that has read nothing where another one stands: a shared connection's,
+        so its ffmpeg carries on from what the play opening it was last sent."""
+        with self._lock:
+            self.end = self._near = self._base = max(0.0, float(end))
+
+    def note(self, at: Optional[float], source) -> None:
+        """`source`'s stream has reached timestamp `at`, read by somebody else's clock: a play
+        on a shared connection is handed the connection's reading in place of the bytes, moved
+        to the play's own timeline. Ignored from any other source, as feed() is."""
+        if at is None:
+            return
+        with self._lock:
+            if source is not self._source or self._lost:
+                return
+            if self._first is None:
+                self._first = at
+            if self._last is None or at > self._last:
+                self._last = at
+            self.end = self._near = at
+
     def resume_at(self) -> float:
         """Where the next source's timestamps should start, 0 when nothing has been sent."""
         return self.end + RESUME_GAP_SECONDS if self.end > 0 else 0.0
@@ -426,6 +449,83 @@ class OutputClock:
     def _unwrapped(self, pts: int) -> float:
         turns = round((self._near * 90000 - pts) / _PTS_WRAP)
         return (pts + turns * _PTS_WRAP) / 90000
+
+
+def _put_pts(buf: bytearray, at: int, ticks: int) -> None:
+    """Add `ticks` (90 kHz) to the 33-bit timestamp in the five bytes at `at`, keeping its marker
+    and prefix bits."""
+    b = buf[at:at + 5]
+    value = ((b[0] & 0x0E) << 29) | (b[1] << 22) | ((b[2] & 0xFE) << 14) | (b[3] << 7) | (b[4] >> 1)
+    value = (value + ticks) % _PTS_WRAP
+    buf[at] = (b[0] & 0xF1) | ((value >> 29) & 0x0E)
+    buf[at + 1] = (value >> 22) & 0xFF
+    buf[at + 2] = (b[2] & 0x01) | ((value >> 14) & 0xFE)
+    buf[at + 3] = (value >> 7) & 0xFF
+    buf[at + 4] = (b[4] & 0x01) | ((value << 1) & 0xFE)
+
+
+def shift_timestamps(chunk: bytes, seconds: float) -> bytes:
+    """`chunk`, whole 188-byte MPEG-TS packets, with `seconds` added to every PCR, PTS and DTS:
+    what ffmpeg's -output_ts_offset does in the muxer (resume_ts_args()), done to bytes already
+    muxed, for a play that joins a shared connection in the middle of its own response
+    (dev/docs/DESIGN-shared-connection.md 5). Bytes that are not whole packets come back as they
+    were: a stream that cannot be read is sent on untouched, never held."""
+    ticks = int(round(seconds * 90000))
+    if not ticks or len(chunk) % _TS_PACKET:
+        return chunk
+    buf = bytearray(chunk)
+    for at in range(0, len(buf), _TS_PACKET):
+        if buf[at] != 0x47:
+            return chunk
+        control = buf[at + 3] & 0x30
+        start = at + 4
+        if control & 0x20:
+            length = buf[at + 4]
+            if length >= 7 and buf[at + 5] & 0x10:
+                # The clock reference: a 33-bit base at 90 kHz, six reserved bits, a 9-bit
+                # extension that does not move.
+                p = at + 6
+                base = (buf[p] << 25) | (buf[p + 1] << 17) | (buf[p + 2] << 9) | (buf[p + 3] << 1) | (buf[p + 4] >> 7)
+                base = (base + ticks) % _PTS_WRAP
+                buf[p] = (base >> 25) & 0xFF
+                buf[p + 1] = (base >> 17) & 0xFF
+                buf[p + 2] = (base >> 9) & 0xFF
+                buf[p + 3] = (base >> 1) & 0xFF
+                buf[p + 4] = ((base & 1) << 7) | (buf[p + 4] & 0x7F)
+            start += 1 + length
+        if not buf[at + 1] & 0x40 or not control & 0x10 or start + 14 > at + _TS_PACKET:
+            continue
+        if buf[start] or buf[start + 1] or buf[start + 2] != 1:
+            continue
+        flags = buf[start + 7]
+        if flags & 0x80:
+            _put_pts(buf, start + 9, ticks)
+            if flags & 0x40 and start + 19 <= at + _TS_PACKET:
+                _put_pts(buf, start + 14, ticks)
+    return bytes(buf)
+
+
+def ts_join_points(data: bytes) -> tuple:
+    """(offsets of the packets that carry the program table, offsets of the packets a video
+    keyframe starts in) in `data`, whole 188-byte MPEG-TS packets as ffmpeg's muxer writes them:
+    where a player joining a stream that is already running can start
+    (dev/docs/DESIGN-shared-connection.md 5). A keyframe's first packet starts a PES packet and
+    carries both the random-access flag and a clock reference; on a stream with no video the
+    sound's packets do, and any of them is as good a place. ((), ()) for bytes that are not
+    whole packets."""
+    if len(data) % _TS_PACKET:
+        return (), ()
+    tables, keys = [], []
+    for at in range(0, len(data), _TS_PACKET):
+        if not data[at + 1] & 0x40:
+            continue
+        if data[at] != 0x47:
+            return (), ()
+        if not (data[at + 1] & 0x1F) and not data[at + 2]:
+            tables.append(at)
+        elif data[at + 3] & 0x20 and data[at + 4] and data[at + 5] & 0x50 == 0x50:
+            keys.append(at)
+    return tuple(tables), tuple(keys)
 
 
 def _pes_pts(data: bytes, at: int) -> Optional[int]:

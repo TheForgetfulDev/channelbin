@@ -20,6 +20,7 @@ from tests.support.feed_plays import ClipPlayCase, feed_cfg, wait_for  # noqa: E
 from tests.support.seed import make_account  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
+from tests.support.output_feed import receiver, seat_holder  # noqa: E402,F401
 import app.output_feed as feed  # noqa: E402
 import app.pip_channels as pip  # noqa: E402
 import app.sports_screen as ss  # noqa: E402
@@ -57,14 +58,14 @@ class _PipPlay(ClipPlayCase):
         self.read(resp)
         s = feed.live_sessions()[-1]
         self.assertEqual(s.state, feed.STATE_CARD)
-        return resp, s, s.proc
+        return resp, s, receiver(s).proc
 
     def assert_gone(self, s, proc, reason):
         self.assertTrue(wait_for(lambda: not s.live, 10), s)
         self.assertEqual(s.reason, reason)
         self.assertIsNotNone(proc.poll(), 'its ffmpeg is dead')
-        self.assertFalse(os.path.exists(s.stderr_path))
-        self.assertNotIn(('viewer', s.id), self.seats() + self.seats(self.small.account))
+        self.assertFalse(os.path.exists(receiver(s).stderr_path))
+        self.assertNotIn(seat_holder(s), self.seats() + self.seats(self.small.account))
 
 
 class BigPictureTests(_PipPlay):
@@ -74,7 +75,7 @@ class BigPictureTests(_PipPlay):
         s = self.only_session()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING))
         self.assertEqual((s.channel_id, s.account_id, s.pip_row_id), (self.big.id, self.account.id, self.row.id))
-        self.assertEqual(self.seats(), [('viewer', s.id)])
+        self.assertEqual(self.seats(), [seat_holder(s)])
         self.assertEqual(self.seats(self.small.account), [], 'the small picture takes no connection yet')
         self.assertTrue(s.counted)
         self.assertTrue(s.fails_over)
@@ -103,7 +104,7 @@ class BigPictureTests(_PipPlay):
             resp = self.play()
             self.read(resp)
             s = feed.live_sessions()[-1]
-            proc = s.proc
+            proc = receiver(s).proc
             end(s, resp)
             self.assert_gone(s, proc, reason)
 
@@ -129,7 +130,7 @@ class CardTests(_PipPlay):
         cam = self.plain_channel('Drive: in-car 24', self.account)
         feed.recheck_waiting()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING and s.channel_id == cam.id), s)
-        self.assertEqual(self.seats(), [('viewer', s.id)])
+        self.assertEqual(self.seats(), [seat_holder(s)])
         self.assertIsNotNone(clip.poll(), "the card's ffmpeg is dead")
         self.assertEqual((s.card_state, s.card_text), ('', ''))
         self.assertIsNotNone(s.left_screen_at)
@@ -160,7 +161,7 @@ class CardTests(_PipPlay):
         self.read(resp)
         s = self.only_session()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING))
-        s.proc.kill()
+        receiver(s).proc.kill()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_CARD, 15), s)
         self.assertTrue(s.live, 'zero channels left is a card, never the end of the play')
         self.assertEqual(s.card_state, pip.PANE_RECONNECTING)
@@ -170,14 +171,14 @@ class CardTests(_PipPlay):
         # It tries the channel again by itself at its next turn.
         feed.recheck_waiting()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING and s.channel_id == self.big.id, 15), s)
-        self.assertEqual(self.seats(), [('viewer', s.id)])
+        self.assertEqual(self.seats(), [seat_holder(s)])
 
     def test_a_play_that_left_a_picture_for_its_card_says_so_in_recent_plays(self):
         resp = self.play()
         self.read(resp)
         s = self.only_session()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING))
-        s.proc.kill()
+        receiver(s).proc.kill()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_CARD, 15), s)
         resp.close()
         self.assertTrue(wait_for(lambda: not s.live, 5))
@@ -246,7 +247,7 @@ class ClearedWhileWatchedTests(_PipPlay):
         db.session.commit()
         self.read(self.play(feed.feed_id_for_pip(self.row.id, True)))
         plain, twin = sorted(feed.live_sessions(), key=lambda x: x.feed_id)
-        old = plain.proc
+        old = receiver(plain).proc
         resp = self.client.post(f'/api/iptv-output/pip/{self.row.id}/clear')
         self.assertEqual((resp.get_json()['cut'], resp.get_json()['moved']), (1, 1))
         self.assertEqual(twin.reason, feed.REASON_TAKEN_OFF)
@@ -285,7 +286,7 @@ class RaceGuardTests(_PipPlay):
             s._carding = False
             s.state = feed.STATE_CARD
         failover.assert_not_called()
-        self.assertIs(s.proc, proc)
+        self.assertIs(receiver(s).proc, proc)
         self.assertTrue(s.live)
 
     def test_the_names_of_a_clip_come_from_the_kind_of_play_not_its_state(self):
@@ -300,13 +301,14 @@ class RaceGuardTests(_PipPlay):
         self.read(self.play())
         s = self.only_session()
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_STREAMING))
+        held = receiver(s).proc
         with feed._lock:
-            held, s.proc = s.proc, None      # as inside its launch window
+            conn, s.conn = s.conn, None      # as inside its launch window
         pip.clear(self.row.id)
         self.assertEqual(feed.clear_pip(self.row.id), 1)
         self.assertFalse(wait_for(lambda: s.state == feed.STATE_CARD, 0.5), 'nothing to take yet')
         with feed._lock:
-            s.proc = held
+            s.conn = conn
         self.assertTrue(wait_for(lambda: s.state == feed.STATE_CARD and s.card_state == pip.PANE_EMPTY, 15), s)
         self.assertIsNotNone(held.poll())
 

@@ -2634,7 +2634,10 @@ def pick_by_seat_standing(members, latest_by_channel=None, exclude_ids=frozenset
         from .connection_limits import SEAT_STANDINGS
         for i in range(1, len(SEAT_STANDINGS)):
             worse = set(SEAT_STANDINGS[i:])
-            off = {ch.id for ch in members if seat_standing.get(ch.account_id) in worse}
+            # An IPTV output play's standing also knows the channels it can join for nothing
+            # (connection_limits.SeatStanding).
+            of = getattr(seat_standing, 'of', None) or (lambda ch: seat_standing.get(ch.account_id))
+            off = {ch.id for ch in members if of(ch) in worse}
             if not off:
                 break
             best = pick_best_member(members, latest_by_channel, exclude_ids=set(exclude_ids) | off,

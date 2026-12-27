@@ -559,6 +559,18 @@ VIEWER_SMALL_PICTURE = 1
 VIEWER_WATCHED = 2
 
 
+class SeatStanding(dict):
+    """seat_standing()'s answer for an IPTV output play, {account_id: SEAT_*}, with the channel
+    rows a shared connection is already receiving (`received`): a play joins one of those and
+    needs no seat, so `of(channel)` is SEAT_FREE for it whatever its account answers
+    (dev/docs/DESIGN-shared-connection.md 4). A picker that ranks channels asks `of()`."""
+
+    received: frozenset = frozenset()
+
+    def of(self, channel) -> Optional[str]:
+        return SEAT_FREE if channel.id in self.received else self.get(channel.account_id)
+
+
 def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=None) -> dict:
     """{account_id: SEAT_*} - whether a `holder_kind` holder could take a seat on each account
     right now, and whom it would have to cut off to get one. The ONE answer to "which accounts
@@ -835,6 +847,26 @@ def put_seat_back(holder_kind: str, holder_id, seat: Optional[tuple]) -> None:
         if seat is not None:
             _holders[seat[1]].append(key)
             _seat_of[key] = seat
+
+
+def hand_seat_to(holder_kind: str, holder_id, new_holder_id) -> bool:
+    """Give `holder_id`'s seat to `new_holder_id` of the same kind, where it is counted, in one
+    step: never release-then-acquire, which lets another holder take the seat between the two.
+    How a play's seat becomes its shared connection's and comes back to a play when that
+    connection ends under it (dev/docs/DESIGN-shared-connection.md 3). False, with nothing
+    changed, when `holder_id` holds no seat or `new_holder_id` already holds one."""
+    old, new = (holder_kind, holder_id), (holder_kind, new_holder_id)
+    with _lock:
+        seat = _seat_of.get(old)
+        if seat is None or new in _seat_of:
+            return False
+        holders = _holders.get(seat[1])
+        if not holders or old not in holders:
+            return False
+        holders[holders.index(old)] = new
+        del _seat_of[old]
+        _seat_of[new] = seat
+        return True
 
 
 def release(account_id: int, holder_kind: str, holder_id):

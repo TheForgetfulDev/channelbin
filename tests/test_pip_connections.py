@@ -23,6 +23,7 @@ from tests.support.seed import make_account  # noqa: E402
 from tests.support.pip_engine import PipPlayCase as _Engine, src  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
+from tests.support.output_feed import receiver, seat_holder  # noqa: E402,F401
 import app.output_feed as feed  # noqa: E402
 import app.pip_channels as pip  # noqa: E402
 import app.pip_engine as engine  # noqa: E402
@@ -129,7 +130,7 @@ class OneViewerAtATimeTests(_Connections):
         self.assertTrue(self.record(self.account))
         self.assertTrue(wait_for(lambda: len(feed.live_sessions()) == 1, 10), feed.live_sessions())
         left = self.only_session()
-        self.assertEqual(sorted(self.seats(self.account)), [('recording', 77), ('viewer', left.id)])
+        self.assertEqual(sorted(self.seats(self.account)), [('recording', 77), seat_holder(left)])
 
     def test_a_second_recording_takes_the_other_one(self):
         _resp, s = self.combined()
@@ -259,10 +260,10 @@ class SwapKeepsConnectionsTests(_Connections):
         big, small = self.pictures()
         sessions = (big.session, small.session)
         self.assertTrue(wait_for(lambda: s.combined.had_frame, 15))
-        first = s.proc
+        first = receiver(s).proc
         how()
         self.assertEqual(feed.refresh_pip(self.row.id), (0, 0, 1))
-        self.assertTrue(wait_for(lambda: s.proc is not None and s.proc is not first
+        self.assertTrue(wait_for(lambda: receiver(s).proc is not None and receiver(s).proc is not first
                                  and s.state == feed.STATE_STREAMING, 20), s)
         self.assertEqual((big.session, small.session), sessions, 'neither picture reconnected')
         self.assertTrue(all(x.live for x in sessions))
@@ -322,10 +323,10 @@ class SwapKeepsConnectionsTests(_Connections):
         big, small = self.pictures()
         sessions = (big.session, small.session)
         for _ in range(2):
-            proc = s.proc
+            proc = receiver(s).proc
             pip.swap(self.row.id)
             feed.refresh_pip(self.row.id)
-            self.assertTrue(wait_for(lambda: s.proc is not None and s.proc is not proc
+            self.assertTrue(wait_for(lambda: receiver(s).proc is not None and receiver(s).proc is not proc
                                      and s.state == feed.STATE_STREAMING, 20), s)
         self.assertEqual(self.pictures(), (big, small))
         self.assertEqual((big.session, small.session), sessions)

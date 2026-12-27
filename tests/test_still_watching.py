@@ -5,6 +5,7 @@ import sqlite3
 import time
 from unittest import mock
 
+from tests.support.output_feed import receiver  # noqa: E402
 import app.output_feed as feed
 from app import db, player_api
 from app.database import GUEST_MOVE_OFF, OutputFeedLogin
@@ -53,7 +54,7 @@ class ClockTests(_AskCase):
 
     def test_the_reaper_is_what_asks_and_stops(self):
         s = self.asking_play(minutes=1)
-        s.proc = mock.Mock(**{'poll.return_value': None})
+        receiver(s).proc = mock.Mock(**{'poll.return_value': None})
         s.last_data_mono = s.launched_mono = self.now
         with mock.patch.object(feed, 'terminate_or_kill'):
             for seconds in (61, 301):

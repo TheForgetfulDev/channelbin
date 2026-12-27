@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.mpegts import pes as _pes  # noqa: E402
 
+from tests.support.output_feed import receiver  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 import app.proc_utils as pu  # noqa: E402
 
@@ -164,7 +165,7 @@ class JudgeOpeningTests(unittest.TestCase):
             channel_id=1, channel_name='One', account_id=1,
             ring=ring or feed.Ring(64 * 1024 * 1024, 1.0), started_mono=time.monotonic(), proc=proc)
         session.placeholder_ratio = 10.0
-        session._opening_proc = proc
+        receiver(session)._opening_proc = proc
         session.state = feed.STATE_STREAMING
         session.launched_mono = time.monotonic() - 6.0
         session.last_data_mono = time.monotonic()
@@ -175,8 +176,8 @@ class JudgeOpeningTests(unittest.TestCase):
 
     def _arrive(self, session, seconds, now):
         chunk = _pes(1.4) + _pes(1.4 + seconds)
-        session.clock.feed(chunk, session.proc)
-        return feed._append_judged(session, session.proc, chunk, now)
+        session.clock.feed(chunk, receiver(session).proc)
+        return feed._append_judged(session, receiver(session).proc, chunk, now)
 
     def _died(self, session):
         calls = []
@@ -186,8 +187,8 @@ class JudgeOpeningTests(unittest.TestCase):
         return calls
 
     def _spool(self, session, text):
-        session.stderr_path = os.path.join(self.t._tmpdir, 'relay-hold1.stderr')
-        with open(session.stderr_path, 'w') as fh:
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, 'relay-hold1.stderr')
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(text)
 
     CLIP_PROGRESS = ('frame=18000 fps=3000 q=-1.0 size=14133kB time=00:10:00.00 '
@@ -200,7 +201,7 @@ class JudgeOpeningTests(unittest.TestCase):
         self._arrive(session, 600.0, t0 + 0.5)
         self.assertTrue(session.ring.holding_source)
         self.assertIsNone(session.ring.take(timeout=0.05), 'the clip went to the player')
-        session.proc.poll.return_value = 0
+        receiver(session).proc.poll.return_value = 0
         self._spool(session, self.CLIP_PROGRESS)
         held = session.ring.size
         self.assertEqual([c[0] for c in self._died(session)], [feed.REASON_PLACEHOLDER])
@@ -217,7 +218,7 @@ class JudgeOpeningTests(unittest.TestCase):
         t0 = time.monotonic() - 6.0
         self._arrive(session, 0.0, t0)
         self._arrive(session, 600.0, t0 + 0.5)
-        session.proc.poll.return_value = 0
+        receiver(session).proc.poll.return_value = 0
         self._spool(session, self.CLIP_PROGRESS)
         self._died(session)
         self.assertFalse(self._arrive(session, 600.0, t0 + 6.1), 'the tail was queued')
@@ -232,7 +233,7 @@ class JudgeOpeningTests(unittest.TestCase):
         t0 = time.monotonic() - 6.0
         self._arrive(session, 0.0, t0)
         self._arrive(session, 600.0, t0 + 0.5)
-        session.proc.poll.return_value = 0
+        receiver(session).proc.poll.return_value = 0
         self._spool(session, self.CLIP_PROGRESS)
         calls = self._died(session)
         self.assertEqual([c[0] for c in calls], [feed.REASON_PLACEHOLDER], calls)
@@ -243,8 +244,8 @@ class JudgeOpeningTests(unittest.TestCase):
         t0 = time.monotonic() - 6.0
         self._arrive(session, 0.0, t0)
         self._arrive(session, 600.0, t0 + 0.5)
-        session.proc.poll.return_value = 0
-        session.stderr_path = os.path.join(self.t._tmpdir, 'no-such-spool.stderr')
+        receiver(session).proc.poll.return_value = 0
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, 'no-such-spool.stderr')
         self.assertEqual([c[0] for c in self._died(session)], [feed.REASON_PLACEHOLDER])
 
     def test_a_held_source_the_play_leaves_any_other_way_is_dropped_not_sent(self):
@@ -300,10 +301,10 @@ class JudgeOpeningTests(unittest.TestCase):
         t0 = time.monotonic() - 120.0
         self._arrive(session, 0.0, t0)
         self._arrive(session, 60.0, t0 + feed.OPENING_JUDGE_SECONDS + 1)
-        self.assertIsNone(session._opening_proc, 'the opening is over')
+        self.assertIsNone(receiver(session)._opening_proc, 'the opening is over')
         chunk = _pes(3700.0)
-        session.clock.feed(chunk, session.proc)
-        self.assertFalse(session._opening_proc is session.proc)
+        session.clock.feed(chunk, receiver(session).proc)
+        self.assertFalse(receiver(session)._opening_proc is receiver(session).proc)
         session.ring.append(chunk, at=session.clock.end)
         self.assertFalse(session.ring.holding_source)
 
@@ -318,11 +319,11 @@ class JudgeOpeningTests(unittest.TestCase):
                          t0 + 1.0 + feed.OPENING_HOLD_MAX_SECONDS + 2)
         self.assertFalse(session.ring.holding_source)
         self.assertIn('without ending as the offline clip does', logs.output[0])
-        self.assertIsNone(session._opening_proc)
+        self.assertIsNone(receiver(session)._opening_proc)
 
     def test_a_judge_for_an_ffmpeg_the_play_has_left_changes_nothing(self):
         session = self._session()
-        old = session.proc
+        old = receiver(session).proc
         reader = feed._adopt(session, mock.Mock(stdout=io.BytesIO(b'')), account_id=1)
         reader.join(5)
         feed._judge_opening(session, old, time.monotonic())
@@ -357,15 +358,15 @@ class AdoptAndReadTests(unittest.TestCase):
     def test_a_providers_channel_is_judged_and_channelbins_own_picture_is_not(self):
         session = self._session(feed.Ring(64 * 1024 * 1024, 1.0))
         proc = self._adopt(session, account_id=7)
-        self.assertIs(session._opening_proc, proc)
+        self.assertIs(receiver(session)._opening_proc, proc)
         self._adopt(session, account_id=None)
-        self.assertIsNone(session._opening_proc)
+        self.assertIsNone(receiver(session)._opening_proc)
 
     def test_a_picture_in_picture_pictures_own_buffer_is_not_judged(self):
         from app import pip_engine
         session = self._session(pip_engine.PictureBuffer())
         self._adopt(session, data=_pes(1.4) + _pes(601.4), account_id=7)
-        self.assertIsNone(session._opening_proc)
+        self.assertIsNone(receiver(session)._opening_proc)
         self.assertGreater(session.ring.size, 0, 'its bytes still reach its buffer')
 
     def test_the_reader_holds_a_clip_before_a_response_can_take_it(self):
