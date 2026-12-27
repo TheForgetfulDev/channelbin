@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 from types import SimpleNamespace
 
@@ -216,6 +217,32 @@ class StreamBytesTests(unittest.TestCase):
         self.assertEqual(dropped, TS_PACKET * 300)
         self.assertEqual(self._taken(viewer), b'')
 
+    def test_a_hold_reaches_back_to_what_each_play_was_already_handed(self):
+        """dev/docs/BUGS.md 2026-12-27: a burst is only told from a feed once 45 s of it is in,
+        and a connection hands every chunk straight on, so each play's own ring held the start of
+        the clip and sent it when its reserve ran out."""
+        fan, clock = self._fan()
+        early, late = self._viewer(), self._viewer()
+        early.clock.new_source(fan)
+        fan.join(early, 0.0)
+        self._feed(fan, clock, stop=TS_PACKET * 300, now=100.0, step=0.0)
+        before = clock.end
+        self._feed(fan, clock, start=TS_PACKET * 300, stop=TS_PACKET * 600, now=200.0, step=0.0)
+        fan.hold_source(True, since=200.0)
+        self._feed(fan, clock, start=TS_PACKET * 600, stop=TS_PACKET * 900, now=201.0, step=0.0)
+        late.clock.new_source(fan)
+        fan.join(late, 0.0)
+        whole = self.data[:TS_PACKET * 300]
+        self.assertEqual(self._taken(early), whole, 'only what came before the burst')
+        self.assertTrue(whole.endswith(self._taken(late)), 'a play joining during the hold was sent the burst')
+        self.assertEqual(early.ring.drop_held()[0], TS_PACKET * 300)
+        late.ring.drop_held()
+        self.assertLessEqual(early.clock.end, clock.end)
+        self.assertGreater(clock.end, before)
+        fan.hold_source(False)
+        self.assertEqual(self._taken(early), self.data[TS_PACKET * 600:TS_PACKET * 900],
+                         'and the rest goes out when the hold ends')
+
     def test_a_hold_gives_way_to_a_full_ring_and_nothing_is_lost(self):
         fan = feed._FanRing(feed.READ_CHUNK * 4, 1.0)
         fan.mark()
@@ -230,6 +257,39 @@ class StreamBytesTests(unittest.TestCase):
         self.assertEqual(self._taken(viewer), self.data[:whole])
         self.assertEqual(fan.dropped, 0)
         self.assertGreater(fan.held_released, 0)
+
+    def test_letting_go_of_a_big_burst_loses_none_of_it(self):
+        """The start of a burst is held in the play's own ring and the rest here: let go together, they
+        went past the size of the one ring and the oldest of a real feed was dropped."""
+        whole = len(self.data) - len(self.data) % TS_PACKET
+        size = max(whole, feed.READ_CHUNK * 2)
+        fan = feed._FanRing(size, 1.0)
+        fan.mark()
+        viewer = SimpleNamespace(ring=feed.Ring(size, 1.0), clock=OutputClock(), _shifts={})
+        viewer.clock.new_source(fan)
+        fan.join(viewer, 0.0)
+        got, step = b'', TS_PACKET * 100
+        for lap in range(2):
+            for i in range(0, whole, step):
+                fan.append(self.data[i:i + step], 100.0)
+                if (lap, i) == (0, step * 3):
+                    fan.hold_source(True, 100.0)
+                # The player takes whatever is handed to it at once.
+                while (chunk := viewer.ring.take(timeout=0)) is not None:
+                    got += chunk
+        fan.hold_source(False)
+        got += self._taken(viewer)
+        self.assertEqual(viewer.ring.dropped, 0)
+        self.assertEqual(got, self.data[:whole] * 2)
+
+    def test_what_a_hold_let_go_is_not_read_as_an_idle_player(self):
+        ring = feed.Ring(feed.READ_CHUNK * 4, 0.0)
+        ring.mark()
+        ring.append(b'x' * 100, time.monotonic() - 61)
+        ring.hold_source(True)
+        ring.hold_source(False)
+        self.assertIs(ring.take(timeout=0), feed.SOURCE_MARK)
+        self.assertLess(ring.untaken_age(), 1.0)
 
     def test_a_play_that_left_is_sent_nothing_more(self):
         fan, clock = self._fan()

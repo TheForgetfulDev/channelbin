@@ -27,6 +27,7 @@ from typing import NamedTuple, Optional, Tuple
 
 from .config import config_default
 from .db_utils import retry_on_locked
+from .test_lookup import NO_PICTURE_DETAIL
 
 log = logging.getLogger(__name__)
 
@@ -79,10 +80,11 @@ def score_test_quality(test, cfg: dict) -> Optional[Tuple[int, dict]]:
     score = float(final)
     penalties = breakdown['penalties']
 
-    if test.error_detail:
+    if test.error_detail and test.error_detail != NO_PICTURE_DETAIL:
         # A WARN embedded in an otherwise-COMPLETED test (short recording, uniform
         # screenshot, etc.) - a flat penalty since the specific cause varies. Categorical,
         # not duration-blind, so it stays a flat penalty rather than joining the formula above.
+        # Sound with no picture alone costs nothing: that is what a radio channel is.
         amount = -hs_cfg.get('health_score_warn_penalty', 10)
         score += amount
         penalties.append({'reason': 'warn', 'detail': test.error_detail, 'amount': amount})

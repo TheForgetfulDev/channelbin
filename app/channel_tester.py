@@ -31,6 +31,7 @@ from .postprocessor import EtaSmoother
 from .proc_utils import GrowthMonitor, terminate_or_kill, wait_for_file_data
 from .request_memo import once
 from .storage_dirs import SCREENSHOTS, image_dir
+from .test_lookup import NO_PICTURE_DETAIL, no_picture
 from .toolchain import ffprobe_missing
 from .url_utils import mask_creds, mask_creds_in_text
 
@@ -2480,11 +2481,14 @@ def _game_check_turn(app, cand, test_id: int, recording_id: int, cfg: dict,
             t.pre_check_recording_id = recording_id
             t.game_check_event_id = event_id
             db.session.commit()
-            return t.status, t.error_detail, t.scope == SCOPE_STREAM
+            return t.status, t.error_detail, t.scope == SCOPE_STREAM, no_picture(t)
         found = _stamp()
         if found is None:
             return gc.Turn(cand, gc.OUTCOME_CANCELLED, 'its result was not kept', test_id)
-        status, error, stream_fact = found
+        status, error, stream_fact, silent = found
+        if silent:
+            # Working for a radio channel, and no channel to watch or record a game from.
+            return gc.Turn(cand, gc.OUTCOME_FAILED, NO_PICTURE_DETAIL, test_id, stream_fact=stream_fact)
         if status == TEST_STATUS_COMPLETED:
             return gc.Turn(cand, gc.OUTCOME_PASSED, '', test_id, stream_fact=stream_fact)
         if status == TEST_STATUS_FAILED:
@@ -3198,6 +3202,11 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                         _append_log('INFO', 'Screenshot captured')
                 else:
                     _append_log('WARN', 'Screenshot capture failed (stream may be audio-only or clip too short)')
+
+            if connected and not quality_fail_msg and probe.get('audio_codec') and not (video_codec or resolution):
+                # It works, for a radio channel; a game is never taken from it (test_lookup.no_picture()).
+                error_detail = f'{error_detail}; {NO_PICTURE_DETAIL}' if error_detail else NO_PICTURE_DETAIL
+                _append_log('WARN', NO_PICTURE_DETAIL)
 
             with _lock:
                 was_preempted, _state.preempted_by_recording = _state.preempted_by_recording, False

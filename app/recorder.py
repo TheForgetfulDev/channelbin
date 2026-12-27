@@ -1336,6 +1336,7 @@ def start_recording(app, recording_id: int):
                                                   skipped_viewer_account, viewer_account)
                 if not game_override:
                     busy_note += _skipped_game_note(by_game.skipped, by_game.game)
+                    busy_note += by_game.picture_note()
                 if skipped_blocked:
                     busy_note += (' - skipped member(s) on a blocked account: '
                                   + ', '.join(f'"{ch.name}" ({ch.account.name})'
@@ -3079,6 +3080,14 @@ class GameMemberFilter:
     skipped: list
     carry: frozenset = frozenset()
     game: str = ''
+    no_picture: tuple = ()      # the names left out because their latest check found no picture
+
+    def picture_note(self) -> str:
+        """The clause for a member-selection event about those, '' when there is none."""
+        return (f' - skipped {counted(len(self.no_picture), "channel")} whose latest health check found '
+                f'no picture: ' + ', '.join(f'"{n}"' for n in self.no_picture[:3])
+                + (f' and {len(self.no_picture) - 3} more' if len(self.no_picture) > 3 else '')
+                if self.no_picture else '')
 
     def preferred(self, members) -> list:
         """`members` narrowed to those whose guide shows the game, when any is among them: a
@@ -3095,19 +3104,34 @@ def game_members(rec, members) -> GameMemberFilter:
     from a station showing another (dev/changelog/1690). Anything not tied to one game - no source
     listing, no match there, a listing of two games - leaves `members` as they are. Applied where
     a member is chosen, before both format filters, like a member that already failed, so neither
-    filter's zero-survivors override counts a member showing another game. Three queries at most,
+    filter's zero-survivors override counts a member showing another game. A member that sends sound
+    and no picture is left out the same way, unless no channel of its
+    group for the game has one. Seven queries at most,
     none for a recording with no source listing."""
     from .program_titles import title_key
     from .sports_data import event_game_name
     from .sports_match import members_for_game, recording_game
+    from .test_lookup import no_picture_ids
     event = recording_game(rec)
     if event is None or not members:
         return GameMemberFilter(list(members), [])
     found = members_for_game([ch.id for ch in members], event.id, rec.program_start_time,
                              title_key(rec.program_title))
-    return GameMemberFilter([ch for ch in members if ch.id in found.keep],
+    keep = [ch for ch in members if ch.id in found.keep]
+    # Sound with no picture is not the game, while any of them has one (dev/docs/BUGS.md 2026-12-27).
+    # Asked of every channel of the group that may carry it, the ones already left out for having
+    # failed too: with those gone, a radio channel is what is left and still not the game.
+    group = getattr(rec, 'group', None)
+    ids = {ch.id for ch in keep}
+    others = ({ch.id for ch in recording_members(group.memberships)} - {ch.id for ch in members}
+              if group is not None else set())
+    if others:
+        ids |= members_for_game(others, event.id, rec.program_start_time, title_key(rec.program_title)).keep
+    without = no_picture_ids(ids)
+    return GameMemberFilter([ch for ch in keep if ch.id not in without],
                             [(ch, found.other[ch.id]) for ch in members if ch.id in found.other],
-                            found.carry, event_game_name(event))
+                            found.carry, event_game_name(event),
+                            tuple(ch.name for ch in keep if ch.id in without))
 
 
 def _skipped_game_note(skipped, game) -> str:
@@ -3249,10 +3273,14 @@ def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
     from .auto_rules import PICK_EVENT
     from .channel_groups import effective_score, format_label
     from .channel_avoids import tried_last
-    from .seat_moves import PLACE_FAILED, TIER_FAILED, TIER_PASSED, TIER_UNTESTED, health_tiers
+    from .seat_moves import PLACE_FAILED, TIER_FAILED, TIER_NO_PICTURE, TIER_PASSED, TIER_UNTESTED, health_tier
+    from .test_lookup import latest_tests_by_channel
     both = {TIER_PASSED: 'the latest health check of each passed', TIER_UNTESTED: 'neither has been health checked',
-            TIER_FAILED: 'the latest health check of each failed'}
-    tiers = health_tiers([ch.id for ch in channels if shown_by[ch.id].group_id is None]) if channels else {}
+            TIER_FAILED: 'the latest health check of each failed',
+            TIER_NO_PICTURE: 'the latest health check of each found no picture'}
+    latest = latest_tests_by_channel([ch.id for ch in channels]) if channels else {}
+    tiers = {ch.id: health_tier(latest.get(ch.id)) for ch in channels}
+    a_picture = any(t != TIER_NO_PICTURE for t in tiers.values())
     program = getattr(pick, 'program', None)
     picked = {id(s) for s in program.showings} if program is not None else set()
     passed = getattr(program, 'passed', frozenset())
@@ -3287,6 +3315,9 @@ def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
                     and round(effective_score(ch)) == round(effective_score(nxt))):
                 words += (f' It has the same health score ({round(effective_score(ch))}) as the channel after it, '
                           f'and {both[tiers[ch.id]]}, so the one your guide listed first goes first.')
+        if tiers[ch.id] == TIER_NO_PICTURE:
+            words += (' Its latest health check found no picture, only sound, so it is not used while another '
+                      'channel has one.' if a_picture else ' Its latest health check found no picture, only sound.')
         if tried_last(ch):
             words += (' You set it to be tried last, so it comes after the others.'
                       if any(not tried_last(c) for c in channels[:i]) else ' You set it to be tried last.')
@@ -3399,9 +3430,9 @@ def _select_group_move(rec, state, recording_id: int, pool, lend, latest_by_chan
     # (dev/changelog/1690). Unlike record start, no override - the recording keeps what it
     # has and ends as every other one with no member left does.
     by_game = game_members(rec, pool)
-    if by_game.skipped:
-        log.info('Recording %d: failover leaves out %s', recording_id,
-                 _skipped_game_note(by_game.skipped, by_game.game).lstrip(' -'))
+    if by_game.skipped or by_game.no_picture:
+        log.info('Recording %d: failover to another channel of the merged channel%s%s', recording_id,
+                 _skipped_game_note(by_game.skipped, by_game.game), by_game.picture_note())
     pool = by_game.preferred(by_game.members)
     if lend:
         # A blocked member's copy stands where the member did, so the member is held to
@@ -4516,7 +4547,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     from .account_links import unusable_reasons
     from .accounts import normalize_url
     from .channel_avoids import tried_last
-    from .test_lookup import latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel, no_picture_ids
     recording_id = rec.id
     tried = set(state.failed_member_ids)
     if rec.channel_id is not None:
@@ -4536,6 +4567,10 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     from .duplicate_streams import row_key
     if before_last:
         found.channels = [ch for ch in found.channels if not tried_last(ch)]
+    # Nor one that sends sound and no picture, unless the one it leaves is one too.
+    without = no_picture_ids([ch.id for ch in found.channels] + [rec.channel_id])
+    no_picture = [ch for ch in found.channels if ch.id in without]
+    found.channels = [ch for ch in found.channels if ch.id not in without]
     dead_copies = [ch for ch in found.channels if row_key(ch) in state.dead_stream_keys]
     members = [ch for ch in found.channels if row_key(ch) not in state.dead_stream_keys]
     account_ids = {ch.account_id for ch in members}
@@ -4600,7 +4635,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
         why = (f'{counted(len(no_seat), "channel")} carrying it had no connection free'
                if no_seat else 'the rest are on blocked accounts' if skipped_blocked
                else 'the rest are the same stream that just failed, on other accounts'
-               if dead_copies else 'every channel carrying it was already tried')
+               if dead_copies else 'the rest sent no picture at their latest health check'
+               if no_picture else 'every channel carrying it was already tried')
         if kept_off and not kept_off_too and not before_last:
             return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
                                               score_departure, scope=scope, kept_off_too=True)
@@ -4644,6 +4680,9 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                    + ', '.join(f'"{ch.name}" ({ch.account.name})'
                                for ch in skipped_blocked[:3])
                    + (f' and {len(skipped_blocked) - 3} more' if len(skipped_blocked) > 3 else ''))
+    if no_picture:
+        detail += (f' - passed over {counted(len(no_picture), "channel")} whose latest health check found '
+                   'no picture')
     if dead_copies:
         detail += (f' - passed over {counted(len(dead_copies), "channel")} that '
                    f'{"is" if len(dead_copies) == 1 else "are"} the stream that just failed, '

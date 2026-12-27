@@ -116,7 +116,7 @@ class StreamCheckParityTests(unittest.TestCase):
         nothing here scores the channel a second time."""
         text = _read('app/output_feed.py')
         turn = text[text.index('def _check_ride('):text.index('def _next_segment(')]
-        for judge in ('_live_verdict(', '_member_died(', '_placeholder_verdict(', '_judge_opening(',
+        for judge in ('_live_verdict(', '_member_died(', '_placeholder_verdict(', '_judge_arrival(',
                       'SlowDeliveryCheck', 'FastDeliveryCheck', 'VideoArrivalMonitor',
                       'read_capture_', '.poll('):
             self.assertNotIn(judge, turn, f'a ride\'s turn reaches {judge}: the recorder judges that stream')

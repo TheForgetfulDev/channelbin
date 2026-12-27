@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from .database import (
-    add_recording_event, CAPTURE_GAVE_UP, REC_STATUS_FAILED, REC_STATUS_RETRYING,
+    add_recording_event, CAPTURE_GAVE_UP, DIAGNOSTICS, REC_STATUS_FAILED, REC_STATUS_RETRYING,
     SEGMENT_EXIT_REPLAY_LOOP, SEGMENT_EXIT_SLOW_DELIVERY, SEGMENT_EXIT_VIDEO_STOPPED,
     WINDOW_OPEN_STATUSES,
     FAILURE_MAX_CONSECUTIVE_FAILURES, FAILURE_DEAD_STREAM_DETECTED, FAILURE_FAST_DELIVERY_DETECTED,
@@ -21,14 +21,16 @@ from . import capture_readers, provider_stalls
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, roll_host_for_channel)
 from .probe import parse_ffprobe
-from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
+from .fmt_utils import fmt_bytes
+from .proc_utils import (CaptureArrival, DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck,
                          GrowthMonitor, SlowDeliveryCheck, VideoArrivalMonitor,
                          classify_placeholder_segment, fast_delivery_detail,
-                         fast_delivery_evidence, fast_replay_reader,
+                         fast_delivery_evidence, fast_replay_reader, last_burst_start,
+                         placeholder_detail,
                          read_capture_content_position, read_capture_frame_count,
                          read_capture_progress_line, replay_reader, slow_delivery_detail,
                          slow_delivery_settings,
-                         stderr_cause, terminate_or_kill, wait_for_file_data)
+                         stderr_cause, terminate_or_kill, TS_PACKET, wait_for_file_data)
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +38,9 @@ log = logging.getLogger(__name__)
 # before the header read, and give up after this many empty results.
 _PROBE_MIN_BYTES = 2 * 1024 * 1024
 _PROBE_MAX_ATTEMPTS = 3
+# How long a segment arriving the way the provider's offline clip does is given to end by itself,
+# as the clip does, before the fast-delivery check may stop it: the relay's longest hold.
+CLIP_ENDS_WITHIN_SECONDS = 60.0
 # The settled-format re-read of the segment the recording's format pin is taken from
 # (dev/changelog/1308): this long after its opening probe, read its last _SETTLED_TAIL_BYTES
 # the same way. The opening probe sees the first two megabytes, and a provider in trouble
@@ -203,6 +208,13 @@ class PlaceholderVerdict(NamedTuple):
     content_seconds: float
     wall_seconds: float
     ratio: float
+
+
+class ClipCut(NamedTuple):
+    """What was cut off the end of a segment (_cut_clip_off_end()), for the event that says so."""
+    bytes_cut: int
+    seconds: float
+    said: str
 
 
 def member_has_delivered(recording_id: int, channel_id: int, before_segment_number: int) -> bool:
@@ -406,6 +418,10 @@ class WatchdogThread(threading.Thread):
                 slow_check = SlowDeliveryCheck(slow_ratio, slow_window)
                 # Per segment for the same reason: a new ffmpeg counts frames from zero.
                 video = VideoArrivalMonitor(stall_timeout)
+                # And whether this segment is ending in the provider's offline clip, handed to
+                # ffmpeg's own reconnect: the check the relay holds a play's bytes by.
+                arrival = CaptureArrival(cfg['watchdog']['placeholder_content_ratio'])
+                clip_since = None
                 # Set when this segment is to be closed and restarted for a video stop - a
                 # fifth way for a segment to end. video_retry_at is when a capture left
                 # running on its audio, out of restarts, asks again.
@@ -586,8 +602,13 @@ class WatchdogThread(threading.Thread):
                     want_fast = (fast_delivery is None and fast_delivery_ratio
                                  and fast_delivery_ratio > 0)
                     want_slow = slow_delivery is None and slow_check.enabled
+                    want_clip = arrival.factor and arrival.factor > 0
                     position = (read_capture_content_position(self.state.stderr_path)
-                                if want_fast or want_slow else None)
+                                if want_fast or want_slow or want_clip else None)
+                    if want_clip:
+                        clip_since = (clip_since or time.monotonic()) if arrival.update(
+                            position, read_capture_frame_count(self.state.stderr_path),
+                            current_size) else None
                     if want_slow:
                         slow_delivery = slow_check.update(
                             position, replayed_since=replay_reader(self.state.stderr_path))
@@ -598,7 +619,12 @@ class WatchdogThread(threading.Thread):
                         verdict = delivery.update(
                             position, replayed_since=fast_replay_reader(self.state.stderr_path),
                             frames=read_capture_frame_count(self.state.stderr_path))
-                        if verdict is not None:
+                        if (verdict is not None and clip_since is not None
+                                and time.monotonic() - clip_since < CLIP_ENDS_WITHIN_SECONDS):
+                            # It is arriving the way the offline clip does, which ends by itself
+                            # in seconds. Stopped now, it would be kept as the channel.
+                            pass
+                        elif verdict is not None:
                             # The spool's own words, read now: the segment's file outlives
                             # this, a play's spool does not, and both keep the same evidence.
                             fast_delivery = verdict._replace(
@@ -722,6 +748,11 @@ class WatchdogThread(threading.Thread):
                         # the ordering wait_for_file_data documents for the same race.
                         try:
                             monitor.update(os.path.getsize(seg_path))
+                            if arrival.update(read_capture_content_position(self.state.stderr_path),
+                                              read_capture_frame_count(self.state.stderr_path),
+                                              monitor.last_size):
+                                # Read here: the spool is gone by the time the segment is judged.
+                                arrival.began = last_burst_start(self.state.stderr_path)
                         except OSError:
                             pass  # the size read above stands; a missing file is 0 either way
 
@@ -847,6 +878,10 @@ class WatchdogThread(threading.Thread):
                         placeholder = self._classify_placeholder(
                             seg, seg_duration, exit_code, proc_exited, monitor.last_size,
                             cfg['watchdog']['placeholder_content_ratio'])
+                        # Or the channel, with the clip on the end of it: that much comes off.
+                        clip_cut = (self._cut_clip_off_end(seg_num, seg_path, arrival, monitor)
+                                    if placeholder is None and proc_exited and exit_code == 0
+                                    else None)
 
                         # Dead-stream classification, continued: a placeholder is an early
                         # failure whatever its byte count. The byte count is precisely what
@@ -976,6 +1011,15 @@ class WatchdogThread(threading.Thread):
                                 return r
 
                             seg.stall_count = (seg.stall_count or 0) + 1
+                            if clip_cut is not None:
+                                add_recording_event(
+                                    self.recording_id, DIAGNOSTICS,
+                                    detail=(f"Segment {seg_num} ended with the provider's offline clip: "
+                                            f'{clip_cut.said}. The last {fmt_bytes(clip_cut.bytes_cut)} of the '
+                                            f'segment, which held it, was cut off.'),
+                                    segment_number=seg_num,
+                                    extra={'kind': 'offline_clip_cut', 'bytes_cut': clip_cut.bytes_cut,
+                                           'clip_seconds': round(clip_cut.seconds, 1)})
                             if placeholder is not None:
                                 # exit_reason keeps answering "how did this segment end" and
                                 # PROCESS_EXITED is still the true answer - the exclusion is
@@ -1629,7 +1673,7 @@ class WatchdogThread(threading.Thread):
         (dev/changelog/1151). Neither outcome is scored against anything."""
         from . import db
         from . import connection_limits as connlim
-        from .database import Channel, Recording, DIAGNOSTICS
+        from .database import Channel, Recording
         from .account_blocks import blocked_reason, describe
 
         self._block_check_at = time.monotonic() + _BLOCK_CHECK_SECONDS
@@ -1725,6 +1769,37 @@ class WatchdogThread(threading.Thread):
                                             factor):
             return None
         return PlaceholderVerdict(content, wall_seconds, content / wall_seconds)
+
+    def _cut_clip_off_end(self, seg_num, seg_path, arrival, monitor):
+        """Take the provider's offline clip off the end of a segment that held the channel until
+        then, and say how much (a ClipCut), or None when it does not end in one.
+
+        ffmpeg reconnects by itself when a feed drops, so a provider can hand it the clip hours
+        into one segment. Judged over the whole segment that is nothing (_classify_placeholder()),
+        and ten minutes of black stayed in the finished file (dev/docs/BUGS.md 2026-12-27). The
+        caller has seen the clean exit; `arrival` says the last burst came in as the clip does.
+
+        The cut is where ffmpeg's own progress lines say the burst began, to the half second
+        (proc_utils.last_burst_start()). With no answer there it is the file's size at the last look
+        before the burst, which can leave up to a poll of the clip or take one of the channel. A file that cannot be cut is kept whole and the log says so."""
+        meter = arrival.meter
+        keep = arrival.began if arrival.began is not None else meter.before or 0
+        keep -= keep % TS_PACKET
+        size = monitor.last_size
+        if not arrival.suspect or keep <= 0 or keep >= size:
+            return None
+        try:
+            os.truncate(seg_path, keep)
+        except OSError as exc:
+            log.warning('Recording %d: seg %d ends in the provider\'s offline clip, which could not '
+                        'be cut off its file, so it stays in the recording: %s',
+                        self.recording_id, seg_num, exc)
+            return None
+        monitor.last_size = keep
+        said = placeholder_detail(meter.content, max(time.monotonic() - meter.since, 0.1))
+        log.warning('Recording %d: seg %d ended with the provider\'s offline clip (%s) - its last '
+                    '%d bytes were cut off', self.recording_id, seg_num, said, size - keep)
+        return ClipCut(size - keep, meter.content, said)
 
     def _check_format_pin(self, seg_id: int, seg_num: int):
         """Say so when this segment opened at a different format than the one the

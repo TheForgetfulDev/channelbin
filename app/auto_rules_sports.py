@@ -135,6 +135,8 @@ class Named:
     source_name: str = ''
     # A person set the channel to be tried last (channel_avoids.tried_last()).
     last: bool = False
+    # Its latest check found sound and no picture (test_lookup.no_picture()).
+    no_picture: bool = False
     # The stream's lead row, when `channel_id` is another row standing in for it because a
     # "this copy only" answer keeps the lead off the game (channel_avoids.stand_ins()).
     stands_in_for: int | None = None
@@ -315,6 +317,7 @@ class GameIndex:
             if m.event_id not in out.reasons:
                 out.reasons[m.event_id] = m.reason
         out._stand_off_kept_rows()
+        out._mark_no_picture()
         if not names_only:
             out._load_held()
         return out
@@ -351,6 +354,18 @@ class GameIndex:
                 n.stands_in_for, n.channel_id, n.account_id = n.channel_id, row.id, row.account_id
                 n.channel_name, n.category, n.score = row.name, row.category_name or '', effective_score(row)
                 n.last = tried_last(row)
+
+    def _mark_no_picture(self):
+        """Mark the names whose channel sends sound and no picture, for the games more than one
+        channel names: with one there is nothing to order. One read of the latest checks."""
+        from .database import ChannelTest as T
+        from .test_lookup import latest_tests_by_channel, no_picture
+        many = [n for names in self.named_by.values() if len(names) > 1 for n in names]
+        if many:
+            latest = latest_tests_by_channel({n.channel_id for n in many}, columns=(
+                T.status, T.audio_codec, T.video_codec, T.resolution))
+            for n in many:
+                n.no_picture = no_picture(latest.get(n.channel_id))
 
     def _load_held(self):
         by_tsdb = {g.tsdb_id: g.id for g in self.games.values()}
@@ -498,13 +513,14 @@ def named_order(games, game, usable=None) -> list:
     """The strong name matches for `game` in the order they are taken: a name that gives a time
     zone first, then health, and a channel a person set to be tried last after every other
     (dev/changelog/2388). One of those goes first after all when only its name gives a start to stand
-    behind, since the game could not be taken otherwise. `usable(Named)` leaves out the ones a rule
+    behind, since the game could not be taken otherwise. One that sends no picture goes after even
+    those. `usable(Named)` leaves out the ones a rule
     may not record from. event_pick() takes the first; a sports
     channel's play walks on past one it cannot use (auto_rules.game_sources())."""
     out = sorted((n for n in games.named_by.get(game.id, ()) if usable is None or usable(n)),
-                 key=lambda n: (n.last, n.start is None, -n.score, n.channel_id))
+                 key=lambda n: (n.no_picture, n.last, n.start is None, -n.score, n.channel_id))
     if out and out[0].start is None and any(n.start is not None for n in out) and _no_tsdb_start(games, game):
-        out.sort(key=lambda n: n.start is None)
+        out.sort(key=lambda n: (n.no_picture, n.start is None))
     return out
 
 

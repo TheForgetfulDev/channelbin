@@ -129,8 +129,8 @@ from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
 from .fmt_utils import counted, fmt_bytes, fmt_duration, iso_or_none
-from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck, OutputClock,
-                         SlowDeliveryCheck, VideoArrivalMonitor, arriving_like_placeholder, build_relay_cmd,
+from .proc_utils import (ArrivalMeter, DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck, OutputClock,
+                         SlowDeliveryCheck, VideoArrivalMonitor, build_relay_cmd,
                          build_screen_play_cmd, classify_placeholder_segment,
                          count_stderr_matches, fast_delivery_detail, fast_delivery_settings, fast_replay_reader,
                          read_capture_messages, read_capture_progress_line,
@@ -3014,7 +3014,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
     from .duplicate_streams import narrow_copies, playable_rows_by_stream, row_key
-    from .test_lookup import latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel, no_picture_rows
     if cfg is None:
         from .config import load_config
         cfg = load_config()
@@ -3025,6 +3025,11 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     singles = {c.id: c for c in Channel.query.filter(Channel.id.in_(single_ids))} if single_ids else {}
     latest = latest_tests_by_channel(sorted(set(singles) | {m.channel_id for g in groups.values()
                                                              for m in g.memberships}))
+    # A game is never played from a channel that sends sound and no picture, by whichever row of
+    # its stream, while any channel of the game has one (dev/docs/BUGS.md 2026-12-27).
+    exclude_ids = frozenset(exclude_ids) | no_picture_rows(
+        set(singles) | {m.channel_id for g in groups.values() for m in g.memberships
+                        if m.channel is not None}, latest)
     by_stream = playable_rows_by_stream(list(singles.values()), cfg)
     usable = {c.id for c in narrow_copies(
         list({r.id: r for rows in by_stream.values() for r in rows if r.id not in singles}.values()),
@@ -3093,13 +3098,13 @@ def _sports_places(sources, walk: _SportsWalk, passed, last_ids) -> tuple:
     end when a group or a copy is what brings them, which is also what says why nothing could be
     used."""
     from itertools import groupby
-    from .seat_moves import PLACE_LAST, PLACE_USUAL
+    from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL
     stretches = [(place, list(run)) for place, run in
                  groupby(sources, key=lambda s: getattr(s, 'place', PLACE_USUAL))]
     waiting = walk._replace(waits=last_ids)
     skipped = {}
     for i, (place, run) in enumerate(stretches):
-        this = walk if place == PLACE_LAST else waiting
+        this = walk if place in (PLACE_LAST, PLACE_NO_PICTURE) else waiting
         found = _sports_walk(run, this, passed)
         skipped.update((c.id, c) for c in found[3])
         override = False
@@ -3471,9 +3476,9 @@ class Ring:
     what the pressure released (REASON_BUFFER_TOO_SMALL). The rest of `dropped` had been the
     viewer's to take for a while (REASON_CLIENT_TOO_SLOW).
 
-    A source can be held (hold_source()): nothing of it is released, ripe or not, while its
-    bytes are arriving the way the provider's offline clip does, until the relay knows which
-    it is (_judge_opening(), dev/docs/BUGS.md 2026-12-26). The hold gives way to the ring as
+    A source can be held (hold_source()), whole or from a moment on: nothing of that is released,
+    ripe or not, while its bytes are arriving the way the provider's offline clip does, until the
+    relay knows which it is (_judge_arrival(), dev/docs/BUGS.md 2026-12-26, 2026-12-27). The hold gives way to the ring as
     the reserve does: past `pressure` the oldest chunk goes out whatever is held. Each chunk
     carries the number of the source it came from (counted up at mark()) and the stream's
     latest timestamp when it arrived, so clear() can say how far the player was really sent."""
@@ -3492,10 +3497,13 @@ class Ring:
         # whether the next SOURCE_MARK is kept for that (hold_for_reader()).
         self.reader = 0
         self.holding = False
-        # The source appending now, the first source held (None: none is), and the source and
-        # timestamp of the last chunk taken.
+        # The source appending now, the first source held (None: none is) and when the first of
+        # its held bytes arrived, and the source and timestamp of the last chunk taken.
         self.source = 0
         self.held: Optional[int] = None
+        self.held_from = float('-inf')
+        # When a hold last ended: what it held was the player's to take only from then.
+        self._let_go_at = float('-inf')
         self._taken: tuple = (0, None)
         self._cv = threading.Condition()
 
@@ -3534,7 +3542,7 @@ class Ring:
                     if reader is not None and self.holding and data is SOURCE_MARK:
                         raise ReaderGone
                     ripe = arrived + self.reserve <= now
-                    held = self._held_locked(source, data)
+                    held = self._held_locked(source, data, arrived)
                     if (ripe and not held) or self.size > self.pressure:
                         self._chunks.popleft()
                         self.size -= len(data)
@@ -3567,35 +3575,47 @@ class Ring:
             if not self._chunks:
                 return 0.0
             arrived, data, source, _at = self._chunks[0]
-            if self._held_locked(source, data):
+            if self._held_locked(source, data, arrived):
                 return 0.0      # the relay is keeping it back, not the player leaving it
-            return max(0.0, now - (arrived + self.reserve))
+            return max(0.0, now - max(arrived + self.reserve, self._let_go_at))
 
-    def _held_locked(self, source: int, data) -> bool:
-        return self.held is not None and source >= self.held and data is not SOURCE_MARK
+    def _held_locked(self, source: int, data, arrived: float) -> bool:
+        if self.held is None or data is SOURCE_MARK or source < self.held:
+            return False
+        return source > self.held or arrived >= self.held_from
 
-    def hold_source(self, on: bool) -> None:
-        """Keep back everything of the source appending now, or let it go again."""
+    def hold_source(self, on: bool, since: Optional[float] = None) -> None:
+        """Keep back what the source appending now has sent from `since` on (None: all of it), or
+        let it go again."""
         with self._cv:
-            self.held = self.source if on else None
+            self._hold_locked(on, since)
             self._cv.notify_all()
+
+    def _hold_locked(self, on: bool, since: Optional[float]) -> None:
+        if self.held is not None and not on:
+            self._let_go_at = time.monotonic()
+        self.held = self.source if on else None
+        self.held_from = since if on and since is not None else float('-inf')
 
     @property
     def holding_source(self) -> bool:
         return self.held is not None
 
     def drop_held(self) -> tuple:
-        """Drop what is queued of the held source and end the hold; what came before it stays.
-        (bytes dropped, the stream's latest timestamp taken from that source or None when none
-        of it was, for OutputClock.rewind()). (0, None) with no hold."""
+        """Drop what is held and end the hold; what came before it stays. (bytes dropped, the
+        latest timestamp the player has been sent of that source or still will be, None when
+        there is none, for OutputClock.rewind()). (0, None) with no hold."""
         with self._cv:
             if self.held is None:
                 return 0, None
-            kept = deque(c for c in self._chunks if not self._held_locked(c[2], c[1]))
+            kept = deque(c for c in self._chunks if not self._held_locked(c[2], c[1], c[0]))
             dropped = self.size - sum(len(c[1]) for c in kept)
             self._chunks, self.size, held = kept, self.size - dropped, self.held
             self.held = None
             self._cv.notify_all()
+            for _arrived, data, source, at in reversed(kept):
+                if source >= held and data is not SOURCE_MARK and at is not None:
+                    return dropped, at
             source, at = self._taken
             return dropped, (at if source >= held else None)
 
@@ -3609,7 +3629,7 @@ class Ring:
         A hold on the source before it ends here: what is left of that one goes out."""
         with self._cv:
             self.source += 1
-            self.held = None
+            self._hold_locked(False, None)
         self.append(SOURCE_MARK)
 
     def hold_for_reader(self) -> None:
@@ -3675,9 +3695,11 @@ class _FanRing(Ring):
     nothing a player does reaches the append, and a play's reserve, its idle and too-slow
     checks and a TV's take-up stay its own Ring's.
 
-    It queues only while a source is held (the opening hold, _judge_opening): what is held
-    reaches no play, goes out in order when the hold ends, and oldest first once the queue
-    is fuller than `pressure`, as a Ring's hold gives way. It never drops.
+    It queues only while a source is held (_judge_arrival): what is held reaches no play, goes
+    out in order when the hold ends, and oldest first once the queue is fuller than `pressure`,
+    as a Ring's hold gives way. It never drops. What arrived since the held burst began had gone
+    to each play's own Ring before the burst was long enough to be told apart, so a hold here
+    holds that there as well (dev/docs/BUGS.md 2026-12-27).
 
     It hands on whole 188-byte packets, so a joiner can start on one and a play's timestamps
     can be moved (proc_utils.shift_timestamps()). `_viewers` is [(play, seconds added to its
@@ -3717,7 +3739,9 @@ class _FanRing(Ring):
             return
         self._chunks.append((now, data, self.source, at))
         self.size += len(data)
-        while self.size > self.pressure and self._chunks:
+        # With what each play's own Ring already holds of the burst: letting go puts both in that one
+        # Ring at once, and past its size a real feed's bytes would be lost.
+        while self._chunks and self.size + max((v.ring.size for v, _s in self._viewers), default=0) > self.pressure:
             self.held_released += self._pop_emit_locked()
         if self.held is None:
             self._flush_locked()
@@ -3741,12 +3765,20 @@ class _FanRing(Ring):
             viewer.ring.append(data, now, at=moved)
             viewer.clock.note(moved, self)
 
-    def hold_source(self, on: bool) -> None:
+    def hold_source(self, on: bool, since: Optional[float] = None) -> None:
         with self._cv:
-            self.held = self.source if on else None
+            self._hold_locked(on, since)
             if not on:
                 self._flush_locked()
+            for viewer, _shift in self._viewers:
+                viewer.ring.hold_source(on, since)
             self._cv.notify_all()
+
+    def mark(self) -> None:
+        with self._cv:
+            if self.held is not None:
+                self.hold_source(False)
+            super().mark()
 
     def clear(self) -> Optional[float]:
         """As a Ring's, and the stretch kept for late joiners goes with it: a connection is
@@ -3780,6 +3812,8 @@ class _FanRing(Ring):
                 moved = None if at is None else at + shift
                 viewer.ring.append(data, arrived, at=moved)
                 viewer.clock.note(moved, self)
+            if self.held is not None:
+                viewer.ring.hold_source(True, self.held_from)
             self._viewers.append((viewer, shift))
             return shift
 
@@ -3792,6 +3826,11 @@ class _FanRing(Ring):
     def viewers(self) -> list:
         with self._cv:
             return [v for v, _shift in self._viewers]
+
+    def viewers_shifted(self) -> list:
+        """[(play, the seconds added to its timestamps)]."""
+        with self._cv:
+            return list(self._viewers)
 
     def leave_all(self) -> list:
         with self._cv:
@@ -3829,11 +3868,11 @@ class RelaySession:
     fast_ratio: float = 0.0
     fast_window: float = 120.0
     placeholder_ratio: float = 0.0
-    # The opening hold (_judge_opening): the ffmpeg being judged (a provider's channel in its
-    # opening, else None), when its first bytes arrived, since when it has been held, and how
-    # many bytes held as arriving like the offline clip this play was never sent.
-    _opening_proc: Optional[object] = field(default=None, repr=False)
-    _source_first_mono: Optional[float] = field(default=None, repr=False)
+    # The hold on what arrives like the offline clip (_judge_arrival): the source being judged
+    # (a provider's channel or a recording's file, else None), how it is arriving, since when it
+    # has been held, and how many bytes held that way this play was never sent.
+    _judged_proc: Optional[object] = field(default=None, repr=False)
+    _arrival: ArrivalMeter = field(default_factory=ArrivalMeter, repr=False)
     _held_since: Optional[float] = field(default=None, repr=False)
     # The ffmpeg whose remaining bytes are thrown away: one the offline-clip verdict has
     # left, whose reader may still be draining its pipe.
@@ -5442,6 +5481,8 @@ def _detach_locked(session: RelaySession, keep_seat: bool = False) -> Optional[R
         return None
     _close_phase_locked(session)
     conn.ring.leave(session)
+    # Before the next connection reads where this play's timestamps stand (_new_connection_locked).
+    _drop_held_locked(session)
     if not _claim_close_locked(conn):
         return None
     if keep_seat:
@@ -5586,7 +5627,9 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
             session.login_id, session.host_login_id = conn.login_id, conn.host_login_id
             session.pace_realtime = conn.pace_realtime
             session.launched_mono = now
-            session._opening_proc = session._held_since = None
+            # What the connection it leaves still held back never goes out ahead of this one.
+            _drop_held_locked(session)
+            session._judged_proc = session._held_since = None
             _close_phase_locked(session)
             source = conn._leg
             ride = conn.ride
@@ -5876,6 +5919,7 @@ def _start_ride(conn: RelaySession) -> bool:
             started = _open_locked(conn)
             if started:
                 ride.reading = True
+                _judge_ride_locked(conn, ride)
                 ride.thread = conn.reader = thread
                 conn.launched_mono = conn.last_data_mono = now
                 conn.bytes_in = read
@@ -5951,6 +5995,16 @@ def _ride_loop(conn: RelaySession, ride: _Ride, fh, carry_on_from: Optional[floa
             fh.close()
         except OSError:
             pass    # nothing of the relay's depends on the close
+
+
+def _judge_ride_locked(conn: RelaySession, ride: _Ride) -> None:
+    """Watch what is read of `ride`'s file for the offline clip, as an ffmpeg's bytes are watched
+    (_judge_arrival()). It only holds: the recorder's own verdict is what ends the segment, and
+    _next_segment() or the end of the ride then drops what was held. The reaper does not let a quiet
+    one go by the clock, as it does an ffmpeg's: a clip is quiet once it is read, and the recorder
+    can take longer than a hold lasts to start its next segment. Caller holds _lock."""
+    conn._judged_proc = ride if conn.placeholder_ratio > 0 else None
+    conn._arrival, conn._held_since = ArrivalMeter(), None
 
 
 def _stop_ride_reader(ride: _Ride, drain: bool = False) -> None:
@@ -6113,8 +6167,11 @@ def _next_segment(conn: RelaySession, ride: _Ride, state, segment_number: int, n
     with _lock:
         ok = _open_locked(conn) and conn.ride is ride
         if ok:
+            # The file ended while its tail was arriving as the offline clip does.
+            _drop_held_locked(conn)
             carry_on_from = conn.clock.resume_at()
             conn.ride = new
+            _judge_ride_locked(conn, new)
             # Between the two files, so a play joining from here starts on the new one.
             conn.ring.mark()
             conn.clock.new_source(new)
@@ -6455,6 +6512,10 @@ def _launch(session: RelaySession, member, cfg, first: bool = True,
     # Asked of the member being launched, never carried over from the play's first one: a
     # failover and a game put on from the waiting screen get that channel's own answer.
     session.pace_realtime, _source = resolve_capture_pacing(cfg, member.pace_realtime, 0)
+    with _lock:
+        # What the last source still held goes before its timestamps are read: this one carries on
+        # from what was sent. A connection leaves a finished recording's file here (_ride_over).
+        _drop_held_locked(session)
     cmd = build_relay_cmd(cfg, launch_url, pace_realtime=session.pace_realtime,
                           resume_at=session.clock.resume_at())
     log.info('Viewer %s: launching %s', session.id, mask_creds_in_text(' '.join(cmd)))
@@ -6658,8 +6719,8 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             session.video = VideoArrivalMonitor(session.stall_timeout)
             session.bytes_in = 0
             session.slow_read_mono = 0.0
-            # A provider's channel is watched for the offline clip from its first byte;
-            # ChannelBin's own pictures and a combined picture are not a provider's feed, and
+            # A provider's channel is watched for the offline clip from its first byte to its
+            # last; ChannelBin's own pictures and a combined picture are not a provider's feed, and
             # a picture-in-picture picture's bytes go to a decoder through its own buffer
             # (pip_engine.PictureBuffer), which has no hold: its clip is still left at the
             # exit, and shows as that picture's pane until then.
@@ -6669,8 +6730,8 @@ def _adopt(session: RelaySession, proc: subprocess.Popen,
             # it the clip, and is not sent on either: whatever it was, the play has moved off
             # it, and its bytes would reach the player ahead of the next channel.
             _drop_held_locked(session)
-            session._opening_proc = proc if judged else None
-            session._source_first_mono = session._held_since = None
+            session._judged_proc = proc if judged else None
+            session._arrival, session._held_since = ArrivalMeter(), None
             _close_phase_locked(session)
             if account_id is not None:
                 session._phase = (proc, account_id, session.launched_mono)
@@ -6730,9 +6791,10 @@ def _take_chunk(session: RelaySession, source, chunk: bytes, now: float) -> None
         return      # the tail of a source the clip verdict left: drained, never queued
     if isinstance(source, _Ride) and (session.ride is not source or source.stop.is_set()):
         return      # a file reader that outlived its segment or its connection: nothing more of it
-    session.clock.feed(chunk, source)
-    if session._opening_proc is source:
-        if not _append_judged(session, source, chunk, now):
+    before = session.clock.end
+    program = session.clock.feed(chunk, source)
+    if session._judged_proc is source:
+        if not _append_judged(session, source, chunk, now, program, before):
             return
     else:
         session.ring.append(chunk, now, at=session.clock.end)
@@ -6761,55 +6823,72 @@ def _take_chunk(session: RelaySession, source, chunk: bytes, now: float) -> None
                     viewer.state = STATE_STREAMING
 
 
-#: How long after a channel's first byte its arrival is judged (_judge_opening). The clip is
-#: over in about 6 s; after this a channel that was never held is a feed, and a step in its
-#: timestamps an hour later must not be read as the clip arriving.
-OPENING_JUDGE_SECONDS = 30.0
 #: The longest a hold lasts. A 600 s clip at watchdog.placeholder_content_ratio's 10 times real
 #: time takes 60 s to arrive; a source still held and still running after that is let go, since
 #: a player sent nothing for longer gives up on the play.
-OPENING_HOLD_MAX_SECONDS = 60.0
+HOLD_MAX_SECONDS = 60.0
 
 
-def _drop_held_locked(session: RelaySession) -> int:
+def _drop_held_locked(session: RelaySession, leaving: bool = True) -> int:
     """Drop what the ring still holds back of the source playing now, put the clock back to
-    what the player was sent of it, and count the bytes. 0 with no hold. Caller holds _lock."""
+    what the player was sent of it, and count the bytes. 0 with no hold. On a shared connection
+    each play's own ring and clock too. `leaving` is off for the clip verdict, which says its own
+    line. Caller holds _lock."""
     ring = session.ring
     if not isinstance(ring, Ring) or not ring.holding_source:
         return 0
     dropped, sent_to = ring.drop_held()
+    if session.fan is not None:
+        # What the connection passed on before it could tell is dropped at each play, so its own
+        # clock goes back to where the burst began, not to the last byte it passed on.
+        sent_to = session._arrival.before
+        for viewer, shift in ring.viewers_shifted():
+            unsent, at = viewer.ring.drop_held()
+            viewer.clock.rewind(at)
+            # The plays may stay on this connection, so their clocks read on from what they were sent.
+            viewer.clock.new_source(ring)
+            viewer.clip_bytes_kept_back += unsent + dropped
+            if at is not None:
+                # Never back past what a play was already sent, on a reserve shorter than the burst
+                # took to be told apart.
+                sent_to = at - shift if sent_to is None else max(sent_to, at - shift)
     session.clock.rewind(sent_to)
     session.clip_bytes_kept_back += dropped
-    session._opening_proc = session._held_since = None
+    session._judged_proc = session._held_since = None
+    if not leaving:
+        return dropped
     log.warning('Viewer %s: %s of the channel it is leaving arrived the way a provider\'s '
                 'offline clip does and was still held back, so the player was never sent it',
                 session.id, fmt_bytes(dropped))
     return dropped
 
 
-def _append_judged(session: RelaySession, proc, chunk: bytes, now: float) -> bool:
-    """The reader's append for a channel in its opening: judge, then queue, under _lock, so a
-    verdict or a change of source cannot fall between the two. False when the chunk was not
-    queued because the play has left this ffmpeg."""
+def _append_judged(session: RelaySession, proc, chunk: bytes, now: float, program: float,
+                   before: float) -> bool:
+    """The reader's append for a channel that is judged: judge, then queue, under _lock, so a
+    verdict or a change of source cannot fall between the two. `program` is the seconds of it
+    `chunk` brought and `before` the stream's latest timestamp ahead of it. False when the chunk
+    was not queued because the play has left this source."""
     with _lock:
         if session._discard_proc is proc:
             return False
-        said = _judge_opening_locked(session, proc, now)
+        said = _judge_arrival_locked(session, proc, now, program, before)
         session.ring.append(chunk, now, at=session.clock.end)
     if said:
         log.info(*said)
     return True
 
 
-def _judge_opening(session: RelaySession, proc, now: float) -> None:
+def _judge_arrival(session: RelaySession, proc, now: float) -> None:
     """The reaper's turn at a hold: a feed that went quiet is let go by the clock alone."""
     with _lock:
-        said = _judge_opening_locked(session, proc, now)
+        said = _judge_arrival_locked(session, proc, now)
     if said:
         log.info(*said)
 
 
-def _judge_opening_locked(session: RelaySession, proc, now: float) -> Optional[tuple]:
+def _judge_arrival_locked(session: RelaySession, proc, now: float, program: float = 0.0,
+                          before: Optional[float] = None) -> Optional[tuple]:
     """Hold the playing channel's bytes back while they arrive the way the provider's offline
     clip does, and let them go when they no longer do (proc_utils.arriving_like_placeholder(),
     Ring.hold_source()). Program is counted from the stream's own timestamps as the bytes
@@ -6819,43 +6898,41 @@ def _judge_opening_locked(session: RelaySession, proc, now: float) -> Optional[t
     The clip is 600 s of black sent in about 6 s; the relay knows it for the clip only when
     its ffmpeg exits, and by then a ring releasing on a 1 s reserve had sent all of it to the
     TV, which played ten minutes of black before the next channel (dev/docs/BUGS.md
-    2026-12-26). Held, none of it goes: a clean exit is the verdict and clears the ring
-    (_check), and any other way off the channel drops what is held (_drop_held_locked). A
-    real feed that opened with more than the allowance is held for the few seconds it takes
-    real time to catch up, and then plays whole.
+    2026-12-26). Held, none of it goes: a clean exit is the verdict and drops it (_check), and so
+    does any other way off the channel (_drop_held_locked). A real feed that sent more than the
+    allowance at once is held for the few seconds it takes real time to catch up, and then plays
+    whole.
 
-    Only `proc`'s own opening is judged (`_opening_proc`): OPENING_JUDGE_SECONDS after its
-    first byte a channel never held is no longer looked at, and a hold older than
-    OPENING_HOLD_MAX_SECONDS is let go. Caller holds _lock, which _adopt() holds to change
-    the source, so the ring's source, the clock's and `_opening_proc` are read as one."""
-    if session._opening_proc is not proc:
+    Judged for as long as the source plays, one burst at a time (proc_utils.ArrivalMeter): ffmpeg
+    reconnects by itself when a feed drops, and a provider can answer that with the clip two hours
+    in (dev/docs/BUGS.md 2026-12-27). The hold starts where the burst did, so what was sent before
+    it still plays, and a step in the stream's timestamps is no program and holds nothing. A hold
+    older than HOLD_MAX_SECONDS is let go, and that burst is not held again. Caller holds
+    _lock, which _adopt() holds to change the source, so the ring's source, the clock's and
+    `_judged_proc` are read as one."""
+    if session._judged_proc is not proc:
         return None
-    if session._source_first_mono is None:
-        session._source_first_mono = now
-    content = session.clock.source_seconds()
-    wall = now - session._source_first_mono
-    holding = session.ring.holding_source
-    suspect = arriving_like_placeholder(content, wall, session.placeholder_ratio)
-    if holding and now - (session._held_since or now) > OPENING_HOLD_MAX_SECONDS:
-        session.ring.hold_source(False)
-        session._opening_proc = session._held_since = None
+    arrival, ring = session._arrival, session.ring
+    suspect = arrival.add(program, now, session.placeholder_ratio, before=before)
+    holding = ring.holding_source
+    if holding and now - (session._held_since or now) > HOLD_MAX_SECONDS:
+        arrival.give_up()
+        ring.hold_source(False)
+        session._held_since = None
         return ('Viewer %s: "%s" has been held back for %.0fs without ending as the offline '
                 'clip does; what was held is going to the player', session.id,
-                session.channel_name, OPENING_HOLD_MAX_SECONDS)
-    if not suspect and not holding and wall > OPENING_JUDGE_SECONDS:
-        session._opening_proc = None
-        return None
+                session.channel_name, HOLD_MAX_SECONDS)
     if suspect == holding:
         return None
-    session.ring.hold_source(suspect)
+    ring.hold_source(suspect, arrival.since)
     session._held_since = now if suspect else None
     if suspect:
-        return ('Viewer %s: "%s" opened with %.0fs of program in %.1fs, which is how a '
+        return ('Viewer %s: "%s" sent %.0fs of program in %.1fs, which is how a '
                 'provider\'s offline clip arrives; holding it back from the player until it '
-                'is known which it is', session.id, session.channel_name, content, wall)
-    return ('Viewer %s: "%s" has slowed to a live feed\'s pace (%.0fs of program in %.1fs) '
-            'and is not the offline clip; what was held is going to the player',
-            session.id, session.channel_name, content or 0.0, wall)
+                'is known which it is', session.id, session.channel_name, arrival.content,
+                now - arrival.since)
+    return ('Viewer %s: "%s" has slowed to a live feed\'s pace and is not the offline clip; '
+            'what was held is going to the player', session.id, session.channel_name)
 
 
 # ── What a play is receiving ───────────────────────────────────────────────────────────────
@@ -6953,8 +7030,7 @@ def play_readings(session: RelaySession, now: Optional[float] = None) -> dict:
         buffer = {'bytes_held': ring.size, 'bytes_dropped': ring.dropped,
                   'bytes_released_early': ring.released_early, 'reserve_seconds': ring.reserve,
                   'holding_opening': isinstance(source.ring, Ring) and source.ring.holding_source,
-                  'clip_bytes_kept_back': session.clip_bytes_kept_back + (
-                      source.clip_bytes_kept_back if source is not session else 0)}
+                  'clip_bytes_kept_back': session.clip_bytes_kept_back}
         bytes_in, bytes_sent = session.bytes_in, session.bytes_sent
     return {
         'player': player_readings(session, now),
@@ -8543,23 +8619,27 @@ def _check(session: RelaySession) -> None:
     if rc is not None:
         placeholder = _placeholder_verdict(session, rc, now)
         if placeholder:
-            # What is still in the ring is the clip: the player is never sent more of it than
-            # it already took, which is none of it when the opening hold caught it
-            # (_judge_opening). The clock goes back to what was sent, so the next channel does
-            # not start ten minutes of timestamps ahead of the player.
+            # What is held is the clip, none of it sent (_judge_arrival), and what came before it
+            # still plays. With no hold, everything still in the ring is. The clock goes back
+            # to what was sent, so the next channel does not start ten minutes of timestamps ahead
+            # of the player.
             with _lock:
                 # Its reader may still be draining the pipe: nothing more of it is queued.
                 session._discard_proc = proc
-                session._opening_proc = session._held_since = None
-                kept = session.ring.size
-                sent_to = session.ring.clear()
-                if isinstance(session.ring, Ring):
-                    session.clock.rewind(sent_to)
-                    session.clip_bytes_kept_back += kept
+                held = isinstance(session.ring, Ring) and session.ring.holding_source
+                if held:
+                    kept = _drop_held_locked(session, leaving=False)
+                else:
+                    kept = session.ring.size
+                    sent_to = session.ring.clear()
+                    if isinstance(session.ring, Ring):
+                        session.clock.rewind(sent_to)
+                        session.clip_bytes_kept_back += kept
+                session._judged_proc = session._held_since = None
             if isinstance(session.ring, Ring):
                 log.info('Viewer %s: %s of the offline clip on "%s" was kept back from the '
                          'player', session.id, fmt_bytes(kept), session.channel_name)
-            if session.fan is not None:
+            if session.fan is not None and not held:
                 # And what each play on the connection has not been sent of it yet.
                 with _lock:
                     for viewer in session.ring.viewers():
@@ -8579,8 +8659,8 @@ def _check(session: RelaySession) -> None:
             _roll_if_unresolved(session, tail)
             _member_died(session, REASON_CONNECT_TIMEOUT, tail)
         return
-    if session._opening_proc is proc and session.ring.holding_source:
-        _judge_opening(session, proc, now)
+    if session._judged_proc is proc and session.ring.holding_source:
+        _judge_arrival(session, proc, now)
     if session.last_data_mono is not None and now - session.last_data_mono > session.stall_timeout:
         _member_died(session, REASON_NO_DATA, f'no data for {session.stall_timeout:.0f}s')
         return
@@ -8633,6 +8713,10 @@ def _live_verdict(session: RelaySession, now: float) -> Optional[tuple]:
     if want_fast:
         verdict = fast.update(position, now,
                               replayed_since=fast_replay_reader(session.stderr_path), frames=frames)
+        if verdict is not None and isinstance(session.ring, Ring) and session.ring.holding_source:
+            # Held as arriving like the offline clip, which ends by itself in seconds and is then
+            # named for what it is. None of it is reaching the player meanwhile.
+            verdict = None
         if verdict is not None:
             # Said here, while the spool exists: it goes when the play leaves this channel, and
             # ffmpeg's own line is what tells video read too fast from video stamped at the
@@ -8657,18 +8741,14 @@ def _placeholder_verdict(session: RelaySession, rc: int, now: float) -> str:
     An unreadable spool is "not evaluated", never the clip."""
     if not session.placeholder_ratio or rc != 0:
         return ''
+    if session._judged_proc is not None and session.ring.holding_source:
+        # Held as arriving like the clip, and now a clean exit: that is the clip. The burst's own
+        # program and time say so, whatever came before it: over the whole run a clip that ended
+        # two hours of the channel is nothing, and a slow connect hides one that opened it.
+        arrival = session._arrival
+        if arrival.content:
+            return placeholder_detail(arrival.content, max(now - arrival.since, 0.1))
     content = read_capture_content_position(session.stderr_path)
-    if session._opening_proc is not None and session.ring.holding_source:
-        # Held as arriving like the clip, and now a clean exit: that is the clip. The hold's
-        # own line is stricter than the ratio below, and it counts from the first byte where
-        # this counts from the launch, so a slow connect cannot turn a held clip into an
-        # ordinary exit. With no progress line to read, the bytes' own timestamps say how
-        # much program it was.
-        held_content = session.clock.source_seconds()
-        content = content if content is not None else held_content
-        since = session._source_first_mono or session.launched_mono
-        if content:
-            return placeholder_detail(content, max(now - since, 0.1))
     wall = now - session.launched_mono
     if not classify_placeholder_segment(content, wall, rc, True, session.placeholder_ratio):
         return ''
@@ -8799,6 +8879,7 @@ def _connection_died(conn: RelaySession, reason: str, detail: str) -> None:
                 continue
             viewer.conn = None
             viewer._failing_over = True
+            _drop_held_locked(viewer)       # as _detach_locked()
             _claim_stretch_end(viewer, reason)
             _close_phase_locked(viewer)
             viewers.append(viewer)

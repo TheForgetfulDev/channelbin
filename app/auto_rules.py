@@ -1924,7 +1924,7 @@ def seat_order(program, tiers=None) -> list:
     order for a recording moving off a full account (seat_choice()) and for a sports channel's
     play walking past a channel it cannot use (game_sources()). `tiers`, when handed a dict, is
     filled with the single channels' tiers. One query, and none for a program of one showing."""
-    from .seat_moves import PLACE_LAST, PLACE_USUAL, TIER_PASSED, health_tiers, place_of
+    from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_PASSED, health_tiers, place_of
     lead, out, groups = program.lead, [], {program.lead.group_id} - {None}
     for s in program.showings[1:]:
         if s.group_id is not None:
@@ -1941,7 +1941,7 @@ def seat_order(program, tiers=None) -> list:
 
     def place(s):
         if s.group_id is not None:
-            return PLACE_LAST if s.last else PLACE_USUAL
+            return PLACE_NO_PICTURE if s.place == PLACE_NO_PICTURE else PLACE_LAST if s.last else PLACE_USUAL
         return place_of(s.last, found[s.channel_id])
 
     out.sort(key=lambda s: (place(s), s.group_id is None and s.channel_id in passed,
@@ -1969,7 +1969,7 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
     One planner pass for a lead with a seat. The planner reads only (dev/changelog/1157)."""
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD
     from . import record_plan
-    from .seat_moves import move_allowed
+    from .seat_moves import PLACE_NO_PICTURE, move_allowed
 
     def plan_of(s):
         return record_plan._plan_bulk_schedule(
@@ -1997,6 +1997,8 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
     candidates = [s for s in seat_order(program, tiers)[1:]
                   if s.group_id is not None or rows.get(s.channel_id, (None, 0))[0] != full]
     refused = [(lead, why)]
+    # A game's own first choice is one only when no channel of it has a picture (_place_showings()).
+    no_picture = lead.place != PLACE_NO_PICTURE
     for s in candidates[:MAX_SEAT_TRIES - 1]:
         alt = plan_of(s)
         args = alt.get('_create')
@@ -2006,6 +2008,8 @@ def seat_choice(program, profile_choice, cfg) -> SeatChoice:
             refused.append((s, 'The guide changed while it was being checked.'))
         elif _no_seat(alt) is not None:
             refused.append((s, _no_seat(alt)))
+        elif no_picture and s.place == PLACE_NO_PICTURE:
+            refused.append((s, 'Its latest health check found no picture.'))
         elif (s.group_id is None and streak > 0
               and rows.get(s.channel_id, (None, 0))[1] >= streak):
             refused.append((s, 'It is failing its health checks.'))
@@ -2044,11 +2048,12 @@ def _event_program(pick):
 
 def _event_showing(pick, named):
     """One channel naming an event pick's game, as a showing at the pick's start and end."""
-    from .seat_moves import TIER_UNTESTED, place_of
+    from .seat_moves import TIER_NO_PICTURE, TIER_UNTESTED, place_of
     return _Showing(entry_id=0, channel_id=named.channel_id, channel_name=named.channel_name,
                     group_id=None, group_name=None, title=pick.game.title, sub_title='',
                     title_key=title_key(pick.game.title), episode_raw='', start=pick.start, stop=pick.stop,
-                    score=named.score, last=named.last, place=place_of(named.last, TIER_UNTESTED))
+                    score=named.score, last=named.last, 
+                    place=place_of(named.last, TIER_NO_PICTURE if named.no_picture else TIER_UNTESTED))
 
 
 def recordable_pick(games, game, state, ctx):
@@ -2201,16 +2206,24 @@ def _narrow_marked_groups(showings) -> None:
 def _place_showings(programs) -> None:
     """Set each showing of a game's `programs` its place (seat_moves.PLACE_*) and put each
     program's showings in that order, the order within a place kept: a channel whose latest check
-    failed after the rest, and one a person set to be tried last after those
-    (dev/changelog/2388). A group picks its own channel by health, so it is set back only when every
-    channel it could take is one to try last. The league's quality is applied inside a place
+    failed after the rest, one a person set to be tried last after those
+    (dev/changelog/2388), and one that sent no picture after everything. A group picks its own channel by health, so it is set back only when every
+    channel it could take is one to try last, or none of them has a picture. The league's quality is applied inside a place
     (_record_quality_first()). One read of the latest checks."""
-    from .seat_moves import PLACE_LAST, PLACE_USUAL, health_tiers, place_of
+    from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_NO_PICTURE, health_tiers, place_of
     showings = [s for p in programs for s in p.showings]
-    tiers = health_tiers({s.channel_id for s in showings if s.group_id is None})
+    members = _group_member_ids(showings, recording_only=True)
+    tiers = health_tiers({s.channel_id for s in showings if s.group_id is None}
+                         | {cid for found in members.values() for cid in found})
+
+    def group_place(s):
+        could = [c for c in members.get(s.group_id, ()) if s.members is None or c in s.members]
+        if could and all(tiers[c] == TIER_NO_PICTURE for c in could):
+            return PLACE_NO_PICTURE
+        return PLACE_LAST if s.last else PLACE_USUAL
+
     for s in showings:
-        s.place = ((PLACE_LAST if s.last else PLACE_USUAL) if s.group_id is not None
-                   else place_of(s.last, tiers[s.channel_id]))
+        s.place = group_place(s) if s.group_id is not None else place_of(s.last, tiers[s.channel_id])
     for p in programs:
         p.showings.sort(key=lambda s: s.place)
 
@@ -2409,11 +2422,14 @@ def channel_reason(program, used) -> tuple:
                     f'time and {"is" if one else "are"} left out.' if used.other_members else '')
         return CHANNEL_GROUP, (f'Of the {n} channels with that listing, your merged channel "{used.group_name}" goes '
                                f'first, since a merged channel can switch channels if one fails.{left_out}'), None, 0
+    from .seat_moves import PLACE_NO_PICTURE
     # Compared only with the channels standing where it does: the rest go after it whatever they score.
     level = [s for s in program.showings if s.place == used.place]
     back = n - len(level)
+    no_picture = (', or sent no picture' if any(s.place == PLACE_NO_PICTURE for s in program.showings)
+                  else '')
     set_back = (f" {counted(back, 'other channel')} failed the latest health check or "
-                f"{'is' if back == 1 else 'are'} set to be tried last, and {'goes' if back == 1 else 'go'} after it."
+                f"{'is' if back == 1 else 'are'} set to be tried last{no_picture}, and {'goes' if back == 1 else 'go'} after it."
                 if back else '')
     if len(level) == 1:
         return CHANNEL_HEALTH, f'Of the {n} channels with that listing, this one goes first.{set_back}', used.score, 1
@@ -2462,13 +2478,17 @@ def name_reason(named: list) -> PickReason:
     else:
         zone = ('a name that gives a time zone goes first, then ' if best.start is not None
                 and any(x.start is None for x in named) else '')
-        back = sum(1 for x in named if x.last)
+        back = sum(1 for x in named if x.last and not x.no_picture)
+        silent = sum(1 for x in named if x.no_picture)
         last = ''
         if best.last and back < n:
             last = ' You set it to be tried last, but only its name gives a start for it.'
         elif back and not best.last:
             last = (f" {counted(back, 'channel')} you set to be tried last {'goes' if back == 1 else 'go'} after "
                     f"the rest.")
+        if silent and not best.no_picture:
+            last += (f" {counted(silent, 'channel')} sent no picture at the latest health check and "
+                     f"{'is' if silent == 1 else 'are'} not used.")
         text = (f'Of the {n} channels whose names mention it, this one is first: {zone}the best health score '
                 f'({best.score}).{last}')
     return PickReason(channel_text=text, channel=CHANNEL_NAME, game_channels=n, score=best.score)

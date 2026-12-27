@@ -799,7 +799,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
     from .account_blocks import blocked_account_ids, blocked_reason
     from .account_links import unusable_reason, unusable_reasons
     from .database import Account, TEST_STATUS_COMPLETED
-    from .test_lookup import latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel, no_picture
     channels = [c for c in channels if c is not None]
     if not channels:
         return []
@@ -820,7 +820,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
     out = []
     for c in channels:
         t = latest.get(c.id)
-        recent = (t is not None and t.status == TEST_STATUS_COMPLETED
+        recent = (t is not None and t.status == TEST_STATUS_COMPLETED and not no_picture(t)
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
                          stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c))
@@ -1463,7 +1463,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     from .channel_groups import effective_score, format_key
     from .database import TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel, ChannelTest, SportsLeague
     from .game_quality import _BITRATE_QUALITIES, Choice, judge, load_window
-    from .test_lookup import latest_tests_by_channel
+    from .test_lookup import latest_tests_by_channel, no_picture
     from .duplicate_streams import own_key, stream_key
     from .sports_match import carried_at_start, carrying_channels
     from .sports_times import SIDE_RECORD, Rules
@@ -1485,7 +1485,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     latest = latest_tests_by_channel(ids, columns=(
         ChannelTest.status, ChannelTest.error_detail, ChannelTest.resolution, ChannelTest.fps,
         ChannelTest.bitrate_kbps, ChannelTest.bits_per_pixel_frame, ChannelTest.test_started_at,
-        ChannelTest.test_ended_at))
+        ChannelTest.test_ended_at, ChannelTest.audio_codec, ChannelTest.video_codec))
     tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
                 .filter(SportsLeague.id.in_({e.league_id for e in events})))
     rules = Rules(cfg)
@@ -1508,7 +1508,7 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
             continue
         done = [(c, t) for c in mine if (t := latest.get(c.id)) is not None and t.test_ended_at is not None
                 and t.status in (TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)]
-        works = [(c, t) for c, t in done if t.status == TEST_STATUS_COMPLETED]
+        works = [(c, t) for c, t in done if t.status == TEST_STATUS_COMPLETED and not no_picture(t)]
         verdict = judge(choices[e.id], mine, latest,
                         window_by_channel=window if choices[e.id].quality in _BITRATE_QUALITIES else None)
         keys = [k for _c, t in works if (k := format_key(t)) is not None]

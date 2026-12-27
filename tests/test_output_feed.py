@@ -5363,6 +5363,38 @@ class RideRecordingTests(_Riding):
         self.assertTrue(self._read(resp, 2))
         self.assertEqual(len(play.stretches), 1, 'the same channel, the same stretch')
 
+    def test_a_clip_at_the_end_of_a_segment_is_held_and_dropped_at_the_next_one(self):
+        """dev/docs/BUGS.md 2026-12-27: the recorder learns that a segment ended in the
+        provider's offline clip when its ffmpeg exits. By then a play reading the file had been
+        sent all of it."""
+        from tests.support.mpegts import pes
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 2)
+        play = self._session()
+        conn = receiver(play)
+        ride = conn.ride
+        self.assertTrue(_wait(lambda: conn.clock.end > 9.0, 10))
+        proc.kill()
+        proc.wait()
+        self.assertTrue(_wait(lambda: conn.bytes_in and time.monotonic() - conn.last_data_mono > 0.5, 10))
+        ends = conn.clock.end
+        with open(path, 'ab') as fh:
+            fh.write(b'\xff' * (-os.path.getsize(path) % 188))
+            fh.write(b''.join(pes(ends + i) for i in range(1, 601)))
+        self.assertTrue(_wait(lambda: conn.ring.holding_source, 10), 'the clip was passed on')
+        self.assertTrue(play.ring.holding_source)
+        self._next_segment(rec, state, ch, 2)
+        self.assertTrue(_wait(lambda: conn.ride is not ride and conn.clock.source_seconds() is not None, 10))
+        self.assertLess(conn.clock.end, ends + 60.0, 'the next segment follows ten minutes of clip')
+        self.assertLess(play.clock.end, ends + 60.0)
+        self.assertGreater(play.clip_bytes_kept_back, 188 * 590)
+        self.assertFalse(play.ring.holding_source)
+        self.assertTrue(play.live)
+        self.assertTrue(self._read(resp, 2))
+        self.assertTrue(_wait(lambda: play.clock.end > ends + 1.0, 10), 'its clock stopped reading')
+
     def test_a_recording_that_moves_to_another_channel_ends_the_ride(self):
         ch = self._channel()
         other = self._channel('Elsewhere', clip='b.ts', account=make_account('Other', max_connections=1))
