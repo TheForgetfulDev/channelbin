@@ -1186,6 +1186,8 @@ def set_hidden(category_id: int, hidden: bool) -> dict:
 #: otherwise, and the most they can say: events are not known further ahead (channel_events.HORIZON).
 TV_HOURS_BEFORE = 2
 TV_HOURS_MAX = 48
+#: Whether ChannelBin TV sorts a league's own category by event start until a person says otherwise.
+TV_SORTS = OutputCategory.tv_sort_events.default.arg
 
 
 def tv_hides_by_itself(cat) -> bool:
@@ -1252,7 +1254,7 @@ def set_tv(category_id: int, hide: bool = None, hours: int = None, sort: bool = 
             cat.tv_hours_before = hours
         db.session.commit()
         return {'name': category_name(cat), 'hide': tv_hides(cat), 'hours': tv_hours(cat),
-                'sort': bool(cat.tv_sort_events)}
+                'sort': cat.id in tv_sorting()}
 
     return _set_and_commit()
 

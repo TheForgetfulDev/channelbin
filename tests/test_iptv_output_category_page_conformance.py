@@ -118,11 +118,12 @@ class ChannelBinTvTests(_Case):
         feed.forget_answers()
         nhl = OutputCategory.query.filter_by(source_name='NHL').one().id
         c = self.card(cat_id=nhl)
-        self.assertIn('id="ct-tv-sort"', c)
-        self.assertNotIn(' checked', c)
-        output_arrangement.set_tv(nhl, sort=True)
-        c = self.card(cat_id=nhl)
         self.assertRegex(c, r'id="ct-tv-sort"[^>]* checked')
+        self.assertIn('Default: <code>On</code>', c)
+        self.assertNotIn('data-changed', c)
+        output_arrangement.set_tv(nhl, sort=False)
+        c = self.card(cat_id=nhl)
+        self.assertNotIn(' checked', c)
         self.assertEqual(c.count('data-changed="true"'), 1)
         self.assertRegex(self.card(cat_id=nhl, login=OutputFeedLogin.query.first().id), r'id="ct-tv-sort"[^>]* disabled')
 

@@ -6650,11 +6650,24 @@ def _m213_tv_hides_quiet(conn, cur):
 
 def _m214_tv_sorts_events(conn, cur):
     """output_categories.tv_sort_events: whether ChannelBin TV lists a league category's sports
-    channels by when their games start (output_arrangement.tv_sorting()). Off for every category.
+    channels by when their games start (output_arrangement.tv_sorting()). On for every category.
     Re-runnable: the ADD COLUMN asks PRAGMA table_info first."""
     have = {r[1] for r in cur.execute('PRAGMA table_info(output_categories)').fetchall()}
     if have and 'tv_sort_events' not in have:
-        cur.execute('ALTER TABLE output_categories ADD COLUMN tv_sort_events BOOLEAN NOT NULL DEFAULT 0')
+        cur.execute('ALTER TABLE output_categories ADD COLUMN tv_sort_events BOOLEAN NOT NULL DEFAULT 1')
+    conn.commit()
+
+
+def _m215_tv_sorts_events_by_default(conn, cur):
+    """output_categories.tv_sort_events starts on (dev/changelog/2378). Migration 214 first added it off.
+    No release had that, so on a database that ran it the column is made again with the new default.
+    Re-runnable from the top: one already on by default is left alone, and one dropped by a run that
+    stopped there is added."""
+    have = {r[1]: r[4] for r in cur.execute('PRAGMA table_info(output_categories)').fetchall()}
+    if have and have.get('tv_sort_events') != '1':
+        if 'tv_sort_events' in have:
+            cur.execute('ALTER TABLE output_categories DROP COLUMN tv_sort_events')
+        cur.execute('ALTER TABLE output_categories ADD COLUMN tv_sort_events BOOLEAN NOT NULL DEFAULT 1')
     conn.commit()
 
 
@@ -7759,6 +7772,7 @@ SCHEMA_MIGRATIONS = [
           'category that have nothing on', _m213_tv_hides_quiet),
     (214, "output_categories.tv_sort_events: ChannelBin TV lists a league's sports channels by when "
           'their games start', _m214_tv_sorts_events),
+    (215, 'output_categories.tv_sort_events starts on', _m215_tv_sorts_events_by_default),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

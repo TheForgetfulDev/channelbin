@@ -10,6 +10,7 @@ ChannelBin TV's event guide hides, sorts and names rows by.
   - SortTests: which categories can sort by event start, and what a TV is told of them.
 """
 import json
+import sqlite3
 import unittest
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -606,8 +607,11 @@ class SortTests(PlayerCase):
         self.assertIsNotNone(db.session.get(OutputCategory, self.provider).item_sort)
 
     def test_the_tv_is_told_and_the_order_and_numbers_stay(self):
+        self.assertEqual({i for i, c in self.tv()[1].items() if c['sort']}, {self.own}, 'on until it is turned off')
+        self.assertFalse(self.ask(self.own, {'sort': False})['sort'])
         before, cats = self.tv()
         self.assertEqual({c['sort'] for c in cats.values()}, {None})
+        self.assertFalse(self.ask(self.provider, {'hide': False})['sort'])
         self.assertTrue(self.ask(self.own, {'sort': True})['sort'])
         after, sorted_cats = self.tv()
         self.assertEqual({i for i, c in sorted_cats.items() if c['sort'] == 'event_start'}, {self.own})
@@ -618,14 +622,14 @@ class SortTests(PlayerCase):
         self.assertEqual(self.tv()[1], cats)
 
     def test_one_stored_on_a_category_that_can_not_have_it_is_not_read(self):
-        db.session.get(OutputCategory, self.provider).tv_sort_events = True
-        db.session.commit()
-        self.assertEqual(arr.tv_sorting(), set())
+        self.assertTrue(db.session.get(OutputCategory, self.provider).tv_sort_events)
+        self.assertEqual(arr.tv_sorting(), {self.own})
 
     def test_a_sports_channel_says_what_is_just_over_and_no_other_does(self):
         start = self.now - sports_feed.MATCHUP_LENGTH - timedelta(minutes=20)
         self.game(start)
         self.game(self.now + timedelta(hours=2), number=2)
+        self.ask(self.own, {'sort': False})
         cat = self.tv()[1][self.own]
         numbered = [str(c['feed_id']) for c in cat['channels'] if c['kind'] == 'sports']
         self.assertEqual(len(numbered), 2)
@@ -638,6 +642,30 @@ class SortTests(PlayerCase):
         self.assertGreater(over['until'], self.now.isoformat())
         self.assertIsNone(events[numbered[1]]['over'])
         self.assertNotIn('shown', events[numbered[0]], 'nothing is hidden by a sort')
+
+    def test_migration_215_turns_it_on_once_and_picks_up_a_run_that_stopped(self):
+        from app.migrations import _m214_tv_sorts_events, _m215_tv_sorts_events_by_default
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        cur = conn.cursor()
+
+        def stored():
+            return [r[0] for r in cur.execute('SELECT tv_sort_events FROM output_categories ORDER BY id')]
+        cur.execute('CREATE TABLE output_categories (id INTEGER PRIMARY KEY)')
+        cur.execute('INSERT INTO output_categories (id) VALUES (1), (2)')
+        # As migration 214 first added it.
+        cur.execute('ALTER TABLE output_categories ADD COLUMN tv_sort_events BOOLEAN NOT NULL DEFAULT 0')
+        _m214_tv_sorts_events(conn, cur)
+        self.assertEqual(stored(), [0, 0])
+        _m215_tv_sorts_events_by_default(conn, cur)
+        self.assertEqual(stored(), [1, 1])
+        cur.execute('UPDATE output_categories SET tv_sort_events = 0 WHERE id = 2')
+        _m215_tv_sorts_events_by_default(conn, cur)
+        self.assertEqual(stored(), [1, 0], 'a choice made since is kept')
+        for step in (_m215_tv_sorts_events_by_default, _m214_tv_sorts_events):
+            cur.execute('ALTER TABLE output_categories DROP COLUMN tv_sort_events')
+            step(conn, cur)
+            self.assertEqual(stored(), [1, 1])
 
     def test_hello_says_so(self):
         self.assertIn('event_sort', self.api('/hello').get_json()['capabilities'])
