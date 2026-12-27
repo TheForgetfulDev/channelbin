@@ -13,7 +13,8 @@ config.yaml (on by default). NULL on either column means "use the next level up"
 recording is not governed by it at start: the group already chooses among the channels its owner
 put in it. A rule's schedule-time move is, whatever its first choice is.
 
-The order is the health tiers below, then health score. A channel nobody has tested is tried
+The order is the health tiers below, then health score, with a channel a person set to be tried
+last (`channel_avoids.tried_last()`) after every other whatever its check said. A channel nobody has tested is tried
 after one whose latest check passed and before one whose latest check failed: a recording on
 an unknown feed beats no recording at all. A channel on a failing streak is never taken.
 """
@@ -34,6 +35,20 @@ LEVEL_GLOBAL = 'global'
 TIER_PASSED = 0
 TIER_UNTESTED = 1
 TIER_FAILED = 2
+
+#: Where a channel stands among all of a game's channels, before anything else is compared
+#: (auto_rules._place_showings(), dev/changelog/2388). A health score alone moves nothing.
+PLACE_USUAL = 0     # its latest check passed, or it has not been checked
+PLACE_FAILED = 1    # its latest check failed
+PLACE_LAST = 2      # a person set it to be tried last
+
+
+def place_of(last: bool, tier: int) -> int:
+    """The PLACE_* of a single channel: `last` is channel_avoids.tried_last(), `tier` its TIER_*."""
+    if last:
+        return PLACE_LAST
+    return PLACE_FAILED if tier == TIER_FAILED else PLACE_USUAL
+
 
 TIER_WORDS = {
     TIER_PASSED: 'its latest health check passed',
@@ -166,6 +181,7 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     read outside connection_limits' lock: the caller still has to take the seat."""
     from . import connection_limits as connlim
     from .account_links import login_siblings
+    from .channel_avoids import tried_last
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, effective_score, is_streaking
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
     from .event_channels import is_event_category, used_for_sports
@@ -191,5 +207,5 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     full = connlim.accounts_without_free_recording_slot({ch.account_id for ch in channels})
     channels = [ch for ch in channels if ch.account_id not in full]
     tiers = health_tiers([ch.id for ch in channels])
-    channels.sort(key=lambda ch: (tiers[ch.id], -effective_score(ch), ch.id))
+    channels.sort(key=lambda ch: (tried_last(ch), tiers[ch.id], -effective_score(ch), ch.id))
     return [(ch, tiers[ch.id]) for ch in channels]

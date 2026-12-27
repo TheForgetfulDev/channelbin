@@ -118,6 +118,14 @@ CAUSE = 'avoid'
 LAST_ADJUSTMENT = -100
 
 
+def tried_last(channel) -> bool:
+    """Whether a person set this channel row to be tried last everywhere: its adjustment is the
+    lowest there is, from the dialog or by hand on its page. Not a low score, which a channel
+    can earn: every place that orders a game's channels puts these after all the others
+    (app/seat_moves.py PLACE_*, dev/changelog/2388)."""
+    return (getattr(channel, 'manual_health_adjustment', None) or 0) == LAST_ADJUSTMENT
+
+
 class AvoidRefused(ValueError):
     """An answer that cannot be kept as asked. `message` is a sentence for the person."""
 
