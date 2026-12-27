@@ -5798,5 +5798,444 @@ class RideLeavesTheCaptureAloneTests(_Riding):
         self._assert_untouched(state, proc, path)
 
 
+class HandOverTests(_Riding):
+    """dev/docs/DESIGN-shared-connection.md 9: a recording that takes the connection its own
+    channel is being watched on cuts and moves nobody. The plays carry on from its file, in
+    the same response, and the recording has its seat before any of that happens."""
+
+    def _takes_the_seat(self, ch, name='The game', **fields):
+        """A scheduled recording of `ch` takes its seat the way the recorder does, and is not
+        capturing yet."""
+        from app.recorder import _try_acquire_slot_with_preemption
+        rec = make_recording(status='SCHEDULED', name=name, channel_id=ch.id, **fields)
+        db.session.commit()
+        self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec.id, ch.account_id,
+                                                          channel_id=ch.id))
+        self.addCleanup(connlim.release, ch.account_id, 'recording', rec.id)
+        return rec
+
+    def _captures(self, rec, ch):
+        """The recording that holds its seat starts capturing: what the launch leaves."""
+        from app import recorder
+        rec.status = 'IN_PROGRESS'
+        db.session.commit()
+        proc, path = self._write_segment(rec, ch, 1)
+        state = recorder.RecordingState()
+        state.process, state.current_segment_num = proc, 1
+        recorder._active[rec.id] = state
+        self.addCleanup(recorder._active.pop, rec.id, None)
+        return state, proc, path
+
+    def _watching(self, ch, address='10.0.0.5'):
+        resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                               environ_base={'REMOTE_ADDR': address})
+        self.assertEqual(resp.status_code, 200)
+        self.open.append(resp)
+        self._read(resp, 1)
+        return resp, max(feed.live_sessions(), key=lambda s: s.started_mono)
+
+    def test_the_recording_takes_the_seat_and_the_play_carries_on_from_its_file(self):
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        own = conn.proc
+        self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
+        rec = self._takes_the_seat(ch)
+        rec_id, rec_name = rec.id, rec.name
+        # The moment the acquire returns: the seat is the recording's, the provider connection
+        # is closed, and the play is neither ended nor moved.
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec_id)])
+        self.assertIsNotNone(own.poll(), 'the viewers\' ffmpeg outlived the seat it lost')
+        self.assertTrue(play.live and conn.live)
+        self.assertIs(receiver(play), conn)
+        self.assertIsNone(conn.ride)
+        state, proc, path = self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertEqual(conn.ride.recording_id, rec_id)
+        sent = play.bytes_sent
+        self.assertTrue(self._read(resp, 3), 'the same response carries on')
+        self.assertTrue(_wait(lambda: play.bytes_sent > sent, 5))
+        self.assertTrue(play.live)
+        self.assertEqual(play.failovers, [], 'a hand-over is not a move')
+        self.assertEqual([leg.rode_recording_id for leg in play.stretches], [None, rec_id])
+        self.assertEqual(play.stretches[0].left_reason, feed.REASON_HANDED_TO_RECORDING)
+        self.assertIn(f'The recording "{rec_name}" started on "{ch.name}"', feed.play_notes(play))
+        # Nothing of the hand-over took a seat, the recording's least of all.
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec_id)])
+        self.assertEqual(self.readers.readers(rec_id), [conn.id])
+        self.assertIsNone(proc.poll(), 'the capture was touched')
+        db.session.remove()
+        self.assertEqual(Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').count(), 0)
+        said = [e for e in RecordingEvent.query.filter_by(recording_id=rec_id).all()
+                if 'carried on from this recording' in (e.detail or '')]
+        self.assertEqual(len(said), 1, 'the recording\'s timeline does not say what it took')
+        # Time on the account stopped where the provider connection did.
+        self.assertEqual(list(play.account_seconds), [self.account.id])
+        before = play.account_seconds[self.account.id]
+        time.sleep(0.5)
+        resp.close()
+        self.assertTrue(_wait(lambda: not play.live and not conn.live, 5))
+        self.assertEqual(play.account_seconds[self.account.id], before)
+
+    def test_everybody_on_the_connection_carries_on(self):
+        ch = self._channel()
+        first, a = self._watching(ch)
+        second, b = self._watching(ch, '10.0.0.6')
+        conn = receiver(a)
+        self.assertIs(receiver(b), conn)
+        rec = self._takes_the_seat(ch)
+        self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10))
+        self.assertTrue(a.live and b.live)
+        self.assertTrue(self._read(first, 2) and self._read(second, 2))
+        self.assertEqual(sorted(feed.plays_on(conn), key=lambda s: s.started_mono), [a, b])
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
+        # One leaves: the other is not touched.
+        first.close()
+        self.assertTrue(_wait(lambda: not a.live, 5))
+        self.assertTrue(b.live and conn.live)
+
+    def test_a_recording_that_never_captures_cuts_the_play_with_the_alert(self):
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        conn.stall_timeout = 0.6
+        rec = self._takes_the_seat(ch)
+        self.assertTrue(play.live, 'cut before the recording had a chance to start')
+        self.assertTrue(_wait(lambda: not play.live, 10))
+        self.assertEqual(play.reason, feed.REASON_PREEMPTED)
+        self.assertIn('was not receiving the channel in time', play.detail)
+        self.assertTrue(_wait(lambda: not conn.live, 5))
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
+        db.session.remove()
+        self.assertEqual(Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').count(), 1)
+
+    def test_a_recording_that_did_not_start_is_not_waited_for(self):
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        rec = self._takes_the_seat(ch)
+        rec.status = 'FAILED'
+        db.session.commit()
+        self.assertTrue(_wait(lambda: not play.live, 5), 'waited out the stall timeout')
+        self.assertEqual(play.reason, feed.REASON_PREEMPTED)
+        self.assertIn('the recording did not start', play.detail)
+
+    def test_a_merged_channels_play_moves_when_the_recording_never_captures(self):
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        a_id, b_id = a.id, b.id
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        self.assertEqual(play.channel_id, a_id)
+        receiver(play).stall_timeout = 0.6
+        self._takes_the_seat(a)
+        self.assertTrue(_wait(lambda: play.failovers, 10), play.to_dict())
+        self.assertTrue(play.live)
+        self.assertEqual(play.channel_id, b_id)
+        self.assertEqual(play.failovers[0][2], feed.REASON_MOVED_FOR_RECORDING)
+        self.assertEqual(play.stretches[0].left_reason, feed.REASON_MOVED_FOR_RECORDING)
+
+    def test_a_recording_of_another_channel_still_cuts_the_play(self):
+        """The control: only the channel the recording captures is handed over."""
+        ch = self._channel()
+        other = self._channel('Another', clip='b.ts')
+        resp, play = self._watching(ch)
+        from app.recorder import _try_acquire_slot_with_preemption
+        rec = make_recording(status='SCHEDULED', name='Elsewhere', channel_id=other.id)
+        db.session.commit()
+        self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec.id, self.account.id,
+                                                          channel_id=other.id))
+        self.addCleanup(connlim.release, self.account.id, 'recording', rec.id)
+        self.assertFalse(play.live)
+        self.assertEqual(play.reason, feed.REASON_PREEMPTED)
+
+    def test_a_play_barred_from_the_recordings_account_is_cut_and_the_rest_carry_on(self):
+        ch = self._channel()
+        first, a = self._watching(ch)
+        second, b = self._watching(ch, '10.0.0.6')
+        conn = receiver(a)
+        real = feed._carriers
+
+        def carriers(session, cfg=None):
+            return frozenset({self.account.id + 99}) if session is b else real(session, cfg)
+
+        rec = self._takes_the_seat(ch)
+        with mock.patch.object(feed, '_carriers', carriers):
+            self._captures(rec, ch)
+            self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10))
+        self.assertFalse(b.live)
+        self.assertEqual(b.reason, feed.REASON_PREEMPTED)
+        self.assertIn('may not play from the account the recording is on', b.detail)
+        self.assertTrue(a.live and conn.live)
+        self.assertEqual(feed.plays_on(conn), [a])
+
+    def test_the_last_play_leaving_while_the_recording_opens_closes_the_connection(self):
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        self._takes_the_seat(ch)
+        resp.close()
+        self.assertTrue(_wait(lambda: not play.live and not conn.live, 5))
+        self.assertEqual(play.reason, feed.REASON_CLIENT_GONE)
+        self.assertEqual(len(feed._connections), 0)
+
+    def _duplicate(self):
+        """An account with room for both: a play of a channel, and then a recording of it that
+        took the spare connection and left the play alone."""
+        self.account.max_connections = 3
+        db.session.commit()
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        rec, state, proc, path = self._recording(ch)
+        self.assertIsNotNone(conn.proc, 'a recording with a connection to spare touched the play')
+        self.assertIsNone(conn.ride)
+        feed._duplicates_looked = 0.0
+        feed._note_duplicates()
+        self.assertEqual(feed._duplicating, {conn.id: rec.id})
+        return ch, resp, play, conn, rec
+
+    def test_a_connection_that_duplicates_a_recording_gives_its_seat_up_first(self):
+        ch, resp, play, conn, rec = self._duplicate()
+        rec_id, rec_name = rec.id, rec.name
+        # An older play of another channel, which by age alone would be the one cut.
+        other = self._channel('Another', clip='b.ts')
+        other_resp, watching = self._watching(other, '10.0.0.6')
+        watching.started_mono = play.started_mono - 100
+        receiver(watching).started_mono = conn.started_mono - 100
+        self.assertEqual(feed.viewer_give_way(), {conn.id: connlim.VIEWER_DUPLICATE})
+        third = self._channel('Third', clip='b.ts')
+        from app.recorder import _try_acquire_slot_with_preemption
+        new = make_recording(status='SCHEDULED', name='Third game', channel_id=third.id)
+        db.session.commit()
+        self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, new.id, self.account.id,
+                                                          channel_id=third.id))
+        self.addCleanup(connlim.release, self.account.id, 'recording', new.id)
+        self.assertTrue(watching.live and receiver(watching).proc.poll() is None,
+                        'the play that would lose its picture was cut first')
+        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertEqual(conn.ride.recording_id, rec_id)
+        self.assertTrue(play.live)
+        self.assertTrue(self._read(resp, 2))
+        self.assertIn(f'The recording "{rec_name}" was receiving it too', feed.play_notes(play))
+        self.assertEqual(sorted(h[0] for h in connlim._holders.get(self.account.id)),
+                         ['recording', 'recording', 'viewer'])
+
+    def test_the_look_for_duplicates_forgets_a_recording_that_ended(self):
+        ch, resp, play, conn, rec = self._duplicate()
+        from app import recorder
+        recorder._active.pop(rec.id)
+        feed._duplicates_looked = 0.0
+        feed._note_duplicates()
+        self.assertEqual(feed._duplicating, {})
+        self.assertEqual(feed.viewer_give_way(), {})
+
+    def test_a_login_at_its_limit_moves_onto_its_own_recording(self):
+        """Its recording took a spare connection, so nothing needed the play's. The login plays
+        one stream at a time all the same: the play moves onto the recording, which adds none,
+        and does not end."""
+        self.login.max_streams = 1
+        self.account.max_connections = 2
+        db.session.commit()
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        own = conn.proc
+        rec = make_recording(status='SCHEDULED', name='My game', channel_id=ch.id,
+                             made_by_login_id=self.login.id)
+        db.session.commit()
+        rec_id = rec.id
+        feed.recording_starting(self.login.id, rec_id, rec.name)
+        self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', rec_id))
+        self.addCleanup(connlim.release, ch.account_id, 'recording', rec_id)
+        self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertTrue(play.live, play.reason)
+        self.assertIsNotNone(own.poll())
+        self.assertEqual(conn.ride.recording_id, rec_id)
+        self.assertEqual(self._viewer_seats(self.account), [], 'it kept the connection it gave up')
+        self.assertIn('made from a TV on this login', feed.play_notes(play))
+        self.assertTrue(self._read(resp, 2))
+        time.sleep(0.5)
+        self.assertTrue(play.live, 'ended for the limit after all')
+
+    def test_a_login_and_an_account_both_at_one_keep_the_picture(self):
+        """The TV records the channel it is watching, on a login of one stream and an account
+        of one connection: the recording takes the connection and the play is handed to it.
+        The login's limit, which the reaper settles, must leave a play alone while its
+        connection is being handed over, however the two threads' looks fall."""
+        self.login.max_streams = 1
+        db.session.commit()
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        rec = make_recording(status='SCHEDULED', name='My game', channel_id=ch.id,
+                             made_by_login_id=self.login.id)
+        db.session.commit()
+        rec_id = rec.id
+        from app.recorder import _try_acquire_slot_with_preemption
+        feed.recording_starting(self.login.id, rec_id, rec.name)
+        real = feed._take_up
+
+        def slow_take_up(*args, **kw):
+            # The reaper gets several turns between the file appearing and the hand-over.
+            time.sleep(0.6)
+            return real(*args, **kw)
+
+        with mock.patch.object(feed, '_take_up', slow_take_up):
+            self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec_id, ch.account_id,
+                                                              channel_id=ch.id))
+            self.addCleanup(connlim.release, ch.account_id, 'recording', rec_id)
+            self._captures(rec, ch)
+            self.assertTrue(_wait(lambda: (conn.ride is not None and conn.ride.reading)
+                                  or not play.live, 10))
+        self.assertTrue(play.live, play.reason)
+        self.assertEqual(conn.ride.recording_id, rec_id)
+        time.sleep(0.5)
+        self.assertTrue(play.live, 'ended for the limit after the hand-over')
+
+    def test_a_recording_of_another_channel_leaves_a_connection_between_two_recordings_alone(self):
+        """A connection going from a finished recording's file to the next recording's has
+        neither file nor ffmpeg for a moment, and never had a seat: another recording's
+        preemption on the account must find nothing of its to cut."""
+        self.account.max_connections = 2
+        db.session.commit()
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch, name='First half')
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        nxt, nxt_state, nxt_proc, nxt_path = self._recording(ch, name='Second half')
+        next_id = nxt.id
+        real = feed._take_up
+        cut = []
+
+        def take_up_after_a_preemption(*args, **kw):
+            cut.append(feed.preempt_for_account(self.t.app, self.account.id, 987654, movers=[]))
+            return real(*args, **kw)
+
+        with mock.patch.object(feed, '_take_up', take_up_after_a_preemption):
+            self._finish_recording(rec, state, ch)
+            self.assertTrue(_wait(lambda: cut and conn.ride is not None
+                                  and conn.ride.recording_id == next_id and conn.ride.reading, 10),
+                            play.reason)
+        self.assertEqual(cut, [False], 'a recording cut a connection that held no seat')
+        self.assertTrue(play.live and conn.live)
+        self.assertFalse(conn.preempted or conn._closing)
+
+    def test_a_login_at_its_limit_still_gives_way_on_another_channel(self):
+        """The control for the test above: a play of a channel its recording is not on ends."""
+        self.login.max_streams = 1
+        self.account.max_connections = 2
+        db.session.commit()
+        ch = self._channel()
+        other = self._channel('Another', clip='b.ts')
+        resp, play = self._watching(other)
+        rec = make_recording(status='SCHEDULED', name='My game', channel_id=ch.id,
+                             made_by_login_id=self.login.id)
+        db.session.commit()
+        feed.recording_starting(self.login.id, rec.id, rec.name)
+        self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', rec.id))
+        self.addCleanup(connlim.release, ch.account_id, 'recording', rec.id)
+        self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: not play.live, 10))
+        self.assertEqual(play.reason, feed.REASON_OWN_RECORDING)
+
+    def test_a_recording_that_ends_hands_its_riders_to_the_next_one_on_the_channel(self):
+        self.account.max_connections = 2
+        db.session.commit()
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch, name='First half')
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        self.assertEqual(conn.ride.recording_id, rec.id)
+        nxt, nxt_state, nxt_proc, nxt_path = self._recording(ch, name='Second half')
+        first_id, next_id = rec.id, nxt.id
+        self._finish_recording(rec, state, ch)
+        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.recording_id == next_id
+                              and conn.ride.reading, 10), play.reason)
+        self.assertTrue(play.live)
+        self.assertIsNone(conn.proc)
+        self.assertEqual(self._viewer_seats(self.account), [], 'it took a seat it did not need')
+        self.assertEqual([leg.rode_recording_id for leg in play.stretches], [first_id, next_id])
+        self.assertIn('"Second half" was receiving', feed.play_notes(play))
+        self.assertTrue(self._read(resp, 2))
+        self.assertEqual(self.readers.readers(next_id), [conn.id])
+        self.assertIsNone(nxt_proc.poll())
+
+    def test_the_connection_of_its_own_after_a_recording_waits_for_the_provider_to_let_go(self):
+        """dev/docs/BUGS.md 2026-12-27: the connection that read the recording is itself what
+        is registered for the channel, which the settle wait took for a channel already being
+        received and so never waited. A provider still counting the recording's connection
+        then refused the play's own, and the play ended."""
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        with mock.patch.object(feed, 'SETTLE_SECONDS', 1.5):
+            self._finish_recording(rec, state, ch)
+            ended = time.monotonic()
+            self.assertTrue(_wait(lambda: conn.proc is not None or not play.live, 10, 0.02))
+            waited = time.monotonic() - ended
+        self.assertTrue(play.live, play.reason)
+        self.assertGreaterEqual(waited, 1.3, 'opened while the provider may still count the recording')
+
+    def test_a_ride_that_ended_for_want_of_a_seat_does_not_mark_the_channel_failed(self):
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        a_id, b_id = a.id, b.id
+        rec, state, proc, path = self._recording(a)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        self.assertEqual(play.channel_id, a_id)
+        # Another recording takes the connection the moment this one gives it up.
+        connlim.release(a.account_id, 'recording', rec.id)
+        self.assertTrue(connlim.try_acquire(a.account_id, 'recording', 987654))
+        self.addCleanup(connlim.release, a.account_id, 'recording', 987654)
+        self._finish_recording(rec, state, a)
+        self.assertTrue(_wait(lambda: play.channel_id == b_id, 10), play.to_dict())
+        self.assertTrue(play.live)
+        self.assertNotIn(a_id, play.failed_ids, 'the channel was fine: only the seat was missing')
+
+
+class FanRingRestartTests(unittest.TestCase):
+    """_FanRing.restart_viewers(): what a connection does to its plays when its bytes start
+    coming from somewhere else in the middle of their responses."""
+
+    def _viewer(self):
+        return feed.RelaySession(id='v', feed_id=1, label='x', client='', group_id=None,
+                                 channel_id=1, channel_name='x', account_id=1,
+                                 ring=feed.Ring(1 << 20, 0.0))
+
+    def test_what_arrives_while_paused_reaches_no_play_until_the_restart(self):
+        ring = feed._FanRing(1 << 20, 0.0)
+        viewer = self._viewer()
+        viewer.clock.new_source(ring)
+        ring.join(viewer, 0.0)
+        packet = bytes([0x47, 0x1f, 0xff, 0x10]) + bytes(184)
+        ring.append(packet * 10, time.monotonic(), at=5.0)
+        self.assertEqual(viewer.ring.size, 1880)
+        ring.pause()
+        ring.mark()
+        ring.append(packet * 10, time.monotonic(), at=1.4)
+        self.assertEqual(viewer.ring.size, 1880, 'a paused ring handed a play the new source')
+        self.assertEqual(ring.restart_viewers(), [viewer])
+        self.assertEqual(ring.viewers(), [viewer])
+        self.assertEqual(viewer.ring.size, 3760, 'the restart gave the play what had arrived')
+        ring.append(packet * 10, time.monotonic(), at=1.6)
+        self.assertEqual(viewer.ring.size, 5640, 'still paused after the restart')
+        # Its timestamps carry on from what it was sent, not from the new source's own.
+        self.assertGreater(viewer.clock.end, 5.0)
+
+
 if __name__ == '__main__':
     unittest.main()

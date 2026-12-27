@@ -200,6 +200,10 @@ REASON_PLACEHOLDER = 'placeholder'
 REASON_LAUNCH_FAILED = 'launch_failed'
 REASON_FAILED_OVER = 'failed_over'
 REASON_MOVED_FOR_RECORDING = 'moved_for_recording'
+# How a stretch on a connection of the play's own ends when the play carries on from a
+# recording's file in its place (the hand-over, dev/docs/DESIGN-shared-connection.md 9). Never
+# how a play ends, and no verdict on the channel, which was playing.
+REASON_HANDED_TO_RECORDING = 'handed_to_recording'
 REASON_MOVED_BY_HAND = 'moved_by_hand'
 REASON_MOVED_BY_TV = 'moved_by_tv'
 REASON_MOVED_ALONG = 'moved_along'
@@ -276,6 +280,7 @@ REASON_TEXT = {
     REASON_LAUNCH_FAILED: 'Could not start.',
     REASON_FAILED_OVER: 'Moved to another channel in the merged channel.',
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
+    REASON_HANDED_TO_RECORDING: 'Carried on from a recording of this channel, and gave up its own connection.',
     REASON_MOVED_BY_HAND: 'Moved to another channel by hand, from Watching now.',
     REASON_MOVED_BY_TV: 'Moved to another channel by hand, from the TV.',
     REASON_MOVED_ALONG: 'Moved to another channel by hand, with everyone on its connection.',
@@ -3718,6 +3723,9 @@ class _FanRing(Ring):
         # Where its ffmpeg's timestamps start: the resume point of the play that opened it.
         self.origin = 0.0
         self.held_released = 0
+        # While a source every play will start again from is being put in (restart_viewers()):
+        # what arrives goes to the late joiner's stretch and to no play.
+        self._paused = False
 
     def _append_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
         if data is SOURCE_MARK:
@@ -3760,6 +3768,8 @@ class _FanRing(Ring):
     def _emit_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
         self.window.append(data, now, at, ts_join_points(data))
         self._taken = (self.source, at)
+        if self._paused:
+            return
         for viewer, shift in self._viewers:
             moved = None if at is None else at + shift
             viewer.ring.append(data, now, at=moved)
@@ -3816,6 +3826,28 @@ class _FanRing(Ring):
                 viewer.ring.hold_source(True, self.held_from)
             self._viewers.append((viewer, shift))
             return shift
+
+    def pause(self, on: bool = True) -> None:
+        """Stop handing what arrives to the plays (the late joiner's stretch still takes it),
+        or hand it on again. For a source the plays are to start again from, while it is put
+        in: restart_viewers() ends the pause."""
+        with self._cv:
+            self._paused = on
+
+    def restart_viewers(self) -> list:
+        """Start every play on the connection again from the source appending now, as a play
+        joining late starts: on a keyframe, with its own timestamps carried on from what it was
+        last sent, and what its reserve allows sent at once. For a connection whose bytes now
+        come from somewhere else in the middle of its plays' responses (a recording's file in
+        place of its ffmpeg). Ends a pause. Returns the plays. The caller holds _lock."""
+        with self._cv:
+            viewers, self._viewers = [v for v, _shift in self._viewers], []
+            self._paused = False
+            for viewer in viewers:
+                viewer.ring.mark()
+                viewer.clock.new_source(self)
+                self.join(viewer, viewer.clock.resume_at())
+            return viewers
 
     def leave(self, viewer: 'RelaySession') -> int:
         """Take `viewer` off. How many plays are left on the connection."""
@@ -4146,6 +4178,10 @@ class RelaySession:
     # checks, since the recorder already judges that stream. None on every other session, and
     # on the connection again once it has an ffmpeg of its own (_ride_over).
     ride: Optional['_Ride'] = field(default=None, repr=False)
+    # On a shared connection whose ffmpeg was stopped so its plays can carry on from a
+    # recording's file (_HandOver, section 9): until the file is being read, or the hand-over
+    # is given up, nothing feeds it and nothing else may end, move or cut it for a seat.
+    _handing: Optional['_HandOver'] = field(default=None, repr=False)
     # On a play: the (recording id, segment number) whose file could not be read for it, so
     # a walk that keeps asking for the channel does not keep opening the same file.
     _no_ride: Optional[tuple] = field(default=None, repr=False)
@@ -4793,6 +4829,9 @@ def login_recordings(login_id: int) -> list:
 # newest live plays end until its streams fit its limit again.
 
 OWN_RECORDING_SECONDS = 60.0
+#: How long a play on the channel its login's own recording is opening waits for the
+#: recording's file before the stream limit ends it: the relay's own time for a channel to open.
+OWN_CAPTURE_WAIT_SECONDS = 30.0
 _own_lock = threading.Lock()
 _own_starting: dict = {}    # recording id -> [login id, its name, monotonic it was noted, settled]
 
@@ -4824,14 +4863,17 @@ def _own_recording_of(login_id: Optional[int]) -> Optional[tuple]:
 def _give_way_to_recordings() -> None:
     """The reaper's turn for recording_starting(): for each login noted and not yet settled,
     once its recording is capturing, end its newest live plays until plays and recordings fit
-    the login's stream limit. A note older than OWN_RECORDING_SECONDS is dropped: a recording
-    that has not started capturing by then did not start."""
+    the login's stream limit. A play on the channel the recording captures does not end: it
+    carries on from the recording's file, which adds no stream (_onto_own_recordings). A note
+    older than OWN_RECORDING_SECONDS is dropped: a recording that has not started capturing by
+    then did not start."""
     now = time.monotonic()
     with _own_lock:
         for recording_id in [k for k, note in _own_starting.items() if now - note[2] > OWN_RECORDING_SECONDS]:
             del _own_starting[recording_id]
-        waiting = [(note[0], recording_id, note[1]) for recording_id, note in _own_starting.items() if not note[3]]
-    for login_id, recording_id, name in waiting:
+        waiting = [(note[0], recording_id, note[1], note[2])
+                   for recording_id, note in _own_starting.items() if not note[3]]
+    for login_id, recording_id, name, noted in waiting:
         plays = login_plays(login_id)
         app = next((s.app for s in plays if s.app is not None), None)
         if app is None:
@@ -4843,18 +4885,31 @@ def _give_way_to_recordings() -> None:
         try:
             with app.app_context():
                 from . import db
-                status = (db.session.query(Recording.status).filter(Recording.id == recording_id).scalar())
+                status, row_id = (db.session.query(Recording.status, Recording.channel_id)
+                                  .filter(Recording.id == recording_id).first() or (None, None))
                 most = (db.session.query(OutputFeedLogin.max_streams)
                         .filter(OutputFeedLogin.id == login_id).scalar())
                 own = ({rec.id for rec in login_recordings(login_id)}
                        if status in WINDOW_OPEN_STATUSES else set())
                 recording = len(own)
+                # One of the login's plays is on the very channel the recording is opening:
+                # it can carry on from the recording's file once there is one, so it is given
+                # the time a channel takes to open before anything ends. And one whose
+                # connection is being handed to a recording right now (the recording took its
+                # seat, _hand_over) is left to that thread, which puts it on the file or ends it.
+                waits = status in WINDOW_OPEN_STATUSES and now - noted < OWN_CAPTURE_WAIT_SECONDS
+                opening = waits and (
+                    any(s.conn is not None and s.conn._handing is not None for s in plays)
+                    or (row_id is not None
+                        and any(s.conn is not None and s.conn.channel_id == row_id
+                                and s.conn.ride is None for s in plays)
+                        and row_id not in _capturing([row_id])))
         except SQLAlchemyError as exc:
             log.warning('IPTV output: could not read whether recording %d has started, to make room '
                         'for it on its login; asked again in a moment: %s', recording_id, exc)
             continue
-        if status == REC_STATUS_SCHEDULED:
-            continue        # its seat is not taken yet: asked again at the next turn
+        if status == REC_STATUS_SCHEDULED or opening:
+            continue        # its seat is not taken yet, or its file not begun: asked again at the next turn
         _settle_own(login_id, recording_id)
         if status not in WINDOW_OPEN_STATUSES:
             continue        # it did not start, or is already over
@@ -4863,6 +4918,14 @@ def _give_way_to_recordings() -> None:
         plays = [s for s in plays if not _rides_one_of(s, own)]
         newest_first = sorted(plays, key=lambda s: s.started_mono, reverse=True)
         over = len(plays) + recording - most
+        if over > 0:
+            # A play on the channel the recording is capturing is watching that recording: it
+            # moves onto the recording's file, which adds no stream, in place of ending
+            # (dev/docs/DESIGN-shared-connection.md 9).
+            _onto_own_recordings(app, newest_first, own, over, most)
+            plays = [s for s in plays if s.live and not _rides_one_of(s, own)]
+            newest_first = sorted(plays, key=lambda s: s.started_mono, reverse=True)
+            over = len(plays) + recording - most
         for session in newest_first[:max(0, over)]:
             if _finish(session, REASON_OWN_RECORDING,
                        f'Recording "{name}", made from a TV on this login, started. The login plays '
@@ -4871,6 +4934,37 @@ def _give_way_to_recordings() -> None:
                 log.info('Viewer %s: %s ended - recording %d, made from a TV on its login, started and '
                          'the login plays %s at a time', session.id, session.label, recording_id,
                          counted(most, 'stream'))
+
+
+def _onto_own_recordings(app, newest_first: list, own: set, over: int, most: int) -> None:
+    """Put the connections of a login's plays that are on a channel one of its own recordings
+    (`own`, ids) is capturing onto that recording's file, newest play first, until the login is
+    `over` its limit by nothing. Everybody on such a connection goes with it: a channel row has
+    one connection, and they see the same short break and lose nothing. A failure here ends
+    nobody by itself: the caller ends what is still over the limit, as it always did."""
+    seen = []
+    for play in newest_first:
+        conn = play.conn
+        if conn is not None and conn not in seen and conn.ride is None and conn.proc is not None:
+            seen.append(conn)
+    if not seen:
+        return
+    try:
+        with app.app_context():
+            captured = _capturing([conn.channel_id for conn in seen])
+            for conn in seen:
+                capture = captured.get(conn.channel_id)
+                if over <= 0 or capture is None or capture.recording_id not in own:
+                    continue
+                mine = [p for p in plays_on(conn) if p in newest_first]
+                sentence = (f'The recording "{capture.name}", made from a TV on this login, started '
+                            f'on "{conn.channel_name}". The login plays {counted(most, "stream")} at '
+                            f'a time, so this carried on from the recording, which adds none, and '
+                            f'gave up its own connection.')
+                if _switch_to_recording(conn, capture, sentence):
+                    over -= len(mine)
+    except Exception:                                   # noqa: BLE001 - the caller ends what is over
+        log.exception('IPTV output: moving a login\'s plays onto its own recording failed')
 
 
 def _settle_own(login_id: int, recording_id: int) -> None:
@@ -5871,17 +5965,21 @@ def _new_ride_locked(session: RelaySession, member, capture: _Capture, cfg: dict
     return conn
 
 
-def _start_ride(conn: RelaySession) -> bool:
+def _start_ride(conn: RelaySession, ride: Optional[_Ride] = None) -> bool:
     """Join the recording's readers, put the end of what is written into the connection's
     buffer and start the reader. False, with `ride.error` saying why, when the give-way rule
     refuses a reader or the file cannot be read: nothing of the start is left (no reader
     listed, no file open) and the caller ends the connection.
 
+    `ride` is for a connection that had an ffmpeg of its own until now (_take_up): it becomes
+    the connection's only once its reader has started, so the reaper never follows a ride
+    that did not start.
+
     The stretch read first is what a late joiner starts from (_FanRing.join): each piece is
     given the time it would have arrived had the connection been reading all along, worked
     out from the stream's own timestamps, so the first play starts on a keyframe its reserve
     behind the end of the file and is sent the rest at the pace it was captured."""
-    ride = conn.ride
+    ride = ride or conn.ride
     refused = capture_readers.join(ride.recording_id, ride.key, ride.segment_number)
     if refused:
         ride.error = refused
@@ -5918,6 +6016,7 @@ def _start_ride(conn: RelaySession) -> bool:
         with _lock:
             started = _open_locked(conn)
             if started:
+                conn.ride = ride
                 ride.reading = True
                 _judge_ride_locked(conn, ride)
                 ride.thread = conn.reader = thread
@@ -6261,6 +6360,8 @@ def _ride_over(conn: RelaySession, ride: _Ride) -> None:
     capture_readers.recording_ended(ride.recording_id)
     name, account_id = ride.name, conn.account_id
     ended = f'The recording "{name}" finished'
+    if _ride_on_next(conn, ride):
+        return
     # The recording is no stream of its login's any more, so each play that was watching it
     # is one now: any the login has no room for end here.
     _end_riders_over(conn, ride, REASON_RECORDING_ENDED, f'{ended}.')
@@ -6315,6 +6416,49 @@ def _ride_over(conn: RelaySession, ride: _Ride) -> None:
             # Back as it was for its end: a reader that has stopped, and plays to move on.
             conn.ride = ride
     _ride_lost(conn, REASON_RECORDING_ENDED, f'{ended}, and {why}.')
+
+
+def _ride_on_next(conn: RelaySession, ride: _Ride) -> bool:
+    """The recording `conn` was reading finished: read on from another recording that is
+    capturing the same channel, when there is one (two back to back, section 9). Asked before
+    a seat is: it needs none. True when the plays are on that recording's file; False, with
+    the connection as it was, when there is no such recording, a play on the connection may
+    not come from its account, or its file could not be read."""
+    if conn.app is None or not plays_on(conn):
+        return False
+    taken = False
+    try:
+        with conn.app.app_context():
+            capture = _capturing([conn.channel_id]).get(conn.channel_id)
+            if (capture is None or capture.recording_id == ride.recording_id
+                    or _barred_from(conn, capture)):
+                return False
+            # Marked as being handed over for as long as it has neither file nor ffmpeg: a
+            # recording that takes a seat on the account meanwhile finds nothing of its to
+            # cut (preempt_for_account), as it found nothing while the connection read a file.
+            handing = _HandOver(capture.recording_id, conn.account_id, time.monotonic(), awaited=False)
+            with _lock:
+                if conn.ride is not ride or not _open_locked(conn):
+                    return False
+                conn.ride = None
+                conn._handing = handing
+            try:
+                taken = _take_up(
+                    conn, capture,
+                    f'The recording "{ride.name}" finished and the recording "{capture.name}" was '
+                    f'receiving "{conn.channel_name}" too, so this carried on from that one.',
+                    left=REASON_RECORDING_ENDED)
+            finally:
+                with _lock:
+                    if conn._handing is handing:
+                        conn._handing = None
+                    if not taken and conn.ride is None and conn.live and not conn._finishing:
+                        conn.ride = ride
+    except Exception:                                   # noqa: BLE001 - the seat is asked next
+        log.exception('Viewer %s: reading "%s" on from another recording after recording %d '
+                      'finished failed', conn.id, conn.channel_name, ride.recording_id)
+        return False
+    return taken
 
 
 def _own_connection_now(conn: RelaySession, member, recording_name: str) -> None:
@@ -8225,7 +8369,8 @@ def kill_all_viewers():
     spool_shutdown_plays()
 
 
-def preempt_for_account(app, account_id: int, recording_id: int, movers: Optional[list] = None) -> bool:
+def preempt_for_account(app, account_id: int, recording_id: int, movers: Optional[list] = None,
+                        channel_id: Optional[int] = None) -> bool:
     """A recording on `account_id` needs the seat: end every live session on that account
     that no longer holds one REASON_PREEMPTED, and tell the user twice - a VIEWER_PREEMPTED
     alert naming the recording, and a diagnostics event on the recording's own timeline
@@ -8243,9 +8388,15 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
     recording opens its own, and the play is appended to `movers` as (session, account_id) for
     move_preempted() to move once the recording holds its seat (dev/changelog/1642). Until the
     move names its new account the play is `_moving`: it holds no seat anywhere, so the reaper,
-    a failover and another recording's preemption all leave it alone."""
+    a failover and another recording's preemption all leave it alone.
+
+    `channel_id` is the provider channel row the recording is about to capture. With `movers`,
+    a connection on that row, or on a row another recording is already capturing, is handed
+    over instead (section 9): its ffmpeg is stopped here like any other, its plays stay on
+    it, and it is appended to `movers` for move_preempted() to put on the recording's file."""
     seated = connlim.seated_holder_ids('viewer')
-    moving, detached = [], []
+    moving, detached, handed = [], [], []
+    duplicating = _duplicating
     with _lock:
         # A play on a shared connection, or coming to one, holds no seat of its own: it
         # follows its connection. One between channels that was sharing its connection never
@@ -8257,27 +8408,30 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
                 # Nor has a connection that reads a recording's file: the recording holds
                 # that seat, and its plays are not this recording's to cut.
                 and s.ride is None
+                # Nor one already being handed to a recording: it gave its seat up then.
+                and s._handing is None
                 and not (s._failing_over and not s.on_channel and not s._handed_seat)]
         conns = [s for s in lost if s.fan is not None]
         matched = [s for s in lost if s.fan is None]
         can_move, first_cut = set(), set()
-        for conn in conns:
+        for conn in list(conns):
+            if movers is not None and _hands_over_locked(conn, channel_id, duplicating):
+                # Its plays carry on from the recording: the ffmpeg stops here, before the
+                # recording opens its own, and nobody is ended, moved or told.
+                handing = _HandOver(recording_id, account_id, time.monotonic(),
+                                    awaited=conn.channel_id == channel_id)
+                detached.append(_begin_hand_over_locked(conn, handing))
+                conns.remove(conn)
+                handed.append(conn)
+                movers.append((conn, account_id))
+                continue
             # The connection ends here, before the recording opens its own; each play on it
             # moves if it can and is ended and told if it cannot, with one alert for them all.
             conn.preempted, conn.preempted_by, conn._closing = True, recording_id, True
-            alerted = False
-            for viewer in conn.ring.viewers():
-                if viewer.conn is not conn or not viewer.live or viewer._finishing:
-                    continue
-                if movers is not None and _can_move(viewer):
-                    can_move.add(viewer.id)
-                elif not alerted:
-                    alerted = True
-                    first_cut.add(viewer.id)
-                conn.ring.leave(viewer)
-                viewer.conn = None
-                _close_phase_locked(viewer)
-                matched.append(viewer)
+            plays, movable, first = _cut_plays_locked(conn, movers is not None)
+            matched += plays
+            can_move |= movable
+            first_cut |= first
         from_conn = {s.id for s in matched} - {s.id for s in lost}
         for s in matched:
             if movers is not None and (_can_move(s) or s.id in can_move):
@@ -8294,7 +8448,13 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
             s.preempted_by = recording_id
         launched = ([s for s in conns if s.proc is not None]
                     + [s for s in matched if (s.proc is not None or s.id in from_conn) and s not in moving])
-    for s, (proc, reader) in zip(moving, detached):
+    for conn, (proc, reader) in zip(handed, detached):
+        _stop_detached(conn, proc, reader, REASON_HANDED_TO_RECORDING)
+        log.warning('Viewer %s: recording %d took the connection on account %d - the plays of "%s" '
+                    'carry on from %s', conn.id, recording_id, account_id, conn.channel_name,
+                    'its file once it is being written' if conn._handing is not None
+                    and conn._handing.awaited else 'the recording that is already receiving it')
+    for s, (proc, reader) in zip(moving, detached[len(handed):]):
         _stop_detached(s, proc, reader, REASON_MOVED_FOR_RECORDING)
         log.warning('Viewer %s: recording %d took the connection on account %d - %s moves to '
                     'another channel if one is free', s.id, recording_id, account_id, s.label)
@@ -8308,7 +8468,29 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
                                  not s.internal and (s.id not in from_conn or s.id in first_cut))
                                 for s in cut],
                           recording_id, account_id)
-    return bool(matched or conns)
+    return bool(matched or conns or handed)
+
+
+def _cut_plays_locked(conn: RelaySession, movable: bool, only=None) -> tuple:
+    """Take the live plays off `conn`, whose seat a recording took (`only`: just those plays):
+    (the plays, the ids of those that can move to another channel, the id of the first that
+    cannot, which is the one the alert for them all names). The caller holds _lock, and moves
+    or ends each."""
+    plays, can_move, first_cut = [], set(), set()
+    for viewer in conn.ring.viewers():
+        if viewer.conn is not conn or not viewer.live or viewer._finishing:
+            continue
+        if only is not None and viewer not in only:
+            continue
+        if movable and _can_move(viewer):
+            can_move.add(viewer.id)
+        elif not first_cut:
+            first_cut.add(viewer.id)
+        conn.ring.leave(viewer)
+        viewer.conn = None
+        _close_phase_locked(viewer)
+        plays.append(viewer)
+    return plays, can_move, first_cut
 
 
 def _can_move(session: RelaySession) -> bool:
@@ -8344,7 +8526,24 @@ def move_preempted(app, movers: list, recording_id: int) -> None:
     recorder's acquire path, and a play whose move cannot even start is ended by name instead."""
     if not movers:
         return
-    plays = list(movers)
+    plays = [m for m in movers if m[0].fan is None]
+    # A connection being handed to a recording waits for the recording's file on a thread of
+    # its own: the wait is the time a channel takes to open, and the moves do not stand behind it.
+    for conn, _account_id in [m for m in movers if m[0].fan is not None]:
+        try:
+            threading.Thread(target=_hand_over, args=(app, conn), daemon=True,
+                             name=f'relay-hand-over-{conn.id}').start()
+        except RuntimeError:
+            log.exception('Could not start handing the plays of "%s" to recording %d',
+                          conn.channel_name, recording_id)
+            try:
+                # No moves from here: this is the recorder's own thread.
+                _hand_over_failed(app, conn, conn._handing, 'ChannelBin could not start the hand-over',
+                                  move=False)
+            except Exception:                           # noqa: BLE001 - never the recording's start
+                log.exception('Could not end the plays of "%s" either', conn.channel_name)
+    if not plays:
+        return
 
     def _move_each():
         for session, account_id in plays:
@@ -8535,6 +8734,345 @@ def _announce_preemption(app, plays, recording_id: int, account_id: int) -> None
             db.session.commit()
 
         _note_on_recording_and_commit()
+
+
+# ── The hand-over to a recording (dev/docs/DESIGN-shared-connection.md 9) ──────────────────
+#
+# A recording that needs the seat a viewers' connection holds, to capture the very channel
+# they are watching, does not cut or move them: the connection's ffmpeg is stopped in the
+# recorder's acquire (preempt_for_account), the recording takes the seat and starts, and the
+# connection then reads the recording's file, with every play still on it and in the same
+# response. The same is done for a connection whose channel another recording is already
+# capturing, when its seat is the one taken, and for a login at its stream limit whose own
+# recording starts on the channel it is watching (_give_way_to_recordings).
+#
+# The recorder's part is what it always was: strip the seat, stop the ffmpeg, go on. All the
+# rest runs on the relay's own threads after the recording holds its seat, takes no seat
+# itself (a connection that reads a file needs none), and so can neither delay the recording
+# nor take back what was freed for it.
+
+#: How often a connection being handed over looks for the recording's file.
+HAND_OVER_POLL_SECONDS = 0.2
+#: How often the reaper looks for viewers' connections a recording is receiving as well.
+DUPLICATE_LOOK_SECONDS = 5.0
+# {connection id: recording id} for the connections with an ffmpeg of their own whose channel
+# a recording is capturing too. Replaced whole by the reaper (_note_duplicates), never changed
+# in place, so it is read without a lock: by the recorder's acquire, which must not query.
+_duplicating: dict = {}
+_duplicates_looked = 0.0
+
+
+@dataclass(eq=False)
+class _HandOver:
+    """A connection whose ffmpeg was stopped so its plays carry on from a recording's file:
+    the recording that took its seat and the account it took it on, when, and whether that
+    recording is the one about to capture the channel (`awaited`: its first segment is waited
+    for) or another one was capturing it already."""
+    recording_id: int
+    account_id: int
+    since: float
+    awaited: bool
+
+
+def _note_duplicates() -> None:
+    """The reaper's look, every DUPLICATE_LOOK_SECONDS, for viewers' connections whose channel
+    a recording is capturing as well: a recording that started with a connection to spare
+    left them alone (section 9), and they are the first to give their seat up when one is
+    needed (viewer_give_way). One small query, and none while no connection has an ffmpeg."""
+    global _duplicating, _duplicates_looked
+    now = time.monotonic()
+    if now - _duplicates_looked < DUPLICATE_LOOK_SECONDS:
+        return
+    _duplicates_looked = now
+    with _lock:
+        own = [c for c in _connections.values()
+               if _open_locked(c) and c.ride is None and c.proc is not None and c.app is not None]
+    found = {}
+    if own:
+        with own[0].app.app_context():
+            captured = _capturing([c.channel_id for c in own])
+        found = {c.id: captured[c.channel_id].recording_id for c in own if c.channel_id in captured}
+    _duplicating = found
+
+
+def _hands_over_locked(conn: RelaySession, channel_id: Optional[int], duplicating: dict) -> bool:
+    """Whether `conn`, which lost its seat to a recording, is handed to a recording instead of
+    ended: it is receiving the row the recording is about to capture (`channel_id`) or one a
+    recording is capturing already, with an ffmpeg running and somebody on it. One still
+    starting has nobody on it yet and ends as it always did. Caller holds _lock."""
+    return (conn.proc is not None and conn.app is not None and conn.ride is None
+            and not conn._closing and not conn._finishing and conn.live
+            and (conn.channel_id == channel_id or conn.id in duplicating)
+            and any(v.conn is conn and v.live and not v._finishing for v in conn.ring.viewers()))
+
+
+def _begin_hand_over_locked(conn: RelaySession, handing: _HandOver) -> tuple:
+    """Take `conn`'s ffmpeg off it for a hand-over: (the ffmpeg, its reader) for the caller to
+    stop outside the lock. The plays stay on the connection, with their time on the account
+    closed here, where the provider connection ends. Caller holds _lock."""
+    conn._handing = handing
+    proc, reader = conn.proc, conn.reader
+    conn.proc = conn.reader = None
+    _claim_stretch_end(conn, REASON_HANDED_TO_RECORDING)
+    # What the ffmpeg still held back is not sent ahead of the recording's file.
+    _drop_held_locked(conn)
+    conn._judged_proc = conn._held_since = None
+    conn.last_data_mono = None
+    for viewer in conn.ring.viewers():
+        if viewer.conn is conn:
+            # Its stretch closes on these seconds; why is said when it is known how this
+            # ended (_take_up, or the move or end of a hand-over that failed).
+            _close_phase_locked(viewer)
+    return proc, reader
+
+
+def _barred_from(conn: RelaySession, capture: _Capture) -> list:
+    """The plays on `conn` that may not come from the account carrying `capture`'s recording."""
+    if capture.carrier_account_id is None:
+        return []
+    out = []
+    for play in plays_on(conn):
+        own = _carriers(play)
+        if own is not None and capture.carrier_account_id not in own:
+            out.append(play)
+    return out
+
+
+def _take_up(conn: RelaySession, capture: _Capture, sentence: str,
+             left: str = REASON_HANDED_TO_RECORDING) -> bool:
+    """`conn` has plays on it and nothing feeding it: read `capture`'s file from here on. Every
+    play starts again from the file as a play joining late does (_FanRing.restart_viewers), in
+    its own response, closes the stretch it was on by `left` and opens one read from the
+    recording, with `sentence` as its note. False, with nothing changed, when the file cannot
+    be read or the give-way rule takes no reader now. Needs an app context."""
+    from .config import load_config
+    watchdog = load_config().get('watchdog') or {}
+    ride = _Ride(capture.recording_id, capture.name, capture.state, capture.segment_number,
+                 capture.path, key=conn.id, made_by_login_id=capture.made_by_login_id,
+                 patience=float(watchdog.get('restart_delay_seconds') or 0) + conn.stall_timeout)
+    with _lock:
+        if not _open_locked(conn) or conn.ride is not None or conn.proc is not None:
+            return False
+        # What is read of the file first reaches no play: each starts again from it below.
+        conn.ring.pause()
+    started = False
+    try:
+        # Between the two sources, so a late joiner's stretch starts on the file.
+        conn.ring.mark()
+        started = _start_ride(conn, ride)
+    finally:
+        if not started:
+            conn.ring.pause(False)
+    if not started:
+        log.info('Viewer %s: the file of recording %d could not be read for the plays of "%s" '
+                 'yet: %s', conn.id, capture.recording_id, conn.channel_name,
+                 ride.error or 'the read failed')
+        return False
+    now = time.monotonic()
+    legs = []
+    with _lock:
+        conn._handing = None
+        conn.label = (f'the connection for "{conn.channel_name}", read from the recording '
+                      f'"{capture.name}"')
+        conn.carrier_account_id = capture.carrier_account_id or conn.account_id
+        conn.login_id = capture.login_id
+        for session in conn.ring.restart_viewers():
+            if session.conn is not conn or not session.live or session._finishing:
+                continue
+            _claim_stretch_end(session, left)
+            _close_phase_locked(session)
+            session.carrier_account_id = conn.carrier_account_id
+            session.login_id, session.host_login_id = conn.login_id, conn.host_login_id
+            leg = PlayStretch(conn.channel_id, conn.channel_name, conn.account_id, host='',
+                              login_id=conn.login_id, carrier_account_id=conn.carrier_account_id,
+                              event_id=session.event_id, rode_recording_id=capture.recording_id)
+            leg.started_at, leg.started_mono = datetime.utcnow(), now
+            # Read from the recording's file: time watched, and none on the account.
+            session._phase = (conn, None, now)
+            if not conn._aboard:
+                conn._counted_to = now
+            conn._aboard[session.id] = (session, now)
+            session._leg = leg
+            session.stretches.append(leg)
+            legs.append((session, leg))
+    for session, leg in legs:
+        _note_once(session, sentence)
+        _describe_leg(leg)
+    log.info('Viewer %s: "%s" is read from recording %d\'s file from here on, for the %s on it; '
+             'no provider connection is held for them', conn.id, conn.channel_name,
+             capture.recording_id, counted(len(legs), 'play'))
+    return True
+
+
+def _recording_gone(app, recording_id: int) -> bool:
+    """Whether recording `recording_id` is neither about to capture nor capturing."""
+    from .database import REC_STATUS_SCHEDULED, WINDOW_OPEN_STATUSES
+    status = _recording_status(app, recording_id)
+    return status not in WINDOW_OPEN_STATUSES and status not in (REC_STATUS_SCHEDULED, REC_STATUS_UNREAD)
+
+
+def _hand_over(app, conn: RelaySession) -> None:
+    """Put the plays of `conn`, whose ffmpeg preempt_for_account() stopped, on the file of the
+    recording capturing their channel. On a thread of the relay's, after the recording holds
+    its seat. The recording that took the seat may still be opening the channel: its file is
+    waited for as long as a stalled channel is (the connection's stall timeout), and with no
+    file by then, or a recording that did not start, the plays are moved or ended as a
+    recording taking their connection always did (_hand_over_failed). Whatever goes wrong,
+    the connection is not left live with nothing feeding it."""
+    handing = conn._handing
+    if handing is None:
+        return
+    why = 'the recording was not receiving the channel in time to carry on from it'
+    try:
+        deadline = handing.since + (conn.stall_timeout if handing.awaited else 0.0)
+        while True:
+            with _lock:
+                if conn._handing is not handing or not conn.live or conn._finishing or conn._closing:
+                    return
+            with app.app_context():
+                capture = _capturing([conn.channel_id]).get(conn.channel_id)
+                if capture is not None:
+                    barred = _barred_from(conn, capture)
+                    if barred:
+                        # Not allowed the account the recording comes through: these are moved
+                        # or ended as they always were, and the rest carry on.
+                        _hand_over_failed(app, conn, handing, 'its login may not play from the '
+                                          'account the recording is on', only=barred)
+                    if capture.recording_id == handing.recording_id:
+                        sentence = (f'The recording "{capture.name}" started on "{conn.channel_name}" '
+                                    f'and took its connection, so this carried on from the '
+                                    f'recording and used no connection of its own.')
+                    else:
+                        sentence = (f'A recording needed the connection "{conn.channel_name}" was '
+                                    f'playing on. The recording "{capture.name}" was receiving it '
+                                    f'too, so this carried on from that recording and used no '
+                                    f'connection of its own.')
+                    if _take_up(conn, capture, sentence):
+                        _announce_hand_over(app, conn, handing, capture)
+                        return
+                elif handing.awaited and _recording_gone(app, handing.recording_id):
+                    why = 'the recording did not start'
+                    break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(HAND_OVER_POLL_SECONDS)
+    except Exception:                                   # noqa: BLE001 - never a connection left unfed
+        log.exception('Viewer %s: handing the plays of "%s" to recording %d failed', conn.id,
+                      conn.channel_name, handing.recording_id)
+        why = 'ChannelBin hit an error of its own handing the play to it. The log has it'
+    _hand_over_failed(app, conn, handing, why)
+
+
+def _hand_over_failed(app, conn: RelaySession, handing: Optional[_HandOver], why: str,
+                      only=None, move: bool = True) -> None:
+    """The plays of `conn` cannot carry on from a recording after all (`only`: just those
+    plays, the connection and the rest staying as they are): each is moved to another channel
+    if it can be and ended REASON_PREEMPTED if not, with the alert and the note on the
+    recording's timeline a cut always had (preempt_for_account). `move` off ends them all."""
+    if handing is None:
+        return
+    recording_id, account_id = handing.recording_id, handing.account_id
+    moving, cut = [], []
+    with _lock:
+        if conn._handing is not handing or not conn.live or conn._finishing:
+            return
+        if only is None:
+            conn._handing = None
+            conn.preempted, conn.preempted_by, conn._closing = True, recording_id, True
+        plays, can_move, first_cut = _cut_plays_locked(conn, move, only)
+        for s in plays:
+            if s.id in can_move:
+                s._moving = True
+                _claim_stretch_end(s, REASON_MOVED_FOR_RECORDING)
+                moving.append(s)
+            else:
+                s.preempted, s.preempted_by = True, recording_id
+                cut.append(s)
+        # With `only`, a connection left with nobody on it or coming closes like any other.
+        emptied = only is not None and _claim_close_locked(conn)
+    if emptied:
+        _close_connection(conn)
+    detail = f'recording {recording_id} took the connection, and {why}'
+    log.warning('Viewer %s: the %s of "%s" could not carry on from a recording (%s): %d moved to '
+                'another channel if one is free, %d ended', conn.id, counted(len(plays), 'play'),
+                conn.channel_name, why, len(moving), len(cut))
+    if only is None:
+        _finish(conn, REASON_PREEMPTED, detail=detail)
+    for s in cut:
+        _finish(s, REASON_PREEMPTED, detail=detail)
+    if cut:
+        _announce_quietly(app, [(s, s.channel_name, s.channel_id, None,
+                                 not s.internal and s.id in first_cut) for s in cut],
+                          recording_id, account_id)
+    for s in moving:
+        _move_for_recording(app, s, recording_id, account_id)
+
+
+def _announce_hand_over(app, conn: RelaySession, handing: _HandOver, capture: _Capture) -> None:
+    """Say on the timeline of the recording that took the seat what became of the plays it
+    took it from. No alert: nobody was cut. A note that cannot be written is logged."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .database import DIAGNOSTICS, Account, Recording, add_recording_event
+    from .db_utils import retry_on_locked
+    recording_id = handing.recording_id
+    watching = counted(len(plays_on(conn)), 'IPTV player')
+    onto = ('this recording' if capture.recording_id == recording_id
+            else f'the recording "{capture.name}", which was receiving it too')
+
+    @retry_on_locked()
+    def _note_hand_over_and_commit():
+        if db.session.get(Recording, recording_id) is None:
+            return
+        account = db.session.get(Account, handing.account_id)
+        account_name = account.name if account else f'account {handing.account_id}'
+        add_recording_event(
+            recording_id, DIAGNOSTICS,
+            detail=(f'Took the connection {watching} had on "{conn.channel_name}" on '
+                    f'{account_name}. They carried on from {onto}, and nobody was cut.'),
+            extra={'kind': 'viewer_handed_over', 'channel_id': conn.channel_id,
+                   'account_id': handing.account_id, 'rode_recording_id': capture.recording_id})
+        db.session.commit()
+
+    try:
+        _note_hand_over_and_commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        log.exception('Recording %d: could not write to its timeline that the IPTV players on '
+                      '"%s" carried on from a recording', recording_id, conn.channel_name)
+
+
+def _switch_to_recording(conn: RelaySession, capture: _Capture, sentence: str) -> bool:
+    """Put `conn`, which has an ffmpeg and a seat of its own, on `capture`'s file, and give
+    the seat up: for a login at its stream limit whose own recording started on the channel
+    it is watching, where the play would otherwise end (_give_way_to_recordings). Everybody
+    on the connection goes with it. False, with the connection untouched, when a play on it
+    may not come from the recording's account. A file that cannot be read after the ffmpeg
+    was stopped leaves the connection nothing to play: its plays then walk on, each by itself,
+    as when a ride loses its recording. Needs an app context."""
+    if _barred_from(conn, capture):
+        return False
+    with _lock:
+        if (not _open_locked(conn) or conn.proc is None or conn.ride is not None
+                or conn._handing is not None):
+            return False
+        handing = _HandOver(capture.recording_id, conn.account_id, time.monotonic(), awaited=False)
+        proc, reader = _begin_hand_over_locked(conn, handing)
+    _stop_detached(conn, proc, reader, REASON_HANDED_TO_RECORDING)
+    taken = False
+    try:
+        taken = _take_up(conn, capture, sentence)
+    finally:
+        with _lock:
+            if conn._handing is handing:
+                conn._handing = None
+        if taken:
+            connlim.release(conn.account_id, 'viewer', conn.id)
+        else:
+            # The seat goes to the first play that can move (_connection_died).
+            _connection_died(conn, REASON_RECORDING_QUIET,
+                             f'The file of the recording "{capture.name}" could not be read.')
+    return taken
 
 
 # ── Failover and the reaper ────────────────────────────────────────────────────────────────
@@ -8788,7 +9326,7 @@ FLAT_VERDICTS = (REASON_PLACEHOLDER, REASON_TOO_FAST)
 #: idled or fell behind, a recording took the seat, a person turned the play, its channel, its
 #: account or its login off, or the play ran its length (dev/changelog/1841).
 CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON_MAX_DURATION, REASON_PREEMPTED, REASON_OWN_RECORDING, REASON_MOVED_FOR_RECORDING,
-                 REASON_NOT_WATCHING,
+                 REASON_HANDED_TO_RECORDING, REASON_NOT_WATCHING,
                  REASON_DISABLED, REASON_NOT_PUBLIC, REASON_TAKEN_OFF, REASON_STOPPED, REASON_ACCOUNT_OFF,
                  REASON_REPLACED, REASON_LOGIN_OFF, REASON_LINEUP, REASON_ACCOUNTS, REASON_CATEGORY_HIDDEN)
 #: The ends that credit nothing and are no verdict either: a move by hand (a person judged the
@@ -8918,7 +9456,13 @@ def _connection_died(conn: RelaySession, reason: str, detail: str) -> None:
             departure = departures[viewer.id]
             if departure is not None and departure.confirmed:
                 _confirm_stream_down(viewer, departure)
+            had_failed = conn.channel_id in viewer.failed_ids
             _failover(viewer, reason, detail, departure)
+            if reason == REASON_RECORDING_ENDED and not had_failed:
+                # The recording finished and no connection was free: the channel is fine and
+                # only the seat was missing. It is passed over for this walk and no longer, so
+                # a later move of the play may come back to it.
+                viewer.failed_ids.discard(conn.channel_id)
         except Exception as exc:                        # noqa: BLE001 - one play, never the rest
             # As _member_died(): a play left live with nothing feeding it would never be
             # reaped, so it ends by name, and the others still get their turn.
@@ -9087,7 +9631,14 @@ def _settle(session: RelaySession, member) -> None:
     if left is None or member.account_id not in left[0]:
         return
     wait = left[1] + SETTLE_SECONDS - time.monotonic()
-    if wait <= 0 or receiving([member.id]) or not connlim.at_limit(member.account_id):
+    if wait <= 0 or not connlim.at_limit(member.account_id):
+        return
+    with _lock:
+        # A connection about to open its own ffmpeg (one that read a recording's file until
+        # the recording finished, _ride_over) is itself what is registered for the channel:
+        # that is nothing to join, and it waits like any other open.
+        own = _connections.get(member.id) is session
+    if not own and receiving([member.id]):
         return
     log.info('Viewer %s: waiting %.1fs before opening "%s" - account %d is at its limit and '
              'closed a connection a moment ago', session.id, wait, member.name, member.account_id)
@@ -10171,6 +10722,10 @@ def _reap_turn() -> None:
         _pip_engine().tick()
     except Exception:                               # noqa: BLE001 - the turn must outlive the engine's failure
         log.exception('Picture in picture: the engine\'s turn failed')
+    try:
+        _note_duplicates()
+    except Exception:                               # noqa: BLE001 - the turn must outlive one part's failure
+        log.exception('IPTV output: looking for connections a recording is receiving too failed')
     if _own_starting:
         try:
             _give_way_to_recordings()
@@ -10791,8 +11346,12 @@ def _pip_engine():
 def viewer_give_way() -> dict:
     """{a 'viewer' seat holder's id: connection_limits.VIEWER_*} for the holders that give a
     recording their seat before a watched play does: a picture-in-picture channel's pictures
-    no TV has as its big one (pip_engine.give_way, dev/docs/DESIGN-pip-channels.md 8.2)."""
-    return _pip_engine().give_way()
+    no TV has as its big one (pip_engine.give_way, dev/docs/DESIGN-pip-channels.md 8.2), and a
+    connection whose channel a recording is receiving as well: its viewers carry on from the
+    recording and lose nothing (_note_duplicates, dev/docs/DESIGN-shared-connection.md 9)."""
+    ranks = {conn_id: connlim.VIEWER_DUPLICATE for conn_id in _duplicating}
+    ranks.update(_pip_engine().give_way())
+    return ranks
 
 
 def _resolve_again(session: RelaySession, cfg: dict, exclude_ids, event_id=None) -> Optional[Play]:
@@ -11357,7 +11916,7 @@ def bundle_facts(cfg=None) -> dict:
 
 def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
-    global _last_prune_mono, _writer_app, _samples_folder_swept
+    global _last_prune_mono, _writer_app, _samples_folder_swept, _duplicating, _duplicates_looked
     stop_all(REASON_SHUTDOWN)   # which deletes every sample, so _samples is empty after it
     with _own_lock:
         _own_starting.clear()
@@ -11368,6 +11927,8 @@ def reset_for_tests():
         _internal.clear()
         _connections.clear()
         _refused.clear()
+        _duplicating = {}
+        _duplicates_looked = 0.0
         _login_starting.clear()
         _login_changes.clear()
         _list_fetched.clear()

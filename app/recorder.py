@@ -1509,7 +1509,8 @@ def start_recording(app, recording_id: int):
                 if move.account_id is not None:
                     account_id, seated = move.account_id, True
         if account_id is not None:
-            if not seated and not _try_acquire_slot_with_preemption(app, recording_id, account_id):
+            if not seated and not _try_acquire_slot_with_preemption(app, recording_id, account_id,
+                                                                    channel_id=rec.channel_id):
                 # Another account's copy of the same stream first, then another channel
                 # showing the same program (DESIGN-provider-streams.md 7.1).
                 move = _move_to_stream_copy(app, recording_id, account_id, kept_off=kept_off,
@@ -2179,7 +2180,8 @@ def resume_recording(app, recording_id: int):
         # recording marked IN_PROGRESS with no slot and no ffmpeg.
         account_id = rec.channel.account_id if (rec.channel_id and rec.channel) else None
         if account_id is not None:
-            if not _try_acquire_slot_with_preemption(app, recording_id, account_id):
+            if not _try_acquire_slot_with_preemption(app, recording_id, account_id,
+                                                     channel_id=rec.channel_id):
                 # A retry, an unpause or a crash recovery may come back on whichever
                 # account's copy of the stream is usable now (DESIGN-provider-streams.md 7.2).
                 from . import recording_copies
@@ -4003,7 +4005,7 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
                                          target_account_id)
 
             if not _try_acquire_slot_with_preemption(app, recording_id, target_account_id,
-                                                     acquire=_move_seat):
+                                                     acquire=_move_seat, channel_id=best.id):
                 from .account_links import unusable_reason
                 off = unusable_reason(target_account_id, best.account.name)
                 held_why = (f'{off}, so nothing on it can stream' if off else
@@ -4421,7 +4423,8 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
         def _move_seat(target=target):
             return connlim.move_seat('recording', recording_id, old_account_id, target)
 
-        if _try_acquire_slot_with_preemption(app, recording_id, target, acquire=_move_seat):
+        if _try_acquire_slot_with_preemption(app, recording_id, target, acquire=_move_seat,
+                                             channel_id=ch.id):
             best = ch
             break
     if best is None:
@@ -4625,7 +4628,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                 return connlim.move_seat('recording', recording_id, old_account_id, target)
 
             if not _try_acquire_slot_with_preemption(app, recording_id, target,
-                                                     acquire=_move_seat):
+                                                     acquire=_move_seat, channel_id=ch.id):
                 no_seat.append(ch)
                 continue
         best = ch
@@ -4777,7 +4780,7 @@ def _preempt_sync_for_recording(recording_id: int, account_id: int):
 
 
 def _try_acquire_slot_with_preemption(app, recording_id: int, account_id: int,
-                                      acquire=None) -> bool:
+                                      acquire=None, channel_id: Optional[int] = None) -> bool:
     """Acquire a connection slot on account_id for this recording, or return False.
 
     `acquire` is the one call that registers the seat, tried once before any preemption
@@ -4803,10 +4806,16 @@ def _try_acquire_slot_with_preemption(app, recording_id: int, account_id: int,
     is moved there rather than ended - but only once this returns, whatever it returns: the
     recording takes the seat first and never waits on the move, and a move can never take back a
     seat being freed for the recording (output_feed.move_preempted, dev/changelog/1642).
+
+    `channel_id` is the provider channel row the recording is about to capture on that seat.
+    The IPTV players watching that very row are neither ended nor moved: their connection's
+    ffmpeg stops, and they carry on from the recording's file once it is being written
+    (output_feed.preempt_for_account, dev/docs/DESIGN-shared-connection.md 9). That too happens
+    after this returns, on the relay's own thread, and nothing here waits for it.
     """
     movers = []
     try:
-        return _acquire_with_preemption(app, recording_id, account_id, acquire, movers)
+        return _acquire_with_preemption(app, recording_id, account_id, acquire, movers, channel_id)
     finally:
         if movers:
             from . import output_feed
@@ -4817,7 +4826,8 @@ def _try_acquire_slot_with_preemption(app, recording_id: int, account_id: int,
 _MAX_VIEWER_CUTS = 32
 
 
-def _acquire_with_preemption(app, recording_id: int, account_id: int, acquire, movers: list) -> bool:
+def _acquire_with_preemption(app, recording_id: int, account_id: int, acquire, movers: list,
+                             channel_id: Optional[int] = None) -> bool:
     _preempt_sync_for_recording(recording_id, account_id)
 
     from . import connection_limits as connlim
@@ -4847,7 +4857,8 @@ def _acquire_with_preemption(app, recording_id: int, account_id: int, acquire, m
         if not viewers:
             break
         for holder_account_id in dict.fromkeys(a for _, a in viewers):
-            output_feed.preempt_for_account(app, holder_account_id, recording_id, movers=movers)
+            output_feed.preempt_for_account(app, holder_account_id, recording_id, movers=movers,
+                                            channel_id=channel_id)
             log.warning('Recording %d: preempted an IPTV player on account %d%s',
                         recording_id, holder_account_id,
                         '' if holder_account_id == account_id
@@ -5096,7 +5107,7 @@ def _move_off_full_account(app, recording_id: int, account_id: int) -> StartMove
     old_id, old_name = old.id, old.name
     old_account = old.account.name if old.account else f'account {account_id}'
     for ch, tier in seat_moves.start_candidates(rec, account_id, cfg)[:MAX_START_MOVE_TRIES]:
-        if not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id):
+        if not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id, channel_id=ch.id):
             continue
         new_id, new_name, new_account_id = ch.id, ch.name, ch.account_id
         new_account = ch.account.name if ch.account else f'account {new_account_id}'
@@ -5371,7 +5382,7 @@ def _move_to_stream_copy(app, recording_id: int, account_id: int,
         if free_only:
             if not connlim.try_acquire(ch.account_id, 'recording', recording_id):
                 continue
-        elif not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id):
+        elif not _try_acquire_slot_with_preemption(app, recording_id, ch.account_id, channel_id=ch.id):
             continue
         new_account = ch.account.name if ch.account else f'account {ch.account_id}'
         detail = (f'Recording the same stream through account "{new_account}" ("{ch.name}") '

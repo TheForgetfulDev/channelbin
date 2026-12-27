@@ -552,11 +552,14 @@ SEAT_STANDINGS = (SEAT_FREE, SEAT_BY_PAUSING_PICTURE, SEAT_BY_CUTTING_VIEWER, SE
 
 #: How readily a 'viewer' holder gives its seat to a recording, first to last
 #: (output_feed.viewer_give_way() says which each is; a holder it does not name is WATCHED): a
-#: picture-in-picture picture no TV is on any more; one that is the small picture for every TV
-#: on it; anything a TV would lose its picture without.
+#: picture-in-picture picture no TV is on any more; a connection whose channel a recording is
+#: receiving as well, since its viewers carry on from the recording's file and lose nothing
+#: (dev/docs/DESIGN-shared-connection.md 9); a picture that is the small one for every TV on
+#: it; anything a TV would lose its picture without.
 VIEWER_UNWATCHED = 0
-VIEWER_SMALL_PICTURE = 1
-VIEWER_WATCHED = 2
+VIEWER_DUPLICATE = 1
+VIEWER_SMALL_PICTURE = 2
+VIEWER_WATCHED = 3
 
 
 class SeatStanding(dict):
@@ -582,8 +585,9 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=N
     player is preempted too, but cutting one off is a cost a viewer sees, so an account whose
     only free seats are a viewer's answers SEAT_BY_CUTTING_VIEWER and an empty one is preferred
     over it. Between the two is SEAT_BY_PAUSING_PICTURE: the seats it would take are all held
-    by picture-in-picture pictures no TV has as its big one (viewer_give_way()), so every TV
-    keeps a picture. Only other recordings make an account SEAT_NONE - and a viewer the preemption would
+    by picture-in-picture pictures no TV has as its big one, or by a connection whose viewers
+    would carry on from a recording already receiving their channel (viewer_give_way()), so
+    every TV keeps a picture. Only other recordings make an account SEAT_NONE - and a viewer the preemption would
     leave seated, one on its account's held seats (dev/changelog/1536), which counts as one.
 
     For a 'viewer': the question try_acquire() would answer - a viewer preempts nobody, so every
@@ -657,7 +661,8 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=N
 
 def viewer_give_way() -> dict:
     """{a 'viewer' holder's id: VIEWER_*} for the holders that give way before a watched play
-    does: the picture-in-picture pictures only the output's own code can tell apart."""
+    does: the picture-in-picture pictures and the connections that duplicate a recording,
+    which only the output's own code can tell apart."""
     from .output_feed import viewer_give_way as ask
     return ask()
 
