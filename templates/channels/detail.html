@@ -1427,7 +1427,7 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
         {% else %}
         No guide key
         {% endif %}
-        {% if channel.stream_id %}
+        {% if channel.stream_id > 0 %}{# a row that gave up its number has minus its own id, dev/changelog/2381 #}
         <span class="text-faint">&middot;</span>
         Stream ID: {{ channel.stream_id }}
         {% endif %}

@@ -609,10 +609,10 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     if (cat().dynamic) { askDeleteDynamic(); return; }
     const c = cat();
     const held = c.held;
-    const others = B.categories.filter((x) => x.id !== c.id).map((x) => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
+    const others = B.categories.filter((x) => x.id !== c.id && !x.dynamic).map((x) => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
     const one = held === 1;
     const body = `<p>${held ? `${escHtml(c.name)} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?` : `${escHtml(c.name)} has nothing in it.`}</p>
-${held ? `<select class="form-control" id="ct-del-to" aria-label="Where what is in it goes"><option value="home">Back to the category each one arrived in</option>${others}</select>` : ''}
+${held ? `<select class="form-control" id="ct-del-to" aria-label="Where what is in it goes">${c.kept ? `${others}<option value="home">Back to the category each one arrived in, or Uncategorized</option>` : `<option value="home">Back to the category each one arrived in</option>${others}`}</select>` : ''}
 ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held === 1 ? '' : 's'} moved here for a login go${c.login_held === 1 ? 'es' : ''} back to where everyone else has ${c.login_held === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
     const modal = buildModal({ title: `Delete ${c.name}`, body, footer: [
@@ -627,24 +627,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
         return false;
       } },
     ] });
-  }
-
-  async function forget() {
-    const c = cat();
-    const yes = await confirmModal({
-      title: `Forget ${c.source}`,
-      message: `ChannelBin stops keeping a place for "${c.source}". If it arrives again later it comes back as a new category at the end of the list.`,
-      confirmLabel: 'Forget',
-      danger: true,
-    });
-    if (!yes) return;
-    try {
-      await post(catUrl('forget'), {});
-      showToastAfterLoad(`"${c.source}" was forgotten.`);
-      followHref(null, listUrl());
-    } catch (err) {
-      fail(err);
-    }
   }
 
   const catMoved = (done, end) => `${done.manual ? "The categories' Sort is Manual now, starting from the order it showed. " : ''}`
@@ -687,7 +669,6 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'cat-bottom': () => saved(catUrl('move'), { place: 'bottom' }, (done) => catMoved(done, 'bottom')),
     'cat-back-order': () => putBack('category-order', cat().id, `${loginName()} follows Everyone's order in ${cat().name} again.`),
     'cat-delete': (t) => { if (!blocked(t)) askDelete(); },
-    'cat-forget': (t) => { if (!blocked(t)) forget(); },
     'bar-edit': (t) => editBar(t),
   };
 

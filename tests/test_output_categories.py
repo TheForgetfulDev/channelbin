@@ -1,8 +1,8 @@
 """The IPTV output's categories as the owner arranges them on the Arrange page: their order, a
 channel or group moved to another one and put back, categories made and deleted, an arrived one
-forgotten (app/output_arrangement.py move_category, move_item, make_category, delete_category,
-forget_category;
-dev/docs/DESIGN-output-feed.md 16.2, 16.4; dev/changelog/1802). No dev/docs/BUGS.md entry: a
+one nobody sends any more (app/output_arrangement.py move_category, move_item, make_category,
+delete_category, nobody_sends;
+dev/docs/DESIGN-output-feed.md 16.2, 16.4; dev/changelog/1802, 2382). No dev/docs/BUGS.md entry: a
 feature. Throwaway temp SQLite DB - never the live dvr.db.
 
   python3 -m unittest tests.test_output_categories
@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support.output_feed import add_login  # noqa: E402
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
-from tests.support.seed import set_on_output as seed_set_on_output  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
 from app import db, output_arrangement  # noqa: E402
@@ -246,7 +245,7 @@ class DeletingACategoryTests(_CategoriesCase):
 
     def test_what_cannot_be_deleted(self):
         news = self.cat('News').id
-        self.assertEqual(self.delete(news).status_code, 400, 'one that arrives is forgotten, never deleted')
+        self.assertEqual(self.delete(news).status_code, 400, 'one still sent would come straight back')
         self.assertEqual(self.delete(self.made, to=self.made).status_code, 409)
         self.assertEqual(self.delete(self.made, to=99999).status_code, 409)
         self.assertEqual(self.delete(self.made, to='elsewhere').status_code, 400)
@@ -255,8 +254,8 @@ class DeletingACategoryTests(_CategoriesCase):
 
 
 class AProviderDropsACategoryTests(_CategoriesCase):
-    """16.2: a provider that stops sending a name moves nothing; the page says so, and the
-    category can be forgotten once nothing is in it."""
+    """16.2: a provider that stops sending a name moves nothing; the category is the owner's
+    from then on, and an empty one goes by itself."""
 
     def setUp(self):
         super().setUp()
@@ -264,65 +263,87 @@ class AProviderDropsACategoryTests(_CategoriesCase):
         db.session.commit()
         output_arrangement.reconcile()
 
-    def test_nothing_moves_and_the_page_says_so(self):
+    def reconcile_later(self):
+        output_arrangement.reconcile(now=output_arrangement.datetime.utcnow() + output_arrangement.LEFTOVER_KEEP
+                                     + output_arrangement.LAST_SENT_STEP)
+        db.session.remove()
+
+    def empty_sport(self):
+        sport = self.cat('Sport').id
+        self.move_item(self.item(self.charlie).id, self.cat('News').id, place='bottom')
+        return sport
+
+    def test_nothing_moves_and_it_is_the_owners(self):
+        """Its channels stay and are sent, with no warning, and it can be renamed and deleted
+        like one the owner made (dev/changelog/2382)."""
         sport = self.cat('Sport').id
         self.assertEqual(self.item(self.charlie).category_id, sport)
         self.assertIn((sport, 'Sport'), self.categories())
         self.assertIsNone(OutputCategory.query.filter_by(source_name='Sports').first(),
                           'a placed channel arriving under a new name makes no category')
         page = self.page()
-        self.assertIn('>No longer sent</span>', page)
-        self.assertIn('Nothing arrives as &#34;Sport&#34; any more: your IPTV provider sends no category by '
-                      'that name, and no league is called that.', page)
-        self.assertIn('players still see it as "Sport".', page)
-        self.assertEqual(self.boot(sport)['Charlie']['refiled'], 'Sports')
-        self.assertNotIn('data-act="cat-forget"', page, 'something is still in it')
+        self.assertNotIn('o longer sent', page)
+        self.assertIn('<span>Yours, kept from before</span>', page)
+        self.assertIn('It arrived as &#34;Sport&#34;, which nobody sends any more, so it is yours', page)
+        self.assertEqual(page.count('data-kept="1"'), 1)
+        self.assertEqual(self.boot(sport)['Charlie']['refiled'], '', 'nowhere it should be instead')
 
-    def test_several_no_longer_sent_are_one_notice(self):
-        """Several categories no provider sends are one notice naming them, so they never push
-        the list bar off the first screen (dev/changelog/1981); each row's badge keeps its own."""
-        Channel.query.filter(Channel.category_name == 'News').update({'category_name': 'Headlines'})
-        db.session.commit()
-        output_arrangement.reconcile()
-        page = self.page()
-        self.assertEqual(page.count('data-gone="'), 1)
-        self.assertIn('<strong>2 categories are no longer sent: News, Sport.</strong>', page)
-        self.assertEqual(page.count('>No longer sent</span>'), 2)
-        self.assertIn('<span>Kept from before</span>', page, 'the row line does not repeat its badge')
-
-    def test_the_notice_never_says_players_see_one_they_are_not_sent(self):
-        seed_set_on_output(Channel.query.filter(Channel.name == 'Charlie').one(), False)
-        db.session.commit()
-        page = self.page()
-        self.assertNotIn('players still see it', page)
-        self.assertIn('none of it is on the output right now, so players are not sent it.', page)
-
-    def test_forgotten_once_empty(self):
-        sport = self.cat('Sport').id
-        forget = f'{API}/categories/{sport}/forget'
-        self.assertEqual(self.client.post(forget, json={}).status_code, 409)
-        self.move_item(self.item(self.charlie).id, self.cat('News').id, place='bottom')
-        self.assertIn('data-act="cat-forget"', self.page())
-        r = self.client.post(forget, json={})
-        self.assertEqual(r.get_json(), {'success': True, 'source': 'Sport'})
+    def test_deleting_it_puts_what_is_in_it_where_the_owner_says(self):
+        sport, news = self.cat('Sport').id, self.cat('News').id
+        r = self.client.post(f'{API}/categories/{sport}/delete', json={'to': news})
+        self.assertEqual((r.status_code, r.get_json()['moved']), (200, 1))
+        db.session.remove()
         self.assertIsNone(db.session.get(OutputCategory, sport))
-        self.assertEqual(self.item(self.charlie).home_category_id, self.cat('News').id,
-                         'its home goes to where it is now')
+        item = self.item(self.charlie)
+        self.assertEqual((item.category_id, item.home_category_id), (news, news))
 
-    def test_one_something_still_arrives_in_is_not_forgotten(self):
+    def test_an_empty_one_goes_by_itself_after_a_week(self):
+        """A week, so an account deleted and added again finds its categories as they were."""
+        sport, news = self.empty_sport(), self.cat('News').id
+        output_arrangement.reconcile()
+        self.assertIsNotNone(db.session.get(OutputCategory, sport))
+        self.reconcile_later()
+        self.assertIsNone(db.session.get(OutputCategory, sport))
+        self.assertEqual(self.item(self.charlie).home_category_id, news, 'its home goes to where it is now')
+
+    def test_an_empty_one_with_an_answer_somebody_gave_stays(self):
+        from app.database import OutputLoginCategory
+        login = add_login('mom', 'pw-of-moms')
+        login = getattr(login, 'id', login)
+        sport = self.empty_sport()
+        cat = db.session.get(OutputCategory, sport)
+        cat.name = 'My sport'
+        db.session.commit()
+        self.reconcile_later()
+        cat = db.session.get(OutputCategory, sport)
+        self.assertIsNotNone(cat, 'renamed')
+        cat.name, cat.hidden = None, True
+        db.session.commit()
+        self.reconcile_later()
+        cat = db.session.get(OutputCategory, sport)
+        self.assertIsNotNone(cat, 'hidden')
+        cat.hidden = False
+        db.session.add(OutputLoginCategory(login_id=login, category_id=sport, name='Hers'))
+        db.session.commit()
+        self.reconcile_later()
+        self.assertIsNotNone(db.session.get(OutputCategory, sport), 'named for a login')
+
+    def test_its_name_cannot_be_cleared(self):
+        sport = self.cat('Sport').id
+        r = self.client.post(f'{API}/categories/{sport}/name', json={'name': None})
+        self.assertEqual(r.status_code, 400)
+        self.client.post(f'{API}/categories/{sport}/name', json={'name': 'Sport'})
+        self.assertEqual(db.session.get(OutputCategory, sport).name, 'Sport')
+
+    def test_an_empty_one_still_sent_stays(self):
+        """An empty category whose name a provider still sends, whatever its letters, is kept."""
         news = self.cat('News').id
         for item in OutputItem.query.filter_by(category_id=news):
             item.category_id = self.cat('Films').id
+        Channel.query.filter(Channel.category_name == 'News').update({'category_name': 'NEWS'})
         db.session.commit()
-        self.assertEqual(self.client.post(f'{API}/categories/{news}/forget', json={}).status_code, 409)
-
-    def test_the_built_in_and_made_ones_are_not_forgotten(self):
-        made = self.make('Locals').get_json()['id']
-        self.assertEqual(self.client.post(f'{API}/categories/{made}/forget', json={}).status_code, 400)
-        uncategorized = output_arrangement._Placer(output_arrangement.datetime.utcnow()).category(
-            feed.UNCATEGORIZED, output_arrangement.SENDER_PROVIDER)
-        db.session.commit()
-        self.assertEqual(self.client.post(f'{API}/categories/{uncategorized.id}/forget', json={}).status_code, 400)
+        self.reconcile_later()
+        self.assertIsNotNone(db.session.get(OutputCategory, news))
 
 
 class ThePageTests(_CategoriesCase):

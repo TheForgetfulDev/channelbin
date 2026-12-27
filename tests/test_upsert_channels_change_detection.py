@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import db  # noqa: E402
 from app.accounts import _upsert_channels  # noqa: E402
-from app.database import Channel, M3uAccount  # noqa: E402
+from app.database import Channel, M3uAccount, XtreamAccount  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 
 M3U_URL = 'http://provider.test/playlist.m3u8?user=realuser&pass=realpass'
@@ -236,6 +236,68 @@ class ChangeDetectionTests(_UpsertCase):
         self.assertEqual(new_ids, [added.id])
         self.assertIsNotNone(added.first_seen_at)
         self.assertIsNotNone(added.last_seen_at)
+
+
+class ReusedPlaylistNumberTests(_UpsertCase):
+    """A playlist's own numbers (CUID) starting over at another editor's file: the number says
+    one thing and the stream and the name say another (dev/docs/BUGS.md 2026-12-26)."""
+
+    def _entry(self, number, url_id, name, **over):
+        return _stream(number, name=name, _id_source='cuid',
+                       _stream_url=f'http://provider.test/live/u/p/{url_id}.ts', **over)
+
+    def test_a_number_given_to_another_channel_makes_a_new_row(self):
+        self._sync([self._entry(48, 45571, 'FS1'), self._entry(37, 45570, 'FS2')])
+        fs1, fs2 = self._row(48).id, self._row(37).id
+        # The new file swaps in two other channels under 48 and 37, and lists FS1 under 125880.
+        _n, _m, _d, drifted, new = self._sync([
+            self._entry(48, 1350214, 'Magnolia Network'), self._entry(37, 45455, 'The Weather Channel'),
+            self._entry(125880, 45571, 'FS1')])
+        old = db.session.get(Channel, fs1)
+        self.assertEqual((old.name, old.provider_stream_id, old.stream_id), ('FS1', '45571', -fs1))
+        self.assertEqual(db.session.get(Channel, fs2).name, 'FS2')
+        self.assertEqual(self._row(48).name, 'Magnolia Network')
+        self.assertNotIn(self._row(48).id, (fs1, fs2))
+        self.assertEqual(len(new), 3)
+        self.assertEqual(drifted, [], 'a different channel is not a moved URL')
+        self.assertLess(old.last_seen_at, self._row(48).last_seen_at, 'the old row is not in this feed')
+
+    def test_an_xtream_accounts_number_is_the_stream(self):
+        """Its playlist carries CUID too, and there it is the provider's stream id: an event
+        channel's next event on another URL is the row it was."""
+        self.account = XtreamAccount(name='Panel', base_url='http://panel.test', username='u',
+                                     password='p', status='OK')
+        db.session.add(self.account)
+        db.session.commit()
+        self._sync([self._entry(48, 45571, 'Event 1')])
+        row = self._row(48).id
+        self._sync([self._entry(48, 1350214, 'Bills at Jets')])
+        self.assertEqual((self._row(48).id, self._row(48).name), (row, 'Bills at Jets'))
+
+    def test_the_next_sync_of_the_same_file_changes_nothing(self):
+        self._sync([self._entry(48, 45571, 'FS1')])
+        after = [self._entry(48, 1350214, 'Magnolia Network')]
+        self._sync(after)
+        ids = sorted(c.id for c in Channel.query)
+        self.assertEqual(self._sync(after)[4], [])
+        self.assertEqual(sorted(c.id for c in Channel.query), ids)
+
+    def test_one_of_the_two_changing_is_the_same_channel(self):
+        """A new URL under the old name, a new name on the old stream, and the same name in
+        other letters are all the row it was."""
+        self._sync([self._entry(1, 100, 'FS1'), self._entry(2, 200, 'Event 1'), self._entry(3, 300, 'FS2')])
+        ids = {n: self._row(n).id for n in (1, 2, 3)}
+        self._sync([self._entry(1, 101, 'FS1'), self._entry(2, 200, 'Bills at Jets'), self._entry(3, 301, 'fs2 ')])
+        self.assertEqual({n: self._row(n).id for n in (1, 2, 3)}, ids)
+
+    def test_a_url_or_a_number_that_cannot_say_keeps_the_row(self):
+        plain = {'_id_source': 'cuid', '_stream_url': 'http://radio.test/one.mp3'}
+        self._sync([_stream(1, name='One', **plain), _stream(2, name='Two', _id_source='url')])
+        ids = {n: self._row(n).id for n in (1, 2)}
+        self._sync([_stream(1, name='Other', **{**plain, '_stream_url': 'http://radio.test/two.mp3'}),
+                    _stream(2, name='Other', _id_source='url',
+                            _stream_url='http://provider.test/live/u/p/9.ts')])
+        self.assertEqual({n: self._row(n).id for n in (1, 2)}, ids)
 
 
 class LastSeenStampFidelityTests(_UpsertCase):

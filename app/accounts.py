@@ -2863,6 +2863,21 @@ def _provider_position(stream: dict, index: int) -> int:
     return num if num is not None and num > 0 else index + 1
 
 
+def _another_channel_now(ch, stream: dict, provider_sid: str | None) -> bool:
+    """Whether an M3U account's playlist gave this row's number to a different channel. Only
+    one whose numbers are its own (CUID) can: the file is an editor's, and another editor's file
+    at the same address starts numbering from the same place. Both the stream id in the URL
+    and the name have to differ. A new URL under the same name is the editor pointing its
+    channel somewhere else, and a new name on the same stream is a rename, or an event
+    channel's next event. A URL with no stream id in it says nothing either way, so its row
+    is kept (dev/changelog/2381)."""
+    if stream.get('_id_source') != 'cuid' or not provider_sid or not ch.provider_stream_id:
+        return False
+    name = stream.get('name') or ''
+    return (ch.provider_stream_id != provider_sid and bool(name)
+            and ' '.join(name.split()).casefold() != ' '.join((ch.name or '').split()).casefold())
+
+
 def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                      stream_origin: str | None = None,
                      stop_event: threading.Event | None = None) -> tuple[int, int, int, list, list]:
@@ -2944,6 +2959,10 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
     _DUPLICATE_SAMPLE_CAP = 5
     drifted: list[tuple] = []
     new_channels: list = []
+    # Rows whose playlist number names another channel now (_another_channel_now()).
+    displaced: list = []
+    # An Xtream panel's CUID is the provider's own stream id, never a number an editor gave.
+    own_numbers = account.account_type == 'm3u'
     # Matched existing rows, split by whether the provider actually changed anything.
     changed: list[dict] = []      # -> one UPDATE each, updated_at moves
     unchanged_ids: list[int] = []  # -> bulk last_seen_at stamp, updated_at untouched
@@ -3016,8 +3035,11 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
         # clears it, since the column is what the last sync said (app/catchup.py).
         catchup, catchup_days = catchup_of_stream(stream)
 
-        if sid in existing:
-            ch = existing[sid]
+        ch = existing.get(sid)
+        if ch is not None and own_numbers and _another_channel_now(ch, stream, provider_sid):
+            displaced.append((ch, stream['name']))
+            ch = None
+        if ch is not None:
             # Captured before the comparison below - this is the only moment both the old
             # and new provider URL exist.
             if ch.raw_stream_url and ch.raw_stream_url != raw_url:
@@ -3091,7 +3113,6 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
                 # the shape the stamp is supposed to rule out, so stamp it.
                 search_text_updated_at=sync_time,
             )
-            db.session.add(ch)
             new_channels.append(ch)
         synced += 1
 
@@ -3101,6 +3122,18 @@ def _upsert_channels(account: Account, streams: list, cfg: dict | None = None,
             'sync (sample: %s)', account.id, skipped_duplicate,
             ', '.join(str(s) for s in duplicate_sample))
 
+    if displaced:
+        # The old row keeps its URL, its merged channels and its history, and gives up the
+        # number: minus its own id, which no playlist can list. It is not in this feed, so it
+        # reads as missing, and the fold joins it to the stream's new row when the file lists
+        # the stream under another number. Before the inserts, which take the numbers.
+        db.session.bulk_update_mappings(Channel, [
+            {'id': ch.id, 'stream_id': -ch.id, 'updated_at': sync_time} for ch, _name in displaced])
+        log.warning('Account %d (%s) sync: the playlist gave the number of %d channel(s) to a '
+                    'different channel, so each is a new channel and the old one is no longer '
+                    'listed (%s)', account.id, account.name, len(displaced),
+                    ', '.join(f'"{ch.name}" to "{name}"' for ch, name in displaced[:5]))
+    db.session.add_all(new_channels)
     if changed:
         db.session.bulk_update_mappings(Channel, changed)
     if repositioned:

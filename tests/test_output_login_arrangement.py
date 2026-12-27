@@ -323,7 +323,7 @@ class CleanupTests(_LoginCase):
         self.assertEqual(self.own_rows(self.mom_id), (0, 0, None))
         self.assertEqual(self.names(MOM), self.names(TV))
 
-    def test_forgetting_needs_nothing_a_login_moved_into_it(self):
+    def test_an_empty_one_nobody_sends_stays_while_a_login_has_something_in_it(self):
         from app.database import Channel
         sport = self.cat('Sport')
         # The provider stops sending Sport: its channels arrive as News and are moved there for
@@ -334,11 +334,13 @@ class CleanupTests(_LoginCase):
             db.session.get(Channel, self.channel_id[name]).category_name = 'News'
             db.session.commit()
         self.ok(f'/items/{self.item("Charlie")}/move', category=sport, place='top', login=self.mom_id)
-        r = self.post(f'/categories/{sport}/forget')
-        self.assertEqual(r.status_code, 409, r.get_data(as_text=True))
-        self.assertIn('login', r.get_json()['error'])
+        later = output_arrangement.datetime.utcnow() + 2 * output_arrangement.LEFTOVER_KEEP
+        output_arrangement.reconcile(now=later)
+        self.assertIsNotNone(db.session.get(OutputCategory, sport), 'Mom still has a channel in it')
         self.ok(f'/logins/{self.mom_id}/back', what='item-category', id=self.item('Charlie'))
-        self.ok(f'/categories/{sport}/forget')
+        output_arrangement.reconcile(now=later)
+        db.session.remove()
+        self.assertIsNone(db.session.get(OutputCategory, sport))
 
     def test_a_deleted_channel_takes_the_logins_rows_with_it(self):
         self.ok(f'/items/{self.item("Alpha")}/name', name='A', login=self.mom_id)
@@ -396,7 +398,6 @@ class RouteTests(_LoginCase):
     def test_changes_for_everyone_alone_are_refused_with_a_login(self):
         mine = self.ok('/categories', name='Locals', place='bottom')['id']
         for path, body in ((f'/categories/{mine}/delete', {'to': 'home'}),
-                           (f'/categories/{self.cat("Sport")}/forget', {}),
                            (f'/categories/{mine}/hidden', {'hidden': True}),
                            (f'/categories/{mine}/sort', {'sort': 'name'}), ('/sort', {'sort': 'name'})):
             r = self.post(path, login=self.mom_id, **body)

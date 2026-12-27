@@ -356,14 +356,14 @@ ${outputCategoryName.field({ id: 'oa-new-n', name: '', follows: free.length > 0,
     if (row.dataset.dynamic === '1') { askDeleteDynamic(row); return; }
     const held = Number(row.dataset.held) || 0;
     const loginHeld = Number(row.dataset.loginHeld) || 0;
-    const others = recordedCats().filter((c) => c !== row)
+    const others = recordedCats().filter((c) => c !== row && c.dataset.dynamic !== '1')
       .map((c) => `<option value="${c.dataset.cat}">${escHtml(c.dataset.name)}</option>`).join('');
     const one = held === 1;
     const name = row.dataset.name;
     const body = `<p>${held
       ? `${escHtml(name)} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?`
       : `${escHtml(name)} has nothing in it.`}</p>
-${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is in it goes"><option value="home">Back to the category each one arrived in</option>${others}</select>` : ''}
+${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is in it goes">${row.dataset.kept === '1' ? `${others}<option value="home">Back to the category each one arrived in, or Uncategorized</option>` : `<option value="home">Back to the category each one arrived in</option>${others}`}</select>` : ''}
 ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' : 's'} moved here for a login go${loginHeld === 1 ? 'es' : ''} back to where everyone else has ${loginHeld === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
     const modal = buildModal({ title: `Delete ${name}`, body, footer: [
@@ -376,17 +376,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
         return false;
       } },
     ] });
-  }
-
-  async function forgetCat(row) {
-    const yes = await confirmModal({
-      title: `Forget ${row.dataset.source}`,
-      message: `ChannelBin stops keeping a place for "${row.dataset.source}". If it arrives again later it comes back as a new category at the end of the list.`,
-      confirmLabel: 'Forget',
-      danger: true,
-    });
-    if (!yes) return;
-    await saved(`/api/iptv-output/arrange/categories/${row.dataset.cat}/forget`, {}, `"${row.dataset.source}" was forgotten.`);
   }
 
   /* ---- Hiding ------------------------------------------------------------------------------ */
@@ -466,7 +455,6 @@ ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' :
     'cat-bottom': (t) => moveCatTo(rowOf(t), { place: 'bottom' }),
     'cat-new': () => askNewCat(),
     'cat-delete': (t) => { if (!blocked(t)) askDeleteCat(rowOf(t)); },
-    'cat-forget': (t) => { if (!blocked(t)) forgetCat(rowOf(t)); },
     'cat-back-order': (t) => putBack('category-order', Number(rowOf(t).dataset.cat),
       `${loginName()} follows Everyone's order in ${rowOf(t).dataset.name} again.`),
     'back-cats': () => putBack('categories', null, `${loginName()} follows Everyone's category order again.`),
