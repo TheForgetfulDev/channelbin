@@ -46,6 +46,13 @@ const ACCOUNTS = { success: true, name: 'Kim', own: false, picked: [], accounts:
   { id: 2, name: 'Other', on_output: false },
 ] };
 // The messages sent to ChannelBin TVs (player_messages.history()).
+const TV_SETTINGS = [
+  { key: 'channel_view', group: 'Channel <view>', label: 'Channel view', about: '', kind: 'choice', default: 'guide', value: 'now_and_next',
+    choices: [{ value: 'guide', label: 'TV guide' }, { value: 'now_and_next', label: 'Now and next' }] },
+  { key: 'hours', group: 'Channel <view>', label: 'Hours', about: '', kind: 'choice', default: 2, value: 2,
+    choices: [{ value: 2, label: '2' }, { value: 3, label: '3' }] },
+  { key: 'guide_box_title', group: 'On each program', label: 'Title', about: 'The name', kind: 'switch', default: true, value: true },
+  { key: 'guide_box_times', group: 'On each program', label: 'Times', about: '', kind: 'switch', default: false, value: false }];
 let MESSAGES = [{ id: 7, text: 'Back <b>soon</b>', sent: '8:10 PM', shown: 'Shown until it is read', summary: 'read on 1 of 2 TVs',
   tvs: [{ name: 'Den', login: 'Kim', read: true, state: 'read 8:14 PM' }, { name: 'Attic', login: 'Kim', read: false, state: 'not read yet' }] }];
 w.fetch = (url, opts = {}) => {
@@ -59,6 +66,8 @@ w.fetch = (url, opts = {}) => {
   if (REFUSE.has(path)) return json(400, { error: 'Refused by the server.' });
   if (/^\/api\/iptv-output\/logins\/\d+\/channels$/.test(path)) return json(200, CHANNELS);
   if (method === 'GET' && path === '/api/iptv-output/messages') return json(200, { success: true, messages: MESSAGES });
+  if (/^\/api\/iptv-output\/tvs\/\d+\/settings$/.test(path)) return json(200, method === 'GET' ? { success: true, name: 'Den', settings: TV_SETTINGS } : { success: true, name: 'Den', on_now: true });
+  if (method === 'POST' && path === '/api/iptv-output/tvs') return json(200, { success: true, name: 'Attic' });
   if (method === 'POST' && path === '/api/iptv-output/messages') return json(200, { success: true, id: 9, tvs: 1 });
   if (/^\/api\/iptv-output\/logins\/\d+\/accounts$/.test(path)) return json(200, ACCOUNTS);
   if (method === 'POST' && path.startsWith('/api/iptv-output/rows/')) return json(200, { success: true, name: 'x', on: body.on, cut: body.on ? 0 : 1 });
@@ -335,6 +344,52 @@ out.login_post = loginPost ? { path: loginPost.path, body: loginPost.body, row: 
   out.msg_deleted = since(mark).filter((r) => r.startsWith('DELETE'));
   out.msg_list_after = modal().querySelector('.modal-body').textContent.trim();
   await click(modalButton('Close'));
+}
+
+/* A TV's settings (dev/changelog/2380): drawn from what its app said, and Save sends only what was
+   changed. Add a TV offers the settings of the TVs on the login picked. */
+{
+  const posted = (n) => requests.slice(n).filter((r) => r.method === 'POST').map((r) => r.body);
+  const open = async () => { await click(d.querySelector('[data-act="tv-settings"]')); await wait(40); return modal(); };
+  const got = {};
+  let box = await open();
+  const field = (i) => box.querySelector(`[data-setting="${i}"]`);
+  got.heads = Array.from(box.querySelectorAll('.gd-fset-head')).map((h) => h.textContent);
+  got.focused = d.activeElement === field(0);
+  got.drawn = [field(0).selectedOptions[0].textContent, field(2).checked, field(3).checked];
+  let n = requests.length;
+  await click(modalButton('Save'));
+  await wait(40);
+  got.unchanged = posted(n);
+  got.closed_unchanged = !modal();
+  box = await open();
+  field(1).value = '1';
+  field(3).checked = true;
+  n = requests.length;
+  await click(modalButton('Save'));
+  await wait(40);
+  got.sent = posted(n).map((b) => b.values);
+  out.tv_settings = got;
+
+  const copy = { den: Number(d.querySelector('#of-tvs [data-tv]').dataset.tv) };
+  const add = async (from) => {
+    await click(d.querySelector('[data-act="tv-add"]'));
+    const login = d.getElementById('of-tv-login');
+    const kim = Array.from(login.options).find((o) => o.textContent.includes('Kim')).value;
+    const owner = Array.from(login.options).find((o) => o.value !== kim).value;
+    const pick = async (v) => { login.value = v; login.dispatchEvent(new w.Event('change', { bubbles: true })); return d.getElementById('of-tv-copy').hidden; };
+    copy.hidden_owner = await pick(owner);
+    copy.hidden_kim = await pick(kim);
+    copy.choices = Array.from(d.getElementById('of-tv-from').options).map((o) => o.textContent);
+    d.getElementById('of-tv-from').value = from;
+    const at = requests.length;
+    await click(modalButton('Add'));
+    await wait(40);
+    return posted(at)[0];
+  };
+  copy.own = await add('');
+  copy.copied = await add(String(copy.den));
+  out.tv_copy = copy;
 }
 
 /* The live refresh swaps only what moves, and waits while a dialog is open. */

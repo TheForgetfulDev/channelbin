@@ -15,7 +15,7 @@ from flask import (Blueprint, abort, current_app, get_template_attribute, jsonif
 from sqlalchemy.exc import IntegrityError
 
 from ..json_numbers import is_whole, whole_number
-from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, player_messages, proxy_trust
+from .. import channel_avoids, db, output_feed, output_feed_view, pip_channels, play_moves, player_api, player_app, player_messages, player_settings, proxy_trust
 from ..auth import lockout_key
 from ..config import config_write_lock, load_config, load_for_edit, save_config, set_nested
 from ..database import GUEST_MOVES, Account, OutputFeedLogin
@@ -1208,8 +1208,11 @@ def pair_tv():
     login_id = data.get('login_id')
     if not is_whole(login_id):
         return jsonify({'error': 'Pick the login the TV belongs to.'}), 400
+    settings_from = data.get('settings_from')
+    if settings_from is not None and not is_whole(settings_from):
+        return jsonify({'error': 'Pick the TV to copy settings from.'}), 400
     try:
-        made = player_api.claim(data.get('code'), data.get('name'), login_id)
+        made = player_api.claim(data.get('code'), data.get('name'), login_id, settings_from)
     except player_api.PairRefused as exc:
         return jsonify({'error': exc.message}), exc.status
     return jsonify({'success': True, **made})
@@ -1225,6 +1228,25 @@ def rename_tv(device_id):
     if name is None:
         return jsonify({'error': _TV_GONE}), 404
     return jsonify({'success': True, 'name': name})
+
+
+@iptv_output_bp.route('/api/iptv-output/tvs/<int:device_id>/settings', methods=['GET', 'POST'])
+def tv_settings(device_id):
+    """What a TV is set to show: every setting its app has, or a change of some (`values`), which
+    an open TV shows within seconds (app/player_settings.py)."""
+    try:
+        if request.method == 'GET':
+            found = player_settings.for_page(device_id)
+        else:
+            name = player_settings.save_from_page(device_id, (request.get_json(silent=True) or {}).get('values'))
+            found = None if name is None else {'name': name, 'on_now': device_id in player_api.tvs_on_now()}
+    except player_settings.SettingsRefused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    if found is None:
+        return jsonify({'error': _TV_GONE}), 404
+    if request.method == 'POST':
+        player_api.settings_changed(device_id)
+    return jsonify({'success': True, **found})
 
 
 @iptv_output_bp.route('/api/iptv-output/tvs/<int:device_id>', methods=['DELETE'])
