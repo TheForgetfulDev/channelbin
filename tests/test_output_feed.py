@@ -4830,6 +4830,28 @@ class SharedConnectionTests(_Relay):
         self.assertIs(receiver(first), receiver(second))
         self.assertEqual(self._viewer_seats(other), [seat_holder(first)])
 
+    def test_plays_moved_for_a_recording_meet_again_however_long_the_first_takes(self):
+        """dev/docs/BUGS.md 2026-12-27 @ 12:11:39 PM: both plays were moved at the same time, so the
+        second could ask while the first held the other account's one seat and had no connection
+        to join yet, and was cut."""
+        other, a, b, group, rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        launch = feed._launch
+
+        def slow(session, *args, **kwargs):
+            if session in (first, second):
+                time.sleep(0.5)     # its seat is taken, its connection not yet there to join
+            return launch(session, *args, **kwargs)
+
+        with mock.patch.object(feed, '_launch', slow):
+            self._preempt(rec)
+            self.assertTrue(_wait(lambda: not (first.live and second.live)
+                                  or (first.conn is not None and second.conn is not None), 15))
+        self.assertTrue(first.live and second.live, (first.reason, second.reason))
+        self.assertEqual((first.channel_id, second.channel_id), (b.id, b.id))
+        self.assertIs(receiver(first), receiver(second))
+        self.assertEqual(self._viewer_seats(other), [seat_holder(first)])
+
     def test_a_login_that_may_not_use_the_account_does_not_join(self):
         other, a, b, group, _rec = self._two_account_group()
         add_login('guest', 'guestpw', name='Guest', provider_direct=False,
