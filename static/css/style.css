@@ -920,6 +920,7 @@ a.pop-row:hover .pop-t, .pop-main:hover .pop-t { color: var(--accent-hover); }
 .pop-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pop-t { font-weight: 600; overflow-wrap: anywhere; }
 .pop-d { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-muted); font-size: var(--fs-md); }
+.pop-d.pop-who { display: block; }
 .pop-d .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pop-d .nowrap { flex: none; white-space: nowrap; }
 /* A line of several parts that may run past the list's width: the IPTV output list's rows. */
@@ -4419,13 +4420,6 @@ th.gd-c-part { text-align: center; }
 .of-power { text-decoration: none; cursor: pointer; }
 .of-power:hover { text-decoration: none; filter: brightness(1.1); }
 .of-when { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
-/* A play's row on a phone: its chip and when go under its words, which keep the row's width. */
-@media (max-width: 960px) {
-  /* Areas, not only columns: the phone's band row names three, and two columns alone left an
-     implicit third that squeezed the words to 40px (dev/changelog/2142). */
-  .band-row.of-play-row { grid-template-columns: 26px minmax(0, 1fr); grid-template-areas: "lead main" "lead acts"; }
-  .band-row.of-play-row > .row-acts { grid-area: acts; justify-content: flex-start; }
-}
 .of-held-line { margin-top: 4px; }
 .of-held-line label { display: inline-flex; align-items: center; gap: 8px; }
 .band-list > .of-notes { padding: 0 18px; }
@@ -4437,6 +4431,15 @@ th.gd-c-part { text-align: center; }
 
 .of-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .of-plays .ch-pill:first-child { margin-left: 0; }
+/* A time or a size in the Activity tab's Watching now never breaks in the middle. */
+#of-watching-all .nowrap { white-space: nowrap; }
+/* A connection's band names its channel: on a phone the name wraps rather than widening the card. */
+.band > .of-plays { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+/* What "Move the others too" would do, a line a person (static/js/avoid-channel.js). */
+.av-along { display: grid; margin-top: 6px; }
+.av-along ul { grid-area: 1 / 1; margin: 0; padding-left: 18px; }
+.av-along ul[aria-hidden] { visibility: hidden; }
+.av-along li + li { margin-top: 3px; }
 /* The provider login and host a play streams from, beside its account (dev/changelog/2017). */
 .of-via { color: var(--text-muted); font-size: var(--fs-sm); white-space: normal; }
 /* A play's chain of channels opens in a dialog from a button that reads as a link, and is a list
@@ -4879,6 +4882,28 @@ th.gd-c-part { text-align: center; }
    the name over one line, a chip on the right. The name is the row's link. */
 .band-row.side-row { grid-template-columns: 26px minmax(0, 1fr) auto; }
 .band-row.side-row > .row-acts { grid-column: 3; }
+/* The stacked row (a play, a finished play, a connection several people share, dev/changelog/2397):
+   the logo, the name and the menu share the top line, and every other fact has a line under
+   them the width of the card. One arrangement at every width, so the phone's areas are set
+   aside, and nothing in it is cut short. */
+.band-row.side-row.side-stack { grid-template-columns: 26px minmax(0, 1fr) auto; grid-template-areas: none; gap: 6px 12px; cursor: default; }
+.band-row.side-row.side-stack:hover { background: none; }
+.band-row.side-row.side-stack > .row-lead { grid-area: 1 / 1; align-self: center; }
+.band-row.side-row.side-stack > .row-main { grid-area: 1 / 2; }
+.band-row.side-row.side-stack > .row-acts { grid-area: 1 / 3; align-self: center; }
+.side-stack > .side-facts { grid-area: 2 / 2 / 3 / 4; min-width: 0; }
+.band-row.side-stack .row-name { display: block; white-space: normal; overflow-wrap: anywhere; }
+.band-row.side-stack .row-sub, .band-row.side-stack .row-sub > span { white-space: normal; overflow-wrap: anywhere; }
+.side-stack .row-sub { margin-top: 3px; }
+.side-stack .side-prog { color: var(--text); }
+.side-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+/* Each person on a shared connection: under a thin line, lined up with the words above. */
+.side-people { margin-top: 10px; }
+.side-person { display: flex; align-items: flex-start; gap: 12px; padding: 9px 0; border-top: 1px solid var(--border-soft); }
+.side-person:last-child { padding-bottom: 0; }
+.side-person-text { flex: 1; min-width: 0; }
+/* How many connections the plays use, beside the count of people. */
+.side-conns { color: var(--text-muted); font-size: var(--fs-sm); font-weight: 400; margin-left: 4px; white-space: nowrap; }
 /* Home's rows (design/standard.md 4.9, mockup 92): the band row with no check column - a
    recording's logo, its name over its line, its status chip. An account's row leads with its
    color, and its health bar is the small one. */

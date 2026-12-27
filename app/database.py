@@ -5002,6 +5002,11 @@ class OutputFeedPlay(db.Model):
     # preview), or one from before dev/changelog/1781 on the main login, which lived in Settings
     # (dev/changelog/1760).
     feed_login   = db.Column(db.String(60))
+    # Who an ended play shared a provider connection with, as a JSON list, longest first:
+    # [{"login", "who" (the TV's name or the player's address), "seconds" (how long both were on
+    # it)}], text as it was then. NULL for a play that had its connections to itself. For the
+    # owner's pages only: no login is told who else was watching.
+    shared_with  = db.Column(db.Text)
 
 
 class OutputFeedPlayStretch(db.Model):
@@ -5042,6 +5047,10 @@ class OutputFeedPlayStretch(db.Model):
     started_at    = db.Column(db.DateTime, nullable=False)
     ended_at      = db.Column(db.DateTime, nullable=False)
     seconds       = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    # What of `seconds` counts on the account: plays sharing one connection count its time once
+    # between them (output_feed._count_time_locked()). NULL is a stretch from before that was
+    # kept, which counts all of it.
+    account_seconds = db.Column(db.Integer)
     # Why the play left the channel (output_feed.REASON_*); NULL when the play ended on it some
     # way nobody claimed (a crash in teardown).
     left_reason   = db.Column(db.String(32))

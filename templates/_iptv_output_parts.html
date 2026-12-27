@@ -1,7 +1,7 @@
 {#- The IPTV Output page's header and tab strip, shared by the page (templates/iptv_output.html)
     and its Channels tab, which is a page of its own at /iptv-output/arrange so its address and
     its categories' addresses keep working (design/standard.md 4.5, dev/changelog/1980). -#}
-{% from "_macros.html" import logo_tile, account_pill %}
+{% from "_macros.html" import logo_tile, account_pill, icon_tile %}
 
 {#- The On chip beside the title: a link to the Settings tab, where the output is turned off. -#}
 {% macro output_power(is_on, is_off) -%}
@@ -14,7 +14,7 @@
     and Home draw the same row (design/standard.md 4.9), so the two cannot disagree. -#}
 {% macro play_menu(s) -%}
 <span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ s.name }}">{{ icon('more') }}</button>
-  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Problem with this channel?</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}">Stop this play</button></div></span>
+  <div class="menu pop-left">{% if s.move_offered %}<button class="menu-item" data-act="move-play" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-channel="{{ s.channel_name }}">Problem with this channel?</button>{% elif s.move_why %}<button class="menu-item" disabled>{{ s.move_why }}</button>{% endif %}<button class="menu-item danger" data-act="stop" data-id="{{ s.id }}" data-client="{{ s.client }}" data-name="{{ s.name }}" data-others="{{ s.others | tojson | forceescape }}">Stop this play</button></div></span>
 {%- endmacro %}
 
 {#- A finished play's row menu (dev/changelog/2018): "Problem with ...?" for each channel it was on, through the
@@ -27,7 +27,13 @@
 {%- endmacro %}
 
 {% macro play_status(s) -%}
-{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games, and of the latest results when they are turned on.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>Watching</span>{% endif %}
+{% if s.starting %}<span class="badge b-sched tip-plain" data-tip="The stream has been asked for and nothing has reached the IPTV player yet.">Connecting</span>{% elif s.showing %}<span class="badge b-running tip-plain" data-tip="An Up next channel: ChannelBin's own picture of the coming games, and of the latest results when they are turned on.">Up next</span>{% elif s.on_card %}<span class="badge b-sched tip-plain" data-tip="The picture-in-picture channel has nothing to play right now, so the IPTV player is shown a card saying why.">Card</span>{% elif s.waiting %}<span class="badge b-sched tip-plain" data-tip="The sports channel has no game to play right now, so the IPTV player is shown what is on next.">Waiting screen</span>{% else %}<span class="badge b-running"><span class="pulse"></span>1 watching</span>{% endif %}
+{%- endmacro %}
+
+{#- The chip of a connection several people share: how many are watching it. One still connecting
+    says so on its own line. -#}
+{% macro shared_status(g) -%}
+{% if g.n %}<span class="badge b-running tip-plain" data-tip="They are watching one stream, which uses one connection to your IPTV provider."><span class="pulse"></span>{{ g.n }} watching</span>{% else %}{{ play_status(g.plays[0]) }}{% endif %}
 {%- endmacro %}
 
 {#- A play's account, linked to its page. -#}
@@ -54,10 +60,20 @@
 {%- else %}{% if s.pip %}<span class="pip-k">Big</span>{% endif %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{{ play_account(s.account) }}{% if s.provider_login or s.host %}<span class="s">{{ login_host(s.provider_login, s.host) }}</span>{% endif %}{% if s.pip %}<span class="s text-warning"><span class="pip-k">Small</span>Off, so the big picture plays alone. {{ s.combine_off }}</span>{% endif %}{% endif %}
 {%- endmacro %}
 
-{#- The top bar's IPTV output list (static/js/nav-alerts.js, /api/iptv-output/watching): one row
-    per play, from Watching now's own rows. Links only: Stop and Move are on Watching now. -#}
-{% macro watching_pop_rows(rows) -%}
-{%- for s in rows %}
+{#- The top bar's IPTV output list (static/js/nav-alerts.js, /api/iptv-output/watching): Watching
+    now's own rows, a shared connection with a line for each person on it. Links only: Stop and
+    Move are on Watching now. -#}
+{% macro watching_pop_rows(groups) -%}
+{%- for g in groups %}{% if g.shared %}
+<div class="pop-row">{{ logo_tile(g.lead.logo_url, g.lead.initials, 'sm') }}<span class="pop-tx">
+  <span class="pop-t">{% if g.url %}<a href="{{ g.url }}">{{ g.name }}</a>{% else %}{{ g.name }}{% endif %}</span>
+  <span class="pop-d pop-wrap pop-prog">{{ play_program(g) }}</span>
+  <span class="pop-d pop-wrap">{{ play_account(g.account) }}{{ login_host(g.provider_login, g.host) }}</span>
+  {%- for s in g.plays %}
+  <span class="pop-d pop-wrap pop-who">{{ s.device or s.client }}{% if s.login %} · Login {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</span>
+  {%- endfor %}
+</span><span class="pop-st">{{ shared_status(g) }}</span></div>
+{%- else %}{% set s = g.plays[0] %}
 <div class="pop-row">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}<span class="pop-tx">
   <span class="pop-t">{% if s.row_url %}<a href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</span>
   <span class="pop-d pop-wrap pop-prog">{{ play_program(s) }}</span>
@@ -70,9 +86,9 @@
   {#- The row is the channel itself, named above, as watching_row() leaves it out. #}
   <span class="pop-d pop-wrap">{{ play_account(s.account) }}{{ login_host(s.provider_login, s.host) }}</span>
   {%- endif %}
-  <span class="pop-d pop-wrap">{{ s.client }}{% if s.login %} · Login {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</span>
+  <span class="pop-d pop-wrap">{{ s.device or s.client }}{% if s.login %} · Login {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}</span>
 </span><span class="pop-st">{{ play_status(s) }}</span></div>
-{%- endfor %}
+{%- endif %}{% endfor %}
 {%- endmacro %}
 
 {#- A play's chain of channels (dev/changelog/2017): `label` is a button that opens it in a
@@ -97,21 +113,61 @@
 </ol></template>{% else %}{{ label }}{% endif %}
 {%- endmacro %}
 
-{% macro watching_row(s) -%}
-<div class="band-row side-row">
-  <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
-  <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div>
-    {%- if s.via %}
-    <div class="row-sub of-plays">{% if s.channel_url %}<a class="name-link" href="{{ s.channel_url }}">{{ s.channel_name }}</a>{% else %}{{ s.channel_name }}{% endif %}{{ play_account(s.account) }} {{ login_host(s.provider_login, s.host) }}</div>
-    {%- elif s.account and not (s.showing or s.on_card or s.waiting) %}
-    <div class="row-sub of-plays">{{ play_account(s.account) }} {{ login_host(s.provider_login, s.host) }}</div>
+{#- The stacked row (design/standard.md 4.9): the logo, the name and the menu share the top line,
+    and every other fact has a line under them the width of the card. `play_facts` is what a play
+    or a shared connection is showing and where from; `play_person` is who is watching. -#}
+{% macro play_facts(x, via) -%}
+    {%- if x.program and not (x.showing or x.on_card or x.waiting) %}<div class="row-sub side-prog">{{ x.program }}</div>{% if x.program_times %}<div class="row-sub">{{ x.program_times }}</div>{% endif %}{% endif %}
+    {%- if via or (x.account and not (x.showing or x.on_card or x.waiting)) %}
+    <div class="row-sub of-plays">{% if via %}{% if x.channel_url %}<a class="name-link" href="{{ x.channel_url }}">{{ x.channel_name }}</a>{% else %}{{ x.channel_name }}{% endif %}{% endif %}{{ play_account(x.account) }}</div>
+    {%- if x.provider_login or x.host %}<div class="row-sub">{{ login_host(x.provider_login, x.host) }}</div>{% endif %}
     {%- endif %}
-    {%- if s.program and not (s.showing or s.on_card or s.waiting) %}<div class="row-sub">{{ s.program }}{% if s.program_times %} · {{ s.program_times }}{% endif %}</div>{% endif %}
+{%- endmacro %}
+
+{% macro play_player(s) -%}
+{% if s.device %}<span class="tip-plain" data-tip="A TV paired with ChannelBin, at {{ s.client }}">{{ s.device }}</span>{% else %}{{ s.client }}{% endif %}
+{%- endmacro %}
+
+{% macro play_moves(s, key) -%}
+{% if s.moves %} · {{ play_chain(key ~ s.id, s.name, s.chain, 'moved ' ~ s.moves_text) }}{% endif %}
+{%- endmacro %}
+
+{#- Watching now's rows, on Home and on the IPTV Output page's Overview: one for a play alone, and
+    one for a connection several people share, which says what they watch once and then lists
+    each person with a menu of their own. `g` is one of output_feed_view.connection_groups(). -#}
+{% macro watching_row(g) -%}
+{%- if g.shared %}
+<div class="band-row side-row side-stack">
+  <div class="row-lead">{{ logo_tile(g.lead.logo_url, g.lead.initials, 'sm') }}</div>
+  <div class="row-main"><div class="row-name">{% if g.url %}<a class="row-open" href="{{ g.url }}">{{ g.name }}</a>{% else %}{{ g.name }}{% endif %}</div></div>
+  <div class="side-facts"><div class="side-chips">{{ shared_status(g) }}</div>
+    {{- play_facts(g, false) }}
+    <div class="side-people">
+      {%- for s in g.plays %}
+      <div class="side-person"><div class="side-person-text"><div class="row-name">{{ play_player(s) }}{% if s.starting %} {{ play_status(s) }}{% endif %}</div>
+        <div class="row-sub">{% if s.login %}{{ s.login }} · {% endif %}{% if s.via %}{% if s.row_url %}<a class="name-link" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}{% else %}on the channel itself{% endif %} · {{ '-' if s.starting else s.elapsed }}{{ play_moves(s, 'live-') }}</div>
+        {%- if s.ask_line %}<div class="row-sub">{{ s.ask_line }}</div>{% endif %}
+        {%- if s.tv_line %}<div class="row-sub">{{ s.tv_line }}</div>{% endif %}</div>{{ play_menu(s) }}</div>
+      {%- endfor %}
+    </div></div>
+</div>
+{%- else %}{% set s = g.plays[0] %}
+<div class="band-row side-row side-stack">
+  <div class="row-lead">{{ logo_tile(s.lead.logo_url, s.lead.initials, 'sm') }}</div>
+  <div class="row-main"><div class="row-name">{% if s.row_url %}<a class="row-open" href="{{ s.row_url }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</div></div>
+  <div class="row-acts">{{ play_menu(s) }}</div>
+  <div class="side-facts"><div class="side-chips">{{ play_status(s) }}</div>
+    {{- play_facts(s, s.via) }}
     {%- if s.ask_line %}<div class="row-sub">{{ s.ask_line }}</div>{% endif %}
     {%- if s.tv_line %}<div class="row-sub">{{ s.tv_line }}</div>{% endif %}
-    <div class="row-sub">{% if s.device %}<span class="tip-plain" data-tip="A TV paired with ChannelBin, at {{ s.client }}">{{ s.device }}</span>{% else %}{{ s.client }}{% endif %}{% if s.login %} · {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}{% if s.moves %} · {{ play_chain('live-' ~ s.id, s.name, s.chain, 'moved ' ~ s.moves_text) }}{% endif %}</div></div>
-  <div class="row-acts">{{ play_status(s) }}{{ play_menu(s) }}</div>
+    <div class="row-sub">{{ play_player(s) }}{% if s.login %} · {{ s.login }}{% endif %} · {{ '-' if s.starting else s.elapsed }}{{ play_moves(s, 'live-') }}</div></div>
 </div>
+{%- endif %}
+{%- endmacro %}
+
+{#- A Watching now card's heading: how many people, and how many provider connections they use. -#}
+{% macro watching_head(plays, connections) -%}
+<div class="card-head"><h2>{{ icon_tile('play', 'green') }}Watching now{% if plays %} <span class="cnt">{{ plays | length }}</span> <span class="side-conns tip-plain" data-tip="Connections to your IPTV providers these plays use.&#10;People on the same channel share one.">on {{ connections }} connection{{ '' if connections == 1 else 's' }}</span>{% endif %}</h2></div>
 {%- endmacro %}
 
 {% macro output_lede() %}Serve your channels to IPTV players like TiviMate, the way any IPTV provider would.{% endmacro %}
@@ -120,7 +176,7 @@
 {% macro output_about(days) -%}
     <p>An IPTV player (like TiviMate) can connect to ChannelBin as if it were an IPTV provider. Everything it plays still comes from your own IPTV provider. What the player gets is your TV Guide: the same channels and merged channels, with the same listings, ChannelBin's own sports, Up next and picture-in-picture channels, and the channels of any channel collection you put on the output as a category, in the order and under the names set on the Channels tab. A merged channel plays as one channel and moves to another of its channels if the one playing dies.</p>
     <p>Every IPTV player logs in with a login from the Logins tab, yours included. Each login gets every channel on the output or only the ones you choose, and plays from the output's accounts or only the ones you pick. A play on a login goes through ChannelBin, even in redirect or mixed mode, so your IPTV provider's login is never sent to its player, unless you let that login play straight from your provider at home. Its plays count against "IPTV players at once" as well as its own limit.</p>
-    <p>While someone watches, the play uses one connection of one of your IPTV accounts. Switch an account off under Accounts it plays from to keep the output away from it: a channel on it leaves the output, a channel of another account that streams through its login plays through a different login or not at all, and a merged channel plays from its channels on the other accounts.</p>
+    <p>While someone watches, the play uses one connection of one of your IPTV accounts. Everyone on the same channel shares that one connection, and it closes when the last of them stops. Switch an account off under Accounts it plays from to keep the output away from it: a channel on it leaves the output, a channel of another account that streams through its login plays through a different login or not at all, and a merged channel plays from its channels on the other accounts.</p>
     <p>In mixed mode merged channels, sports channels, Up next channels and every play on a login that does not play straight from your provider go through ChannelBin, and Watching now lists them. Any other channel plays straight from your IPTV provider, so ChannelBin sees it tune in and never sees it stop. In redirect mode an IPTV player on a login that plays straight from your provider is sent to your provider the same way. Either way such a tune-in is under Activity, and ChannelBin cannot take that connection back when a recording needs it: tell recordings to leave a connection alone on the accounts players watch from ("None" to start, so recordings may use every connection; leaving all of them alone means nothing records from that account).</p>
     <p>Activity lists every play that ended or was refused in the last {{ days }} days, newest first, each with its reason. An IPTV player asks again about every half minute, so a play that keeps being refused is one line with a count. A play cut by a restart of ChannelBin is in the app log and not there.</p>
     <p>Note: A recording always wins. If ChannelBin needs the connection to your IPTV provider to complete a recording and someone is streaming from that account, the recording takes the connection. A merged channel or sports channel moves to another of its channels that has a connection free, and a channel moves to a copy of its stream on another of your accounts; one with nowhere to go is cut so the recording can run.</p>

@@ -707,12 +707,12 @@ class MoveTests(PlayerCase):
             page_move = self.client.post(f'/api/iptv-output/plays/{s.id}/move', json={'keep': 'play'}).get_json()
         self.assertEqual([c.args[0] for c in options.call_args_list], [s, s])
         self.assertEqual(tv_options, {'streams': []})
-        self.assertEqual(page_options, {'success': True, 'streams': []})
+        self.assertEqual(page_options, {'success': True, 'streams': [], 'others': []})
         self.assertEqual([c.args[2] for c in move.call_args_list], ['the TV "Living room"', 'Watching now'])
         self.assertEqual([c.args[3] for c in move.call_args_list],
                          [channel_avoids.SOURCE_TV, channel_avoids.SOURCE_MOVE])
         self.assertEqual(move.call_args_list[0].kwargs, {'whole': True, 'rule': play_moves.OWNER_RULE, 'reopen': False})
-        self.assertEqual(move.call_args_list[1].kwargs, {})
+        self.assertEqual(move.call_args_list[1].kwargs, {'name_others': True})
         self.assertEqual(tv_move, {'moved': True})
         self.assertEqual(page_move, {'success': True, 'moved': True})
 

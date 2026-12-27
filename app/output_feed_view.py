@@ -695,7 +695,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 'device': s.device_name, 'tv_line': player_api.readings_line(s) if s.device_id is not None else '',
                 'ask_line': _ask_line(s),
                 'kind_text': KIND_TEXT[row.kind] if row else '', 'row_url': '',
-                'channel_name': s.channel_name,
+                'channel_id': s.channel_id, 'channel_name': s.channel_name,
                 'channel_url': (url_for('channels.channel_detail', channel_id=s.channel_id)
                                 if s.channel_id is not None else ''),
                 'account': accounts.get(s.account_id),
@@ -722,6 +722,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 'via': playing and s.channel_id is not None and not (
                     row is not None and row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)
                     and row.row.id == s.channel_id),
+                # The provider connection it is on, which several plays may share, and whether it
+                # takes one of its own while it is on none yet (connection_groups()).
+                'conn': output_feed.connection_of(s),
+                'opening': playing and s.channel_id is not None and s.combined is None,
                 'provider_login': current.login_name if current is not None else '',
                 'host': current.host if current is not None else '',
                 'chain': [_stretch_view(leg, accounts, tz, h24, live=leg is legs[-1] and current is not None)
@@ -758,7 +762,62 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
             raise ValueError(f'Unknown feed row kind "{row.kind}"')
         view['lead'] = page_logo(row, view['name'])
         out.append(view)
+    on = {}
+    for view in out:
+        on.setdefault(view['conn'], []).append(view)
+    for view in out:
+        # Who else is on its connection, for "Stop this play" to say what becomes of it.
+        view['others'] = [v['device'] or v['client'] for v in (on[view['conn']] if view['conn'] else ())
+                          if v is not view]
     return out
+
+
+def connection_groups(plays: list) -> list:
+    """Watching now as it is drawn (design/standard.md 4.9): _watching()'s plays gathered by the
+    provider connection they are on, in the order each one's first play started. A group is
+    {'plays': its plays, 'shared': whether several people are on it} and, shared, what is said once
+    for all of them: the channel (`name`, `url`, `lead`), its program, account, login and host, and
+    `n`, how many have a picture (the rest say Connecting themselves)."""
+    groups, by_conn = [], {}
+    for play in plays:
+        group = by_conn.get(play['conn']) if play['conn'] else None
+        if group is None:
+            group = {'plays': [], 'shared': False}
+            groups.append(group)
+            if play['conn']:
+                by_conn[play['conn']] = group
+        group['plays'].append(play)
+    for group in groups:
+        people = group['plays']
+        if len(people) < 2:
+            continue
+        first = people[0]
+        listed = next((p for p in people if p['program']), first)
+        reached = next((p for p in people if p['provider_login'] or p['host']), first)
+        group.update(
+            shared=True, id=first['conn'], n=sum(1 for p in people if not p['starting']),
+            name=first['channel_name'], url=first['channel_url'],
+            lead={'logo_url': (url_for('channels.channel_logo', channel_id=first['channel_id'])
+                               if first['channel_id'] is not None else ''),
+                  'initials': initials(first['channel_name'])},
+            program=listed['program'], program_times=listed['program_times'], account=first['account'],
+            provider_login=reached['provider_login'], host=reached['host'])
+    return groups
+
+
+def watching_card(plays: list) -> dict:
+    """What a Watching now card draws of `plays` (_watching()), on Home and on the IPTV Output page."""
+    return {'watching': plays, 'watching_groups': connection_groups(plays),
+            'watching_connections': connections_used(plays)}
+
+
+def connections_used(plays: list) -> int:
+    """How many provider connections `plays` (_watching()) use between them: one for each shared
+    connection, one for a play still opening its own, and one for each picture of a
+    picture-in-picture channel. From memory."""
+    return (len({p['conn'] for p in plays if p['conn']})
+            + sum(1 for p in plays if p['opening'] and not p['conn'])
+            + (len(pip_engine.picture_accounts()) if plays else 0))
 
 
 def play_names(cfg: dict, plays) -> tuple:
@@ -826,6 +885,32 @@ def stop_channels(play, legs) -> list:
         seen.add(cid)
         out.append({'id': cid, 'name': name or '-'})
     return out
+
+
+#: The most people a finished play's line names as sharing its connection; the rest are a count.
+SHARED_NAMES = 3
+
+
+def shared_text(play) -> str:
+    """Who a finished play shared a provider connection with, as the end of "Played X for 2h", or
+    ''. The owner's pages only. Each is said by login, or by TV or address where the login would
+    not tell them apart from this play or from each other."""
+    if not play.shared_with:
+        return ''
+    try:
+        told = [(x.get('login') or '', x.get('who') or '', int(x['seconds']))
+                for x in json.loads(play.shared_with)]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        log.warning('Play %s: who it shared its connection with cannot be read (%s)', play.id, exc)
+        return ''
+    logins = Counter(login for login, _who, _seconds in told)
+    named = [(login if login and login != play.feed_login and logins[login] == 1 else who or login or 'another player',
+              seconds) for login, who, seconds in told]
+    shown, rest = named[:SHARED_NAMES], len(named) - SHARED_NAMES
+    more = [counted(rest, 'other', 'others')] if rest > 0 else []
+    if all(play.seconds - seconds <= output_feed.SHARED_MIN_SECONDS for _name, seconds in named):
+        return f', all of it shared with {join_labels([name for name, _seconds in shown] + more)}'
+    return f', shared with {join_labels([f"{name} for {fmt_duration(seconds)}" for name, seconds in shown] + more)}'
 
 
 def linked_text(text: str, channels: list) -> list:
@@ -925,7 +1010,7 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
             line['chain'] = [_stretch_view(leg, accounts, tz, h24) for leg in legs.get(play.id, ())]
             # What was on when the player tuned in: the first stretch's listing.
             line['program'] = line['chain'][0]['program'] if line['chain'] else ''
-            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}')
+            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}{shared_text(play)}')
             line['moves_text'] = (f'moved to another channel {_times(play.moves)}' if play.moves else '')
         elif play.kind == FEED_PLAY_REFUSED:
             line['badge'] = ('b-warn', 'Refused')
@@ -1135,15 +1220,21 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
         for account_id in on:
             if account_id in included:
                 included[account_id] += 1
-    streams = {}
+    streams, on_conn = Counter(), {}
+    # Beside the players, the connections they use between them: several may share one.
+    for s in sessions:
+        streams[s.account_id] += 1
+        on_conn.setdefault(s.account_id, set()).add(output_feed.connection_of(s) or s.id)
     # A picture-in-picture play names no account itself: its two pictures each hold a
     # connection, shared by every play of the row (DESIGN-pip-channels.md 8.1).
-    for account_id in [s.account_id for s in sessions] + pip_engine.picture_accounts():
-        streams[account_id] = streams.get(account_id, 0) + 1
+    for n, account_id in enumerate(pip_engine.picture_accounts()):
+        streams[account_id] += 1
+        on_conn.setdefault(account_id, set()).add(f'picture {n}')
     out = []
     for account in sorted(accounts.values(), key=lambda a: (a.name.lower(), a.id)):
         view = {'account': account, 'on': allowed is None or account.id in allowed,
-                'included': included[account.id], 'streams': streams.get(account.id, 0)}
+                'included': included[account.id], 'streams': streams[account.id],
+                'connections_used': len(on_conn.get(account.id, ()))}
         if redirects:
             view['connections'] = limits[account.id]
             view['held'] = _held_choices(limits[account.id], held.get(account.id, 0))
@@ -1583,6 +1674,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
     logins = _logins(output_feed.live_sessions() if state == STATE_ON else [], rows, accounts,
                      now, tz, h24)
     connect = _connect(logins, where['base'])
+    watching = _watching(sessions, by_feed, accounts, sports, now, tz, h24, window, described)
     public = _public(cfg, connect['server'], tz, h24)
     # The public port relays every play on it, whatever the mode (dev/changelog/1761).
     public_relays = public['serving'] and mode != output_feed.MODE_PROXY
@@ -1630,7 +1722,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
                                  failing_below=failing_threshold(cfg)),
         'tab': args.get('tab') if args.get('tab') in TABS else TAB_OVERVIEW,
         'changed_paths': {p for p in changed_from_default(cfg) if p.startswith('integrations.output_feed.')},
-        'watching': _watching(sessions, by_feed, accounts, sports, now, tz, h24, window, described),
+        **watching_card(watching),
         'pips': _pip_card(rows, described, facts.watching),
         'pip_gpu_why': pip_engine.gpu_notice(cfg) if pip_rows else '',
         'pip_boot': {'boxes': pip_boxes(), 'corners': pip_channels.CORNER_WORDS, 'sizes': pip_channels.SIZE_WORDS,

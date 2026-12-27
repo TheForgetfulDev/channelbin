@@ -15,9 +15,14 @@ function movePlay(el) {
    once the card is redrawn. */
 async function stopPlay(el) {
   const d = el.dataset;
+  // Who else is on its provider connection: it stays open for them.
+  const others = JSON.parse(d.others || '[]');
+  const stops = `The IPTV player at ${d.client} stops playing ${d.name}`;
   const ok = await confirmModal({
     title: 'Stop this play?',
-    message: `The IPTV player at ${d.client} stops playing ${d.name} and its connection is free again.`,
+    message: others.length
+      ? `${stops}. ${joinLabels(others)} ${new Set(others).size === 1 ? 'keeps' : 'keep'} watching, so the connection stays in use.`
+      : `${stops} and its connection is free again.`,
     consequence: 'Nothing stops the player from tuning in again. To keep it off a channel, hide the channel.',
     confirmLabel: 'Stop',
     danger: true,

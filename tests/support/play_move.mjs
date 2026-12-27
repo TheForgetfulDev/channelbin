@@ -14,6 +14,11 @@ const KEEPS = JSON.parse(KEEPS_JSON);
 const JS = ['util.js', 'avoid-channel.js', 'play-move.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
 const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></head><body>
+  <button id="stop" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds"
+          data-others="[&quot;mia&quot;, &quot;10.0.0.7&quot;]">Stop</button>
+  <button id="stop-twice" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds"
+          data-others="[&quot;10.0.0.7&quot;, &quot;10.0.0.7&quot;]">Stop</button>
+  <button id="stop-alone" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds">Stop</button>
   <button id="move" data-act="move-play" data-id="s/1" data-client="10.0.0.9"
           data-name="Game feeds" data-channel="Feed a">Problem with this channel?</button>
 </body></html>`;
@@ -37,6 +42,9 @@ const GAME_OPTIONS = {
     { code: 'picture', label: 'Poor picture or keeps dropping', sub: 'This can be the account.', reach: 'one' }],
   keep_default: 'game', keeps: KEEPS.game,
 };
+// Two more on its connection, one with nowhere else to go.
+const SHARED_OPTIONS = { ...OPTIONS, others: [{ who: 'mia', name: 'Game feeds', stays: false },
+  { who: '10.0.0.7', name: 'Feed a', stays: true }] };
 const PAST_OPTIONS = { ...OPTIONS, keeps: KEEPS.past };
 let options = OPTIONS;
 
@@ -75,16 +83,19 @@ const tick = async () => { for (let i = 0; i < 4; i += 1) await new Promise((r) 
    shows, picks a reason (and a "Keep it off" answer when `keep` is given), presses the confirm
    button or Cancel, and reports whether the dialog stayed open and what its foot said then. A
    dialog left open is cancelled after that, so the run always ends. */
-async function run(answer, confirm, { reason = 'picture', keep = null, open = () => w.movePlay(d.getElementById('move')) } = {}) {
+async function run(answer, confirm, { reason = 'picture', keep = null, alone = false, open = () => w.movePlay(d.getElementById('move')) } = {}) {
   if (answer) answers.push(answer);
   const before = posts.length;
   const p = open();
   await tick();
   const ov = modal();
   const text = (sel) => ((ov.querySelector(sel) || {}).textContent || '').replace(/\s+/g, ' ').trim();
+  const everyone = () => ov.querySelector('[data-av="everyone"]');
   const shown = ov ? {
     title: text('.modal-head h2'),
     intro: text('.notice'),
+    everyone: everyone() ? everyone().checked : null,
+    along: Array.from(ov.querySelectorAll('.av-along ul:not([aria-hidden]) li')).map((o) => o.textContent),
     keep: ov.querySelector('select[data-av="scope"]').value,
     keeps: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.value),
     labels: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.textContent),
@@ -102,6 +113,13 @@ async function run(answer, confirm, { reason = 'picture', keep = null, open = ()
       scope.dispatchEvent(new w.Event('change', { bubbles: true }));
     }
   }
+  let alongOff = null;
+  if (alone) {
+    everyone().checked = false;
+    everyone().dispatchEvent(new w.Event('change', { bubbles: true }));
+    alongOff = { lines: Array.from(ov.querySelectorAll('.av-along ul:not([aria-hidden]) li')).map((o) => o.textContent),
+      focused: d.activeElement === everyone() };
+  }
   const btns = Array.from(ov.querySelectorAll('.modal-foot .btn'));
   (confirm ? btns[btns.length - 1] : btns[0]).click();
   await tick();
@@ -113,7 +131,7 @@ async function run(answer, confirm, { reason = 'picture', keep = null, open = ()
   }
   const result = await p;
   await tick();
-  const out = { shown, result, stayed, footAfter, posts: posts.slice(before), toasts: toasts() };
+  const out = { shown, alongOff, result, stayed, footAfter, posts: posts.slice(before), toasts: toasts() };
   d.querySelectorAll('.toast').forEach((t) => t.remove());
   while (modal()) modal().remove();
   return out;
@@ -132,6 +150,23 @@ options = PAST_OPTIONS;
 out.past = await run([200, { success: true, message: '"Feed a" is hidden, and listed with your hidden channels.' }],
   true, { keep: 'hide', open: past });
 out.pastRefused = await run([404, { error: 'The channel it played is no longer stored.' }], true, { keep: 'last', open: past });
+options = SHARED_OPTIONS;
+const went = [200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }];
+out.everyone = await run(went, true);
+out.alone = await run(went, true, { alone: true });
+out.everyoneAgain = await run(null, false);
+const stopText = async (id) => {
+  const p = w.stopPlay(d.getElementById(id));
+  await tick();
+  const said = modal().textContent.replace(/\s+/g, ' ');
+  modal().querySelectorAll('.modal-foot .btn')[0].click();
+  await p;
+  while (modal()) modal().remove();
+  return said;
+};
+out.stopShared = await stopText('stop');
+out.stopTwice = await stopText('stop-twice');
+out.stopAlone = await stopText('stop-alone');
 options = GAME_OPTIONS;
 out.game = await run([200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }], true);
 options = OPTIONS;

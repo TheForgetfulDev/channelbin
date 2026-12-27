@@ -357,7 +357,9 @@ def _fold_plays(state, tz, inc, limit):
                                     OutputFeedPlayStretch.login_id,
                                     OutputFeedPlayStretch.login_name,
                                     OutputFeedPlayStretch.counted_on_lineup_id,
-                                    OutputFeedPlayStretch.seconds)
+                                    # A viewer of a shared connection another one counted: 0.
+                                    func.coalesce(OutputFeedPlayStretch.account_seconds,
+                                                  OutputFeedPlayStretch.seconds).label('seconds'))
                    .filter(OutputFeedPlayStretch.play_id >= rows[0].id,
                            OutputFeedPlayStretch.play_id <= rows[-1].id)):
             stretches[st.play_id].append(st)

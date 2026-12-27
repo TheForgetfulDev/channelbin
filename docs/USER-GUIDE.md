@@ -400,7 +400,10 @@ When a channel someone is watching has the wrong game, the wrong language or a b
 **Problem with this channel?** in its menu on Watching now, or on the TV if you use the ChannelBin
 TV app. Say what is wrong and what to avoid the channel for, and ChannelBin moves the player to
 another channel showing the same thing. This works for a merged channel or a sports channel; a
-single channel has no other one to switch to. For a game it starts on **This game**, so flipping back does not land you on the same bad
+single channel has no other one to switch to. When other people are watching on the same connection,
+**Move the others too** is on, and each of them who has another channel moves as well; turn it off to
+move only the play you picked. Moving from a TV on your own login always takes them along, and a
+guest's TV moves only itself. For a game it starts on **This game**, so flipping back does not land you on the same bad
 channel; otherwise it starts on **Just this play**, which keeps nothing. Every choice is still
 there to pick.
 
@@ -709,7 +712,9 @@ sends every other channel straight to the provider. Either one only sends a play
 the provider when its login is set to **Play straight from your IPTV provider at home**, with
 Change in the login's row. That is off for a new login, since it hands that player your provider
 login; every other login plays through ChannelBin in every mode. The page's **Watching now** card shows who is playing what, with a way to
-stop a play, and **Recent plays** keeps 30 days of plays that ended or were refused, each with
+stop a play. People on the same channel share one connection to your IPTV provider, so they are one
+entry there, with a line for each of them; the time counts once for the account and in full for each
+person. **Recent plays** keeps 30 days of plays that ended or were refused, each with
 its reason.
 
 To see what a player would get without opening one, press **Preview** on a channel's row on a

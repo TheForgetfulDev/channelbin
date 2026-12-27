@@ -6671,6 +6671,19 @@ def _m215_tv_sorts_events_by_default(conn, cur):
     conn.commit()
 
 
+def _m218_shared_time(conn, cur):
+    """output_feed_play_stretches.account_seconds + output_feed_plays.shared_with: what of a play's
+    time counts on the account when several shared one connection, and who shared it
+    (output_feed._count_time_locked(), dev/changelog/2397). NULL on every play from before, which
+    counts all its time. Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    for table, column, kind in (('output_feed_play_stretches', 'account_seconds', 'INTEGER'),
+                                ('output_feed_plays', 'shared_with', 'TEXT')):
+        have = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if have and column not in have:
+            cur.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+    conn.commit()
+
+
 def _m217_tv_settings(conn, cur):
     """player_devices.app_settings + app_settings_offer: what each ChannelBin TV is set to show and
     which settings its app has (app/player_settings.py, dev/changelog/2380). NULL until a TV says.
@@ -7799,6 +7812,9 @@ SCHEMA_MIGRATIONS = [
           'after their games, one row per game', _m216_tv_names_games),
     (217, 'player_devices.app_settings + app_settings_offer: what each ChannelBin TV is set to show',
      _m217_tv_settings),
+    (218, 'output_feed_play_stretches.account_seconds + output_feed_plays.shared_with: plays sharing '
+          'one connection count its time on the account once, and say who they shared it with',
+     _m218_shared_time),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

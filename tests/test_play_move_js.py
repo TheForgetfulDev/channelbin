@@ -110,6 +110,29 @@ class PlayMoveScriptTests(unittest.TestCase):
         self.assertTrue(refused['stayed'])
         self.assertEqual(refused['footAfter'], 'The channel it played is no longer stored.')
 
+    def test_the_others_on_the_connection_come_along_unless_the_switch_is_turned_off(self):
+        everyone, alone = self.obs['everyone'], self.obs['alone']
+        self.assertIs(everyone['shown']['everyone'], True)
+        self.assertEqual(everyone['shown']['along'], [
+            'mia moves too, to the next best channel for Game feeds.',
+            '10.0.0.7 stays: Feed a has no other channel to move to.'])
+        self.assertIs(everyone['posts'][0]['body']['others'], True)
+        self.assertEqual(alone['alongOff'], {'lines': ['mia stays on this channel.', '10.0.0.7 stays on this channel.'],
+                                             'focused': True})
+        self.assertIs(alone['posts'][0]['body']['others'], False)
+        self.assertIs(self.obs['everyoneAgain']['shown']['everyone'], True, 'on again each time it opens')
+
+    def test_a_play_alone_on_its_connection_has_no_switch(self):
+        for run in ('moved', 'past', 'game'):
+            self.assertIsNone(self.obs[run]['shown']['everyone'], run)
+            self.assertNotIn('others', self.obs[run]['posts'][0]['body'], run)
+
+    def test_stop_says_whether_the_connection_is_free_after_it(self):
+        self.assertIn('mia and 10.0.0.7 keep watching, so the connection stays in use.', self.obs['stopShared'])
+        self.assertNotIn('free again', self.obs['stopShared'])
+        self.assertIn('10.0.0.7 keeps watching', self.obs['stopTwice'], 'two players at one address')
+        self.assertIn('its connection is free again', self.obs['stopAlone'])
+
     def test_a_refusal_of_just_this_play_closes_saying_why_and_asks_the_page_to_redraw(self):
         refused = self.obs['refused']
         self.assertFalse(refused['stayed'], 'Just this play has nothing to keep, so it closes as before')

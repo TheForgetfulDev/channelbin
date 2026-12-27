@@ -197,9 +197,13 @@ REASON_FAILED_OVER = 'failed_over'
 REASON_MOVED_FOR_RECORDING = 'moved_for_recording'
 REASON_MOVED_BY_HAND = 'moved_by_hand'
 REASON_MOVED_BY_TV = 'moved_by_tv'
+REASON_MOVED_ALONG = 'moved_along'
 #: A person asked for the move, on Watching now or from the paired TV the play is on
 #: (dev/changelog/2302): one thing to every branch but the words.
-MOVED_BY_PERSON = (REASON_MOVED_BY_HAND, REASON_MOVED_BY_TV)
+#: The third is another play on the connection that a move took along: its words name neither who
+#: asked nor from where, since they reach that play's own TV, which did not ask
+#: (dev/changelog/2397).
+MOVED_BY_PERSON = (REASON_MOVED_BY_HAND, REASON_MOVED_BY_TV, REASON_MOVED_ALONG)
 REASON_NO_MEMBER = 'no_member'
 REASON_SHUTDOWN = 'shutdown'
 REASON_DISABLED = 'disabled'
@@ -259,6 +263,7 @@ REASON_TEXT = {
     REASON_MOVED_FOR_RECORDING: 'Moved to another channel - a recording needed the connection.',
     REASON_MOVED_BY_HAND: 'Moved to another channel by hand, from Watching now.',
     REASON_MOVED_BY_TV: 'Moved to another channel by hand, from the TV.',
+    REASON_MOVED_ALONG: 'Moved to another channel by hand, with everyone on its connection.',
     REASON_NO_MEMBER: 'Nothing left to play - every channel in the merged channel failed or is unavailable.',
     REASON_SHUTDOWN: 'Cut - the app is restarting.',
     REASON_DISABLED: 'Cut - the IPTV output was turned off.',
@@ -2660,6 +2665,9 @@ class PlayStretch:
     started_mono: float = 0.0
     ended_at: Optional[datetime] = None
     seconds: float = 0.0
+    # What of `seconds` counts on the account: 0 for the part another play on the same shared
+    # connection already counted (_count_time_locked). None is all of it.
+    account_seconds: Optional[float] = None
     left_reason: Optional[str] = None
     program: str = ''
     program_start: Optional[datetime] = None
@@ -2676,6 +2684,8 @@ class PlayStretch:
                 'carrier_account_id': self.carrier_account_id, 'login_id': self.login_id,
                 'host': self.host or None, 'started_at': iso(self.started_at),
                 'ended_at': iso(self.ended_at or self.started_at), 'seconds': int(round(self.seconds)),
+                'account_seconds': (None if self.account_seconds is None
+                                    else int(round(self.account_seconds))),
                 'left_reason': self.left_reason, 'program': self.program or None,
                 'program_start': iso(self.program_start), 'program_stop': iso(self.program_stop),
                 'event_id': self.event_id, 'skipped': list(self.skipped) or None}
@@ -3842,8 +3852,13 @@ class RelaySession:
     # {account_id: seconds} each account's ffmpeg ran for this play, and the one running now as
     # (proc, account_id, started_mono). Closed per ffmpeg, so a play that moved credits each
     # account its own part; a waiting screen or Up next picture opens none (_close_phase_locked).
+    # On a shared connection the time is counted on the account once, by one of the plays on it
+    # (_count_time_locked), and the others name the account with 0.
     account_seconds: dict = field(default_factory=dict)
     _phase: Optional[tuple] = field(default=None, repr=False)
+    # Who the play shared a connection with, {their play's id: {'login', 'who', 'seconds'}}: the
+    # time both were on it, added up as either leaves (_count_time_locked).
+    shared_with: dict = field(default_factory=dict)
     # Members that died this play, so a failover never returns to one (section 4.5). Never one
     # that was only refused a seat (SeatRefused): that one is out of a single walk and no more.
     failed_ids: set = field(default_factory=set)
@@ -4047,6 +4062,11 @@ class RelaySession:
     _shifts: dict = field(default_factory=dict, repr=False)
     # On a shared connection: the ids of the plays asking to join it (guarded by _lock).
     _pending: set = field(default_factory=set, repr=False)
+    # On a shared connection: the plays whose time on it is running, {play id: (play, since)},
+    # who came first leading, and up to when its time has been counted on the account
+    # (_count_time_locked). Guarded by _lock.
+    _aboard: dict = field(default_factory=dict, repr=False)
+    _counted_to: float = field(default=0.0, repr=False)
     # A shared connection nobody is on or coming to, claimed for its end: nothing joins it.
     _closing: bool = False
     # On a shared connection: set once its ffmpeg has started or its start has failed. A play
@@ -5472,6 +5492,9 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
             leg.started_at, leg.started_mono = datetime.utcnow(), now
             leg.skipped, session._skips = session._skips, []
             session._phase = (conn, member.account_id, now)
+            if not conn._aboard:
+                conn._counted_to = now
+            conn._aboard[session.id] = (session, now)
             session._leg = leg
             session.stretches.append(leg)
             # The clean-play credit is the connection's ffmpeg's, earned once.
@@ -5767,13 +5790,60 @@ def _close_phase_locked(session: RelaySession, proc: Optional[subprocess.Popen] 
     if phase is None or (proc is not None and phase[0] is not proc):
         return
     session._phase = None
-    _proc, account_id, started = phase
-    seconds = max(0.0, time.monotonic() - started)
-    session.account_seconds[account_id] = session.account_seconds.get(account_id, 0.0) + seconds
+    source, account_id, started = phase
+    now = time.monotonic()
+    seconds = counted = max(0.0, now - started)
+    if isinstance(source, RelaySession):
+        counted = _count_time_locked(session, source, now)
+    session.account_seconds[account_id] = session.account_seconds.get(account_id, 0.0) + counted
     leg, session._leg = session._leg, None
     if leg is not None:
         leg.ended_at = datetime.utcnow()
         leg.seconds = seconds
+        leg.account_seconds = counted
+
+
+def _count_time_locked(session: RelaySession, conn: RelaySession, now: float) -> float:
+    """Take `session` off the time running on shared connection `conn`: the seconds it counts on
+    the account, and a note on it and on each play still there of how long they shared it.
+
+    A connection's time is counted once however many watched it. The play that has been on it
+    longest counts what is not counted yet when it leaves; any other leaving counts nothing, and
+    the one left longest after it carries on from there. So what the plays on a connection count
+    adds up to the time it had somebody on it. Caller holds _lock."""
+    first = next(iter(conn._aboard), None)
+    mine = conn._aboard.pop(session.id, None)
+    if mine is None:
+        return 0.0
+    for other, since in conn._aboard.values():
+        together = max(0.0, now - max(since, mine[1]))
+        for one, two in ((session, other), (other, session)):
+            told = one.shared_with.setdefault(
+                two.id, {'login': two.feed_login, 'who': two.device_name or two.client, 'seconds': 0.0})
+            told['seconds'] += together
+    if first != session.id:
+        return 0.0
+    counted, conn._counted_to = max(0.0, now - conn._counted_to), now
+    return counted
+
+
+#: Plays that were on one connection for less than this are not said to have shared it: a channel
+#: change passing through a channel somebody is watching is not watching it together.
+SHARED_MIN_SECONDS = 10.0
+
+
+def _shared_entry(session: RelaySession) -> Optional[str]:
+    """OutputFeedPlay.shared_with for an ended play: who it shared a connection with and for how
+    many seconds, longest first, or None for a play that had each of its connections to itself. A
+    person who left and came back is one, though each time was a play of its own."""
+    people = {}
+    with _lock:
+        for x in session.shared_with.values():
+            who = (x['login'], x['who'])
+            people[who] = people.get(who, 0.0) + x['seconds']
+    told = [{'login': login, 'who': who, 'seconds': int(round(seconds))}
+            for (login, who), seconds in people.items() if seconds >= SHARED_MIN_SECONDS]
+    return json.dumps(sorted(told, key=lambda x: -x['seconds'])) if told else None
 
 
 def _adopt(session: RelaySession, proc: subprocess.Popen,
@@ -6478,7 +6548,8 @@ def _finish(session: RelaySession, reason: str, detail: str = '', own_recording:
             'seconds': int(session.elapsed_seconds(time.monotonic())),
             'bytes_sent': session.bytes_sent, 'moves': len(session.failovers),
             'account_seconds': json.dumps({str(aid): round(secs, 1) for aid, secs
-                                           in sorted(session.account_seconds.items())})}
+                                           in sorted(session.account_seconds.items())}),
+            'shared_with': _shared_entry(session)}
         with _lock:
             stretches = [leg.entry() for leg in session.stretches]
         if stretches:
@@ -7175,7 +7246,7 @@ def _stretch_row(play_id: int, position: int, leg: dict):
         carrier_account_id=leg.get('carrier_account_id'), login_id=leg.get('login_id'),
         started_at=started,
         ended_at=when(leg.get('ended_at')) or started, seconds=int(leg.get('seconds') or 0),
-        left_reason=leg.get('left_reason'), program=leg.get('program'),
+        account_seconds=leg.get('account_seconds'), left_reason=leg.get('left_reason'), program=leg.get('program'),
         program_start=when(leg.get('program_start')), program_stop=when(leg.get('program_stop')),
         event_id=leg.get('event_id'),
         skipped=json.dumps(leg['skipped']) if leg.get('skipped') else None)
@@ -8114,13 +8185,14 @@ def _settle(session: RelaySession, member) -> None:
     `member`, when it is on that same account (or one sharing a login with it) and that account
     is at its limit: a provider still holding the closed connection refuses the new one, and the
     channel would be ruled out for the account's sake (2026-11-29 on prod). Nothing to wait for
-    on another account, or on one with a connection free. Sleeps on the thread that moves the
+    on another account, on one with a connection free, or for a channel a shared connection is
+    already receiving, which the play joins and opens nothing for. Sleeps on the thread that moves the
     play, the reaper's for a feed death, as the launch after it already blocks there."""
     left = session._left
     if left is None or member.account_id not in left[0]:
         return
     wait = left[1] + SETTLE_SECONDS - time.monotonic()
-    if wait <= 0 or not connlim.at_limit(member.account_id):
+    if wait <= 0 or receiving([member.id]) or not connlim.at_limit(member.account_id):
         return
     log.info('Viewer %s: waiting %.1fs before opening "%s" - account %d is at its limit and '
              'closed a connection a moment ago', session.id, wait, member.name, member.account_id)
@@ -8635,6 +8707,8 @@ def _died_phrase(reason: str) -> str:
         return 'was left by hand, from Watching now'
     if reason == REASON_MOVED_BY_TV:
         return 'was left by hand, from the TV'
+    if reason == REASON_MOVED_ALONG:
+        return 'was left by hand'
     raise ValueError(f'No words for why a play left a channel: "{reason}"')
 
 
@@ -8672,6 +8746,8 @@ def move_text(from_name: str, to_name: str, reason: str, from_account: str = '',
         return f'{lead} by hand, from Watching now.'
     if reason == REASON_MOVED_BY_TV:
         return f'{lead} by hand, from the TV.'
+    if reason == REASON_MOVED_ALONG:
+        return f'{lead} by hand.'
     return f'{lead}: {left} {_died_phrase(reason)}.'
 
 
@@ -8681,6 +8757,7 @@ def move_text(from_name: str, to_name: str, reason: str, from_account: str = '',
 MOVE_MOVED = 'moved'              # the play is on another channel
 MOVE_ENDED = 'ended'              # nothing else would start, so the play ended
 MOVE_TO_CARD = 'to_card'          # nothing else would start, so a picture-in-picture play shows its card
+MOVE_STAYED = 'stayed'            # one of the others on the connection: nowhere to go, so it is where it was
 
 
 class MoveAnswer:
@@ -8693,13 +8770,45 @@ class MoveAnswer:
 
 class MoveResult:
     """What move_by_hand() did: the channel the play left, the name of the one it is on now ('' for
-    MOVE_ENDED), one of the MOVE_* outcomes above, and the two channels' accounts' names."""
+    MOVE_ENDED), one of the MOVE_* outcomes above, and the two channels' accounts' names. `others`
+    is what became of each other play that was on the same connection and was to move too."""
 
     def __init__(self, from_id: int, from_name: str, to_name: str, outcome: str,
                  from_account: str = '', to_account: str = ''):
         self.from_id, self.from_name, self.to_name = from_id, from_name, to_name
         self.outcome = outcome
         self.from_account, self.to_account = from_account, to_account
+        self.others: list[OtherMove] = []
+
+
+class OtherMove(NamedTuple):
+    """What a move did with one of the others on the connection: who it is (viewer_words()), one of
+    the MOVE_* outcomes, the channel it is on now, and for MOVE_STAYED why it could not move."""
+    who: str
+    outcome: str
+    to_name: str = ''
+    why: str = ''
+
+
+def viewer_words(session: 'RelaySession') -> str:
+    """Who a play is, for the owner's pages: the TV's name or the player's address, and its login.
+    Never said to a TV: no login is told who else is watching (DESIGN-shared-connection.md 12)."""
+    who = session.device_name or session.client or 'A player'
+    return f'{who} ({session.feed_login})' if session.feed_login else who
+
+
+def connection_of(session: 'RelaySession') -> str:
+    """The id of the shared connection a play is on or on its way to, '' for one that is on none
+    (ChannelBin's own picture, two pictures combined, between channels). From memory."""
+    with _lock:
+        conn = session.conn or session._joining
+        return conn.id if conn is not None else ''
+
+
+def others_on(session: 'RelaySession') -> list:
+    """The other plays on `session`'s shared connection, who came first leading. From memory."""
+    conn = session.conn
+    return [s for s in plays_on(conn) if s is not session and s.live] if conn is not None else []
 
 
 def played_channels(session: 'RelaySession') -> dict:
@@ -8722,7 +8831,8 @@ def moved_off_text(now_on: str) -> str:
 
 def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                  expect_channel: Optional[int] = None,
-                 reason: str = REASON_MOVED_BY_HAND, reopen: bool = False) -> MoveResult:
+                 reason: str = REASON_MOVED_BY_HAND, reopen: bool = False,
+                 others: bool = False) -> MoveResult:
     """Take a live play off the channel it is playing and onto the next best one that plays what
     it asked for, as a failover does, at a person's word from Watching now (dev/changelog/1675).
     The channel it leaves is never returned to for the rest of the play (failed_ids); an answer
@@ -8740,7 +8850,13 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
     Raises FeedRefused, with the play left exactly as it was, when there is nowhere to go: a
     single channel, ChannelBin's own picture, a play already changing what it plays, or no
     other channel that could take it right now. Only once another channel is found is the
-    current one stopped - the provider allows one connection, so the two cannot overlap."""
+    current one stopped - the provider allows one connection, so the two cannot overlap.
+
+    `others` takes the other plays on its shared connection along (the owner's move,
+    DESIGN-shared-connection.md 6): each goes to what its own play picks, with the same channels
+    left out for the rest of it, and one with nowhere to go stays where it is
+    (MoveResult.others). When every one of them can go, the connection closes and its seat goes
+    with the play asked about (_all_can_leave); when one stays, the others need a seat elsewhere."""
     session = get_session(session_id)
     if session is None or not session.live:
         raise FeedRefused('That play has already ended.', 404)
@@ -8761,6 +8877,64 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                                 session.event_id is not None)
         except AvoidRefused as exc:
             raise FeedRefused(exc.message, exc.status) from exc
+    # An answer kept for every copy of the stream says the stream itself is not wanted, so no play
+    # it moves goes to another account's copy of it either (dev/changelog/1889).
+    from_id = session.channel_id if expect_channel is None else expect_channel
+    avoided = _copies_avoided(from_id, answer)
+    along = others_on(session) if others else []
+    asked_by = viewer_words(session)
+    parked, taken = [], set()
+    try:
+        done = _move_one(session, avoided, from_id, reason, reopen, along, parked)
+    finally:
+        # Whatever became of the play asked about, one taken off its connection for it is owed
+        # its own move: nothing else would ever start it again.
+        taken = {s.id for s, _added in parked}
+        for viewer, _added in parked:
+            _note_once(viewer, _along_note(from_id, viewer, asked_by))
+        told = {s.id: _move_parked(s) for s, _added in parked}
+    for viewer in along:
+        if viewer.id in taken:
+            if told[viewer.id] is not None:
+                done.others.append(told[viewer.id])
+            continue
+        if not viewer.live or viewer.channel_id != from_id:
+            continue    # it left by itself meanwhile
+        if move_offer(viewer) != MOVE_OFFERED:
+            done.others.append(OtherMove(viewer_words(viewer), MOVE_STAYED, viewer.channel_name,
+                                         f'{move_why(viewer)}.'))
+            continue
+        try:
+            went = _move_one(viewer, avoided, from_id, REASON_MOVED_ALONG, False)
+        except FeedRefused as exc:
+            if not viewer.live or viewer.channel_id != from_id:
+                continue
+            done.others.append(OtherMove(viewer_words(viewer), MOVE_STAYED, viewer.channel_name, exc.message))
+            continue
+        _note_once(viewer, _along_note(from_id, viewer, asked_by))
+        if not _went_away(viewer):
+            done.others.append(OtherMove(viewer_words(viewer), went.outcome, went.to_name))
+    return done
+
+
+def _went_away(viewer: RelaySession) -> bool:
+    """Whether a play ended because its player left, which is not the move's doing."""
+    return not viewer.live and viewer.reason == REASON_CLIENT_GONE
+
+
+def _along_note(from_id: int, viewer: RelaySession, asked_by: str) -> str:
+    """What Watching now and Recent plays say on a play the owner moved along with another."""
+    with _lock:
+        left = next((leg.channel_name for leg in reversed(viewer.stretches) if leg.channel_id == from_id), '')
+    return f'Moved off "{left}" along with {asked_by}, who was on the same connection.'
+
+
+def _move_one(session: RelaySession, avoided: set, expect_channel: Optional[int], reason: str,
+              reopen: bool, along: Optional[list] = None, parked: Optional[list] = None) -> MoveResult:
+    """Move one live play off `expect_channel`, as move_by_hand() words it. `avoided` are the
+    copies it is kept off too. With `along` (the others that are to move as well), the ones that
+    can all leave with it are taken off the connection first and put in `parked` as (play, the
+    channels it was newly kept off): the caller owes each its own move (_move_parked)."""
     busy = FeedRefused('That play is changing channel right now. Try again in a moment.', 409)
     if session.app is None or not session._swap_lock.acquire(blocking=False):
         raise busy
@@ -8775,28 +8949,38 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                 # The failover guard: the reaper and a dying member leave the play alone while
                 # it changes channel, as they do for any failover.
                 session._failing_over = True
+            conn, own = session.conn, True
         if gone_from:
             raise FeedRefused(moved_off_text(now_on), 409)
         if not free:
             raise busy
         from_id, from_name, from_account = session.channel_id, session.channel_name, session.account_name
-        # An answer kept for every copy of the stream says the stream itself is not wanted, so the
-        # play does not move to another account's copy of it either (dev/changelog/1889): the
-        # copies join the channels it never returns to, and leave again if the move is refused.
-        avoided = _copies_avoided(from_id, answer)
+        # The copies join the channels it never returns to, and leave again if the move is refused.
         with _lock:
             added = avoided - session.failed_ids
             session.failed_ids |= added
         try:
-            _next_channel_or_refuse(session)
+            if not (along and _park_along(session, along, avoided, parked)):
+                try:
+                    _next_channel_or_refuse(session)
+                finally:
+                    # The connection can end by itself while that reads: _connection_died() then
+                    # moves the play, the flag and the channels ruled out are its own, and the
+                    # channel it lands on is not the one anybody asked to leave.
+                    with _lock:
+                        own = conn is None or session.conn is conn
+                        now_on = session.channel_name if session.conn and session.channel_id != from_id else ''
+                    if not own:
+                        raise FeedRefused(moved_off_text(now_on), 409)
             if reopen:
                 session.ring.hold_for_reader()
             # The channel _failover() returns belongs to a session it has closed: the play's
             # own fields carry the name.
             moved = _failover(session, reason, '') is not None
         except FeedRefused:
-            with _lock:
-                session.failed_ids -= added
+            if own:
+                with _lock:
+                    session.failed_ids -= added
             raise
         except Exception as exc:                        # noqa: BLE001 - one play, never left half-moved
             if session.on_channel:
@@ -8809,13 +8993,111 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                     detail=f'moving it off "{from_name}" failed: {mask_creds_in_text(str(exc))}')
             moved = False
         finally:
-            with _lock:
-                session._failing_over = False
+            if own:
+                with _lock:
+                    session._failing_over = False
     finally:
         session._swap_lock.release()
     if not moved:
         return MoveResult(from_id, from_name, '', MOVE_TO_CARD if session.live and session.on_card else MOVE_ENDED)
     return MoveResult(from_id, from_name, session.channel_name, MOVE_MOVED, from_account, session.account_name)
+
+
+def _park_along(session: RelaySession, along: list, avoided: set, parked: list) -> bool:
+    """Take every play in `along` off `session`'s connection, so `session` is alone on it and its
+    move closes it and takes its seat. False, with nothing changed, unless all of them and
+    `session` have a channel to go to with that seat freed: on accounts of one connection each,
+    the usual case, the next channel is only free once everyone has left this one. The plays are
+    added to `parked` between channels, as a dying connection leaves them (_connection_died)."""
+    claimed = []
+    conn = session.conn
+    try:
+        for viewer in along:
+            if (move_offer(viewer) != MOVE_OFFERED or viewer.app is None
+                    or not viewer._swap_lock.acquire(blocking=False)):
+                return False
+            with _lock:
+                free = (viewer.conn is conn and viewer.live and not viewer._failing_over
+                        and not viewer._moving and not viewer._carding and not viewer._finishing)
+                if free:
+                    viewer._failing_over = True
+                    added = avoided - viewer.failed_ids
+                    viewer.failed_ids |= added
+                    claimed.append((viewer, added))
+            if not free:
+                viewer._swap_lock.release()
+                return False
+        if conn is None or not _all_can_leave(session, conn, [v for v, _added in claimed]):
+            return False
+        with _lock:
+            # Someone who tuned in meanwhile keeps the connection open, and its seat with it.
+            on_it = {s.id for s in conn.ring.viewers()}
+            if (not _open_locked(conn) or conn._pending
+                    or on_it != {session.id} | {v.id for v, _added in claimed}):
+                return False
+            for viewer, _added in claimed:
+                _claim_stretch_end(viewer, REASON_MOVED_ALONG)
+                _detach_locked(viewer)
+            parked.extend(claimed)
+        return True
+    finally:
+        if not parked:
+            with _lock:
+                for viewer, added in claimed:
+                    # One no longer on it is being moved by _connection_died(), whose flag it is.
+                    if viewer.conn is conn:
+                        viewer.failed_ids -= added
+                        viewer._failing_over = False
+            for viewer, _added in claimed:
+                viewer._swap_lock.release()
+
+
+def _all_can_leave(session: RelaySession, conn: RelaySession, others: list) -> bool:
+    """Whether `session` and each of `others` could be on another channel once `conn` is closed
+    and its seat is free: each by its own list, a channel one of them goes to being free for the
+    rest to join. It counts one seat an account, so it says no rather than guess when two of them
+    would need two seats on one. Reads only."""
+    from .config import load_config
+    cfg = load_config()
+    joined, used = set(), set()
+
+    def can_take(viewer, member) -> bool:
+        if member.id in joined:
+            return True
+        if (member.account_id in used
+                or _viewer_standing({member.account_id}, conn.id, _carriers(viewer, cfg)).of(member)
+                != connlim.SEAT_FREE):
+            return False
+        joined.add(member.id)
+        used.update(_login_pool(member.account_id))
+        return True
+
+    return all(_find_next(viewer, cfg, lambda member, v=viewer: can_take(v, member))[0] is not None
+               for viewer in (session, *others))
+
+
+def _move_parked(viewer: RelaySession) -> Optional[OtherMove]:
+    """Move a play _park_along() took off its connection, and end it by name if that fails: a
+    play left live with nothing feeding it would never be reaped. None for one whose player left
+    meanwhile. Never raises."""
+    try:
+        onto = _failover(viewer, REASON_MOVED_ALONG, '')
+        moved = onto is not None
+    except Exception as exc:                            # noqa: BLE001 - one play, never the rest
+        log.exception('Viewer %s: moving %s along with another play failed', viewer.id, viewer.label)
+        moved = viewer.live and viewer.on_channel
+        if viewer.live and not viewer.on_channel:
+            _finish(viewer, REASON_LAUNCH_FAILED,
+                    detail=f'moving it to another channel failed: {mask_creds_in_text(str(exc))}')
+    finally:
+        with _lock:
+            viewer._failing_over = False
+        viewer._swap_lock.release()
+    if moved:
+        return OtherMove(viewer_words(viewer), MOVE_MOVED, viewer.channel_name)
+    if _went_away(viewer):
+        return None
+    return OtherMove(viewer_words(viewer), MOVE_TO_CARD if viewer.live and viewer.on_card else MOVE_ENDED)
 
 
 def _copies_avoided(from_id: int, answer: Optional[MoveAnswer]) -> set:
@@ -8841,33 +9123,20 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
     (dev/docs/BUGS.md 2026-12-13 @ 03:20:25 PM)."""
     from .config import load_config
     cfg = load_config()
-    # Rows of a stream this play found dead are no next channel: _failover() never moves a
-    # play by hand onto one, so counting one here would stop the channel and end the play.
-    with _lock:
-        dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
-                                       for k in session.dead_stream_keys))
-    exclude = set(session.failed_ids | dead_ids | {session.channel_id})
-    stays = f'It stays on "{session.channel_name}".'
-    full = []
-    while True:
-        with _noting_left_out(session):
-            play = resolve_play(session.feed_id, cfg, exclude_ids=frozenset(exclude),
-                                event_id=session.event_id, viewer_id=session.id, preview=session.preview,
-                                accounts=session.login_accounts)
-        # A member already excluded would loop here forever; it is no next channel either.
-        if play is None or play.member is None or play.member.id in exclude:
-            break
-        member = play.member
+
+    def can_take(member) -> bool:
         # Its own seat goes with it inside the account; a play sharing its connection has
         # none to take, and is asked like any channel on another account.
         if (member.account_id == session.account_id
                 and (_seat_id(session) != session.id or connlim.seat_of('viewer', session.id) is not None)):
-            return
-        standing = _viewer_standing({member.account_id}, session.id, _carriers(session, cfg)).of(member)
-        if standing == connlim.SEAT_FREE:
-            return
-        full.append(member)
-        exclude.add(member.id)
+            return True
+        return (_viewer_standing({member.account_id}, session.id, _carriers(session, cfg)).of(member)
+                == connlim.SEAT_FREE)
+
+    found, full = _find_next(session, cfg, can_take)
+    if found is not None:
+        return
+    stays = f'It stays on "{session.channel_name}".'
     if not full:
         raise FeedRefused(f'No other channel can play {session.label} right now. {stays}', 409)
     first = full[0]
@@ -8882,6 +9151,30 @@ def _next_channel_or_refuse(session: RelaySession) -> None:
     raise FeedRefused(f'The {len(full)} other channels that could play it now are on {len(accounts)} '
                       f'accounts, none with a connection free; the first is "{first.name}" on '
                       f'{account}. {stays}', 409)
+
+
+def _find_next(session: RelaySession, cfg: dict, can_take) -> tuple:
+    """(the first channel down `session`'s own list that `can_take(channel)` says it could play
+    now, or None; the ones passed over for want of a connection). Reads only."""
+    # Rows of a stream this play found dead are no next channel: _failover() never moves a
+    # play by hand onto one, so counting one here would stop the channel and end the play.
+    with _lock:
+        dead_ids = frozenset().union(*(session.stream_rows.get(k, frozenset())
+                                       for k in session.dead_stream_keys))
+    exclude = set(session.failed_ids | dead_ids | {session.channel_id})
+    full = []
+    while True:
+        with _noting_left_out(session):
+            play = resolve_play(session.feed_id, cfg, exclude_ids=frozenset(exclude),
+                                event_id=session.event_id, viewer_id=session.id, preview=session.preview,
+                                accounts=session.login_accounts)
+        # A member already excluded would loop here forever; it is no next channel either.
+        if play is None or play.member is None or play.member.id in exclude:
+            return None, full
+        if can_take(play.member):
+            return play.member, full
+        full.append(play.member)
+        exclude.add(play.member.id)
 
 
 def stretches_now(session: 'RelaySession') -> list:
