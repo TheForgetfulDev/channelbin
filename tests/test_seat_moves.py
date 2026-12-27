@@ -202,8 +202,8 @@ class StartMoveTests(_StartCase):
         rid = self.scheduled()
         real = recorder._try_acquire_slot_with_preemption
 
-        def acquire_then_lose_the_race(app, recording_id, account_id, acquire=None):
-            got = real(app, recording_id, account_id, acquire)
+        def acquire_then_lose_the_race(app, recording_id, account_id, acquire=None, **kw):
+            got = real(app, recording_id, account_id, acquire, **kw)
             if got and account_id == self.free.id:
                 db.session.execute(db.text('UPDATE recordings SET status = :s WHERE id = :i'),
                                    {'s': REC_STATUS_IN_PROGRESS, 'i': recording_id})

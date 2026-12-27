@@ -128,8 +128,8 @@ class MoveRaceTests(_Case):
             barrier.wait()
             return found
 
-        def acquire_then_let_the_first_win(app, recording_id, account_id, acquire=None):
-            got = real_acquire(app, recording_id, account_id, acquire)
+        def acquire_then_let_the_first_win(app, recording_id, account_id, acquire=None, **kw):
+            got = real_acquire(app, recording_id, account_id, acquire, **kw)
             if got and account_id == free_id:
                 with guard:
                     seated.append(threading.get_ident())

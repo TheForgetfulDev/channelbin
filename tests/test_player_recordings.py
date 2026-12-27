@@ -234,6 +234,13 @@ class RecordTests(_Case):
         options = self.api('/plays/p-1/record-options').get_json()['options']
         self.assertTrue(options[0]['takes_this_play'])
         self.assertIn('plays 1 stream at a time', options[0]['takes_text'])
+        # It is the channel being watched, so the play carries on from the recording's file.
+        self.assertIn('The picture carries on from the recording', options[0]['takes_text'])
+        row = play.channel_id
+        play.channel_id = row + 999
+        other = self.api('/plays/p-1/record-options').get_json()['options'][0]['takes_text']
+        self.assertIn('you can watch the recording, and no other channel', other)
+        play.channel_id = row
         # With room on the login and a connection to spare, the play is not touched.
         self.allow(True, True, streams=5)
         play.carrier_account_id = self.other.id
@@ -253,6 +260,13 @@ class RecordTests(_Case):
         self.assertEqual(asked.call_args[0], ([self.account.id], 'recording'))
         self.assertTrue(options[0]['takes_this_play'])
         self.assertIn('uses the connection you are watching on', options[0]['takes_text'])
+        self.assertIn('The picture carries on from the recording', options[0]['takes_text'])
+        # Another row of the same account: its play is cut or moved, and is not told otherwise.
+        play.channel_id += 999
+        with mock.patch.object(connection_limits, 'seat_standing',
+                               return_value={self.account.id: connection_limits.SEAT_BY_CUTTING_VIEWER}):
+            options = self.api('/plays/p-1/record-options').get_json()['options']
+        self.assertIn('The recording can be watched while it records', options[0]['takes_text'])
 
 
 class ListTests(_Case):

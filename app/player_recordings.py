@@ -348,17 +348,28 @@ def _takes_play(login, option: '_Option', play, now: datetime) -> str:
         return ''
     most = login.max_streams
     streams = len(output_feed.login_plays(login.feed_login_id)) + len(output_feed.login_recordings(login.feed_login_id))
+    # Recording the very channel row this play is on keeps the picture: the play carries on
+    # from the recording's file (output_feed's hand-over, DESIGN-shared-connection.md 9).
+    channel_id = option.plan['_create']['channel_id']
+    same = channel_id is not None and play.channel_id == channel_id
     if streams + 1 > most:
+        if same:
+            return (f'This login plays {counted(most, "stream")} at a time. The picture carries on '
+                    'from the recording after a short break, and while it records you can watch '
+                    'no other channel.')
         return (f'This login plays {counted(most, "stream")} at a time. While this records you can '
                 'watch the recording, and no other channel.')
     from . import connection_limits
     from .database import Channel
     account_id = (db.session.query(Channel.account_id)
-                  .filter(Channel.id == option.plan['_create']['channel_id']).scalar())
+                  .filter(Channel.id == channel_id).scalar())
     if account_id is None or play.carrier_account_id != account_id:
         return ''
     standing = connection_limits.seat_standing([account_id], 'recording').get(account_id)
     if standing == connection_limits.SEAT_BY_CUTTING_VIEWER:
+        if same:
+            return ('Recording this uses the connection you are watching on. The picture carries '
+                    'on from the recording after a short break.')
         return ('Recording this uses the connection you are watching on. The recording can be '
                 'watched while it records.')
     if standing in (connection_limits.SEAT_FREE, connection_limits.SEAT_BY_PAUSING_PICTURE,
