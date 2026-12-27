@@ -33,6 +33,24 @@ class RuleTests(unittest.TestCase):
         self.assertIsNone(cr.verdict(7, 'a2'))
         self.assertFalse(cr.closed(7))
 
+    def test_asking_whether_a_segment_takes_readers_is_joins_answer_and_joins_nobody(self):
+        """open_to_readers() is how an IPTV output play decides a recording's file is somewhere
+        to read its channel from (output_feed._capturing): the same answer join() would give,
+        with nobody listed as reading."""
+        self.assertTrue(cr.open_to_readers(7, 3))
+        self.assertEqual(cr.readers(7), [])
+        cr.join(7, 'a', 3)
+        cr.recorder_stalled(7, 3)
+        self.assertFalse(cr.open_to_readers(7, 3))
+        self.assertTrue(cr.open_to_readers(7, 4))
+        cr.leave(7, 'a')
+        cr.join(7, 'a', 4)
+        cr.recorder_stalled(7, 4)
+        self.assertFalse(cr.open_to_readers(7, 4))
+        self.assertFalse(cr.open_to_readers(7, 5), 'closed until the recording has ended')
+        cr.recording_ended(7)
+        self.assertTrue(cr.open_to_readers(7, 5))
+
     def test_a_second_stall_within_ten_minutes_ends_every_reader_and_closes_it(self):
         cr.join(7, 'a', 3)
         cr.recorder_stalled(7, 3)

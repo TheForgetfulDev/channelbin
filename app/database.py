@@ -5061,6 +5061,12 @@ class OutputFeedPlayStretch(db.Model):
     # The game a sports channel's play was on during the stretch (SportsEvent.id), else NULL.
     event_id      = db.Column(db.Integer)
     skipped       = db.Column(db.Text)
+    # The recording whose file the stretch was read from in place of a provider connection
+    # (output_feed's rider, DESIGN-shared-connection.md 8); NULL for any other stretch. Such a
+    # stretch is time watched and no time on the account: account_stats credits it nowhere,
+    # since the recording's own segment already is that connection's time. A plain id, kept
+    # after the recording is deleted.
+    rode_recording_id = db.Column(db.Integer)
 
 
 # What the TVs of a guest's login may do about a channel with something wrong with it

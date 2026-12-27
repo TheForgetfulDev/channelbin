@@ -6684,6 +6684,17 @@ def _m218_shared_time(conn, cur):
     conn.commit()
 
 
+def _m219_stretch_rode_recording(conn, cur):
+    """output_feed_play_stretches.rode_recording_id: the recording whose file a stretch of a
+    play was read from in place of a provider connection (output_feed's rider,
+    DESIGN-shared-connection.md 8). NULL on every stretch from before, which is the truth:
+    none rode one. Re-runnable from the top: the ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_play_stretches)').fetchall()}
+    if have and 'rode_recording_id' not in have:
+        cur.execute('ALTER TABLE output_feed_play_stretches ADD COLUMN rode_recording_id INTEGER')
+    conn.commit()
+
+
 def _m217_tv_settings(conn, cur):
     """player_devices.app_settings + app_settings_offer: what each ChannelBin TV is set to show and
     which settings its app has (app/player_settings.py, dev/changelog/2380). NULL until a TV says.
@@ -7815,6 +7826,8 @@ SCHEMA_MIGRATIONS = [
     (218, 'output_feed_play_stretches.account_seconds + output_feed_plays.shared_with: plays sharing '
           'one connection count its time on the account once, and say who they shared it with',
      _m218_shared_time),
+    (219, 'output_feed_play_stretches.rode_recording_id: a stretch of a play read from a recording\'s file',
+     _m219_stretch_rode_recording),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

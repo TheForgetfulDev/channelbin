@@ -20,6 +20,10 @@ tests/test_output_feed.py:
   with nobody else on it included (the block headed "Shared connections",
   dev/docs/DESIGN-shared-connection.md, dev/changelog/2389). Each play keeps its own ring,
   reserve, limits and failover list.
+* A channel a recording is capturing is already being received: a play of it is on a
+  connection that reads the recording's segment file as it is written, in place of an ffmpeg
+  (the block headed "Riding a recording", dev/changelog/2394). It holds no seat, runs no live
+  check (the recorder judges that stream) and can do nothing to the capture.
 * A connection holds a provider seat under the 'viewer' holder kind, lowest in the
   recorder's preemption order, and yields it to a recording by name. A group's or sports
   channel's play moves to another of its channels with a connection free, once the recording
@@ -120,6 +124,7 @@ from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 from xml.sax.saxutils import escape as xml_escape
 
+from . import capture_readers
 from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
@@ -132,8 +137,8 @@ from .proc_utils import (DELIVERY_REPLAYING, DELIVERY_TRICKLE, FastDeliveryCheck
                          read_capture_stream_lines, placeholder_detail, read_capture_content_position,
                          read_capture_frame_count, read_reconnect_jumps, read_stderr_tail,
                          replay_reader, slow_delivery_detail, slow_delivery_settings,
-                         shift_timestamps, terminate_or_kill, ts_join_points, video_stopped_detail,
-                         TS_PACKET)
+                         first_timestamp, shift_timestamps, terminate_or_kill, ts_join_points,
+                         video_stopped_detail, MPEGTS_FIRST_TS_SECONDS, TS_PACKET)
 from .session_reaper import SessionReaper
 from .url_utils import mask_creds_in_text
 from .json_numbers import is_whole
@@ -227,6 +232,16 @@ REASON_CATEGORY_HIDDEN = 'category_hidden'
 REASON_OWN_RECORDING = 'own_recording'
 # Nobody answered "Are you still watching?" on a ChannelBin TV (_check_watching).
 REASON_NOT_WATCHING = 'not_watching'
+# What ends a play that was reading a recording's file (a rider, _Ride,
+# dev/docs/DESIGN-shared-connection.md 8). None is a verdict on the channel's feed: the recorder
+# judges that stream and scores it, and the relay only watches its own reader.
+REASON_RECORDING_ENDED = 'recording_ended'      # it finished, and no connection was free to go on with
+REASON_RECORDING_LEFT = 'recording_left'        # it moved to another channel (a group's failover)
+REASON_RECORDING_FIRST = 'recording_first'      # its stream stalled twice while it was being read
+REASON_RECORDING_QUIET = 'recording_quiet'      # it stopped receiving the channel for too long
+#: The four, for whoever asks whether a play left a channel because of the recording it rode.
+RIDE_ENDS = (REASON_RECORDING_ENDED, REASON_RECORDING_LEFT, REASON_RECORDING_FIRST,
+             REASON_RECORDING_QUIET)
 
 #: What two of the reasons read as on a sports channel, which has no group.
 SPORTS_REASON_TEXT = {
@@ -284,6 +299,11 @@ REASON_TEXT = {
     REASON_OWN_RECORDING: ('Ended - a recording made from a TV on this login started, and the login '
                            'may not play this many streams at once. The recording can be watched.'),
     REASON_NOT_WATCHING: 'Stopped - nobody answered "Are you still watching?" on the TV.',
+    REASON_RECORDING_ENDED: ('Ended - the recording this was playing from finished, and no connection '
+                             'was free to carry on with.'),
+    REASON_RECORDING_LEFT: 'The recording this was playing from moved to another channel.',
+    REASON_RECORDING_FIRST: capture_readers.ENDED_TEXT,
+    REASON_RECORDING_QUIET: 'The recording this was playing from stopped receiving the channel.',
     REASON_WINDOW_OPENED: ('Ended - the game came on. In redirect mode ChannelBin cannot tune a player in, '
                            'so the waiting screen stops and the next tune-in gets the game.'),
 }
@@ -2673,6 +2693,9 @@ class PlayStretch:
     program_start: Optional[datetime] = None
     program_stop: Optional[datetime] = None
     skipped: list = field(default_factory=list)
+    # The recording whose file the stretch was read from (a rider, _Ride): it used no provider
+    # connection, so it is time watched and no time on the account. None for any other.
+    rode_recording_id: Optional[int] = None
 
     def entry(self) -> dict:
         """The stretch as the play log's line carries it: plain JSON, so a line filed at shutdown
@@ -2688,7 +2711,8 @@ class PlayStretch:
                                     else int(round(self.account_seconds))),
                 'left_reason': self.left_reason, 'program': self.program or None,
                 'program_start': iso(self.program_start), 'program_stop': iso(self.program_stop),
-                'event_id': self.event_id, 'skipped': list(self.skipped) or None}
+                'event_id': self.event_id, 'skipped': list(self.skipped) or None,
+                'rode_recording_id': self.rode_recording_id}
 
 
 @dataclass
@@ -2899,6 +2923,8 @@ def _viewer_standing(account_ids, viewer_id=None, carriers=None) -> dict:
     with _lock:
         asking = _sessions.get(viewer_id) if viewer_id else None
         received = frozenset(i for i, conn in _connections.items() if _open_locked(conn))
+    # A channel a recording is capturing is being received too: a play reads its file.
+    received |= recorded_rows()
     holder = _seat_id(asking) if asking is not None else viewer_id
     standing = connlim.SeatStanding(connlim.seat_standing(
         account_ids, 'viewer', exclude_holder=('viewer', holder) if holder else None,
@@ -4076,6 +4102,14 @@ class RelaySession:
     # one a recording strips is a seat the play lost (preempt_for_account), where a play that
     # was sharing a connection and has asked for nothing yet never had one.
     _handed_seat: bool = False
+    # On a shared connection that reads a recording's file in place of an ffmpeg of its own
+    # (_Ride, dev/docs/DESIGN-shared-connection.md 8): it holds no seat and runs no live
+    # checks, since the recorder already judges that stream. None on every other session, and
+    # on the connection again once it has an ffmpeg of its own (_ride_over).
+    ride: Optional['_Ride'] = field(default=None, repr=False)
+    # On a play: the (recording id, segment number) whose file could not be read for it, so
+    # a walk that keeps asking for the channel does not keep opening the same file.
+    _no_ride: Optional[tuple] = field(default=None, repr=False)
     _rechecking: bool = False
     # When a play that left a picture for its card went onto it (monotonic), 0.0 otherwise: a
     # play that started on its card or a waiting screen counts from `started_mono`.
@@ -4522,6 +4556,12 @@ def _begin(feed_id: int, cfg, build, *, player: str = '', login: Optional[FeedLo
             # no longer one of them: it ends as a play already on it does.
             _finish(session, REASON_ACCOUNTS)
             raise FeedRefused(REASON_TEXT[REASON_ACCOUNTS], 409)
+        if room is not None and room.over_after_all(session):
+            # Let in as watching its login's own recording, which adds no stream, and it is
+            # not reading that recording after all: refused as the limit refuses any tune-in.
+            _finish(session, REASON_LAUNCH_FAILED,
+                    detail='its login was already playing as many streams as it may, its recording included')
+            room.refuse_for(room.watched, feed_id, session.label, session.client)
     finally:
         # After the play carries its login, so its count never dips between the two.
         if room is not None:
@@ -4541,6 +4581,9 @@ class _LoginRoom:
     def __init__(self, login: FeedLogin):
         self.login = login
         self.held = False
+        # The login's own recording the tune-in was let in as watching, which added nothing to
+        # its streams (claim()); None for any other. over_after_all() holds the play to it.
+        self.watched: Optional[LoginRecording] = None
         # The feed id of the play this tune-in ended to take its place, for the new play's
         # replaced_feed_id: the guard _leaving_play_of reads against two players behind one
         # address cutting each other on every retry (dev/changelog/1744).
@@ -4588,11 +4631,23 @@ class _LoginRoom:
             # of its streams while it captures (login_recordings()), and one may start during
             # the wait. One that starts after this play is let in ends it (recording_starting()).
             recording = login_recordings(login_id)
+            # Tuning in to the channel one of them is capturing is watching that recording,
+            # which adds nothing to the login's streams (DESIGN-shared-connection.md 7); nor
+            # does a play already doing so. Only while the play would read the recording's
+            # file: beside one that is paused or takes no readers it would be a second stream.
+            own = {rec.id: rec for rec in recording}
+            watched = None
+            if own and play.member is not None:
+                captured = _capturing([play.member.id]).get(play.member.id)
+                watched = own.get(captured.recording_id) if captured is not None else None
+            watching = watched is not None
             with _lock:
-                if (len(_login_plays_locked(login_id)) + _login_starting.get(login_id, 0)
-                        + len(recording) < most):
+                others = [s for s in _login_plays_locked(login_id) if not _rides_one_of(s, own)]
+                if (len(others) + _login_starting.get(login_id, 0) + len(recording)
+                        < most + (1 if watching else 0)):
                     _login_starting[login_id] = _login_starting.get(login_id, 0) + 1
                     self.held = True
+                    self.watched = watched
                     return
             if time.monotonic() >= deadline:
                 break
@@ -4609,19 +4664,38 @@ class _LoginRoom:
                     continue
             time.sleep(_SWITCH_POLL)
         if recording:
-            from .tz_utils import format_local
-            rec = recording[0]
-            _refuse(play.feed_id, play.label,
-                    f'The IPTV output login "{self.login.username}" plays {counted(most, "stream")} at '
-                    f'a time, and it is recording "{rec.title}" until '
-                    f'{format_local(rec.stop_time, "time")}. A recording made from a TV on a login '
-                    f'counts as one of its streams while it records.',
-                    503, f'login-{login_id}', client, alert=False)
+            self.refuse_for(recording[0], play.feed_id, play.label, client)
         _refuse(play.feed_id, play.label,
                 f'The IPTV output login "{self.login.username}" is already playing as many streams '
                 f'as it may at once ({counted(most, "stream")}). Stop one on that login\'s IPTV player, '
                 f'or raise its limit under Logins on the IPTV Output page.',
                 503, f'login-{login_id}', client, alert=alert)
+
+    def refuse_for(self, rec: 'LoginRecording', feed_id: int, label: str, client: str) -> None:
+        """Raise the refusal that names the login's recording as the stream it is playing."""
+        from .tz_utils import format_local
+        login_id, most = self.login.feed_login_id, self.login.max_streams
+        _refuse(feed_id, label,
+                f'The IPTV output login "{self.login.username}" plays {counted(most, "stream")} at '
+                f'a time, and it is recording "{rec.title}" until '
+                f'{format_local(rec.stop_time, "time")}. A recording made from a TV on a login '
+                f'counts as one of its streams while it records.',
+                503, f'login-{login_id}', client, alert=False)
+
+    def over_after_all(self, session: RelaySession) -> bool:
+        """Whether a play let in as watching the login's own recording turned out to be a
+        stream of its own that the limit has no room for: it started on another channel, or
+        the recording's file could not be read and it took a connection. Asked once the play
+        is on its channel."""
+        if self.watched is None or _rides_one_of(session, {self.watched.id}):
+            return False
+        login_id = self.login.feed_login_id
+        recording = login_recordings(login_id)
+        own = {rec.id for rec in recording}
+        with _lock:
+            others = [s for s in _login_plays_locked(login_id)
+                      if s is not session and not _rides_one_of(s, own)]
+        return len(others) + len(recording) + 1 > self.login.max_streams
 
     def release(self) -> None:
         if not self.held:
@@ -4633,6 +4707,13 @@ class _LoginRoom:
             else:
                 _login_starting.pop(self.login.feed_login_id, None)
         self.held = False
+
+
+def _rides_one_of(session: RelaySession, recording_ids) -> bool:
+    """Whether `session` is playing from the file of one of `recording_ids`."""
+    conn = session.conn
+    ride = conn.ride if conn is not None else None
+    return ride is not None and ride.recording_id in recording_ids
 
 
 def _login_plays_locked(login_id: int) -> list:
@@ -4726,7 +4807,9 @@ def _give_way_to_recordings() -> None:
                 status = (db.session.query(Recording.status).filter(Recording.id == recording_id).scalar())
                 most = (db.session.query(OutputFeedLogin.max_streams)
                         .filter(OutputFeedLogin.id == login_id).scalar())
-                recording = len(login_recordings(login_id)) if status in WINDOW_OPEN_STATUSES else 0
+                own = ({rec.id for rec in login_recordings(login_id)}
+                       if status in WINDOW_OPEN_STATUSES else set())
+                recording = len(own)
         except SQLAlchemyError as exc:
             log.warning('IPTV output: could not read whether recording %d has started, to make room '
                         'for it on its login; asked again in a moment: %s', recording_id, exc)
@@ -4737,6 +4820,8 @@ def _give_way_to_recordings() -> None:
         if status not in WINDOW_OPEN_STATUSES:
             continue        # it did not start, or is already over
         most = max(1, int(most or 1))
+        # A play watching one of the login's recordings from its file is no stream of its own.
+        plays = [s for s in plays if not _rides_one_of(s, own)]
         newest_first = sorted(plays, key=lambda s: s.started_mono, reverse=True)
         over = len(plays) + recording - most
         for session in newest_first[:max(0, over)]:
@@ -5235,9 +5320,12 @@ def _joinable_locked(member) -> Optional[RelaySession]:
 def receiving(channel_ids) -> frozenset:
     """Which of `channel_ids` (provider channel rows) a connection is receiving right now:
     joining one costs no seat, so a pick reads its account as having one free."""
+    channel_ids = list(channel_ids)
     with _lock:
-        return frozenset(i for i in channel_ids
-                         if i in _connections and _open_locked(_connections[i]))
+        running = frozenset(i for i in channel_ids
+                            if i in _connections and _open_locked(_connections[i]))
+    # And a channel a recording is capturing: its file is read in place of a connection.
+    return running | frozenset(_capturing(channel_ids))
 
 
 def plays_on(conn: RelaySession) -> list:
@@ -5273,22 +5361,38 @@ def _reserve_join(session: RelaySession, member) -> bool:
         return False
     carriers = _carriers(session)
     with _lock:
+        running = _joinable_locked(member) is not None
+    # Nothing is receiving it for a play, but a recording may be: its file is read in place
+    # of a second connection (section 8). The place on it is asked for below, as on any.
+    rode = None if running else _open_ride(session, member, carriers)
+    left = stray = None
+    with _lock:
         conn = _joinable_locked(member)
-        if conn is None or not session.live or session._finishing:
-            return False
-        if (carriers is not None and conn.carrier_account_id is not None
-                and conn.carrier_account_id not in carriers):
-            return False
-        old = session._joining
-        if old is not conn:
-            if old is not None:
-                old._pending.discard(session.id)
-            conn._pending.add(session.id)
-            session._joining = conn
-        # A flag a recording left on the play was about a seat, and it now needs none.
-        session.preempted, session.preempted_by = False, None
-        session._handed_seat = False
-        left = old if old is not conn and _claim_close_locked(old) else None
+        joined = conn is not None and session.live and not session._finishing
+        if joined and (carriers is not None and conn.carrier_account_id is not None
+                       and conn.carrier_account_id not in carriers):
+            joined = False
+        if joined:
+            old = session._joining
+            if old is not conn:
+                if old is not None:
+                    old._pending.discard(session.id)
+                conn._pending.add(session.id)
+                session._joining = conn
+            # A flag a recording left on the play was about a seat, and it now needs none.
+            session.preempted, session.preempted_by = False, None
+            session._handed_seat = False
+            left = old if old is not conn and _claim_close_locked(old) else None
+        elif rode is not None and session._joining is rode:
+            # Opened on a recording a moment ago for a play that will not take it after all:
+            # its place is given back, and the connection closes unless another play asked
+            # to join meanwhile.
+            session._joining = None
+            rode._pending.discard(session.id)
+            stray = rode if _claim_close_locked(rode) else None
+    if not joined:
+        _close_connection(stray)
+        return False
     connlim.release_holder('viewer', session.id)
     _close_connection(left)
     return True
@@ -5470,7 +5574,7 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
     opened. `opened` is that this play started the connection, whose timestamps are then the
     play's own already. Raises FeedRefused when the play ended or the connection did."""
     now = time.monotonic()
-    leg = None
+    leg = ride = None
     with _lock:
         conn._pending.discard(session.id)
         session._joining = None
@@ -5485,13 +5589,17 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
             session._opening_proc = session._held_since = None
             _close_phase_locked(session)
             source = conn._leg
+            ride = conn.ride
             leg = PlayStretch(member.id, member.name, member.account_id,
                               host=source.host if source is not None else '',
                               login_id=conn.login_id, carrier_account_id=conn.carrier_account_id,
-                              event_id=session.event_id)
+                              event_id=session.event_id,
+                              rode_recording_id=ride.recording_id if ride is not None else None)
             leg.started_at, leg.started_mono = datetime.utcnow(), now
             leg.skipped, session._skips = session._skips, []
-            session._phase = (conn, member.account_id, now)
+            # Read from a recording's file, the play is on no connection of its own: time
+            # watched, and no time on the account (section 7).
+            session._phase = (conn, member.account_id if ride is None else None, now)
             if not conn._aboard:
                 conn._counted_to = now
             conn._aboard[session.id] = (session, now)
@@ -5511,7 +5619,682 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
             _finish(session, REASON_PREEMPTED)
             raise FeedRefused(REASON_TEXT[REASON_PREEMPTED], 409)
         raise FeedRefused(session.reason_text() or f'"{member.name}" ended as the play came to it', 409)
+    if ride is not None:
+        _note_once(session, f'Played "{member.name}" from the recording "{ride.name}", which was '
+                            f'already receiving it, and used no connection of its own.')
     _describe_leg(leg)
+
+
+# ── Riding a recording (dev/docs/DESIGN-shared-connection.md 7, 8) ────────────────────────
+#
+# A channel a recording is capturing is already being received, so a play of it reads the
+# recording's segment file as it is written: a shared connection whose bytes come from a
+# plain read in a thread of the relay's, with no ffmpeg, no seat and no live checks of its
+# own. The capture cannot wait on it: the file is opened read-only, there is no pipe between
+# the two, and the recorder's process is never asked anything (its `returncode` is read,
+# never poll()). The one thing of the recorder's this touches is its registry of live
+# states, through capture_readers.writing(): a dictionary lookup under a lock the recorder
+# only ever holds for a dictionary operation. What the recorder's side knows (which segment
+# it is writing, the stall marks, when readers give way) is app/capture_readers.py's, shared
+# with the website's follower; this side only asks.
+
+#: How long the file reader waits at the end of what is written before it looks again.
+RIDE_POLL_SECONDS = 0.05
+#: How much it reads at once: the capture writes in blocks of this size.
+RIDE_READ = 256 * 1024
+#: How much of a later segment's start it will hold while it looks for the first timestamp.
+_RIDE_PROBE_MAX = 4 * 1024 * 1024
+
+
+class _Capture(NamedTuple):
+    """A recording capturing a provider channel row right now, whose file a play may read."""
+    recording_id: int
+    name: str
+    state: object
+    segment_number: int
+    path: str
+    carrier_account_id: Optional[int]
+    login_id: Optional[int]
+    # The IPTV output login that made it from a TV, None for any other recording.
+    made_by_login_id: Optional[int]
+
+
+@dataclass(eq=False)
+class _Ride:
+    """One segment file a riding connection is reading: the recording, the recorder's live
+    state and the segment number the reader joined on (capture_readers.moved_on() compares
+    both), and the reader's thread. A new segment gets a new _Ride, so a reader that outlived
+    its segment is told apart from the next one's (_take_chunk)."""
+    recording_id: int
+    name: str
+    state: object = field(repr=False)
+    segment_number: int = 0
+    path: str = ''
+    # What capture_readers knows the reader as: its connection's id.
+    key: str = ''
+    # The IPTV output login that made the recording from a TV, None for any other: a play of
+    # that login on this connection is watching its own recording (_LoginRoom.claim).
+    made_by_login_id: Optional[int] = None
+    # How long its plays wait for the recording's next segment after the first stall.
+    patience: float = 60.0
+    stop: threading.Event = field(default_factory=threading.Event, repr=False)
+    # Set when the recorder has left the segment: the reader reads to its end and stops.
+    drain: threading.Event = field(default_factory=threading.Event, repr=False)
+    thread: Optional[threading.Thread] = field(default=None, repr=False)
+    # Listed in capture_readers as reading `segment_number`.
+    reading: bool = False
+    # The first stall took the reader off this segment; it picks up on the next.
+    dropped: bool = False
+    # Since when the recording has not been writing what this reads, None while it is.
+    waiting_since: Optional[float] = None
+    error: str = ''
+
+
+def _capturing(channel_ids=None) -> dict:
+    """{provider channel row id: _Capture} for the rows a recording is capturing right now and
+    a play may read: IN_PROGRESS with its ffmpeg running, the segment the recorder says it is
+    writing open on that same row, and taking readers on that segment by the give-way rule. A
+    paused or retrying recording is not here: a play that tunes in then goes the ordinary way.
+
+    The one answer to "is a recording receiving this channel", for the picks (receiving(),
+    _viewer_standing()), the login's stream count and the connection that reads the file
+    (_open_ride()). One small query and memory. {} outside an app context, and when the
+    database cannot be read: a play then asks for a connection of its own, as it would have."""
+    from flask import has_app_context
+    if not has_app_context():
+        return {}
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .database import REC_STATUS_IN_PROGRESS, Recording, RecordingSegment
+    query = (db.session.query(Recording.id, Recording.channel_id, Recording.program_title,
+                              Recording.name, Recording.made_by_login_id,
+                              RecordingSegment.segment_number, RecordingSegment.file_path,
+                              RecordingSegment.carrier_account_id, RecordingSegment.login_id)
+             .join(RecordingSegment, RecordingSegment.recording_id == Recording.id)
+             .filter(Recording.status == REC_STATUS_IN_PROGRESS, Recording.channel_id.isnot(None),
+                     RecordingSegment.ended_at.is_(None),
+                     RecordingSegment.channel_id == Recording.channel_id))
+    if channel_ids is not None:
+        query = query.filter(Recording.channel_id.in_(list(channel_ids)))
+    try:
+        rows = query.order_by(Recording.id).all()
+    except SQLAlchemyError as exc:
+        db.session.rollback()
+        log.warning('IPTV output: could not read which channels are being recorded, so no play '
+                    'reads a recording\'s file this time: %s', mask_creds_in_text(str(exc)))
+        return {}
+    out = {}
+    for (recording_id, channel_id, title, name, made_by, segment_number, path, carrier_account_id,
+         login_id) in rows:
+        if channel_id in out or not path:
+            continue        # two recordings of one channel: the older one is read
+        writing = capture_readers.writing(recording_id)
+        if writing is None or writing[1] != segment_number:
+            continue
+        state = writing[0]
+        if not capture_readers.open_to_readers(recording_id, segment_number):
+            continue
+        proc = state.process
+        # returncode, never poll(): the recorder's own watchdog is the one that asks the
+        # process, and this reads what it found.
+        if proc is None or proc.returncode is not None:
+            continue
+        out[channel_id] = _Capture(recording_id, title or name or f'#{recording_id}', state,
+                                   segment_number, path, carrier_account_id, login_id, made_by)
+    return out
+
+
+def recorded_rows() -> frozenset:
+    """The provider channel rows a play could read from a recording right now."""
+    return frozenset(_capturing())
+
+
+def _open_ride(session: RelaySession, member, carriers) -> Optional[RelaySession]:
+    """Open a connection that reads the recording capturing `member`, with `session` holding a
+    place on it: registered, its reader started and what a late joiner starts from already in
+    its buffer. None when no recording is capturing the channel, the play may not come from
+    the account carrying it, another connection came up meanwhile, or the file could not be
+    read: the caller then goes on as if there were no recording, and the same file is not
+    tried again for this play."""
+    from flask import has_app_context
+    from .config import load_config
+    app = session.app
+    if has_app_context():
+        capture = _capturing([member.id]).get(member.id)
+    elif app is not None:
+        with app.app_context():
+            capture = _capturing([member.id]).get(member.id)
+    else:
+        return None
+    if capture is None or session._no_ride == (capture.recording_id, capture.segment_number):
+        return None
+    if (carriers is not None and capture.carrier_account_id is not None
+            and capture.carrier_account_id not in carriers):
+        return None
+    cfg = load_config()
+    with _lock:
+        if _joinable_locked(member) is not None or not session.live or session._finishing:
+            return None
+        conn = _new_ride_locked(session, member, capture, cfg)
+        # The place is the opener's from the start, as on a connection it opens with a seat:
+        # another play that asked to join and left again cannot close it under its start.
+        old, session._joining = session._joining, conn
+        if old is not None:
+            old._pending.discard(session.id)
+        conn._pending.add(session.id)
+        left = old if _claim_close_locked(old) else None
+    _close_connection(left)
+    ok = False
+    try:
+        ok = _start_ride(conn)
+    finally:
+        if not ok:
+            session._no_ride = (capture.recording_id, capture.segment_number)
+            log.warning('Viewer %s: recording %d is capturing "%s" but its file could not be '
+                        'read (%s), so the play asks for a connection of its own', session.id,
+                        capture.recording_id, member.name, conn.ride.error or 'the read failed')
+            with _lock:
+                conn._pending.discard(session.id)
+                if session._joining is conn:
+                    session._joining = None
+            _finish(conn, REASON_LAUNCH_FAILED, detail=conn.ride.error)
+        conn._started.set()
+    return conn if ok else None
+
+
+def _new_ride_locked(session: RelaySession, member, capture: _Capture, cfg: dict) -> RelaySession:
+    """A connection for `member` that reads `capture`'s file, registered, its reader not
+    started yet. Its timestamps are the file's own: every play that joins it, the one opening
+    it included, has its own carried on (_FanRing.join). Caller holds _lock."""
+    fcfg = feed_config(cfg)
+    limits = _session_limits(cfg, fcfg)
+    limits['max_seconds'] = float('inf')     # a play's own length is checked on the play
+    conn = RelaySession(
+        id=secrets.token_urlsafe(12), feed_id=session.feed_id,
+        label=f'the connection for "{member.name}", read from the recording "{capture.name}"',
+        client='', group_id=None, channel_id=member.id, channel_name=member.name,
+        account_id=member.account_id,
+        ring=_FanRing(int(fcfg.get('buffer_mb') or 64) * 1024 * 1024, limits['reserve_seconds']),
+        **limits, started_mono=time.monotonic(), app=session.app, internal=True)
+    watchdog = cfg.get('watchdog') or {}
+    conn.ride = _Ride(capture.recording_id, capture.name, capture.state, capture.segment_number,
+                      capture.path, key=conn.id, made_by_login_id=capture.made_by_login_id,
+                      patience=float(watchdog.get('restart_delay_seconds') or 0) + conn.stall_timeout)
+    conn.carrier_account_id = capture.carrier_account_id or member.account_id
+    conn.login_id = capture.login_id
+    conn.account_name = member.account.name if member.account else f'account {member.account_id}'
+    _internal[conn.id] = conn
+    _connections[member.id] = conn
+    return conn
+
+
+def _start_ride(conn: RelaySession) -> bool:
+    """Join the recording's readers, put the end of what is written into the connection's
+    buffer and start the reader. False, with `ride.error` saying why, when the give-way rule
+    refuses a reader or the file cannot be read: nothing of the start is left (no reader
+    listed, no file open) and the caller ends the connection.
+
+    The stretch read first is what a late joiner starts from (_FanRing.join): each piece is
+    given the time it would have arrived had the connection been reading all along, worked
+    out from the stream's own timestamps, so the first play starts on a keyframe its reserve
+    behind the end of the file and is sent the rest at the pace it was captured."""
+    ride = conn.ride
+    refused = capture_readers.join(ride.recording_id, ride.key, ride.segment_number)
+    if refused:
+        ride.error = refused
+        return False
+    fh, started = None, False
+    try:
+        fh = open(ride.path, 'rb', buffering=0)
+        size = os.fstat(fh.fileno()).st_size
+        start = max(0, size - conn.ring.window.capacity)
+        start -= start % TS_PACKET
+        fh.seek(start)
+        conn.clock.new_source(ride)
+        pieces, left = [], size - start
+        while left > 0:
+            chunk = fh.read(min(READ_CHUNK, left))
+            if not chunk:
+                break
+            left -= len(chunk)
+            conn.clock.feed(chunk, ride)
+            pieces.append((chunk, conn.clock.end))
+        if start and conn.clock.source_seconds() is None:
+            # From the middle of a file that holds no timestamp this can read: not a stream
+            # a joiner's own timestamps could be carried on from.
+            ride.error = 'no timestamps could be read from the end of the recording\'s file'
+            return False
+        now = time.monotonic()
+        end = conn.clock.end
+        conn.ring.origin = next((at for _chunk, at in pieces if at), MPEGTS_FIRST_TS_SECONDS)
+        for chunk, at in pieces:
+            conn.ring.append(chunk, now - max(0.0, end - at) if at else now, at=at)
+        read = sum(len(chunk) for chunk, _at in pieces)
+        thread = threading.Thread(target=_ride_loop, args=(conn, ride, fh, None), daemon=True,
+                                  name=f'relay-ride-{conn.id}')
+        with _lock:
+            started = _open_locked(conn)
+            if started:
+                ride.reading = True
+                ride.thread = conn.reader = thread
+                conn.launched_mono = conn.last_data_mono = now
+                conn.bytes_in = read
+                if read:
+                    conn.state = STATE_STREAMING
+                # Started before the lock goes, as _adopt() starts an ffmpeg's reader: a
+                # reader _finish() can read is one it can join.
+                thread.start()
+        if not started:
+            ride.error = 'the connection ended as it was starting'
+            return False
+    except OSError as exc:
+        ride.error = mask_creds_in_text(str(exc))
+        return False
+    finally:
+        if not started:
+            # Whatever stopped it: the reader's place among the recording's readers is given
+            # back here, since the connection's own end never knew it had one.
+            capture_readers.leave(ride.recording_id, ride.key)
+            if fh is not None:
+                fh.close()
+    log.info('Viewer %s: reading "%s" from recording %d\'s segment %d as it is written (%s of it '
+             'to start from); no provider connection is opened', conn.id, conn.channel_name,
+             ride.recording_id, ride.segment_number, fmt_bytes(read))
+    return True
+
+
+def _ride_loop(conn: RelaySession, ride: _Ride, fh, carry_on_from: Optional[float]) -> None:
+    """Read a recording's segment file into `conn`'s buffer as the recorder writes it, until
+    told to stop, or to its end once the recorder has left it (`ride.drain`). A plain read of
+    a file opened read-only: nothing here can make the capture wait.
+
+    `carry_on_from` is where the connection's timestamps stood when this segment took over
+    (None for the first file a connection reads): a segment starts its own timestamps again,
+    so each chunk has them moved to carry on, by the same rewrite a play joining late gets
+    (proc_utils.shift_timestamps())."""
+    shift = 0.0 if carry_on_from is None else None
+    held = b''
+    try:
+        while not ride.stop.is_set():
+            try:
+                chunk = fh.read(RIDE_READ)
+            except (OSError, ValueError) as exc:
+                ride.error = mask_creds_in_text(str(exc))
+                return
+            if not chunk:
+                if ride.drain.is_set():
+                    return
+                ride.stop.wait(RIDE_POLL_SECONDS)
+                continue
+            if shift == 0.0:
+                _take_chunk(conn, ride, chunk, time.monotonic())
+                continue
+            # Whole packets only from here: the rewrite needs them.
+            data = held + chunk
+            whole = len(data) - len(data) % TS_PACKET
+            data, held = data[:whole], data[whole:]
+            if shift is None:
+                first = first_timestamp(data)
+                if first is None and len(data) < _RIDE_PROBE_MAX:
+                    held = data + held
+                    continue
+                # A file with no timestamp to read goes out as it is, as a stream the relay
+                # cannot read always has.
+                shift = carry_on_from - first if first is not None else 0.0
+                if abs(shift) < 0.001:
+                    shift = 0.0
+            if data:
+                _take_chunk(conn, ride, shift_timestamps(data, shift) if shift else data,
+                            time.monotonic())
+    finally:
+        try:
+            fh.close()
+        except OSError:
+            pass    # nothing of the relay's depends on the close
+
+
+def _stop_ride_reader(ride: _Ride, drain: bool = False) -> None:
+    """Stop `ride`'s reader and wait for it: at once, or with `drain` once it has read the
+    file to its end, for a segment the recorder has finished writing."""
+    (ride.drain if drain else ride.stop).set()
+    thread = ride.thread
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=2.0)
+    ride.stop.set()
+    if ride.reading:
+        ride.reading = False
+        capture_readers.leave(ride.recording_id, ride.key)
+
+
+#: _recording_status()'s answer when the read failed: neither over nor capturing, asked again.
+REC_STATUS_UNREAD = 'unread'
+
+
+def _recording_status(app, recording_id: int) -> Optional[str]:
+    """A recording's status, or None when its row is gone or could not be read."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .database import Recording
+    try:
+        with app.app_context():
+            return db.session.query(Recording.status).filter(Recording.id == recording_id).scalar()
+    except SQLAlchemyError as exc:
+        log.warning('Recording %d: its status could not be read for the play reading its file; '
+                    'asked again in a moment: %s', recording_id, exc)
+        return REC_STATUS_UNREAD
+
+
+
+def _check_ride(conn: RelaySession, now: float) -> None:
+    """The reaper's turn for a connection that reads a recording (section 8.2). It runs none
+    of the live checks: the recorder judges that stream, and this only follows what the
+    recorder did. The recording started another segment: the reader goes with it. It moved to
+    another channel, or ended: the connection has lost its bytes and its plays go on by
+    themselves (_ride_lost, _ride_over). Its stream stalled: the reader is dropped until the
+    next segment, and a second stall within ten minutes ends every reader (capture_readers).
+    It is paused, retrying or between segments: the plays wait as long as a stalled channel is
+    waited for, then walk on. A branch here names every answer."""
+    from .database import (REC_STATUS_ABORTED, REC_STATUS_ANALYZING, REC_STATUS_COMPLETED,
+                           REC_STATUS_CONCATENATING, REC_STATUS_CONVERTING, REC_STATUS_FAILED,
+                           REC_STATUS_SCHEDULED, WINDOW_OPEN_STATUSES)
+    ride = conn.ride
+    if ride is None or not conn._started.is_set():
+        return
+    with _lock:
+        if not conn.live or conn._finishing or conn._closing:
+            return
+    recording_id, name = ride.recording_id, ride.name
+    said = capture_readers.verdict(recording_id, conn.id) if ride.reading else None
+    if said == capture_readers.ENDED:
+        _ride_lost(conn, REASON_RECORDING_FIRST,
+                   f'The stream of the recording "{name}" stalled twice within '
+                   f'{capture_readers.SECOND_STALL_SECONDS / 60:.0f} minutes while it was being watched.')
+        return
+    if said == capture_readers.DROPPED:
+        _stop_ride_reader(ride)
+        ride.dropped = True
+        ride.waiting_since = ride.waiting_since or now
+        log.warning('Viewer %s: the stream of recording %d stalled while "%s" was being played '
+                    'from its file, so the play stopped reading it until the recording\'s next '
+                    'segment', conn.id, recording_id, conn.channel_name)
+    elif said is not None:
+        raise ValueError(f'unknown give-way verdict {said!r}')
+    if ride.error:
+        _ride_lost(conn, REASON_RECORDING_QUIET,
+                   f'The file of the recording "{name}" could not be read: {ride.error}')
+        return
+    moved = capture_readers.moved_on(recording_id, ride.state, ride.segment_number)
+    if moved is None:
+        proc = ride.state.process
+        if proc is not None and proc.returncode is None and not ride.dropped:
+            ride.waiting_since = None
+        elif ride.waiting_since is None:
+            ride.waiting_since = now
+    else:
+        what, segment_number = moved
+        state = ride.state
+        if what == capture_readers.CAPTURE_STOPPED:
+            writing = capture_readers.writing(recording_id)
+            if writing is not None:
+                # The recorder has a new live state for it: read on from what that one writes.
+                state, segment_number = writing
+            else:
+                status = _recording_status(conn.app, recording_id)
+                if status in WINDOW_OPEN_STATUSES or status == REC_STATUS_UNREAD:
+                    # Still its window, with nothing being written: paused, retrying, between
+                    # two live states, or not known this turn. Its plays wait.
+                    if ride.waiting_since is None:
+                        ride.waiting_since = now
+                    segment_number = None
+                elif status is None or status in (
+                        REC_STATUS_CONCATENATING, REC_STATUS_ANALYZING, REC_STATUS_CONVERTING,
+                        REC_STATUS_COMPLETED, REC_STATUS_FAILED, REC_STATUS_ABORTED,
+                        # Put back on the schedule (a Retry): this capture is over all the same.
+                        REC_STATUS_SCHEDULED):
+                    # Its capture is over, or its row is gone.
+                    _ride_over(conn, ride)
+                    return
+                else:
+                    raise ValueError(f'unknown recording status {status!r}')
+        elif what != capture_readers.SEGMENT_CHANGED:
+            raise ValueError(f'unknown capture move {what!r}')
+        if segment_number is not None and _next_segment(conn, ride, state, segment_number, now):
+            return
+    waited = now - ride.waiting_since if ride.waiting_since is not None else 0.0
+    if waited > (ride.patience if ride.dropped else conn.stall_timeout):
+        _ride_lost(conn, REASON_RECORDING_QUIET,
+                   f'The recording "{name}" had not been receiving "{conn.channel_name}" for '
+                   f'{waited:.0f}s.')
+
+
+def _next_segment(conn: RelaySession, ride: _Ride, state, segment_number: int, now: float) -> bool:
+    """The recording is writing `segment_number` now: finish the file being read and read on
+    from the new one, its timestamps carried on. True when that is settled, either way: the
+    reader is on the new segment, or the connection ended because the recording is on another
+    channel now or takes no readers. False to ask again at the next turn (the new file is not
+    there yet), with the plays waiting meanwhile."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .database import RecordingSegment
+    _stop_ride_reader(ride, drain=not ride.dropped)
+    if ride.waiting_since is None:
+        ride.waiting_since = now
+    try:
+        with conn.app.app_context():
+            row = (db.session.query(RecordingSegment.file_path, RecordingSegment.channel_id)
+                   .filter(RecordingSegment.recording_id == ride.recording_id,
+                           RecordingSegment.segment_number == segment_number).first())
+    except SQLAlchemyError as exc:
+        log.warning('Viewer %s: could not read segment %d of recording %d to read on from it; '
+                    'asked again in a moment: %s', conn.id, segment_number, ride.recording_id, exc)
+        return False
+    if row is None:
+        return False
+    path, channel_id = row
+    if channel_id != conn.channel_id:
+        _ride_lost(conn, REASON_RECORDING_LEFT,
+                   f'The recording "{ride.name}" moved to another channel.')
+        return True
+    refused = capture_readers.join(ride.recording_id, conn.id, segment_number)
+    if refused:
+        if capture_readers.closed(ride.recording_id):
+            _ride_lost(conn, REASON_RECORDING_FIRST,
+                       f'The stream of the recording "{ride.name}" stalled twice within '
+                       f'{capture_readers.SECOND_STALL_SECONDS / 60:.0f} minutes while it was being watched.')
+            return True
+        return False        # this segment has stalled already: wait for the one after
+    try:
+        fh = open(path, 'rb', buffering=0)
+    except OSError:
+        capture_readers.leave(ride.recording_id, conn.id)
+        return False
+    new = _Ride(ride.recording_id, ride.name, state, segment_number, path, key=ride.key,
+                made_by_login_id=ride.made_by_login_id, patience=ride.patience, reading=True)
+    with _lock:
+        ok = _open_locked(conn) and conn.ride is ride
+        if ok:
+            carry_on_from = conn.clock.resume_at()
+            conn.ride = new
+            # Between the two files, so a play joining from here starts on the new one.
+            conn.ring.mark()
+            conn.clock.new_source(new)
+            conn.ring.origin = carry_on_from
+            new.thread = conn.reader = threading.Thread(
+                target=_ride_loop, args=(conn, new, fh, carry_on_from), daemon=True,
+                name=f'relay-ride-{conn.id}')
+            new.thread.start()
+    if not ok:
+        fh.close()
+        capture_readers.leave(ride.recording_id, conn.id)
+        return True
+    log.info('Viewer %s: recording %d started segment %d; "%s" is read on from it', conn.id,
+             ride.recording_id, segment_number, conn.channel_name)
+    return True
+
+
+def _ride_lost(conn: RelaySession, reason: str, detail: str) -> None:
+    """The recording no longer gives `conn` its channel: the connection ends and each play on
+    it goes where its own play would go, as when a channel dies (_connection_died), with a
+    reason that names the recording and scores nothing: the recorder has judged the stream.
+    A play that was watching its own login's recording, and would be one stream too many for
+    the login once it is a play of its own, ends here instead of moving (_end_riders_over)."""
+    if reason not in RIDE_ENDS:
+        raise ValueError(f'{reason!r} is not how a play leaves a recording it was reading')
+    ride = conn.ride
+    if ride is not None:
+        _end_riders_over(conn, ride, reason, detail)
+    _connection_died(conn, reason, detail)
+
+
+def _end_riders_over(conn: RelaySession, ride: _Ride, reason: str, detail: str) -> None:
+    """End the plays on `conn` that their login's stream limit has no room for once they stop
+    reading its recording. A play of the login that made the recording added nothing to the
+    login's streams while it read the file (section 7); as a play of its own, on another
+    channel or on a connection of its own, it is a stream, beside the recording for as long as
+    that is still in its window. The newest give way first, as when a recording starts
+    (_give_way_to_recordings). A count that cannot be read ends nobody."""
+    from sqlalchemy.exc import SQLAlchemyError
+    login_id = ride.made_by_login_id
+    if login_id is None or conn.app is None:
+        return
+    mine = sorted((p for p in plays_on(conn) if p.feed_login_id == login_id and not p.preview),
+                  key=lambda p: p.started_mono)
+    if not mine:
+        return
+    from . import db
+    from .database import OutputFeedLogin
+    try:
+        with conn.app.app_context():
+            recording = login_recordings(login_id)
+            most = (db.session.query(OutputFeedLogin.max_streams)
+                    .filter(OutputFeedLogin.id == login_id).scalar())
+    except SQLAlchemyError as exc:
+        log.warning('IPTV output: could not read login %d\'s streams as its recording %d stopped '
+                    'giving its plays their channel, so none is ended for the limit: %s', login_id,
+                    ride.recording_id, mask_creds_in_text(str(exc)))
+        return
+    most = max(1, int(most or 1))
+    own = {rec.id for rec in recording}
+    with _lock:
+        others = [s for s in _login_plays_locked(login_id)
+                  if s not in mine and not _rides_one_of(s, own)]
+    room = max(0, most - len(recording) - len(others))
+    for play in mine[room:]:
+        _finish(play, reason, detail=(
+            f'{detail} Its login plays {counted(most, "stream")} at a time'
+            + (', and its recording is one of them' if ride.recording_id in own else '')
+            + ', so this play ended.'))
+
+
+def _ride_over(conn: RelaySession, ride: _Ride) -> None:
+    """The recording `conn` was reading has finished. The connection carries on with an
+    ffmpeg of its own when a connection is free on the channel's account, the one the
+    recording just gave up included: the plays on it stay where they are and see a break like
+    any change of source. With none free, each walks on by itself (_ride_lost). On the reaper's
+    thread, which waits out SETTLE_SECONDS first where the account is at its limit, as a
+    failover does (_settle): the provider may still be counting the recording's connection.
+
+    Whatever goes wrong, the connection is not left live with nothing feeding it: its plays
+    would never be reaped (the guard every other way off a channel keeps)."""
+    from sqlalchemy.exc import SQLAlchemyError
+    from . import db
+    from .config import load_config
+    from .database import Channel
+    _stop_ride_reader(ride, drain=True)
+    capture_readers.recording_ended(ride.recording_id)
+    name, account_id = ride.name, conn.account_id
+    ended = f'The recording "{name}" finished'
+    # The recording is no stream of its login's any more, so each play that was watching it
+    # is one now: any the login has no room for end here.
+    _end_riders_over(conn, ride, REASON_RECORDING_ENDED, f'{ended}.')
+    plays = plays_on(conn)
+    if not plays:
+        # Nobody is on it. It closes here unless a play is on its way to it, which then gets
+        # the connection opened below.
+        with _lock:
+            closing = _claim_close_locked(conn)
+        if closing:
+            _close_connection(conn)
+    if not conn.live or conn._finishing or conn._closing:
+        return
+    allowed = None
+    for play in plays:
+        own = _carriers(play)
+        if own is not None:
+            allowed = own if allowed is None else allowed & own
+    why, member, opened, seated = 'no connection was free for a play of its own', None, False, False
+    try:
+        with conn.app.app_context():
+            cfg = load_config()
+            member = db.session.get(Channel, conn.channel_id)
+            if member is None:
+                why = 'the channel is gone'
+            elif connlim.try_acquire(account_id, 'viewer', conn.id, allowed):
+                seated = True
+                conn._left = (_login_pool(account_id), time.monotonic())
+                _settle(conn, member)
+                with _lock:
+                    if conn.ride is ride:
+                        conn.ride = None
+                        conn.label = f'the connection for "{member.name}"'
+                _launch(conn, member, cfg, first=False)
+                opened = True
+                _own_connection_now(conn, member, name)
+    except FeedRefused as exc:
+        why = f'its own connection could not start: {exc.message}'
+    except SQLAlchemyError as exc:
+        why = f'the channel could not be read: {mask_creds_in_text(str(exc))}'
+    except Exception:                                   # noqa: BLE001 - never a connection left unfed
+        log.exception('Viewer %s: giving "%s" a connection of its own after recording %d finished '
+                      'failed', conn.id, conn.channel_name, ride.recording_id)
+        why = 'ChannelBin hit an error of its own starting one. The log has it'
+    if opened:
+        return
+    if seated:
+        # Whatever stopped the start, the seat taken for it is given back.
+        connlim.release(account_id, 'viewer', conn.id)
+    with _lock:
+        if conn.ride is None and conn.live and not conn._finishing:
+            # Back as it was for its end: a reader that has stopped, and plays to move on.
+            conn.ride = ride
+    _ride_lost(conn, REASON_RECORDING_ENDED, f'{ended}, and {why}.')
+
+
+def _own_connection_now(conn: RelaySession, member, recording_name: str) -> None:
+    """`conn` has just gone from a recording's file to an ffmpeg of its own: each play on it
+    closes the stretch it rode and opens one on the connection, which is time on the account
+    from here, and says so once."""
+    now = time.monotonic()
+    legs = []
+    with _lock:
+        source = conn._leg
+        for session in conn.ring.viewers():
+            if session.conn is not conn or not session.live or session._finishing:
+                continue
+            _claim_stretch_end(session, REASON_RECORDING_ENDED)
+            _close_phase_locked(session)
+            session.carrier_account_id = conn.carrier_account_id
+            session.login_id, session.host_login_id = conn.login_id, conn.host_login_id
+            session.pace_realtime = conn.pace_realtime
+            leg = PlayStretch(member.id, member.name, member.account_id,
+                              host=source.host if source is not None else '',
+                              login_id=conn.login_id, carrier_account_id=conn.carrier_account_id,
+                              event_id=session.event_id)
+            leg.started_at, leg.started_mono = datetime.utcnow(), now
+            session._phase = (conn, member.account_id, now)
+            if not conn._aboard:
+                conn._counted_to = now
+            conn._aboard[session.id] = (session, now)
+            session._leg = leg
+            session.stretches.append(leg)
+            legs.append((session, leg))
+    sentence = (f'The recording "{recording_name}" finished, so "{member.name}" carried on with a '
+                f'connection of its own.')
+    for session, leg in legs:
+        _note_once(session, sentence)
+        _describe_leg(leg)
+    log.info('Viewer %s: recording "%s" finished; "%s" carries on with a connection of its own '
+             'for the %s on it', conn.id, recording_name, member.name, counted(len(legs), 'play'))
 
 
 def _take_seat(session: RelaySession, member, first: bool, deadline: float = 0.0) -> bool:
@@ -5795,7 +6578,12 @@ def _close_phase_locked(session: RelaySession, proc: Optional[subprocess.Popen] 
     seconds = counted = max(0.0, now - started)
     if isinstance(source, RelaySession):
         counted = _count_time_locked(session, source, now)
-    session.account_seconds[account_id] = session.account_seconds.get(account_id, 0.0) + counted
+    if account_id is None:
+        # A play reading a recording's file: the recording holds that connection, so the
+        # time is watched and none of it counts on the account.
+        counted = 0.0
+    else:
+        session.account_seconds[account_id] = session.account_seconds.get(account_id, 0.0) + counted
     leg, session._leg = session._leg, None
     if leg is not None:
         leg.ended_at = datetime.utcnow()
@@ -5921,40 +6709,7 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
                 return
             if not chunk:
                 return
-            now = time.monotonic()
-            # The clock first, so the chunk carries the timestamp it brought the stream to and
-            # the hold is decided before a response can take it.
-            if session._discard_proc is proc:
-                continue    # the tail of a source the clip verdict left: drained, never queued
-            session.clock.feed(chunk, proc)
-            if session._opening_proc is proc:
-                if not _append_judged(session, proc, chunk, now):
-                    continue
-            else:
-                session.ring.append(chunk, now, at=session.clock.end)
-            sample = session.sample
-            if sample is not None:
-                _sample_take(session, sample, chunk, now)
-            fan = session.fan
-            on_it = fan.viewers() if fan is not None else ()
-            for viewer in on_it:
-                # As the connection's ffmpeg sent it: a play that joined in the middle of its
-                # response is sent these bytes with its timestamps moved (stream()).
-                sample = viewer.sample
-                if sample is not None:
-                    _sample_take(viewer, sample, chunk, now)
-            with _lock:
-                session.last_data_mono = now
-                if session.proc is proc:
-                    session.bytes_in += len(chunk)
-                if session.state == STATE_STARTING and session.live:
-                    session.state = STATE_STREAMING
-                for viewer in on_it:
-                    if viewer.conn is session:
-                        viewer.last_data_mono = now
-                        viewer.bytes_in += len(chunk)
-                        if viewer.state == STATE_STARTING and viewer.live:
-                            viewer.state = STATE_STREAMING
+            _take_chunk(session, proc, chunk, time.monotonic())
     finally:
         # The pipe's end is the ffmpeg's end: killed at a swap or a stop, or the feed ran out.
         with _lock:
@@ -5963,6 +6718,47 @@ def _read_loop(session: RelaySession, proc: subprocess.Popen) -> None:
             out.close()
         except OSError:
             pass   # the pipe is already gone with the process
+
+
+def _take_chunk(session: RelaySession, source, chunk: bytes, now: float) -> None:
+    """Queue one chunk `source` sent for `session`, and count it: the one body for a reader of
+    an ffmpeg's stdout (_read_loop) and a reader of a recording's file (_ride_loop). `source`
+    is the ffmpeg, or the _Ride the file reader belongs to."""
+    # The clock first, so the chunk carries the timestamp it brought the stream to and the
+    # hold is decided before a response can take it.
+    if session._discard_proc is source:
+        return      # the tail of a source the clip verdict left: drained, never queued
+    if isinstance(source, _Ride) and (session.ride is not source or source.stop.is_set()):
+        return      # a file reader that outlived its segment or its connection: nothing more of it
+    session.clock.feed(chunk, source)
+    if session._opening_proc is source:
+        if not _append_judged(session, source, chunk, now):
+            return
+    else:
+        session.ring.append(chunk, now, at=session.clock.end)
+    sample = session.sample
+    if sample is not None:
+        _sample_take(session, sample, chunk, now)
+    fan = session.fan
+    on_it = fan.viewers() if fan is not None else ()
+    for viewer in on_it:
+        # As the connection's source sent it: a play that joined in the middle of its
+        # response is sent these bytes with its timestamps moved (stream()).
+        sample = viewer.sample
+        if sample is not None:
+            _sample_take(viewer, sample, chunk, now)
+    with _lock:
+        session.last_data_mono = now
+        if session.proc is source or session.ride is source:
+            session.bytes_in += len(chunk)
+        if session.state == STATE_STARTING and session.live:
+            session.state = STATE_STREAMING
+        for viewer in on_it:
+            if viewer.conn is session:
+                viewer.last_data_mono = now
+                viewer.bytes_in += len(chunk)
+                if viewer.state == STATE_STARTING and viewer.live:
+                    viewer.state = STATE_STREAMING
 
 
 #: How long after a channel's first byte its arrival is judged (_judge_opening). The clip is
@@ -6434,6 +7230,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '', own_recording:
             elif reason == REASON_PREEMPTED:
                 session.own_recording = _own_recording_of(session.feed_login_id)
         proc, reader = session.proc, session.reader
+        ride = session.ride
         # On a waiting screen or a card: no seat to free for anyone, and time on it to close.
         on_screen = session.state in (STATE_WAITING, STATE_CARD)
         left = asked = None
@@ -6465,6 +7262,13 @@ def _finish(session: RelaySession, reason: str, detail: str = '', own_recording:
                 # and the wait for one is time the next channel cannot start in at the
                 # viewer cap (measured 0.52 s graceful, 0.01 s killed - dev/changelog/1527).
                 terminate_or_kill(proc, hard=True)
+            if ride is not None:
+                # A connection reading a recording's file: its reader is told to stop, and it
+                # is no longer one of the recording's readers. The recording is not touched.
+                ride.stop.set()
+                if ride.reading:
+                    ride.reading = False
+                    capture_readers.leave(ride.recording_id, ride.key)
             # The reader ends on the pipe's EOF, which the kill produces; joined before the
             # ring is cleared so ffmpeg's drained tail cannot land in a cleared ring.
             if reader is not None and reader is not threading.current_thread():
@@ -7248,7 +8052,7 @@ def _stretch_row(play_id: int, position: int, leg: dict):
         ended_at=when(leg.get('ended_at')) or started, seconds=int(leg.get('seconds') or 0),
         account_seconds=leg.get('account_seconds'), left_reason=leg.get('left_reason'), program=leg.get('program'),
         program_start=when(leg.get('program_start')), program_stop=when(leg.get('program_stop')),
-        event_id=leg.get('event_id'),
+        event_id=leg.get('event_id'), rode_recording_id=leg.get('rode_recording_id'),
         skipped=json.dumps(leg['skipped']) if leg.get('skipped') else None)
 
 
@@ -7374,6 +8178,9 @@ def preempt_for_account(app, account_id: int, recording_id: int, movers: Optiona
         lost = [s for s in _all_live_locked()
                 if not s._moving and s.account_id == account_id and s.id not in seated
                 and s.conn is None and s._joining is None
+                # Nor has a connection that reads a recording's file: the recording holds
+                # that seat, and its plays are not this recording's to cut.
+                and s.ride is None
                 and not (s._failing_over and not s.on_channel and not s._handed_seat)]
         conns = [s for s in lost if s.fan is not None]
         matched = [s for s in lost if s.fan is None]
@@ -7672,6 +8479,11 @@ def _check(session: RelaySession) -> None:
         # Nobody stays on a connection that has ended (_finish takes its plays with it).
         _finish(session, conn.reason or REASON_LAUNCH_FAILED, detail=conn.detail)
         return
+    if session.ride is not None:
+        # A connection reading a recording's file has no ffmpeg to judge and runs no live
+        # checks: the recorder's verdict on that stream acts (section 8.2).
+        _check_ride(session, now)
+        return
     if (proc is None and conn is None) or failing_over:
         # No process to judge: the session is inside its launch window (start_session()
         # registers it before _launch() adopts the ffmpeg, so a reaper another viewer keeps
@@ -7906,7 +8718,9 @@ CREDITED_ENDS = (REASON_CLIENT_GONE, REASON_CLIENT_TOO_SLOW, REASON_IDLE, REASON
 #: the buffer, which cut the stream and is a cousin of the too-fast verdict.
 UNCREDITED_ENDS = (REASON_BUFFER_TOO_SMALL, *MOVED_BY_PERSON, REASON_SHUTDOWN, REASON_LAUNCH_FAILED, REASON_FAILED_OVER,
                    REASON_NO_MEMBER, REASON_SCREEN_FAILED, REASON_SCREEN_GONE, REASON_WINDOW_OPENED,
-                   REASON_PICTURE_FAILED, REASON_CARD_FAILED)
+                   REASON_PICTURE_FAILED, REASON_CARD_FAILED,
+                   # A rider's connection was a recording's: the recorder credits and scores it.
+                   *RIDE_ENDS)
 #: How long a play must stay on a channel for the stretch to raise its score: a flip through the
 #: channels earns nothing. Prod's first 113 plays had a median of 37 s and 89 under this
 #: (dev/changelog/1841).
@@ -8709,6 +9523,14 @@ def _died_phrase(reason: str) -> str:
         return 'was left by hand, from the TV'
     if reason == REASON_MOVED_ALONG:
         return 'was left by hand'
+    if reason == REASON_RECORDING_ENDED:
+        return 'was playing from a recording that finished'
+    if reason == REASON_RECORDING_LEFT:
+        return 'was playing from a recording that moved to another channel'
+    if reason == REASON_RECORDING_FIRST:
+        return 'was playing from a recording whose stream stalled twice'
+    if reason == REASON_RECORDING_QUIET:
+        return 'was playing from a recording that stopped receiving it'
     raise ValueError(f'No words for why a play left a channel: "{reason}"')
 
 

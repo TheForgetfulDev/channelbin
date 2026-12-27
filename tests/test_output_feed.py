@@ -5183,5 +5183,588 @@ class SharedConnectionTests(_Relay):
         self.assertTrue(_wait(lambda: feed.play_readings(second)['bytes_in'] > 0, 5))
 
 
+class _Riding(_Relay):
+    """A recording that is capturing, for a play to read: a real ffmpeg writing its segment
+    file, its seat held, its live state and segment row as the recorder leaves them."""
+
+    def setUp(self):
+        super().setUp()
+        from app import capture_readers
+        self.readers = capture_readers
+        self.addCleanup(capture_readers.reset_for_tests)
+        settle = mock.patch.object(feed, 'SETTLE_SECONDS', 0.0)
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    def _channel(self, name='Recorded', clip='a.ts', account=None):
+        ch = self._clip_channel(name, clip=clip, account=account)
+        ch.in_guide = True
+        db.session.commit()
+        return ch
+
+    def _write_segment(self, rec, ch, segment, clip='a.ts', channel=None):
+        """A real ffmpeg copying the clip into the recording's segment file at real time, the
+        first seconds at once, with the segment's row: what the recorder's launch leaves."""
+        from app.database import RecordingSegment
+        path = os.path.join(self.t._tmpdir, f'rec{rec.id}_seg{segment:03d}.ts')
+        proc = subprocess.Popen(
+            ['ffmpeg', '-v', 'error', '-y', '-readrate', '1', '-readrate_initial_burst', '8',
+             '-stream_loop', '-1', '-i', os.path.join(self.clips, clip), '-c', 'copy',
+             '-flush_packets', '1', '-f', 'mpegts', path], stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+        db.session.add(RecordingSegment(
+            recording_id=rec.id, channel_id=(channel or ch).id, segment_number=segment,
+            file_path=path, started_at=datetime.utcnow(), stall_count=0,
+            carrier_account_id=(channel or ch).account_id))
+        db.session.commit()
+        self.assertTrue(_wait(lambda: os.path.exists(path) and os.path.getsize(path) > 100_000, 15))
+        return proc, path
+
+    def _recording(self, ch, name='The game', **fields):
+        """A recording of `ch` that is capturing: its seat taken, its live state registered and
+        its first segment being written. (the recording, its live state, the capture's ffmpeg,
+        the segment file's path)."""
+        from app import recorder
+        rec = make_recording(status='IN_PROGRESS', name=name, channel_id=ch.id, **fields)
+        db.session.commit()
+        self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', rec.id))
+        self.addCleanup(connlim.release, ch.account_id, 'recording', rec.id)
+        proc, path = self._write_segment(rec, ch, 1)
+        state = recorder.RecordingState()
+        state.process, state.current_segment_num = proc, 1
+        recorder._active[rec.id] = state
+        return rec, state, proc, path
+
+    def _next_segment(self, rec, state, ch, segment, channel=None):
+        """The recorder closes the segment it was writing and starts `segment`."""
+        from app.database import RecordingSegment
+        old = state.process
+        old.kill()
+        old.wait()
+        RecordingSegment.query.filter_by(recording_id=rec.id, ended_at=None).update(
+            {'ended_at': datetime.utcnow()})
+        db.session.commit()
+        proc, path = self._write_segment(rec, ch, segment, channel=channel)
+        state.process = proc
+        state.current_segment_num = segment
+        return proc, path
+
+    def _finish_recording(self, rec, state, ch):
+        from app import recorder
+        state.process.kill()
+        state.process.wait()
+        recorder._active.pop(rec.id, None)
+        rec.status = 'COMPLETED'
+        db.session.commit()
+        connlim.release(ch.account_id, 'recording', rec.id)
+
+    def _viewer_seats(self, account):
+        return [h for h in connlim._holders.get(account.id, []) if h[0] == 'viewer']
+
+    def _growing(self, path, seconds=1.5):
+        before = os.path.getsize(path)
+        time.sleep(seconds)
+        return os.path.getsize(path) - before
+
+
+class RideRecordingTests(_Riding):
+    """dev/docs/DESIGN-shared-connection.md 7, 8: a play of a channel a recording is capturing
+    reads the recording's segment file as it is written, on no connection of its own, and
+    nothing it does reaches the capture. The account allows one connection and the recording
+    holds it, so a play that gets a picture here got it from the file."""
+
+    def test_a_play_of_a_channel_being_recorded_reads_the_recordings_file(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        rec_id = rec.id
+        resp = self._play(feed.feed_id_of(ch))
+        self.assertTrue(b''.join(self._read(resp, 3)))
+        play = self._session()
+        conn = receiver(play)
+        self.assertIsNot(conn, play)
+        self.assertIsNotNone(conn.ride)
+        self.assertEqual((conn.ride.recording_id, conn.ride.segment_number), (rec.id, 1))
+        self.assertIsNone(conn.proc, 'no ffmpeg: the bytes are the recording\'s')
+        self.assertEqual(self._viewer_seats(self.account), [], 'a rider holds no seat')
+        self.assertEqual(self.readers.readers(rec.id), [conn.id])
+        self.assertIn(f'from the recording "{rec.name}"', feed.play_notes(play))
+        self.assertEqual(play.stretches[-1].rode_recording_id, rec.id)
+        self.assertEqual(feed.receiving([ch.id]), frozenset({ch.id}))
+        feed.play_readings(play)
+        resp.close()
+        self.assertTrue(_wait(lambda: not play.live and not conn.live, 5))
+        self.assertEqual(play.reason, feed.REASON_CLIENT_GONE)
+        self.assertEqual(self.readers.readers(rec.id), [], 'still listed as reading the recording')
+        self.assertFalse(conn.ride.thread.is_alive())
+        self.assertIsNone(proc.poll(), 'the capture was touched')
+        self.assertEqual(play.account_seconds, {}, 'time on the account is the recording\'s')
+        feed.flush_play_log()
+        from app.database import OutputFeedPlayStretch
+        db.session.remove()
+        self.assertEqual([s.rode_recording_id for s in OutputFeedPlayStretch.query.all()], [rec_id])
+
+    def test_the_same_tune_in_is_refused_once_nothing_is_capturing_it(self):
+        """The control for every test here: with the recording's state gone and its seat still
+        held, the account has nothing for a play."""
+        from app import recorder
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        recorder._active.pop(rec.id)
+        self._play(feed.feed_id_of(ch), expect=409)
+        self.assertEqual(feed.receiving([ch.id]), frozenset())
+
+    def test_a_paused_recording_is_not_joined_by_a_new_tune_in(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        rec.status = 'PAUSED'
+        db.session.commit()
+        self._play(feed.feed_id_of(ch), expect=409)
+
+    def test_two_plays_ride_one_reader(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        first = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                                environ_base={'REMOTE_ADDR': '10.0.0.5'})
+        second = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                                 environ_base={'REMOTE_ADDR': '10.0.0.6'})
+        self.open += [first, second]
+        self.assertEqual((first.status_code, second.status_code), (200, 200))
+        self._read(first, 1), self._read(second, 1)
+        a, b = sorted(feed.live_sessions(), key=lambda s: s.started_mono)
+        self.assertIs(receiver(a), receiver(b))
+        self.assertEqual(self.readers.readers(rec.id), [receiver(a).id], 'one reader of the file')
+        first.close()
+        self.assertTrue(_wait(lambda: not a.live, 5))
+        self.assertTrue(b.live and receiver(b).live)
+        self.assertTrue(self._read(second, 1))
+
+    def test_the_reader_goes_with_the_recording_to_its_next_segment(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 2)
+        play = self._session()
+        conn = receiver(play)
+        first_ride = conn.ride
+        self.assertTrue(_wait(lambda: conn.clock.end > 9.0, 10))
+        before = conn.clock.end
+        self._next_segment(rec, state, ch, 2)
+        self.assertTrue(_wait(lambda: conn.ride is not first_ride and conn.ride.segment_number == 2, 5))
+        self.assertFalse(first_ride.thread.is_alive())
+        self.assertEqual(self.readers.readers(rec.id), [conn.id])
+        # The new file starts its own timestamps again at 1.4 s; the connection's carry on
+        # from where the first file's stood, so every play on it is sent one timeline.
+        self.assertTrue(_wait(lambda: conn.clock.source_seconds() is not None, 10))
+        starts = conn.clock._first
+        self.assertGreaterEqual(starts, before, 'the next segment went out on its own timestamps')
+        self.assertLess(starts, conn.clock._base + 2.0)
+        self.assertTrue(_wait(lambda: conn.clock.end > starts + 1.0, 10), (starts, conn.clock.end))
+        self.assertTrue(play.live)
+        self.assertTrue(self._read(resp, 2))
+        self.assertEqual(len(play.stretches), 1, 'the same channel, the same stretch')
+
+    def test_a_recording_that_moves_to_another_channel_ends_the_ride(self):
+        ch = self._channel()
+        other = self._channel('Elsewhere', clip='b.ts', account=make_account('Other', max_connections=1))
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        rec.channel_id = other.id
+        db.session.commit()
+        self._next_segment(rec, state, ch, 2, channel=other)
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_LEFT)
+        self.assertFalse(conn.live)
+        self.assertEqual(self.readers.readers(rec.id), [])
+        self.assertIsNone(state.process.poll())
+
+    def test_the_first_stall_drops_the_reader_and_the_second_ends_every_rider(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        first_ride = conn.ride
+        self.readers.recorder_stalled(rec.id, 1)
+        self.assertTrue(_wait(lambda: first_ride.dropped, 5))
+        self.assertFalse(first_ride.thread.is_alive(), 'still reading the stalled segment')
+        self.assertEqual(self.readers.readers(rec.id), [])
+        self.assertTrue(play.live, 'the first stall ends nobody')
+        self.assertEqual(feed.receiving([ch.id]), frozenset({ch.id}),
+                         'its own connection is still what receives the channel')
+        self._next_segment(rec, state, ch, 2)
+        self.assertTrue(_wait(lambda: conn.ride.segment_number == 2 and conn.ride.reading, 5))
+        self.assertTrue(self._read(resp, 1))
+        self.readers.recorder_stalled(rec.id, 2)
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_FIRST)
+        self.assertEqual(play.reason_text(), self.readers.ENDED_TEXT)
+        self.assertIsNone(state.process.poll())
+        self.assertEqual(feed.receiving([ch.id]), frozenset(), 'closed to readers until it ends')
+        self._play(feed.feed_id_of(ch), expect=409)
+
+    def test_riders_of_a_recording_that_stopped_receiving_wait_then_walk_on(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        conn.stall_timeout = 1.0
+        proc.kill()
+        proc.wait()
+        time.sleep(0.5)
+        self.assertTrue(play.live, 'it waits as a stalled channel is waited for')
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_QUIET)
+        self.assertIn(rec.name, play.detail)
+
+    def test_a_recording_that_finishes_leaves_its_riders_on_a_connection_of_their_own(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        self._finish_recording(rec, state, ch)
+        self.assertTrue(_wait(lambda: conn.ride is None and conn.proc is not None, 10), play.reason)
+        self.assertTrue(play.live)
+        self.assertIs(receiver(play), conn, 'the same connection, on an ffmpeg of its own now')
+        self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
+        self.assertEqual([leg.rode_recording_id for leg in play.stretches], [rec.id, None])
+        self.assertEqual(play.stretches[0].left_reason, feed.REASON_RECORDING_ENDED)
+        self.assertIn('carried on with a connection of its own', feed.play_notes(play))
+        self.assertTrue(self._read(resp, 2))
+        resp.close()
+        self.assertTrue(_wait(lambda: not conn.live, 5))
+        self.assertEqual(self._viewer_seats(self.account), [])
+        self.assertEqual(list(play.account_seconds), [self.account.id])
+
+    def test_a_recording_that_finishes_with_no_connection_free_ends_its_riders(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        # Another recording takes the connection the moment this one gives it up.
+        connlim.release(ch.account_id, 'recording', rec.id)
+        self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', 987654))
+        self.addCleanup(connlim.release, ch.account_id, 'recording', 987654)
+        self._finish_recording(rec, state, ch)
+        self.assertTrue(_wait(lambda: not play.live, 10))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_ENDED)
+        self.assertEqual(self._viewer_seats(self.account), [])
+
+    def test_another_recording_on_the_account_does_not_cut_a_rider(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        self.assertFalse(feed.preempt_for_account(self.t.app, self.account.id, 987654))
+        time.sleep(0.4)
+        self.assertTrue(play.live and receiver(play).live)
+        self.assertFalse(play.preempted)
+
+    def test_a_move_by_a_rider_moves_the_play_and_never_the_recording(self):
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        rec, state, proc, path = self._recording(a)
+        rec_id, a_id, b_id = rec.id, a.id, b.id
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        self.assertEqual(play.channel_id, a_id, 'a channel being recorded is free to join')
+        self.assertIsNotNone(conn.ride)
+        result = feed.move_by_hand(play.id)
+        self.assertEqual(result.outcome, feed.MOVE_MOVED)
+        self.assertEqual(play.channel_id, b_id)
+        self.assertTrue(_wait(lambda: not conn.live, 5))
+        self.assertIsNone(proc.poll(), 'the move reached the capture')
+        self.assertIs(state.process, proc)
+        self.assertEqual(state.current_segment_num, 1)
+        db.session.remove()
+        self.assertEqual(db.session.get(type(rec), rec_id).channel_id, a_id)
+        self.assertEqual(self.readers.readers(rec_id), [])
+        self.assertGreater(self._growing(path), 0)
+
+    def test_a_login_watching_its_own_recordings_channel_adds_no_stream(self):
+        """Section 7: at a limit of one stream the login's stream is its recording, and tuning
+        in to the channel it records is watching it. Another channel is still over the limit."""
+        self.login.max_streams = 1
+        db.session.commit()
+        ch = self._channel()
+        other = self._channel('Another', clip='b.ts', account=make_account('Other', max_connections=1))
+        rec, state, proc, path = self._recording(ch, made_by_login_id=self.login.id)
+        self._play(feed.feed_id_of(other), expect=503)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        self.assertIsNotNone(receiver(play).ride)
+        self._play(feed.feed_id_of(other), expect=503)
+        self.assertTrue(play.live)
+
+    def test_a_ride_runs_none_of_the_live_checks(self):
+        """Section 8.2: the recorder's verdict acts. A ride's turn in the reaper never asks a
+        delivery check, and a file that stands still while the recorder is still on it is the
+        recorder's to judge."""
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        conn.stall_timeout = 0.3
+        turns, real = [], feed._check_ride
+
+        def turn(session, now):
+            turns.append(session)
+            return real(session, now)
+        with mock.patch.object(feed, '_live_verdict', side_effect=AssertionError('judged')), \
+                mock.patch.object(feed, '_member_died', side_effect=AssertionError('judged')), \
+                mock.patch.object(feed, '_check_ride', side_effect=turn):
+            os.kill(proc.pid, 19)       # SIGSTOP: the file stands still, its ffmpeg not exited
+            try:
+                time.sleep(1.2)
+            finally:
+                os.kill(proc.pid, 18)
+        self.assertTrue(play.live and conn.live)
+        self.assertTrue(turns and all(session is conn for session in turns),
+                        'the reaper\'s turn for the connection is the ride\'s own, and only its')
+
+
+class RideEdgesTests(_Riding):
+    """What the fresh-context review of dev/changelog/2394 found untested: the login's stream
+    limit once a play stops reading its own login's recording, a connection of its own that
+    cannot start, the opener's place, a file that will not read, and the wait after a drop."""
+
+    def _own_group(self):
+        """A login that plays one stream at a time, recording the better channel of a group
+        from its TV, with the group's other channel on an account that has a connection."""
+        self.login.max_streams = 1
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        return a, b, group
+
+    def test_a_play_that_was_watching_its_logins_recording_does_not_become_a_second_stream(self):
+        a, b, group = self._own_group()
+        rec, state, proc, path = self._recording(a, made_by_login_id=self.login.id)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        self.assertEqual(conn.ride.made_by_login_id, self.login.id)
+        conn.ride.error = 'Input/output error'
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_QUIET)
+        self.assertEqual(play.failovers, [], 'it moved to another channel beside its recording')
+        self.assertIn('plays 1 stream at a time, and its recording is one of them', play.detail)
+
+    def test_another_logins_rider_of_the_same_recording_moves_on_as_any_play_does(self):
+        a, b, group = self._own_group()
+        b_id = b.id
+        rec, state, proc, path = self._recording(a)          # nobody's: made on the website
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        receiver(play).ride.error = 'Input/output error'
+        self.assertTrue(_wait(lambda: play.failovers, 5), play.to_dict())
+        self.assertTrue(play.live)
+        self.assertEqual(play.channel_id, b_id)
+        self.assertEqual(play.failovers[0][2], feed.REASON_RECORDING_QUIET)
+
+    def test_two_tvs_watching_their_logins_recording_fit_the_limit_again_when_it_ends(self):
+        self.login.max_streams = 1
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch, made_by_login_id=self.login.id)
+        first = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                                environ_base={'REMOTE_ADDR': '10.0.0.5'})
+        second = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                                 environ_base={'REMOTE_ADDR': '10.0.0.6'})
+        self.open += [first, second]
+        self.assertEqual((first.status_code, second.status_code), (200, 200),
+                         'watching the recording adds no stream, from either TV')
+        self._read(first, 1), self._read(second, 1)
+        older, newer = sorted(feed.live_sessions(), key=lambda s: s.started_mono)
+        conn = receiver(older)
+        self._finish_recording(rec, state, ch)
+        self.assertTrue(_wait(lambda: not newer.live, 10))
+        self.assertEqual(newer.reason, feed.REASON_RECORDING_ENDED)
+        self.assertIn('plays 1 stream at a time', newer.detail)
+        self.assertTrue(_wait(lambda: conn.ride is None and conn.proc is not None, 10))
+        self.assertTrue(older.live, 'the one the limit has room for carries on')
+
+    def test_a_tune_in_let_in_as_watching_that_took_a_connection_is_refused_after_all(self):
+        """The file cannot be read, and the account has a second connection: without the look
+        after the start the login would hold its recording and a live play at a limit of one."""
+        self.login.max_streams = 1
+        self.account.max_connections = 2
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch, made_by_login_id=self.login.id)
+        with mock.patch.object(feed, '_start_ride', return_value=False) as start:
+            resp = self._play(feed.feed_id_of(ch), expect=503)
+        self.assertEqual(start.call_count, 1, 'the same file was opened again for the same play')
+        self.assertIn('counts as one of its streams', resp.get_json()['error'] if resp.is_json
+                      else resp.get_data(as_text=True))
+        self.assertEqual(feed.live_sessions(), [])
+        self.assertTrue(_wait(lambda: self._viewer_seats(self.account) == [], 5))
+        self.assertEqual(self.readers.readers(rec.id), [])
+
+    def test_a_file_that_cannot_be_read_leaves_no_reader_and_the_play_asks_for_a_connection(self):
+        from app.database import RecordingSegment
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        RecordingSegment.query.filter_by(recording_id=rec.id).update(
+            {'file_path': os.path.join(self.t._tmpdir, 'not-there.ts')})
+        db.session.commit()
+        with self.assertLogs('app.output_feed', level='WARNING') as logged:
+            self._play(feed.feed_id_of(ch), expect=409)      # the recording holds the one connection
+        said = [line for line in logged.output if 'could not be read' in line]
+        self.assertEqual(len(said), 1, 'said once, however long the tune-in waited for a seat')
+        self.assertEqual(self.readers.readers(rec.id), [], 'a reader nobody will ever take off')
+        self.assertEqual(feed.receiving([ch.id]), frozenset({ch.id}))
+        self.assertEqual(len(feed._connections), 0)
+        # A play that keeps asking for the channel (a tune-in waiting out a channel change for
+        # a seat asks every few milliseconds) does not open the same file again.
+        asking = feed.RelaySession(id='asking', feed_id=feed.feed_id_of(ch), label='x', client='',
+                                   group_id=None, channel_id=ch.id, channel_name=ch.name,
+                                   account_id=ch.account_id, ring=feed.Ring(1 << 20, 0.0),
+                                   app=self.t.app)
+        with mock.patch.object(feed, '_start_ride', return_value=False) as start:
+            self.assertIsNone(feed._open_ride(asking, ch, None))
+            self.assertIsNone(feed._open_ride(asking, ch, None))
+        self.assertEqual(start.call_count, 1)
+
+    def test_the_play_that_opens_a_ride_holds_a_place_on_it_while_it_starts(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        seen, real = [], feed._start_ride
+
+        def start(conn):
+            seen.append((set(conn._pending), feed._claim_close_locked(conn)))
+            return real(conn)
+        with mock.patch.object(feed, '_start_ride', side_effect=start):
+            resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        (pending, closable), = seen
+        self.assertEqual(pending, {play.id})
+        self.assertFalse(closable, 'another play leaving could have closed it under its start')
+        self.assertEqual(receiver(play)._pending, set())
+
+    def test_a_play_that_may_not_come_from_the_recordings_account_does_not_read_its_file(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        outsider = feed.RelaySession(id='outsider', feed_id=feed.feed_id_of(ch), label='x', client='',
+                                     group_id=None, channel_id=ch.id, channel_name=ch.name,
+                                     account_id=ch.account_id, ring=feed.Ring(1 << 20, 0.0),
+                                     app=self.t.app)
+        self.assertIsNone(feed._open_ride(outsider, ch, frozenset({self.account.id + 99})))
+        self.assertEqual(self.readers.readers(rec.id), [])
+        self.assertEqual(len(feed._connections), 0)
+
+    def test_a_connection_of_its_own_that_cannot_start_ends_the_plays_and_holds_nothing(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        with mock.patch.object(feed, 'build_relay_cmd', side_effect=RuntimeError('boom')), \
+                self.assertLogs('app.output_feed', level='ERROR'):
+            self._finish_recording(rec, state, ch)
+            self.assertTrue(_wait(lambda: not play.live, 10), 'left live with nothing feeding it')
+        self.assertEqual(play.reason, feed.REASON_RECORDING_ENDED)
+        self.assertFalse(conn.live)
+        self.assertEqual(self._viewer_seats(self.account), [], 'the seat taken for it was kept')
+
+    def test_after_a_drop_the_plays_wait_out_the_recorders_restart_delay_too(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        conn = receiver(play)
+        ride = conn.ride
+        self.assertEqual(ride.patience, conn.stall_timeout + 30, 'the restart delay on top of the stall timeout')
+        conn.stall_timeout = 0.3
+        self.readers.recorder_stalled(rec.id, 1)
+        self.assertTrue(_wait(lambda: ride.dropped, 5))
+        time.sleep(1.0)
+        self.assertTrue(play.live, 'given only the stall timeout, it walked on before the restart')
+        ride.patience = 0.5
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_QUIET)
+
+
+class RideLeavesTheCaptureAloneTests(_Riding):
+    """Product principle 2 for a rider: whatever the play reading the file does, the capture
+    writes on at its pace, its process and its segment untouched. The capture here is an
+    ffmpeg writing a file, held to the clip's own rate over two seconds after the rider has
+    misbehaved; the real recorder and its watchdog with a rider on them are the capture
+    tier's (tests/capture/scenario_ride_recording.py), judged by the simulator's answer key."""
+
+    def _ridden(self):
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        resp = self._play(feed.feed_id_of(ch))
+        self._read(resp, 1)
+        play = self._session()
+        return rec, state, proc, path, resp, play
+
+    def _assert_untouched(self, state, proc, path):
+        # The clip's own rate: what a capture nobody reads writes in the same two seconds.
+        clip = os.path.join(self.clips, 'a.ts')
+        pace = os.path.getsize(clip) / 40.0
+        grew = self._growing(path, 2.0)
+        self.assertGreater(grew, pace * 2.0 * 0.6, 'the capture fell behind its pace')
+        self.assertLess(grew, pace * 2.0 * 1.6)
+        self.assertIsNone(proc.poll())
+        self.assertIs(state.process, proc)
+        self.assertEqual(state.current_segment_num, 1)
+        self.assertFalse(state.stop_event.is_set())
+
+    def test_a_rider_that_stops_reading_ends_alone(self):
+        rec, state, proc, path, resp, play = self._ridden()
+        play.idle_timeout = 0.5         # it reads nothing more from here
+        self.assertTrue(_wait(lambda: not play.live, 10))
+        self.assertEqual(play.reason, feed.REASON_IDLE)
+        self._assert_untouched(state, proc, path)
+
+    def test_a_rider_that_disconnects_ends_alone(self):
+        rec, state, proc, path, resp, play = self._ridden()
+        resp.close()
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self._assert_untouched(state, proc, path)
+
+    def test_a_rider_that_is_killed_ends_alone(self):
+        rec, state, proc, path, resp, play = self._ridden()
+        conn = receiver(play)
+        self.assertTrue(feed.stop_session(play.id))
+        self.assertTrue(_wait(lambda: not conn.live, 5))
+        self.assertFalse(conn.ride.thread.is_alive())
+        self._assert_untouched(state, proc, path)
+
+    def test_a_reader_whose_file_read_fails_ends_its_plays_only(self):
+        rec, state, proc, path, resp, play = self._ridden()
+        conn = receiver(play)
+        conn.ride.error = 'Input/output error'
+        self.assertTrue(_wait(lambda: not play.live, 5))
+        self.assertEqual(play.reason, feed.REASON_RECORDING_QUIET)
+        self._assert_untouched(state, proc, path)
+
+
 if __name__ == '__main__':
     unittest.main()
