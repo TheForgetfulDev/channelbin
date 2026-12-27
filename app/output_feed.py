@@ -1736,6 +1736,10 @@ _DROP_KEPT_OFF = 'kept_off'     # a copy a "this copy only" answer keeps off the
 PICKED_KEPT_OFF = ('You kept this copy off this game, and no other channel carrying it could be '
                    'used, so it plays rather than nothing.')
 
+#: Said on a play that takes a channel a person set to be tried last (channel_avoids.tried_last()).
+PICKED_LAST = ('You set this channel to be tried last, and no other channel carrying the game at its start '
+               'could be used, so it plays rather than nothing.')
+
 _GROUP_WHY = {
     _DROP_RECORDING: 'no channel in the merged channel has Recording on',
     _DROP_BLOCKED: 'every channel in the merged channel is on a blocked account',
@@ -2817,6 +2821,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         play.own_accounts = why == _DROP_LOGIN
     elif report.get('kept_off'):
         play.picked = PICKED_KEPT_OFF
+    elif report.get('last'):
+        play.picked = PICKED_LAST
     elif report.get('override') or report.get('skipped'):
         play.picked = quality_words(report)
     elif picked.why is not None:
@@ -2833,6 +2839,10 @@ def quality_words(report: dict) -> str:
     verdict = report.get('verdict')
     if verdict is None:
         return ''
+    if report.get('override') and report.get('waiting'):
+        return (f"The channels in {verdict.format_words()}, the league's IPTV output quality "
+                f'({verdict.choice.label}), that could still be used failed their latest health check or are ones '
+                f'you set to be tried last, so this plays the best of the others.')
     if report.get('override'):
         return (f"No channel that could be used is in {verdict.format_words()}, the league's IPTV output "
                 f'quality ({verdict.choice.label}), so this plays the best of them anyway.')
@@ -2896,19 +2906,19 @@ def sports_drop_words(why: str, game: str, named: bool = False) -> str:
 
 
 def sports_member_now(sources, blocked, allowed, quality=None, report=None, cfg=None,
-                      event_id=None) -> tuple:
+                      event_id=None, as_group=False) -> tuple:
     """(the channel a sports channel's play would take right now from `sources` - game_sources()'
     order - or None, the _DROP_* that says why none, and the showing it came from - a group's when
     the channel is a group's member). The tune-in's own walk with nothing yet
     failed, so a page can ask "what would play" without a play (dev/changelog/1639). `allowed` None
     leaves the IPTV output's account allowlist out, which is the member a recording of a group
-    would start on. `quality`, `report` and `event_id` are _sports_member()'s. Reads only."""
+    would start on. `quality`, `report`, `event_id` and `as_group` are _sports_member()'s. Reads only."""
     return _sports_member(sources, blocked, allowed, frozenset(), quality=quality, report=report, cfg=cfg,
-                          event_id=event_id)
+                          event_id=event_id, as_group=as_group)
 
 
 def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
-                   viewer_id=None, quality=None, report=None, cfg=None, event_id=None) -> tuple:
+                   viewer_id=None, quality=None, report=None, cfg=None, event_id=None, as_group=False) -> tuple:
     """(the first channel down `sources` - auto_rules._Showing in game_sources()' order - that
     this play may use, or None; the _DROP_* that says why none could, else ''; and the showing it
     came from, or None). A group counts once, at its first showing. A fixed handful of queries,
@@ -2926,6 +2936,13 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     filled with 'verdict' (game_quality.Verdict or None), 'skipped' (the channels passed over
     before the answer) and 'override' (the answer came from that second walk).
 
+    Channels game_sources() set back (_Showing.place: a failed latest check, then a person's try
+    it last) are walked only once everything before them is used up, whatever its format
+    (_sports_places(), dev/changelog/2388). A channel to try last that a group or a stream's copies
+    would bring earlier waits for the end too. `report` says so ('last'), and 'waiting' that an
+    override left a channel in the league's quality for later. `as_group` leaves that waiting out,
+    for the channel a recording of one merged channel starts on, which that merged channel picks.
+
     A channel brings the other accounts' copies of its stream, as a recording of the game would
     use them (DESIGN-provider-streams.md 9, dev/changelog/1894): a single channel whose own
     account is blocked or outside `allowed` plays from a copy, and a play's own pick takes a
@@ -2940,7 +2957,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     standing in for it, as a recording of the game leaves it out
     (recording_copies.kept_off_for()). A last resort, never a refusal: when the walk finds
     nothing else it goes again with those rows, and `report` says so ('kept_off')."""
-    from .channel_avoids import kept_off_rows
+    from .channel_avoids import kept_off_rows, tried_last
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
     from .duplicate_streams import narrow_copies, playable_rows_by_stream, row_key
@@ -2975,18 +2992,19 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
         verdict = judge(quality, everyone, latest, frozenset(c.id for c in members_of),
                         load_window([c.id for c in everyone], quality, cfg))
     kept_off = frozenset(kept_off_rows(event_id))
+    last_ids = frozenset(c.id for c in (
+        *singles.values(), *(r for rows in by_stream.values() for r in rows),
+        *(m.channel for g in groups.values() for m in g.memberships if m.channel is not None))
+        if tried_last(c)) if not as_group else frozenset()
+    passed = verdict.passed_ids if verdict is not None else frozenset()
     found = None
     for kept in ((kept_off, frozenset()) if kept_off else (frozenset(),)):
         walk = _SportsWalk(groups, singles, latest, blocked, allowed, exclude_ids, standing,
                            copies_of, single_standing, cfg, kept)
-        found = _sports_walk(sources, walk, verdict.passed_ids if verdict is not None else frozenset())
+        found, said = _sports_places(sources, walk, passed, last_ids)
         if report is not None:
-            report.update(verdict=verdict, skipped=found[3], override=False,
-                          kept_off=bool(kept_off) and not kept)
-        if found[0] is None and found[3]:
-            found = _sports_walk(sources, walk, frozenset())
-            if report is not None:
-                report['override'] = found[0] is not None
+            report.update(said, verdict=verdict, kept_off=bool(kept_off) and not kept,
+                          last=found[0] is not None and tried_last(found[0]))
         if found[0] is not None:
             break
     if report is not None and found[0] is None:
@@ -3011,6 +3029,38 @@ class _SportsWalk(NamedTuple):
     single_standing: Optional[dict]
     cfg: dict
     kept_off: frozenset = frozenset()
+    waits: frozenset = frozenset()   # channels to try last, passed by until their turn
+
+
+def _sports_places(sources, walk: _SportsWalk, passed, last_ids) -> tuple:
+    """(_sports_walk()'s answer, {'skipped', 'override', 'waiting'}) over `sources` one stretch of
+    one place at a time (_Showing.place, seat_moves.PLACE_*): in each, the channels in the
+    league's quality, then the ones `passed` over for it. `last_ids` are the channels a person set
+    to be tried last. They wait for the stretch they are in, or for a walk of everything at the
+    end when a group or a copy is what brings them, which is also what says why nothing could be
+    used."""
+    from itertools import groupby
+    from .seat_moves import PLACE_LAST, PLACE_USUAL
+    stretches = [(place, list(run)) for place, run in
+                 groupby(sources, key=lambda s: getattr(s, 'place', PLACE_USUAL))]
+    waiting = walk._replace(waits=last_ids)
+    skipped = {}
+    for i, (place, run) in enumerate(stretches):
+        this = walk if place == PLACE_LAST else waiting
+        found = _sports_walk(run, this, passed)
+        skipped.update((c.id, c) for c in found[3])
+        override = False
+        if found[0] is None and found[3]:
+            found = _sports_walk(run, this, frozenset())
+            override = found[0] is not None
+        if found[0] is not None:
+            later = any(s.group_id is None and s.channel_id not in passed
+                        for _place, rest in stretches[i + 1:] for s in rest)
+            return found, {'skipped': list(skipped.values()), 'override': override,
+                           'waiting': override and later}
+    if last_ids or len(stretches) != 1:
+        found = _sports_walk(sources, walk, frozenset())
+    return found, {'skipped': list(skipped.values()), 'override': False, 'waiting': False}
 
 
 def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
@@ -3020,7 +3070,8 @@ def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
     blocked, allowed = walk.blocked, walk.allowed
     # A group passes over a kept-off row as it does one that failed this play; the row still
     # brings its stream's rows on other accounts. A single channel's own copies stand in for it.
-    failed_ids, exclude_ids = walk.exclude_ids, frozenset(walk.exclude_ids) | walk.kept_off
+    # A channel to try last that is not up yet is passed over the same way.
+    failed_ids, exclude_ids = walk.exclude_ids, frozenset(walk.exclude_ids) | walk.kept_off | walk.waits
     drops, seen, skipped = set(), set(), []
     for s in sources:
         key = ('group', s.group_id) if s.group_id is not None else ('channel', s.channel_id)

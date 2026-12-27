@@ -6,7 +6,7 @@ of which can only add a recording or add information, never take one away on a t
 stand behind:
 
 * **One recording per game.** Among a game's first airings the listing near the game's believed
-  start, then the one most channels carry, is judged first, and another listing of the same game is `skipped_existing` only while a
+  start, then one with a channel worth starting on, then the one most channels carry, is judged first, and another listing of the same game is `skipped_existing` only while a
   recording of the game covers that listing's air time. A listing outside it - a wrong time, a
   game that runs past it - is scheduled as well, saying why.
 * **Skip game replays** (opt-in). A listing every one of whose matches says replay is skipped
@@ -133,6 +133,8 @@ class Named:
     # this row's own (design 6.8, dev/changelog/1579, 2044). '' when the name read is this
     # channel's own.
     source_name: str = ''
+    # A person set the channel to be tried last (channel_avoids.tried_last()).
+    last: bool = False
     # The stream's lead row, when `channel_id` is another row standing in for it because a
     # "this copy only" answer keeps the lead off the game (channel_avoids.stand_ins()).
     stands_in_for: int | None = None
@@ -266,13 +268,14 @@ class GameIndex:
                 # channel's row can go on repeating the names it had on earlier days
                 # (dev/changelog/1579). `source_name` is the name that was read, when it differs.
                 if m.strength == SPORTS_MATCH_STRONG:
+                    from .channel_avoids import tried_last
                     from .channel_groups import effective_score
                     from .program_titles import strip_marks
                     read = m.program_title or ''
                     out.named_by.setdefault(m.event_id, []).append(Named(
                         channel_id=m.channel_id, account_id=m.account_id, channel_name=m.channel_name,
                         category=m.category_name or '', start=m.program_start_time,
-                        score=effective_score(m), reason=m.reason,
+                        score=effective_score(m), reason=m.reason, last=tried_last(m),
                         source_name=read if read and read != strip_marks(m.channel_name)[:512] else ''))
                 continue
             if m.kind != SPORTS_MATCH_KIND_GUIDE or m.program_start_time is None:
@@ -316,7 +319,7 @@ class GameIndex:
         such answer stands."""
         if not self.named_by:
             return
-        from .channel_avoids import stand_ins
+        from .channel_avoids import stand_ins, tried_last
         from .channel_groups import effective_score
         swaps = stand_ins((eid, n.channel_id) for eid, names in self.named_by.items() for n in names)
         for eid, names in self.named_by.items():
@@ -328,6 +331,7 @@ class GameIndex:
                     n.source_name = n.channel_name
                 n.stands_in_for, n.channel_id, n.account_id = n.channel_id, row.id, row.account_id
                 n.channel_name, n.category, n.score = row.name, row.category_name or '', effective_score(row)
+                n.last = tried_last(row)
 
     def _load_held(self):
         by_tsdb = {g.tsdb_id: g.id for g in self.games.values()}
@@ -429,9 +433,8 @@ class EventPick:
         return self.source == START_FROM_NAME
 
 
-def event_pick(games, game):
-    """(EventPick or None, why not). The channel is the healthiest that names the game, preferring
-    one whose name gives a time zone; the start is that clock, else TheSportsDB's start in a league
+def event_pick(games, game, usable=None):
+    """(EventPick or None, why not). The channel is named_order()'s first, `usable` being its; the start is that clock, else TheSportsDB's start in a league
     that goes by it or covers both (app/sports_times.py, dev/changelog/1630). The league's wait
     holds TheSportsDB's time back only while the guide lists the game: the wait exists so a far-off
     game goes by its listing, and a game with no listing has nothing else to go by
@@ -439,35 +442,51 @@ def event_pick(games, game):
     (sports_follow). With neither there is no start to stand behind (design 10): a league that goes
     by the guide has no listing of this game to go by, and NASCAR's 00:00 placeholders and a name
     with a bare clock land there too."""
-    from .sports_times import GO_GUIDE
-    named = named_order(games, game)
+    named = named_order(games, game, usable)
     if not named:
         return None, 'No event channel names it.'
     best = named[0]
-    rule = games.rules.get(game.league_id)
     if best.start is not None:
         start, source = best.start, START_FROM_NAME
-    elif game.start is None or not (game.matchup or (game.start.hour, game.start.minute) != (0, 0)):
-        return None, ('An event channel names it, but its name gives no time zone and TheSportsDB gives no '
-                      'time for it, so there is no start to stand behind.')
-    elif rule is None or rule.go_by == GO_GUIDE:
-        return None, ('An event channel names it, but its name gives no time zone, and this league goes by '
-                      'your guide, which has no listing of it, so there is no start to stand behind.')
-    elif game.id in games.listed and games.now is not None and games.now < game.start - rule.wait:
-        return None, (f"An event channel names it, but its name gives no time zone, and while your guide lists "
-                      f"it this league goes by TheSportsDB's time only from {counted(rule.wait_hours, 'hour')} "
-                      f"before it, so there is no start to stand behind yet.")
     else:
+        why = _no_tsdb_start(games, game)
+        if why:
+            return None, why
         start, source = game.start, START_FROM_TSDB
     length = max(games.longest.get(game.league_id, timedelta(0)), DEFAULT_GAME_LENGTH)
     return EventPick(game=game, named=best, start=start, stop=start + length, source=source), ''
 
 
-def named_order(games, game) -> list:
+def _no_tsdb_start(games, game) -> str:
+    """Why TheSportsDB's time is no start to stand behind for a game only a channel's name gives,
+    or '' when it is one (event_pick())."""
+    from .sports_times import GO_GUIDE
+    rule = games.rules.get(game.league_id)
+    if game.start is None or not (game.matchup or (game.start.hour, game.start.minute) != (0, 0)):
+        return ('An event channel names it, but its name gives no time zone and TheSportsDB gives no '
+                      'time for it, so there is no start to stand behind.')
+    if rule is None or rule.go_by == GO_GUIDE:
+        return ('An event channel names it, but its name gives no time zone, and this league goes by '
+                      'your guide, which has no listing of it, so there is no start to stand behind.')
+    if game.id in games.listed and games.now is not None and games.now < game.start - rule.wait:
+        return (f"An event channel names it, but its name gives no time zone, and while your guide lists "
+                      f"it this league goes by TheSportsDB's time only from {counted(rule.wait_hours, 'hour')} "
+                      f"before it, so there is no start to stand behind yet.")
+    return ''
+
+
+def named_order(games, game, usable=None) -> list:
     """The strong name matches for `game` in the order they are taken: a name that gives a time
-    zone first, then health. event_pick() takes the first; a sports channel's play walks on past
-    one it cannot use (auto_rules.game_sources())."""
-    return sorted(games.named_by.get(game.id, ()), key=lambda n: (n.start is None, -n.score, n.channel_id))
+    zone first, then health, and a channel a person set to be tried last after every other
+    (dev/changelog/2388). One of those goes first after all when only its name gives a start to stand
+    behind, since the game could not be taken otherwise. `usable(Named)` leaves out the ones a rule
+    may not record from. event_pick() takes the first; a sports
+    channel's play walks on past one it cannot use (auto_rules.game_sources())."""
+    out = sorted((n for n in games.named_by.get(game.id, ()) if usable is None or usable(n)),
+                 key=lambda n: (n.last, n.start is None, -n.score, n.channel_id))
+    if out and out[0].start is None and any(n.start is not None for n in out) and _no_tsdb_start(games, game):
+        out.sort(key=lambda n: n.start is None)
+    return out
 
 
 def name_pick(games, game):
@@ -516,10 +535,17 @@ def near_start(game, start) -> bool:
     return gs is not None and start is not None and abs(start - gs) <= PICK_NEAR
 
 
+def program_place(program) -> int:
+    """Where a game's listing stands (seat_moves.PLACE_*): the best place of a channel it is on."""
+    from .seat_moves import PLACE_USUAL
+    return min((getattr(s, 'place', PLACE_USUAL) for s in program.showings), default=PLACE_USUAL)
+
+
 def keepers(programs, games_of, replays=False) -> set:
     """The identity of each game's keeper among `programs`: of the listings that are not a known
-    replay, one starting near the game's believed start (near_start()), then the one carried on
-    the most channels, then the earliest. One channel listing a moved game at its new time beats
+    replay, one starting near the game's believed start (near_start()), then among those one with a
+    channel that is neither failing its latest check nor set to be tried last (program_place(),
+    dev/changelog/2388), then the one carried on the most channels, then the earliest. One channel listing a moved game at its new time beats
     14 still listing the old one (dev/changelog/1625). `games_of` is {identity: (Game, airing)}.
     With `replays`, the order over the known replays only, by channels and start, since no replay
     is at the start: what a league page's Record picks for a game whose live airing is not in the
@@ -537,7 +563,10 @@ def ranked_programs(programs, games_of, replays=False) -> dict:
         if game is None or (airing == SPORTS_AIRING_REPLAY) != replays:
             continue
         near = not replays and near_start(game, p.lead.start)
-        ranked.setdefault(game.id, []).append(((not near, -len(p.showings), p.lead.start, p.identity), p))
+        # Away from the start, a listing's time is what is in doubt, and its channels' health says
+        # nothing about that.
+        place = program_place(p) if near else 0
+        ranked.setdefault(game.id, []).append(((not near, place, -len(p.showings), p.lead.start, p.identity), p))
     return {gid: [p for _rank, p in sorted(found, key=lambda r: r[0])] for gid, found in ranked.items()}
 
 

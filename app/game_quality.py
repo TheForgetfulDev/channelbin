@@ -146,18 +146,24 @@ def judge(choice: Choice, channels, latest_by_channel, group_ids=frozenset(), wi
     """`choice` over a game's `channels` (Channel rows, in their order): the format worked out over
     all of them, and the channels it passes over - not those in `group_ids`, which a group chooses
     among itself, and every one in `also_passed` (its group's own format setting passes it over).
-    Zero survivors over everything handed in is the override: nothing is passed over. Pure/DB-free
-    apart from the group engine's late imports; the caller supplies the tests (load_tests())."""
+    Zero survivors over everything handed in is the override: nothing is passed over. A channel a
+    person set to be tried last has no say in the format and is never one of the survivors, so
+    it cannot be what every other channel is passed over for; its own place, after them all, is
+    the caller's order (dev/changelog/2388). Pure/DB-free apart from the group engine's late
+    imports; the caller supplies the tests (load_tests())."""
+    from .channel_avoids import tried_last
     from .channel_groups import filter_by_format, format_key, plan_format_selection
     channels = [c for c in channels if c is not None]
     measured_of = {c.id: k for c in channels if (k := format_key(latest_by_channel.get(c.id))) is not None}
     v = Verdict(choice, measured_of=measured_of)
     also = [c for c in channels if c.id in also_passed and c.id not in group_ids]
+    everyone = channels
+    channels = [c for c in channels if not tried_last(c)] or channels
     if not choice.filters:
         return _with_also(v, channels, also)
     if choice.quality == QUALITY_FORMAT:
         v.key = choice.fmt
-        v.formats = len(set(measured_of.values()))
+        v.formats = len({measured_of[c.id] for c in channels if c.id in measured_of})
         v.rationale = 'the format chosen for this league'
         if v.key is None:
             return _with_also(v, channels, also)
@@ -175,16 +181,16 @@ def judge(choice: Choice, channels, latest_by_channel, group_ids=frozenset(), wi
     dropped = {c.id for c in sel.filtered} if not sel.override else {c.id for c in singles if
                                                                        measured_of.get(c.id) not in (None, v.key)}
     dropped |= {c.id for c in also}
-    if dropped and len(dropped) == len(channels):
+    if dropped and dropped >= {c.id for c in channels}:
         v.override = True
         return v
-    v.passed = [c for c in channels if c.id in dropped]
+    v.passed = [c for c in everyone if c.id in dropped]
     return v
 
 
 def _with_also(v: Verdict, channels, also) -> Verdict:
     """`v` passing over `also` (a group's own setting), unless that is every channel handed in."""
-    if also and len(also) < len(channels):
+    if also and {c.id for c in channels} - {c.id for c in also}:
         v.passed = list(also)
     return v
 

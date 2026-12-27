@@ -2016,7 +2016,9 @@ def _listings_ahead(event_ids, now) -> dict:
 def _preview_pick(event, listings):
     """(kind, starts at) of what Record would pick for a game from its strong listings ahead, in
     auto_rules_sports.keepers()'s own order: the button's label. The dialog's pick is
-    auto_rules.game_pick(), which runs the same order over the Programs search."""
+    auto_rules.game_pick(), which runs the same order over the Programs search and also reads each
+    channel's latest check and score, which this does not: the two listings it could then differ
+    on both start within half an hour of the game's believed start."""
     from types import SimpleNamespace
     from .auto_rules import PICK_LIVE, PICK_REPLAY
     from .auto_rules_sports import keepers
@@ -2183,7 +2185,7 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
     why. Every GamePick kind that records is named. `times_text` is listing_times()'s sentence for a
     live pick."""
     from . import auto_rules as ar
-    from .auto_rules_sports import START_FROM_NAME, START_FROM_TSDB
+    from .auto_rules_sports import START_FROM_NAME, START_FROM_TSDB, near_start
     from .database import SPORTS_AIRING_FIRST
     clock = (lambda dt: format_local(dt, 'clock', tz=tz, h24=h24))
     if pick.kind in (ar.PICK_LIVE, ar.PICK_REPLAY):
@@ -2195,6 +2197,7 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         else:
             first = pick.program is None or s is pick.program.lead
             source = (s.channel_name if pick.channels == 1 or not first
+                      else f'{s.channel_name}, which you set to be tried last, as you did every other one' if s.last
                       else f'{s.channel_name}, the healthiest of them')
         if pick.kind == ar.PICK_REPLAY:
             lead = (f'The live airing of this {one} is over' if c.get('first') or c.get('unknown')
@@ -2210,7 +2213,11 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         # never every listing naming it, replays included (dev/docs/BUGS.md 2026-12-01 @ 06:21:23 AM).
         total = max(c.get('carrying') or 0, pick.channels)
         passed = ''
-        if pick.wider is not None:
+        if pick.wider is not None and near_start(event, pick.wider.lead.start):
+            carried = f'{what} at the {one}\'s start, on {counted(pick.channels, "channel")}'
+            passed = (f' Another listing of it is on {counted(len(pick.wider.showings), "channel")}, and every one of '
+                      'them failed its latest health check or is one you set to be tried last.')
+        elif pick.wider is not None:
             carried = f'{what} at the {one}\'s start, on {counted(pick.channels, "channel")}'
             passed = (f' {counted(len(pick.wider.showings), "channel")} list it at {clock(pick.wider.lead.start)} '
                       f'instead, too far from {clock(event.guide_start)}, when ChannelBin believes it starts.')
@@ -2436,7 +2443,8 @@ def channel_now(event_id, cfg=None) -> tuple:
         if choice.moved or choice.refused or choice.kept is not None:
             notes.append(choice.sentence())
         record['moved'] = bool(choice.moved)
-        member, why, _from = output_feed.sports_member_now([showing], blocked, None, event_id=event.id)
+        member, why, _from = output_feed.sports_member_now([showing], blocked, None, event_id=event.id,
+                                                             as_group=True)
         if member is None:
             where = f'the merged channel "{showing.group_name}"' if showing.group_id is not None else f'"{showing.channel_name}"'
             if why == output_feed._DROP_OTHER_GAME:
@@ -2486,6 +2494,8 @@ def channel_now(event_id, cfg=None) -> tuple:
                                                                 report=report, cfg=cfg, event_id=event.id)
             if member is not None and report.get('kept_off'):
                 play['note'] = output_feed.PICKED_KEPT_OFF
+            elif member is not None and report.get('last'):
+                play['note'] = output_feed.PICKED_LAST
             elif member is not None and (report.get('skipped') or report.get('override')):
                 play['note'] = output_feed.quality_words(report)
             if member is None:

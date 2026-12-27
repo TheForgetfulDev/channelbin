@@ -69,6 +69,8 @@ class Candidate:
     #: with one value are the same stream on different accounts, and a pass checks it once
     #: (DESIGN-provider-streams.md 6.1, dev/changelog/1884).
     stream_key: Optional[int] = None
+    #: A person set the channel to be tried last (channel_avoids.tried_last()).
+    tried_last: bool = False
     #: The turn of another candidate of this stream whose check, in this pass, gave an answer
     #: about the stream (it played, or failed for a reason every account would meet): this
     #: one takes that answer and is not checked.
@@ -720,11 +722,12 @@ class CandidateList(list):
 
 
 class _Id:
-    """A channel as game_quality.judge() reads it: its id. The walk judges outside any query."""
-    __slots__ = ('id',)
+    """A channel as game_quality.judge() reads it: its id, and its score adjustment, which says
+    whether a person set it to be tried last. The walk judges outside any query."""
+    __slots__ = ('id', 'manual_health_adjustment')
 
-    def __init__(self, channel_id):
-        self.id = channel_id
+    def __init__(self, channel_id, adjustment=0):
+        self.id, self.manual_health_adjustment = channel_id, adjustment
 
 
 class PassJudge:
@@ -733,8 +736,10 @@ class PassJudge:
     check can measure a larger picture than any before it. `refresh()` reads the tests, so it runs
     in an app context."""
 
-    def __init__(self, choice, channel_ids, group_passed, cfg):
-        self.choice, self.ids, self.group_passed, self.cfg = choice, list(channel_ids), frozenset(group_passed), cfg
+    def __init__(self, choice, channels, group_passed, cfg):
+        self.choice, self.group_passed, self.cfg = choice, frozenset(group_passed), cfg
+        self.channels = [_Id(c.id, c.manual_health_adjustment) for c in channels]
+        self.ids = [c.id for c in self.channels]
         self.verdict = None
 
     @classmethod
@@ -745,7 +750,7 @@ class PassJudge:
         if found.event is None:
             return None
         choice = choice_for(found.event, SIDE_RECORD, cfg)
-        return cls(choice, [c.id for c in found.channels], found.group_passed, cfg) if choice.filters else None
+        return cls(choice, found.channels, found.group_passed, cfg) if choice.filters else None
 
     @property
     def compares(self) -> bool:
@@ -761,7 +766,7 @@ class PassJudge:
         from .game_quality import judge, load_tests
         latest, window = load_tests(self.ids, self.choice, self.cfg)
         # Every channel the walk takes is judged, a group's too: no group is choosing here.
-        self.verdict = judge(self.choice, [_Id(i) for i in self.ids], latest, frozenset(), window,
+        self.verdict = judge(self.choice, self.channels, latest, frozenset(), window,
                              also_passed=self.group_passed)
         return self.verdict
 
@@ -808,6 +813,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         name = names.get(a) or f'account {a}'
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
+    from .channel_avoids import tried_last
     from .duplicate_streams import own_key, stream_keys
     latest = latest_tests_by_channel([c.id for c in channels])
     streams = stream_keys(c.id for c in channels)
@@ -817,7 +823,7 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         recent = (t is not None and t.status == TEST_STATUS_COMPLETED
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
-                         stream_key=streams.get(c.id, own_key(c.id)))
+                         stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c))
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
         elif c.account_id in why_account:
@@ -1071,14 +1077,18 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
     For a failed own channel, zero survivors is judged over the channels that worked: when none of
     them is in the format, the first that worked is taken anyway, as a failover's override is. A
     failed channel measures no format, so it would otherwise count as the one survivor and keep the
-    recording on a channel that does not work."""
+    recording on a channel that does not work.
+
+    A channel a person set to be tried last is taken only when its own channel failed and no other
+    worked, in any format (dev/changelog/2388)."""
     outcome = p.outcome_of(own_id)
     off = outcome in (OUTCOME_PASSED, OUTCOME_RECENT) and p.quality is not None and p.quality.passes(own_id)
     if outcome != OUTCOME_FAILED and not off:
         return None
-    others = [t for t in p.working() if t.candidate.channel_id != own_id]
+    others = [t for t in p.working() if t.candidate.channel_id != own_id and not t.candidate.tried_last]
     if not others and outcome == OUTCOME_FAILED:
-        others = [t for t in p.working_any() if t.candidate.channel_id != own_id]
+        others = sorted((t for t in p.working_any() if t.candidate.channel_id != own_id),
+                        key=lambda t: t.candidate.tried_last)
     return others[0] if others else None
 
 
