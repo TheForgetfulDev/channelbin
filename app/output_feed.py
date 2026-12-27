@@ -3712,6 +3712,18 @@ class _FanRing(Ring):
                 self._flush_locked()
             self._cv.notify_all()
 
+    def clear(self) -> Optional[float]:
+        """As a Ring's, and the stretch kept for late joiners goes with it: a connection is
+        cleared when it ends, and an ended play still names this ring as its clock's last
+        source for as long as Recent plays keeps the play, so what the ring held would stay in
+        memory with it (dev/docs/BUGS.md 2026-12-27)."""
+        from .pip_engine import PictureBuffer
+        with self._cv:
+            self.window = PictureBuffer(keep_seconds=self.window._keep_seconds,
+                                        max_bytes=self.window._max_bytes)
+            self._carry = b''
+        return super().clear()
+
     def join(self, viewer: 'RelaySession', resume_at: float) -> float:
         """Put `viewer` on the connection: it is given the stretch a late joiner starts from,
         each chunk with the time it arrived, so what is older than its reserve goes out at
