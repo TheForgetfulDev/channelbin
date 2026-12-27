@@ -7381,19 +7381,28 @@ def _stop_detached(session: RelaySession, proc, reader, ended: str) -> None:
 
 def move_preempted(app, movers: list, recording_id: int) -> None:
     """Move each play preempt_for_account() stopped for `recording_id` to another channel on an
-    account with a connection free, on its own thread. Called once the recording's acquire is
-    done, so a move can never take back the seat the recording was freeing, and the recording's
-    start never waits on one. Never raises: it runs in the recorder's acquire path, and a play
-    whose move cannot even start is ended by name instead."""
-    for session, account_id in movers:
-        try:
-            threading.Thread(target=_move_for_recording,
-                             args=(app, session, recording_id, account_id),
-                             daemon=True, name=f'relay-move-{session.id}').start()
-        except RuntimeError:
-            # can't start new thread: the play holds no seat and has no ffmpeg, so it ends here.
-            log.exception('Viewer %s: could not start the move off the connection recording %d '
-                          'took', session.id, recording_id)
+    account with a connection free, on a thread of their own. Called once the recording's acquire
+    is done, so a move can never take back the seat the recording was freeing, and the recording's
+    start never waits on one. One after the other, as _connection_died() does it: plays that
+    shared a connection pick the same next channel, and the second can join the first one's
+    connection there only once it is open. Side by side, the second found the account's one seat
+    taken and nothing to join, and was cut (dev/changelog/2393). Never raises: it runs in the
+    recorder's acquire path, and a play whose move cannot even start is ended by name instead."""
+    if not movers:
+        return
+    plays = list(movers)
+
+    def _move_each():
+        for session, account_id in plays:
+            _move_for_recording(app, session, recording_id, account_id)
+
+    try:
+        threading.Thread(target=_move_each, daemon=True, name=f'relay-move-{recording_id}').start()
+    except RuntimeError:
+        # can't start new thread: the plays hold no seat and have no ffmpeg, so they end here.
+        log.exception('Could not start the move of %d play(s) off the connection recording %d took',
+                      len(plays), recording_id)
+        for session, _account_id in plays:
             with _lock:
                 session._moving = False
             _finish(session, REASON_PREEMPTED, detail=f'recording {recording_id} took the connection')
