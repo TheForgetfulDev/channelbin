@@ -557,7 +557,13 @@ def holder_views(held_by: dict, account_id, names) -> dict:
             parts = [('Live preview of', ''), channel(previews[hid].channel_id, previews[hid].channel_name)]
         elif kind == 'viewer' and hid in plays and plays[hid].channel_id is not None:
             s = plays[hid]
-            if s.internal:
+            if s.fan is not None:
+                # A shared connection: the seat is every play's that is on it.
+                on_it = output_feed.plays_on(s)
+                who = (f'IPTV player {on_it[0].client}' if len(on_it) == 1 and on_it[0].client
+                       else 'IPTV player' if len(on_it) < 2 else f'{len(on_it)} IPTV players')
+                lead = (who, url_for('iptv_output.page'))
+            elif s.internal:
                 lead = ('Picture-in-picture picture', url_for('iptv_output.page', tab=TAB_PIP))
             else:
                 lead = (f'IPTV player {s.client}' if s.client else 'IPTV player', url_for('iptv_output.page'))

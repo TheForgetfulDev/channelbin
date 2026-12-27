@@ -148,7 +148,12 @@ class PictureBuffer:
     """One picture's bytes, kept for BUFFER_KEEP_SECONDS and followed by any number of
     readers, each with its own place. It stands where a TV's Ring does on the picture's
     internal session, so it answers what the relay asks of a ring; nothing a reader does
-    reaches the append, which is what keeps the picture's ffmpeg drained."""
+    reaches the append, which is what keeps the picture's ffmpeg drained.
+
+    A shared connection keeps one too, with its own `keep_seconds` and `max_bytes`, as the
+    stretch a play joining late starts from (joiner_chunks(),
+    dev/docs/DESIGN-shared-connection.md 5): each chunk then carries the stream's timestamp
+    and where in it a player can start (proc_utils.ts_join_points())."""
 
     capacity = BUFFER_MAX_BYTES
     reserve = 0.0
@@ -156,9 +161,15 @@ class PictureBuffer:
     dropped_unripe = 0
     released_early = 0
 
-    def __init__(self):
-        self._chunks: deque = deque()      # (seq, arrived, source_no, data)
+    def __init__(self, keep_seconds: Optional[float] = None, max_bytes: Optional[int] = None):
+        # None is a picture's own: the two constants, read at each append.
+        self._keep_seconds = keep_seconds
+        self._max_bytes = max_bytes
+        if max_bytes is not None:
+            self.capacity = int(max_bytes)
+        self._chunks: deque = deque()      # (seq, arrived, source_no, data, at, points)
         self._next_seq = 0
+        self._source_first_seq = 0
         self.size = 0
         self.total_in = 0
         self.source_no = 0
@@ -173,12 +184,15 @@ class PictureBuffer:
         self._cv = threading.Condition()
 
     # What output_feed asks of a ring.
-    def append(self, data: bytes, now: Optional[float] = None, at: Optional[float] = None) -> None:
-        """`at` is the relay's timestamp stamp for its own Ring (output_feed.Ring.append);
-        nothing here reads it."""
+    def append(self, data: bytes, now: Optional[float] = None, at: Optional[float] = None,
+               points: Optional[tuple] = None) -> None:
+        """`at` is the stream's latest timestamp once `data` is counted (output_feed.Ring.append)
+        and `points` proc_utils.ts_join_points() of it; only joiner_chunks() reads either."""
         now = time.monotonic() if now is None else now
         with self._cv:
-            self._chunks.append((self._next_seq, now, self.source_no, data))
+            if self._source_first is None:
+                self._source_first_seq = self._next_seq
+            self._chunks.append((self._next_seq, now, self.source_no, data, at, points))
             self._next_seq += 1
             self.size += len(data)
             self.total_in += len(data)
@@ -190,8 +204,9 @@ class PictureBuffer:
                 self.gaps_over_1s += gap > 1.0
             self._source_bytes += len(data)
             self.newest_at = now
-            while len(self._chunks) > 1 and (self.size > BUFFER_MAX_BYTES
-                                             or self._chunks[0][1] < now - BUFFER_KEEP_SECONDS):
+            cap = BUFFER_MAX_BYTES if self._max_bytes is None else self._max_bytes
+            keep = BUFFER_KEEP_SECONDS if self._keep_seconds is None else self._keep_seconds
+            while len(self._chunks) > 1 and (self.size > cap or self._chunks[0][1] < now - keep):
                 self.size -= len(self._chunks.popleft()[3])
             self._cv.notify_all()
 
@@ -239,7 +254,8 @@ class PictureBuffer:
         """The start of what is held of the current source, at most `limit` bytes."""
         out, total = [], 0
         with self._cv:
-            for _seq, _at, source_no, data in self._chunks:
+            for chunk in self._chunks:
+                source_no, data = chunk[2], chunk[3]
                 if source_no != self.source_no:
                     continue
                 out.append(data)
@@ -254,11 +270,44 @@ class PictureBuffer:
         now = time.monotonic()
         with self._cv:
             start = self._next_seq
-            for seq, at, source_no, _data in self._chunks:
+            for chunk in self._chunks:
+                seq, at, source_no = chunk[0], chunk[1], chunk[2]
                 if source_no == self.source_no and at >= now - back:
                     start = seq
                     break
             return BufferReader(self, start, self.source_no)
+
+    def joiner_chunks(self, min_age: float, now: Optional[float] = None) -> tuple:
+        """What a player joining the current source is sent first, as ([(arrived, data, at)],
+        the stream's timestamp where that starts or None): from the program table before the
+        newest keyframe that arrived at least `min_age` seconds ago. With no keyframe that old,
+        from the source's first byte while it is still held, else from the oldest program
+        table held, else from the oldest byte. ([], None) with nothing of the source held."""
+        now = time.monotonic() if now is None else now
+        with self._cv:
+            cur = [c for c in self._chunks if c[2] == self.source_no]
+            if not cur:
+                return [], None
+            start = None
+            for i in range(len(cur) - 1, -1, -1):
+                points = cur[i][5]
+                if cur[i][1] > now - min_age or not points or not points[1]:
+                    continue
+                key = points[1][-1]
+                tables = [t for t in points[0] if t <= key]
+                j, table = i, (tables[-1] if tables else None)
+                while table is None and j > 0 and cur[j - 1][5] is not None:
+                    j -= 1
+                    table = cur[j][5][0][-1] if cur[j][5][0] else None
+                start = (j, table) if table is not None else (i, key)
+                break
+            if start is None and cur[0][0] != self._source_first_seq:
+                start = next(((i, c[5][0][0]) for i, c in enumerate(cur) if c[5] and c[5][0]), None)
+            j, offset = start or (0, 0)
+            first = cur[j]
+            out = [(first[1], first[3][offset:] if offset else first[3], first[4])]
+            out += [(c[1], c[3], c[4]) for c in cur[j + 1:]]
+            return out, (cur[j - 1][4] if j else first[4])
 
 
 class BufferReader:
@@ -295,7 +344,8 @@ class BufferReader:
                     if self.seq < first:
                         self.seq = first
                         self.skipped += 1
-                    seq, _at, source_no, data = buf._chunks[self.seq - first]
+                    chunk = buf._chunks[self.seq - first]
+                    seq, source_no, data = chunk[0], chunk[2], chunk[3]
                     if source_no != self.source_no:
                         return NEW_SOURCE
                     self.seq = seq + 1

@@ -27,7 +27,7 @@ from tests.support.seed import stream_of as _pc_of
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.output_feed import ensure_login
+from tests.support.output_feed import ensure_login, receiver
 from tests.support.seed import make_account, make_channel, make_group  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
@@ -781,7 +781,7 @@ class PlayTests(_Leagues, unittest.TestCase):
         r = self.client.put('/api/sports/up-next', json={'league_id': 0, 'enabled': False})
         self.assertEqual(r.get_json()['cut'], 1)
         self.assertEqual(s.reason, feed.REASON_TAKEN_OFF)
-        self.assertIsNotNone(s.proc.poll(), 'its ffmpeg is gone')
+        self.assertIsNotNone(receiver(s).proc.poll(), 'its ffmpeg is gone')
         self.assertEqual(self._written_line().channel_name, feed.PICTURE_NAME)
 
     def _written_line(self):
@@ -802,7 +802,7 @@ class PlayTests(_Leagues, unittest.TestCase):
         key, old = s.screen_key, s.screen_path
         self.game(self.nhl, 2, 2)
         s.recheck_due = True
-        self.assertTrue(_wait(lambda: s.screen_key != key and s.proc is not None), 'swapped in place')
+        self.assertTrue(_wait(lambda: s.screen_key != key and receiver(s).proc is not None), 'swapped in place')
         self.assertTrue(s.live)
         self.assertTrue(_wait(lambda: not s.screen_still))
         self.assertFalse(os.path.exists(old), 'the picture it left is deleted: no job clears the folder')

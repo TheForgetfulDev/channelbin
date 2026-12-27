@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.support.seed import make_account, make_channel, make_guide_match  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
+from tests.support.output_feed import receiver, seat_holder  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 import app.sports_screen as ss  # noqa: E402
 from app import db, sports_feed  # noqa: E402
@@ -86,8 +87,8 @@ class WaitingScreenTests(_Waiting):
         self.assertEqual(s.screen_state, ss.STATE_NEXT)
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
         self.assertEqual(feed.recent_refused(), [], 'a channel between games is not refused')
-        self.assertIn('-readrate', s.proc.args)
-        self.assertIn('-stream_loop', s.proc.args)
+        self.assertIn('-readrate', receiver(s).proc.args)
+        self.assertIn('-stream_loop', receiver(s).proc.args)
 
     def test_the_still_plays_first_and_the_moving_clip_is_swapped_in_when_made(self):
         # Long enough that the read below still finds the still on a busy box: at 0.5 s the
@@ -97,7 +98,7 @@ class WaitingScreenTests(_Waiting):
         resp = self.play()
         s = self.only_session()
         self.assertTrue(s.screen_still)
-        still_path, still_proc = s.screen_path, s.proc
+        still_path, still_proc = s.screen_path, receiver(s).proc
         self.assertTrue(_wait(lambda: not s.screen_still, 10), s)
         self.assertNotEqual(s.screen_path, still_path)
         self.assertIsNotNone(still_proc.poll(), "the still's ffmpeg is gone after the swap")
@@ -197,7 +198,7 @@ class WaitingScreenTests(_Waiting):
     def test_a_clip_ffmpeg_that_dies_ends_the_play_by_name(self):
         self.play()
         s = self.only_session()
-        s.proc.kill()
+        receiver(s).proc.kill()
         self.assertTrue(_wait(lambda: not s.live, 10))
         self.assertEqual(s.reason, feed.REASON_SCREEN_FAILED)
 
@@ -208,14 +209,14 @@ class WaitingScreenToGameTests(_Waiting):
         resp = self.play()
         self.read(resp)
         s = self.only_session()
-        clip_proc = s.proc
+        clip_proc = receiver(s).proc
         self.assertTrue(_wait(lambda: not s.screen_still, 10))
         moving = s.screen_path
         ch = self.game_comes_on()
         feed.recheck_waiting()
         self.assertTrue(_wait(lambda: s.channel_id == ch.id and s.state == feed.STATE_STREAMING, 15), s)
         self.assertTrue(s.live)
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', s.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(s)])
         self.assertIsNotNone(s.left_screen_at)
         self.assertEqual(s.event_id, self.event.id)
         self.assertIn('Harborview Gulls at Ironvale Bears', s.label)
@@ -260,7 +261,7 @@ class WaitingScreenToGameTests(_Waiting):
         # The plain play's end asks the held screen again at once, not at its next turn.
         with mock.patch.object(feed, 'SCREEN_RECHECK_SECONDS', 3600):
             self.assertTrue(_wait(lambda: s.state != feed.STATE_WAITING, 15), s)
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', s.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(s)])
 
     def test_no_seat_keeps_it_on_the_screen_saying_so(self):
         self.read(self.play())
@@ -363,7 +364,7 @@ class WaitingScreenToGameTests(_Waiting):
         self.assertFalse(s.waiting, 'the game starts at once on the carrier with a free connection')
         self.assertEqual(s.channel_id, free.id)
         self.assertEqual(s.account_id, other.id)
-        self.assertEqual(connlim._holders.get(other.id), [('viewer', s.id)])
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(s)])
         self.assertEqual(connlim._holders.get(self.account.id), [('recording', 4242)])
         self.assertIn('"Second carrier"', feed.play_notes(s))
         self.assertIn('no connection free', feed.play_notes(s))
@@ -500,7 +501,7 @@ class RedirectModeWaitingTests(_Waiting):
         resp = self.play()
         self.read(resp)
         s = self.only_session()
-        proc = s.proc
+        proc = receiver(s).proc
         ch = self.game_comes_on()
         feed.recheck_waiting()
         self.assertTrue(_wait(lambda: not s.live, 10), s)
@@ -557,7 +558,7 @@ class MixedModeWaitingTests(_Waiting):
         feed.recheck_waiting()
         self.assertTrue(_wait(lambda: s.channel_id == ch.id and s.state == feed.STATE_STREAMING, 15), s)
         self.assertTrue(s.live, 'never ended WINDOW_OPENED: the game came on in the same play')
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', s.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(s)])
 
     def test_a_plain_channel_beside_it_is_redirected(self):
         plain = self.plain_channel()
@@ -573,7 +574,7 @@ class WaitingScreenTeardownTests(_Waiting):
         resp = self.play()
         self.read(resp)
         s = self.only_session()
-        return resp, s, s.proc
+        return resp, s, receiver(s).proc
 
     def assert_gone(self, s, proc, reason):
         """dev/docs/BUGS.md 2026-12-18 (the flaky teardown check): when the play ends while the still is
@@ -583,7 +584,7 @@ class WaitingScreenTeardownTests(_Waiting):
         self.assertTrue(_wait(lambda: not s.live, 10), s)
         self.assertEqual(s.reason, reason)
         self.assertTrue(_wait(lambda: proc.poll() is not None, 10), "the clip's ffmpeg is dead")
-        self.assertFalse(os.path.exists(s.stderr_path))
+        self.assertFalse(os.path.exists(receiver(s).stderr_path))
 
     def test_the_player_leaving(self):
         resp, s, proc = self._on_screen()
@@ -603,7 +604,7 @@ class WaitingScreenTeardownTests(_Waiting):
         self.assert_gone(s, proc, feed.REASON_STOPPED)
         resp = self.play()
         s2 = [x for x in feed.live_sessions()][0]
-        proc2 = s2.proc
+        proc2 = receiver(s2).proc
         self.read(resp)
         self.assertEqual(feed.stop_feed_id(self.feed_id, feed.REASON_TAKEN_OFF), 1)
         self.assert_gone(s2, proc2, feed.REASON_TAKEN_OFF)
@@ -631,7 +632,7 @@ class TurnedOffTests(_Waiting):
         self.read(resp)
         s = self.only_session()
         self.assertEqual(s.channel_id, ch.id)
-        return s, s.proc
+        return s, receiver(s).proc
 
     def assert_cut(self, s, proc):
         self.assertFalse(s.live)
@@ -649,7 +650,7 @@ class TurnedOffTests(_Waiting):
     def test_the_switch_going_off_cuts_a_play_on_the_screen_at_once(self):
         self.read(self.play())
         s = self.only_session()
-        proc = s.proc
+        proc = receiver(s).proc
         resp = self.client.put(f'/api/sports/leagues/{self.league.id}/feed-channels',
                                json={'team_id': 101, 'enabled': False})
         self.assertEqual(resp.get_json()['cut'], 1)
@@ -733,7 +734,7 @@ class TurnedOffTests(_Waiting):
                 self.read(self.play())
         s = self.only_session()
         self.assertTrue(s.live)
-        self.assertIsNotNone(s.proc)
+        self.assertIsNotNone(receiver(s).proc)
         self.assertEqual(s.notes, [])
 
 
@@ -750,7 +751,7 @@ class AdoptClaimTests(unittest.TestCase):
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         self.assertIsNone(feed._adopt(session, proc))
         self.assertIsNotNone(proc.wait(timeout=5))
-        self.assertIsNone(session.proc)
+        self.assertIsNone(receiver(session).proc)
 
     def test_a_finish_that_lands_as_ffmpeg_is_adopted_still_stops_the_play(self):
         """dev/docs/BUGS.md 2026-11-17: _adopt() put the reader on the session and started it

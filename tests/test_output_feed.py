@@ -34,7 +34,7 @@ from tests.support.seed import stream_of as _pc_of
 from tests.support.output_pages import output_items  # noqa: E402
 from tests.support import clips  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.output_feed import add_login  # noqa: E402
+from tests.support.output_feed import add_login, receiver, seat_holder  # noqa: E402
 from tests.support.seed import (make_account, make_channel,  # noqa: E402
                                 make_epg_entry, make_group, make_guide_match, make_recording)
 from tests.support.seed import one_stream  # noqa: E402
@@ -713,7 +713,7 @@ class ReaperJudgementTests(_FeedCase):
         launched_mono is still 0.0 then; a reaper another viewer keeps running must not read
         that as a connect timeout and kill the tune-in (dev/docs/BUGS.md 2026-11-01)."""
         session = self._session()
-        self.assertIsNone(session.proc)
+        self.assertIsNone(receiver(session).proc)
         feed._check(session)
         self.assertTrue(session.live)
         self.assertIsNone(session.reason)
@@ -792,14 +792,14 @@ class SlowDeliveryReaperTests(_FeedCase):
         session.launched_mono = now - measured_from
         session.state = feed.STATE_STREAMING
         session.last_data_mono = now
-        session.stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
         h, rem = divmod(content_seconds, 3600)
         m, s = divmod(rem, 60)
-        with open(session.stderr_path, 'w') as fh:
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write('frame=  10 fps=25 q=-1.0 size=  10kB time=%02d:%02d:%05.2f bitrate=1.0kbits/s '
                      'speed=1.0x    \r' % (h, m, s))
-        session.slow_delivery = SlowDeliveryCheck(0.4, 60.0)
-        session.slow_delivery.update(0.0, now=now - measured_from)
+        receiver(session).slow_delivery = SlowDeliveryCheck(0.4, 60.0)
+        receiver(session).slow_delivery.update(0.0, now=now - measured_from)
         return session
 
     def _died(self, session):
@@ -828,7 +828,7 @@ class SlowDeliveryReaperTests(_FeedCase):
                      '[vist#0:0/h264 @ 0x2] timestamp discontinuity (stream id=256): %d, '
                      'new offset= 1\n')
         jump = -int(replay_seconds * 1_000_000)
-        with open(session.stderr_path, 'w') as fh:
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(progress % (0, 1.0) + reconnect % jump + progress % (0, 31.0)
                      + reconnect % jump + progress % (1, 1.0))
         return session
@@ -878,7 +878,7 @@ class SlowDeliveryReaperTests(_FeedCase):
         The spool is read off the teardown path, which a recording's preemption waits on."""
         session = self._replaying(20.0)
         session.stderr_channel = 'Fox Somewhere'
-        path = session.stderr_path
+        path = receiver(session).stderr_path
         with self.assertLogs('app.output_feed', level='INFO') as logs:
             worker = feed._remove_stderr(session)
             self.assertIsNotNone(worker, 'the spool was not handed to its own thread')
@@ -888,16 +888,16 @@ class SlowDeliveryReaperTests(_FeedCase):
         self.assertIn(sentence, feed.play_notes(session))
         self.assertTrue(any(sentence in line for line in logs.output), logs.output)
         self.assertFalse(os.path.exists(path))
-        self.assertEqual((session.stderr_path, session.stderr_channel), ('', ''))
+        self.assertEqual((receiver(session).stderr_path, session.stderr_channel), ('', ''))
 
     def test_a_channel_that_was_never_sent_anything_again_says_nothing(self):
         """A reconnect that failed is not one the provider answered: on a dead feed the note
         would claim reconnects that never happened."""
         session = self._playing(61.0)
-        with open(session.stderr_path, 'a') as fh:
+        with open(receiver(session).stderr_path, 'a') as fh:
             fh.write('[http @ 0x1] Will reconnect at 1 in 0 second(s), error=Connection refused.\n' * 3)
         session.stderr_channel = 'Fox Somewhere'
-        path = session.stderr_path
+        path = receiver(session).stderr_path
         feed._remove_stderr(session).join(5)
         self.assertEqual(feed.play_notes(session), '')
         self.assertFalse(os.path.exists(path))
@@ -905,7 +905,7 @@ class SlowDeliveryReaperTests(_FeedCase):
     def test_a_shutdown_reads_nothing_and_leaves_no_spool(self):
         session = self._replaying(20.0)
         session.stderr_channel = 'Fox Somewhere'
-        path = session.stderr_path
+        path = receiver(session).stderr_path
         self.assertIsNone(feed._remove_stderr(session, note=False))
         self.assertFalse(os.path.exists(path))
         self.assertEqual(feed.play_notes(session), '')
@@ -922,10 +922,10 @@ class SlowDeliveryReaperTests(_FeedCase):
             reader = feed._adopt(session, proc)
             reader.join(5)
             proc.wait(5)
-            self.assertEqual((session.slow_delivery.ratio, session.slow_delivery.window_seconds),
+            self.assertEqual((receiver(session).slow_delivery.ratio, receiver(session).slow_delivery.window_seconds),
                              (0.4, 60.0))
-            self.assertIsNot(session.slow_delivery, first)
-            first = session.slow_delivery
+            self.assertIsNot(receiver(session).slow_delivery, first)
+            first = receiver(session).slow_delivery
 
 
 class RecorderLiveChecksOnPlaysTests(_FeedCase):
@@ -949,12 +949,12 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         session.launched_mono = now - measured_from
         session.state = feed.STATE_STREAMING
         session.last_data_mono = now
-        session.stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
-        with open(session.stderr_path, 'w') as fh:
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(lines)
-        session.fast_delivery = FastDeliveryCheck(*fast)
-        session.fast_delivery.update(0.0, now=now - measured_from)
-        session.video = VideoArrivalMonitor(session.stall_timeout)
+        receiver(session).fast_delivery = FastDeliveryCheck(*fast)
+        receiver(session).fast_delivery.update(0.0, now=now - measured_from)
+        receiver(session).video = VideoArrivalMonitor(session.stall_timeout)
         return session
 
     @staticmethod
@@ -973,8 +973,8 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         what the verdict measured is said while it exists, in the recorder's words."""
         from app.proc_utils import FastDeliveryCheck
         session = self._playing(self._progress(7260, 300.0) * 2)
-        session.fast_delivery = FastDeliveryCheck(1.5, 120.0)
-        session.fast_delivery.update(0.0, now=time.monotonic() - 121.0, frames=0)
+        receiver(session).fast_delivery = FastDeliveryCheck(1.5, 120.0)
+        receiver(session).fast_delivery.update(0.0, now=time.monotonic() - 121.0, frames=0)
         with self.assertLogs('app.output_feed', 'WARNING') as logs:
             calls = self._died(session)
         self.assertEqual([c[0] for c in calls], [feed.REASON_TOO_FAST], calls)
@@ -1004,7 +1004,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
 
     def _video(self, session, frames, grown):
         """One look at a play whose frame count reads `frames`, `grown` bytes later."""
-        with open(session.stderr_path, 'w') as fh:
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(self._progress(frames, 60.0))
         session.bytes_in += grown
         session.slow_read_mono = 0.0
@@ -1013,7 +1013,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
     def test_a_picture_that_stops_while_the_sound_flows_leaves_its_channel(self):
         session = self._playing(self._progress(1500, 60.0), fast=(0, 120.0))
         clock = [1000.0]
-        session.video._clock = lambda: clock[0]
+        receiver(session).video._clock = lambda: clock[0]
         self.assertEqual(self._video(session, 1500, 100_000), [])
         self.assertEqual(self._video(session, 1500, 100_000), [])
         clock[0] += session.stall_timeout + 1
@@ -1026,7 +1026,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         verdict until the play has had a frame (the recorder's own gate, dev/changelog/1209)."""
         session = self._playing(self._progress(0, 60.0), fast=(0, 120.0))
         clock = [1000.0]
-        session.video._clock = lambda: clock[0]
+        receiver(session).video._clock = lambda: clock[0]
         for _ in range(3):
             self.assertEqual(self._video(session, 0, 100_000), [])
             clock[0] += session.stall_timeout + 1
@@ -1035,7 +1035,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         """Without growth it is a silent stall, which the stall check owns."""
         session = self._playing(self._progress(1500, 60.0), fast=(0, 120.0))
         clock = [1000.0]
-        session.video._clock = lambda: clock[0]
+        receiver(session).video._clock = lambda: clock[0]
         self._video(session, 1500, 0)
         self._video(session, 1500, 0)
         clock[0] += session.stall_timeout + 1
@@ -1049,8 +1049,8 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         session.state = feed.STATE_STREAMING
         session.last_data_mono = time.monotonic()
         session.placeholder_ratio = ratio
-        session.stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
-        with open(session.stderr_path, 'w') as fh:
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, f'relay-{session.id}.stderr')
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(self._progress(int(content_seconds * 30), content_seconds))
         session.ring.append(b'x' * 100)
         return session
@@ -1085,9 +1085,9 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
         reader = feed._adopt(session, proc)
         reader.join(5)
         proc.wait(5)
-        self.assertEqual((session.fast_delivery.ratio, session.fast_delivery.window_seconds),
+        self.assertEqual((receiver(session).fast_delivery.ratio, receiver(session).fast_delivery.window_seconds),
                          (1.5, 120.0))
-        self.assertEqual(session.video.threshold, session.stall_timeout)
+        self.assertEqual(receiver(session).video.threshold, session.stall_timeout)
         self.assertEqual(session.bytes_in, 0)
 
 
@@ -1508,19 +1508,19 @@ class RelayLifecycleTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self.assertEqual(resp.mimetype, 'video/mp2t')
         session = self._session()
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(session)])
         chunks = self._read(resp, 3)
         self.assertTrue(all(len(c) for c in chunks))
         self.assertEqual(chunks[0][0], 0x47, 'a TS sync byte leads the first chunk')
         self.assertEqual(session.state, feed.STATE_STREAMING)
-        self.assertTrue(os.path.exists(session.stderr_path))
-        proc = session.proc
+        self.assertTrue(os.path.exists(receiver(session).stderr_path))
+        proc = receiver(session).proc
         resp.close()
         self.assertTrue(_wait(lambda: not session.live, 5))
         self.assertEqual(session.reason, feed.REASON_CLIENT_GONE)
         self.assertIsNotNone(proc.poll(), 'ffmpeg must be dead once the IPTV player is gone')
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
-        self.assertFalse(os.path.exists(session.stderr_path))
+        self.assertFalse(os.path.exists(receiver(session).stderr_path))
         self.assertEqual(session.ring.size, 0)
         self.assertGreater(session.bytes_sent, 0)
 
@@ -1618,7 +1618,7 @@ class RelayLifecycleTests(_Relay):
         db.session.commit()
         old = self._change_channel(ch, ch2)
         self._assert_changed_without_a_refusal(old, ch2)
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', self._session().id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(self._session())])
 
     def test_a_recording_preempts_the_viewer_and_both_surfaces_say_so(self):
         from app.recorder import _try_acquire_slot_with_preemption
@@ -1629,7 +1629,7 @@ class RelayLifecycleTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec.id, self.account.id))
         self.addCleanup(connlim.release, self.account.id, 'recording', rec.id)
         self.assertFalse(session.live)
@@ -1696,7 +1696,7 @@ class RelayLifecycleTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 10))
         self.assertEqual(session.reason, feed.REASON_FFMPEG_EXITED)
         self.assertIn('exited with code', session.detail)
@@ -1729,10 +1729,11 @@ class RelayLifecycleTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
+        proc = receiver(session).proc
         feed.kill_all_viewers()
         self.assertFalse(session.live)
         self.assertEqual(session.reason, feed.REASON_SHUTDOWN)
-        self.assertIsNotNone(session.proc.poll())
+        self.assertIsNotNone(proc.poll())
 
 
 class PlainChannelCopyRelayTests(_Relay):
@@ -1758,7 +1759,7 @@ class PlainChannelCopyRelayTests(_Relay):
         session = self._session()
         self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
         self.assertEqual(session.feed_id, feed.feed_id_of(ch))
-        self.assertEqual(connlim._holders.get(second.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(second.id), [seat_holder(session)])
         self.assertEqual(feed.play_notes(session),
                          'Started on the copy of "HBO" on Second: Acct had no connection free.')
 
@@ -1769,7 +1770,7 @@ class PlainChannelCopyRelayTests(_Relay):
         session = self._session()
         self.assertEqual(session.channel_id, ch.id)
         self.assertTrue(session.fails_over)
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertTrue(session.live)
         self.assertEqual((session.channel_id, session.account_id), (copy.id, second.id))
@@ -1790,11 +1791,11 @@ class PlainChannelCopyRelayTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
         moved_to = session.channel_id
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(len(session.failovers), 1, 'one copy, never a third account')
         self.assertIn(moved_to, {copy.id, copy3.id})
@@ -1811,7 +1812,7 @@ class PlainChannelCopyRelayTests(_Relay):
         session = self._session()
         self.assertTrue(connlim.try_acquire(second.id, 'recording', 4242))
         self.addCleanup(connlim.release, second.id, 'recording', 4242)
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(session.reason, feed.REASON_FFMPEG_EXITED,
                          'a copy that never played did not fail')
@@ -1840,7 +1841,7 @@ class PlainChannelCopyRelayTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertFalse(session.fails_over)
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(session.reason, feed.REASON_FFMPEG_EXITED)
 
@@ -1879,7 +1880,7 @@ class RelayFailoverTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
-        first_proc = session.proc
+        first_proc = receiver(session).proc
         first_proc.kill()
         # The failover record is written after the new member's launch, so it is what says
         # the switch is complete - channel_id alone moves a moment earlier.
@@ -1887,7 +1888,7 @@ class RelayFailoverTests(_Relay):
                         session)
         self.assertTrue(session.live)
         self.assertEqual(session.account_id, other.id)
-        self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(session)])
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
         self.assertEqual([f[:2] for f in session.failovers], [('Feed a', 'Feed b')])
         # Bytes keep flowing from the new member on the same response.
@@ -1924,7 +1925,7 @@ class RelayFailoverTests(_Relay):
         session = self._session()
         self.assertEqual(session.channel_id, b.id)
         self.assertEqual(session.account_id, other.id)
-        self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(session)])
         self.assertEqual(session.failovers, [], 'starting lower down is not a move')
         self.assertIn('Started on "Feed b"', feed.play_notes(session))
         self.assertEqual(Alert.query.filter_by(alert_type='VIEWER_REFUSED').count(), 0)
@@ -1943,7 +1944,12 @@ class RelayFailoverTests(_Relay):
         self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
         self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
 
+        take_seat = feed._take_seat
+
         def refused_and_flagged(session, member, first, deadline=0.0):
+            if session.internal:
+                # The connection the play opens on the other account keeps the seat it was given.
+                return take_seat(session, member, first, deadline)
             session.preempted, session.preempted_by = True, 4242
             return False
 
@@ -1994,13 +2000,13 @@ class RelayFailoverTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
-        old_proc = session.proc
+        old_proc = receiver(session).proc
         self._preempt(rec)
         self.assertIsNotNone(old_proc.poll(), 'the old connection is closed before the recording connects')
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session)
         self.assertTrue(session.live)
         self.assertEqual((session.channel_id, session.account_id), (b.id, other.id))
-        self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(session)])
         self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
         self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_FOR_RECORDING,
                                               self.account.name, other.name)])
@@ -2096,7 +2102,7 @@ class RelayFailoverTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        old_proc = session.proc
+        old_proc = receiver(session).proc
         real = feed.resolve_play
 
         def then_fill(*args, **kwargs):
@@ -2111,8 +2117,8 @@ class RelayFailoverTests(_Relay):
             self.assertTrue(_wait(lambda: not session.live, 15), session)
         self.assertEqual(session.reason, feed.REASON_PREEMPTED)
         self.assertIsNotNone(old_proc.poll())
-        self.assertIsNone(session.proc)
-        self.assertFalse(os.path.exists(session.stderr_path))
+        self.assertIsNone(receiver(session).proc)
+        self.assertFalse(os.path.exists(receiver(session).stderr_path))
         self.assertNotIn(session.id, connlim.seated_holder_ids('viewer'))
         self.assertTrue(_wait(lambda: _fresh_count(
             lambda: Alert.query.filter_by(alert_type='VIEWER_PREEMPTED')) == 1, 5))
@@ -2196,7 +2202,7 @@ class RelayFailoverTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15))
         self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
         self.assertIn('"Feed a.ts"', session.detail)
@@ -2237,7 +2243,7 @@ class FailoverChoiceTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertEqual(session.channel_id, b.id, 'the copy of the dead stream ranks higher')
         self.assertEqual(session.same_stream_ids, {a_copy.id})
@@ -2253,7 +2259,7 @@ class FailoverChoiceTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertTrue(session.live)
         self.assertEqual(session.channel_id, a_copy.id)
@@ -2271,7 +2277,7 @@ class FailoverChoiceTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         a_id, b_id = a.id, b.id
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         feed.flush_play_log()
         db.session.remove()
@@ -2348,7 +2354,7 @@ class FailoverChoiceTests(_Relay):
             resp = self._play(feed.feed_id_for_group(group.id))
             self._read(resp, 1)
             session = self._session()
-            session.proc.kill()
+            receiver(session).proc.kill()
             self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
             self.assertEqual(self._clean_events(a_id, wait=1), [])
         self.assertEqual(ChannelEvent.query.filter_by(
@@ -2412,7 +2418,7 @@ class RelayCopyCapTests(_Relay):
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
         self._refused_tail()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertEqual(session.channel_id, a_copy.id, 'the same stream on another account first')
         self.assertIn("which is that account's trouble and not the stream's", feed.play_notes(session))
@@ -2433,12 +2439,12 @@ class RelayCopyCapTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self._refused_tail()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
         self.assertIn("which is that account's trouble", feed.play_notes(session))
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
         first = session.channel_id
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
         self.assertTrue(session.live)
         self.assertEqual({first, session.channel_id}, {copy.id, copy3.id})
@@ -2456,15 +2462,15 @@ class RelayCopyCapTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
         self.assertEqual(session.channel_id, b.id, 'another channel before a copy of the dead stream')
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
-        session.proc.kill()
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
         self.assertIn(session.channel_id, {a_copy.id, a_copy3.id})
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
-        session.proc.kill()
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(len(session.failovers), 2, 'never the third copy of a stream found down')
         self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
@@ -2483,7 +2489,7 @@ class RelayCopyCapTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         with mock.patch('app.output_feed._placeholder_verdict', return_value='the offline clip'):
-            session.proc.kill()
+            receiver(session).proc.kill()
             self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(session.failovers, [])
         self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
@@ -2502,7 +2508,7 @@ class RelayCopyCapTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         session.early_fail_window = 0.5
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session.to_dict())
         self.assertEqual(session.channel_id, copy.id)
         self.assertTrue(_wait(lambda: 'was that account\'s trouble' in feed.play_notes(session), 15),
@@ -2545,16 +2551,16 @@ class RelayCopyCapTests(_Relay):
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
         with mock.patch('app.output_feed._placeholder_verdict', return_value='the offline clip'):
-            session.proc.kill()
+            receiver(session).proc.kill()
             self.assertTrue(_wait(lambda: len(session.failovers) == 1, 15), session.to_dict())
         self.assertEqual(session.channel_id, c.id, "the offline clip is the stream's: no copy")
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
-        session.proc.kill()
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: len(session.failovers) == 2, 15), session.to_dict())
         self.assertIn(session.channel_id, {a2.id, a3.id})
         self.assertIn('that is a last resort, never a refusal', feed.play_notes(session))
-        self.assertTrue(_wait(lambda: session.proc is not None and session.state == feed.STATE_STREAMING, 15))
-        session.proc.kill()
+        self.assertTrue(_wait(lambda: receiver(session).proc is not None and session.state == feed.STATE_STREAMING, 15))
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: not session.live, 15), session.to_dict())
         self.assertEqual(len(session.failovers), 2, 'one row of the stream found down, never each account')
 
@@ -2772,8 +2778,8 @@ class SettleAndScoreRuleTests(_FeedCase):
             self.assertEqual(self._credit(session, reason), (None, None), reason)
 
     def _spool(self, session, text=''):
-        session.stderr_path = os.path.join(self.t._tmpdir, f'{session.id}.stderr')
-        with open(session.stderr_path, 'w') as fh:
+        receiver(session).stderr_path = os.path.join(self.t._tmpdir, f'{session.id}.stderr')
+        with open(receiver(session).stderr_path, 'w') as fh:
             fh.write(text)
 
     def test_the_stretch_is_read_before_the_spool_is_cleared(self):
@@ -2784,7 +2790,7 @@ class SettleAndScoreRuleTests(_FeedCase):
                              '[http @ 0x1] Will reconnect at 200 in 0 second(s), error=End of file.\n')
         with mock.patch.object(feed, '_queue_play') as queued:
             feed._remove_stderr(session, ended=feed.REASON_CLIENT_GONE).join(5)
-        self.assertEqual((session.stderr_path, session.stderr_channel, session._stretch,
+        self.assertEqual((receiver(session).stderr_path, session.stderr_channel, session._stretch,
                           session._stretch_end), ('', '', None, None))
         entry = queued.call_args[0][1][feed._CREDIT_KEY]
         self.assertEqual((entry['channel_id'], entry['reconnects'], entry['reconnects_complete']),
@@ -2959,7 +2965,7 @@ class HandMoveTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, a.id)
-        old_proc = session.proc
+        old_proc = receiver(session).proc
         body = self._move(session)
         self.assertTrue(body['success'])
         self.assertEqual(body['moved_to'], 'Feed b')
@@ -2969,7 +2975,7 @@ class HandMoveTests(_Relay):
         self.assertIsNotNone(old_proc.poll(), 'the channel it left is stopped')
         self.assertTrue(session.live)
         self.assertEqual((session.channel_id, session.account_id), (b.id, other.id))
-        self.assertEqual(connlim._holders.get(other.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(session)])
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
         self.assertEqual(session.failovers, [('Feed a', 'Feed b', feed.REASON_MOVED_BY_HAND, self.account.name, 'Other')])
         self.assertEqual(feed.move_text(*session.failovers[0]),
@@ -3111,11 +3117,11 @@ class HandMoveTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self._move(session)
-        proc = session.proc
+        proc = receiver(session).proc
         body = self._move(session, expect=409, keep='play', reach='one', reason='picture')
         self.assertIn('No other channel', body['error'])
         self.assertIn('stays on "Feed b"', body['error'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual(session.channel_id, b.id)
         self.assertEqual(len(session.failovers), 1)
 
@@ -3129,7 +3135,7 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         body = self._move(session)
         self.assertEqual((body['success'], body['moved'], body['warning']), (True, False, True))
         self.assertEqual(body['kept'], channel_avoids.KEPT_ADJUSTED)
@@ -3137,7 +3143,7 @@ class HandMoveTests(_Relay):
         self.assertIn('It could not move: The only other channel that could play it now, "Feed b"', body['message'])
         self.assertIn('no connection free', body['message'])
         self.assertIsNone(proc.poll(), 'nothing was stopped')
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual((session.channel_id, session.failovers, session.failed_ids), (a.id, [], set()))
         self.assertFalse(session._failing_over)
         db.session.expire_all()
@@ -3189,11 +3195,11 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         with mock.patch('app.channel_avoids.act', side_effect=SQLAlchemyError('disk on fire')):
             body = self._move(session, expect=503)
         self.assertIn('could not be saved, so nothing changed', body['error'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual((session.channel_id, session.failovers), (a.id, []))
 
     def test_a_play_that_moved_by_itself_keeps_the_answer_for_the_channel_judged_and_stays(self):
@@ -3207,11 +3213,11 @@ class HandMoveTests(_Relay):
         session = self._session()
         self._move(session, keep='play', reach='one', reason='picture')
         self.assertEqual(session.channel_id, b.id)
-        proc = session.proc
+        proc = receiver(session).proc
         body = self._move(session, channel_id=a.id)
         self.assertEqual((body['moved'], body['kept']), (False, channel_avoids.KEPT_ADJUSTED))
         self.assertIn('It had already moved to "Feed b" by itself.', body['message'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual(session.channel_id, b.id)
         self.assertFalse(session._failing_over)
         db.session.expire_all()
@@ -3238,12 +3244,12 @@ class HandMoveTests(_Relay):
             for leg in session.stretches:
                 leg.event_id = first.id if leg.channel_id == a.id else second.id
         session.event_id = second.id
-        proc = session.proc
+        proc = receiver(session).proc
         with mock.patch('app.scheduler.queue_sports_match'):
             body = self._move(session, channel_id=a.id, keep='game', reach='one', reason='wrong_game')
         self.assertEqual((body['moved'], body['kept']), (False, channel_avoids.KEPT_OFF))
         self.assertIn('"Feed a" is kept off A vs B.', body['message'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         (ans,) = ChannelAvoid.query.all()
         self.assertEqual((ans.channel_id, ans.event_id), (a.id, first.id))
 
@@ -3281,7 +3287,7 @@ class HandMoveTests(_Relay):
         body = self._move(session)
         self.assertEqual(body['moved_to'], 'Feed c')
         self.assertEqual((session.channel_id, session.account_id), (c.id, third.id))
-        self.assertEqual(connlim._holders.get(third.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(third.id), [seat_holder(session)])
 
     def test_an_error_after_the_old_channel_stopped_ends_the_play_by_name(self):
         from unittest import mock
@@ -3289,7 +3295,7 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        old_proc = session.proc
+        old_proc = receiver(session).proc
         with mock.patch.object(feed, '_launch', side_effect=RuntimeError('boom')):
             body = self._move(session)
         self.assertEqual((body['moved'], body['kept'], body['warning']), (False, channel_avoids.KEPT_ADJUSTED, True))
@@ -3314,7 +3320,7 @@ class HandMoveTests(_Relay):
         with mock.patch.object(feed, 'SETTLE_SECONDS', 0.3):
             self._move(session)
         self.assertEqual((session.channel_id, session.account_id), (b.id, self.account.id))
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(session)])
 
     def test_a_move_marks_every_copy_of_the_stream_it_left_but_not_the_one_playing(self):
         from app.database import Channel, ChannelEvent, CHANNEL_HEALTH_OVERRIDE_CHANGED
@@ -3392,12 +3398,12 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_of(ch))
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         body = self._move(session)
         self.assertFalse(body['moved'])
         self.assertIn('It could not move: No other channel', body['message'])
         self.assertIn('2 other copies of its stream were given the same.', body['message'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual((session.channel_id, session.failed_ids), (ch.id, set()))
         db.session.expire_all()
         for cid in (ch.id, copy.id, copy3.id):
@@ -3477,12 +3483,12 @@ class HandMoveTests(_Relay):
         resp = self._play(feed.feed_id_for_group(group.id))
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         for answer, status in (({'reason': ''}, 400), ({'reason': 'other', 'note': ' '}, 400),
                                ({'keep': 'league'}, 409), ({'keep': 'nope'}, 400)):
             with self.subTest(answer=answer):
                 self._move(session, expect=status, **answer)
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual((session.channel_id, session.failovers), (a.id, []))
 
     def test_hide_it_everywhere_hides_the_channel_left_only_with_one_reach(self):
@@ -3551,10 +3557,10 @@ class HandMoveTests(_Relay):
         session = self._session()
         self.assertEqual(feed.move_offer(session), feed.MOVE_NOWHERE)
         self.assertEqual(session.to_dict()['move_why'], feed.MOVE_NOWHERE_TEXT)
-        proc = session.proc
+        proc = receiver(session).proc
         body = self._move(session, expect=409)
         self.assertIn('single channel', body['error'])
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         db.session.expire_all()
         self.assertEqual(db.session.get(Channel, ch.id).manual_health_adjustment, 0)
 
@@ -3641,10 +3647,10 @@ class SportsRelayTests(_Relay):
         self.assertEqual(session.channel_id, a.id)
         self.assertIsNone(session.group_id)
         self.assertIn('Harborview Gulls at Ironvale Bears', session.label)
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers) and session.channel_id == b.id, 15), session)
         self.assertTrue(session.live)
-        self.assertEqual(connlim._holders.get(b.account_id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(b.account_id), [seat_holder(session)])
         self.assertEqual(connlim._holders.get(self.account.id, []), [])
         before = session.bytes_sent
         self._read(resp, 2)
@@ -3671,7 +3677,7 @@ class SportsRelayTests(_Relay):
         make_guide_match(later, c, start, title='h', reason='r')
         db.session.commit()
         self.assertEqual(feed.resolve_play(feed_id).member.id, c.id, 'a new tune-in gets the later game')
-        session.proc.kill()
+        receiver(session).proc.kill()
         self.assertTrue(_wait(lambda: bool(session.failovers), 15), session)
         self.assertEqual(session.channel_id, b.id)
 
@@ -3693,7 +3699,7 @@ class SportsRelayTests(_Relay):
         self.assertEqual(body.status_code, 200, body.get_json())
         self.assertEqual(body.get_json()['moved_to'], c.name)
         self.assertEqual((session.channel_id, session.account_id), (c.id, c.account_id))
-        self.assertEqual(connlim._holders.get(c.account_id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(c.account_id), [seat_holder(session)])
         db.session.expire_all()
         self.assertTrue(db.session.get(Channel, a.id).hidden, 'the answer was kept once the play moved')
 
@@ -3705,7 +3711,7 @@ class SportsRelayTests(_Relay):
         resp = self._play(feed_id)
         self._read(resp, 1)
         session = self._session()
-        proc = session.proc
+        proc = receiver(session).proc
         body = self.client.post(f'/api/iptv-output/plays/{session.id}/move',
                                 json={'keep': 'play', 'reach': 'one', 'reason': 'picture', 'note': ''})
         self.assertEqual(body.status_code, 409)
@@ -3714,7 +3720,7 @@ class SportsRelayTests(_Relay):
                       'connection free', error)
         self.assertIn(f'the first is "{b.name}" on Other 1', error)
         self.assertIn(f'stays on "{a.name}"', error)
-        self.assertIs(session.proc, proc)
+        self.assertIs(receiver(session).proc, proc)
         self.assertEqual((session.channel_id, session.failovers), (a.id, []))
         self.assertNotIn(b.id, session.failed_ids, 'a refused move leaves nothing behind')
 
@@ -3728,7 +3734,7 @@ class SportsRelayTests(_Relay):
         resp = self._play(feed_id)
         self._read(resp, 1)
         session = self._session()
-        session.proc.kill()
+        receiver(session).proc.kill()
         # The note is written after the screen and its ladder step: `waiting` alone is set first,
         # under the lock, and reading the rest on it raced their writes (dev/docs/BUGS.md
         # 2026-12-01 @ 03:38:16 PM).
@@ -3940,7 +3946,7 @@ class MixedModeRouteTests(_Relay):
         self._read(resp, 1)
         session = self._session()
         self.assertEqual(session.channel_id, member.id)
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', session.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(session)])
 
     def test_a_recording_ends_only_the_play_beyond_the_held_seats(self):
         from app.recorder import _try_acquire_slot_with_preemption
@@ -3967,7 +3973,7 @@ class MixedModeRouteTests(_Relay):
             lambda: Alert.query.filter_by(alert_type='VIEWER_PREEMPTED')) == 1, 5),
             'the move thread has finished with the play before the test tears down')
         self.assertEqual(sorted(map(str, connlim._holders.get(self.account.id))),
-                         sorted(map(str, [('viewer', first.id), ('recording', rec.id)])))
+                         sorted(map(str, [seat_holder(first), ('recording', rec.id)])))
 
     def test_the_page_dashboard_and_readiness_say_how_each_plays(self):
         from html import unescape
@@ -4309,7 +4315,7 @@ class ChannelChangeTakeOverTests(_TakeOver):
         self.assertLess(time.monotonic() - asked, feed.SWITCH_GRACE_SECONDS / 2)
         self.assertEqual(self._ended(old), (False, feed.REASON_REPLACED))
         new = self._session()
-        self.assertEqual(connlim._holders.get(self.account.id), [('viewer', new.id)])
+        self.assertEqual(connlim._holders.get(self.account.id), [seat_holder(new)])
 
     def test_a_seat_on_another_account_is_not_a_reason_to_end_the_old_play(self):
         """Under the cap, on a free account: nothing is in the way, so nothing is ended -
@@ -4528,6 +4534,368 @@ class TwoTvsOneAddressTests(_TakeOver):
         player = self._session()
         self._tv(self.living, ch, expect=409)
         self.assertTrue(player.live)
+
+
+class SharedConnectionTests(_Relay):
+    """dev/docs/DESIGN-shared-connection.md 3 to 7: a provider's channel is received once,
+    however many plays want it. Every account here allows one connection, so a second
+    connection for the same channel is a refusal."""
+
+    def _on(self, *addresses, channel=None, feed_id=None):
+        """One play per address of `channel` (or `feed_id`), each read once: the plays, oldest
+        first."""
+        feed_id = feed_id if feed_id is not None else feed.feed_id_of(channel)
+        for address in addresses:
+            self._read(self._play_from(address, feed_id), 1)
+        plays = sorted(feed.live_sessions(), key=lambda s: s.started_mono)
+        self.assertEqual(len(plays), len(addresses), plays)
+        return plays
+
+    def _play_from(self, address, feed_id, expect=200):
+        resp = self.client.get(f'/live/{USER}/{PASS}/{feed_id}.ts', environ_base={'REMOTE_ADDR': address})
+        self.assertEqual(resp.status_code, expect, resp.get_data(as_text=True)[:300]
+                         if resp.status_code != 200 else '')
+        if expect == 200:
+            self.open.append(resp)
+        return resp
+
+    def _viewer_seats(self, account):
+        return [h for h in connlim._holders.get(account.id, []) if h[0] == 'viewer']
+
+    def _two_account_group(self):
+        """A merged channel of two channels, the better one on the account every test has and
+        the other on a second account, with a recording scheduled on the better one."""
+        other = make_account('Other', max_connections=1)
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts', account=other)
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        rec = make_recording(status='SCHEDULED', name='The big game', channel_id=a.id)
+        db.session.commit()
+        return other, a, b, group, rec
+
+    def _preempt(self, rec):
+        from app.recorder import _try_acquire_slot_with_preemption
+        self.assertTrue(_try_acquire_slot_with_preemption(self.t.app, rec.id, self.account.id))
+        self.addCleanup(connlim.release, self.account.id, 'recording', rec.id)
+
+    def test_a_second_play_of_a_channel_joins_the_first_ones_connection(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        self.assertIs(receiver(first), receiver(second))
+        self.assertIsNot(receiver(first), first, 'the ffmpeg is the connection\'s, not a play\'s')
+        self.assertEqual(self._viewer_seats(self.account), [seat_holder(first)],
+                         'one seat on the account for the two of them')
+        self.assertIsNone(first.proc)
+        self.assertIsNone(second.proc)
+        self.assertEqual((second.channel_id, second.account_id), (ch.id, self.account.id))
+
+    def test_one_leaving_changes_nothing_and_the_last_one_out_closes_it(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        conn = receiver(first)
+        proc = conn.proc
+        self.open[0].close()
+        self.assertTrue(_wait(lambda: not first.live, 5))
+        self.assertEqual(first.reason, feed.REASON_CLIENT_GONE)
+        self.assertTrue(second.live)
+        self.assertTrue(conn.live)
+        self.assertIsNone(proc.poll(), 'the others\' ffmpeg plays on')
+        self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
+        self.assertTrue(self._read(self.open[1], 1))
+        self.open[1].close()
+        self.assertTrue(_wait(lambda: not second.live and not conn.live, 5))
+        self.assertIsNotNone(proc.poll(), 'a connection held for nobody')
+        self.assertEqual(self._viewer_seats(self.account), [])
+        self.assertEqual(feed.receiving([ch.id]), frozenset())
+
+    def test_two_tune_ins_in_the_same_moment_end_up_on_one_connection(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        feed_id, app, made, errors = feed.feed_id_of(ch), self.t.app, [], []
+
+        def tune(n):
+            try:
+                with app.app_context():
+                    made.append(feed.start_session(feed_id, f'10.0.0.{n}', login=feed.feed_login_for(
+                        feed.feed_config(load_config()), USER, PASS)))
+            except Exception as exc:  # noqa: BLE001 - reported by the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=tune, args=(n,)) for n in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(made), 3)
+        self.assertEqual(len({id(receiver(s)) for s in made}), 1)
+        self.assertEqual(len(self._viewer_seats(self.account)), 1)
+
+    def test_a_play_that_stops_reading_ends_alone(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        conn = receiver(first)
+        second.idle_timeout = 0.3
+        self.assertTrue(_wait(lambda: self._read(self.open[0], 1) and not second.live, 10))
+        self.assertEqual(second.reason, feed.REASON_IDLE)
+        self.assertTrue(first.live)
+        self.assertTrue(conn.live)
+        self.assertIsNone(conn.proc.poll())
+
+    def test_a_dead_channel_is_one_failure_and_the_plays_meet_again_on_the_next(self):
+        from app.database import ChannelEvent
+        other, a, b, group, _rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        old = receiver(first)
+        a_id, b_id = a.id, b.id
+        self.assertEqual(old.channel_id, a_id)
+        old.proc.kill()
+        self.assertTrue(_wait(lambda: first.channel_id == b_id and second.channel_id == b_id
+                              and first.conn is not None and second.conn is not None, 15))
+        self.assertIs(receiver(first), receiver(second))
+        self.assertFalse(old.live)
+        self.assertEqual(self._viewer_seats(self.account), [])
+        self.assertEqual(self._viewer_seats(other), [seat_holder(first)])
+        self.assertEqual([len(s.failovers) for s in (first, second)], [1, 1])
+        self.assertEqual([s.failed_ids for s in (first, second)], [{a_id}, {a_id}])
+        feed.flush_play_log()
+        db.session.remove()
+        scored = [e for e in ChannelEvent.query.filter_by(channel_id=a_id).all()
+                  if 'HEALTH_OBSERVATION' in e.event_type]
+        self.assertEqual(len(scored), 1, 'one failure, counted once')
+        for resp in self.open:
+            self.assertTrue(self._read(resp, 1))
+
+    def test_a_play_that_joins_in_the_middle_of_its_response_is_sent_its_own_timestamps(self):
+        """The second play's history is made an hour and a half longer than the first's. When
+        their channel dies the first opens the next one's connection, at its own timestamps,
+        and the second joins it: what it is sent carries on from its own, not the first's."""
+        from app.proc_utils import OutputClock
+        other, a, b, group, _rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        b_id = b.id
+        for _ in range(5):
+            self._read(self.open[1], 1)
+        with feed._lock:
+            # Named a source of its own first, so the connection's next reading cannot move it back.
+            second.clock.new_source(object())
+            second.clock.start_at(5400.0)
+        receiver(first).proc.kill()
+        self.assertTrue(_wait(lambda: second.channel_id == b_id and second.conn is not None
+                              and first.conn is not None, 15))
+        self.assertEqual(first._shifts, {}, 'the play that opened it is sent it as ffmpeg wrote it')
+        self.assertEqual(len(second._shifts), 1)
+        self.assertGreater(next(iter(second._shifts.values())), 5300.0)
+        seen = OutputClock()
+        seen.new_source(self)
+        body = iter(self.open[1].response)
+
+        def carried_on():
+            seen.feed(next(body), self)
+            return seen.end > 5390.0
+        self.assertTrue(_wait(carried_on, 15, interval=0), seen.end)
+        self.assertLess(seen.end, 5460.0)
+
+    def test_a_play_waits_for_the_launch_it_would_join_and_tries_by_itself_when_that_is_refused(self):
+        """Section 4: the second caller waits for the first one's launch; a refused launch is
+        the first one's refusal, and the second asks for a seat of its own."""
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        feed_id, app = feed.feed_id_of(ch), self.t.app
+        real, entered, go, calls, out = subprocess.Popen, threading.Event(), threading.Event(), [], {}
+
+        def popen(cmd, *a, **kw):
+            calls.append(cmd)
+            if len(calls) == 1:
+                entered.set()
+                go.wait(10)
+                raise OSError('no ffmpeg this once')
+            return real(cmd, *a, **kw)
+
+        def tune(n):
+            try:
+                with app.app_context():
+                    out[n] = feed.start_session(feed_id, f'10.0.0.{n}', login=feed.feed_login_for(
+                        feed.feed_config(load_config()), USER, PASS))
+            except feed.FeedRefused as exc:
+                out[n] = exc
+
+        with mock.patch.object(feed.subprocess, 'Popen', popen):
+            one = threading.Thread(target=tune, args=(1,))
+            one.start()
+            self.assertTrue(entered.wait(10))
+            two = threading.Thread(target=tune, args=(2,))
+            two.start()
+            time.sleep(0.5)
+            self.assertNotIn(2, out, 'the second waits for the first one\'s launch')
+            go.set()
+            one.join(15)
+            two.join(15)
+        self.assertIsInstance(out[1], feed.FeedRefused)
+        self.assertEqual(out[1].status, 500)
+        self.assertIsInstance(out[2], feed.RelaySession, out[2])
+        self.assertTrue(out[2].live)
+        self.assertEqual(self._viewer_seats(self.account), [seat_holder(out[2])])
+        self.assertEqual(len(calls), 2)
+
+    def test_a_play_does_not_join_a_connection_carried_by_an_account_it_may_not_come_from(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        (first,) = self._on('10.0.0.5', channel=ch)
+        self.assertEqual(receiver(first).carrier_account_id, self.account.id)
+        carriers = feed._carriers
+
+        def elsewhere(session, cfg=None):
+            return frozenset({424242}) if session.client == '10.0.0.6' else carriers(session, cfg)
+
+        with mock.patch.object(feed, '_carriers', elsewhere):
+            self._play_from('10.0.0.6', feed.feed_id_of(ch), expect=409)
+        self.assertEqual(feed.plays_on(receiver(first)), [first])
+        self.assertTrue(first.live)
+
+    def test_a_move_by_hand_takes_one_play_and_leaves_the_connection_for_the_other(self):
+        other, a, b, group, _rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        conn = receiver(first)
+        moved = feed.move_by_hand(second.id)
+        self.assertEqual(moved.to_name, b.name)
+        self.assertEqual((first.channel_id, second.channel_id), (a.id, b.id))
+        self.assertIs(receiver(first), conn)
+        self.assertTrue(conn.live)
+        self.assertIsNone(conn.proc.poll())
+        self.assertIsNot(receiver(second), conn)
+        self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
+        self.assertEqual(self._viewer_seats(other), [seat_holder(second)])
+
+    def test_a_play_alone_on_its_connection_keeps_its_seat_through_a_move(self):
+        """The seat goes with the play in one step, never released and asked for again."""
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts')
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        db.session.commit()
+        (play,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
+        self.assertEqual(play.channel_id, a.id)
+        with mock.patch.object(connlim, 'try_acquire', wraps=connlim.try_acquire) as asked, \
+                mock.patch.object(connlim, 'hand_seat_to', wraps=connlim.hand_seat_to) as handed:
+            feed.move_by_hand(play.id)
+        self.assertEqual(play.channel_id, b.id)
+        asked.assert_not_called()
+        self.assertEqual(handed.call_count, 2, 'from the old connection to the play, and on to the new one')
+        self.assertEqual(self._viewer_seats(self.account), [seat_holder(play)])
+
+    def test_a_recording_taking_the_seat_ends_the_connection_and_tells_each_play_once(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        rec = make_recording(status='SCHEDULED', name='The big game', channel_id=ch.id)
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        conn = receiver(first)
+        proc = conn.proc
+        self._preempt(rec)
+        self.assertIsNotNone(proc.poll(), 'the connection is closed before the recording opens its own')
+        self.assertTrue(_wait(lambda: not first.live and not second.live, 10))
+        self.assertEqual({first.reason, second.reason}, {feed.REASON_PREEMPTED})
+        self.assertFalse(conn.live)
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
+        self.assertTrue(_wait(lambda: _fresh_count(
+            lambda: Alert.query.filter_by(alert_type='VIEWER_PREEMPTED')) >= 1, 5))
+        self.assertEqual(_fresh_count(lambda: Alert.query.filter_by(alert_type='VIEWER_PREEMPTED')), 1,
+                         'one alert for the connection, not one a play')
+
+    def test_a_recording_moves_every_play_that_can_move(self):
+        other, a, b, group, rec = self._two_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        old_proc = receiver(first).proc
+        self._preempt(rec)
+        self.assertIsNotNone(old_proc.poll(), 'the connection is closed before the recording opens its own')
+        self.assertTrue(_wait(lambda: first.channel_id == b.id and second.channel_id == b.id
+                              and first.conn is not None and second.conn is not None, 15))
+        self.assertTrue(first.live and second.live)
+        self.assertIs(receiver(first), receiver(second))
+        self.assertEqual(self._viewer_seats(other), [seat_holder(first)])
+
+    def test_a_login_that_may_not_use_the_account_does_not_join(self):
+        other, a, b, group, _rec = self._two_account_group()
+        add_login('guest', 'guestpw', name='Guest', provider_direct=False,
+                  accounts=json.dumps([other.id]))
+        (first,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
+        self.assertEqual(first.channel_id, a.id)
+        resp = self.client.get(f'/live/guest/guestpw/{feed.feed_id_for_group(group.id)}.ts',
+                               environ_base={'REMOTE_ADDR': '10.0.0.6'})
+        self.assertEqual(resp.status_code, 200)
+        self.open.append(resp)
+        guest = next(s for s in feed.live_sessions() if s.feed_login == 'guest')
+        self.assertEqual((guest.channel_id, guest.account_id), (b.id, other.id))
+        self.assertIsNot(receiver(guest), receiver(first))
+
+    def test_a_channel_being_received_is_picked_over_a_better_one_with_no_connection(self):
+        """A copy further down is reached exactly when the better ones have no connection
+        (section 4): the group's best member is on an account a recording holds."""
+        other, a, b, group, _rec = self._two_account_group()
+        self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
+        self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        self.assertEqual((first.channel_id, second.channel_id), (b.id, b.id))
+        self.assertEqual(feed.play_notes(second), '', 'joining what is running is not a seat refused')
+        self.assertEqual(self._viewer_seats(other), [seat_holder(first)])
+
+    def test_in_mixed_mode_a_tune_in_that_would_be_redirected_joins_what_is_running(self):
+        self.t.sandbox_config(_feed_cfg(mode='mixed'))
+        add_login('relayed', 'relayedpw', name='Relayed', provider_direct=False)
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        url = f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts'
+        self.assertEqual(self.client.get(url).status_code, 302, 'nobody on it: straight to the provider')
+        resp = self.client.get(f'/live/relayed/relayedpw/{feed.feed_id_of(ch)}.ts')
+        self.assertEqual(resp.status_code, 200)
+        self.open.append(resp)
+        self._read(resp, 1)
+        resp = self.client.get(url, environ_base={'REMOTE_ADDR': '10.0.0.6'})
+        self.assertEqual(resp.status_code, 200, 'already being received: relayed, on that connection')
+        self.open.append(resp)
+        self._read(resp, 1)
+        plays = feed.live_sessions()
+        self.assertEqual(len(plays), 2)
+        self.assertIs(receiver(plays[0]), receiver(plays[1]))
+
+    def test_a_late_joiner_starts_on_a_program_table_and_is_sent_a_keyframe(self):
+        from app.proc_utils import ts_join_points
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        (first,) = self._on('10.0.0.5', channel=ch)
+        for _ in range(40):
+            self._read(self.open[0], 1)
+        time.sleep(2.5)
+        resp = self._play_from('10.0.0.6', feed.feed_id_of(ch))
+        got = b''.join(self._read(resp, 3))
+        self.assertEqual(got[0], 0x47)
+        self.assertEqual((got[1] & 0x1F, got[2]), (0, 0), 'its first packet is the program table')
+        whole = got[:len(got) - len(got) % 188]
+        self.assertTrue(ts_join_points(whole)[1], 'and a keyframe follows')
+        joiner = next(s for s in feed.live_sessions() if s is not first)
+        self.assertEqual(joiner._shifts, {}, 'a fresh response is sent the timestamps as they are')
+
+    def test_watching_now_reads_the_channels_ffmpeg_from_the_connection(self):
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        first, second = self._on('10.0.0.5', '10.0.0.6', channel=ch)
+        self.assertTrue(_wait(lambda: bool(feed.play_readings(second)['ffmpeg_streams']), 10),
+                        'the second play shows what the shared ffmpeg opened')
+        self.assertTrue(_wait(lambda: feed.play_readings(second)['bytes_in'] > 0, 5))
 
 
 if __name__ == '__main__':

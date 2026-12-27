@@ -95,3 +95,17 @@ class FeedCase(unittest.TestCase):
         with feed._lock:
             feed._sessions[s.id] = s
         return s
+
+
+def receiver(session):
+    """The session that holds the ffmpeg feeding `session`: its shared connection for a play
+    of a provider's channel (dev/docs/DESIGN-shared-connection.md 3), else the session itself
+    (ChannelBin's own picture, a picture-in-picture picture, a session a test built by hand).
+    Where a test reaches for a play's ffmpeg, its stderr spool or its live checks."""
+    conn = getattr(session, 'conn', None)
+    return conn if conn is not None else session
+
+
+def seat_holder(session) -> tuple:
+    """The 'viewer' seat holder a play's connection to the provider is counted under."""
+    return ('viewer', receiver(session).id)

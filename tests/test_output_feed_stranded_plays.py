@@ -13,7 +13,7 @@ import time
 from unittest import mock
 
 import app.output_feed as feed
-from tests.support.output_feed import FeedCase
+from tests.support.output_feed import FeedCase, receiver
 
 
 class _Case(FeedCase):
@@ -58,7 +58,7 @@ class ClipSwapTests(_Case):
         s = self.waiting()
         stale = mock.Mock()
         stale.poll.return_value = -9
-        s.proc = None                       # _stop_current() has detached it
+        receiver(s).proc = None                       # _stop_current() has detached it
         s.last_data_mono = None
         s.launched_mono = time.monotonic() - 3600
         feed._check_waiting(s, stale, time.monotonic())
@@ -69,7 +69,7 @@ class ClipSwapTests(_Case):
         dead = mock.Mock()
         dead.poll.return_value = 1
         dead.pid = 0
-        s.proc = dead
+        receiver(s).proc = dead
         with mock.patch.object(feed, 'terminate_or_kill'):
             feed._check_waiting(s, dead, time.monotonic())
         self.assertEqual(s.reason, feed.REASON_SCREEN_FAILED)
@@ -78,7 +78,7 @@ class ClipSwapTests(_Case):
 class StrandedPlayTests(_Case):
     def test_a_recheck_that_raises_after_its_clip_was_stopped_ends_the_play(self):
         s = self.waiting()
-        s.proc = None
+        receiver(s).proc = None
         with mock.patch.object(feed, '_recheck_locked', side_effect=RuntimeError('boom')):
             feed._recheck(s)
         self.assertEqual(s.reason, feed.REASON_SCREEN_FAILED)
@@ -86,7 +86,7 @@ class StrandedPlayTests(_Case):
 
     def test_a_recheck_that_raises_with_its_clip_still_playing_leaves_the_play(self):
         s = self.waiting()
-        s.proc = mock.Mock()
+        receiver(s).proc = mock.Mock()
         with mock.patch.object(feed, '_recheck_locked', side_effect=RuntimeError('boom')), \
                 mock.patch.object(feed, 'terminate_or_kill'):
             feed._recheck(s)
@@ -102,7 +102,7 @@ class StrandedPlayTests(_Case):
     def test_a_failover_that_raises_after_stopping_the_channel_ends_the_play(self):
         s = self.session(feed.feed_id_for_group(self.group.id))
         s.fails_over = True
-        s.proc = None                       # what _failover() leaves once it has detached
+        receiver(s).proc = None                       # what _failover() leaves once it has detached
 
         def boom(*_a, **_k):
             raise RuntimeError('boom')

@@ -23,6 +23,7 @@ from tests.support.feed_plays import wait_for  # noqa: E402
 from tests.support.pip_engine import PipPlayCase as _Engine, engine_threads, src  # noqa: E402
 
 import app.connection_limits as connlim  # noqa: E402
+from tests.support.output_feed import seat_holder  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 import app.pip_channels as pip  # noqa: E402
 import app.pip_engine as engine  # noqa: E402
@@ -480,7 +481,7 @@ class CombinerDeathTests(_Engine):
         self.assertTrue(wait_for(lambda: s.combined is None and s.state == feed.STATE_STREAMING, 30), s)
         self.assertEqual(len(self.asked('combiner')), 2, 'one restart, then the big picture alone')
         self.assertEqual((s.channel_id, s.account_id), (self.big.id, self.account.id))
-        self.assertEqual(self.seats(self.account), [('viewer', s.id)])
+        self.assertEqual(self.seats(self.account), [seat_holder(s)])
         self.assertEqual(self.seats(self.small.account), [])
         self.assertIn('could not be combined', feed.play_notes(s))
         self.assertTrue(s.combine_off)
@@ -550,7 +551,7 @@ class SharedPicturesTests(_Engine):
         # A plain play of the big picture's own channel needs the one connection its account has.
         self.read(self.play(feed.feed_id_of(self.big)))
         plain = self.only_session()
-        self.assertEqual(self.seats(self.account), [('viewer', plain.id)])
+        self.assertEqual(self.seats(self.account), [seat_holder(plain)])
         self.assertFalse(held.live)
         self.assertFalse(engine._pairs)
 
