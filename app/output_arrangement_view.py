@@ -33,7 +33,7 @@ from .fmt_utils import counted, join_labels
 from .health_bands import failing_threshold
 from .output_arrangement import (NAME_MAX, TV_HOURS_BEFORE, TV_HOURS_MAX, Arrangement, category_name,
                                  item_sorts_of, logins_with_own, renamable, sent_names_now, source_key, tv_hides,
-                                 tv_hides_by_itself, tv_hours, tv_sortable)
+                                 tv_hides_by_itself, tv_hours, tv_sortable, TV_SORTS)
 from .output_feed_view import (KIND_TEXT, RowFacts, channel_url_maker, feed_state, numbered_summary,
                                page_logo, seen_sessions)
 from .tz_utils import format_local, get_display_tz
@@ -1046,7 +1046,8 @@ def _tv_view(cat, build: dict, cfg: dict) -> dict:
     hides, hours = tv_hides(cat), tv_hours(cat)
     out = {'hide': hides, 'hide_default': tv_hides_by_itself(cat), 'hours': hours, 'hours_default': TV_HOURS_BEFORE,
            'hours_max': TV_HOURS_MAX, 'hidden': 0, 'total': 0,
-           'sortable': cat.id in tv_sortable(), 'sort': bool(cat.tv_sort_events)}
+           'sortable': cat.id in tv_sortable(), 'sort': bool(cat.tv_sort_events),
+           'sort_default': TV_SORTS}
     if hides:
         rows = [row for row in build['by_feed'].values() if row.category_id == cat.id and row.offered]
         login, now = build['login_row'], datetime.utcnow()
