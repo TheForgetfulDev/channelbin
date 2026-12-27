@@ -221,7 +221,7 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
     from datetime import timedelta
     from . import db
     from .channel_groups import format_key
-    from .database import SportsEvent, SportsMatch
+    from .database import ChannelTest, SportsEvent, SportsMatch
     from .test_lookup import latest_tests_by_channel
     # The row each matched provider channel shows as: copies of one stream read the same test.
     q = (db.session.query(SportsMatch.channel_id).join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
@@ -235,7 +235,8 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
     counts = {}
     # One count per test: copies of one provider stream read the same test
     # (app/test_lookup.py), and a format several accounts carry is still one format seen once.
-    for t in {t.id: t for t in latest_tests_by_channel(ids).values()}.values():
+    latest = latest_tests_by_channel(ids, columns=(ChannelTest.status, ChannelTest.resolution, ChannelTest.fps))
+    for t in {t.id: t for t in latest.values()}.values():
         k = format_key(t)
         if k is not None:
             counts[k] = counts.get(k, 0) + 1

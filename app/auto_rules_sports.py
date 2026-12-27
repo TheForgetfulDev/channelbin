@@ -198,10 +198,12 @@ class GameIndex:
     longest: dict = field(default_factory=dict)        # {league id: its longest strong listing}
 
     @classmethod
-    def load(cls, league_ids, now, horizon_days=21, lookback=LOOKBACK, held=True):
+    def load(cls, league_ids, now, horizon_days=21, lookback=LOOKBACK, names_only=False):
         """The games of `league_ids` from `lookback` ago to `horizon_days` ahead, their live guide
-        and channel-name matches, and the recordings linked to them (`held` False leaves those out,
-        for a reader that only asks what a game would be taken from). A fixed handful of queries.
+        and channel-name matches, and the recordings linked to them. `names_only` is for a reader
+        that only asks which games a channel's name alone gives (name_sources()): it fills `games`,
+        `rules`, `sports`, `listed`, `longest`, `named`, `named_by` and `named_left_off`, and leaves
+        which game a listing is, `reasons`, `left_off` and `held` empty. A fixed handful of queries.
         A league page's Record reads back a day, since that page keeps a game all its day."""
         out = cls(now=now)
         league_ids = sorted({i for i in league_ids if i})
@@ -238,15 +240,28 @@ class GameIndex:
         from . import event_channels
         from .sports_match import left_off, on_lead
         dropped = db.false() if event_channels.used_for_sports() else left_off()
-        rows = on_lead(db.session.query(
+        def read(*cols):
+            return on_lead(db.session.query(*cols, dropped.label('dropped'))).filter(
+                SportsMatch.event_id.in_(ids), SportsMatch.rejected_at.is_(None), _offered())
+        q = read(
             SportsMatch.event_id, SportsMatch.provider_channel_id, Channel.id.label('channel_id'), SportsMatch.kind, SportsMatch.program_start_time,
             SportsMatch.program_stop_time, SportsMatch.title_key, SportsMatch.episode_key, SportsMatch.airing, SportsMatch.strength,
             SportsMatch.reason, SportsMatch.gone_since, SportsMatch.program_title, Channel.account_id,
             Channel.name.label('channel_name'), Channel.category_name,
-            Channel.health_score, Channel.manual_health_adjustment, dropped.label('dropped'),
-        )).filter(
-            SportsMatch.event_id.in_(ids), SportsMatch.rejected_at.is_(None), _offered(),
-        ).all()
+            Channel.health_score, Channel.manual_health_adjustment)
+        if names_only:
+            # A listing counts here only for whether its game is listed and how long it runs, so
+            # one row stands for every channel at the same times (dev/changelog/2391).
+            q = q.filter(SportsMatch.gone_since.is_(None), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME)
+            for m in read(SportsMatch.event_id, SportsMatch.program_start_time, SportsMatch.program_stop_time,
+                          SportsMatch.strength).filter(
+                    SportsMatch.gone_since.is_(None), SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE,
+                    SportsMatch.program_start_time.isnot(None)).distinct():
+                if not m.dropped:
+                    out.listed.add(m.event_id)
+                if m.strength == SPORTS_MATCH_STRONG:
+                    out._note_length(m)
+        rows = q.all()
         for m in rows:
             if m.gone_since is not None:
                 # A listing the guide no longer holds still says which game a ledger row was, so a
@@ -296,16 +311,20 @@ class GameIndex:
                 .setdefault(m.event_id, []).append(m.airing)
             out.by_title.setdefault((tkey, m.program_start_time), {}) \
                 .setdefault(m.event_id, []).append(m.airing)
-            if m.program_stop_time is not None:
-                league = out.games[m.event_id].league_id
-                out.longest[league] = max(out.longest.get(league, timedelta(0)),
-                                          m.program_stop_time - m.program_start_time)
+            out._note_length(m)
             if m.event_id not in out.reasons:
                 out.reasons[m.event_id] = m.reason
         out._stand_off_kept_rows()
-        if held:
+        if not names_only:
             out._load_held()
         return out
+
+    def _note_length(self, m):
+        """Keep a strong listing's length when it is its league's longest."""
+        if m.program_stop_time is not None:
+            league = self.games[m.event_id].league_id
+            self.longest[league] = max(self.longest.get(league, timedelta(0)),
+                                       m.program_stop_time - m.program_start_time)
 
     def only_left_off(self, event_id) -> bool:
         """Whether a channel the switch leaves out lists or names this game."""
@@ -511,7 +530,7 @@ def name_sources(league_ids, now, lookback=LOOKBACK) -> dict:
     """{SportsEvent id: NameSource} for every game of `league_ids` that only an event channel's
     name gives (name_pick()), read in one GameIndex load: a fixed handful of queries whatever is
     stored. What a sports channel's guide, play and Start broadcast read for the games no guide lists."""
-    games = GameIndex.load(league_ids, now, lookback=lookback, held=False)
+    games = GameIndex.load(league_ids, now, lookback=lookback, names_only=True)
     out = {}
     for game in games.games.values():
         pick = name_pick(games, game)

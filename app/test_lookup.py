@@ -66,9 +66,10 @@ def _latest_ids(channel_ids, filters, stream_only=False) -> dict:
     return out
 
 
-def _latest(channel_ids, filters, own_only) -> dict:
+def _latest(channel_ids, filters, own_only, columns=None) -> dict:
     """channel id -> the latest test passing `filters` among the row's own and, unless
-    `own_only`, the stream-scoped ones of its stream's other rows."""
+    `own_only`, the stream-scoped ones of its stream's other rows. `columns` as
+    latest_tests_by_channel() takes it."""
     wanted = sorted({c for c in channel_ids if c is not None})
     if not wanted:
         return {}
@@ -85,8 +86,9 @@ def _latest(channel_ids, filters, own_only) -> dict:
             if ids:
                 best[cid] = max(ids)
     tests = {}
+    q = ChannelTest.query if columns is None else db.session.query(ChannelTest.id, *columns)
     for chunk in _chunks(sorted(set(best.values()))):
-        tests.update((t.id, t) for t in ChannelTest.query.filter(ChannelTest.id.in_(chunk)))
+        tests.update((t.id, t) for t in q.filter(ChannelTest.id.in_(chunk)))
     return {cid: tests[tid] for cid, tid in best.items() if tid in tests}
 
 
@@ -104,7 +106,7 @@ def tests_of(channel_id):
                                ChannelTest.scope == SCOPE_STREAM)), others
 
 
-def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = False):
+def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = False, columns=None):
     """Return dict of channel_id → ChannelTest (latest per channel, stream-aware: the module
     docstring says what that reads and what `own_only` turns off).
 
@@ -119,9 +121,14 @@ def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = Fa
     usually the freshest, measurement of the feed - but it means `for_job_id=None` is
     never the same thing as "no job selected": it filters on `job_id IS NULL` and returns
     only pre-check rows. Callers with no job in hand pass ANY_JOB.
+
+    `columns` (ChannelTest columns) reads only those and the id, as plain rows in place of
+    ChannelTest objects, for a page that reads thousands of tests: a whole row is some 45
+    columns, several of them long text, and building them was a fifth of the Sports page
+    (dev/changelog/2391). Reading a column left out raises AttributeError.
     """
     filters = [] if for_job_id is ANY_JOB else [ChannelTest.job_id == for_job_id]
-    return _latest(channel_ids, filters, own_only)
+    return _latest(channel_ids, filters, own_only, columns)
 
 
 def recent_tests_by_channel(channel_ids, days, now=None, own_only: bool = False):

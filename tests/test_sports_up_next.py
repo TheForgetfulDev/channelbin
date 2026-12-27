@@ -805,7 +805,10 @@ class PlayTests(_Leagues, unittest.TestCase):
         self.assertTrue(_wait(lambda: s.screen_key != key and receiver(s).proc is not None), 'swapped in place')
         self.assertTrue(s.live)
         self.assertTrue(_wait(lambda: not s.screen_still))
-        self.assertFalse(os.path.exists(old), 'the picture it left is deleted: no job clears the folder')
+        # The swap names the new picture before it launches it and deletes the old one
+        # (output_feed._swap_clip), so the delete is waited for (dev/changelog/2392).
+        self.assertTrue(_wait(lambda: not os.path.exists(old)),
+                        'the picture it left is deleted: no job clears the folder')
         self.assertEqual([r[1] for r in self.renders], [True, False, False],
                          'only the tune-in shows a still: the old picture plays until the new one is made')
 
