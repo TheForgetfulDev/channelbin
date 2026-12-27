@@ -4612,6 +4612,11 @@ class SharedConnectionTests(_Relay):
         self.assertIsNotNone(proc.poll(), 'a connection held for nobody')
         self.assertEqual(self._viewer_seats(self.account), [])
         self.assertEqual(feed.receiving([ch.id]), frozenset())
+        # dev/docs/BUGS.md 2026-12-27: the ended plays stay listed for Recent plays, and each
+        # still reaches the connection through its clock.
+        self.assertIs(second.clock._source, conn.ring)
+        self.assertEqual(conn.ring.window.size, 0, 'none of the channel is kept once nobody is on it')
+        self.assertEqual(conn.ring.size, 0)
 
     def test_two_tune_ins_in_the_same_moment_end_up_on_one_connection(self):
         ch = self._clip_channel('Shared')
