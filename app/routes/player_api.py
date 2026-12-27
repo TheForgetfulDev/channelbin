@@ -42,7 +42,7 @@ from flask import Blueprint, Response, current_app, g, jsonify, request, send_fi
 
 from ..json_numbers import whole_number
 from .. import channel_avoids, db, output_feed, play_moves, player_api, player_app, player_facts
-from .. import player_games, player_messages, player_recordings, playback, preview
+from .. import player_games, player_messages, player_recordings, player_settings, playback, preview
 from .. import proxy_trust
 from .. import public_listener
 from ..config import load_config
@@ -381,6 +381,21 @@ def message_read(message_id):
     if not player_messages.mark_read(g.device.id, message_id):
         return jsonify({'error': 'That message is no longer here.'}), 404
     return messages()
+
+
+@player_api_bp.route('/settings', methods=['GET', 'POST'])
+def settings():
+    """What this TV is set to show, as ChannelBin keeps it (app/player_settings.py). A POST sends what
+    changed at the TV (`values`, null for as it comes) and the settings its app has (`offers`)."""
+    if request.method == 'GET':
+        return jsonify(player_settings.for_tv(g.device.id))
+    data = _body()
+    try:
+        kept = player_settings.save_from_tv(g.device.id, data.get('values'), data.get('offers'))
+    except player_settings.SettingsRefused as exc:
+        return jsonify({'error': exc.message}), exc.status
+    # Removed between the gate and the write.
+    return _refused() if kept is None else jsonify(kept)
 
 
 def _play(play_id: str):

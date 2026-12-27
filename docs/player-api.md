@@ -163,6 +163,7 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
 | `recordings-changed` | `{"version"}` | Fetch `/recordings` again. Only sent to a login that may watch recordings |
 | `messages-changed` | `{"version"}` | Fetch `/messages` again: one was sent, answered, deleted or ran out |
+| `settings-changed` | `{"version"}` | Fetch `/settings` again, unless that is the version you hold. A change this TV sent comes back this way too |
 
 A play is `{"play", "feed_id", "state", "channel", "moves", "move_offered", "move_why", "text", "ending"}`, with `reason` (a code) once it has ended, and `detail` for a login that is told whole reasons. `move_offered` is whether the play has another channel to go to right now; when it does not, `move_why` may say why in a sentence. On a guest's login that may not move a play it is always `false`, with a `move_why` that says so. `state` is `starting`, `streaming`, `waiting`, `showing`, `card` or `stopped`.
 
@@ -188,6 +189,24 @@ Whoever runs ChannelBin can write a message to the people watching ("Restarting 
 | `POST /messages/<id>/read` | Someone pressed OK. Answers the messages left, or `404` when it was deleted meanwhile: take it down either way |
 
 Show each until a person answers it, over whatever is on screen, and take down one that is no longer in the list. `text` may hold line breaks. Each TV answers for itself: a message read on one TV of a login is still shown on its others. Send `read` only for a press, never for having drawn it.
+
+## Settings
+
+ChannelBin keeps a copy of what each TV is set to show, so it outlives the app and can be changed on the IPTV Output page. `settings` in `hello`'s `capabilities` says a server does. ChannelBin does not know what the settings are: the app says which it has, and the website draws those in the app's own words.
+
+| Request | Answer |
+|---|---|
+| `GET /settings` | `{"version", "values": {"guide_hours": 3}}`: only what is not as the app comes. `values` is `null` when ChannelBin has nothing for this TV |
+| `POST /settings`, body `{"values": {...}, "offers": [...]}`, either or both | The same, as it then stands. In `values` send only what changed, with `null` for a setting put back as the app comes |
+
+An offer is `{"key", "group", "label", "about", "kind", "default"}`. `kind` is `switch` (true or false) or `choice`, which adds `"choices": [{"value", "label"}]`. The website shows the settings in the order sent, under each `group`. A key is up to 60 lowercase letters, digits, `_` and `.`; a value is true, false, a whole number or a text; a TV has 200 settings at most.
+
+- When the event stream opens, ask. If `values` is `null`, send every setting the app has. If not, show what it says: a setting it does not name is as the app comes. Send `offers` once each time, since the app may have been updated.
+- Each setting stands by itself and the last change to reach ChannelBin wins. Remember what was changed while ChannelBin was out of reach, keep showing it, and send it when ChannelBin is back.
+- Ignore a key or a value the app does not know. ChannelBin keeps it.
+- Never send the server's address or the token.
+
+A new TV can be given the settings of another TV on its login when it is paired, so `values` may hold something the first time it asks.
 
 ## A newer version of the app
 

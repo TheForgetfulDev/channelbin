@@ -651,7 +651,10 @@
       <input class="form-control" id="of-tv-name" placeholder="Living room" autocomplete="off" maxlength="${Number(card.dataset.nameMax)}">
       <label for="of-tv-login">It watches as</label>
       <select class="form-control" id="of-tv-login">${logins.map((l) => `<option value="${l.id}">${escHtml(l.name)}</option>`).join('')}</select>
-      <p class="card-note">The TV gets that login's channels, accounts and stream limit. Several TVs can share a login.</p></div>`;
+      <p class="card-note">The TV gets that login's channels, accounts and stream limit. Several TVs can share a login.</p>
+      <div id="of-tv-copy" hidden><label for="of-tv-from">Start with the settings of</label>
+      <select class="form-control" id="of-tv-from"></select>
+      <p class="card-note">How the channels are shown and what the TV guide says. After that each TV keeps its own.</p></div></div>`;
     const overlay = buildModal({
       title: 'Add a TV',
       body,
@@ -663,6 +666,8 @@
             name: $('#of-tv-name', overlay).value.trim(),
             login_id: Number($('#of-tv-login', overlay).value),
           };
+          const from = $('#of-tv-from', overlay).value;
+          if (from) data.settings_from = Number(from);
           post('/api/iptv-output/tvs', data).then((d) => {
             close();
             return refresh(CARDS).then(() => showToast(`${d.name} is paired. It connects by itself in a few seconds.`));
@@ -671,6 +676,16 @@
         } },
       ],
     });
+    // Only a TV on the login picked can be copied, and only one that has said what it shows.
+    const offerCopies = () => {
+      const login = $('#of-tv-login', overlay).value;
+      const from = $$('#of-tvs [data-tv]').filter((r) => r.dataset.hasSettings && r.dataset.loginId === login);
+      $('#of-tv-from', overlay).innerHTML = '<option value="">Its own</option>'
+        + from.map((r) => `<option value="${r.dataset.tv}">${escHtml(r.dataset.name)}</option>`).join('');
+      $('#of-tv-copy', overlay).hidden = !from.length;
+    };
+    $('#of-tv-login', overlay).addEventListener('change', offerCopies);
+    offerCopies();
     $(code ? '#of-tv-name' : '#of-tv-code', overlay).focus();
   }
 
@@ -694,11 +709,50 @@
     });
   }
 
+  // What the TV is set to show, in the words of the app on it (dev/changelog/2380). Only what is
+  // changed here is sent: someone at the TV may be changing something else.
+  async function tvSettings(row) {
+    const url = `/api/iptv-output/tvs/${row.dataset.tv}/settings`;
+    const { name, settings } = await jsonFetch(url);
+    const control = (s, i) => (s.kind === 'switch'
+      ? `<label class="switch"><input type="checkbox" data-setting="${i}"${s.value ? ' checked' : ''} aria-label="${escHtml(s.label)}"><span class="knob"></span></label>`
+      : `<select data-setting="${i}" aria-label="${escHtml(s.label)}">${s.choices.map((c, n) => `<option value="${n}"${c.value === s.value ? ' selected' : ''}>${escHtml(c.label)}</option>`).join('')}</select>`);
+    const groups = new Map();
+    settings.forEach((s, i) => {
+      if (!groups.has(s.group)) groups.set(s.group, []);
+      groups.get(s.group).push(fieldRow({ label: escHtml(s.label), meta: escHtml(s.about), control: control(s, i) }));
+    });
+    const body = Array.from(groups, ([group, rows]) => `<div class="gd-fset">${group ? `<div class="gd-fset-head">${escHtml(group)}</div>` : ''}${rows.join('')}</div>`).join('');
+    const overlay = buildModal({
+      title: `TV settings: ${name}`,
+      body,
+      footer: [
+        { label: 'Cancel', class: 'btn' },
+        { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
+          const values = {};
+          $$('[data-setting]', overlay).forEach((el) => {
+            const s = settings[Number(el.dataset.setting)];
+            const now = s.kind === 'switch' ? el.checked : s.choices[Number(el.value)].value;
+            if (now !== s.value) values[s.key] = now;
+          });
+          if (!Object.keys(values).length) { close(); return true; }
+          post(url, { values }).then((d) => {
+            close();
+            showToast(d.on_now ? `Saved. ${d.name} shows it in a few seconds.` : `Saved. ${d.name} shows it when ChannelBin TV is next opened there.`);
+          }).catch(fail);
+          return false;
+        } },
+      ],
+    });
+    const first = $('[data-setting]', overlay);
+    if (first) first.focus();
+  }
+
   async function removeTv(row) {
     const n = Number(row.dataset.playing) || 0;
     const ok = await confirmModal({
       title: `Remove ${row.dataset.name}?`,
-      message: 'The app on that TV is refused from now on, until the TV is paired again with a new code.',
+      message: 'The app on that TV is refused from now on, until the TV is paired again with a new code. Its settings go with it: to start a new TV with them, add that one first.',
       consequence: n ? 'What it is playing right now is cut.' : '',
       confirmLabel: 'Remove',
       danger: true,
@@ -850,6 +904,7 @@
     else if (act === 'login-accounts') guarded(chooseAccounts)(t.closest('[data-login]'));
     else if (act === 'lockout-clear') guarded(clearLockout)(t);
     else if (act === 'tv-add') openTvForm();
+    else if (act === 'tv-settings') guarded(tvSettings)(t.closest('[data-tv]'));
     else if (act === 'tv-rename') renameTv(t.closest('[data-tv]'));
     else if (act === 'tv-app-upload') uploadTvApp();
     else if (act === 'tv-message') openMessageForm();

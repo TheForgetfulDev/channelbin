@@ -178,11 +178,12 @@ data-login="{{ l.id }}" data-name="{{ l.name }}" data-user="{{ l.username }}" da
     <p class="card-note side-empty">A TV can connect once the IPTV output is on: it plays the output's channels.</p>
     {%- endif %}
     {%- for t in tvs %}
-    <div class="band-row side-row{{ ' of-off' if not (tv_api_on and t.login_on) else '' }}" data-tv="{{ t.id }}" data-name="{{ t.name }}" data-playing="{{ t.playing }}">
+    <div class="band-row side-row{{ ' of-off' if not (tv_api_on and t.login_on) else '' }}" data-tv="{{ t.id }}" data-login-id="{{ t.login_id }}" data-has-settings="{{ '1' if t.has_settings else '' }}" data-name="{{ t.name }}" data-playing="{{ t.playing }}">
       <div class="row-lead">{{ logo_tile('', t.initials, 'sm') }}</div>
       <div class="row-main"><div class="row-name">{{ t.name }}</div><div class="row-sub">{{ t.login }}{% if not t.login_on %} (login off){% endif %} · {{ 'playing now' if t.playing else ('watching the recording "' ~ t.recording ~ '"') if t.recording else t.seen }}{% if t.app_version %} · app {{ t.app_version }}{% if t.app_behind %} ({{ t.app_behind }}){% endif %}{% endif %}</div></div>
       <div class="row-acts"><span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for {{ t.name }}">{{ icon('more') }}</button>
         <div class="menu pop-left">
+          <button class="menu-item" data-act="tv-settings">TV settings</button>
           <button class="menu-item" data-act="tv-rename">Rename</button>
           <button class="menu-item danger" data-act="tv-remove">Remove</button>
         </div></span></div>

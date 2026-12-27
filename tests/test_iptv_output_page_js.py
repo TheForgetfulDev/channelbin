@@ -49,7 +49,7 @@ class IptvOutputScriptTests(FeedCase):
         db.session.commit()
         # One ChannelBin TV on Kim's login, sent one message (dev/changelog/2325).
         kim = OutputFeedLogin.query.filter_by(username='kim').one()
-        tv = PlayerDevice(name='Den', token_hash='0' * 64, login_id=kim.id, app_version='0.12.0')
+        tv = PlayerDevice(name='Den', token_hash='0' * 64, login_id=kim.id, app_version='0.12.0', app_settings='{}')
         db.session.add(tv)
         db.session.commit()
         player_messages.send('Back soon', None, 'read', set())
@@ -176,6 +176,23 @@ class IptvOutputScriptTests(FeedCase):
         self.assertEqual(self.obs['msg_delete_asks'], 'Delete this message?')
         self.assertEqual(self.obs['msg_deleted'], ['DELETE /api/iptv-output/messages/7'])
         self.assertEqual(self.obs['msg_list_after'], 'No message has been sent.')
+
+    def test_a_tvs_settings_send_only_what_was_changed(self):
+        """dev/changelog/2380."""
+        got = self.obs['tv_settings']
+        self.assertEqual(got['heads'], ['Channel <view>', 'On each program'])
+        self.assertTrue(got['focused'])
+        self.assertEqual(got['drawn'], ['Now and next', True, False])
+        self.assertEqual(got['unchanged'], [])
+        self.assertTrue(got['closed_unchanged'])
+        self.assertEqual(got['sent'], [{'hours': 3, 'guide_box_times': True}])
+
+    def test_adding_a_tv_offers_the_settings_of_the_logins_other_tvs(self):
+        got = self.obs['tv_copy']
+        self.assertEqual((got['hidden_owner'], got['hidden_kim']), (True, False))
+        self.assertEqual(got['choices'], ['Its own', 'Den'])
+        self.assertEqual(got['own'].get('settings_from', 'left out'), 'left out')
+        self.assertEqual(got['copied']['settings_from'], got['den'])
 
     def test_the_live_refresh_waits_for_an_open_dialog(self):
         self.assertEqual(self.obs['live_ms'], [15000])

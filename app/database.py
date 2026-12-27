@@ -5248,7 +5248,7 @@ class PlayerDevice(db.Model):
     dev/changelog/2292): a ChannelBin TV app that proved itself with a pairing code. It belongs
     to an IPTV output login, which holds everything it may watch; this row adds only who it is.
     The token itself is handed to the TV once and never stored: `token_hash` is its SHA-256.
-    Written only by app/player_api.py."""
+    Written only by app/player_api.py, but for its two settings columns."""
     __tablename__ = 'player_devices'
     # AUTOINCREMENT: an id is never reused, so a play kept in memory for a removed TV can never
     # be read as a later TV's (RelaySession.device_id).
@@ -5267,6 +5267,10 @@ class PlayerDevice(db.Model):
     # ffprobe's names; NULL until it says (player_api.note_decoders()). What playback.offer()
     # judges a recording against in place of a browser's.
     decoders     = db.Column(db.Text)
+    # What the TV is set to show, and which settings its app has, both as JSON and both written
+    # only by app/player_settings.py (dev/changelog/2380). app_settings NULL: it never said.
+    app_settings       = db.Column(db.Text)
+    app_settings_offer = db.Column(db.Text)
 
 
 class PlayerMessage(db.Model):

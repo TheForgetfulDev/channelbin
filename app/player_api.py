@@ -39,7 +39,7 @@ from typing import Optional
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import output_feed, play_moves, player_messages, player_recordings
+from . import output_feed, play_moves, player_messages, player_recordings, player_settings
 from .db_utils import retry_on_locked
 from .fmt_utils import counted
 from .tz_utils import to_naive_utc
@@ -52,7 +52,8 @@ API_VERSION = 1
 #: What this server can do, by name, so an app newer than its server hides what it lacks.
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
-                'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort', 'game_rows')
+                'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort', 'game_rows',
+                'settings')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -322,11 +323,12 @@ def name_problem(name) -> str:
     return ''
 
 
-def claim(code, name, login_id) -> dict:
+def claim(code, name, login_id, settings_from=None) -> dict:
     """A person typed `code` on the IPTV Output page: make the TV's row on `login_id` and leave
     its token for the TV's next poll. Returns the device as device_view() draws it. Raises
     PairRefused, with nothing written, for a code that is not waiting, a name that will not do
-    or a login that is gone."""
+    or a login that is gone. `settings_from` is a TV of that login whose settings the new one
+    starts with (app/player_settings.py), None for its own."""
     from . import db
     from .database import OutputFeedLogin, PlayerDevice
     problem = name_problem(name)
@@ -350,9 +352,14 @@ def claim(code, name, login_id) -> dict:
         login = db.session.get(OutputFeedLogin, login_id) if isinstance(login_id, int) else None
         if login is None:
             return None
+        copied = None
+        if settings_from is not None:
+            copied = player_settings.to_copy(settings_from, login.id)
+            if copied is None:
+                raise PairRefused('The TV to copy settings from is no longer on that login. Pick another.', 409)
         row = PlayerDevice(name=name, token_hash=token_hash(token), login_id=login.id,
                            paired_at=datetime.utcnow(), last_address=address[:64] or None,
-                           app_version=app_version or None)
+                           app_version=app_version or None, app_settings=copied)
         db.session.add(row)
         db.session.commit()
         return {'id': row.id, 'name': row.name, 'login': login.name or login.username}
@@ -612,7 +619,7 @@ def devices_view(sessions, now: datetime, tz, h24: bool, newest=None) -> list:
         login = logins.get(row.login_id)
         out.append({
             'id': row.id, 'name': row.name, 'initials': initials(row.name),
-            'login_id': row.login_id,
+            'login_id': row.login_id, 'has_settings': row.app_settings is not None,
             'login': login_words(login.name, login.username) if login is not None else '',
             'login_on': bool(login is not None and login.enabled),
             'playing': playing.get(row.id, 0), 'listening': row.id in listening,
@@ -1073,6 +1080,12 @@ def messages_changed(device_ids) -> None:
         _tell(device_id, _NUDGE)
 
 
+def settings_changed(device_id: int) -> None:
+    """The website changed a TV's settings (app/player_settings.py): its open stream reads its
+    versions again within EVENT_SETTLE_SECONDS."""
+    _tell(device_id, _NUDGE)
+
+
 def tvs_on_now() -> set:
     """The ids of the TVs with ChannelBin TV open: listening, playing, or watching a recording."""
     with _events_lock:
@@ -1097,8 +1110,8 @@ def sse(event: str, data: dict) -> str:
 
 
 def _versions(app, token: str) -> Optional[tuple]:
-    """(catalog version, guide version, recordings version, messages version) for the TV holding
-    `token` as things stand, or None when it may no longer listen. The recordings version is ''
+    """(catalog version, guide version, recordings version, messages version, settings version)
+    for the TV holding `token` as things stand, or None when it may no longer listen. The recordings version is ''
     for a login that may not watch recordings, so nothing about them reaches its TV. In an app
     context of its own, so the stream holds no database session between looks."""
     from .config import load_config
@@ -1108,7 +1121,8 @@ def _versions(app, token: str) -> Optional[tuple]:
         if device is None:
             return None
         recordings = player_recordings.version() if device.login.can_watch_recordings else ''
-        return catalog_answer(cfg, device.login)['version'], guide_version(), recordings, player_messages.version(device.id)
+        return (catalog_answer(cfg, device.login)['version'], guide_version(), recordings,
+                player_messages.version(device.id), player_settings.version(device.id))
 
 
 def _device_again(app, token: str, device: Device) -> Optional[Device]:
@@ -1188,6 +1202,8 @@ def events(app, device: Device, token: str, whole: bool):
                         yield sse('recordings-changed', {'version': found[2]})
                     if found[3] != versions[3]:
                         yield sse('messages-changed', {'version': found[3]})
+                    if found[4] != versions[4]:
+                        yield sse('settings-changed', {'version': found[4]})
                 versions = found
             if alive_due:
                 last_alive = now

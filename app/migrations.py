@@ -6671,6 +6671,17 @@ def _m215_tv_sorts_events_by_default(conn, cur):
     conn.commit()
 
 
+def _m217_tv_settings(conn, cur):
+    """player_devices.app_settings + app_settings_offer: what each ChannelBin TV is set to show and
+    which settings its app has (app/player_settings.py, dev/changelog/2380). NULL until a TV says.
+    Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(player_devices)').fetchall()}
+    for column in ('app_settings', 'app_settings_offer'):
+        if have and column not in have:
+            cur.execute(f'ALTER TABLE player_devices ADD COLUMN {column} TEXT')
+    conn.commit()
+
+
 def _m216_tv_names_games(conn, cur):
     """output_categories.tv_name_games + tv_one_row: whether ChannelBin TV names a league category's
     rows after their games, and shows one row per game (output_arrangement.tv_games()). Both start
@@ -7786,6 +7797,8 @@ SCHEMA_MIGRATIONS = [
     (215, 'output_categories.tv_sort_events starts on', _m215_tv_sorts_events_by_default),
     (216, "output_categories.tv_name_games + tv_one_row: ChannelBin TV names a league's sports channels "
           'after their games, one row per game', _m216_tv_names_games),
+    (217, 'player_devices.app_settings + app_settings_offer: what each ChannelBin TV is set to show',
+     _m217_tv_settings),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
