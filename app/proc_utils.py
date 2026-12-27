@@ -505,6 +505,21 @@ def shift_timestamps(chunk: bytes, seconds: float) -> bytes:
     return bytes(buf)
 
 
+def first_timestamp(data: bytes) -> Optional[float]:
+    """The first PTS in `data`, seconds, or None when it holds none: `data` is MPEG-TS from a
+    packet edge. What a reader starting a recording's next segment file needs to carry the
+    stream's timestamps on from the segment before (output_feed's rider,
+    dev/docs/DESIGN-shared-connection.md 8)."""
+    for at in range(0, len(data) - len(data) % _TS_PACKET, _TS_PACKET):
+        if data[at] != 0x47:
+            return None
+        if data[at + 1] & 0x40:
+            pts = _pes_pts(data, at)
+            if pts is not None:
+                return pts / 90000
+    return None
+
+
 def ts_join_points(data: bytes) -> tuple:
     """(offsets of the packets that carry the program table, offsets of the packets a video
     keyframe starts in) in `data`, whole 188-byte MPEG-TS packets as ffmpeg's muxer writes them:

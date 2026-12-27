@@ -14,7 +14,8 @@ from tests.support import clips
 import app.connection_limits as connlim
 import app.output_feed as feed
 from app.pip_engine import PictureBuffer
-from app.proc_utils import TS_PACKET, OutputClock, shift_timestamps, ts_join_points
+from app.proc_utils import (TS_PACKET, OutputClock, first_timestamp, shift_timestamps,
+                            ts_join_points)
 
 _HAVE_FFMPEG = shutil.which('ffmpeg') is not None and shutil.which('ffprobe') is not None
 
@@ -75,6 +76,18 @@ class StreamBytesTests(unittest.TestCase):
         self.assertGreater(len(tables), len(keys))
         for at in tables:
             self.assertEqual((self.data[at], self.data[at + 1] & 0x1F, self.data[at + 2]), (0x47, 0, 0))
+
+    def test_the_first_timestamp_is_where_the_stream_starts(self):
+        """What a reader of a recording's next segment file moves that file's timestamps by
+        (output_feed._ride_loop): ffmpeg starts an MPEG-TS at 1.4 s, sound and picture within a
+        frame or two of it."""
+        first = first_timestamp(self.data[:TS_PACKET * 4000])
+        self.assertIsNotNone(first)
+        self.assertAlmostEqual(first, 1.4, delta=0.1)
+        moved = first_timestamp(shift_timestamps(self.data[:TS_PACKET * 4000], 100.0))
+        self.assertAlmostEqual(moved, first + 100.0, places=3)
+        self.assertIsNone(first_timestamp(self.data[:TS_PACKET]), 'a table alone holds none')
+        self.assertIsNone(first_timestamp(b'x' * TS_PACKET * 3))
 
     def test_bytes_that_are_not_whole_packets_have_no_join_points(self):
         self.assertEqual(ts_join_points(self.data[:TS_PACKET * 40 + 5]), ((), ()))

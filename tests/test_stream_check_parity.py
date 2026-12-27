@@ -107,6 +107,32 @@ class StreamCheckParityTests(unittest.TestCase):
                 self.assertNotIn(own, text,
                                  f'{rel} reads its memory of unplaced failures itself; ask the judge')
 
+    def test_a_play_reading_a_recordings_file_runs_no_live_check_of_its_own(self):
+        """The stated case (dev/docs/DESIGN-shared-connection.md 8.2): a connection that reads
+        a recording's segment file is being fed a stream the recorder is already judging with
+        every check in LIVE_CHECKS, so the recorder's verdict acts and the relay only follows
+        what the recorder did. Its turn in the reaper is one function, which must never learn
+        a live check, and the reasons a play leaves a recording by are not verdicts on a feed:
+        nothing here scores the channel a second time."""
+        text = _read('app/output_feed.py')
+        turn = text[text.index('def _check_ride('):text.index('def _next_segment(')]
+        for judge in ('_live_verdict(', '_member_died(', '_placeholder_verdict(', '_judge_opening(',
+                      'SlowDeliveryCheck', 'FastDeliveryCheck', 'VideoArrivalMonitor',
+                      'read_capture_', '.poll('):
+            self.assertNotIn(judge, turn, f'a ride\'s turn reaches {judge}: the recorder judges that stream')
+        # Nor does anything else a ride is made of ask the recorder's process or judge its feed.
+        whole = text[text.index('# \u2500\u2500 Riding a recording'):text.index('def _take_seat(')]
+        for judge in ('_live_verdict(', '_member_died(', '.poll(', '.wait(timeout', 'terminate_or_kill('):
+            self.assertNotIn(judge, whole, f'the ride reaches {judge}')
+        # And _check() hands a riding connection to that turn before any check of its own.
+        check = text[text.index('def _check(session'):text.index('def _live_verdict(')]
+        self.assertLess(check.index('_check_ride(session, now)'), check.index('proc.poll()'))
+        listed = {getattr(feed, row[2]) for row in LIVE_CHECKS if row[2] is not None}
+        self.assertEqual(set(feed.RIDE_ENDS) & (listed | set(feed.FEED_VERDICTS)), set())
+        for reason in feed.RIDE_ENDS:
+            self.assertIn(reason, feed.UNCREDITED_ENDS)
+            self.assertIn(reason, feed.REASON_TEXT)
+
     def test_a_row_without_a_play_reason_says_why(self):
         for what, _rec, play, why in LIVE_CHECKS:
             self.assertTrue(play or why, f'"{what}" needs its IPTV output reason or why it has none')

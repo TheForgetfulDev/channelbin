@@ -2,8 +2,9 @@
 (dev/docs/DESIGN-shared-connection.md 8.2 and 8.3, dev/changelog/2321).
 
 A reader is anything that opens the segment file the recorder is writing: the website's player
-and a ChannelBin TV's, both through app/preview.py's follower. Three things live here, once,
-for every reader there is or will be:
+and a ChannelBin TV's, both through app/preview.py's follower, and an IPTV output play of a
+channel that is being recorded, through the relay's own file reader (output_feed._Ride,
+dev/changelog/2394). Three things live here, once, for every reader there is or will be:
 
 * **Which segment the recorder is writing, and whether it has left it** (writing(),
   moved_on()), read from the recorder's in-memory state and never guessed from the newest file.
@@ -19,8 +20,8 @@ for every reader there is or will be:
 
 The recorder's side is recorder_stalled(), one append to a bounded deque: it takes no lock,
 waits on nothing and has nothing in it that can raise. The verdicts are worked out by the
-readers' own thread (verdict(), from the preview's reaper), so nothing a reader does or fails
-to do reaches the recorder.
+readers' own threads (verdict(), from the preview's reaper and the relay's), so nothing a
+reader does or fails to do reaches the recorder.
 """
 import logging
 import threading
@@ -135,6 +136,17 @@ def join(recording_id: int, key: str, segment_number: int) -> str:
             return DROPPED_TEXT
         _readers.setdefault(recording_id, {})[key] = (segment_number, time.monotonic())
         return ''
+
+
+def open_to_readers(recording_id: int, segment_number: int) -> bool:
+    """Whether join() would let a reader onto `segment_number` now, asked without joining: by
+    a play deciding whether the recording's file is somewhere to read the channel from."""
+    with _lock:
+        _settle_locked()
+        if recording_id in _closed:
+            return False
+        first = _first.get(recording_id)
+        return first is None or first[0] != segment_number
 
 
 def leave(recording_id: int, key: str) -> None:

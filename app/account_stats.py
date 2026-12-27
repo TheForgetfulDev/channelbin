@@ -336,7 +336,8 @@ def _fold_plays(state, tz, inc, limit):
     moves to the ceiling as `_fold_events` does.
 
     A play with a stretch that says who carried it is credited stretch by stretch, each to
-    its carrier (a stretch of it with none, to the stretch's own account). Any other play is
+    its carrier (a stretch of it with none, to the stretch's own account; a stretch read from
+    a recording's file, `rode_recording_id`, to nobody). Any other play is
     credited from its `account_seconds` split, as every play was before stretches named a
     carrier."""
     wm = state.play_watermark
@@ -359,7 +360,8 @@ def _fold_plays(state, tz, inc, limit):
                                     OutputFeedPlayStretch.counted_on_lineup_id,
                                     # A viewer of a shared connection another one counted: 0.
                                     func.coalesce(OutputFeedPlayStretch.account_seconds,
-                                                  OutputFeedPlayStretch.seconds).label('seconds'))
+                                                  OutputFeedPlayStretch.seconds).label('seconds'),
+                                    OutputFeedPlayStretch.rode_recording_id)
                    .filter(OutputFeedPlayStretch.play_id >= rows[0].id,
                            OutputFeedPlayStretch.play_id <= rows[-1].id)):
             stretches[st.play_id].append(st)
@@ -368,7 +370,9 @@ def _fold_plays(state, tz, inc, limit):
         legs = stretches.get(r.id, ())
         if any(st.carrier_account_id is not None for st in legs):
             for st in legs:
-                if (st.seconds or 0) > 0:
+                # A stretch read from a recording's file used no connection of its own: the
+                # recording's segment is that connection's time, credited once, there.
+                if (st.seconds or 0) > 0 and st.rode_recording_id is None:
                     for counters in inc.credit(day, st.account_id, st.carrier_account_id,
                                                st.login_id, st.counted_on_lineup_id,
                                                st.login_name):

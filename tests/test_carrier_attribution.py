@@ -443,6 +443,25 @@ class FoldTests(_Case):
         self.assertEqual(self.totals(self.sub_id)['output_seconds'], 600)
         self.assertEqual(self.totals(self.cur_id)['output_seconds'], 300)
 
+    def test_a_stretch_read_from_a_recordings_file_is_no_accounts_time(self):
+        """dev/docs/DESIGN-shared-connection.md 7: a play that read a recording's file used no
+        connection of its own, and the recording's segment is already that connection's time."""
+        play = OutputFeedPlay(kind=FEED_PLAY_ENDED, at=T0 + timedelta(hours=1), first_at=T0,
+                              feed_id=1, account_id=self.cur_id,
+                              account_seconds=json.dumps({str(self.cur_id): 300.0}))
+        db.session.add(play)
+        db.session.flush()
+        for position, (rode, seconds) in enumerate(((41, 600), (None, 300))):
+            db.session.add(OutputFeedPlayStretch(
+                play_id=play.id, position=position, channel_id=self.ch_cur.id, channel_name='News',
+                account_id=self.cur_id, carrier_account_id=self.sub_id, login_id=self.login_id,
+                started_at=T0, ended_at=T0 + timedelta(seconds=seconds), seconds=seconds,
+                rode_recording_id=rode))
+        db.session.commit()
+        account_stats.refresh_ledger()
+        self.assertEqual(self.totals(self.sub_id)['output_seconds'], 300,
+                         'the ridden stretch was charged to the account a second time')
+
     def test_a_test_status_the_ledger_does_not_know_is_counted_nowhere_out_loud(self):
         seed.make_channel_test(self.ch_cur, status='SOMETHING_NEW', test_started_at=T0,
                                test_ended_at=T0 + timedelta(seconds=30))
