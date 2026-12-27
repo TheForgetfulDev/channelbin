@@ -1584,7 +1584,7 @@
         return { html: `${pills[0]} ${more}` };
       }
       case 'sid':
-        return { html: row.stream_id ? highlight(String(row.stream_id)) : '--' };
+        return { html: row.stream_id > 0 ? highlight(String(row.stream_id)) : '--' };
       case 'tvg':
         return { html: row.epg_channel_id ? highlight(row.epg_channel_id) : '--' };
       case 'url':

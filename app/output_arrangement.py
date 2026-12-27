@@ -15,7 +15,7 @@ An item is what moves as one piece: a feed row, or all of a league's numbered sp
 - `carry_item()` hands a channel's place to the channel its guide row moved to.
 - `rename_item()` and `rename_category()` set or clear the owner's output name (16.7, dev/changelog/1800).
 - `move_category()`, `move_item()`, `make_category()`, `delete_category()` and
-  `forget_category()` are the owner's moves (16.2, 16.4).
+  `put_back()` are the owner's moves (16.2, 16.4).
 - `set_category_sort()` and `set_item_sort()` set how the categories, and a category's
   channels, are ordered for everyone; `set_hidden()` hides a category from every player (16.10,
   dev/changelog/1866). A sorted list is ordered when it is read, from `sort_keys()`; an arrow on
@@ -64,6 +64,10 @@ log = logging.getLogger(__name__)
 #: How often reconcile() moves a category's `last_sent_at`: the page shows a date, so a write on
 #: every run would buy nothing and make every web UI write a second one.
 LAST_SENT_STEP = timedelta(hours=1)
+
+#: How long after something last arrived in it an empty category nobody sends is kept, with its
+#: place and its settings: an account deleted and added again finds its categories as they were.
+LEFTOVER_KEEP = timedelta(days=7)
 
 
 def source_key(name) -> str:
@@ -632,7 +636,7 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
     under the name it arrives with. A name another category has, or arrives with, is refused,
     after the same normalizing as a category's identity; one typed for everyone is also checked
     against every login's own names, and one typed for a login against that login's own. A
-    category the owner made has no name to go back to, so it cannot be cleared for everyone; for
+    category the owner made, or one nobody sends any more, has no name to go back to, so it cannot be cleared for everyone; for
     a login None goes back to everyone's name (16.6, 16.7). Its own commit. Raises Refused."""
     name = _clean(name)
 
@@ -642,9 +646,10 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
         cat = next((c for c in cats if c.id == category_id), None)
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
-        if cat.origin in (OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_DYNAMIC):
+        kept = nobody_sends(cat)
+        if cat.origin in (OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_DYNAMIC) or kept:
             if name is None and login_id is None:
-                raise Refused('A category you made needs a name.')
+                raise Refused('A category of your own needs a name.' if kept else 'A category you made needs a name.')
         elif cat.origin != OUTPUT_CATEGORY_ARRIVED:
             raise ValueError(f'unknown output category origin {cat.origin!r}')
         if login_id is not None:
@@ -664,7 +669,8 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
                     'renamed': own is not None}
         if name is not None:
             _check_everyone_name(name, cats, except_id=cat.id)
-        cat.name = None if name is None or name == cat.source_name else name
+        # On one nobody sends, the arriving name typed back is still the owner's own name.
+        cat.name = None if name is None or (name == cat.source_name and not kept) else name
         cat.changed_at = datetime.utcnow()
         if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
             # A name typed here is the category's own from now on: it stops following its
@@ -674,7 +680,7 @@ def rename_category(category_id: int, name, login_id=None) -> dict:
             renamed(cat.id)
         db.session.commit()
         return {'name': category_name(cat), 'source': cat.source_name or '',
-                'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED}
+                'renamed': cat.name is not None and cat.origin == OUTPUT_CATEGORY_ARRIVED and not kept}
 
     return _rename_and_commit()
 
@@ -988,10 +994,11 @@ def put_back(login_id: int, what: str, target_id=None) -> dict:
 
 
 def delete_category(category_id: int, to=TO_HOME) -> dict:
-    """Delete a category the owner made. What is in it goes to the end of `to`, a category id,
+    """Delete a category of the owner's. What is in it goes to the end of `to`, a category id,
     or with TO_HOME each item back to the category it arrived in; an item whose home is this
-    one, or is gone, goes to the built-in Uncategorized category. An arrived category is never
-    deleted: forget_category() is its way out. Deleting a category built on a channel collection
+    one, or is gone, goes to the built-in Uncategorized category. An arrived category can be
+    deleted once nobody sends its name (nobody_sends()); until then it would come straight
+    back. Deleting a category built on a channel collection
     takes the collection off the output and keeps the collection, its channels and its health
     check (DESIGN-collections.md 6). Its own commit. Raises Refused."""
     @retry_on_locked()
@@ -1001,9 +1008,9 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
         cat = cats.get(category_id)
         if cat is None:
             raise Refused('That category is not on the IPTV output any more.', 404)
-        if cat.origin == OUTPUT_CATEGORY_ARRIVED:
-            raise Refused('Only a category you made can be deleted. One that arrives can be forgotten '
-                          'once nothing arrives in it and nothing is in it.')
+        if cat.origin == OUTPUT_CATEGORY_ARRIVED and not nobody_sends(cat):
+            raise Refused('Your IPTV provider or a league still sends this category, so it would come '
+                          'straight back. Hide it instead.')
         if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
             # Everything the category's create path made goes with it (17.12): its item, its
             # settings, its channels' places in the logins' lists and every login's own rows
@@ -1018,7 +1025,7 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
             db.session.delete(cat)
             db.session.commit()
             return {'moved': 0, 'logins_moved': logins_moved, 'channels': sent}, collection_id
-        if cat.origin != OUTPUT_CATEGORY_MADE:
+        if cat.origin not in (OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_ARRIVED):
             raise ValueError(f'unknown output category origin {cat.origin!r}')
         target = None
         if to != TO_HOME:
@@ -1050,37 +1057,40 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
     return done
 
 
-def forget_category(category_id: int) -> dict:
-    """Forget an arrived category that holds nothing and that nothing on the output arrives in
-    any more (16.2), for everyone. If its name arrives again later it is a new row with a new
-    id. The two built-in categories and the owner's own are never forgotten. Its own commit.
-    Raises Refused."""
-    @retry_on_locked()
-    def _forget_and_commit():
-        cat = db.session.get(OutputCategory, category_id)
-        if cat is None:
-            raise Refused('That category is not on the IPTV output any more.', 404)
-        if cat.origin in (OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_DYNAMIC):
-            raise Refused('A category you made is deleted, not forgotten.')
-        if cat.origin != OUTPUT_CATEGORY_ARRIVED:
-            raise ValueError(f'unknown output category origin {cat.origin!r}')
-        if cat.builtin is not None:
-            raise Refused('ChannelBin keeps this category. It can be renamed or moved.')
-        items = {(i.item_kind, i.item_id): i for i in OutputItem.query.all()}
-        if any(i.category_id == cat.id for i in items.values()):
-            raise Refused('Something is still in it. Move it out first.', 409)
-        if OutputLoginItem.query.filter(OutputLoginItem.category_id == cat.id).first() is not None:
-            raise Refused('A login has something moved into it. Move it out while arranging for that '
-                          'login first.', 409)
-        if any(name is not None and source_key(name) == cat.source_key for _key, name, _sender in _arrivals(items)):
-            raise Refused('Something on the output still arrives in it, so it would come straight back.', 409)
-        _rehome(cat.id, items.values())
+def nobody_sends(cat) -> bool:
+    """Whether `cat` arrived once and no provider and no league has its name any more (16.2):
+    it is the owner's from then on, like one they made. The exact name and the leagues are
+    asked first, so the whole list of names is read only when both miss."""
+    from .database import Channel, SportsLeague
+    if cat.origin != OUTPUT_CATEGORY_ARRIVED or cat.builtin is not None:
+        return False
+    if db.session.query(Channel.id).filter(Channel.category_name == cat.source_name).first() is not None:
+        return False
+    if any(source_key(n) == cat.source_key for (n,) in db.session.query(SportsLeague.name)):
+        return False
+    return cat.source_key not in sent_names_now()[0]
+
+
+def _drop_empty_leftovers(items, now: datetime) -> int:
+    """Delete every category nobody sends (nobody_sends()) with nothing in it for everyone or
+    for any login, once nothing has arrived in it for LEFTOVER_KEEP, and say how many. One the
+    owner renamed or hid, or a login has its own name or order for, is kept: that is an answer
+    somebody gave. If the name arrives again later it is a new row with a new id. No commit."""
+    used = {i.category_id for i in items}
+    used |= {cid for (cid,) in db.session.query(OutputLoginItem.category_id).distinct()}
+    used |= {cid for (cid,) in db.session.query(OutputLoginCategory.category_id).distinct()}
+    dropped = 0
+    for cat in OutputCategory.query.filter_by(origin=OUTPUT_CATEGORY_ARRIVED, builtin=None, name=None,
+                                              hidden=False).all():
+        if cat.id in used or (cat.last_sent_at or cat.created_at) > now - LEFTOVER_KEEP:
+            continue
+        if not nobody_sends(cat):
+            continue
+        _rehome(cat.id, items)
         _forget_category_for_logins(cat.id)
         db.session.delete(cat)
-        db.session.commit()
-        return {'source': cat.source_name or ''}
-
-    return _forget_and_commit()
+        dropped += 1
+    return dropped
 
 
 # ── Sorts and hiding (16.10) ───────────────────────────────────────────────────────────────
@@ -1318,7 +1328,7 @@ def hidden_category_of(feed_id: int, login_id=None) -> str:
 def sent_names_now() -> tuple:
     """(provider keys, league keys): the source keys of every category name a provider's channel
     list has right now, whether or not the channel is in the guide, and of every league's name.
-    An arrived category whose key is in neither is no longer sent (16.2). Two queries; the first
+    An arrived category whose key is in neither is the owner's now (nobody_sends(), 16.2). Two queries; the first
     reads ix_channels_category_name."""
     from .database import Channel, SportsLeague
     provider = {source_key(n) for (n,) in db.session.query(Channel.category_name).distinct() if n}
@@ -1542,7 +1552,8 @@ def _gone_items(items: dict) -> list:
 
 def reconcile(now: datetime = None) -> int:
     """Record every item and category the output could list that has no row yet, stamp the
-    categories something arrives in, and delete the items whose row is gone (16.4). How many
+    categories something arrives in, and delete the items whose row is gone (16.4) and the empty
+    categories nobody sends any more (_drop_empty_leftovers()). How many
     rows it wrote; usually none, and then it commits nothing. Drops the kept catalog answers
     after a commit that changed anything. Takes no admission ticket: tens of rows."""
     @retry_on_locked()
@@ -1560,7 +1571,8 @@ def reconcile(now: datetime = None) -> int:
         for key, source_name, sender in _arrivals(placer.items):
             placer.item(key, source_name, sender)
         from .channel_collections import sweep_gone
-        written = placer.added + len(gone) + sweep_gone()
+        written = placer.added + len(gone) + sweep_gone() + _drop_empty_leftovers(
+            list(placer.items.values()), placer.now)
         if written:
             db.session.commit()
         else:

@@ -670,8 +670,9 @@ it is shown again. Hiding one that someone is watching asks first and names how 
 cuts. **New category** makes one of your own; a player is sent it once something in it is on the
 output, and **Delete** in its menu asks where its channels go. A channel or category that appears
 later goes where its list's sort puts it, or to the end. If your IPTV provider stops sending a
-category, nothing moves: the page says so, and once nothing is in it you can **Forget this
-category**. A league's numbered sports channels move as one row.
+category, its channels stay where they are and the category becomes yours, to rename or delete like
+one you made. An empty one goes by itself after a week, unless you
+renamed or hid it. A league's numbered sports channels move as one row.
 
 A category can also get its channels from a channel collection, which is a named set of channels
 with a health check of its own (**Channel collections** in the menu). On **Search Channels**,

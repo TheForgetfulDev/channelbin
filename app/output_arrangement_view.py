@@ -110,7 +110,7 @@ _ORIGIN_TEXT = {
 #: What a category's row says it is, in a few words, ahead of its counts (design/standard.md 4.9).
 _ORIGIN_WORDS = {ORIGIN_SEARCH: 'From a channel collection', ORIGIN_MADE: 'Made by you', ORIGIN_CHANNELBIN: "ChannelBin's own",
                  ORIGIN_UNCATEGORIZED: 'Arrived with no category', ORIGIN_LEAGUE: "A league's channels",
-                 ORIGIN_PROVIDER: "From your IPTV provider", ORIGIN_NOBODY: 'Kept from before'}
+                 ORIGIN_PROVIDER: "From your IPTV provider", ORIGIN_NOBODY: 'Yours, kept from before'}
 _ORIGIN_ICON = {ORIGIN_SEARCH: 'collection', ORIGIN_MADE: 'layout', ORIGIN_CHANNELBIN: 'nav-iptv-output', ORIGIN_UNCATEGORIZED: 'channel',
                 ORIGIN_LEAGUE: 'nav-sports', ORIGIN_PROVIDER: 'channel', ORIGIN_NOBODY: 'channel'}
 
@@ -355,7 +355,8 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     # lead member's, which changes with health, so a group is not told this.
     refiled = ''
     if (item is not None and not moved and home is not None and lead.kind == output_feed.KIND_CHANNEL
-            and home.source_key is not None and source_key(lead.arrives_in) != home.source_key):
+            and home.source_key is not None and source_key(lead.arrives_in) != home.source_key
+            and _origin(home, ctx['provider'], ctx['leagues']) != ORIGIN_NOBODY):
         refiled = lead.arrives_in
     everyone = (item.name or real) if item is not None and can else real
     own_name = bool(lg is not None and item is not None and can and arr.own_item_name(item))
@@ -1020,7 +1021,6 @@ def arrange_context(cfg: dict, login_id=None) -> dict:
                   if sent else 'Nothing is sent')}
     sort, direction = build['arr'].cat_sort
     return dict(_page_common(build), categories=views, counts=counts, unrecorded=build['unrecorded'],
-                gone=[v for v in views if v['gone']] if build['login_row'] is None else [],
                 sent=sent, sent_categories=sent_categories, band=band,
                 sent_everyone=build['sent_everyone'],
                 cat_sort=_sort_view(CATEGORY_SORT_WORDS, sort, direction), cat_sort_menu=_CATEGORY_SORT_MENU,
@@ -1100,7 +1100,7 @@ def category_context(cfg: dict, category_id: int, login_id=None):
     common = _page_common(build)
     boot = {'category': {k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                               'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
-                                              'last', 'forgettable', 'held', 'login_held', 'gone')},
+                                              'last', 'kept', 'held', 'login_held')},
             'items': _with_logos(view['items'], build), 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name'], 'dynamic': c['dynamic']} for c in views],
             'login': common['login'], 'name_max': NAME_MAX,
@@ -1153,7 +1153,7 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
     common = _page_common(build)
     boot = {'category': dict({k: view[k] for k in ('id', 'name', 'everyone_name', 'source', 'made', 'dynamic', 'hidden',
                                                    'renamed', 'renamed_all', 'own_name', 'own_order', 'first',
-                                                   'last', 'forgettable', 'held', 'login_held', 'gone')},
+                                                   'last', 'kept', 'held', 'login_held')},
                              follows=source['follows'], collection=source['name'], collection_url=source['url']),
             'items': _with_logos(items, build), 'item_sort': item_sort,
             'categories': [{'id': c['id'], 'name': c['name'], 'dynamic': c['dynamic']} for c in views],
@@ -1166,7 +1166,7 @@ def _dynamic_context(build: dict, view: dict, views: list, cat, cfg: dict) -> di
 
 def _category_badge(view: dict, login) -> dict:
     """The one badge a category's row carries (16.10): Hidden, else what differs for the login
-    being arranged, else that nothing arrives as it any more, else that it shares a name. None
+    being arranged, else that it shares a name. None
     when nothing needs saying."""
     if view['hidden']:
         return {'cls': 'b-abort', 'label': 'Hidden', 'tip': 'Hidden from IPTV players.\nTurn its switch on to '
@@ -1174,8 +1174,6 @@ def _category_badge(view: dict, login) -> dict:
     if view['differs']:
         who = login.name or login.username
         return {'cls': 'b-paused', 'label': f'Own for {who}', 'tip': f"For {who}: {view['differs']}."}
-    if view['gone']:
-        return {'cls': 'b-warn', 'label': view['gone'], 'tip': view['gone_text']}
     if view['shares_name']:
         return {'cls': 'b-warn', 'label': 'Shares a name',
                 'tip': 'Another category is sent under this name too, so an IPTV player shows two folders '
@@ -1214,36 +1212,25 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
     if cat is None:
         view = {'id': cat_id, 'name': name, 'everyone_name': name, 'source': name, 'renamed': False,
                 'made': False, 'recorded': False, 'origin_text': 'Not recorded yet.', 'hidden': False,
-                'gone': '', 'gone_text': '', 'forgettable': False, 'held': 0, 'login_held': 0,
+                'kept': False, 'held': 0, 'login_held': 0,
                 'own_name': False, 'own_order': False, 'own_place': False, 'renamed_all': False,
                 'icon': 'channel', 'kind_words': 'Not recorded yet', 'dynamic': False,
                 'collection': '', 'follows': False}
     else:
-        renamed_all = cat.origin == OUTPUT_CATEGORY_ARRIVED and cat.name is not None
         own_name = lg is not None and bool(arr.own_cat_name(cat.id))
         own_order = lg is not None and arr.stored_order_in(cat.id) is not None
         own_place = cat.id in ctx['moved_cats']
         everyone_name = category_name(cat)
         origin = _origin(cat, ctx['provider'], ctx['leagues'])
-        gone = gone_text = ''
-        if origin == ORIGIN_NOBODY:
-            # A provider that stopped sending the name, or a league renamed by TheSportsDB. Which
-            # one is not recorded, and what is in it now says nothing (the owner moves things), so
-            # the words name both. 'date' has no clock, so no hour-format read per category.
-            gone = 'No longer sent'
-            seen = format_local(cat.last_sent_at, 'date', none_value='', tz=ctx['tz'], h24=False)
-            gone_text = (f'Nothing arrives as "{cat.source_name}" any more: your IPTV provider sends no '
-                         'category by that name, and no league is called that.')
-            if seen:
-                gone_text += f' Something on the output last arrived in it on {seen}.'
-            stored = ctx['held'].get(cat.id, 0)
-            if items:
-                origin_text = gone_text + ' What is in it stays in it until you move it.'
-            elif stored:
-                origin_text = gone_text + (f" It still holds {counted(stored, 'channel')} that "
-                                           f"{'is' if stored == 1 else 'are'} not in your TV Guide right now.")
-            else:
-                origin_text = gone_text + ' Nothing is in it, so you can forget it from its menu.'
+        # The owner's own has no arriving name to go back to.
+        renamed_all = (cat.origin == OUTPUT_CATEGORY_ARRIVED and cat.name is not None
+                       and origin != ORIGIN_NOBODY)
+        # Nobody sends the name any more: a provider that left or renamed it, or a renamed league.
+        # It is the owner's from here on, with nothing to warn about (dev/changelog/2382).
+        kept = origin == ORIGIN_NOBODY
+        if kept:
+            origin_text = (f'It arrived as "{cat.source_name}", which nobody sends any more, so it is yours: '
+                           'rename it, move channels in or out, or delete it.')
         else:
             origin_text = _ORIGIN_TEXT[origin]
             if dynamic and ctx['dyn_source'].get(cat.id):
@@ -1255,12 +1242,10 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
         held = ctx['held'].get(cat.id, 0)
         login_held = ctx['login_held'].get(cat.id, 0)
         view = {'id': cat.id, 'name': arr.cat_name(cat), 'everyone_name': everyone_name,
-                'hidden': bool(cat.hidden), 'source': cat.source_name or '',
+                'hidden': bool(cat.hidden), 'source': '' if kept else cat.source_name or '',
                 'renamed': renamed_all or own_name, 'renamed_all': renamed_all,
-                'made': cat.origin == OUTPUT_CATEGORY_MADE, 'dynamic': dynamic, 'recorded': True,
-                'origin_text': origin_text, 'gone': gone,
-                'gone_text': gone_text, 'forgettable': bool(gone) and not held and not login_held,
-                'held': held, 'login_held': login_held,
+                'made': kept or cat.origin == OUTPUT_CATEGORY_MADE, 'kept': kept, 'dynamic': dynamic, 'recorded': True,
+                'origin_text': origin_text, 'held': held, 'login_held': login_held,
                 'own_name': own_name, 'own_order': own_order, 'own_place': own_place,
                 'icon': _ORIGIN_ICON[origin], 'kind_words': _ORIGIN_WORDS[origin],
                 'collection': ctx['dyn_source'].get(cat.id, ('', False))[0] if dynamic else '',
@@ -1296,7 +1281,7 @@ def _category_view(cat, groups: list, ctx: dict, cat_id: int = 0, name: str = ''
     # Over every row for a dynamic category, whose `items` may be only the first LIST_ROWS.
     problems = (sum(1 for r in all_rows if r.offered and ctx['facts'][r.feed_id]['problem']) if dynamic
                 else sum(1 for it in items if it['status'] == STATUS_PROBLEM))
-    health = 'st-none' if not nums else 'st-warn' if view['gone'] or problems else 'st-ok'
+    health = 'st-none' if not nums else 'st-warn' if problems else 'st-ok'
     view['problems'] = problems
     view['listed_all'] = not dynamic or len(items) == len(groups)
     view['total_rows'] = len(groups)

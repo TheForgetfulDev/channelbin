@@ -633,7 +633,8 @@ def add_from_account(account: Account, refresh_interval_hours: int) -> ProviderL
     lineup = add(owner, name, account.m3u_url, refresh_interval_hours)
     entry, ch = ProviderLineupEntry, Channel
     now = datetime.utcnow()
-    own_id = case((ch.provider_stream_id == cast(ch.stream_id, Text), null()),
+    # Below zero is a row that gave up its number, not one the file gave (dev/changelog/2381).
+    own_id = case((ch.provider_stream_id == cast(ch.stream_id, Text), null()), (ch.stream_id < 0, null()),
                   else_=cast(ch.stream_id, Text))
     db.session.execute(insert(entry).from_select(
         ['lineup_id', 'file_id', 'from_channel_id', 'position', 'stream_key', 'name', 'category',

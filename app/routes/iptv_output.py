@@ -96,7 +96,7 @@ def _login_of(data):
 
 
 def _everyone_only(data):
-    """A 409 for a change that is everyone's alone (deleting, forgetting or hiding a category,
+    """A 409 for a change that is everyone's alone (deleting or hiding a category,
     either sort, putting a channel back where it arrived) when the body names a login, so a page
     that offered it for a login cannot make it happen for everyone by mistake."""
     login_id, bad = _login_of(data)
@@ -271,16 +271,6 @@ def arrange_category_delete(category_id):
         return jsonify({'error': 'Say where what is in it goes: "home" or a category id'}), 400
     return _arranged(delete_category, category_id, to,
                      what=f'deleted category {category_id}, moving ' + '{moved} item(s) out of it')
-
-
-@iptv_output_bp.route('/api/iptv-output/arrange/categories/<int:category_id>/forget', methods=['POST'])
-def arrange_category_forget(category_id):
-    """Forget an arrived category nothing arrives in or is in any more (16.2). Everyone's alone."""
-    from ..output_arrangement import forget_category
-    bad = _everyone_only(request.get_json(silent=True) or {})
-    if bad:
-        return bad
-    return _arranged(forget_category, category_id, what='forgot the category "{source}"')
 
 
 @iptv_output_bp.route('/api/iptv-output/arrange/items/<int:item_id>/move', methods=['POST'])

@@ -646,8 +646,6 @@ class TeardownTests(_Case):
         self.assertEqual(feed.feed_id_for_dynamic(member_ids[0]) in [s['stream_id'] for s in self.streams()], True)
         self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
         self.assertEqual(coll_of(again), collection_id)
-        with self.assertRaises(output_arrangement.Refused):
-            output_arrangement.forget_category(self.make('Again'))
 
 
 class PageTests(_Case):
