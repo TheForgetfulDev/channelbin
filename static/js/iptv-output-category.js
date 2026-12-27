@@ -346,8 +346,11 @@
       showToast(`The hours before an event are a whole number from 0 to ${input.max}, which is as far ahead as ChannelBin looks for events.`, { type: 'error' });
       return refresh();
     }
-    return setTv({ hours }, (d) => (d.hours ? `A hidden channel appears ${counted(d.hours, 'hour')} before its event on ChannelBin TV.`
-      : 'A hidden channel appears when its event starts on ChannelBin TV.'));
+    return setTv({ hours }, (d) => {
+      const rows = d.name_games || d.one_row;
+      const what = d.hide && rows ? 'A hidden channel appears, and a row shows its game,' : d.hide ? 'A hidden channel appears' : 'A row shows its game';
+      return `${what} ${d.hours ? `${counted(d.hours, 'hour')} before its event` : 'when its event starts'} on ChannelBin TV.`;
+    });
   }
 
   const itemOf = (t) => B.items.find((r) => String(r.id) === t.dataset.id);
@@ -711,6 +714,12 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     } else if (t.id === 'ct-tv-sort') {
       setTv({ sort: t.checked }, (d) => (d.sort ? `ChannelBin TV sorts the sports channels in ${d.name} by event start.`
         : `ChannelBin TV lists ${d.name} in the order players get it.`));
+    } else if (t.id === 'ct-tv-names') {
+      setTv({ name_games: t.checked }, (d) => (d.name_games ? `ChannelBin TV names the sports channels in ${d.name} after their games.`
+        : `ChannelBin TV shows the sports channels in ${d.name} under their own names.`));
+    } else if (t.id === 'ct-tv-one-row') {
+      setTv({ one_row: t.checked }, (d) => (d.one_row ? `ChannelBin TV shows one row for each game in ${d.name}.`
+        : `ChannelBin TV shows every sports channel in ${d.name} on a row of its own.`));
     }
   });
   // A row's menu and the category's own are the bottom sheet on a phone (design/standard.md

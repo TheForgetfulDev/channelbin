@@ -174,6 +174,15 @@ class CategoryScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['tv_focus'], 'ct-tv-hide', 'a keyboard stays on the switch it used')
         self.assertEqual(self.obs['tv_sort_posts'], [self.post(url, {'sort': True})])
         self.assertEqual(self.obs['tv_sort_toast'], 'ChannelBin TV sorts the sports channels in NHL by event start.')
+        self.assertEqual(self.obs['tv_hours_said'], [
+            'A row shows its game 3 hours before its event on ChannelBin TV.',
+            'A hidden channel appears, and a row shows its game, 1 hour before its event on ChannelBin TV.',
+            'A hidden channel appears when its event starts on ChannelBin TV.'])
+        self.assertEqual(self.obs['tv_games'], [[[self.post(url, {key: on})], said] for key, on, said in (
+            ('name_games', True, 'ChannelBin TV names the sports channels in NHL after their games.'),
+            ('name_games', False, 'ChannelBin TV shows the sports channels in NHL under their own names.'),
+            ('one_row', True, 'ChannelBin TV shows one row for each game in NHL.'),
+            ('one_row', False, 'ChannelBin TV shows every sports channel in NHL on a row of its own.'))])
 
     def test_a_phone_gets_the_rows_as_cards(self):
         """design/standard.md 4.10: the table's own rows are the cards: the name with one line
