@@ -185,6 +185,17 @@ class FollowerTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 409)
         self.assertTrue(watched.live)
 
+    def test_a_follower_whose_start_raises_gives_its_place_back(self):
+        """dev/docs/BUGS.md 2026-12-27: the place is taken before the session exists, and only
+        the session's end gave it back, so a start that raised in between left a reader that
+        was nobody: every stall of the recording then counted as watched."""
+        watched = self.follower()
+        place = preview.CapturePlace(segment_number=3, base=0.0, follow_state=self.state)
+        with mock.patch.object(preview, '_finish', side_effect=RuntimeError('boom')), \
+                self.assertRaises(RuntimeError):
+            preview.start_file_playback(7, 'Game', '/nowhere/seg.ts', 0, False, capture=place)
+        self.assertEqual(cr.readers(7), [watched.id])
+
     def test_a_segment_change_and_a_stopped_capture_still_end_it_as_before(self):
         s = self.follower()
         self.state.current_segment_num = 4
@@ -236,6 +247,62 @@ class SlotTests(unittest.TestCase):
             self.assertFalse(mine.live)
             self.assertEqual(mine.reason, preview.REASON_REPLACED)
             self.assertTrue(web.live and other.live and again.live)
+
+    def test_two_starts_sent_together_leave_one_ffmpeg(self):
+        """dev/docs/BUGS.md 2026-12-27: a second start for the same owner, landing while the
+        first was between "end the one being watched" and its ffmpeg, ended the first with no
+        process to kill; the first then started its ffmpeg on a session already ended, and
+        nothing ever stopped it. A TV's token reaches this from the public port."""
+        owner = preview.tv_owner(1)
+        procs, killed, out = [], [], {}
+        real_mkdtemp = preview.tempfile.mkdtemp
+        second = threading.Thread(target=lambda: out.setdefault('second', self._start(owner, 30)))
+
+        def popen(*_a, **_k):
+            procs.append(mock.Mock(poll=lambda: None))
+            return procs[-1]
+
+        def mkdtemp(*a, **k):
+            if not second.ident:
+                second.start()
+                second.join(0.5)     # with the fix it waits its turn, and this times out
+            return real_mkdtemp(*a, **k)
+
+        with mock.patch('app.preview.subprocess.Popen', side_effect=popen), \
+                mock.patch('app.preview._ensure_reaper'), \
+                mock.patch('app.preview.tempfile.mkdtemp', side_effect=mkdtemp), \
+                mock.patch('app.preview.terminate_or_kill', side_effect=lambda p, **_k: killed.append(p)):
+            first = self._start(owner, 0)
+            second.join(5)
+        live = [s for s in (first, out.get('second')) if s is not None and s.live]
+        self.assertEqual(len(live), 1)
+        self.assertEqual(len(procs), 2)
+        for proc in procs:
+            if proc is not live[0].proc:
+                self.assertIn(proc, killed, 'an ffmpeg nobody will ever stop')
+
+    @staticmethod
+    def _start(owner, offset):
+        try:
+            return preview.start_file_playback(1, 'Show', '/nowhere/show.ts', offset, False, owner=owner)
+        except preview.PreviewRefused:
+            return None
+
+    def test_a_play_stopped_while_its_ffmpeg_started_leaves_no_ffmpeg(self):
+        owner = preview.tv_owner(1)
+        proc, killed = mock.Mock(poll=lambda: None), []
+
+        def popen(*_a, **_k):
+            preview.stop_owner(owner)        # the TV was removed as its play started
+            return proc
+
+        with mock.patch('app.preview.subprocess.Popen', side_effect=popen), \
+                mock.patch('app.preview._ensure_reaper'), \
+                mock.patch('app.preview.terminate_or_kill', side_effect=lambda p, **_k: killed.append(p)), \
+                self.assertRaises(preview.PreviewRefused):
+            preview.start_file_playback(1, 'Show', '/nowhere/show.ts', 0, False, owner=owner)
+        self.assertIn(proc, killed)
+        self.assertIsNone(preview.live_session(owner=owner))
 
     def test_ended_sessions_are_kept_per_owner(self):
         web = self.session('')

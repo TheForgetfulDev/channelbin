@@ -464,6 +464,13 @@ class PreviewSession:
 
 
 _lock = threading.Lock()
+#: One recording playback starts at a time for an owner ({owner: lock}, made under _lock). Between
+#: "end the session being watched" and "the new one is registered with its ffmpeg" a second start
+#: for the same owner would find nothing to end, and each of any number sent together would keep
+#: an ffmpeg of its own; a TV's token reaches this from the public port. One lock per owner, so
+#: one TV's seek (which waits for its old ffmpeg to end) holds up no other TV's start. Never
+#: taken with _lock held.
+_file_start_locks: dict = {}
 # session id -> PreviewSession. At most one is live; ended ones are kept (bounded) so the
 # browser can still ask WHY the session it was playing stopped after the playlist is gone.
 _sessions: dict = {}
@@ -719,15 +726,32 @@ def start_file_playback(recording_id: int, recording_name: str, path: str, offse
         device, why = reencode_device(cfg)
         if not device:
             raise PreviewRefused(why, 409)
+    with _lock:
+        turn = _file_start_locks.setdefault(owner, threading.Lock())
+    with turn:
+        return _start_file_playback(cfg, pcfg, segment_seconds, device, recording_id, recording_name,
+                                    path, offset, transcode_audio, capture, interlaced, owner)
+
+
+def _start_file_playback(cfg, pcfg, segment_seconds, device, recording_id, recording_name, path,
+                         offset, transcode_audio, capture, interlaced, owner) -> PreviewSession:
+    """start_file_playback() past its refusals, one caller at a time for an owner."""
     session_id = secrets.token_urlsafe(12)
     following = bool(capture and capture.follow_state is not None)
     if following:
         refused = capture_readers.join(recording_id, session_id, capture.segment_number)
         if refused:
             raise PreviewRefused(refused, 409)
-    watched = live_session(PURPOSE_WATCH, owner)
-    if watched is not None:
-        _finish(watched, REASON_REPLACED)
+    try:
+        watched = live_session(PURPOSE_WATCH, owner)
+        if watched is not None:
+            _finish(watched, REASON_REPLACED)
+    except BaseException:
+        # No session exists yet to give the place back when it ends, and a reader nobody is
+        # would count every stall of the recording as watched (capture_readers.recorder_stalled).
+        if following:
+            capture_readers.leave(recording_id, session_id)
+        raise
 
     session = PreviewSession(
         id=session_id,
@@ -793,7 +817,18 @@ def start_file_playback(recording_id: int, recording_name: str, path: str, offse
         _finish(session, REASON_LAUNCH_FAILED, detail=str(exc))
         raise PreviewRefused(f'Could not start ffmpeg: {exc}', 500)
     with _lock:
-        session.proc = proc
+        ended = not session.live or session._finishing
+        if not ended:
+            session.proc = proc
+    if ended:
+        # Stopped while its ffmpeg was starting (a TV removed, the API switched off): the
+        # teardown saw no process, so this one is nobody's to stop but ours.
+        terminate_or_kill(proc, hard=True)
+        with session._teardown_lock:
+            pass                # a teardown still running has finished with the directory
+        if session.dir:
+            shutil.rmtree(session.dir, ignore_errors=True)
+        raise PreviewRefused(session.reason_text() or 'The playback was stopped as it started.', 409)
     _ensure_reaper()
     return session
 
@@ -1715,3 +1750,4 @@ def reset_for_tests():
     capture_readers.reset_for_tests()
     with _lock:
         _sessions.clear()
+        _file_start_locks.clear()

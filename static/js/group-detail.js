@@ -2929,14 +2929,19 @@
 
   let schedSeq = 0;
   let schedSavedSeq = 0;
+  // The newest save still out. "Nothing to send" is asked of it, not of the last one the
+  // server answered: a value put back while its change is still out would otherwise send
+  // nothing, and the change would land with the fields showing the old value.
+  let schedSent = null;
   function saveSchedule() {
     const mode = byId('gd-sched-mode').value;
+    const last = schedSent || schedSaved;
     let req;
     let payload = null;
     if (mode === 'manual') {
       clearTimeout(schedTimer);
       schedWait('');
-      if (schedSaved.mode === 'manual') return;
+      if (last.mode === 'manual') return;
       req = saveSetting(jobApi('unschedule'), null, 'Schedule');
     } else {
       // gdSched.payload() (schedule-fields.js) is the single author of the once/recur/window
@@ -2945,13 +2950,16 @@
       if (p && p.error) { schedWait(`Not saved yet: ${p.error}`); return; }
       schedWait('');
       payload = JSON.stringify(p);
-      if (mode === schedSaved.mode && payload === schedSaved.payload) return;
+      if (mode === last.mode && payload === last.payload) return;
       req = saveSetting(jobApi('reschedule'), p, 'Schedule');
     }
     // Two saves can be out at once (a time typed, a pause, a time typed again), and the
     // older answer landing last must not become what "already saved" means.
     const seq = ++schedSeq;
+    schedSent = { mode, payload, seq };
+    const answered = () => { if (schedSent && schedSent.seq === seq) schedSent = null; };
     req.then(() => {
+      answered();
       // The newest save the server took is what is saved, in the order they were sent.
       if (seq < schedSavedSeq) return;
       schedSavedSeq = seq;
@@ -2966,6 +2974,7 @@
       // and notes are re-decided with the rows.
       refreshRows();
     }).catch((e) => {
+      answered();
       if (seq !== schedSeq) return;
       if (mode === 'manual' && schedSaved.mode !== 'manual') {
         // Refused (a running check): the picker goes back to the schedule still saved.

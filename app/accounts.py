@@ -3278,6 +3278,18 @@ _SOURCE_ALERTS = (('EPG_SOURCE_FETCH_FAILED', 'fetch'), ('EPG_SOURCE_COLLAPSE_RE
                   ('EPG_SOURCE_EXPIRING', 'expiring'), ('EPG_SOURCE_EXPIRED', 'expired'))
 
 
+def _owner_being_deleted(source: EpgSource) -> bool:
+    """Whether the account that owns `source` has a delete begun and not finished. The delete
+    refuses while one of the account's sources is refreshing, but it asks once and then takes
+    the channels for minutes (routes/accounts.py); a refresh started in that time would go on
+    writing guide rows for a source the delete's last step removes. The sync has the same
+    guard (sync_account)."""
+    if source.owner_account_id is None:
+        return False
+    from .migrations import obligation_pending
+    return obligation_pending(f'{DELETE_OBLIGATION}{source.owner_account_id}')
+
+
 def start_source_refresh(app, source_id: int, force: bool = False) -> tuple[bool, str]:
     """Refresh one source now, in the background, outside any account sync - Refresh now,
     and the refresh a new or re-pointed source gets at once (its directory is empty until
@@ -3297,6 +3309,8 @@ def start_source_refresh(app, source_id: int, force: bool = False) -> tuple[bool
     if source is None:
         return False, 'That EPG source no longer exists.'
     name = source.name
+    if _owner_being_deleted(source):
+        return False, f'"{name}" was not refreshed. Its account is being deleted.'
     ticket = admission.try_start(admission.KIND_SYNC, f'EPG source {name}')
     if not ticket.granted and force:
         return False, (f'{ticket.reason[0].upper()}{ticket.reason[1:]}, so the forced refresh '
@@ -3333,6 +3347,9 @@ def refresh_source_standalone(app, source_id: int, ticket=None, force_epg_resync
         with app.app_context():
             source = db.session.get(EpgSource, source_id)
             if source is None:
+                return None
+            if _owner_being_deleted(source):
+                log.info('Refresh of EPG source %d skipped: its account is being deleted', source_id)
                 return None
             cfg = load_config()
             sync_cfg = cfg.get('sync', {})

@@ -127,6 +127,45 @@ class ButtonTests(_NoticeCase):
         self.assertTrue(self.after(force=True), 'a forced one is for them too')
         self.assertEqual(self.held(), [])
 
+    def test_a_forced_press_while_one_waits_is_the_one_that_counts(self):
+        """dev/docs/BUGS.md 2026-12-27: the first press forced nothing, someone began to watch
+        in its seconds, and the press that forced it over them was dropped."""
+        timer = self.restart()[1]
+        self.tv_play()
+        got, second, _now = self.restart(force=True)
+        second.assert_not_called()
+        self.assertGreater(got['starts_in'], 0)
+        with mock.patch.object(settings, '_restart_now') as now:
+            settings._restart_after_notice(*timer.call_args.kwargs['args'])
+        now.assert_called_once_with()
+        self.assertEqual(self.held(), [])
+
+    def test_a_press_that_forces_nothing_does_not_inherit_the_last_ones_force(self):
+        self.assertTrue(self.after(force=True))
+        settings._restart_at = None
+        self.meanwhile = self.tv_play
+        self.assertFalse(self.after())
+
+    def test_a_second_look_that_raises_still_restarts(self):
+        """dev/docs/BUGS.md 2026-12-27: the timer is the only thing that restarts, so an error
+        in its second look left the dialog waiting on a restart that never came."""
+        timer = self.restart()[1]
+        with mock.patch.object(settings, '_restart_blocking_rows', side_effect=RuntimeError('boom')), \
+                mock.patch.object(settings, '_restart_now') as now, \
+                self.assertLogs('app.routes.settings', level='WARNING'):
+            settings._restart_after_notice(*timer.call_args.kwargs['args'])
+        now.assert_called_once_with()
+
+    def test_a_notice_that_cannot_be_taken_back_still_calls_it_off(self):
+        timer = self.restart()[1]
+        self.tv_play()
+        with mock.patch.object(player_messages, 'clear_restart_notices', side_effect=RuntimeError('boom')), \
+                mock.patch.object(settings, '_restart_now') as now, \
+                self.assertLogs('app.routes.settings', level='WARNING'):
+            settings._restart_after_notice(*timer.call_args.kwargs['args'])
+        now.assert_not_called()
+        self.assertIn('Someone is watching', self.held()[0])
+
     def test_with_no_tv_on_it_restarts_at_once(self):
         player_api.reset_for_tests()
         got, timer, now = self.restart()

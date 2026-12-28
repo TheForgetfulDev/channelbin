@@ -795,7 +795,7 @@
             text, login_ids: everyone ? null : picked, keep: $('#of-msg-keep', overlay).value,
           }).then((d) => {
             close();
-            const where = d.too_old < d.tvs ? `${d.too_old} of them` : d.tvs === 1 ? 'it' : 'any of them';
+            const where = d.too_old < d.tvs ? `${d.too_old} of them` : d.tvs === 1 ? 'it' : 'all of them';
             const old = d.too_old ? ` The app on ${where} is too old to show it until it updates.` : '';
             return refresh(CARDS).then(() => showToast(`Sent to ${tvs(d.tvs)}.${old}`));
           }).catch(fail).finally(() => { sending = false; });
