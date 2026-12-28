@@ -31,6 +31,12 @@ from .tz_utils import format_local
 
 log = logging.getLogger(__name__)
 
+#: The most digits an id in a request body may have (routes/player_api.py bounds its
+#: query-string ids the same way): SQLite refuses a longer number with an error, not an answer.
+_ID_DIGITS = 12
+#: Held from the count of a login's recordings to the recording that count allowed (record()).
+_record_lock = threading.Lock()
+
 NO_RECORD = 'TVs on this login may not record. Whoever runs this ChannelBin can turn it on.'
 NO_WATCH = 'TVs on this login may not watch recordings. Whoever runs this ChannelBin can turn it on.'
 NO_RECORDING = 'No such recording.'
@@ -206,6 +212,26 @@ def _game_of(row, entry, play, now: datetime) -> Optional[int]:
                                     SportsMatch.strength == SPORTS_MATCH_STRONG)
              .order_by(SportsMatch.id).first())
     return match.event_id if match is not None else None
+
+
+def _lists_game(row, event_id: int, now: datetime) -> bool:
+    """Whether `row`'s guide has a listing, not over yet, that is matched strongly to this game:
+    the game record-options offers for a later program (`program`), which a Record press names
+    by the game's id alone."""
+    pc_id = row.listings_provider_channel_id
+    if pc_id is None or row.kind == output_feed.KIND_SPORTS:
+        return False
+    from .database import SPORTS_MATCH_STRONG, SportsMatch
+    from .sports_match import _live_matches
+    starts = [m.program_start_time for m in
+              _live_matches().filter(SportsMatch.provider_channel_id == pc_id,
+                                     SportsMatch.event_id == event_id,
+                                     SportsMatch.strength == SPORTS_MATCH_STRONG).all()]
+    if not starts:
+        return False
+    return db.session.query(EPGEntry.id).filter(
+        EPGEntry.provider_channel_id == pc_id, EPGEntry.start_time.in_(starts),
+        EPGEntry.stop_time > now).first() is not None
 
 
 def _line(start: datetime, stop: datetime, channel: str, now: datetime, tz, h24) -> str:
@@ -453,12 +479,12 @@ def record(cfg, device, data: dict, whole: bool, play=None) -> dict:
     """Make the recording option `data['id']` names, planned again from the id alone. `accept`
     lists the verdicts the viewer was shown and pressed Record over; a plan that is now worse
     creates nothing and answers 409 with the option as it stands. Raises Refused."""
-    from .record_plan import create_for_person, game_mark
     from .tz_utils import get_display_tz, is_24h
     login = device.login
     may_record(login)
     option_id, feed_id = data.get('id'), data.get('feed_id')
-    if not isinstance(option_id, str) or option_id[:2] not in ('p:', 'g:') or not option_id[2:].isdecimal():
+    if (not isinstance(option_id, str) or option_id[:2] not in ('p:', 'g:')
+            or not option_id[2:].isdecimal() or len(option_id) - 2 > _ID_DIGITS):
         raise Refused('Send the "id" of an option from record-options.', 400)
     from .json_numbers import is_whole
     if not is_whole(feed_id):
@@ -479,13 +505,23 @@ def record(cfg, device, data: dict, whole: bool, play=None) -> dict:
     else:
         if row.kind == output_feed.KIND_UP_NEXT:
             _coming_game(cfg, login, row, number, now)
-        elif _game_of(row, _entry_for(row, None, now), play, now) != number:
+        elif (_game_of(row, _entry_for(row, None, now), play, now) != number
+              and not _lists_game(row, number, now)):
             raise Refused('That game is not on this channel now.', 409)
         found, _held, why = _options(cfg, row, None, number, _group_id_of(row))
     option = next((o for o in found if o.id == option_id), None)
     if option is None:
         raise Refused(why or NOTHING_TO_RECORD, 409, owners=bool(why))
     tz, h24 = get_display_tz(), is_24h()
+    # The count and the recording it allows are one step: presses sent together would each
+    # count the login's recordings before any of them had made one, and all be let through.
+    with _record_lock:
+        return _record_counted(cfg, device, login, option, accept, whole, now, tz, h24)
+
+
+def _record_counted(cfg, device, login, option: '_Option', accept, whole: bool, now: datetime, tz, h24) -> dict:
+    """record() from the login's stream limit on, one press at a time (_record_lock)."""
+    from .record_plan import create_for_person, game_mark
     refused = _limit_problem(login, option)
     if refused:
         raise Refused(refused, 409)

@@ -4164,6 +4164,9 @@ class RelaySession:
     # (_count_time_locked). Guarded by _lock.
     _aboard: dict = field(default_factory=dict, repr=False)
     _counted_to: float = field(default=0.0, repr=False)
+    # On a shared connection: a play that is no browser preview has been on it. A preview
+    # feeds no score, so a connection only previews watched earns no clean-play credit.
+    _watched: bool = False
     # A shared connection nobody is on or coming to, claimed for its end: nothing joins it.
     _closing: bool = False
     # On a shared connection: set once its ffmpeg has started or its start has failed. A play
@@ -4317,16 +4320,15 @@ MOVE_TWO_PICTURES_TEXT = 'It plays two pictures, and each moves to another chann
 def move_offer(session: 'RelaySession') -> str:
     """One of the MOVE_* answers for `session` as it stands. Whether a move can start this
     instant (another swap in flight) is move_by_hand()'s to say."""
-    if not session.live or session.own_picture:
+    # Read once: another thread ends the play or puts it on a picture of ChannelBin's own
+    # between two looks, and the second look must not find a state the first ruled out.
+    state = session.state
+    if state == STATE_STOPPED or state in OWN_PICTURE_STATES:
         return MOVE_NO_CHANNEL
     if session.combined is not None:
         # Its own ffmpeg is the combiner, not a channel's: a move would take that
         # (dev/docs/DESIGN-pip-channels.md 15).
         return MOVE_TWO_PICTURES
-    state = session.state
-    if state == STATE_STOPPED:
-        # It ended between the look at `live` above and this one.
-        return MOVE_NO_CHANNEL
     if state not in (STATE_STARTING, STATE_STREAMING):
         raise ValueError(f'Unknown play state "{state}"')
     return MOVE_OFFERED if session.fails_over else MOVE_NOWHERE
@@ -5700,7 +5702,14 @@ def _join_or_open(session: RelaySession, member, cfg, first: bool, hold: bool = 
             refuse(REASON_LAUNCH_FAILED, exc.message, exc)
         finally:
             made._started.set()
-    _attach(session, conn, member, opened=made is not None)
+    try:
+        _attach(session, conn, member, opened=made is not None)
+    except FeedRefused as exc:
+        # The connection ended between the look above and the play coming on to it (its
+        # ffmpeg died, or a recording took its seat). A first play has nothing else: left
+        # live it has no ffmpeg and no connection, the reaper skips one, and it would hold
+        # its place in "IPTV players at once" until someone stopped it.
+        refuse(REASON_LAUNCH_FAILED, exc.message, exc)
 
 
 def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> None:
@@ -5740,6 +5749,7 @@ def _attach(session: RelaySession, conn: RelaySession, member, opened: bool) -> 
             if not conn._aboard:
                 conn._counted_to = now
             conn._aboard[session.id] = (session, now)
+            conn._watched = conn._watched or not session.preview
             session._leg = leg
             session.stretches.append(leg)
             # The clean-play credit is the connection's ffmpeg's, earned once.
@@ -6477,9 +6487,12 @@ def _own_connection_now(conn: RelaySession, member, recording_name: str) -> None
     legs = []
     with _lock:
         source = conn._leg
+        # The ffmpeg starting now earns its own credit, by who is on it from here.
+        conn._watched = False
         for session in conn.ring.viewers():
             if session.conn is not conn or not session.live or session._finishing:
                 continue
+            conn._watched = conn._watched or not session.preview
             _claim_stretch_end(session, REASON_RECORDING_ENDED)
             _close_phase_locked(session)
             session.carrier_account_id = conn.carrier_account_id
@@ -7449,7 +7462,7 @@ def _finish(session: RelaySession, reason: str, detail: str = '', own_recording:
         if claimed:
             session._finishing = True
             session._teardown_lock.acquire()
-            _claim_stretch_end(session, reason)
+            _claim_leaving_end(session, reason)
             # Stamped only by the caller that really ends it (RelaySession.own_recording): the
             # recording it gave way to, or the one that took its seat when that may be its own
             # login's, made from a TV.
@@ -7681,6 +7694,20 @@ def _claim_stretch_end(session: RelaySession, reason: str) -> None:
     session._stretch_end = (reason, quiet)
 
 
+def _claim_leaving_end(session: RelaySession, reason: str) -> None:
+    """_claim_stretch_end() for a play that is leaving its channel for `reason`, in the hold
+    that takes it off (caller holds _lock, the play still on its connection). When it is the
+    last play on a shared connection the connection ends with it, and the clean-play credit is
+    the connection's ffmpeg's: the reason that ends that ffmpeg is this play's. Without this
+    the connection closes as "the player left", and a play moved off a channel by hand raised
+    the score of the channel it was moved off."""
+    _claim_stretch_end(session, reason)
+    conn = session.conn
+    aboard = conn.ring.viewers() if conn is not None and conn is not session else []
+    if len(aboard) == 1 and aboard[0] is session and not conn._pending:
+        _claim_stretch_end(conn, reason)
+
+
 def _stretch_credit(session: RelaySession) -> tuple:
     """(credit, why) for the stretch whose spool is being removed: the clean-play credit,
     {channel_id, seconds_on_channel}, or None and, when the stretch did play, the sentence
@@ -7694,6 +7721,8 @@ def _stretch_credit(session: RelaySession) -> tuple:
     reason, quiet = session._stretch_end
     if reason not in CREDITED_ENDS or session.preview or not session.bytes_in:
         return None, None
+    if session.fan is not None and not session._watched:
+        return None, None       # a shared connection only browser previews were on
     seconds = max(0.0, time.monotonic() - started)
     if seconds < PLAY_CREDIT_MIN_SECONDS:
         return None, f'it played {seconds:.0f}s, under the {PLAY_CREDIT_MIN_SECONDS}s a play needs'
@@ -9705,7 +9734,7 @@ def _failover(session: RelaySession, reason: str, detail: str,
     with _lock:
         old_proc, old_reader = session.proc, session.reader
         session.proc = session.reader = None
-        _claim_stretch_end(session, reason)
+        _claim_leaving_end(session, reason)
         # The others on its connection stay; alone on it, the play takes the seat with it.
         left = _detach_locked(session, keep_seat=True)
     # At once, before anything that can raise: a connection claimed for its end and left
@@ -10538,7 +10567,7 @@ def _park_along(session: RelaySession, along: list, avoided: set, parked: list) 
                     or on_it != {session.id} | {v.id for v, _added in claimed}):
                 return False
             for viewer, _added in claimed:
-                _claim_stretch_end(viewer, REASON_MOVED_ALONG)
+                _claim_leaving_end(viewer, REASON_MOVED_ALONG)
                 _detach_locked(viewer)
             parked.extend(claimed)
         return True
@@ -11767,7 +11796,7 @@ def _to_card_now(session: RelaySession) -> None:
                 left = None
                 if free:
                     session._carding = True
-                    _claim_stretch_end(session, REASON_TAKEN_OFF)
+                    _claim_leaving_end(session, REASON_TAKEN_OFF)
                     proc, reader = session.proc, session.reader
                     session.proc = session.reader = None
                     left = _detach_locked(session)

@@ -1524,6 +1524,28 @@ class RelayLifecycleTests(_Relay):
         self.assertEqual(session.ring.size, 0)
         self.assertGreater(session.bytes_sent, 0)
 
+    def test_a_first_play_whose_connection_ended_as_it_came_is_not_left_live(self):
+        """dev/docs/BUGS.md 2026-12-27: the connection a tune-in had opened ended before the play
+        was on it (its ffmpeg died, or a recording took the seat), and the play was left live
+        with no ffmpeg and no connection, which the reaper skips: counted in "IPTV players at
+        once" and shown in Watching now until someone stopped it."""
+        ch = self._clip_channel('Paced')
+        ch.in_guide = True
+        db.session.commit()
+        real = feed._attach
+
+        def attach(session, conn, member, opened):
+            feed._finish(conn, feed.REASON_NO_DATA)
+            return real(session, conn, member, opened)
+
+        with mock.patch.object(feed, '_attach', side_effect=attach):
+            resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts')
+        self.assertNotEqual(resp.status_code, 200)
+        with feed._lock:
+            stranded = [s.label for s in feed._sessions.values() if s.live]
+        self.assertEqual(stranded, [])
+        self.assertEqual(connlim._holders.get(self.account.id, []), [])
+
     def test_the_stream_route_answers_404_for_an_id_the_feed_does_not_serve(self):
         ch = self._clip_channel('Off guide')
         db.session.commit()
@@ -2341,6 +2363,22 @@ class FailoverChoiceTests(_Relay):
         self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
         self.assertEqual(self._clean_events(a.id, wait=1), [])
 
+    def test_a_play_moved_off_by_a_person_does_not_raise_the_channel_it_left(self):
+        """dev/docs/BUGS.md 2026-12-27: the credit is the shared connection's, and the
+        connection of the last play to leave closed as "the player left" whatever the play
+        left for, so "Problem with this channel?" raised the score of the channel."""
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a.in_guide = True
+        db.session.commit()
+        a_id = a.id
+        with mock.patch.object(feed, 'PLAY_CREDIT_MIN_SECONDS', 0):
+            resp = self._play(feed.feed_id_of(a))
+            self._read(resp, 1)
+            session = self._session()
+            feed._finish(session, feed.REASON_MOVED_BY_HAND)
+            self.assertTrue(_wait(lambda: not feed.live_sessions(), 10))
+            self.assertEqual(self._clean_events(a_id, wait=2), [])
+
     def test_a_channel_a_verdict_left_earns_nothing(self):
         from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
         other = make_account('Other', max_connections=1)
@@ -2783,6 +2821,17 @@ class SettleAndScoreRuleTests(_FeedCase):
                                 (self._stretch(), feed.REASON_MOVED_ALONG),
                                 (self._stretch(_stretch=None), feed.REASON_CLIENT_GONE)):
             self.assertEqual(self._credit(session, reason), (None, None), reason)
+
+    def test_a_connection_only_browser_previews_were_on_earns_nothing(self):
+        """dev/docs/BUGS.md 2026-12-27: a preview feeds no score, and the connection it plays
+        through is not itself a preview."""
+        def shared(**kw):
+            return self._stretch(internal=True, ring=feed._FanRing(feed.READ_CHUNK * 2, 0), **kw)
+        self.assertEqual(self._credit(shared(), feed.REASON_CLIENT_GONE), (None, None))
+        self.assertIsNotNone(self._credit(shared(_watched=True), feed.REASON_CLIENT_GONE)[0])
+        # A picture-in-picture picture is internal too, with an ffmpeg and a credit of its own.
+        picture = self._stretch(internal=True)
+        self.assertIsNotNone(self._credit(picture, feed.REASON_CLIENT_GONE)[0])
 
     def _spool(self, session, text=''):
         receiver(session).stderr_path = os.path.join(self.t._tmpdir, f'{session.id}.stderr')

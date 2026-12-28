@@ -479,6 +479,7 @@ def reset_module_globals():
     import app.routes.settings as settings_routes
     settings_routes._restart_at = None
     settings_routes._restart_held = []
+    settings_routes._restart_forced = False
     # The recordings list's own change count is one module's, not the next one's.
     import app.player_recordings as player_recordings
     player_recordings._changes = 0

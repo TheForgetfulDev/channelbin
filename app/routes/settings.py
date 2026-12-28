@@ -1062,6 +1062,7 @@ RESTART_NOTICE_SECONDS = 10
 _restart_lock = threading.Lock()
 _restart_at = None      # when the restart already asked for happens, on time.monotonic()
 _restart_held = []      # what began while the last one waited, and stopped it
+_restart_forced = False    # whether any press for the restart now waiting forced it
 
 
 def _restart_viewer_rows():
@@ -1247,13 +1248,17 @@ def _announce_and_restart(force):
     """Tell the TVs that are on, and restart once they have had time to read it: at once with
     none on. (seconds until it happens, how many TVs were told). A second press while one is
     waiting starts no second restart."""
-    global _restart_at, _restart_held
+    global _restart_at, _restart_held, _restart_forced
     from .. import player_api, player_messages
     with _restart_lock:
         now = time.monotonic()
         if _restart_at is not None and now < _restart_at:
+            # A press that forces it, over one already waiting that did not: the last thing
+            # asked for is a restart whatever has begun since, and the timer reads this.
+            _restart_forced = _restart_forced or bool(force)
             return math.ceil(_restart_at - now), 0
         _restart_held = []
+        _restart_forced = bool(force)
         try:
             told = player_messages.send_restart_notice(player_api.tvs_on_now())
         except SQLAlchemyError as exc:
@@ -1265,7 +1270,7 @@ def _announce_and_restart(force):
             player_api.messages_changed(told)
             _restart_at = now + RESTART_NOTICE_SECONDS
             timer = threading.Timer(RESTART_NOTICE_SECONDS, _restart_after_notice,
-                                    args=(current_app._get_current_object(), force))
+                                    args=(current_app._get_current_object(),))
             timer.daemon = True
             timer.start()
             return RESTART_NOTICE_SECONDS, len(told)
@@ -1273,21 +1278,33 @@ def _announce_and_restart(force):
     return 0, 0
 
 
-def _restart_after_notice(app, force):
+def _restart_after_notice(app):
     """The TVs have had their seconds. Someone may have begun to watch or record in them, and
     a restart nobody forced is not for them either: it is called off, and the waiting dialog
-    says why (`held` in restart-status)."""
+    says why (`held` in restart-status). Forced by any press while it waited, it restarts."""
     global _restart_at, _restart_held
+    with _restart_lock:
+        force = _restart_forced
     if not force:
         from .. import player_api, player_messages
         with app.app_context():
             try:
                 rows = _restart_blocking_rows(_restart_recordings()[0])
-                if rows:
-                    player_api.messages_changed(player_messages.clear_restart_notices())
-            except SQLAlchemyError as exc:
+            except Exception as exc:                    # noqa: BLE001 - the restart was asked for
+                # Whatever the second look raised, this timer is the only thing that will ever
+                # restart: ending here would leave the dialog waiting on a restart that never
+                # comes, with no call-off to show.
+                db.session.rollback()
                 log.warning('Restarting without looking again at what is running: %s', exc)
                 rows = []
+            if rows:
+                try:
+                    player_api.messages_changed(player_messages.clear_restart_notices())
+                except Exception as exc:                # noqa: BLE001 - still called off
+                    # What the look found is still running: a notice that cannot be taken
+                    # back expires by itself, and is no reason to restart over it.
+                    db.session.rollback()
+                    log.warning('The restart notice could not be taken off the TVs: %s', exc)
         if rows:
             with _restart_lock:
                 _restart_at, _restart_held = None, [r['label'] for r in rows]
