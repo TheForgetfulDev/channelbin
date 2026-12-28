@@ -62,6 +62,13 @@
   {% endif %}
 </div>
 
+{#- Its check while it runs: the same two cards a merged channel's page has. #}
+{% if check %}
+{% set _live = check.is_live %}
+{% set tester_status = check.tester %}
+{% include 'channels/_check_live.html' %}
+{% endif %}
+
 <nav class="tabs" id="cl-tabs" role="tablist">
   <button type="button" class="tab{{ ' active' if tab == 'channels' }}" data-tab="channels" role="tab">Channels <span class="count">{{ counts.held }}</span></button>
   <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab">History{% if history.total %} <span class="count">{{ history.total }}</span>{% endif %}</button>
@@ -279,5 +286,6 @@
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/channel-table.js') }}"></script>
 {% if check %}<script src="{{ url_for('static', filename='js/schedule-fields.js') }}"></script>{% endif %}
+<script src="{{ url_for('static', filename='js/check-live.js') }}"></script>
 <script src="{{ url_for('static', filename='js/channel-collection.js') }}"></script>
 {% endblock %}

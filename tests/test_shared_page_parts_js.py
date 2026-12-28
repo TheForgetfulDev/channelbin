@@ -52,6 +52,23 @@ class ChannelTableTests(unittest.TestCase):
         self.assertNotIn('&mdash;', shared)
 
 
+class RunningCheckTests(unittest.TestCase):
+    """A running check's card and log are drawn by static/js/check-live.js on every page that
+    shows them (dev/changelog/2442)."""
+    PAGES = (('static/js/group-detail.js', 'templates/channels/group_detail.html'),
+             ('static/js/group-detail.js', 'templates/sports_game_check.html'),
+             ('static/js/channel-collection.js', 'templates/channels/collection.html'))
+
+    def test_each_page_loads_the_shared_script_first_and_draws_nothing_itself(self):
+        for script, template in self.PAGES:
+            html, source = _read(template), _read(script)
+            self.assertIn("{% include 'channels/_check_live.html' %}", html, template)
+            self.assertLess(html.index("js/check-live.js')"), html.index(f"js/{os.path.basename(script)}')"), template)
+            self.assertIn('checkLive.draw(', source, script)
+            for part in ('gd-hero', 'gd-hs-', 'gd-accs', 'gd-test-log'):
+                self.assertNotIn(part, source, f'{script} draws {part} itself')
+
+
 class SettingsBandsTests(unittest.TestCase):
     PAGES = ('static/js/group-detail.js', 'static/js/channel-detail.js', 'static/js/account-detail.js')
 

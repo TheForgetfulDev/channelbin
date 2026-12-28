@@ -390,6 +390,7 @@
       if (msg) showToast(msg);
       await refresh();
       watchCheck();
+      pollStatus();
     };
     try {
       await post(jobApi(tail), body || {});
@@ -411,6 +412,7 @@
       onRun: (keep) => checkDo('start', { keep_schedule: keep }, 'The health check has started.'),
     });
   }
+  const stopCheck = () => checkDo('stop', {}, 'Stopping the health check after the channel it is on.');
   const editSchedule = () => openCheckSchedule({
     check: B.check, templateId: 'cl-schedule-fields', prefix: 'clsched',
     note: '<p><strong>None</strong> means no automatic schedule: it runs only from Test now. <strong>Recurring</strong> in the maintenance window runs after every merged channel\'s check and carries on the next night from where it stopped.</p>',
@@ -433,6 +435,30 @@
       clearInterval(checkTimer);
       checkTimer = null;
     }
+  }
+
+  // The running check's cards at the top (static/js/check-live.js, dev/changelog/2442). The head
+  // and the Health check card are the server's render, so they are read again when a run starts
+  // or ends under the page, and at the next answer if a dialog was open then.
+  let statusTimer = null;
+  async function pollStatus() {
+    let s;
+    try {
+      s = await jsonFetch('/api/channel-tests/status');
+    } catch (err) {
+      askStatusIn(5000);    // a restart or a dropped connection
+      return;
+    }
+    const mine = !!(s.is_running && s.current_job_id === B.check.job_id);
+    const card = byId('cl-check');
+    const stale = !!card && mine !== !!card.dataset.running;
+    askStatusIn(mine || stale ? 2000 : 15000);
+    checkLive.draw(s, mine);
+    if (stale) await pollCheck();
+  }
+  function askStatusIn(ms) {
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(pollStatus, ms);
   }
 
   // A line of the history, opened: the channels it names with the reason for each, fetched the
@@ -474,7 +500,8 @@
     refresh: () => runSearchNow(),
     'search-clear': () => clearSearch(),
     'check-start': (t) => startCheck(t),
-    'check-stop': () => checkDo('stop', {}, 'Stopping the health check after the channel it is on.'),
+    'check-stop': () => stopCheck(),
+    stop: () => stopCheck(),    // the running check's card
     'check-force-cancel': () => confirmModal({
       title: 'Force cancel check',
       message: 'This check is marked as running, but nothing is running it. Marking it stopped lets it run again; a recurring schedule keeps going.',
@@ -489,6 +516,8 @@
     'hist-open': (t) => toggleHistory(t),
   };
   document.addEventListener('click', (e) => {
+    const shot = e.target.closest('[data-shot]');
+    if (shot) { openLightbox(shot.dataset.shot); return; }
     const t = e.target.closest('[data-act]');
     if (!t || !ACTS[t.dataset.act] || t.matches('input')) return;
     e.preventDefault();
@@ -525,4 +554,5 @@
   if (bar) bar.render();
   fill();
   watchCheck();
+  if (B.check) pollStatus();
 })();

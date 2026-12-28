@@ -151,6 +151,27 @@ class CollectionScriptTests(unittest.TestCase):
         self.assertTrue(any(p['path'].endswith('/schedule') or 'schedule' in p['path'] for p in self.obs['unscheduled']),
                         self.obs['unscheduled'])
 
+    def test_its_running_check_shows_at_the_top_and_no_other_check_does(self):
+        run = self.obs['run']
+        self.assertEqual(run['errors'], [])
+        self.assertEqual(run['idle'], [False, False])
+        self.assertEqual(run['another_check'], [False, False])
+        self.assertEqual(run['running'], [True, True])
+        self.assertEqual((run['heading'], run['done']), ('Testing on 1 of 2 accounts', '1/2'))
+        self.assertEqual(run['lines'], ['Cinema', 'Not testingIt is blocked right now'])
+        self.assertIn('First run', run['log'])
+        self.assertTrue(run['picture'], 'a screenshot opens')
+        self.assertEqual(len(run['stopped']), 1)
+        self.assertRegex(run['stopped'][0], r'^/api/channel-tests/on-demand/\d+/stop$')
+        self.assertEqual(run['ended'], [False, False])
+
+    def test_a_run_starting_under_the_page_reads_the_head_again(self):
+        self.assertGreaterEqual(self.obs['run']['page_reads'], 2)
+
+    def test_a_second_run_on_an_open_page_starts_with_its_own_log(self):
+        self.assertIn('Second run', self.obs['run']['second_log'])
+        self.assertNotIn('First run', self.obs['run']['second_log'])
+
     def test_rename_stop_filling_and_delete_each_ask_first(self):
         api = f"/api/channel-collections/{self.obs['coll_id']}"
         self.assertIn('Its health check is renamed with it', self.obs['rename_dialog'])

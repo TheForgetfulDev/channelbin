@@ -218,6 +218,26 @@ class PagesTests(_Case):
         self.assertIn('Testing on 1 of 2 accounts. 0 of 2 channels done.', html)
         self.assertEqual(polled['live']['heading'], 'Testing on 1 of 2 accounts')
 
+    def test_a_collections_page_opens_on_the_same_cards_as_a_merged_channels(self):
+        from app import channel_collections as cc
+        chans = [seed.make_channel(acc, name=n) for acc, n in ((self.a, 'CW East'), (self.b, 'CW West'))]
+        coll_id = cc.make_collection('Films', '', [ch.id for ch in chans])['id']
+        job = cc.check_job(cc.of_collection(coll_id))
+        job.status = 'RUNNING'
+        db.session.commit()
+        job_id = job.id
+        url = f'/channel-collections/{coll_id}'
+        _other, running = self._running()
+        with running:
+            html = self.t.client.get(url).get_data(as_text=True)
+        self.assertRegex(html, r'<section id="gd-hero" class="card gd-hero" style="display:none">')
+        with running as get_status:
+            get_status.return_value = {**get_status.return_value, 'current_job_id': job_id}
+            html = self.t.client.get(url).get_data(as_text=True)
+        self.assertIn('<section id="gd-hero" class="card gd-hero is-many" style="">', html)
+        self.assertIn('Testing on 1 of 2 accounts', html)
+        self.assertLess(html.index('id="gd-log-card"'), html.index('id="cl-tabs"'))
+
 
 class RunEndTests(_Case):
     def test_a_finished_run_lists_no_accounts(self):

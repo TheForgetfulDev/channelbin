@@ -992,7 +992,7 @@ class StrategyControlMarkupTests(unittest.TestCase):
         """One updater per DOM region: moving a Recording switch changes who is
         format-blocked, so the banners are re-decided on the same refresh the table is."""
         js = _read('static/js/group-detail.js')
-        refresh = js[js.index('function refreshRows()'):js.index('function updateHero(')]
+        refresh = js[js.index('function refreshRows()'):js.index('function updateActionBarMsg(')]
         self.assertIn('WARN = data.warnings', refresh)
         self.assertIn('renderBanners()', refresh)
         self.assertEqual(js.count('function renderBanners()'), 1)
@@ -1278,7 +1278,7 @@ class GroupPageLayoutTests(unittest.TestCase):
         self.assertIn('id="gd-status-badge"', card)
         self.assertIn('id="gd-check-msg"', card)
         self.assertIn('id="gd-sum-track"', card)
-        self.assertIn("byId('gd-check-msg')", self._fn('function updateActionBarMsg(isMine)', 'function updateLog('))
+        self.assertIn("byId('gd-check-msg')", self._fn('function updateActionBarMsg(isMine)', 'function pollStatus('))
 
     def test_the_phones_bottom_bar_is_gone_from_both_pages(self):
         for name, tpl in (('group', self.tpl), ('game', self.game)):
@@ -1511,7 +1511,7 @@ class RunProgressBarTests(unittest.TestCase):
         """The defect was structural: the region had no updater, so every number in it was
         frozen at page load however long the run went on."""
         js = _read('static/js/group-detail.js')
-        fn = js[js.index('function updateActionBarMsg(isMine)'):js.index('function updateLog(')]
+        fn = js[js.index('function updateActionBarMsg(isMine)'):js.index('function pollStatus(')]
         self.assertIn("byId('gd-check-msg')", fn)
         self.assertIn('Testing channel ${s.completed_channels + 1} of ${s.total_channels}.', fn)
         self.assertIn('Between channels - ${s.completed_channels} of ${s.total_channels} done.', fn)

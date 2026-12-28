@@ -3637,7 +3637,7 @@ class LiveLogRenderInvariants(unittest.TestCase):
     # (dev/changelog/447); the invariant is the same, the file moved.
     _LIVE_LOGS = [
         (os.path.join(JS_DIR, 'logs.js'), 'log-box', 'appendRow'),
-        (os.path.join(JS_DIR, 'group-detail.js'), 'gd-test-log', 'updateLog'),
+        (os.path.join(JS_DIR, 'check-live.js'), 'gd-test-log', 'updateLog'),
     ]
 
     @staticmethod

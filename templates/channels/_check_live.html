@@ -1,10 +1,11 @@
 {#  The card of a running check and its activity log, shared by a channel group's page
-    (channels/group_detail.html) and a game's health check page (sports_game_check.html,
-    dev/changelog/1888). Context in: `_live` (this page's check holds the tester), tester_status.
+    (channels/group_detail.html), a game's health check page (sports_game_check.html,
+    dev/changelog/1888) and a channel collection's (channels/collection.html, dev/changelog/2442).
+    Context in: `_live` (this page's check holds the tester), tester_status.
     A check on one account shows its channel. One on several (tester_status.live,
     app/tester_view.py) shows the run's numbers and then a line per account, dev/changelog/2436:
-    `is-many` on both cards says which, and group-detail.js draws the lines.
-    static/js/group-detail.js is the sole updater once the page is up. One stack on a phone: the
+    `is-many` on both cards says which, and check-live.js draws the lines.
+    static/js/check-live.js is the sole updater once the page is up. One stack on a phone: the
     channel, the bar, the numbers two to a row, then Stop at full width (dev/changelog/1968). #}
 {% from '_macros.html' import icon_tile %}
 {% set _many = _live and tester_status.live %}
