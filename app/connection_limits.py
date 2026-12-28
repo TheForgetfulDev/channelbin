@@ -574,7 +574,8 @@ class SeatStanding(dict):
         return SEAT_FREE if channel.id in self.received else self.get(channel.account_id)
 
 
-def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=None) -> dict:
+def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=None,
+                  ignore_kinds=()) -> dict:
     """{account_id: SEAT_*} - whether a `holder_kind` holder could take a seat on each account
     right now, and whom it would have to cut off to get one. The ONE answer to "which accounts
     are free, and free of whom" that a recording's member pick and the IPTV output's ask
@@ -600,7 +601,9 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=N
 
     `exclude_holder` is a (holder_kind, holder_id) pair to discount: a live recording or play
     asking where it could move to must not see its own seat as somebody else's. `carriers` is
-    try_acquire()'s, for a play asking where it could go.
+    try_acquire()'s, for a play asking where it could go. `ignore_kinds` is holder kinds to
+    leave out of the count altogether: test_seat_standing() asks once with the tests counted
+    and once without, to learn whether a full account is full of tests only.
 
     Advisory and racy in exactly the way at_limit() documents: this informs *which member to
     prefer*, never whether anything may connect. try_acquire() remains the only thing that
@@ -644,7 +647,8 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=N
             # across all of them (_strip_kind's `keep`), not up to that many in each.
             kept: dict = defaultdict(int)
             for pool, limit, _ in pools:
-                hard, soft, light = _in_the_way(pool, holder_kind, exclude_holder, held, kept, give_way)
+                hard, soft, light = _in_the_way(pool, holder_kind, exclude_holder, held, kept,
+                                                give_way, ignore_kinds)
                 if hard + soft < limit:
                     best = SEAT_FREE
                     break
@@ -659,6 +663,26 @@ def seat_standing(account_ids, holder_kind: str, exclude_holder=None, carriers=N
     return out
 
 
+#: test_seat_standing()'s third answer: the account's only missing seat is held by a channel
+#: test, which ends by itself within a test's length.
+SEAT_HELD_BY_TEST = 'held_by_test'
+
+
+def test_seat_standing(account_ids) -> dict:
+    """{account_id: SEAT_FREE | SEAT_HELD_BY_TEST | SEAT_NONE} for a channel test that wants a
+    seat on each account: seat_standing() for a 'test', with a full account split by what
+    fills it. SEAT_HELD_BY_TEST is "wait, it frees itself" (another test, on this account or
+    on one that shares its login's seats); SEAT_NONE is a recording, a viewer or a preview,
+    which a test never waits out. Advisory like seat_standing(): try_acquire() decides."""
+    standing = seat_standing(account_ids, 'test')
+    full = [a for a, s in standing.items() if s != SEAT_FREE]
+    if full:
+        without = seat_standing(full, 'test', ignore_kinds=('test',))
+        for a in full:
+            standing[a] = SEAT_HELD_BY_TEST if without.get(a) == SEAT_FREE else SEAT_NONE
+    return standing
+
+
 def viewer_give_way() -> dict:
     """{a 'viewer' holder's id: VIEWER_*} for the holders that give way before a watched play
     does: the picture-in-picture pictures and the connections that duplicate a recording,
@@ -668,12 +692,12 @@ def viewer_give_way() -> dict:
 
 
 def _in_the_way(pool, holder_kind: str, exclude_holder, held: dict, kept: dict,
-                give_way: dict) -> tuple:
+                give_way: dict, ignore_kinds=()) -> tuple:
     """(holders a `holder_kind` holder would have to wait on in `pool`, viewers it could cut off
     instead, how many of those are not VIEWER_WATCHED). `kept` counts, per account, the viewers
     already found on its held seats in the pools before this one; the held seats go to the
     watched viewers first, as _strip_kind keeps them. The caller holds _lock."""
-    others = [h for h in _held_in(pool) if h != exclude_holder]
+    others = [h for h in _held_in(pool) if h != exclude_holder and h[0] not in ignore_kinds]
     if holder_kind in ('viewer', 'test'):
         # Neither preempts anybody, so every holder is in its way.
         return len(others), 0, 0

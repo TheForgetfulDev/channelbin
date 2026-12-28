@@ -71,29 +71,96 @@ def _account_name(ch) -> str:
 def _why_not(ch, blocked, off, full) -> str:
     """Why `ch`'s account cannot take a test now, as the end of a sentence. Every reason
     _can_take() refuses for is named; the last one is the seat."""
-    from .account_links import describe_unusable
-    name = _account_name(ch)
-    if ch.account_id in off:
-        return describe_unusable(name, off[ch.account_id])
-    if ch.account_id in blocked:
-        return f'account "{name}" is blocked right now'
-    if ch.account_id in full:
-        return f'account "{name}" has no connection free'
+    if ch.account_id in off or ch.account_id in blocked or ch.account_id in full:
+        return _why_words(ch.account_id, _account_name(ch), blocked, off)
     raise ValueError(f'account {ch.account_id} can take a test')
 
 
-def _usable_now(rows) -> tuple:
+def _why_words(account_id, name, blocked, off) -> str:
+    """The reason an account that cannot take a test cannot: switched off, then blocked, and
+    with neither, the seat."""
+    from .account_links import describe_unusable
+    if account_id in off:
+        return describe_unusable(name, off[account_id])
+    if account_id in blocked:
+        return f'account "{name}" is blocked right now'
+    return f'account "{name}" has no connection free'
+
+
+def _usable_now(rows, waits_out_tests: bool = False) -> tuple:
     """(blocked account ids, {account id: UNUSABLE_*}, the account ids with no seat a test
     could take) for the accounts of `rows`: the three reads _can_take() needs, each asked
     once for all of them. The seat is connection_limits.seat_standing() asked as a test,
-    which counts every holder as the test's own try_acquire() does."""
+    which counts every holder as the test's own try_acquire() does. `waits_out_tests` leaves
+    an account whose only missing seat is held by another test out of the third: the asker
+    will wait for that test to end (a run testing on several accounts, second_pick())."""
     from . import connection_limits as connlim
     from .account_blocks import blocked_account_ids
     from .account_links import unusable_reasons
     accounts = {r.account_id for r in rows}
-    standing = connlim.seat_standing(accounts, 'test')
-    return (blocked_account_ids(None), unusable_reasons(accounts),
-            {a for a in accounts if standing.get(a) != connlim.SEAT_FREE})
+    if waits_out_tests:
+        standing = connlim.test_seat_standing(accounts)
+        full = {a for a in accounts if standing.get(a) == connlim.SEAT_NONE}
+    else:
+        standing = connlim.seat_standing(accounts, 'test')
+        full = {a for a in accounts if standing.get(a) != connlim.SEAT_FREE}
+    return blocked_account_ids(None), unusable_reasons(accounts), full
+
+
+#: standing()'s answers: what an account can do for a run that tests on several at once.
+STAND_FREE = 'free'        # it can take a test now
+STAND_WAIT = 'wait'        # its seat is held by another test, which ends by itself
+STAND_CANNOT = 'cannot'    # a recording or a viewer has its connection, a block, switched off
+STANDINGS = (STAND_FREE, STAND_WAIT, STAND_CANNOT)
+
+
+def standing(accounts: dict) -> dict:
+    """{account id: (STAND_*, why)} for `accounts` ({id: name}), asked now: what each
+    account's worker in a health check may do next (channel_tester._run_channel_loop).
+    `why` is the reason as the end of a sentence, '' for STAND_FREE. Advisory, as pick()
+    is: it decides who tries, and the test's own try_acquire() still decides who connects.
+    A fixed handful of reads for any number of accounts."""
+    from . import connection_limits as connlim
+    from .account_blocks import blocked_account_ids
+    from .account_links import unusable_reasons
+    ids = set(accounts)
+    blocked, off = blocked_account_ids(None), unusable_reasons(ids)
+    seats = connlim.test_seat_standing(ids)
+    out = {}
+    for account_id, name in accounts.items():
+        seat = seats.get(account_id, connlim.SEAT_NONE)
+        if account_id in off or account_id in blocked or seat == connlim.SEAT_NONE:
+            out[account_id] = (STAND_CANNOT, _why_words(account_id, name, blocked, off))
+        elif seat == connlim.SEAT_HELD_BY_TEST:
+            out[account_id] = (STAND_WAIT, f'account "{name}" is testing another channel')
+        elif seat == connlim.SEAT_FREE:
+            out[account_id] = (STAND_FREE, '')
+        else:
+            raise ValueError(f'unknown seat standing {seat!r}')
+    return out
+
+
+def carriers(streams) -> tuple:
+    """(rows, names) for a run's `streams` (fold()'s answer): `rows` is, per stream and in
+    the same order, {account id: Pick} of the listed row each account would test (the first
+    on that account, so the stream's first target comes first), and `names` is {account id:
+    account name} for every account in it. A stream whose rows are all gone since the run
+    was put together is an empty dict. Listed rows only: a copy the check does not list is
+    pick()'s to offer, when no listed row's account can take a test. One query per 900 rows."""
+    loaded = {c.id: c for c in _load([t.id for targets in streams for t in targets])}
+    rows, names = [], {}
+    for targets in streams:
+        by_account: dict = {}
+        present = [loaded[t.id] for t in targets if t.id in loaded]
+        for ch in present:
+            if ch.account_id in by_account:
+                continue
+            names[ch.account_id] = _account_name(ch)
+            by_account[ch.account_id] = Pick(
+                ch.id, ch.name, ch.stream_url, ch.account_id, names[ch.account_id],
+                PICK_TARGET if ch is present[0] else PICK_OTHER_TARGET, '')
+        rows.append(by_account)
+    return rows, names
 
 
 def _can_take(ch, blocked, off, full) -> bool:
@@ -114,7 +181,7 @@ def _load(channel_ids) -> list:
     return [rows[i] for i in ids if i in rows]
 
 
-def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
+def pick(target_ids, cfg=None, never=frozenset(), waits_out_tests: bool = False) -> Optional[Pick]:
     """The row to test for the stream whose targets are `target_ids`, asked now
     (DESIGN-provider-streams.md 6.1): the first target when its account can take a test,
     else the first other target whose account can, else the best copy the check does not
@@ -128,7 +195,9 @@ def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
     either, however its account is doing.
 
     "Can take a test" is advisory, as connection_limits.at_limit() documents: it
-    chooses which row to try, and the test's own try_acquire() still decides."""
+    chooses which row to try, and the test's own try_acquire() still decides.
+    `waits_out_tests` as in second_pick(): for a run whose accounts each have a worker, an
+    account busy with another test only is still able, and runs this when that is over."""
     from .duplicate_streams import usable_copies
     targets = _load(target_ids)
     if not targets:
@@ -139,7 +208,7 @@ def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
     listed = {t.id for t in targets}
     copies = [c for c in usable_copies(first, cfg)
               if c.id not in listed and c.id not in never and c.test_enabled]
-    blocked, off, full = _usable_now(targets + copies)
+    blocked, off, full = _usable_now(targets + copies, waits_out_tests)
     if _can_take(first, blocked, off, full):
         return Pick(first.id, first.name, first.stream_url, first.account_id, _account_name(first), PICK_TARGET, '')
     reason = _why_not(first, blocked, off, full)
@@ -152,14 +221,17 @@ def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
     return Pick(first.id, first.name, first.stream_url, first.account_id, _account_name(first), PICK_TARGET, '')
 
 
-def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
+def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset(),
+                waits_out_tests: bool = False) -> Optional[Pick]:
     """The one copy to test after `first_channel_id`'s test could not be called the stream's
     (DESIGN-provider-streams.md 4.3): a row of the same stream on a DIFFERENT account that
     can take a test now. A copy that shares neither a login nor a stream host with the first
     is preferred, since its answer rules out the most; one that shares both proves nothing
     and is never used. Among equals a row the check lists goes before one it does not, then
     the better score. None when no such copy exists - nothing is learned then, and nothing
-    else is tried. `never` as in pick(): a row the check lists and skips is not tested."""
+    else is tried. `never` as in pick(): a row the check lists and skips is not tested.
+    `waits_out_tests`: an account busy with another test only still counts as able, for a run
+    that hands the second test to that account's own worker to run when it is free."""
     from .database import Channel
     from .duplicate_streams import copies_by_independence
     first = db.session.get(Channel, first_channel_id)
@@ -169,7 +241,7 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     copies = _second_copies(first, cfg, never)
     if not copies:
         return None
-    blocked, off, full = _usable_now(copies)
+    blocked, off, full = _usable_now(copies, waits_out_tests)
     ranked = []
     for order, (shared, ch) in enumerate(copies_by_independence(first, copies)):
         if not _can_take(ch, blocked, off, full):

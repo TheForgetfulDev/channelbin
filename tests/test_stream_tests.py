@@ -28,6 +28,7 @@ Run standalone:
 """
 import os
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -51,6 +52,7 @@ from app.test_lookup import (  # noqa: E402
     recent_tests_by_channel, stream_rows, stream_total)
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.fakes import own_app_context  # noqa: E402
 
 REFUSED = 'Server returned 401 Unauthorized (authorization failed)'
 TIMED_OUT = 'Connection timed out'
@@ -447,14 +449,24 @@ class RunTests(_Case):
         self.job_id = self.job.id
         self.results = {}
         self.tested = []
+        self._one_at_a_time = threading.Lock()   # observe() keeps a counter of its own
 
     def _fake(self, app, channel_id, job_id=None, **_):
-        self.tested.append(channel_id)
-        status, stderr = self.results.get(channel_id, (TEST_STATUS_COMPLETED, ''))
-        if status is None:
-            return None
-        return self.observe(db.session.get(Channel, channel_id), status, stderr=stderr,
-                            job_id=job_id).id
+        """Runs on whichever account's worker has the test: a stream's second test is on a
+        thread of its own (dev/changelog/2419), so it brings its own app context, and the
+        order of `tested` across accounts is not fixed."""
+        with self._one_at_a_time, own_app_context(app):
+            self.tested.append(channel_id)
+            status, stderr = self.results.get(channel_id, (TEST_STATUS_COMPLETED, ''))
+            if status is None:
+                return None
+            return self.observe(db.session.get(Channel, channel_id), status, stderr=stderr,
+                                job_id=job_id).id
+
+    def assert_second_followed_first(self):
+        """The second test is on another account's worker, so where the run's other tests
+        fall around it is not fixed; that it began after the first test of its stream is."""
+        self.assertLess(self.tested.index(self.a.id), self.tested.index(self.c.id))
 
     def run_job(self):
         with mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None), \
@@ -475,7 +487,8 @@ class RunTests(_Case):
                         self.c.id: (TEST_STATUS_FAILED, TIMED_OUT),
                         self.b.id: (TEST_STATUS_FAILED, TIMED_OUT)}
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assert_second_followed_first()
         tests = {t.channel_id: t for t in ChannelTest.query.all()}
         self.assertEqual(tests[self.c.id].confirms_test_id, tests[self.a.id].id)
         self.assertEqual((tests[self.a.id].scope, tests[self.c.id].scope), (SCOPE_STREAM, SCOPE_STREAM))
@@ -484,7 +497,8 @@ class RunTests(_Case):
     def test_a_failure_about_the_account_gets_the_stream_its_one_answer(self):
         self.results = {self.a.id: (TEST_STATUS_FAILED, REFUSED)}
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assert_second_followed_first()
         second = ChannelTest.query.filter_by(channel_id=self.c.id).one()
         self.assertEqual(second.scope, SCOPE_STREAM)
         self.assertEqual(ChannelTest.query.filter_by(channel_id=self.a.id).one().scope, SCOPE_ACCOUNT)
@@ -548,9 +562,38 @@ class RunTests(_Case):
     def test_a_second_test_that_never_ran_changes_nothing(self):
         self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT), self.c.id: (None, '')}
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
+        self.assert_second_followed_first()
         self.assertEqual(ChannelTest.query.filter_by(channel_id=self.a.id).one().scope,
                          SCOPE_UNCONFIRMED)
+
+    def test_the_copy_on_an_account_busy_with_another_test_is_still_tested(self):
+        """With a worker per account the copy's account is often mid-test when it is asked
+        for. That is a wait, not a reason to skip the stream: the copy is put aside for that
+        account and tested when its test is over."""
+        self.fill(self.acct_a)
+        self.results = {self.solo.id: (None, '')}
+        self.assertTrue(connlim.try_acquire(self.acct_b.id, 'test', 777))
+        self.assertTrue(connlim.try_acquire(self.acct_c.id, 'test', 778))
+        real = stream_tests.standing
+        asked = []
+
+        def standing(accounts):
+            answer = real(accounts)
+            if self.acct_a.id not in accounts and not asked:
+                # The first time a copy's account asks, it is told to wait; the tests in
+                # its way end now, so its next ask finds the seat free.
+                asked.append(1)
+                connlim.release(self.acct_b.id, 'test', 777)
+                connlim.release(self.acct_c.id, 'test', 778)
+            return answer
+
+        with mock.patch.object(stream_tests, 'standing', standing):
+            self.run_job()
+        self.assertEqual(asked, [1], 'no copy was handed to its own account')
+        self.assertIn(self.b.id, self.tested)
+        self.assertNotIn(self.a.id, self.tested)
+        self.assertEqual([m for m in self._log() if 'Skipped' in m and 'connection limit' in m], [])
 
     def test_the_copy_on_a_free_account_is_tested_when_the_targets_is_full(self):
         self.fill(self.acct_a)
