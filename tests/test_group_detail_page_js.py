@@ -171,6 +171,49 @@ class GroupPageDialogTests(unittest.TestCase):
         self.assertEqual(self.obs['sched']['errors'], [])
         self.assertEqual(self.obs['stuck']['errors'], [])
 
+    def test_a_check_on_several_accounts_draws_a_line_for_each(self):
+        """dev/changelog/2436, mockup 116: every account has its line, with what it tests, or
+        the countdown and how its last test went, or why it cannot test."""
+        o = self.obs['live']['several']
+        self._ran_clean(o)
+        self.assertTrue(o['many'])
+        self.assertEqual(o['heading'], 'Testing on 2 of 3 accounts')
+        self.assertEqual(o['msg'], 'Testing on 2 of 3 accounts. 3 of 9 channels done.')
+        one, two, three = o['rows']
+        self.assertEqual(one[0], 'One <b>')
+        self.assertIn('CW <East>', one[1])
+        self.assertTrue(one[2] and one[3])
+        self.assertEqual(one[4], '1')
+        self.assertIn('Its connection is in use by a recording', two[1])
+        self.assertEqual(two[2:5], ['', '', ''])
+        self.assertRegex(three[1], r'Resting, (19|20) s left')
+        self.assertIn('Failed: CW West', three[1])
+        self.assertEqual(o['pics'], [True, False, '/channel-tests/screenshots/a.jpg'])
+
+    def test_a_poll_keeps_each_accounts_line_where_it_is(self):
+        o = self.obs['live']['several']
+        self.assertTrue(o['kept'])
+        self.assertEqual(o['ticked'], [True, True], 'the title counts down, the line under it is left alone')
+        self.assertIn('Passed: CW <East>', o['after'])
+
+    def test_the_log_names_each_account_and_narrows_to_one(self):
+        o = self.obs['live']['several']
+        self.assertEqual([line.split('] ', 1)[1] for line in o['log']],
+                         ['The run Starting run', 'One <b> URL: x', 'Two Skipped'])
+        self.assertEqual(o['options'], ['All accounts', 'One <b>', 'Two', 'Three'])
+        self.assertEqual([line.split('] ', 1)[1] for line in o['narrowed']],
+                         ['One <b> URL: x', 'One <b> Mine'])
+        self.assertEqual(o['count'], '2 entries')
+        self.assertEqual(len(o['copied']), 1)
+        self.assertIn('One <b> Mine', o['copied'][0])
+        self.assertNotIn('Later', o['copied'][0])
+
+    def test_a_check_on_one_account_keeps_the_card_it_had(self):
+        o = self.obs['live']['one']
+        self._ran_clean(o)
+        self.assertFalse(o['many'])
+        self.assertEqual((o['heading'], o['name']), ('Testing channel', 'Solo'))
+
     def test_a_row_showing_another_checks_result_names_it(self):
         """dev/changelog/1887: a row's test from another check never reads the same as this
         check's own; the row names the check, and the bar says how many rows differ."""

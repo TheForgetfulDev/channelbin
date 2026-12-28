@@ -280,6 +280,15 @@
       </div>
       {#- b-running: a health check running is not an alarm (dev/changelog/816). -#}
       <div class="row-acts">{{ status_badge('b-running', 'Running', pulse=true, id='hc-status-badge') }}</div>
+      {#- A line per account of a check on several (app/tester_view.py, mockup 116);
+          dashboard.js::drawHealthLines draws the same lines at each poll. #}
+      <div class="h-hc-accts" id="hc-accts"{% if not hc.live %} hidden{% endif %}>
+        {%- if hc.live %}
+        <div class="h-hc-on">{{ hc.live.heading }}</div>
+        {%- for l in hc.live.lines %}
+        <div class="h-hc-line" data-account="{{ l.account_id }}"><span class="color-dot" style="background: {{ l.color or 'var(--text-faint)' }}"></span><span class="h-hc-name">{{ l.name }}</span><span class="h-hc-what">{{ l.short }}</span></div>
+        {%- endfor %}{% endif -%}
+      </div>
     </div>
     {%- else %}
     <p class="card-note side-empty">No health check is running. {{ next_check_words }}</p>

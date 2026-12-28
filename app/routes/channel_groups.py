@@ -67,6 +67,7 @@ from ..db_utils import retry_on_locked
 from ..output_arrangement import Refused, forget_items
 from ..fmt_utils import initials, iso_or_none, plural
 from ..logo_cache import resolve_logo_url
+from ..tester_view import with_live
 from ..tz_utils import local_input_value, format_local
 from .channel_tests import (
     _serialize_dup_groups, _suggested_keep_id, _latest_tests_by_channel, _test_status_label,
@@ -1723,7 +1724,8 @@ def build_group_detail_context(group, job):
     `job` is `group.check` - every group carries exactly one, so there is nothing to pin
     and the Activity Timeline is always the group's (dev/changelog/1077)."""
     from .channels import _ListPagination, CHANNEL_HEALTH_PAGE_SIZES
-    from ..channel_tester import first_test, get_status, health_check_profile_payload, no_profile_label
+    from ..channel_tester import (get_status, health_check_profile_payload, no_profile_label,
+                                  testing_channel_ids)
 
     cfg = load_config()
     ct_cfg = cfg.get('channel_testing', {})
@@ -1745,15 +1747,13 @@ def build_group_detail_context(group, job):
     # enumerated" - a ChannelTest row is created with status='FAILED' as a placeholder
     # and only gets its real terminal status once the test finishes).
     tester_status = get_status()
-    in_progress_test_id = None
-    testing = first_test(tester_status) if tester_status['is_running'] else None
-    if testing is not None:
-        # The row under test's own newest row, never a copy's result (own_only).
-        running_test = _latest_tests_by_channel(
-            [testing['channel_id']], for_job_id=ANY_JOB, own_only=True
-        ).get(testing['channel_id'])
-        if running_test is not None:
-            in_progress_test_id = running_test.id
+    in_progress_test_ids = []
+    testing_ids = testing_channel_ids(tester_status) if tester_status['is_running'] else set()
+    if testing_ids:
+        # Each row under test's own newest row, never a copy's result (own_only). One per
+        # account: a check tests on every account at once (dev/changelog/2419).
+        in_progress_test_ids = [t.id for t in _latest_tests_by_channel(
+            sorted(testing_ids), for_job_id=ANY_JOB, own_only=True).values()]
 
     group_format = None
     if is_stored:
@@ -1939,8 +1939,8 @@ def build_group_detail_context(group, job):
         # Client-side name-conflict check for the Create-channel-group modal. One query,
         # names only - never hydrated per row.
         'group_names': taken_group_names(),
-        'tester_status': tester_status,
-        'in_progress_test_id': in_progress_test_id,
+        'tester_status': with_live(tester_status),
+        'in_progress_test_ids': in_progress_test_ids,
         'last_run_et': _fmt_et(job.completed_at) if job.completed_at else None,
         'last_run_note': job.last_run_note,
         'sec_key': sec_key,
@@ -2006,7 +2006,7 @@ def detail_rows_answer(group, job):
     return {
         'success': True,
         'job_status': job.status if job else None,
-        'tester_status': get_status(),
+        'tester_status': with_live(get_status()),
         **group_detail_rows(group, job),
     }
 

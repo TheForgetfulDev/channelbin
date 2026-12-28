@@ -291,8 +291,10 @@ def get_active_run_summary():
     Returns None if no run is active. run_kind names which kind: an OnDemandTestJob run
     (the automatic guide run is the TV Guide's own check), a pre-recording health check
     (DESIGN-prerecord-checks.md §3), which belongs to no job at all, or an account's stream
-    check (app/stream_check.py). A one-off Test now is shown on its channel page only."""
+    check (app/stream_check.py). A one-off Test now is shown on its channel page only.
+    `live` is a line per account of a run on several (tester_view.live_run())."""
     from ..channel_tester import get_status
+    from ..tester_view import live_run
     status = get_status()
     if not status['is_running']:
         return None
@@ -302,7 +304,7 @@ def get_active_run_summary():
         if rec is None:
             return None
         return {
-            'active': True,
+            'active': True, 'live': live_run(status),
             'kind': 'pre_check',
             'name': f'Pre-check: {rec.name}',
             'detail_url': url_for('recordings.recording_detail', recording_id=rec.id),
@@ -318,7 +320,7 @@ def get_active_run_summary():
         if acct is None:
             return None
         return {
-            'active': True,
+            'active': True, 'live': live_run(status),
             'kind': 'stream_check',
             'name': f'Stream check: {acct.name}',
             'detail_url': url_for('accounts.account_detail', account_id=acct.id),
@@ -342,7 +344,7 @@ def get_active_run_summary():
         if event is None:
             return None
         return {
-            'active': True,
+            'active': True, 'live': live_run(status),
             'kind': 'game_check',
             'name': f'Game check: {event_game_name(event)}',
             'detail_url': url_for('sports.league_page', league_id=event.league_id),
@@ -359,7 +361,7 @@ def get_active_run_summary():
     channels, _disabled = job_channel_lists(job)
 
     return {
-        'active': True,
+        'active': True, 'live': live_run(status),
         'kind': 'guide' if check_owner.kind(job) == check_owner.OWNER_GUIDE else 'on_demand',
         'name': job.name,
         'detail_url': url_for('channels.health_check_detail', job_id=job.id),
@@ -461,7 +463,8 @@ def channel_tests_status():
     """Live tester-module state - polled by the health-check detail page while a run is
     active (lighter than the per-job /results endpoint)."""
     from ..channel_tester import get_status
-    return jsonify(get_status())
+    from ..tester_view import with_live
+    return jsonify(with_live(get_status()))
 
 
 @channel_tests_bp.route('/api/channel-tests/active-run')
@@ -1027,7 +1030,8 @@ def on_demand_job_results(job_id):
         rows.append(_channel_result_row(ch, t, test_duration_seconds, covered,
                                         in_guide=ch.in_guide, disabled=ch.id in disabled_ids))
 
-    tester_status = get_status()
+    from ..tester_view import with_live
+    tester_status = with_live(get_status())
     return jsonify({
         'results': rows,
         'dup_groups': dup_groups,

@@ -655,7 +655,7 @@ class EventPassTests(GameRig):
         for channel_id, current, running in seen:
             # Several accounts test at once (dev/changelog/2426): its own is among them.
             self.assertIn(channel_id, current)
-            self.assertIn(running['channel_id'], current)
+            self.assertIn(channel_id, running['channel_ids'])
 
     def test_a_busy_tester_is_a_refusal_that_says_so(self):
         self.supercars()

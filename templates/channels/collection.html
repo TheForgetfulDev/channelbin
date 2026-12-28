@@ -203,7 +203,7 @@
           <div class="srow"><span class="sk">Schedule</span><span class="sv">{{ s.label }}{% if s.next_run_et %}, next run {{ s.next_run_et }}{% endif %}</span></div>
           <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
           {% if st == 'running' and check.progress %}
-          <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.channel %}, on {{ check.progress.channel }}{% endif %}</span></div>
+          <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.on %}, on {{ check.progress.on }}{% endif %}</span></div>
           {% elif st == 'stuck' %}
           <div class="srow"><span class="sk">Running now</span><span class="sv">Marked as running, but nothing is running it. Force cancel lets it run again.</span></div>
           {% endif %}

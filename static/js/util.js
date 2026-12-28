@@ -3009,6 +3009,14 @@ function testStatusLabel(t) {
   return 'FAIL';
 }
 
+// An account's line of a running check (app/tester_view.py), in its first row's words: the
+// server's own, except a rest, which counts down here between polls. `short` is Home's form.
+function checkLineTitle(line, short = false) {
+  if (!line.rest_ends_at) return short ? line.short : line.title;
+  const left = Math.ceil((new Date(`${line.rest_ends_at}Z`).getTime() - Date.now()) / 1000);
+  return left > 0 ? `Resting, ${left} s left` : 'Resting';
+}
+
 // duplicated from app/fmt_utils.py::TEST_RESULT_WORDS - a row drawn in JS has no Jinja.
 // testStatusLabel()'s key in the words a person reads, sentence case (dev/changelog/1968).
 const TEST_RESULT_WORDS = { PASS: 'Pass', WARN: 'Warn', FAIL: 'Fail', CANCELLED: 'Cancelled', WAITING: 'Waiting' };

@@ -490,7 +490,8 @@ class RecordingTakesOneAccountTests(_Case):
 
         self.assertTrue(self.run_loop([[self.b[0]], [self.shared_a, self.shared_b]], fake=fake))
         self.assertTrue(waited, 'account A never waited for the stream it shares with B')
-        self.assertEqual(waited[0]['why'], 'account "Account A" has no connection free')
+        self.assertEqual(waited[0]['why'], 'Its connection is in use by a recording')
+        self.assertEqual(waited[0]['cannot'], 'Its connection is in use by a recording')
         self.assertEqual(self.ids_tested(), [self.b[0].id, self.shared_b.id])
         self.assertEqual([m for m in self.log() if 'Skipped' in m], [])
 

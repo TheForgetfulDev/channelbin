@@ -92,7 +92,7 @@ The channels carrying this {{ one }}: {{ payload.total }}, in the order a record
       <p class="gd-check-msg" id="gd-check-msg">
         {%- if p.state == PASS.RUNNING %}
         {#- group-detail.js::updateActionBarMsg is the sole updater once the page is up. #}
-        Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.
+        {% if tester_status.live %}{{ tester_status.live.summary }}{% else %}Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.{% endif %}
         {%- elif p.state == PASS.DONE %}Checked {{ p.ended_at | local_time }}: {{ c.worked }} of the {{ c.reached }} channel{{ 's' if c.reached != 1 else '' }} it reached work.
         {%- elif p.state == PASS.STOPPED %}Stopped {{ p.ended_at | local_time }}.
         {%- elif p.state == PASS.CUT_OFF %}Did not finish.

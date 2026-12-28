@@ -30,11 +30,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import db  # noqa: E402
+from app import channel_tester, db  # noqa: E402
 from app.database import (  # noqa: E402
     CAPTURE_COMPLETE, CONVERSION_RESUMED, CONVERSION_YIELDED, RECORDING_ABORTED,
     RECORDING_FAILED, RECORDING_FAILED_DEAD_STREAM, RESTART_ATTEMPTED,
@@ -42,7 +43,7 @@ from app.database import (  # noqa: E402
     REC_STATUS_IN_PROGRESS,
 )
 from tests.support.app import make_test_app  # noqa: E402
-from tests.support.seed import make_account, make_channel, make_recording  # noqa: E402
+from tests.support.seed import make_account, make_channel, make_recording, make_test_job  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'dashboard_live.mjs')
@@ -54,6 +55,19 @@ _IDS = {}
 
 def _frame(rid, event, data):
     return {'recording_id': rid, 'event': event, 'data': data}
+
+
+def _health():
+    """What /active-run answers for a check on two accounts, one of them counting a rest down."""
+    now = datetime.utcnow()
+    line = {'color': '#112233', 'title': '', 'rest_ends_at': None}
+    return {'active': True, 'name': 'Nightly', 'completed_channels': 1, 'total_channels': 4,
+            'pass_count': 1, 'warn_count': 0, 'fail_count': 0, 'eta_seconds': None,
+            'run_started_at': (now - timedelta(seconds=30)).isoformat(),
+            'live': {'heading': 'Testing on 2 of 2 accounts', 'lines': [
+                {**line, 'account_id': 1, 'name': 'Alpha', 'short': 'CW East'},
+                {**line, 'account_id': 2, 'name': 'Bravo', 'short': 'Resting',
+                 'rest_ends_at': (now + timedelta(seconds=60)).isoformat()}]}}
 
 
 def _scenarios(ids):
@@ -90,6 +104,7 @@ def _scenarios(ids):
         'chip_never_opens': {'steps': ['wait']},
         'chip_drops_and_returns': {'steps': ['open', 'error', 'wait', 'open']},
         'chip_drops_then_first_opens_late': {'steps': ['error', 'wait']},
+        'health_accounts': {'page': 'health.html', 'health': _health()},
         'stats_repeat': {'watch': [live], 'frames': [
             _frame(live, 'STATS_SNAPSHOT', {'status': REC_STATUS_IN_PROGRESS,
                                             'elapsed_seconds': 10, 'remaining_seconds': 50,
@@ -118,6 +133,15 @@ def _observe():
             db.session.commit()
         html = t.app.test_client().get('/').get_data(as_text=True)
         with open(os.path.join(tmp, 'page.html'), 'w', encoding='utf-8') as f:
+            f.write(html)
+        with t.app.app_context():
+            job = make_test_job(name='Nightly', channels=[db.session.merge(ch)], status='RUNNING')
+            db.session.commit()
+            running = {**channel_tester.get_status(), 'is_running': True, 'current_job_id': job.id,
+                       'current_phase': 'testing', 'total_channels': 4}
+        with mock.patch.object(channel_tester, 'get_status', return_value=running):
+            html = t.app.test_client().get('/').get_data(as_text=True)
+        with open(os.path.join(tmp, 'health.html'), 'w', encoding='utf-8') as f:
             f.write(html)
         with open(os.path.join(tmp, 'scenarios.json'), 'w', encoding='utf-8') as f:
             json.dump(_scenarios(_IDS), f)
@@ -232,6 +256,20 @@ class StaleSwapTests(_Base, unittest.TestCase):
 
     def test_the_badge_still_says_what_sse_said(self):
         self.assertEqual(self.row('live')['text'], 'Joining')
+
+
+class HealthAccountLinesTests(_Base, unittest.TestCase):
+    """A check on several accounts has a line for each under it (dev/changelog/2436). A rest's
+    countdown writes its own words each second and touches no other line."""
+    SCENARIO = 'health_accounts'
+
+    def test_each_account_has_its_line_and_only_the_countdown_is_written(self):
+        got = self.obs['accounts']
+        self.assertEqual(got['heading'], 'Testing on 2 of 2 accounts')
+        self.assertEqual((got['first'][0], got['later'][0]), ('CW East', 'CW East'))
+        self.assertRegex(got['first'][1], r'^Resting, \d+ s left$')
+        self.assertNotEqual(got['first'][1], got['later'][1])
+        self.assertTrue(got['kept'])
 
 
 class StatusChipTests(_Base, unittest.TestCase):

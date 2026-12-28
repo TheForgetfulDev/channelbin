@@ -18,7 +18,7 @@ const GC_TOP = 12;
 
 function gcCheckCell(c, running) {
   const T = statusVocab('TEST_STATUS');
-  if (running && running.channel_id === c.id) {
+  if (running && running.channel_ids.includes(c.id)) {
     return '<span class="badge b-running"><span class="pulse"></span>Checking now</span>';
   }
   const t = c.latest;
@@ -67,7 +67,7 @@ function gcTable(data, marks, expanded) {
   const body = rows.map((c, i) => {
     const sub = [c.category, c.group ? `of the merged channel ${c.group.name}` : ''].filter(Boolean).join(' · ');
     const preview = typeof previewButton === 'function' ? previewButton({ channelId: c.id, name: c.name }) : '';
-    const now = data.running && data.running.channel_id === c.id;
+    const now = data.running && data.running.channel_ids.includes(c.id);
     const allMarks = (marks[c.id] || '') + gcPassed(c);
     return `<tr class="${c.out ? 'gc-out' : ''}${now ? ' gc-now' : ''}">
       <td class="gc-n">${i + 1}</td>
@@ -90,9 +90,11 @@ function gcCheckLink(data, label) {
 // A running check's progress: the one line kept above the list, since it is news.
 function gcStatus(data) {
   if (!data.running) return '';
-  const at = data.channels.find((c) => c.id === data.running.channel_id);
+  // Every account tests at once (dev/changelog/2426), so there can be more than one.
+  const on = data.channels.filter((c) => data.running.channel_ids.includes(c.id))
+    .map((c) => `${escHtml(c.name)}${c.account ? ` (${escHtml(c.account.name)})` : ''}`);
   const most = data.running.total || data.max_checks;
-  return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${at ? `: ${escHtml(at.name)}${at.account ? ` (${escHtml(at.account.name)})` : ''}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
+  return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${on.length ? `: ${joinLabels(on)}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
 }
 
 // A quality side in words: its format and the choice behind it, or the choice alone.

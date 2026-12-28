@@ -281,6 +281,12 @@ class WhatATestHandsBackAndShowsTests(_Case):
         self.assertEqual(channel_tester.get_status()['tests'], [])
         self.assertIsNone(channel_tester.first_test(channel_tester.get_status()))
 
+    def test_the_last_test_of_an_account_keeps_its_result(self):
+        """dev/changelog/2436: a resting account's line says how its last test went."""
+        self._run(self.ch_a)
+        last = channel_tester._state.last_tests[self.a]
+        self.assertEqual(last['result'], 'FAIL')
+
     def test_a_tests_log_lines_name_its_account(self):
         before = {e['seq'] for e in channel_tester.get_status()['logs']}
         channel_tester._append_log('INFO', 'a line about the whole run')

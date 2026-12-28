@@ -1029,6 +1029,7 @@ def game_check_rows(event_id):
     from datetime import datetime
     from .. import game_check_view
     from ..channel_tester import get_status
+    from ..tester_view import with_live
     from ..config import load_config
     from ..database import SportsEvent
     event = db.session.get(SportsEvent, event_id)
@@ -1039,7 +1040,7 @@ def game_check_rows(event_id):
     return jsonify({'success': True, **game_check_view.rows(event, cfg, now),
                     'pass': game_check_view.pass_json(head['pass']),
                     'counts': head['counts'], 'running': head['running'],
-                    'recording_ids': head['recording_ids'], 'tester_status': get_status()})
+                    'recording_ids': head['recording_ids'], 'tester_status': with_live(get_status())})
 
 
 @sports_bp.route('/api/sports/events/<int:event_id>/check/stop', methods=['POST'])

@@ -1294,7 +1294,7 @@ class GroupPageLayoutTests(unittest.TestCase):
         self.assertIn('id="gd-status-badge"', self.game)
 
     def test_a_running_check_is_a_card_that_stacks_on_a_phone(self):
-        self.assertIn('class="card gd-hero"', self.live)
+        self.assertIn('class="card gd-hero', self.live)
         self.assertIn('.gd-hero .hero-stats-row { display: grid; grid-template-columns: repeat(6,', self.css)
         self.assertIn('.gd-hero .hero-stats-row { grid-template-columns: repeat(2,', self.css)
 

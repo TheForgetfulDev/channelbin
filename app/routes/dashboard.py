@@ -940,6 +940,7 @@ def _activity_status_dict():
 
     # ── Background indicator ──────────────────────────────────────────────────
     from ..channel_tester import first_test, get_status as ct_status, running_words
+    from ..tester_view import live_run
     ct = ct_status()
 
     # Every row carries an `href`: the chip's tooltip renders each task as a link to the
@@ -953,7 +954,10 @@ def _activity_status_dict():
         total = ct.get('total_channels') or 0
         done = ct.get('completed_channels') or 0
         ch_name = (first_test(ct) or {}).get('channel_name') or ''
-        if ch_name:
+        live = live_run(ct)
+        if live:
+            detail = live['summary']
+        elif ch_name:
             detail = f'Testing {ch_name} ({done + 1} of {total})' if total else f'Testing {ch_name}'
         else:
             detail = f'{done} of {total} channels tested' if total else 'Starting…'

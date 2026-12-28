@@ -734,13 +734,22 @@ def _check_estimate(job, ct_cfg: dict, count: int) -> dict:
     return out
 
 
+def _checking_on(status: dict) -> str:
+    """What a running check is on, for its card's Running now line: the channel, or how many
+    accounts when it tests on several."""
+    from .channel_tester import first_test
+    from .tester_view import live_run
+    live = live_run(status)
+    return live['on'] if live else (first_test(status) or {}).get('channel_name') or ''
+
+
 def check_view(job, cfg: dict, ctx: dict) -> dict:
     """The Health check card of a channel collection (17.8, 17.14, dev/changelog/2262), for
     its one check `job`: its schedule, its estimate, how its last run went and what it can be
     asked to do now. None when it has no check, which the card says. A fixed number of
     queries."""
     from . import check_line, check_owner
-    from .channel_tester import first_test, get_status, health_check_profile_payload, no_profile_label
+    from .channel_tester import get_status, health_check_profile_payload, no_profile_label
     from .check_window import format_window_label
     from .database import HealthCheckProfile
     from .routes.channel_groups import _action_bar_state, _schedule_ctx
@@ -764,7 +773,7 @@ def check_view(job, cfg: dict, ctx: dict) -> dict:
         'last_run': format_local(job.completed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
         'last_full': format_local(job.last_full_run_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
         'progress': ({'done': live.get('completed_channels', 0), 'total': live.get('total_channels', 0),
-                      'channel': (first_test(live) or {}).get('channel_name') or ''}
+                      'on': _checking_on(live)}
                      if live else None),
         # A run of it waiting for the tester (app/check_line.py), beside `state`, never one of them.
         'waiting': check_line.page_view(check_line.for_job(job.id)),

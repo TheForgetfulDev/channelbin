@@ -230,7 +230,8 @@
         {%- if bar_state == 'running' %}
         {#- Live: group-detail.js::updateActionBarMsg is the sole updater once the page is up, and
             both say the same sentence for each phase. #}
-        {%- if tester_status.current_phase == 'waiting' %}Between channels - {{ tester_status.completed_channels }} of {{ tester_status.total_channels }} done.
+        {%- if tester_status.live %}{{ tester_status.live.summary }}
+        {%- elif tester_status.current_phase == 'waiting' %}Between channels - {{ tester_status.completed_channels }} of {{ tester_status.total_channels }} done.
         {%- else %}Testing channel {{ tester_status.completed_channels + 1 }} of {{ tester_status.total_channels }}.{% endif %}
         {%- elif bar_state == 'stuck' %}The test process stopped unexpectedly.
         {%- elif bar_state in ('scheduled_once', 'scheduled_recurring') %}{{ schedule.label }}{% if schedule.next_run_et %} - next run <strong>{{ schedule.next_run_et }}</strong>{% endif %}.

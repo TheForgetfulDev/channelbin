@@ -1690,6 +1690,7 @@ def channel_detail(channel_id):
         latest_test_copy=latest_test_copy,
         manual_shot=manual_shot,
         in_progress_test_id=in_progress_test_id,
+        in_progress_test_ids=[in_progress_test_id] if in_progress_test_id else [],
         hc_sig=hc_sig,
         quality_stats=quality_stats,
         test_profiles=test_profiles,
