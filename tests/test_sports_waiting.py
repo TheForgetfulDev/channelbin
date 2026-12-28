@@ -306,6 +306,30 @@ class WaitingScreenToGameTests(_Waiting):
         self.assertFalse(s.preempted, 'a play that held nothing is not cut as preempted')
         self.assertEqual(connlim._holders.get(self.account.id), [('recording', 4242)])
 
+    def test_a_recording_taking_the_seat_once_the_play_is_named_leaves_it_on_the_screen_too(self):
+        """dev/docs/BUGS.md 2026-12-28 (a play between channels): between the account being named
+        and the clip being stopped, the play was ended with its clip still running."""
+        self.read(self.play())
+        s = self.only_session()
+        clip = s.proc
+        self.game_comes_on()
+        put_on = feed._put_on_game
+
+        def a_recording_first(session, *args):
+            self.assertEqual(session.account_id, self.account.id)
+            for _id, holder_account in connlim.preempt_viewers_for_slot(self.account.id):
+                feed.preempt_for_account(self.t.app, holder_account, 4242)
+            self.assertTrue(connlim.try_acquire(self.account.id, 'recording', 4242))
+            return put_on(session, *args)
+
+        self.addCleanup(connlim.release, self.account.id, 'recording', 4242)
+        with mock.patch.object(feed, '_put_on_game', a_recording_first):
+            feed.recheck_waiting()
+            self.assertTrue(_wait(lambda: s.screen_held == ss.HELD_NO_CONNECTION or not s.waiting, 15), s)
+        self.assertEqual((s.live, s.state, s.account_id, s.preempted), (True, feed.STATE_WAITING, None, False))
+        self.assertTrue(_wait(lambda: s.proc is not None and s.proc is not clip, 5), 'the screen says why')
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', 4242)])
+
     def test_a_seat_lost_as_a_play_moves_to_another_account_ends_it_rather_than_relaying(self):
         """dev/docs/BUGS.md 2026-11-15 01:36 PM, the failover's half: the seat is moved to the new
         account before the session names it, and a recording that stripped it in between found

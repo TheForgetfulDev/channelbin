@@ -2582,6 +2582,7 @@ def _record_drop_words(why) -> str:
         of._DROP_BLOCKED: 'its account is blocked right now, or every channel of the merged channel is on one that is',
         of._DROP_RECORDING: 'the merged channel has no channel with Recording on',
         of._DROP_OTHER_GAME: 'every channel in the merged channel with Recording on shows something else at that time',
+        of._DROP_NO_PICTURE: 'it sent sound and no picture at its latest check',
         of._DROP_GONE: 'it was removed as this was worked out',
     }[why]
 

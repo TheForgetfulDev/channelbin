@@ -678,6 +678,24 @@ class RingTests(unittest.TestCase):
         reserve = config_default('integrations.output_feed.reserve_seconds')
         self.assertGreaterEqual(ring_bytes, (29 + reserve) * 2 * feed.RESERVE_BYTES_PER_SECOND)
 
+    def test_a_player_working_through_a_backlog_is_not_an_idle_one(self):
+        """dev/docs/BUGS.md 2026-12-28 (a player reading its backlog): what a play had queued after a
+        few moves was a half minute old at the front, and the play was cut as having read nothing."""
+        now = time.monotonic()
+        ring = feed.Ring(capacity=feed.READ_CHUNK * 8, reserve=1.0)
+        for i in range(4):
+            ring.append(bytes([i]) * 100, now=now - 90 + i)
+        self.assertGreater(ring.untaken_age(now), 85, 'nothing taken at all yet')
+        self.assertIsNotNone(ring.take(timeout=0))
+        self.assertLess(ring.untaken_age(), 1.0, 'it took one a moment ago')
+        self.assertAlmostEqual(ring.untaken_age(time.monotonic() + 31), 31, delta=1)
+        for _ in range(3):
+            ring.take(timeout=0)
+        self.assertEqual(ring.untaken_age(time.monotonic() + 100), 0.0, 'nothing to take')
+        ring.append(b'later', now=time.monotonic() + 100)
+        self.assertAlmostEqual(ring.untaken_age(time.monotonic() + 105), 4, delta=1,
+                               msg='counted from when there was something to take')
+
     def test_a_chunk_evicted_before_its_reserve_is_counted_apart_from_one_the_viewer_left(self):
         """A reserve the ring cannot hold at the stream's bitrate evicts chunks the viewer
         could never have taken; those must not read as the viewer being slow
@@ -692,6 +710,18 @@ class RingTests(unittest.TestCase):
             ripe.append(b'x' * feed.READ_CHUNK, now=t)
         self.assertEqual(ripe.dropped, feed.READ_CHUNK)
         self.assertEqual(ripe.dropped_unripe, 0)
+
+
+class SaidNameTests(unittest.TestCase):
+    def test_a_person_is_told_the_name_and_not_the_row_number(self):
+        for label, said in (
+                ('merged channel 12 (Game feeds)', 'Game feeds'),
+                ('channel 7 (HBO (East))', 'HBO (East)'),
+                ('sports channel 3 (NHL 1): Bruins at Sabres (OT)', 'NHL 1: Bruins at Sabres (OT)'),
+                ('picture-in-picture channel 2 (Two)', 'Two'),
+                ('Everything (Up next channel 4)', 'Everything'),
+                ('something else', 'something else')):
+            self.assertEqual(feed.said_name(label), said)
 
 
 class ReaperJudgementTests(_FeedCase):
@@ -1031,6 +1061,36 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
             self.assertEqual(self._video(session, 0, 100_000), [])
             clock[0] += session.stall_timeout + 1
 
+    def test_a_channel_sending_only_sound_is_noted_and_left_to_each_play(self):
+        """dev/docs/BUGS.md 2026-12-28 (sound and no picture): what it means is each play's own, so
+        the channel is not dead, and a picture that turns up ends it."""
+        from tests.test_video_arrival_detection import LINE_61, SOUND_ONLY
+        session = self._playing('', fast=(0, 120.0))
+        clock = [1000.0]
+        receiver(session).video._clock = lambda: clock[0]
+        for _ in range(3):
+            with open(receiver(session).stderr_path, 'w') as fh:
+                fh.write(SOUND_ONLY + LINE_61)
+            session.bytes_in += 100_000
+            session.slow_read_mono = 0.0
+            self.assertEqual(self._died(session), [])
+            clock[0] += session.stall_timeout + 1
+        self.assertIn('sound and no video frame at all for ', session.no_picture)
+        self.assertEqual(self._video(session, 30, 100_000), [])
+        self.assertEqual((session.no_picture, session.seen_video), ('', True))
+
+    def test_a_small_picture_on_a_channel_with_only_sound_asks_before_it_leaves(self):
+        """A picture-in-picture picture has an ffmpeg to itself, and the same rule."""
+        session = self._playing(self._progress(0, 60.0), fast=(0, 120.0))
+        session.seen_video = True       # on the channel before this one
+        clock = [1000.0]
+        session.video._clock = lambda: clock[0]
+        with mock.patch.object(feed, '_leave_for_a_picture') as leave:
+            for _ in range(3):
+                self.assertEqual(self._video(session, 0, 100_000), [], 'it lost no picture here')
+                clock[0] += session.stall_timeout + 1
+        leave.assert_called_with(session, None, mock.ANY)
+
     def test_a_still_picture_with_nothing_else_arriving_is_not_a_video_stop(self):
         """Without growth it is a silent stall, which the stall check owns."""
         session = self._playing(self._progress(1500, 60.0), fast=(0, 120.0))
@@ -1074,6 +1134,7 @@ class RecorderLiveChecksOnPlaysTests(_FeedCase):
     def test_every_new_reason_reads_as_words_on_a_move(self):
         for reason, words in ((feed.REASON_TOO_FAST, 'ran faster than real time'),
                               (feed.REASON_VIDEO_STOPPED, 'lost its picture'),
+                              (feed.REASON_NO_PICTURE, 'sent sound and no picture'),
                               (feed.REASON_PLACEHOLDER, '"channel offline" clip')):
             self.assertIn(words, feed.move_text('A', 'B', reason))
             self.assertIn(reason, feed.REASON_TEXT)
@@ -1698,6 +1759,9 @@ class RelayLifecycleTests(_Relay):
         self.assertEqual(len(launched), 1)
         self.assertIsNotNone(launched[0].poll())
         self.assertFalse(os.path.exists(ended[0].stderr_path))
+        feed.flush_play_log()
+        db.session.expire_all()
+        self.assertEqual(Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').count(), 1)
 
     def test_a_tv_that_stops_reading_is_cut_as_idle(self):
         self.t.sandbox_config(_feed_cfg(idle_seconds=1))
@@ -1991,6 +2055,58 @@ class RelayFailoverTests(_Relay):
         rec = make_recording(status='SCHEDULED', name='The big game', channel_id=a.id)
         db.session.commit()
         return other, a, b, group, rec
+
+    def _cut_between_channels(self, group, rec):
+        """A play of `group` whose channel dies, and a recording taking the account's seat as the
+        failover asks for the next channel's."""
+        from app.recorder import _try_acquire_slot_with_preemption
+        self._read(self._play(feed.feed_id_for_group(group.id)), 1)
+        session = self._session()
+        take_seat, taken = feed._take_seat, []
+
+        def a_recording_first(s, member, first, deadline=0.0):
+            if s is session and not taken:
+                taken.append(_try_acquire_slot_with_preemption(self.t.app, rec.id, self.account.id))
+                self.assertTrue(s.preempted)
+                self.assertEqual(Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').count(), 0,
+                                 'nothing is said before it is known what became of the play')
+            return take_seat(s, member, first, deadline)
+        self.addCleanup(connlim.release, self.account.id, 'recording', rec.id)
+        with mock.patch.object(feed, '_take_seat', a_recording_first):
+            receiver(session).proc.kill()
+            self.assertTrue(_wait(lambda: not session.live or session.failovers, 15))
+        self.assertEqual(taken, [True])
+        feed.flush_play_log()
+        db.session.expire_all()
+        note, = RecordingEvent.query.filter_by(recording_id=rec.id, event_type=DIAGNOSTICS).all()
+        return session, note, Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').all()
+
+    def test_a_seat_lost_between_channels_does_not_end_a_play_going_to_another_account(self):
+        """dev/docs/BUGS.md 2026-12-28 (a play between channels): the flag a recording left on the
+        play for its old account's seat ended it on the new account's, with a wrong alert."""
+        other, a, b, group, rec = self._two_account_group()
+        session, note, alerts = self._cut_between_channels(group, rec)
+        self.assertTrue(session.live, session.detail)
+        self.assertEqual((session.channel_id, session.preempted), (b.id, False))
+        self.assertEqual(connlim._holders.get(other.id), [seat_holder(session)])
+        self.assertEqual(alerts, [])
+        self.assertIn('(channel "Feed a")', note.detail)
+        self.assertIn('The play moved to "Feed b" on Other.', note.detail)
+
+    def test_a_seat_lost_between_channels_of_one_account_ends_the_play_and_says_so(self):
+        """The same account's: the flag stays, so the play never takes the connection back, and the
+        alert is raised where the play ends."""
+        a = self._clip_channel('Feed a', clip='a.ts')
+        b = self._clip_channel('Feed b', clip='b.ts')
+        a.health_score, b.health_score = 90.0, 50.0
+        group = make_group('Game feeds', members=[a, b])
+        rec = make_recording(status='SCHEDULED', name='The big game', channel_id=a.id)
+        db.session.commit()
+        session, note, alerts = self._cut_between_channels(group, rec)
+        self.assertEqual(session.reason, feed.REASON_NO_MEMBER)
+        self.assertEqual([x.recording_id for x in alerts], [rec.id])
+        self.assertNotIn('moved to', note.detail)
+        self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec.id)])
 
     def test_a_group_tune_in_starts_on_the_member_whose_account_is_free(self):
         """dev/changelog/1642 (A1): the pick itself prefers a member on an account with a
@@ -2656,6 +2772,34 @@ class RelayCopyCapTests(_Relay):
         member, why, _showing = feed._sports_member([source], set(), None, frozenset({ch.id}))
         self.assertEqual((member, why), (None, feed._DROP_FAILED))
 
+    def test_a_channel_skipped_for_no_picture_has_not_failed_the_play(self):
+        """dev/docs/BUGS.md 2026-12-28 (a game refused for no picture): one channel on a blocked
+        account and one that sends sound only read "already failed this play" at the first tune-in."""
+        from types import SimpleNamespace
+        from app import sports_view
+        second, = self._accounts('Second')
+        shut = self._clip_channel('One', clip='a.ts')
+        silent = self._clip_channel('Two', clip='b.ts', account=second)
+        group = make_group('Sound only', members=[silent])
+        db.session.commit()
+        both = [SimpleNamespace(channel_id=shut.id, group_id=None),
+                SimpleNamespace(channel_id=silent.id, group_id=None)]
+        grouped = [both[0], SimpleNamespace(channel_id=None, group_id=group.id)]
+        with mock.patch('app.test_lookup.no_picture_rows', return_value=frozenset({silent.id})):
+            for sources, blocked, failed, why in (
+                    (both, {self.account.id}, (), feed._DROP_BLOCKED),
+                    (both[1:], set(), (), feed._DROP_NO_PICTURE),
+                    (grouped, {self.account.id}, (), feed._DROP_BLOCKED),
+                    (grouped[1:], set(), (), feed._DROP_NO_PICTURE),
+                    (grouped[1:], set(), (silent.id,), feed._DROP_FAILED),
+                    (both, set(), (shut.id,), feed._DROP_FAILED)):
+                with self.subTest(why=why, failed=failed):
+                    found = feed._sports_member(sources, blocked, None, frozenset(failed))
+                    self.assertEqual(found[:2], (None, why))
+            self.assertEqual(feed._sports_member(both, set(), None, frozenset())[0].id, shut.id)
+        self.assertIn('sound and no picture', feed.sports_drop_words(feed._DROP_NO_PICTURE, 'A at B'))
+        self.assertIn('sound and no picture', sports_view._record_drop_words(feed._DROP_NO_PICTURE))
+
     def test_a_sports_walk_takes_the_copy_with_a_connection_free(self):
         from types import SimpleNamespace
         second, = self._accounts('Second')
@@ -2987,6 +3131,14 @@ class RingReaderTests(unittest.TestCase):
 
     def test_a_tv_that_never_comes_back_reads_as_idle(self):
         self.assertGreater(self._held().untaken_age(time.monotonic() + 40), 30)
+
+    def test_a_tv_that_has_just_come_back_does_not(self):
+        ring = feed.Ring(feed.READ_CHUNK * 8, 0)
+        ring.hold_for_reader()
+        ring.mark()
+        ring.append(b'new', now=time.monotonic() - 40)
+        ring.take_up()
+        self.assertLess(ring.untaken_age(), 1.0)
 
 
 class HandMoveTests(_Relay):
@@ -4923,6 +5075,27 @@ class SharedConnectionTests(_Relay):
         self.assertEqual((guest.channel_id, guest.account_id), (b.id, other.id))
         self.assertIsNot(receiver(guest), receiver(first))
 
+    def test_a_tune_in_walks_past_a_channel_received_through_an_account_it_may_not_use(self):
+        """dev/docs/BUGS.md 2026-12-28 (four ways a connection was left): with a second connection free
+        on the account, the play took it, was then refused the channel and ended, with another
+        channel of its own free further down."""
+        other, a, b, group, _rec = self._two_account_group()
+        self.account.max_connections = 2
+        db.session.commit()
+        (first,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
+        self.assertEqual(first.channel_id, a.id)
+        receiver(first).carrier_account_id = other.id + 99      # another account's login carries it
+        add_login('guest', 'guestpw', name='Guest', provider_direct=False,
+                  accounts=json.dumps([self.account.id, other.id]))
+        resp = self.client.get(f'/live/guest/guestpw/{feed.feed_id_for_group(group.id)}.ts',
+                               environ_base={'REMOTE_ADDR': '10.0.0.6'})
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True)[:300]
+                         if resp.status_code != 200 else '')
+        self.open.append(resp)
+        guest = next(s for s in feed.live_sessions() if s.feed_login == 'guest')
+        self.assertEqual(guest.channel_id, b.id)
+        self.assertEqual(self._viewer_seats(self.account), [seat_holder(first)])
+
     def test_a_channel_being_received_is_picked_over_a_better_one_with_no_connection(self):
         """A copy further down is reached exactly when the better ones have no connection
         (section 4): the group's best member is on an account a recording holds."""
@@ -5083,6 +5256,265 @@ class SharedConnectionTests(_Relay):
                 self.open.clear()
                 a.in_guide = False
                 db.session.commit()
+
+    def _drops_as_the_move_starts(self, a, b, group, others):
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        self.assertEqual(second.channel_id, a.id)
+        conn, real = receiver(second), feed._failover
+
+        def drops_first(session, *args, **kwargs):
+            if conn.live:
+                feed._connection_died(conn, feed.REASON_NO_DATA, '')
+            return real(session, *args, **kwargs)
+        with mock.patch.object(feed, '_failover', side_effect=drops_first), \
+                mock.patch.object(second.ring, 'hold_for_reader') as held:
+            body = self._ask_move(second, expect=409, others=others)
+        self.assertIn('It had already moved to "Feed b" by itself.', body['error'])
+        held.assert_not_called()
+        self.assertTrue(first.live and second.live)
+        self.assertEqual([s.channel_id for s in (first, second)], [b.id, b.id])
+        self.assertEqual(sorted(s.client for s in receiver(second).ring.viewers()),
+                         ['10.0.0.5', '10.0.0.6'], 'each play is on the connection once')
+        self.assertFalse(any(s._failing_over or s._swap_lock.locked() for s in (first, second)))
+        self.assertTrue(all(b.id not in s.failed_ids for s in (first, second)))
+
+    def test_a_refused_move_names_the_play_as_its_page_does(self):
+        a = self._clip_channel('Feed a')
+        group = make_group('Game feeds', members=[a])
+        db.session.commit()
+        (play,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
+        body = self._ask_move(play, expect=409)
+        self.assertIn('No other channel can play Game feeds right now.', body['error'])
+        self.assertNotIn(f'{group.id} (', body['error'])
+
+    def test_a_connection_that_drops_as_the_move_starts_moves_the_play_once(self):
+        """dev/docs/BUGS.md 2026-12-28 (a move by hand and a dying connection): the drop lands after
+        the move's last look at the connection and before the move takes the play off it."""
+        _other, a, b, group, _rec = self._two_account_group()
+        self._drops_as_the_move_starts(a, b, group, others=False)
+
+    def test_a_connection_that_drops_as_everyone_is_moved_moves_each_once(self):
+        a, b, group = self._one_account_group()
+        self._drops_as_the_move_starts(a, b, group, others=True)
+
+    def _cuts(self, rec_id):
+        """(alerts, notes on the recording's timeline) about viewers it took a connection from."""
+        feed.flush_play_log()
+        db.session.remove()
+        return (Alert.query.filter_by(alert_type='VIEWER_PREEMPTED').count(),
+                RecordingEvent.query.filter_by(recording_id=rec_id, event_type=DIAGNOSTICS).count())
+
+    def test_a_tune_in_still_waiting_for_a_seat_lost_nothing_to_a_recording(self):
+        """dev/docs/BUGS.md 2026-12-28 (a play between channels)."""
+        on, wanted = self._clip_channel('On'), self._clip_channel('Wanted', clip='b.ts')
+        on.in_guide = wanted.in_guide = True
+        rec = make_recording(status='SCHEDULED', name='The big game', channel_id=on.id)
+        db.session.commit()
+        rec_id, url, got = rec.id, f'/live/{USER}/{PASS}/{feed.feed_id_of(wanted)}.ts', []
+        (play,) = self._on('10.0.0.5', channel=on)
+        asking = threading.Thread(target=lambda: got.append(self.t.app.test_client().get(
+            url, environ_base={'REMOTE_ADDR': '10.0.0.6'})), daemon=True)
+        with mock.patch.object(feed, '_SWITCH_POLL', 1.0), mock.patch.object(feed, 'SWITCH_GRACE_SECONDS', 3.0):
+            asking.start()
+            self.assertTrue(_wait(lambda: any(s._seatless for s in feed.live_sessions()), 5))
+            self._preempt(rec)
+            asking.join(15)
+        self.assertEqual([r.status_code for r in got], [409])
+        self.assertEqual(play.reason, feed.REASON_PREEMPTED)
+        self.assertEqual(self._cuts(rec_id), (1, 1), 'only the play that had the connection')
+
+    def test_a_seat_taken_as_the_play_comes_to_its_new_connection_is_told(self):
+        """The same entry: the ffmpeg had started, so the connection was not "still starting", and
+        the play was not on it yet, so nobody was cut."""
+        ch = self._clip_channel('On')
+        ch.in_guide = True
+        rec = make_recording(status='SCHEDULED', name='The big game', channel_id=ch.id)
+        db.session.commit()
+        rec_id, attach, taken = rec.id, feed._attach, []
+
+        def a_recording_first(session, conn, member, opened):
+            if not taken:
+                taken.append(conn.proc is not None)
+                self._preempt(rec)
+            return attach(session, conn, member, opened)
+        with mock.patch.object(feed, '_attach', a_recording_first):
+            self._play_from('10.0.0.5', feed.feed_id_of(ch), expect=409)
+        self.assertEqual(taken, [True])
+        self.assertEqual(self._cuts(rec_id), (1, 1))
+
+    def test_a_note_made_while_the_line_is_being_written_is_on_it(self):
+        """dev/docs/BUGS.md 2026-12-28 (the replayed video)."""
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        (play,) = self._on('10.0.0.5', channel=ch)
+        queue, lines = feed._queue_play, []
+
+        def a_note_first(app, entry, *args, **kwargs):
+            if entry.get('kind') == feed.FEED_PLAY_ENDED:
+                feed._note_once(play, 'Said just now.')
+                lines.append(entry)
+            return queue(app, entry, *args, **kwargs)
+        with mock.patch.object(feed, '_queue_play', a_note_first):
+            self.open[0].close()
+            self.assertTrue(_wait(lambda: lines, 10))
+        self.assertEqual(lines[0]['message'].count('Said just now.'), 1)
+
+    def _reconnected(self):
+        from app.proc_utils import ReconnectJumps
+        return mock.patch.object(feed, 'read_reconnect_jumps', return_value=ReconnectJumps((20.0, 21.0), (), True))
+
+    def test_what_a_reconnect_was_sent_again_is_said_on_every_play_that_was_on_it(self):
+        """dev/docs/BUGS.md 2026-12-28 (the replayed video): the note went to the connection, which has
+        no line in Recent plays and which no page reads."""
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        with self._reconnected():
+            receiver(first).proc.kill()
+            for play in (first, second):
+                self.assertTrue(_wait(lambda: 'sent "Feed a" again 2 times' in feed.play_notes(play), 10),
+                                feed.play_notes(play))
+        self.assertTrue(first.live and second.live)
+
+    def test_a_play_that_was_the_last_one_on_it_has_it_in_its_line(self):
+        from app.database import OutputFeedPlay
+        ch = self._clip_channel('Shared')
+        ch.in_guide = True
+        db.session.commit()
+        (play,) = self._on('10.0.0.5', channel=ch)
+        with self._reconnected(), mock.patch.object(feed, '_LOG_INTERVAL', 60):
+            self.open[0].close()
+            self.assertTrue(_wait(lambda: 'again 2 times' in feed.play_notes(play), 10))
+        feed.flush_play_log()
+        db.session.remove()
+        line, = OutputFeedPlay.query.filter_by(client='10.0.0.5').all()
+        self.assertEqual(line.message.count('sent "Shared" again 2 times'), 1)
+
+    # ── Sound and no picture ──────────────────────────────────────────────────────
+
+    SOUND = 'sound and no video frame at all for 30s'
+
+    def _sound_only(self, conn, *had_one):
+        """`conn`'s channel measured as sending sound alone, to plays of which `had_one` have had
+        a picture before."""
+        plays = feed.live_sessions()
+        with feed._lock:
+            conn.video = None           # nothing here reads the clip's own frames
+            conn.seen_video = False
+            for play in plays:
+                play.seen_video = play in had_one
+            conn.no_picture = self.SOUND
+
+    def _scored(self, channel_id):
+        from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
+        feed.flush_play_log()
+        db.session.remove()
+        return ChannelEvent.query.filter_by(channel_id=channel_id,
+                                            event_type=CHANNEL_PLAY_HEALTH_OBSERVATION).count()
+
+    def test_everyone_who_had_a_picture_leaves_a_channel_that_sends_only_sound(self):
+        """dev/docs/BUGS.md 2026-12-28 (sound and no picture), on the one connection their
+        account has: the next channel can only open once both have left."""
+        a, b, group = self._one_account_group()
+        a_id, b_id = a.id, b.id
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        self._sound_only(receiver(first), first, second)
+        for play in (first, second):
+            self.assertTrue(_wait(lambda: play.failovers and play.channel_id == b_id, 15), play.to_dict())
+            self.assertEqual(play.failovers[0].reason, feed.REASON_NO_PICTURE)
+            self.assertTrue(play.live)
+        self.assertIs(receiver(first), receiver(second))
+        self.assertEqual(self._scored(a_id), 1)
+
+    def test_a_play_that_never_had_a_picture_keeps_the_sound_the_other_one_leaves(self):
+        """A radio station plays, and whoever wants a picture still gets one."""
+        other, a, b, group, rec = self._two_account_group()
+        a_id, b_id = a.id, b.id
+        radio, tv = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        conn = receiver(radio)
+        held = conn._no_picture_held = [4242]       # scored already, for a play that stayed
+        self._sound_only(conn, tv)
+        self.assertTrue(_wait(lambda: tv.failovers and tv.channel_id == b_id, 15), tv.to_dict())
+        self.assertEqual((radio.failovers, radio.channel_id, receiver(radio)), ([], a_id, conn))
+        self.assertTrue(radio.live and conn.live)
+        self.assertEqual(self._scored(a_id), 0, 'one score, however many it cost')
+        self.assertIs(next(iter(tv.copy_owed.values())).holder, held, 'a later answer could not settle it')
+
+    def test_a_play_of_a_game_wants_a_picture_from_its_first_channel(self):
+        ch = self._clip_channel('Only one')
+        ch.in_guide = True
+        db.session.commit()
+        (play,) = self._on('10.0.0.5', channel=ch)
+        play.seen_video = False
+        self.assertFalse(feed._wants_picture(play))
+        play.event_id = 4242
+        self.assertTrue(feed._wants_picture(play))
+        play.event_id = None
+
+    def test_with_nowhere_to_go_the_play_stays_on_the_sound_and_says_so(self):
+        ch = self._clip_channel('Only one')
+        ch.in_guide = True
+        db.session.commit()
+        ch_id = ch.id
+        (play,) = self._on('10.0.0.5', channel=ch)
+        conn = receiver(play)
+        self._sound_only(conn, play)
+        self.assertTrue(_wait(lambda: 'so it stayed on the sound' in feed.play_notes(play), 10))
+        asked = play._picture_ask_mono
+        time.sleep(0.5)         # five turns of the reaper
+        self.assertEqual(play._picture_ask_mono, asked, 'asked again before its time')
+        self.assertTrue(play.live and conn.live)
+        self.assertIs(receiver(play), conn)
+        self.assertEqual(self._scored(ch_id), 1)
+        self.assertEqual(len(conn._no_picture_held), 1, 'the id of what was written')
+        play._picture_ask_mono = 0.0
+        self.assertTrue(_wait(lambda: play._picture_ask_mono > asked, 5))
+        self.assertEqual(self._scored(ch_id), 1, 'scored once, however often it asks')
+
+    def test_when_the_next_channel_dies_too_the_play_goes_back_to_the_sound(self):
+        a, b, group = self._one_account_group()
+        a_id, b_id = a.id, b.id
+        (play,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
+        self._sound_only(receiver(play), play)
+        self.assertTrue(_wait(lambda: play.channel_id == b_id and play.state == feed.STATE_STREAMING, 15))
+        receiver(play).proc.kill()
+        self.assertTrue(_wait(lambda: play.channel_id == a_id and play.state == feed.STATE_STREAMING, 20),
+                        play.to_dict())
+        self.assertIn('went back to "Feed a", which sends only sound', feed.play_notes(play))
+        # And the sound stopping there too is the end of it.
+        receiver(play).proc.kill()
+        self.assertTrue(_wait(lambda: not play.live, 20), play.to_dict())
+        self.assertEqual(play.reason, feed.REASON_NO_MEMBER)
+
+    def test_an_error_as_a_channel_drops_leaves_no_connection_behind(self):
+        """dev/docs/BUGS.md 2026-12-28 (four ways a connection was left): the plays were ended and the
+        connection stayed, claimed for an end nothing would give it, holding its seat."""
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        conn = receiver(first)
+        with mock.patch.object(feed, '_judge_departure', side_effect=RuntimeError('boom')), \
+                self.assertRaises(RuntimeError):
+            feed._connection_died(conn, feed.REASON_NO_DATA, '')
+        self.assertFalse(first.live or second.live or conn.live)
+        self.assertEqual(self._viewer_seats(self.account), [])
+        self.assertEqual(feed._connections, {})
+
+    def test_nobody_joins_a_connection_everyone_is_being_moved_off(self):
+        a, b, group = self._one_account_group()
+        first, second = self._on('10.0.0.5', '10.0.0.6', feed_id=feed.feed_id_for_group(group.id))
+        real, seen = feed._park_along, []
+
+        def parks(*args):
+            before = feed.receiving([a.id])
+            done = real(*args)
+            with feed._lock:
+                seen.append((before, done, feed._joinable_locked(a)))
+            seen.append(feed.receiving([a.id]))
+            return done
+        with mock.patch.object(feed, '_park_along', side_effect=parks):
+            self._ask_move(second)
+        self.assertEqual(seen, [(frozenset({a.id}), True, None), frozenset()])
+        self.assertEqual((first.channel_id, second.channel_id), (b.id, b.id))
 
     def test_one_whose_player_leaves_during_the_move_is_not_said_to_have_ended(self):
         a, b, group = self._one_account_group()
@@ -5650,7 +6082,8 @@ class RideRecordingTests(_Riding):
         self.assertIs(receiver(play), conn, 'the same connection, on an ffmpeg of its own now')
         self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
         self.assertEqual([leg.rode_recording_id for leg in play.stretches], [rec.id, None])
-        self.assertEqual(play.stretches[0].left_reason, feed.REASON_RECORDING_ENDED)
+        self.assertEqual(play.stretches[0].left_reason, feed.REASON_RECORDING_DONE)
+        self.assertNotIn('no connection', feed.stretch_left_text(play.stretches[0].left_reason))
         self.assertIn('carried on with a connection of its own', feed.play_notes(play))
         self.assertTrue(self._read(resp, 2))
         resp.close()
@@ -5905,6 +6338,35 @@ class RideEdgesTests(_Riding):
         self.assertFalse(conn.live)
         self.assertEqual(self._viewer_seats(self.account), [], 'the seat taken for it was kept')
 
+    def test_a_reader_that_dies_of_anything_moves_its_plays_on(self):
+        """dev/docs/BUGS.md 2026-12-28 (four ways a connection was left): an error of ChannelBin's own
+        in the file reader said nothing, and its plays sat on a file nobody was reading."""
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        self._read(self._play(feed.feed_id_of(ch)), 1)
+        play = self._session()
+        with mock.patch.object(feed, '_take_chunk', side_effect=RuntimeError('boom')), \
+                self.assertLogs('app.output_feed', level='ERROR'):
+            self.assertTrue(_wait(lambda: not play.live, 10), 'left live with nothing feeding it')
+        self.assertEqual(play.reason, feed.REASON_RECORDING_QUIET)
+        self.assertIsNone(proc.poll(), 'the capture is not touched')
+
+    def test_a_file_that_would_not_start_leaves_the_connections_clock_where_it_was(self):
+        """The same entry: the clock had read the other recording's file, so the ffmpeg that took
+        over next carried on from timestamps no player was ever sent."""
+        ch = self._channel()
+        rec, state, proc, path = self._recording(ch)
+        self._read(self._play(feed.feed_id_of(ch)), 1)
+        conn = receiver(self._session())
+        conn.clock.start_at(5000.0)
+        ride = feed._Ride(rec.id, rec.name, state, 1, path, key='another')
+        with mock.patch.object(feed.threading.Thread, 'start', side_effect=RuntimeError("can't start new thread")):
+            self.assertFalse(feed._start_ride(conn, ride))
+        self.assertIn('new thread', ride.error)
+        self.assertEqual(conn.clock.end, 5000.0)
+        self.assertIsNot(conn.ride, ride)
+        self.assertNotIn('another', self.readers.readers(rec.id))
+
     def test_after_a_drop_the_plays_wait_out_the_recorders_restart_delay_too(self):
         ch = self._channel()
         rec, state, proc, path = self._recording(ch)
@@ -6110,6 +6572,73 @@ class HandOverTests(_Riding):
         first.close()
         self.assertTrue(_wait(lambda: not a.live, 5))
         self.assertTrue(b.live and conn.live)
+
+    def test_a_play_that_joins_while_the_file_is_waited_for_is_timed_on_no_account(self):
+        """dev/docs/BUGS.md 2026-12-28 (a play joining a hand-over): there is no provider connection
+        then, and what the old one last sent is not shown before the recording's file."""
+        ch = self._channel()
+        first, a = self._watching(ch)
+        conn = receiver(a)
+        rec = self._takes_the_seat(ch)
+        self.assertIsNotNone(conn._handing)
+        url, got = f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts', []
+        # The answer is held until there is something to send, so it is asked for beside the rest.
+        asking = threading.Thread(target=lambda: got.append(self.t.app.test_client().get(
+            url, environ_base={'REMOTE_ADDR': '10.0.0.6'})), daemon=True)
+        asking.start()
+        self.assertTrue(_wait(lambda: len(feed.live_sessions()) == 2, 10))
+        b = max(feed.live_sessions(), key=lambda s: s.started_mono)
+        self.assertTrue(_wait(lambda: b._phase is not None, 5))
+        self.assertIs(receiver(b), conn)
+        self.assertEqual((b.stretches[0].host, b._phase[1], b.ring.size), ('', None, 0))
+        self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: conn.ride is not None, 10))
+        conn.seen_video = a.seen_video = False
+        conn.ride.state.seen_video = True
+        self.assertTrue(_wait(lambda: a.seen_video, 5), 'the file it reads has had a picture')
+        asking.join(15)
+        self.assertEqual([r.status_code for r in got], [200])
+        self.open.extend(got)
+        self.assertTrue(self._read(got[0], 2))
+        self.assertEqual(b.account_seconds, {})
+
+    def test_the_first_bytes_read_of_the_file_are_never_dropped(self):
+        """A reader that runs before its connection is on the file drops what it reads, and the
+        picture then has a hole (dev/changelog/2409)."""
+        ch = self._channel()
+        self._watching(ch)
+        on_the_file = []
+        ride_loop, start = feed._ride_loop, threading.Thread.start
+
+        def reads(c, ride, *args):
+            on_the_file.append(c.ride is ride)
+            ride_loop(c, ride, *args)
+
+        def and_runs(thread):
+            start(thread)
+            if thread.name.startswith('relay-ride-'):
+                time.sleep(0.3)         # it is well into the file before start() returns
+        with mock.patch.object(feed, '_ride_loop', reads), \
+                mock.patch.object(threading.Thread, 'start', and_runs):
+            rec = self._takes_the_seat(ch)
+            self._captures(rec, ch)
+            # The reader itself: `ride.reading` is set before its thread is started.
+            self.assertTrue(_wait(lambda: on_the_file, 10))
+        self.assertEqual(on_the_file, [True])
+
+    def test_a_play_on_the_file_is_not_moved_for_what_the_old_connection_sent(self):
+        """The recorder judges its own stream, and may have the picture back by now."""
+        ch = self._channel()
+        resp, play = self._watching(ch)
+        conn = receiver(play)
+        rec = self._takes_the_seat(ch)
+        rec_id = rec.id
+        self._captures(rec, ch)
+        self.assertTrue(_wait(lambda: self._on_the_file(play, conn, rec_id, 'started on'), 10))
+        with mock.patch.object(feed, '_leave_for_a_picture') as leave:
+            play.seen_video, conn.no_picture = True, 'sound and no video frame at all for 30s'
+            time.sleep(0.5)     # five turns of the reaper
+        leave.assert_not_called()
 
     def test_a_recording_that_never_captures_cuts_the_play_with_the_alert(self):
         ch = self._channel()

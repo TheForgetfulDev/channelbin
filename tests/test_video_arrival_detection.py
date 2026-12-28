@@ -34,7 +34,7 @@ from app.database import (  # noqa: E402
     RecordingEvent, RecordingSegment,
 )
 from app.proc_utils import (  # noqa: E402
-    VideoArrivalMonitor, build_capture_cmd, read_capture_frame_count,
+    VideoArrivalMonitor, build_capture_cmd, read_capture_frame_count, video_frames_arrived,
 )
 from app.recorder import RecordingState  # noqa: E402
 from app.watchdog import WatchdogThread, decide_video_stop  # noqa: E402
@@ -47,6 +47,16 @@ from tests.support.app import make_test_app  # noqa: E402
 LINE_71 = ('frame=  748 fps= 30 q=-1.0 size=    5888KiB time=00:00:29.91 '
            'bitrate=1612.4kbits/s speed=0.98x    \r')
 LINE_61 = 'size= 1655296kB time=01:06:43.35 bitrate=3387.2kbits/s speed=   1x\n'
+
+
+# ffmpeg 7.1 opening a feed whose PMT lists sound alone, at the relay's log level.
+SOUND_ONLY = ("[info] Input #0, mpegts, from 'feed.ts':\n"
+              '[info]   Duration: N/A, start: 1.400000, bitrate: N/A\n'
+              '[info]   Stream #0:0[0x100]: Audio: aac (LC), 48000 Hz, stereo, fltp, 128 kb/s\n'
+              '[info] Stream mapping:\n'
+              '[info]   Stream #0:0 -> #0:0 (copy)\n'
+              "[info] Output #0, mpegts, to 'pipe:1':\n"
+              '[info]   Stream #0:0: Audio: aac (LC), 48000 Hz, stereo, fltp, 128 kb/s\n')
 
 
 class FrameCountTests(unittest.TestCase):
@@ -76,6 +86,20 @@ class FrameCountTests(unittest.TestCase):
         """6.1 prints no frame count under a copy, so the detector is off - not "no video"."""
         self._write(LINE_61 * 3)
         self.assertIsNone(read_capture_frame_count(self.path))
+
+    def test_a_stream_that_declares_no_video_counts_as_no_frames(self):
+        """dev/docs/BUGS.md 2026-12-28 (sound and no picture): 7.1 prints no frame= for one, which
+        read as "no opinion", so nothing ever noticed the picture was gone."""
+        self._write(SOUND_ONLY + LINE_61)
+        self.assertEqual(video_frames_arrived(read_capture_frame_count(self.path), self.path), 0)
+
+    def test_the_absence_of_a_count_alone_is_no_opinion(self):
+        declared = SOUND_ONLY.replace('Output #0', '  Stream #0:1[0x101]: Video: h264, 1280x720\nOutput #0')
+        for spool, why in ((SOUND_ONLY, 'no progress yet'), (LINE_61, 'no list of streams'),
+                           (declared + LINE_61, 'ffmpeg 6.1, on a stream with video')):
+            self._write(spool)
+            self.assertIsNone(video_frames_arrived(None, self.path), why)
+        self.assertEqual(video_frames_arrived(748, self.path), 748)
 
     def test_a_missing_spool_has_no_opinion(self):
         self.assertIsNone(read_capture_frame_count(os.path.join(self.t._tmpdir, 'nope.log')))
@@ -149,13 +173,14 @@ class VideoArrivalMonitorTests(unittest.TestCase):
 
 # A stand-in capture: argv = video_seconds freeze_seconds grow seg_path with_frame.
 # Counts frames for video_seconds, holds the count for freeze_seconds (-1 = for good), then
-# counts again; appends to the segment file every tick when grow is 1 - the audio that
+# counts again; argv 6 is what it writes first, the streams it opened; appends to the segment file every tick when grow is 1 - the audio that
 # keeps arriving. with_frame 0 writes ffmpeg 6.1's shape, which carries no frame count.
 _FAKE_CAPTURE = (
     'import sys, time\n'
     'video_s, freeze_s = float(sys.argv[1]), float(sys.argv[2])\n'
     'grow, seg, with_frame = int(sys.argv[3]), sys.argv[4], int(sys.argv[5])\n'
     'start = time.monotonic()\n'
+    'sys.stderr.write(sys.argv[6])\n'
     'frames, content = 0, 0.0\n'
     'while True:\n'
     '    el = time.monotonic() - start\n'
@@ -178,6 +203,7 @@ class WatchdogVideoArrivalTests(unittest.TestCase):
     """The whole path, driven by the real WatchdogThread against a live spool."""
 
     STALL_TIMEOUT = 1
+    opened = ''
 
     def setUp(self):
         self.t = make_test_app()
@@ -241,7 +267,7 @@ class WatchdogVideoArrivalTests(unittest.TestCase):
         self.state.stderr_path, self.state.stderr_fh = path, fh
         proc = subprocess.Popen(
             [sys.executable, '-c', _FAKE_CAPTURE, str(video_s), str(freeze_s), str(grow),
-             seg_path, str(with_frame)],
+             seg_path, str(with_frame), self.opened],
             stdout=subprocess.DEVNULL, stderr=(fh or subprocess.DEVNULL))
         self.procs.append(proc)
         self.state.process = proc
@@ -465,6 +491,50 @@ class WatchdogVideoArrivalTests(unittest.TestCase):
         seg = self._run(video_s=0, freeze_s=-1, grow=1)
         self.assertEqual(seg.exit_reason, 'VIDEO_STOPPED')
         self.assertEqual(self.launched, [1])
+        self.assertIn('No picture on segment 0', self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
+
+    # ── Sound and no video track at all ───────────────────────────────────────────
+
+    def _had_a_picture(self):
+        RecordingSegment.query.filter_by(recording_id=self.rid).one().probe_resolution = '1920x1080'
+        db.session.commit()
+
+    def test_sound_alone_after_a_picture_is_restarted(self):
+        """dev/docs/BUGS.md 2026-12-28 (sound and no picture): the channel a recording moved to, or
+        came back to, declared no video, and the recording ran to its end with none."""
+        self._had_a_picture()
+        self.opened = SOUND_ONLY
+        seg = self._run(video_s=0, freeze_s=-1, grow=1, with_frame=0)
+        self.assertEqual(seg.exit_reason, 'VIDEO_STOPPED')
+        self.assertEqual(self.launched, [1])
+        self.assertIn('sound and no video frame at all', self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
+        self.assertTrue(self.state.seen_video, 'a play reading the file knows it had a picture')
+
+    def test_a_radio_recording_is_left_alone(self):
+        self.opened = SOUND_ONLY
+        seg = self._run(video_s=0, freeze_s=-1, grow=1, with_frame=0, seconds=4)
+        self.assertIsNone(seg.ended_at)
+        self.assertEqual(self._events(CAPTURE_VIDEO_STOPPED), [])
+        self.assertFalse(self.state.seen_video)
+
+    def test_a_game_expects_a_picture_from_the_start_and_goes_where_a_dead_feed_would(self):
+        """No merged channel: a copy of the stream, then the game's other channels."""
+        self.opened = SOUND_ONLY
+        with mock.patch('app.sports_match.recording_event', return_value=object()):
+            seg = self._run(video_s=0, freeze_s=-1, grow=1, with_frame=0, budget=0, failover=True)
+        self.assertEqual(seg.exit_reason, 'VIDEO_STOPPED')
+        self.assertIs(self.failover.call_args.kwargs['demote'], False)
+        self.assertIn('sent sound and no picture', self.failover.call_args.args[2])
+        self.assertIn('moved to another channel that has the game',
+                      self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
+
+    def test_a_game_nothing_else_can_take_keeps_its_sound(self):
+        self.opened = SOUND_ONLY
+        with mock.patch('app.sports_match.recording_event', return_value=object()):
+            seg = self._run(video_s=0, freeze_s=-1, grow=1, with_frame=0, budget=0, seconds=4)
+        self.assertIsNone(seg.ended_at)
+        self.assertIn('no other channel that has the game could take it',
+                      self._events(CAPTURE_VIDEO_STOPPED)[0].detail)
 
 
 class DecideVideoStopTests(unittest.TestCase):

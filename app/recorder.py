@@ -93,6 +93,9 @@ class RecordingState:
     # whenever spooling could not be set up (dev/changelog/430).
     stderr_fh: Optional[object] = None
     stderr_path: Optional[str] = None
+    # Whether this recording has had a picture, kept by its watchdog: a play reading its file
+    # has seen one too (output_feed._check).
+    seen_video: bool = False
     # Pending relaunch after a Popen that failed below the give-up threshold. Held here so
     # the thread is reachable from tracked state; it waits on stop_event, so every teardown
     # path cancels it (dev/changelog/644).

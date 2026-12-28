@@ -188,6 +188,16 @@ class PagesTests(Case):
         self.event(self.ball, NOW - 21 * H, home_score=8, away_score=7, ids=(201, 202), home='Comets', away='Panthers')
         self.assertEqual([s.right for s in self.rotation(self.ball.id).pages[1].stripes], ['1 - 3'])
 
+    def test_a_result_of_the_other_shape_draws_no_stripe(self):
+        """dev/docs/BUGS.md 2026-12-28 (a result of the other shape): an event TheSportsDB gave teams, or
+        took them from, after its result was read drew "None - None" or stopped every page."""
+        self.event(self.ball, NOW - 20 * H, race_result=json.dumps({'winner': 'Jo Roe', 'rows': []}))
+        self.event(self.racing, NOW - 20 * H, field=True, home_score=3, away_score=1)
+        self.event(self.ball, NOW - 30 * H, home_score=3, ids=(201, 202), home='Comets', away='Panthers')
+        self.assertEqual(self.rotation().pages[1:], ())
+        self.event(self.ball, NOW - 40 * H, home_score=3, away_score=1)
+        self.assertEqual([s.right for s in self.rotation().pages[1].stripes], ['1 - 3'])
+
     def test_a_result_listed_twice_is_one_stripe(self):
         self.event(self.ball, NOW - 20 * H, home_score=3, away_score=1)
         self.event(self.ball, NOW - 20 * H, home='Harborview Gulls', away='Ironvale Bears', ids=(102, 101), home_score=1, away_score=3)
