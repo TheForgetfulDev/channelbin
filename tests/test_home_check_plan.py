@@ -8,6 +8,10 @@ words the next one from it.
 
   python3 -m unittest tests.test_home_check_plan
 """
+import json
+import os
+import shutil
+import subprocess
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -23,6 +27,9 @@ CFG = {'window': {'dispatch_interval_minutes': 5}}
 
 def _job(jid, name='Check'):
     return SimpleNamespace(id=jid, name=f'{name} {jid}')
+
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 class TonightPlanTests(unittest.TestCase):
@@ -74,7 +81,7 @@ class CheckSecondsTests(unittest.TestCase):
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=600), JOB_RUN_SUCCESS)
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=800), JOB_RUN_SUCCESS)
         record_job_run('od_job_1', t0, t0 + timedelta(seconds=30), JOB_RUN_FAILED)
-        with mock.patch.object(check_window, 'estimate_terms', return_value={'seconds': 999}):
+        with mock.patch.object(check_window, 'estimates', return_value={2: {'seconds': 999}}):
             got = check_window.check_seconds([_job(1), _job(2)], CFG)
         self.assertEqual(got[1], (700, 2))
         self.assertEqual(got[2], (999, 0))
@@ -117,7 +124,7 @@ class NextOccurrenceTests(unittest.TestCase):
     def test_a_settings_estimate_is_kept_not_counted_on_every_render(self):
         """Home renders on every region swap; an estimate counts a check's streams
         (dev/changelog/1992)."""
-        with mock.patch.object(check_window, 'estimate_terms', return_value={'seconds': 300}) as est:
+        with mock.patch.object(check_window, 'estimates', return_value={5: {'seconds': 300}}) as est:
             check_window.check_seconds([_job(5)], CFG)
             check_window.check_seconds([_job(5)], CFG)
         self.assertEqual(est.call_count, 1)
@@ -199,14 +206,31 @@ class TimelineCheckPayloadTests(unittest.TestCase):
         self.assertEqual((check['start'] - ms, check['stop'] - ms),
                          (2 * 3600000, 2 * 3600000 + 1200000))
         self.assertEqual((check['seconds'], check['runs'], check['window']), (1200, 1, True))
-        self.assertEqual(check['channels'], 2)
+        self.assertEqual((check['channels'], check['accounts']), (2, 1))
         self.assertEqual(check['est_seconds'],
-                         check_window.estimate_job_seconds(job, cfg['channel_testing']))
+                         check_window.estimate_terms(job, cfg['channel_testing'])['seconds'])
         self.assertEqual(check['est_seconds'],
                          2 * check['test_seconds'] + check['wait_seconds'])
         self.assertIsNone(check['schedule'], 'a window check runs when the window lets it')
         self.assertEqual(check['guard']['what'], 'health check')
         self.assertEqual(check['url'], f'/channel-groups/{job.group_id}')
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+class CheckTipTests(unittest.TestCase):
+    def tip(self, accounts):
+        with open(os.path.join(REPO, 'static', 'js', 'dashboard.js'), encoding='utf-8') as f:
+            src = f.read()
+        fn = src[src.index('function checkTip('):src.index('function jobTip(')]
+        check = {'name': 'A', 'channels': 53, 'accounts': accounts, 'test_seconds': 5, 'wait_seconds': 10,
+                 'profile': 'Quick', 'runs': 0, 'est_seconds': 200, 'start': 0, 'stop': 1, 'schedule': 'daily'}
+        js = ("const TL = {data: {}}; const counted = (n, w) => `${n} ${w}s`; const fmtClock = String; "
+              f"const tlDur = (ms) => `${{ms / 1000}}s`; {fn} console.log(checkTip({json.dumps(check)}, ''));")
+        return subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60, check=True).stdout
+
+    def test_the_tooltip_names_the_accounts_testing_at_once(self):
+        self.assertIn('53 channels, 5 s each and 10 s between, on 4 accounts at once (Quick)', self.tip(4))
+        self.assertIn('10 s between (Quick)', self.tip(1))
 
 
 if __name__ == '__main__':

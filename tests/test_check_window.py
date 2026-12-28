@@ -206,12 +206,12 @@ class EstimateJobSecondsTests(unittest.TestCase):
         job = self._job(3)
         ct_cfg = _cfg()['channel_testing']
         # n=3, duration=120, wait=180 -> 3*120 + 2*180 = 720
-        self.assertEqual(check_window.estimate_job_seconds(job, ct_cfg), 720)
+        self.assertEqual(check_window.estimate_terms(job, ct_cfg)['seconds'], 720)
 
     def test_single_channel_has_no_wait(self):
         job = self._job(1)
         ct_cfg = _cfg()['channel_testing']
-        self.assertEqual(check_window.estimate_job_seconds(job, ct_cfg), 120)
+        self.assertEqual(check_window.estimate_terms(job, ct_cfg)['seconds'], 120)
 
     def test_profile_override_changes_the_answer(self):
         profile = HealthCheckProfile(name='Fast', test_duration_seconds=10,
@@ -221,7 +221,7 @@ class EstimateJobSecondsTests(unittest.TestCase):
         job = self._job(3, profile_id=profile.id)
         ct_cfg = _cfg()['channel_testing']
         # 3*10 + 2*5 = 40, not the global 720
-        self.assertEqual(check_window.estimate_job_seconds(job, ct_cfg), 40)
+        self.assertEqual(check_window.estimate_terms(job, ct_cfg)['seconds'], 40)
 
     def test_no_group_is_zero(self):
         job = OnDemandTestJob(name='No Group', status='SCHEDULED', recurring=True,
@@ -229,7 +229,7 @@ class EstimateJobSecondsTests(unittest.TestCase):
         db.session.add(job)
         db.session.commit()
         ct_cfg = _cfg()['channel_testing']
-        self.assertEqual(check_window.estimate_job_seconds(job, ct_cfg), 0)
+        self.assertEqual(check_window.estimate_terms(job, ct_cfg)['seconds'], 0)
 
 
 class DueJobsTests(unittest.TestCase):

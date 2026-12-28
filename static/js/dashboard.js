@@ -464,7 +464,7 @@ const tlWindowWords = w => `${fmtClock(w.start)} to ${fmtClock(w.end)}`;
 function checkTip(c, clash) {
   const win = TL.data.window;
   const each = `${counted(c.channels, 'channel')}, ${c.test_seconds} s each and `
-    + `${c.wait_seconds} s between${c.profile ? ` (${c.profile})` : ''}`;
+    + `${c.wait_seconds} s between${c.accounts > 1 ? `, on ${c.accounts} accounts at once` : ''}${c.profile ? ` (${c.profile})` : ''}`;
   const sched = c.retry ? `Put off past a recording, it runs once at ${fmtClock(c.start)}`
     : c.schedule ? c.schedule[0].toUpperCase() + c.schedule.slice(1) : `At ${fmtClock(c.start)}`;
   const length = !c.channels && !c.runs ? 'It has no channels to test, so it ends as it starts.'

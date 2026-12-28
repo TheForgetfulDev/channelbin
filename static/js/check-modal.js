@@ -35,7 +35,7 @@
    The four helpers below the opts block are declared at FILE TOP LEVEL on purpose: they
    are pure, and tests/test_check_modal_js.py evaluates this file in node to exercise them
    directly. Nesting them inside openCreateCheckModal() would put them out of reach and
-   the estimate/next-run math would go untested. Nothing test-only lives in this file.
+   the wording and next-run math would go untested. Nothing test-only lives in this file.
 
    Depends on util.js (escHtml, jsonFetch, showToast, buildModal, fieldRow,
    dateToTzInputValue) and schedule-fields.js (mountScheduleFields).
@@ -76,10 +76,17 @@
 const CC_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const CC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-// The tester waits BETWEEN channels, not after the last one, so it is N-1 waits.
-function ccRunSeconds(n, durationSec, waitSec) {
-  if (!n) return 0;
-  return n * durationSec + (n - 1) * waitSec;
+/* The line under the profile's settings: how long one run over `n` channels takes. `est` is the
+   server's {seconds, accounts, off}, null while it is on its way or, with `failed`, when it could
+   not be had. `off` of the channels have their health checks off, so a run leaves them out. */
+function ccRunLine(n, est, failed, skips) {
+  const off = (est && est.off) || 0;
+  if (off && off >= n) return 'Health checks are off for every channel picked, so a run tests nothing.';
+  const what = `One run over ${n - off} channel${n - off === 1 ? '' : 's'}`;
+  if (!est) return failed ? `${what}. How long it takes could not be worked out.` : `${what}. Working out how long it takes...`;
+  return `${what}${est.accounts > 1 ? `, on ${est.accounts} accounts at once,` : ''} takes <strong>`
+    + `${escHtml(ccDurationPhrase(est.seconds))}</strong>${skips ? ', less when it skips some' : ''}.`
+    + (off ? ` It leaves out ${off} whose health checks are off.` : '');
 }
 
 function ccDurationPhrase(seconds) {
@@ -248,8 +255,24 @@ function openCreateCheckModal(opts) {
   let windowPlan = null;
   let windowPlanPromise = null;
   function loadWindowPlan() {
-    if (!windowPlanPromise) windowPlanPromise = jsonFetch('/api/channel-tests/window-plan').catch(() => null);
+    // A plan that could not be read is one with room: the line leaves its warning out. Never
+    // null, which firstRunHtml() reads as "not here yet" and asks again without end.
+    if (!windowPlanPromise) {
+      windowPlanPromise = jsonFetch('/api/channel-tests/window-plan')
+        .catch(() => ({ window_seconds: Infinity, days: {} }));
+    }
     return windowPlanPromise;
+  }
+
+  // How long a run takes with each profile, asked once per modal open: which accounts carry each
+  // channel is the server's to know (app/check_length.py).
+  let estimates = null;
+  let estimatesFailed = false;
+  const estimateFor = p => estimates.find(e => e.id === p.id) || null;
+  function loadEstimates() {
+    return jsonFetch('/api/channel-tests/estimate', {
+      method: 'POST', body: JSON.stringify({ channel_ids: opts.channelIds }),
+    }).then((res) => { estimates = res.profiles.map(e => ({ ...e, off: res.off })); }).catch(() => { estimatesFailed = true; });
   }
 
   function profileFor(id) {
@@ -260,13 +283,8 @@ function openCreateCheckModal(opts) {
   function readoutHtml() {
     const p = profileFor(state.profileId);
     if (!p) return '';
-    const s = p.settings;
-    const closing = empty
-      ? 'Nothing is selected, so there is nothing to run.'
-      : `One run over ${n} channel${n === 1 ? '' : 's'} takes <strong>` +
-        `${escHtml(ccDurationPhrase(ccRunSeconds(n, s.test_duration_seconds, s.wait_between_channels_seconds)))}</strong>` +
-        `${p.skip_words ? ', less when it skips some' : ''}.`;
-    return ccProfileReadout(p, closing, true);
+    return ccProfileReadout(p, empty ? 'Nothing is selected, so there is nothing to run.'
+      : ccRunLine(n, estimates && estimateFor(p), !!estimates || estimatesFailed, !!p.skip_words), true);
   }
 
   function firstRunHtml() {
@@ -282,12 +300,13 @@ function openCreateCheckModal(opts) {
     }
     const v = sched ? sched.value() : null;
     if (v && v.useWindow) {
-      if (!windowPlan) {
-        loadWindowPlan().then((plan) => { windowPlan = plan; paintFirstRun(); });
+      if (!windowPlan || (!empty && !estimates && !estimatesFailed)) {
+        if (!windowPlan) loadWindowPlan().then((plan) => { windowPlan = plan; paintFirstRun(); });
         return 'Checking maintenance window capacity...';
       }
       const p = profileFor(state.profileId);
-      const addSeconds = p ? ccRunSeconds(n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds) : 0;
+      const own = p && estimates && estimateFor(p);
+      const addSeconds = own ? own.seconds : 0;
       return ccWindowRecommendLine(windowPlan, v.recurDay, addSeconds, opts.windowSettingsUrl);
     }
     if (!v || !v.recurTime) return 'Pick the day and time it should run.';
@@ -469,5 +488,11 @@ function openCreateCheckModal(opts) {
     createBtn.title = 'Pick some channels first';
   }
   paintWhen();
+  if (!empty) {
+    loadEstimates().then(() => {
+      readoutEl.innerHTML = readoutHtml();
+      paintFirstRun();
+    });
+  }
   return modal;
 }

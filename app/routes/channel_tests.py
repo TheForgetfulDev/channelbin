@@ -506,6 +506,35 @@ def channel_measured_formats():
     return jsonify({'success': True, 'formats': formats})
 
 
+@channel_tests_bp.route('/api/channel-tests/estimate', methods=['POST'])
+def channel_tests_estimate():
+    """How long one run over `channel_ids` takes with each health check profile, for the
+    new-check dialog: `profiles` is [{id, seconds, accounts}], id null for no profile, and `off`
+    is how many of the channels a run leaves out because their health checks are off. The ids
+    come in the body because a selection can be too long for an address. Changes nothing."""
+    from ..channel_tester import resolve_health_check_settings
+    from ..check_length import accounts_by_stream, run_length
+    from ..db_utils import chunked
+
+    raw = (request.get_json(silent=True) or {}).get('channel_ids')
+    ids = [whole_number_or_none(i) for i in raw] if isinstance(raw, list) else []
+    if not ids or None in ids:
+        return jsonify({'error': 'channel_ids must be a list of channel ids'}), 400
+    ct_cfg = load_config().get('channel_testing', {})
+    off = set()
+    for chunk in chunked(ids, 900):
+        off.update(i for (i,) in db.session.query(Channel.id).filter(
+            Channel.id.in_(chunk), Channel.test_enabled.is_(False)))
+    (streams,), seats = accounts_by_stream([[i for i in ids if i not in off]])
+    out = []
+    for profile in [None] + HealthCheckProfile.query.order_by(HealthCheckProfile.id).all():
+        s = resolve_health_check_settings(ct_cfg, profile)
+        length = run_length(streams, s['test_duration_seconds'], s['wait_between_channels_seconds'], seats)
+        out.append({'id': profile.id if profile else None, 'seconds': length.seconds,
+                    'accounts': length.accounts})
+    return jsonify({'success': True, 'off': len(off), 'profiles': out})
+
+
 @channel_tests_bp.route('/api/channel-tests/window-plan')
 def channel_tests_window_plan():
     """The maintenance window's capacity payload (app/check_window.py::window_plan) plus

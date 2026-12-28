@@ -118,10 +118,23 @@ def run_ids_by_job(jobs) -> dict:
                 .join(ProviderChannel, ProviderChannel.id == ChannelGroupMember.provider_channel_id)
                 .join(Channel, Channel.id == ProviderChannel.lead_channel_id)
                 .filter(ChannelGroupMember.group_id.in_(sorted(by_group)),
-                        ChannelGroupMember.test_enabled.is_(True), Channel.test_enabled.is_(True))):
+                        ChannelGroupMember.test_enabled.is_(True), Channel.test_enabled.is_(True))
+                .order_by(ChannelGroupMember.position, ChannelGroupMember.id)):
             out[by_group[group_id]].append(channel_id)
     for owner, ids in check_target_ids_of(sets).items():
         out[sets[owner]] = ids
+    return out
+
+
+def run_order_by_job(jobs) -> dict:
+    """run_ids_by_job() with each check's ids in the order a run takes them. A collection's is
+    by each channel's latest check, read for all of them together."""
+    from .channel_collections import in_run_order
+    jobs = list(jobs)
+    out = run_ids_by_job(jobs)      # the TV Guide's and a group's are in order already
+    sets = [j.id for j in jobs if kind(j) == OWNER_COLLECTION]
+    if sets:
+        out.update(zip(sets, in_run_order([out[i] for i in sets])))
     return out
 
 

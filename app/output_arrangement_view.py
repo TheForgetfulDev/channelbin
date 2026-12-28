@@ -710,10 +710,11 @@ def _check_estimate(job, ct_cfg: dict, count: int) -> dict:
     default and an estimate, never a cap. The other checks' time is the busiest night's for an
     every-day check, since that is the night that decides how long a pass takes."""
     import math
-    from .check_window import estimate_job_seconds, format_window_label, window_plan
+    from .check_window import estimate_terms, format_window_label, window_plan
     from .fmt_utils import fmt_duration_phrase
-    seconds = estimate_job_seconds(job, ct_cfg)
-    out = {'count': count, 'seconds': seconds, 'phrase': fmt_duration_phrase(seconds) if seconds else '',
+    terms = estimate_terms(job, ct_cfg)
+    seconds = terms['seconds']
+    out = {'count': count, 'accounts': terms['accounts'], 'seconds': seconds, 'phrase': fmt_duration_phrase(seconds) if seconds else '',
            'window': None}
     if not (job.recurring and job.recur_use_window) or not seconds:
         return out

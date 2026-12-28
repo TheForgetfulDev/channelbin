@@ -203,17 +203,18 @@ def recent_tests_by_channel(channel_ids, days, now=None, own_only: bool = False)
 
 
 def latest_finished_tests_by_channel(channel_ids, passed_only: bool = False,
-                                     own_only: bool = False):
+                                     own_only: bool = False, columns=None):
     """channel_id -> the channel's latest check that measured something, whatever ran it: one
     that ended (a row is written FAILED when its probe starts and has no test_ended_at until it
     ends) and was not cancelled or preempted, since a probe that measured nothing is not a
     check and the one before it counts (DESIGN-output-feed.md 17.7). `passed_only` narrows it
     to the latest check that passed, whose format is the channel's last measured one.
-    Stream-aware like every lookup here. A fixed number of grouped queries per 900 ids."""
+    Stream-aware like every lookup here. `columns` as in latest_tests_by_channel(). A fixed
+    number of grouped queries per 900 ids."""
     from .database import TEST_STATUS_FAILED
     statuses = [TEST_STATUS_COMPLETED] if passed_only else [TEST_STATUS_COMPLETED, TEST_STATUS_FAILED]
     return _latest(channel_ids, [ChannelTest.status.in_(statuses),
-                                 ChannelTest.test_ended_at.isnot(None)], own_only)
+                                 ChannelTest.test_ended_at.isnot(None)], own_only, columns)
 
 
 def one_per_stream(tests_by_channel, stream_keys, channel_ids=None) -> list:

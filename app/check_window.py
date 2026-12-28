@@ -125,29 +125,36 @@ def next_occurrence_start(ct_cfg: dict, job, now_utc: datetime) -> datetime:
     return to_naive_utc(datetime.combine(candidate_date, start_t))
 
 
-def estimate_terms(job, ct_cfg: dict) -> dict:
-    """What a check's settings say a run takes and why: {'seconds', 'channels', 'test_seconds',
-    'wait_seconds', 'profile'}, seconds being n*duration + (n-1)*wait over the tests a run makes,
-    honoring any profile override. 'profile' is the profile's name, None for the global settings.
-    What the profile skips is not known until it runs, so a check that skips takes this or less.
-    duplicated from static/js/check-modal.js::ccRunSeconds - the modal needs a live
-    estimate without a round trip."""
+def estimates(jobs, ct_cfg: dict) -> dict:
+    """{job id: what its settings say a run takes and why} for many checks, their channels and
+    accounts read together: {'seconds', 'channels', 'accounts', 'test_seconds', 'wait_seconds', 'profile'}.
+    The seconds are the busiest account's (app/check_length.py), over the `channels` tests a run
+    makes on `accounts` accounts, honoring any profile override. 'profile' is the profile's name,
+    None for the global settings. What the profile skips is not known until it runs, so a check
+    that skips takes this or less."""
     from . import check_owner
     from .channel_tester import effective_profile, resolve_health_check_settings
+    from .check_length import accounts_by_stream, run_length
 
-    n = check_owner.run_count(job)
-    profile = effective_profile(job, ct_cfg)
-    settings = resolve_health_check_settings(ct_cfg, profile)
-    duration = settings['test_duration_seconds']
-    wait = settings['wait_between_channels_seconds']
-    return {'seconds': n * duration + (n - 1) * wait if n else 0, 'channels': n,
-            'test_seconds': duration, 'wait_seconds': wait,
-            'profile': profile.name if profile is not None else None}
+    jobs = list(jobs)
+    ids = check_owner.run_order_by_job(jobs)
+    per_job, seats = accounts_by_stream([ids[j.id] for j in jobs])
+    out = {}
+    for job, streams in zip(jobs, per_job):
+        profile = effective_profile(job, ct_cfg)
+        settings = resolve_health_check_settings(ct_cfg, profile)
+        duration = settings['test_duration_seconds']
+        wait = settings['wait_between_channels_seconds']
+        length = run_length(streams, duration, wait, seats)
+        out[job.id] = {'seconds': length.seconds, 'channels': len(streams), 'accounts': length.accounts,
+                       'test_seconds': duration, 'wait_seconds': wait,
+                       'profile': profile.name if profile is not None else None}
+    return out
 
 
-def estimate_job_seconds(job, ct_cfg: dict) -> int:
-    """estimate_terms()' seconds alone."""
-    return estimate_terms(job, ct_cfg)['seconds']
+def estimate_terms(job, ct_cfg: dict) -> dict:
+    """estimates() for one check."""
+    return estimates([job], ct_cfg)[job.id]
 
 
 def _day_matches(job, day_num: int) -> bool:
@@ -328,7 +335,8 @@ def window_close(app):
         cohort = [j for j in _window_eligible_for_day(
             occurrence_start_utc, (OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_RUNNING))
             if not _after_groups(j)]
-        cohort_total = sum(estimate_job_seconds(j, ct_cfg) for j in cohort)
+        lengths = estimates({j.id: j for j in cohort + never_started}.values(), ct_cfg)
+        cohort_total = sum(lengths[j.id]['seconds'] for j in cohort)
 
         window_label = format_window_label(ct_cfg)
         window_seconds = (occurrence_end_utc - occurrence_start_utc).total_seconds()
@@ -346,7 +354,7 @@ def window_close(app):
         if never_started:
             lines.append('Never started:')
             for j in never_started:
-                lines.append(f'  - {j.name} ({fmt_duration_phrase(estimate_job_seconds(j, ct_cfg))})')
+                lines.append(f'  - {j.name} ({fmt_duration_phrase(lengths[j.id]["seconds"])})')
             lines.append('')
         lines.append('To fix this, do one of:')
         lines.append('  - Widen the maintenance window (Settings > Channel Testing)')
@@ -371,14 +379,14 @@ def window_plan(ct_cfg: dict) -> dict:
     capacity even though it is not filed under any single weekday key. 'categories' lists the
     dynamic IPTV output categories' checks, which are in no day's total."""
     from sqlalchemy.orm import selectinload
-    from .database import OnDemandTestJob, ChannelGroup
+    from .database import OnDemandTestJob
 
     start_t, end_t = window_bounds(ct_cfg)
     window_seconds = _window_length_seconds(start_t, end_t)
 
     jobs = (
         OnDemandTestJob.query
-        .options(selectinload(OnDemandTestJob.group).selectinload(ChannelGroup.memberships))
+        .options(selectinload(OnDemandTestJob.group))
         .filter(
             OnDemandTestJob.recurring.is_(True),
             OnDemandTestJob.recur_use_window.is_(True),
@@ -388,8 +396,10 @@ def window_plan(ct_cfg: dict) -> dict:
         .all()
     )
 
+    lengths = estimates(jobs, ct_cfg)
+
     def entry(job):
-        return {'id': job.id, 'name': job.name, 'seconds': estimate_job_seconds(job, ct_cfg)}
+        return {'id': job.id, 'name': job.name, 'seconds': lengths[job.id]['seconds']}
 
     # A channel collection's check runs after every group's and takes what is left
     # (_window_eligible_for_day), so it is not part of what a night has to fit: listed apart,
@@ -424,20 +434,22 @@ def next_occurrence(ct_cfg: dict, now_utc: datetime):
 
 
 #: How long check_seconds() keeps a settings' estimate. Home renders on every region swap, about
-#: once a minute, and an estimate counts a check's provider streams (three queries for a group's,
-#: dev/changelog/1992); one ten minutes old is still the dashed estimate it says it is.
+#: once a minute, and an estimate reads which accounts carry a check's channels (some ten
+#: queries, however many checks are asked for together, dev/changelog/2441); one ten minutes old is still the dashed estimate it says it is.
 ESTIMATE_KEEP_SECONDS = 600
 _estimates = {}
 
 
-def kept_estimate(job, ct_cfg: dict) -> dict:
-    """estimate_terms() for `job`, kept ESTIMATE_KEEP_SECONDS."""
+def kept_estimates(jobs, ct_cfg: dict) -> dict:
+    """estimates() for `jobs`, each kept ESTIMATE_KEEP_SECONDS; the ones not kept are read
+    together."""
     now = datetime.utcnow()
-    kept = _estimates.get(job.id)
-    if kept is None or kept[0] < now:
-        kept = _estimates[job.id] = (now + timedelta(seconds=ESTIMATE_KEEP_SECONDS),
-                                     estimate_terms(job, ct_cfg))
-    return kept[1]
+    jobs = list(jobs)
+    due = [j for j in jobs if j.id not in _estimates or _estimates[j.id][0] < now]
+    if due:
+        until = now + timedelta(seconds=ESTIMATE_KEEP_SECONDS)
+        _estimates.update((job_id, (until, terms)) for job_id, terms in estimates(due, ct_cfg).items())
+    return {j.id: _estimates[j.id][1] for j in jobs}
 
 
 def check_seconds(jobs, ct_cfg: dict) -> dict:
@@ -447,11 +459,10 @@ def check_seconds(jobs, ct_cfg: dict) -> dict:
     an estimate is kept ESTIMATE_KEEP_SECONDS."""
     from .database import get_job_duration_estimates
     averages = get_job_duration_estimates({f'od_job_{j.id}' for j in jobs})
-    out = {}
-    for j in jobs:
-        avg, runs = averages.get(f'od_job_{j.id}', (None, 0))
-        out[j.id] = (int(avg), runs) if avg else (kept_estimate(j, ct_cfg)['seconds'], 0)
-    return out
+    measured = {j.id: averages.get(f'od_job_{j.id}', (None, 0)) for j in jobs}
+    kept = kept_estimates([j for j in jobs if not measured[j.id][0]], ct_cfg)
+    return {job_id: (int(avg), runs) if avg else (kept[job_id]['seconds'], 0)
+            for job_id, (avg, runs) in measured.items()}
 
 
 def tonight_plan(ct_cfg: dict, now_utc: datetime, dispatch_next=None, busy_until=None) -> dict:

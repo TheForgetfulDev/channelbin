@@ -540,14 +540,29 @@ def check_targets(owner: Owner) -> tuple:
             switched_off.discard(ch.id)
     ids = sorted(have)
     last = latest_finished_tests_by_channel(ids)
-
-    def order(ch):
-        test = last.get(ch.id)
-        return (test is not None, test.test_ended_at if test is not None else datetime.min,
-                (ch.name or '').lower(), ch.id)
-
-    channels.sort(key=order)
+    channels.sort(key=lambda ch: _run_order(ch.id, ch.name, last))
     return channels, {ch.id for ch in channels if not ch.test_enabled} | group_skips | switched_off
+
+
+def _run_order(channel_id, name, last) -> tuple:
+    """Where a channel comes in a set's run (check_targets()), as a sort key. `last` is its
+    latest finished checks by channel id."""
+    test = last.get(channel_id)
+    return (test is not None, test.test_ended_at if test is not None else datetime.min,
+            (name or '').lower(), channel_id)
+
+
+def in_run_order(id_lists) -> list:
+    """Each list of channel ids in `id_lists` in the order a run of a set's check takes them,
+    read together: for an estimate, which needs no channel rows."""
+    from .database import ChannelTest
+    from .test_lookup import latest_finished_tests_by_channel
+    ids = sorted(set().union(*id_lists))
+    names = {}
+    for chunk in _chunks(ids):
+        names.update(db.session.query(Channel.id, Channel.name).filter(Channel.id.in_(chunk)).all())
+    last = latest_finished_tests_by_channel(ids, columns=(ChannelTest.test_ended_at,))
+    return [sorted(found, key=lambda i: _run_order(i, names.get(i), last)) for found in id_lists]
 
 
 def _run_members(owner: Owner):
