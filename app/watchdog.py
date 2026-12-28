@@ -26,11 +26,12 @@ from .proc_utils import (CaptureArrival, DELIVERY_REPLAYING, DELIVERY_TRICKLE, F
                          GrowthMonitor, SlowDeliveryCheck, VideoArrivalMonitor,
                          classify_placeholder_segment, fast_delivery_detail,
                          fast_delivery_evidence, fast_replay_reader, last_burst_start,
-                         placeholder_detail,
+                         no_picture_detail, placeholder_detail,
                          read_capture_content_position, read_capture_frame_count,
                          read_capture_progress_line, replay_reader, slow_delivery_detail,
                          slow_delivery_settings,
-                         stderr_cause, terminate_or_kill, TS_PACKET, wait_for_file_data)
+                         stderr_cause, terminate_or_kill, TS_PACKET, video_frames_arrived,
+                         wait_for_file_data)
 
 log = logging.getLogger(__name__)
 
@@ -362,7 +363,10 @@ class WatchdogThread(threading.Thread):
             # Until this recording has carried video at all, a frame count standing at 0 is
             # a stream that declares a video track and never sends one - a radio mount,
             # under keep_video_track - not a picture that stopped.
-            seen_video = self._recording_has_had_video()
+            seen_video = self.state.seen_video = self._recording_has_had_video()
+            # A recording of a game expects a picture from its first segment on. Asked once, the
+            # first time a stream sends sound and no picture.
+            for_game = None
             # (segment number, monotonic time the picture was last seen) once a segment has
             # been closed or left for a video stop, so a later segment can say the picture
             # came back and after how long.
@@ -649,10 +653,15 @@ class WatchdogThread(threading.Thread):
                     # owns that case.
                     proc = self.state.process
                     if proc is not None and proc.poll() is None and not video_restart:
-                        frames = read_capture_frame_count(self.state.stderr_path)
+                        frames = video_frames_arrived(
+                            read_capture_frame_count(self.state.stderr_path),
+                            self.state.stderr_path)
                         if frames:
-                            seen_video = True
-                        change = video.update(frames, current_size) if seen_video else None
+                            seen_video = self.state.seen_video = True
+                        elif frames == 0 and not seen_video and for_game is None:
+                            for_game = self._recording_is_of_a_game()
+                        change = (video.update(frames, current_size)
+                                  if seen_video or for_game else None)
                         now_mono = time.monotonic()
                         # The same segment's count moving again, or any frame at all on a
                         # later one: a new ffmpeg counts from zero.
@@ -675,21 +684,28 @@ class WatchdogThread(threading.Thread):
                                 member_video_stop_channel_id = rec_now.channel_id
                             budget = cfg['watchdog']['video_stop_restart_count']
                             window_seconds = cfg['watchdog']['video_stop_window_minutes'] * 60
+                            grouped = rec_now.group_id is not None
+                            if not grouped and for_game is None:
+                                for_game = self._recording_is_of_a_game()
                             action, member_video_stop_times, video_retry_at = \
                                 decide_video_stop(member_video_stop_times, now_mono,
-                                                  window_seconds, budget,
-                                                  rec_now.group_id is not None)
+                                                  window_seconds, budget, grouped or for_game)
                             if action == 'move':
                                 from .recorder import (failover_group_member,
                                                        _launch_segment, _close_active_segment)
-                                why = (f'video stopped while the audio kept flowing, '
+                                what = ('video stopped while the audio kept flowing'
+                                        if video.frames else 'it sent sound and no picture')
+                                why = (f'{what}, '
                                        f'{len(member_video_stop_times)} restart(s) for it '
                                        f'already in {window_seconds // 60:.0f} minutes')
+                                # A group demotes the channel, which is still sending its
+                                # sound. A single channel has only the moves a dead feed gets:
+                                # a copy of the stream, then the game's other channels.
                                 if failover_group_member(self.app, self.recording_id, why,
-                                                         demote=True):
+                                                         demote=grouped):
                                     self._log_video_stopped(
                                         seg_num, video, 'move', member_video_stop_times,
-                                        budget, window_seconds, None, True)
+                                        budget, window_seconds, None, grouped, for_game)
                                     terminate_or_kill(self.state.process)
                                     _close_active_segment(self.app, self.recording_id,
                                                           exit_reason=SEGMENT_EXIT_VIDEO_STOPPED)
@@ -708,7 +724,7 @@ class WatchdogThread(threading.Thread):
                                 action = 'stay'
                             self._log_video_stopped(
                                 seg_num, video, action, member_video_stop_times, budget,
-                                window_seconds, video_retry_at, rec_now.group_id is not None)
+                                window_seconds, video_retry_at, grouped, for_game)
                             video_restart = action == 'restart'
                             if video_restart:
                                 video_retry_at = None
@@ -2007,17 +2023,36 @@ class WatchdogThread(threading.Thread):
             RecordingSegment.probe_resolution.isnot(None),
         ).first() is not None
 
+    def _recording_is_of_a_game(self) -> bool:
+        """Whether this recording is of a game, shown live or as a replay: no channel carrying one
+        is a radio station. False when it cannot be read, which leaves the capture alone."""
+        from . import db
+        from .database import Recording
+        from .sports_match import recording_event
+        try:
+            rec = db.session.get(Recording, self.recording_id)
+            return rec is not None and recording_event(rec) is not None
+        except Exception:
+            log.exception('Recording %d: could not read whether it is of a game', self.recording_id)
+            db.session.rollback()
+            return False
+
     def _log_video_stopped(self, seg_num: int, video, action: str, restart_times,
-                           budget: int, window_seconds: float, retry_at, is_group: bool):
+                           budget: int, window_seconds: float, retry_at, is_group: bool,
+                           for_game: bool = False):
         """Write the CAPTURE_VIDEO_STOPPED event for the decision decide_video_stop()
         reached. Worded as what was measured - the frame count and the file - and never as
         a diagnosis of the picture, which the app does not look at."""
         seconds = round(video.stopped_seconds, 1)
         minutes = window_seconds / 60
-        detail = (f'Video stopped arriving on segment {seg_num}: ffmpeg\'s video frame count '
-                  f'has stood at {video.frames} for {seconds:.0f}s while the file kept '
-                  f'growing, so the capture is still receiving something - most likely '
-                  f'audio with no picture.')
+        if video.frames:
+            detail = (f'Video stopped arriving on segment {seg_num}: ffmpeg\'s video frame count '
+                      f'has stood at {video.frames} for {seconds:.0f}s while the file kept '
+                      f'growing, so the capture is still receiving something - most likely '
+                      f'audio with no picture.')
+        else:
+            detail = (f'No picture on segment {seg_num}: the channel has sent '
+                      f'{no_picture_detail(seconds)}, while the file kept growing.')
         if action == 'restart':
             detail += (f' Restarting the capture to get the picture back (restart '
                        f'{len(restart_times)} of {budget} allowed on this channel in '
@@ -2025,9 +2060,10 @@ class WatchdogThread(threading.Thread):
         elif action == 'move':
             detail += (f' It had already been restarted {len(restart_times)} times for this '
                        f'in {minutes:.0f} minutes, so the recording moved to another channel '
-                       f'of its merged channel.')
+                       f'{"of its merged channel" if is_group else "that has the game"}.')
         elif action == 'stay':
             where = ('no other channel of its merged channel could take it' if is_group
+                     else 'no other channel that has the game could take it' if for_game
                      else 'it records from a single channel')
             if retry_at is None:
                 detail += (f' Restarting for this is turned off '

@@ -2294,6 +2294,33 @@ def read_capture_messages(path, keep: int = MESSAGES_KEPT,
     return out
 
 
+def video_frames_arrived(frames, path):
+    """`frames` (read_capture_frame_count()'s reading of the spool at `path`), with 0 in place of
+    None when the stream has no video at all: ffmpeg is writing progress lines, it listed the
+    input's streams when it opened them, and none is a video. ffmpeg 7.1 prints no frame= for such
+    a stream, so a count alone cannot tell it from a spool with nothing in it yet.
+
+    What a VideoArrivalMonitor is fed on a recording and a play alike, so a channel that sends
+    sound and no picture reads the same whether it declares a video track it never fills
+    (frame=0) or declares none. ffmpeg 6.1 prints no frame= under a copy whatever the stream
+    holds: its list names a video there, and the answer stays None, no opinion."""
+    if frames is not None or read_capture_content_position(path) is None:
+        return frames
+    streams = []
+    for line in read_capture_stream_lines(path):
+        if line.startswith('Output #'):
+            break
+        if line.lstrip().startswith('Stream #'):
+            streams.append(line)
+    return 0 if streams and not any(' Video: ' in line for line in streams) else None
+
+
+def no_picture_detail(seconds: float) -> str:
+    """What a VideoArrivalMonitor measured on a stream that has sent no video frame at all, in
+    the same words on a recording and a play."""
+    return f'sound and no video frame at all for {seconds:.0f}s'
+
+
 def video_stopped_detail(stopped_seconds: float) -> str:
     """What a VideoArrivalMonitor 'stopped' measured, in the same words on a recording and a
     play."""

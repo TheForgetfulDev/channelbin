@@ -172,7 +172,10 @@ def results(league_ids, now: datetime, scope: dict) -> dict:
         whole, teams = scope.get(event.league_id, (False, frozenset()))
         if not (whole or {event.home_team_id, event.away_team_id} & teams) or same_event(event) in seen:
             continue
-        if not event_shape_is_matchup(event) and not is_race(event):
+        # The result its shape is drawn with. TheSportsDB can turn a field event into a game (or
+        # back) after its result was read, and the other shape's result says nothing about it.
+        if not (event.home_score is not None and event.away_score is not None
+                if event_shape_is_matchup(event) else is_race(event) and event.race_result):
             continue
         seen.add(same_event(event))
         out.setdefault(event.league_id, []).append(event)

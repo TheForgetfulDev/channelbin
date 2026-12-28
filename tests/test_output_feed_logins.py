@@ -163,6 +163,37 @@ class StreamLimitTests(_LoginCase):
         first.release()
         self.assertEqual(feed._login_starting, {})
 
+    def test_a_play_still_starting_is_one_stream_and_not_two(self):
+        """dev/docs/BUGS.md 2026-12-28 (four ways a connection was left): a registered play counted beside
+        the place its own tune-in held until its channel was up, so a login of two streams
+        refused its second TV while the first one's channel was slow to open."""
+        self.login.max_streams = 2
+        db.session.commit()
+        first = feed._LoginRoom(self.friend())
+        first.claim(self.stub_play(), 'a', 'a', alert=False)
+        first.play = self.play(self.feed_id, login=self.friend(), player='a')
+        second = feed._LoginRoom(self.friend())
+        second.claim(self.stub_play(), 'b', 'b', alert=False)
+        third = feed._LoginRoom(self.friend())
+        with self.assertRaises(feed.FeedRefused):
+            third.claim(self.stub_play(), 'c', 'c', alert=False)
+        first.release()
+        with self.assertRaises(feed.FeedRefused):
+            third.claim(self.stub_play(), 'c', 'c', alert=False)
+        second.release()
+        self.assertEqual(feed._login_starting, {})
+
+    def test_a_tune_in_tells_its_place_which_play_it_became(self):
+        seen = []
+
+        def look(session, *args, **kwargs):
+            seen.extend((r.play is session) for r in feed._login_starting[session.feed_login_id])
+            raise feed.FeedRefused('no', 409)
+        with mock.patch.object(feed, '_launch', side_effect=look):
+            self.client.get(f'/live/{FRIEND}/{FRIEND_PASS}/{self.feed_id}.ts')
+        self.assertEqual(seen, [True])
+        self.assertEqual(feed._login_starting, {})
+
     def test_the_main_logins_plays_do_not_count(self):
         self.play(self.feed_id, player='10.0.0.9')
         room = feed._LoginRoom(self.friend())

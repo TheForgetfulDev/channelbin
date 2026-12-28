@@ -41,6 +41,8 @@ LIVE_CHECKS = (
      'FAST_DELIVERY_KILLED', 'REASON_TOO_FAST', None),
     ('the video stops while the sound keeps flowing',
      database.SEGMENT_EXIT_VIDEO_STOPPED, 'REASON_VIDEO_STOPPED', None),
+    ('a channel sends sound and no picture at all, to a recording or play that has had one or is of a game',
+     database.SEGMENT_EXIT_VIDEO_STOPPED, 'REASON_NO_PICTURE', None),
     ('the provider sends its "channel offline" clip in place of the channel',
      database.SEGMENT_EXCLUDED_PLACEHOLDER, 'REASON_PLACEHOLDER', None),
 )
