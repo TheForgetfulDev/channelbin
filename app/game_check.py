@@ -295,6 +295,13 @@ class Plan:
             return max(working, self.accounts - len(p.working_accounts() | self.prior_accounts), 0)
         raise ValueError(f'a rule Plan.short() does not name: {self.rule!r}')
 
+    def counted_accounts(self, p: 'Pass') -> frozenset:
+        """The accounts a further working channel on would bring `p` no nearer this plan: those
+        already seen working, once only accounts are missing. Empty otherwise."""
+        if self.rule != RULE_ACCOUNTS or len(p.working()) + self.prior_working < self.count:
+            return frozenset()
+        return frozenset(p.working_accounts() | self.prior_accounts)
+
     @property
     def done_stop(self) -> str:
         """The stop a pass that reached this plan ends on."""
@@ -1580,8 +1587,9 @@ class Summary:
     (sports_match.carried_at_start()), the channels a check of it then reaches (event_walk(),
     dev/changelog/1899); `carrying` counts those. `streams` are the streams carrying it;
     `working` the streams with a working copy the league's recording quality does not pass over
-    (game_check.Pass.working()'s reading) and `working_accounts` the accounts of their working
-    copies, which a game's automatic health check counts toward what it is set to find
+    (game_check.Pass.working()'s reading) and `working_accounts` the accounts those checks ran
+    on, not every account that carries the stream (as Pass.working_accounts() counts them),
+    which a game's automatic health check counts toward what it is set to find
     (app/game_auto_check.py)."""
     carrying: int
     works: int
@@ -1636,7 +1644,8 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         stream_key().label('stream')).filter(Channel.id.in_(ids))}
     stream_of = {c.id: c.stream for c in channels.values()}
     latest = latest_tests_by_channel(ids, columns=(
-        ChannelTest.status, ChannelTest.error_detail, ChannelTest.resolution, ChannelTest.fps,
+        ChannelTest.channel_id, ChannelTest.status, ChannelTest.error_detail,
+        ChannelTest.resolution, ChannelTest.fps,
         ChannelTest.bitrate_kbps, ChannelTest.bits_per_pixel_frame, ChannelTest.test_started_at,
         ChannelTest.test_ended_at, ChannelTest.audio_codec, ChannelTest.video_codec, ChannelTest.audio_language,
         ChannelTest.extra_tracks))
@@ -1677,13 +1686,17 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
         passed_over = verdict.passed_ids
         kept = [(c, t) for c, t in works if c.id not in passed_over]
         carrying = frozenset(stream_of.get(c.id, own_key(c.id)) for c in mine)
+        # `mine` has every account's row of each stream, all reading the stream's one latest
+        # check. A check on a row that cannot be used for this game counts for no account.
+        account_of = {c.id: c.account_id for c in mine}
         out[e.id] = Summary(
             carrying=len(carrying), works=len(working),
             failed=len(checked - working),
             newest=max((t.test_ended_at for _c, t in done), default=None), quality=verdict,
             at=len(at_format), best=max(keys, key=_picture, default=None), health=max(scores, default=None),
             at_start=e.id in at_start, streams=carrying, working=frozenset(streams(kept)),
-            working_accounts=frozenset(c.account_id for c, _t in kept))
+            working_accounts=frozenset(account_of[t.channel_id] for _c, t in kept
+                                       if t.channel_id in account_of))
     return out
 
 
