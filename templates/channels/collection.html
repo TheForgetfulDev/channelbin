@@ -36,6 +36,7 @@
   <ul>
     <li>Channels lists every channel it holds, then the ones you left out and the ones its search no longer finds. A channel's menu leaves it out or puts it back. One that no longer matches keeps its row, so it comes back by itself if it matches again.</li>
     <li>A channel's Health check switch says whether this collection's health check tests it. Off, the channel stays in the collection and the check skips it. Another health check that holds the channel still tests it.</li>
+    <li>Tick channels to test only those: a bar shows how many are ticked, with Select all for every channel the search and filters leave, and Test selected. Filter to Last check: Never checked first to test only the ones no check has reached. A channel the health check skips has no tick box.</li>
     <li>What a row says about a channel's score, picture and last check comes from its latest check, whichever health check ran it. A channel several of your accounts carry is tested once.</li>
     <li>History lists every run of the search that changed something, and every change you made by hand. A count opens Search Channels on exactly those channels.</li>
     <li>A collection can be put on the IPTV output as a category. The category keeps its own name, place, sort and bar, and says whether IPTV players get each channel; a channel the bar holds back is still in the collection and still checked.</li>
@@ -108,6 +109,12 @@
           <div class="menu" id="cl-sort-menu"></div>
         </div>
       </div>
+    </div>
+    <div class="bulk-bar" id="cl-bulk" hidden>
+      <b id="cl-picked"></b>
+      <button type="button" class="btn btn-sm" id="cl-pick-all" data-act="pick-all">Select all</button>
+      <button type="button" class="btn btn-sm" data-act="pick-none">Deselect all</button>
+      <span class="bulk-acts"><button type="button" class="btn btn-sm" id="cl-test-picked" data-act="test-picked">{{ icon('test') }} Test selected</button></span>
     </div>
     <div class="table-scroll">
       <table class="tbl pcard cards-under-900 gd-table" id="cl-table"><thead id="cl-thead"></thead><tbody id="cl-tbody"></tbody></table>

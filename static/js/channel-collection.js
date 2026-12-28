@@ -2,7 +2,7 @@
    dev/docs/DESIGN-collections.md D11, D17, dev/changelog/2260): its channels as one table that
    is the phone's cards too (.pcard, design/standard.md 4.10, 4.11), with Sort
    (static/js/sort-menu.js), a Columns popover (static/js/column-picker.js) and the + Filter bar
-   (static/js/filter-bar.js); a channel's Health check switch and its Leave out; the head's
+   (static/js/filter-bar.js); its tick boxes and Test selected; a channel's Health check switch and its Leave out; the head's
    Rename, delete date and Delete; and the Health check card's buttons.
 
    Drawn from the boot block channel_collections_view.detail_context() writes. A change posts,
@@ -79,6 +79,41 @@
     onChange: () => { st.more = PAGE; fill(); },
   }) : null;
 
+  /* ---- Ticking channels (design/standard.md 4.13, dev/changelog/2444) ------------------------ */
+  // Only a channel the health check would test has a box: Test selected could do nothing with
+  // the rest. A ticked one stays ticked while the search or a filter hides it, and is not
+  // tested until it shows again.
+  const pickable = (r) => !!B.check && r.status === 'in' && r.check_on && !r.checks_off && r.channel != null;
+  const picks = pickMemory('collection');
+  const picked = new Set(picks.restore() || []);
+  const matching = () => visible().filter(pickable);
+  function drawBulk() {
+    if (!hasTable) return;
+    const can = new Set(B.items.filter(pickable).map((r) => r.member));
+    [...picked].forEach((id) => { if (!can.has(id)) picked.delete(id); });
+    picks.save([...picked]);
+    const here = matching();
+    const n = here.filter((r) => picked.has(r.member)).length;
+    const hidden = picked.size - n;
+    byId('cl-bulk').hidden = !picked.size;
+    byId('cl-picked').textContent = `${counted(n, 'channel')} selected${hidden ? ` (${hidden} more not shown)` : ''}`;
+    byId('cl-pick-all').textContent = `Select all ${here.length}`;
+    byId('cl-test-picked').disabled = !n;
+    const all = byId('cl-pick-head');
+    if (all) {
+      all.disabled = !here.length;
+      all.checked = n > 0 && n === here.length;
+      all.indeterminate = n > 0 && n < here.length;
+    }
+  }
+  const pickAll = (on) => matching().forEach((r) => { if (on) picked.add(r.member); else picked.delete(r.member); });
+  function testPicked() {
+    const ids = [...new Set(matching().filter((r) => picked.has(r.member)).map((r) => r.channel))];
+    if (!ids.length) return null;
+    return checkDo('test-selected', { channel_ids: ids },
+      (done) => `Testing ${counted(done.channels_to_test || ids.length, 'channel')}.`, () => picked.clear());
+  }
+
   /* ---- Cells ------------------------------------------------------------------------------- */
   // The Score, Format and Last checked cells say what a category's page says for the same
   // channel: both pages draw them with static/js/channel-table.js.
@@ -128,6 +163,9 @@
   }
   function cell(r, k) {
     switch (k) {
+      case 'pick': return pickable(r)
+        ? `<td class="pt-sel pc-lead pick-cell"><input type="checkbox" autocomplete="off" data-act="pick" data-id="${r.member}"${picked.has(r.member) ? ' checked' : ''} aria-label="Select ${escHtml(r.name)}"></td>`
+        : '<td class="pt-sel pc-lead"></td>';
       case 'name': {
         const flags = [];
         if (r.by_hand) flags.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
@@ -172,7 +210,8 @@
   }
   // Ties keep the order the page arrived in (in it first, then by name).
   const visible = () => channelTable.sorted(B.items, { q: st.q, bar, value: (r) => sortValue(r, st.sort), dir: st.dir });
-  const columns = () => [{ k: 'name', label: 'Channel' }]
+  const PICK_HEAD = '<input type="checkbox" autocomplete="off" id="cl-pick-head" data-act="pick-head" aria-label="Select every channel the search and filters leave">';
+  const columns = () => [{ k: 'pick', label: '', html: PICK_HEAD }, { k: 'name', label: 'Channel' }]
     .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
 
   // One drawing for a desktop and a phone alike: the table's own rows are the phone's cards.
@@ -181,12 +220,13 @@
     const rows = visible();
     const cut = rows.slice(0, st.more);
     const cols = columns();
-    byId('cl-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS, { plain: { acts: 'row-menu' } });
+    byId('cl-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS, { plain: { pick: 'pt-sel', acts: 'row-menu' } });
     // A channel that is not in it is dimmed, never hidden (design/standard.md 4.9).
     byId('cl-tbody').innerHTML = cut.length
       ? cut.map((r) => `<tr${r.status === 'in' ? '' : ' class="row-off"'} data-row="${r.member}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
       : channelTable.emptyRow(cols);
     channelTable.drawFoot('cl', { total: B.items.length, found: rows.length, drawn: cut.length, page: PAGE });
+    drawBulk();
   }
 
   // The tests under way moved on: only the rows that started or stopped being tested are drawn
@@ -411,21 +451,24 @@
 
   /* ---- The health check -------------------------------------------------------------------- */
   const jobApi = (tail) => `/api/channel-tests/on-demand/${B.check.job_id}/${tail}`;
-  // A request to the check's own routes, then the page again from the server.
-  async function checkDo(tail, body, said) {
+  // A request to the check's own routes, then the page again from the server. `said` is the
+  // toast, or makes it from the answer; `taken` runs once the run started or got in line.
+  async function checkDo(tail, body, said, taken = null) {
+    const words = (res) => (typeof said === 'function' ? said(res) : said);
     const after = async (msg) => {
+      if (taken) taken();
       if (msg) showToast(msg);
       await refresh();
       watchCheck();
       pollStatus();
     };
     try {
-      await post(jobApi(tail), body || {});
-      await after(said);
+      const res = await post(jobApi(tail), body || {});
+      await after(words(res));
     } catch (err) {
       // Another check holds the tester: offer to wait in line (dev/changelog/1900).
       if (offerCheckWait(err, () => post(jobApi(tail), { ...(body || {}), wait: true }),
-        (res) => after(res.waiting ? res.message : said))) return;
+        (res) => after(res.waiting ? res.message : words(res)))) return;
       fail(err);
     }
   }
@@ -516,6 +559,9 @@
   const ACTS = {
     sort: (t) => sortMenu.set(t.dataset.k),
     more: () => { st.more += PAGE; },
+    'pick-all': () => pickAll(true),
+    'pick-none': () => picked.clear(),
+    'test-picked': () => testPicked(),
     preview: (t) => previewFrom(t),
     'member-out': (t) => setLeftOut(t, true),
     'member-in': (t) => setLeftOut(t, false),
@@ -559,6 +605,13 @@
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t.dataset && t.dataset.act === 'member-hc') setHealthCheck(itemOf(t), t.checked, t);
+    else if (t.dataset && t.dataset.act === 'pick') {
+      if (t.checked) picked.add(itemOf(t).member); else picked.delete(itemOf(t).member);
+      drawBulk();
+    } else if (t.dataset && t.dataset.act === 'pick-head') {
+      pickAll(t.checked);
+      fill();
+    }
   });
   // A row's menu and the collection's own are the bottom sheet on a phone (design/standard.md
   // 4.26), copied from the .menu beside the button so the two never offer different actions; a

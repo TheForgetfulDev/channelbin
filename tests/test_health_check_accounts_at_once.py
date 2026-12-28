@@ -26,6 +26,7 @@ from app import db  # noqa: E402
 from app.database import (  # noqa: E402
     Channel, ChannelTest, HealthCheckProfile, TEST_STATUS_CANCELLED, TEST_STATUS_COMPLETED,
     TEST_STATUS_FAILED)
+from app import channel_collections as cc  # noqa: E402
 from app import channel_tester, connection_limits as connlim, recorder, stream_tests  # noqa: E402
 from app import test_workers  # noqa: E402
 
@@ -676,6 +677,56 @@ class WorkerDiesTests(_Case):
         self.assertCountEqual(self.ids_tested(), [ch.id for ch in (*self.a, *self.b)])
         self.assertEqual(channel_tester.get_status()['completed_channels'], 6)
         self.assertTrue(any('internal error' in m for m in self.log()))
+
+
+class TestSelectedInACollectionTests(_Case):
+    """Test selected on a collection's page (dev/changelog/2444), from its route to the run: a
+    part of a check is tested on every account at once, as the whole of it is."""
+
+    def tick_and_run(self, members, picked):
+        """Post `picked` of a collection holding `members`, then do what the route's thread
+        would. Each account's first test waits until the other's has begun."""
+        coll = cc.make_collection('Films', '', members)['id']
+        job_id = cc.check_job(cc.of_collection(coll)).id
+        db.session.remove()
+        self.t.app.config['WTF_CSRF_ENABLED'] = False
+        both = threading.Barrier(2, timeout=WAIT)
+        firsts = set()
+
+        def fake(app, channel_id, **_):
+            self.note(channel_id)
+            account = self.account_of[channel_id]
+            with self._tested_lock:
+                first = account not in firsts
+                firsts.add(account)
+            if first:
+                both.wait()
+            return None
+
+        with mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None), \
+                mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            with mock.patch('app.routes.channel_tests.threading.Thread') as thread:
+                resp = self.t.app.test_client().post(
+                    f'/api/channel-tests/on-demand/{job_id}/test-selected',
+                    json={'channel_ids': picked})
+            self.assertEqual(resp.status_code, 200, resp.get_json())
+            run = thread.call_args.kwargs
+            run['target'](*run['args'], **run['kwargs'])
+        self.assertFalse(both.broken, 'one account had to finish before the other began')
+
+    def test_the_ticked_channels_of_two_accounts_are_tested_at_once_and_no_other(self):
+        picked = self.a_ids[:2] + self.b_ids[:2]
+        self.tick_and_run(self.a_ids + self.b_ids, picked)
+        self.assertCountEqual(self.ids_tested(), picked)
+
+    def test_ticked_channels_another_account_also_carries_are_shared_with_it(self):
+        """Every ticked row is account A's, and B carries the same streams: B takes its share."""
+        for mine, copy in zip(self.a[:2], self.b[:2]):
+            seed.one_stream(mine, copy)
+        db.session.commit()
+        self.tick_and_run(self.a_ids, self.a_ids[:2])
+        self.assertEqual({self.account_of[i] for i in self.ids_tested()}, {self.A, self.B})
+        self.assertEqual(len(self.tested), 2, 'each stream is tested once')
 
 
 if __name__ == '__main__':

@@ -98,7 +98,7 @@ class CollectionScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['on_deleted'], [{'method': 'DELETE', 'path': api, 'body': {'off_output': True}}])
 
     def test_the_table_has_a_column_per_fact_with_health_check_among_them(self):
-        self.assertEqual(self.obs['heads'], ['Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',
+        self.assertEqual(self.obs['heads'], ['', 'Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',
                                              'Account', 'Since', ''])
 
     def test_the_channels_in_it_come_first_and_the_rest_are_dimmed_never_hidden(self):
@@ -167,6 +167,35 @@ class CollectionScriptTests(unittest.TestCase):
 
     def test_a_run_starting_under_the_page_reads_the_head_again(self):
         self.assertGreaterEqual(self.obs['run']['page_reads'], 2)
+
+    def test_only_channels_the_check_would_test_have_a_box_and_the_bar_waits_for_a_tick(self):
+        pick = self.obs['pick']
+        self.assertEqual(pick['errors'], [])
+        self.assertEqual(pick['boxes'], ['Cinema', 'News'])
+        self.assertTrue(pick['start'])
+        self.assertEqual(pick['one'], {'hidden': False, 'words': '1 channel selected', 'all': 'Select all 2', 'off': False})
+        self.assertTrue(pick['some'], 'the heading box shows that some are ticked')
+
+    def test_select_all_takes_what_the_filters_leave_and_test_selected_sends_only_those(self):
+        pick, ids = self.obs['pick'], self.obs['ids']
+        self.assertEqual(pick['filtered_away'],
+                         {'hidden': False, 'words': '0 channels selected (1 more not shown)', 'all': 'Select all 1', 'off': True})
+        self.assertEqual(pick['all_that_match']['words'], '1 channel selected (1 more not shown)')
+        self.assertTrue(pick['boxed'])
+        self.assertEqual([p['body'] for p in pick['sent']], [{'channel_ids': [ids['News']]}])
+        self.assertRegex(pick['sent'][0]['path'], r'^/api/channel-tests/on-demand/\d+/test-selected$')
+        self.assertEqual(pick['said'], 'Testing 1 channel.')
+        self.assertTrue(pick['after'], 'nothing stays ticked once the run was taken')
+
+    def test_the_heading_box_ticks_all_and_deselect_all_unticks_them(self):
+        self.assertEqual(self.obs['pick']['head']['words'], '2 channels selected')
+        self.assertEqual(self.obs['pick']['none'], [True, False])
+
+    def test_with_the_tester_busy_the_ticks_stay_until_it_waits_in_line(self):
+        pick, ids = self.obs['pick'], self.obs['ids']
+        self.assertEqual(pick['busy'], '1 channel selected')
+        self.assertEqual(pick['waited'], [{'channel_ids': [ids['Cinema']], 'wait': True}])
+        self.assertTrue(pick['waited_after'])
 
     def test_the_channels_under_test_are_marked_whichever_check_or_account_tests_them(self):
         run = self.obs['run']

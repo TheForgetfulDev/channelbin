@@ -70,11 +70,12 @@ window.channelTable = (() => {
     }).map((x) => x.r);
   }
 
-  // The header row: every column sorts but the ones named in `plain` ({key: its th class}).
+  // The header row: every column sorts but the ones named in `plain` ({key: its th class}),
+  // which hold their column's `html`, or nothing.
   // `st` is the page's { sort, dir }; `cls` gives a sortable column a class of its own.
   function headHtml(cols, st, tips, { plain = {}, cls = {} } = {}) {
     return `<tr>${cols.map((c) => {
-      if (c.k in plain) return `<th class="${plain[c.k]}"></th>`;
+      if (c.k in plain) return `<th class="${plain[c.k]}">${c.html || ''}</th>`;
       const on = st.sort === c.k;
       const tip = `${tips[c.k] ? `${tips[c.k]} ` : ''}Click to sort by it; click again to reverse.`;
       return `<th class="sortable${on ? ' sorted' : ''}${cls[c.k] ? ` ${cls[c.k]}` : ''}" data-act="sort" data-k="${c.k}" data-tip="${escHtml(`${c.label}.\n${tip}`)}">${escHtml(c.label)}<span class="arr">${on ? ` ${icon(st.dir < 0 ? 'sort-desc' : 'sort-asc')}` : ''}</span></th>`;
