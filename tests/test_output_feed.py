@@ -4957,7 +4957,7 @@ class SharedConnectionTests(_Relay):
         self.assertFalse(first._failing_over or second._failing_over)
         self.assertFalse(first._swap_lock.locked() or second._swap_lock.locked())
         self.assertIn(f'10.0.0.5 ({USER}) moved too.', body['message'])
-        self.assertIn(f'along with 10.0.0.6 ({USER})', feed.play_notes(first), 'the owner\'s pages say who asked')
+        self.assertIn(f'along with 10.0.0.6 ({USER}), who was on the same connection', feed.play_notes(first), 'the owner\'s pages say who asked')
         self.assertEqual(feed.play_notes(second), '')
         for resp in self.open:
             self.assertTrue(self._read(resp, 1))
@@ -5313,6 +5313,111 @@ class RideRecordingTests(_Riding):
         self._play(feed.feed_id_of(ch), expect=409)
         self.assertEqual(feed.receiving([ch.id]), frozenset())
 
+    def _card(self, path, card):
+        db.session.remove()
+        return self.client.get(path).get_data(as_text=True).split(f'id="{card}"')[1].split('</section>')[0]
+
+    def _ridden_by(self, ch, *addresses):
+        for address in addresses:
+            resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
+                                   environ_base={'REMOTE_ADDR': address})
+            self.assertEqual(resp.status_code, 200)
+            self.open.append(resp)
+            self._read(resp, 1)
+        self.assertTrue(_wait(lambda: all(s.state == feed.STATE_STREAMING for s in feed.live_sessions()), 5))
+
+    def test_the_pages_say_a_play_is_from_a_recording_and_uses_no_connection(self):
+        """dev/docs/DESIGN-shared-connection.md 12, mockup 112's recording half."""
+        ch = self._channel()
+        rec, _state, _proc, _path = self._recording(ch)
+        rec_url = f'/recordings/{rec.id}'
+        self._ridden_by(ch, '10.0.0.5')
+        for path, card in (('/iptv-output', 'of-watching'), ('/', 'h-watching')):
+            text = self._card(path, card)
+            self.assertIn('>A recording</a>', text, path)
+            self.assertIn(f'href="{rec_url}"', text)
+            self.assertIn('on 0 connections<', text)
+            self.assertIn('1 person is watching from a recording', text)
+            self.assertNotIn(f'href="/accounts/{self.account.id}"', text, 'it is on no account\'s connection')
+            self.assertIn('data-recording="The game"', text)
+        table = self._card('/iptv-output?tab=activity', 'of-watching-all')
+        self.assertIn('>A recording</a>', table)
+        self.assertIn('>A recording</a>', self.client.get('/api/iptv-output/watching').get_json()['html'])
+        self._ridden_by(ch, '10.0.0.6')
+        text = self._card('/iptv-output', 'of-watching')
+        self.assertEqual((text.count('side-stack'), text.count('>A recording</a>')), (1, 1), 'said once for both')
+        self.assertIn('They are watching one recording', text)
+        self.assertIn('2 people are watching from a recording', text)
+        table = self._card('/iptv-output?tab=activity', 'of-watching-all')
+        self.assertIn('From one recording', table)
+        self.assertEqual(table.count('The recording above'), 2)
+        self.assertNotIn('One connection', table)
+
+    def test_the_recordings_own_pages_say_who_is_watching_it(self):
+        ch = self._channel()
+        rec, _state, _proc, _path = self._recording(ch)
+        rec_id = rec.id
+        page = f'/recordings/{rec_id}'
+        self.assertNotIn('watching</a>', self.client.get(page).get_data(as_text=True))
+        before = self.client.get('/api/nav-status').get_json()['recording_signature']
+        self._ridden_by(ch, '10.0.0.5', '10.0.0.6')
+        db.session.remove()
+        html = self.client.get(page).get_data(as_text=True)
+        self.assertIn('2 watching</a>', html)
+        self.assertIn(f'10.0.0.6 ({USER}), for', html)
+        home = self._card('/', 'h-recordings')
+        self.assertIn('2 watching</span>', home)
+        self.assertNotEqual(self.client.get('/api/nav-status').get_json()['recording_signature'], before,
+                            'Home would not redraw the row')
+        from app.routes.accounts import holder_views
+        with self.t.app.test_request_context():
+            seat = holder_views({'k': [('recording', rec_id, None)]}, self.account.id, None)['k']
+        self.assertEqual([[words for words, _url in line] for line in seat], [
+            ['Recording', '"The game"'],
+            ['Watched by', f'IPTV player 10.0.0.5 ({USER})', 'on the same connection'],
+            ['Watched by', f'IPTV player 10.0.0.6 ({USER})', 'on the same connection']])
+
+    def test_a_recording_that_sent_its_viewers_away_says_so(self):
+        ch = self._channel()
+        rec, _state, _proc, _path = self._recording(ch)
+        self.readers.join(rec.id, 'x', 1)
+        self.readers.recorder_stalled(rec.id, 1)
+        self.readers.verdict(rec.id, 'x')
+        self.readers.leave(rec.id, 'x')
+        self.readers.join(rec.id, 'x', 2)
+        self.readers.recorder_stalled(rec.id, 2)
+        html = self.client.get(f'/recordings/{rec.id}').get_data(as_text=True)
+        self.assertIn('Not open to watch</span>', html)
+        rec.status = 'COMPLETED'
+        db.session.commit()
+        self.assertNotIn('Not open to watch', self.client.get(f'/recordings/{rec.id}').get_data(as_text=True))
+
+    def test_the_dialog_is_told_the_play_is_from_a_recording(self):
+        copy = self._channel('Copy')
+        ch = self._channel()
+        group = make_group('Feeds', members=[ch, copy])
+        db.session.commit()
+        self._recording(ch)
+        self._play(feed.feed_id_for_group(group.id))
+        body = self.client.get(f'/api/iptv-output/plays/{self._session().id}/move-options').get_json()
+        self.assertIs(body['recording'], True, body)
+        note = feed._along_note(ch.id, self._session(), 'the TV', feed.ride_of(self._session()) is not None)
+        self.assertTrue(note.endswith('along with the TV, who was watching from the same recording.'), note)
+
+    def test_a_finished_play_says_how_much_of_it_came_from_a_recording(self):
+        from app import output_feed_view
+        from app.database import OutputFeedPlayStretch
+
+        def said(*legs):
+            return output_feed_view.ridden_text(None, [
+                OutputFeedPlayStretch(seconds=n, rode_recording_id=rid) for n, rid in legs])
+        self.assertEqual(said((900, None)), '')
+        self.assertEqual(said(), '')
+        self.assertEqual(said((2640, 7)), ' from a recording, no connection of its own')
+        self.assertEqual(said((4, None), (2640, 7)), ' from a recording, no connection of its own')
+        self.assertEqual(said((7200, None), (2400, 7)), ', 40m of it from a recording')
+        self.assertEqual(said((7200, None), (3, 7)), '')
+
     def test_a_paused_recording_is_not_joined_by_a_new_tune_in(self):
         ch = self._channel()
         rec, state, proc, path = self._recording(ch)
@@ -5411,6 +5516,35 @@ class RideRecordingTests(_Riding):
         self.assertFalse(conn.live)
         self.assertEqual(self.readers.readers(rec.id), [])
         self.assertIsNone(state.process.poll())
+
+    def test_a_merged_channels_viewer_follows_the_recording_to_its_next_channel(self):
+        """The recorder names its next segment before it starts the ffmpeg. A viewer that moved
+        on in between found the next channel's one connection taken by the recording and
+        nothing to read, and ended with "Nothing left to play"."""
+        ch = self._channel()
+        elsewhere = make_account('Other', max_connections=1)
+        other = self._channel('Elsewhere', clip='b.ts', account=elsewhere)
+        group = make_group('Feeds', members=[ch, other])
+        db.session.commit()
+        rec, state, _proc, _path = self._recording(ch)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        play = self._session()
+        self.assertEqual(play.channel_id, ch.id)
+        self.assertTrue(connlim.try_acquire(elsewhere.id, 'recording', rec.id))
+        self.addCleanup(connlim.release, elsewhere.id, 'recording', rec.id)
+        rec.channel_id = other.id
+        db.session.commit()
+        dead = state.process
+        proc, _path = self._next_segment(rec, state, ch, 2, channel=other)
+        state.process = dead
+        time.sleep(1.5)
+        self.assertTrue(play.live, play.to_dict())
+        state.process = proc
+        self.assertTrue(_wait(lambda: play.channel_id == other.id or not play.live, 10))
+        self.assertTrue(play.live, play.to_dict())
+        self.assertTrue(_wait(lambda: self.readers.readers(rec.id), 5))
+        self.assertEqual(feed.ride_of(play)['id'], rec.id)
 
     def test_the_first_stall_drops_the_reader_and_the_second_ends_every_rider(self):
         ch = self._channel()
@@ -5834,6 +5968,19 @@ class HandOverTests(_Riding):
         self._read(resp, 1)
         return resp, max(feed.live_sessions(), key=lambda s: s.started_mono)
 
+    def _pages_name_the_recording(self, play, rec_id, waiting):
+        """From the moment the recording has the connection, the pages say the play is the
+        recording's and uses none, whether or not the file is being read yet."""
+        db.session.remove()
+        for path, card in (('/iptv-output', 'of-watching'), ('/iptv-output?tab=activity', 'of-watching-all'),
+                           ('/', 'h-watching')):
+            text = self.client.get(path).get_data(as_text=True).split(f'id="{card}"')[1].split('</section>')[0]
+            self.assertIn('on 0 connections<', text, path)
+            self.assertIn(f'href="/recordings/{rec_id}"', text, path)
+            self.assertIn('data-recording="The game"', text, path)
+            self.assertNotIn(f'href="/accounts/{self.account.id}"', text, path)
+            self.assertEqual('as soon as that has started' in text, waiting, path)
+
     def test_the_recording_takes_the_seat_and_the_play_carries_on_from_its_file(self):
         ch = self._channel()
         resp, play = self._watching(ch)
@@ -5841,7 +5988,7 @@ class HandOverTests(_Riding):
         own = conn.proc
         self.assertEqual(self._viewer_seats(self.account), [('viewer', conn.id)])
         rec = self._takes_the_seat(ch)
-        rec_id, rec_name = rec.id, rec.name
+        rec_id, rec_name, ch_id = rec.id, rec.name, ch.id
         # The moment the acquire returns: the seat is the recording's, the provider connection
         # is closed, and the play is neither ended nor moved.
         self.assertEqual(connlim._holders.get(self.account.id), [('recording', rec_id)])
@@ -5849,9 +5996,18 @@ class HandOverTests(_Riding):
         self.assertTrue(play.live and conn.live)
         self.assertIs(receiver(play), conn)
         self.assertIsNone(conn.ride)
+        self.assertTrue(feed.uses_no_seat(play), 'it is on no provider connection from here on')
+        self.assertEqual(feed.ride_of(play), {'id': rec_id, 'name': '', 'waiting': True})
+        self._pages_name_the_recording(play, rec_id, waiting=True)
+        rec, ch = db.session.get(type(rec), rec_id), db.session.get(type(ch), ch_id)
+        signature = self.client.get('/api/nav-status').get_json()['feed_signature']
         state, proc, path = self._captures(rec, ch)
         self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertNotEqual(self.client.get('/api/nav-status').get_json()['feed_signature'], signature,
+                            'Home would go on showing the account: the channel did not change')
         self.assertEqual(conn.ride.recording_id, rec_id)
+        self._pages_name_the_recording(play, rec_id, waiting=False)
+        ch = db.session.get(type(ch), ch_id)
         sent = play.bytes_sent
         self.assertTrue(self._read(resp, 3), 'the same response carries on')
         self.assertTrue(_wait(lambda: play.bytes_sent > sent, 5))

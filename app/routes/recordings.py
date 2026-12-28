@@ -1755,7 +1755,7 @@ def recording_detail(recording_id):
     page = render_template(
         'recording_detail.html', rec=rec, is_active=is_active,
         made_by_rule=made_by_rule,
-        page_acts=page_acts, tab=tab,
+        page_acts=page_acts, tab=tab, watch_chip=recording_page.watching_chip(rec),
         window_line=recording_page.window_line(rec, now, get_display_tz(), is_24h()),
         paused_at=(recording_page.paused_at_seconds(rec)
                    if rec.status == REC_STATUS_PAUSED else None),

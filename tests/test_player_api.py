@@ -373,6 +373,18 @@ class FactsTests(PlayerCase):
         connection_limits.release(self.account.id, 'viewer', 'someone')
         self.assertTrue(self.api('/facts').get_json()['channels'][fid]['free'])
 
+    def test_a_channel_already_being_watched_or_recorded_is_free(self):
+        """Its account's one connection is taken, by the very play or recording a tune-in would
+        join: seen on a TV as "Not free" beside a channel that then played at once."""
+        self.assertTrue(connection_limits.try_acquire(self.account.id, 'viewer', 'someone'))
+        self.addCleanup(connection_limits.release, self.account.id, 'viewer', 'someone')
+        self.assertFalse(self.facts()['free'])
+        with mock.patch.object(feed, 'receiving', side_effect=lambda ids: frozenset(ids) & {self.alpha.id}) as asked:
+            self.assertTrue(self.facts()['free'])
+            self.assertIn(self.member.id, asked.call_args[0][0], 'a merged channel is asked about too')
+        with mock.patch.object(feed, 'receiving', side_effect=lambda ids: frozenset(ids) & {self.member.id}):
+            self.assertFalse(self.facts()['free'], 'another channel being watched frees nothing')
+
     def test_what_is_recorded_is_told_at_the_programs_own_times(self):
         start = datetime.utcnow().replace(microsecond=0) + timedelta(hours=2)
         stop = start + timedelta(hours=1)
@@ -707,7 +719,7 @@ class MoveTests(PlayerCase):
             page_move = self.client.post(f'/api/iptv-output/plays/{s.id}/move', json={'keep': 'play'}).get_json()
         self.assertEqual([c.args[0] for c in options.call_args_list], [s, s])
         self.assertEqual(tv_options, {'streams': []})
-        self.assertEqual(page_options, {'success': True, 'streams': [], 'others': []})
+        self.assertEqual(page_options, {'success': True, 'streams': [], 'others': [], 'recording': False})
         self.assertEqual([c.args[2] for c in move.call_args_list], ['the TV "Living room"', 'Watching now'])
         self.assertEqual([c.args[3] for c in move.call_args_list],
                          [channel_avoids.SOURCE_TV, channel_avoids.SOURCE_MOVE])

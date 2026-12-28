@@ -698,8 +698,10 @@ Three ways the stream can reach the IPTV player, chosen by **How the IPTV player
 
 - **Proxy** (the default): ChannelBin plays the channel through itself. It holds a provider
   connection for the IPTV player, buffers a few seconds behind live so a dropout or a failover plays
-  through, and can say why a play stopped. A recording always wins: an IPTV player holding the connection a
-  recording needs moves to another channel of its merged channel or game that has a connection free, and
+  through, and can say why a play stopped. Everyone on the same channel shares one connection, and a
+  channel that is being recorded is watched from the recording, with no connection of its own. A
+  recording always wins: when one needs the connection an IPTV player holds, the player carries on from
+  the recording if that is the channel it is watching, and otherwise moves to another channel of its merged channel or game that has a connection free, and
   when there is none it is cut and the Alerts page names the recording that took it.
 - **Redirect**: the IPTV player is sent straight to the provider's stream for the channel chosen at that
   moment. No failover mid-stream, the provider's credentials reach the IPTV player, and ChannelBin never

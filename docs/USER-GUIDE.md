@@ -403,7 +403,8 @@ another channel showing the same thing. This works for a merged channel or a spo
 single channel has no other one to switch to. When other people are watching on the same connection,
 **Move the others too** is on, and each of them who has another channel moves as well; turn it off to
 move only the play you picked. Moving from a TV on your own login always takes them along, and a
-guest's TV moves only itself. For a game it starts on **This game**, so flipping back does not land you on the same bad
+guest's TV moves only itself. If the channel is being recorded, the recording stays on it: only the
+people watching move. For a game it starts on **This game**, so flipping back does not land you on the same bad
 channel; otherwise it starts on **Just this play**, which keeps nothing. Every choice is still
 there to pick.
 
@@ -703,7 +704,9 @@ is the same channel to the player. In **Choose channels**, a category built on a
 choice, so a login that has it also gets the channels that join later.
 
 A recording always wins. In the default **Proxy** mode ChannelBin holds the provider connection
-for the IPTV player, and when a recording needs it a merged channel or sports channel moves to another of its
+for the IPTV player. When a recording of the channel being watched needs that connection, the picture
+carries on after a short break: ChannelBin gives the player what it is recording. When a recording of
+something else needs it, a merged channel or sports channel moves to another of its
 channels that has a connection free. With nowhere to go, or on any other channel, the player is cut and
 the Alerts page names the recording that took it; the player tunes in again on its own once a
 connection is free. **Redirect** mode sends
@@ -716,7 +719,14 @@ Change in the login's row. That is off for a new login, since it hands that play
 login; every other login plays through ChannelBin in every mode. The page's **Watching now** card shows who is playing what, with a way to
 stop a play. People on the same channel share one connection to your IPTV provider, so they are one
 entry there, with a line for each of them; the time counts once for the account and in full for each
-person. **Recent plays** keeps 30 days of plays that ended or were refused, each with
+person. A channel that is being recorded is watched from the recording, which uses no connection of its
+own, so you can watch what is recording on an account that allows one. Such a play has the badge
+**A recording**, which opens the recording, and the recording's own page says how many are watching.
+Nothing a viewer does can slow or stop the recording: a player that pauses, stops or moves to another
+channel leaves it as it was, and if the recording's stream stalls twice in ten minutes while people watch
+it, they are taken off so it can carry on. When the recording ends, the player goes on with a connection
+of its own when one is free. A radio channel watched this way arrives in lumps several seconds apart, so
+an IPTV player with a small buffer may pause on one. **Recent plays** keeps 30 days of plays that ended or were refused, each with
 its reason.
 
 To see what a player would get without opening one, press **Preview** on a channel's row on a
@@ -724,7 +734,7 @@ category's page, on a sports channel on a league's **Teams on the output** tab, 
 page. It plays the IPTV output's own stream right in the page, waiting screen and Up next picture
 included, and moves over by itself when the game comes on or the play switches channel. A preview is
 a real play: it is listed in Watching now as "ChannelBin preview", it counts toward "IPTV players at
-once", and a recording takes its connection like any other. A merged channel's Preview works before it
+once", and a recording takes its connection like any other's. A merged channel's Preview works before it
 is in the TV Guide.
 
 Home's **Watching now** card shows the same plays at a glance. The setup steps and the three modes in more detail are in the

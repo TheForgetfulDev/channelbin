@@ -133,6 +133,14 @@ class PlayMoveScriptTests(unittest.TestCase):
         self.assertIn('10.0.0.7 keeps watching', self.obs['stopTwice'], 'two players at one address')
         self.assertIn('its connection is free again', self.obs['stopAlone'])
 
+    def test_a_play_from_a_recording_is_told_the_recording_carries_on(self):
+        self.assertIn('The recording it is watching carries on.', self.obs['stopRecording'])
+        self.assertNotIn('connection', self.obs['stopRecording'])
+        shown = self.obs['recording']['shown']
+        self.assertIn('watching from a recording, which stays on "Feed a"', shown['intro'])
+        self.assertIn('2 other people are watching this recording.', shown['others'])
+        self.assertNotIn('recording', self.obs['everyone']['shown']['intro'] + self.obs['everyone']['shown']['others'])
+
     def test_a_refusal_of_just_this_play_closes_saying_why_and_asks_the_page_to_redraw(self):
         refused = self.obs['refused']
         self.assertFalse(refused['stayed'], 'Just this play has nothing to keep, so it closes as before')

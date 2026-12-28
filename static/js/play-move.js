@@ -20,7 +20,7 @@ async function stopPlay(el) {
   const stops = `The IPTV player at ${d.client} stops playing ${d.name}`;
   const ok = await confirmModal({
     title: 'Stop this play?',
-    message: others.length
+    message: d.recording ? `${stops}. The recording it is watching carries on.` : others.length
       ? `${stops}. ${joinLabels(others)} ${new Set(others).size === 1 ? 'keeps' : 'keep'} watching, so the connection stays in use.`
       : `${stops} and its connection is free again.`,
     consequence: 'Nothing stops the player from tuning in again. To keep it off a channel, hide the channel.',

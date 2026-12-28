@@ -44,6 +44,9 @@
           they explain. -#}
       <span class="tip-plain{% if (rec.total_stall_count or 0) > 5 %} text-warning{% endif %}" id="bytes-cell-{{ rec.id }}" data-tip="What the capture has written so far."><span id="bytes-{{ rec.id }}">{{ ls[2] | filesize if ls else '-' }}</span></span>
       <span class="tip-plain" data-tip="Until the scheduled stop time.">ends {{ rec.stop_time | local_clock }} (<span id="remaining-{{ rec.id }}">in {{ ls[1] | duration(true) if ls else '-' }}</span>)</span>
+      {%- if rec_viewers.get(rec.id) %}
+      <span class="tip-plain" data-tip="Watching this channel on the IPTV output, from this recording.&#10;They use no connection of their own.">{{ rec_viewers[rec.id] }} watching</span>
+      {%- endif %}
     </div>
     {%- elif rec.status == REC_STATUS.CONVERTING and waiting %}
     {#- Parked: the encoder is stopped, so the line names what it is stopped FOR rather than
@@ -193,7 +196,7 @@
       two pages say the same thing about a play. data-feed-sig is what dashboard.js compares
       /api/nav-status's feed_signature against. -#}
   <section class="card band-list" id="h-watching" data-section="watching" data-feed-sig="{{ feed_sig }}">
-    {{ watching_head(watching, watching_connections) }}
+    {{ watching_head(watching, watching_connections, watching_riders) }}
     {%- for g in watching_groups %}{{ watching_row(g) }}{% endfor %}
     {%- if not watching %}
     <p class="card-note side-empty">{% if feed_mode == 'redirect' %}In redirect mode ChannelBin cannot see who is watching a channel sent straight to your provider. Those tune-ins are on IPTV Output's Activity tab.{% else %}No IPTV player is watching. One shows up here the moment it plays a channel.{% endif %}</p>
