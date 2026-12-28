@@ -918,7 +918,7 @@ class SkipCheckedTests(GameRig):
         got = self.t.app.test_client().get(f'/api/sports/events/{self.event.id}/check').get_json()
         self.assertEqual(got['skip_hours'], 24)
         # One channel to an account, so an account id says which channel a place in the order is.
-        ago = dict(zip(got['reach']['order'], got['reach']['checked_ago']))
+        ago = dict(zip((able for able, in got['reach']['order']), got['reach']['checked_ago']))
         self.assertEqual((ago[chans[0].account_id], ago[chans[2].account_id]), (None, None))
         self.assertAlmostEqual(ago[chans[1].account_id], 5 * 3600, delta=120)
 

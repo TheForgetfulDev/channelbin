@@ -53,6 +53,7 @@ class LeagueAutoCheckScriptTests(unittest.TestCase):
             'twoWorkingOfSix': 90,        # two at a time when every check fails
             'twoOnThreeAccounts': 60,     # three at a time: it needs three accounts
             'fewerThanListed': 30,        # two checks, on the first two accounts in order
+            'threeAccountsCarryAll': 30,  # one listed account, two more that carry them too
         })
 
     def test_every_channel_is_a_choice_of_its_own_with_no_all_button(self):

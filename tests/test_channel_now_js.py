@@ -123,6 +123,11 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertEqual(c['modals'], 0, 'the dialog closed')
         self.assertIn('Checking the channels now', c['pending']['message'])
 
+    def test_a_listed_channel_is_marked_while_another_accounts_copy_is_checked(self):
+        live = self.obs['live']
+        self.assertEqual(live['now'], ['Local 12'])
+        self.assertIn('Local 12 (Harbor spare)', live['status'], 'the account the check is on')
+
     def test_two_answers_mark_two_rows_and_name_the_group(self):
         m = self.obs['two']['modal']
         self.assertIn('of the merged channel Locals', m['first'])

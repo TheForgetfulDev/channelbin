@@ -555,7 +555,7 @@ def league_auto_check(league_id):
     from .. import game_check as gc
     from ..channel_tester import health_check_profile_payload
     from ..config import load_config
-    from ..database import Channel, HealthCheckProfile, SportsEvent, SportsFollow, SportsTeam
+    from ..database import HealthCheckProfile, SportsEvent, SportsFollow, SportsTeam
     from ..duplicate_streams import own_key, stream_keys
     from ..game_quality import SIDE_RECORD, Choice
     league = db.session.get(SportsLeague, league_id)
@@ -592,8 +592,7 @@ def league_auto_check(league_id):
     carried = sports_match.carrying_channels([e.id for e in events], now)
     all_ids = sorted(set().union(*carried.values())) if carried else []
     stream_of = stream_keys(all_ids)
-    accounts = (dict(db.session.query(Channel.id, Channel.account_id).filter(Channel.id.in_(all_ids)).all())
-                if all_ids else {})
+    able = gc.checking_accounts(all_ids, cfg)
     ended = check_skip.last_checked(all_ids)
     have = gac.progress(events, cfg, now)
     games = []
@@ -608,8 +607,9 @@ def league_auto_check(league_id):
             'id': e.id, 'name': sports_data.event_game_name(e), 'home': e.home_team_id or None,
             'away': e.away_team_id or None, 'started': start is not None and start <= now,
             'followed': whole or e.home_team_id in followed or e.away_team_id in followed,
-            'order': [accounts.get(cid) for cid in reps],
-            'checked_ago': [int((now - ended[cid]).total_seconds()) if cid in ended else None for cid in reps],
+            'order': [able[cid] for cid in reps if cid in able],
+            'checked_ago': [int((now - ended[cid]).total_seconds()) if cid in ended else None
+                            for cid in reps if cid in able],
             'checked': len(prog.checked), 'worked': len(prog.working)})
     profiles = HealthCheckProfile.query.order_by(HealthCheckProfile.name).all()
     plan = gc.league_plan(rule, cfg)
