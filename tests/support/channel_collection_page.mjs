@@ -11,7 +11,7 @@ import { fakeLayout } from './jsdom_layout.mjs';
 const [, , DIR, REPO] = process.argv;
 const HTML = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const URL_ = fs.readFileSync(`${DIR}/url.txt`, 'utf8').trim();
-const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'channel-table.js', 'schedule-fields.js', 'channel-collection.js']
+const JS = ['util.js', 'filter-bar.js', 'column-picker.js', 'sort-menu.js', 'channel-table.js', 'schedule-fields.js', 'check-live.js', 'channel-collection.js']
   .map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 const wait = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,14 +28,14 @@ function open(html = HTML) {
   w.scrollTo = () => {};
   w.matchMedia = () => ({ matches: false, media: '(max-width: 960px)', addEventListener() {}, removeEventListener() {} });
   const requests = [];
-  const state = { answer: {} };
+  const state = { answer: {}, status: {} };
   w.fetch = (url, opts = {}) => {
     const method = (opts.method || 'GET').toUpperCase();
     const path = String(url).replace('http://localhost:5000', '');
     const body = opts.body ? JSON.parse(opts.body) : null;
     requests.push({ method, path, body });
     return Promise.resolve({ ok: true, status: 200, statusText: 'x',
-      json: () => Promise.resolve({ success: true, ...state.answer }),
+      json: () => Promise.resolve({ success: true, ...(path === '/api/channel-tests/status' ? state.status : state.answer) }),
       text: () => Promise.resolve(html) });
   };
   w.previewFrom = (el) => { requests.push({ method: 'PREVIEW', path: `channel:${el.dataset.channel}`, body: null }); };
@@ -181,4 +181,53 @@ if (fs.existsSync(`${DIR}/on.html`)) {
   out.on_deleted = sent(k);
 }
 
-process.stdout.write(JSON.stringify(out));
+// A run of its check starts under the open page, tests on two accounts, and ends
+// (static/js/check-live.js, dev/changelog/2442). The page asks at once after Test now.
+{
+  const run = open();
+  const $ = (id) => run.d.getElementById(id);
+  const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+  // Parsing the page again takes longer than a fixed wait allows: done once no request has
+  // followed another for a few turns.
+  const quiet = async () => { for (let n = -1, calm = 0; calm < 4; await wait(30)) { calm = run.requests.length === n ? calm + 1 : 0; n = run.requests.length; } };
+  const tap = async (el) => { el.dispatchEvent(new run.w.MouseEvent('click', { bubbles: true })); await quiet(); };
+  const shown = () => [$('gd-hero'), $('gd-log-card')].map((el) => el.style.display !== 'none');
+  const job = JSON.parse($('cl-boot').textContent).check.job_id;
+  const ago = (s) => new Date(Date.now() - s * 1000).toISOString().replace('Z', '');
+  const line = (id, name, more) => ({ account_id: id, name, color: '#112233', kind: 'other', title: '', sub: '', result: '', result_cls: '', ...more });
+  const status = (seq, msg, started) => ({
+    is_running: true, current_job_id: job, current_phase: 'testing', tests: [], completed_channels: 1, total_channels: 2,
+    eta_seconds: 60, run_started_at: started, logs: [{ seq, msg, level: 'INFO', ts: ago(5), account_id: 1, account: 'One' }],
+    live: { heading: 'Testing on 1 of 2 accounts', lines: [
+      line(1, 'One', { kind: 'testing', title: 'Cinema', started_at: ago(9), live_bytes: 2048, drop_count: 0, screenshot_url: '/s/a.jpg' }),
+      line(2, 'Two', { kind: 'cannot', title: 'Not testing', sub: 'It is blocked right now' })] },
+  });
+  const seen = out.run = { idle: shown() };
+  run.state.status = { ...status(1, 'Other', ago(9)), current_job_id: job + 1 };
+  await tap(run.d.querySelector('#cl-head [data-act="check-start"]'));
+  seen.another_check = shown();
+  run.state.status = status(2, 'First run', ago(20));
+  let k = run.requests.length;
+  await tap(run.d.querySelector('#cl-head [data-act="check-start"]'));
+  seen.running = shown();
+  seen.heading = text($('gd-hero-phase'));
+  seen.done = text($('gd-hs-progress'));
+  seen.lines = Array.from(run.d.querySelectorAll('#gd-accs tr')).map((r) => text(r.querySelector('.gd-la-what')));
+  seen.log = text($('gd-test-log'));
+  // The head is read once after the press and once more because its render says no run is on.
+  seen.page_reads = run.requests.slice(k).filter((r) => r.method === 'GET' && r.path === URL_).length;
+  await tap(run.d.querySelector('#gd-accs [data-shot]'));
+  seen.picture = !!run.d.querySelector('.lightbox img, #lightbox img, [class*="lightbox"] img');
+  k = run.requests.length;
+  await tap(run.d.querySelector('#gd-hero [data-act="stop"]'));
+  seen.stopped = run.requests.slice(k).filter((r) => r.method !== 'GET').map((r) => r.path);
+  run.state.status = { is_running: false };
+  await tap(run.d.querySelector('#cl-head [data-act="check-start"]'));
+  seen.ended = shown();
+  run.state.status = status(3, 'Second run', ago(1));
+  await tap(run.d.querySelector('#cl-head [data-act="check-start"]'));
+  seen.second_log = text($('gd-test-log'));
+  seen.errors = run.errors;
+}
+
+process.stdout.write(JSON.stringify(out), () => process.exit(0));
