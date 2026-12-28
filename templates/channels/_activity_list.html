@@ -104,6 +104,7 @@
         <span>IPTV output play</span>
         {{ aop.play_account(p.leg.account) }}{{ aop.login_host(p.leg.login, p.leg.host) }}
         <span>{% if p.redirect %}sent straight to the provider, so ChannelBin cannot see when it stopped{% else %}{{ 'playing now, for ' if p.leg.live else 'for ' }}{{ p.leg.for }}{% endif %}</span>
+        {% if p.leg.rode %}<span>from a recording of it, with no connection of its own</span>{% endif %}
         <span>{{ p.client }}{% if p.feed_login %} · {{ p.feed_login }}{% endif %}</span>
         {% if p.moves_text %}<span>{{ p.moves_text }}</span>{% endif %}
         {% if p.leg.program %}<span>On: {{ p.leg.program }}{% if p.leg.program_times %} ({{ p.leg.program_times }}){% endif %}</span>{% endif %}

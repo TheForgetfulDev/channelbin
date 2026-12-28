@@ -114,7 +114,7 @@ A program is `start`, `stop`, `title`, `sub_title`, `description`, `category`, `
 - `check` is the last health check that finished: `pass`, `warn` or `fail`. `null` when there was none.
 - `format`, `bitrate_kbps` and `audio` were measured by the last check that passed. Any of them may be `""` or `null`.
 - `copies` is how many channels a merged channel can play, or how many accounts can play any other. `0` when no account lists it.
-- `free` is whether an account the channel can play from has a connection free this moment. The rest of the answer can be up to a minute old.
+- `free` is whether the channel can play this moment: an account it can play from has a connection free, or the channel is already being watched or recorded, so a play of it needs none. The rest of the answer can be up to a minute old.
 - `accounts`, `recordings` and a check's `why` are there only when `whole` is `true`: the login is told whole reasons, and the TV is at home. A recording's `state` is `scheduled`, `recording`, `recorded` or `failed`.
 - A merged channel's facts are those of the channel a play of it would start on. A sports, Up next or picture-in-picture channel has none and is left out, and so is a merged channel with nothing to play.
 

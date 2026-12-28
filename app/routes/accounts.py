@@ -523,8 +523,8 @@ def holder_views(held_by: dict, account_id, names) -> dict:
     """{key: [what holds each seat]} for the Logins card (dev/changelog/2020): `held_by` is
     {key: [(holder kind, holder id, account it came through or None)]}, from
     connection_limits.pool_holders() or account_holders(). Each holder is a list of parts,
-    (words, link or ''), and a shared connection several (who is on it, one a line): a recording links to its page, a health test and a live preview to
-    the channel, an IPTV player to Watching now and the channel it plays, a holder that came
+    (words, link or ''), and a shared connection several (who is on it, one a line): a recording links to its page and
+    names who is watching from it on a line each, a health test and a live preview link to the channel, an IPTV player to Watching now and the channel it plays, a holder that came
     through another account sharing the login names that account (`names`, {id: name}, None
     when no other account can hold one). A holder no longer known (it ended between the two
     reads) keeps its kind's words. One query for the recordings and one for the channels,
@@ -542,6 +542,7 @@ def holder_views(held_by: dict, account_id, names) -> dict:
     channel_names = (dict(db.session.query(Channel.id, Channel.name)
                           .filter(Channel.id.in_(test_ids)).all()) if test_ids else {})
     plays = output_feed.seat_sessions({hid for kind, hid, _o in every if kind == 'viewer'})
+    viewers = output_feed.recording_viewers() if rec_ids else {}
     previews = {hid: preview.get_session(hid) for kind, hid, _o in every if kind == 'preview'}
 
     def channel(cid, name):
@@ -583,6 +584,10 @@ def holder_views(held_by: dict, account_id, names) -> dict:
         out = view(kind, hid, owner)
         if names is not None and owner not in (None, account_id):
             out[0].append((f'on account {names.get(owner, f"account {owner}")}', ''))
+        if kind == 'recording':
+            # Read from the recording's file, so they are on its connection and take no seat.
+            out += [[('Watched by', ''), (f'IPTV player {output_feed.viewer_words(p)}', url_for('iptv_output.page')),
+                     ('on the same connection', '')] for p in viewers.get(hid, ())]
         return out
 
     return {key: [line for kind, hid, owner in held for line in lines(kind, hid, owner)]

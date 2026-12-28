@@ -4,14 +4,17 @@ dev/docs/design/standard.md 4.1).
 One list per state, read by the header, the upright phone's bar and the header again on a phone
 held sideways, so the three can never offer different things (two lists that disagreed in three
 places, dev/changelog/2084). A key names an action; the
-template draws it (`act_btn` / `act_item` in the page). Pure: it reads columns already loaded
-and the facts the route has already worked out, never the disk.
+template draws it (`act_btn` / `act_item` in the page). Those lists are pure: they
+read columns already loaded and the facts the route has already worked out, never the disk.
+watching_chip() reads who is watching from the relay's memory.
 """
+from . import capture_readers, output_feed
 from .database import (
     REC_STATUS_ABORTED, REC_STATUS_ANALYZING, REC_STATUS_COMPLETED, REC_STATUS_CONCATENATING,
     REC_STATUS_CONVERTING, REC_STATUS_FAILED, REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED,
     REC_STATUS_RETRYING, REC_STATUS_SCHEDULED, RECORDING_PAUSED,
 )
+from .fmt_utils import fmt_duration
 
 # The separator between a menu's groups; the destructive action sits after the last one.
 SEP = '-'
@@ -95,6 +98,32 @@ def _acts(main, side, menu) -> dict:
         'bar': buttons[:PHONE_BAR_BUTTONS],
         'bar_menu': buttons[PHONE_BAR_BUTTONS:] + ([SEP] if buttons[PHONE_BAR_BUTTONS:] else []) + list(menu),
     }
+
+
+#: Why the part being written takes no more viewers (capture_readers' second stall).
+CLOSED_TIP = ('This recording\'s stream stalled twice while it was being watched, so nobody can watch the '
+              'part being written until it has finished. The recording itself carries on.')
+
+
+def watching_chip(rec):
+    """The header's chip saying who is watching from this recording, {'text', 'tip', 'closed'}, or
+    None. It counts the IPTV output's plays, which its link (Watching now) lists; `closed` is a
+    recording that sent its viewers away and takes none until it ends. From memory."""
+    if rec.status not in (REC_STATUS_IN_PROGRESS, REC_STATUS_PAUSED, REC_STATUS_RETRYING):
+        return None
+    plays = output_feed.recording_viewers().get(rec.id, [])
+    if plays:
+        names = [f'{output_feed.viewer_words(p)}, for {fmt_duration(p.to_dict()["elapsed_seconds"])}'
+                 for p in plays]
+        return {'text': f'{len(plays)} watching', 'closed': False,
+                'tip': '\n'.join(['Watching this channel now:', *names,
+                                  f'{"It is" if len(plays) == 1 else "They are"} read from this recording and '
+                                  f'{"uses" if len(plays) == 1 else "use"} no connection of '
+                                  f'{"its" if len(plays) == 1 else "their"} own. Nothing done there can slow '
+                                  'or stop it.'])}
+    if capture_readers.closed(rec.id):
+        return {'text': 'Not open to watch', 'tip': CLOSED_TIP, 'closed': True}
+    return None
 
 
 def paused_at_seconds(rec):

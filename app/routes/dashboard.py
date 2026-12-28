@@ -95,6 +95,7 @@ def recording_signature() -> str:
     the page on every poll. updated_at is left out for the same reason - capture and conversion
     rewrite it constantly. A scan of a small table on every nav poll: ~0.04 ms on the live
     database."""
+    from .. import output_feed
     rows = (db.session.query(
                 Recording.id, Recording.status, Recording.name, Recording.channel_id,
                 Recording.start_time, Recording.stop_time,
@@ -103,16 +104,21 @@ def recording_signature() -> str:
             .filter(Recording.status.in_(DASHBOARD_REC_STATUSES))
             .order_by(Recording.id).all())
     total = db.session.query(func.count(Recording.id)).scalar() or 0
-    digest = hashlib.blake2s(repr([tuple(r) for r in rows]).encode(), digest_size=8).hexdigest()
+    # How many are watching from each one, which its row on Home says; from memory.
+    viewers = sorted((rid, len(plays)) for rid, plays in output_feed.recording_viewers().items())
+    digest = hashlib.blake2s(repr(([tuple(r) for r in rows], viewers)).encode(), digest_size=8).hexdigest()
     return f'{total}|{len(rows)}|{digest}'
 
 
 def feed_signature(sessions, mode: str) -> str:
     """A short string that changes whenever Watching now's rows change: a play starts, ends,
-    or changes state, channel or how often it moved. Read from memory, no database.
+    or changes state, channel, how often it moved, or whether it is read from a recording (a
+    hand-over keeps the channel). Read from memory, no database.
     /api/nav-status carries it and Home renders the one its rows were read at; the minute tick
     keeps each play's elapsed time current."""
-    key = (mode, sorted((s.id, s.state, s.channel_id, len(s.failovers)) for s in sessions))
+    from .. import output_feed
+    key = (mode, sorted((s.id, s.state, s.channel_id, len(s.failovers),
+                         repr(output_feed.ride_of(s))) for s in sessions))
     return hashlib.blake2s(repr(key).encode(), digest_size=8).hexdigest()
 
 
@@ -684,6 +690,7 @@ def dashboard():
         live_stats=_live_row_stats(live, now),
         postcapture_cells=_postcapture_row_cells(finishing),
         rec_where=rec_where,
+        rec_viewers={rid: len(plays) for rid, plays in output_feed.recording_viewers().items()},
         # Per row rather than through the rec_status_label filter, because the parked
         # derivation needs a second column off the row. Built from the rows already
         # loaded - a dict build, no query (tests/test_scaling_pages.py::test_dashboard_page).

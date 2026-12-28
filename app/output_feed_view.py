@@ -25,7 +25,7 @@ from . import db
 from .channel_avoids import SET_KEEP_OPTIONS
 from .config import MASK_SENTINEL, PROXY_FIX_ARGS, changed_from_default, public_url
 from .health_bands import failing_threshold
-from .database import (GUEST_MOVE_CHOOSE, GUEST_MOVE_OFF, GUEST_MOVE_SET, FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account,
+from .database import (GUEST_MOVE_CHOOSE, GUEST_MOVE_OFF, GUEST_MOVE_SET, FEED_PICTURE_BACK, FEED_PICTURE_CARD, FEED_PICTURE_STOPPED, FEED_PLAY_ENDED, FEED_PLAY_PICTURE, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, Account, Recording,
                        EPGEntry, OutputFeedLogin, OutputFeedPlay, OutputFeedPlayStretch, PipChannel, UserPref)
 from .auth import lockout_words, steps_words
 from .fmt_utils import counted, fmt_bytes, fmt_duration, initials, join_labels, length_words
@@ -653,6 +653,8 @@ def _stretch_view(leg, accounts: dict, tz, h24, live: bool = False) -> dict:
             'at': format_local(leg.started_at, 'clock', tz=tz, h24=h24) if leg.started_at else '',
             'for': fmt_duration(leg.seconds or 0),
             'left': '' if live else output_feed.stretch_left_text(leg.left_reason),
+            # Read from a recording's file, so it used no connection of the account it names.
+            'rode': getattr(leg, 'rode_recording_id', None) is not None,
             'live': live, 'program': leg.program or '',
             'program_times': _program_times(leg.program_start, leg.program_stop, tz, h24),
             'skipped': [{'name': x.get('name') or '', 'why': x.get('why') or ''} for x in (skipped or [])]}
@@ -686,6 +688,7 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
         row = by_feed.get(s.feed_id)
         d = s.to_dict()
         legs = output_feed.stretches_now(s)
+        ride = output_feed.ride_of(s)
         playing = s.state in (output_feed.STATE_STARTING, output_feed.STATE_STREAMING)
         # The stretch open now, when the play is on a channel: its login and host.
         current = legs[-1] if legs and playing and legs[-1].channel_id == s.channel_id else None
@@ -698,7 +701,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                 'channel_id': s.channel_id, 'channel_name': s.channel_name,
                 'channel_url': (url_for('channels.channel_detail', channel_id=s.channel_id)
                                 if s.channel_id is not None else ''),
-                'account': accounts.get(s.account_id),
+                # A play read from a recording is on no account's connection: the recording is
+                # named in its place (DESIGN-shared-connection.md 12).
+                'account': accounts.get(s.account_id) if ride is None else None,
+                'ride': _ride_view(ride) if ride is not None else None,
                 'starting': s.state == output_feed.STATE_STARTING,
                 'waiting': s.state == output_feed.STATE_WAITING,
                 'showing': s.state == output_feed.STATE_SHOWING,
@@ -724,10 +730,10 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
                     and row.row.id == s.channel_id),
                 # The provider connection it is on, which several plays may share, and whether it
                 # takes one of its own while it is on none yet (connection_groups()).
-                'conn': output_feed.connection_of(s),
+                'conn': output_feed.connection_of(s), 'no_seat': output_feed.uses_no_seat(s),
                 'opening': playing and s.channel_id is not None and s.combined is None,
-                'provider_login': current.login_name if current is not None else '',
-                'host': current.host if current is not None else '',
+                'provider_login': current.login_name if current is not None and ride is None else '',
+                'host': current.host if current is not None and ride is None else '',
                 'chain': [_stretch_view(leg, accounts, tz, h24, live=leg is legs[-1] and current is not None)
                           for leg in legs]}
         own = programs.get(stream_of.get(s.channel_id)) if playing and s.channel_id is not None else None
@@ -772,6 +778,17 @@ def _watching(sessions, by_feed: dict, accounts: dict, sports: dict, now, tz, h2
     return out
 
 
+def _ride_view(ride: dict) -> dict:
+    """The badge of a play read from a recording (output_feed.ride_of()). One whose hand-over is
+    still waiting for the file has no name in memory yet, so that one is read."""
+    name = ride['name']
+    if not name:
+        rec = db.session.get(Recording, ride['id'])
+        name = (rec.program_title or rec.name) if rec is not None else 'a recording'
+    return {'name': name, 'waiting': ride['waiting'],
+            'url': url_for('recordings.recording_detail', recording_id=ride['id'])}
+
+
 def connection_groups(plays: list) -> list:
     """Watching now as it is drawn (design/standard.md 4.9): _watching()'s plays gathered by the
     provider connection they are on, in the order each one's first play started. A group is
@@ -801,6 +818,7 @@ def connection_groups(plays: list) -> list:
                                if first['channel_id'] is not None else ''),
                   'initials': initials(first['channel_name'])},
             program=listed['program'], program_times=listed['program_times'], account=first['account'],
+            ride=first['ride'],
             provider_login=reached['provider_login'], host=reached['host'])
     return groups
 
@@ -808,14 +826,15 @@ def connection_groups(plays: list) -> list:
 def watching_card(plays: list) -> dict:
     """What a Watching now card draws of `plays` (_watching()), on Home and on the IPTV Output page."""
     return {'watching': plays, 'watching_groups': connection_groups(plays),
-            'watching_connections': connections_used(plays)}
+            'watching_connections': connections_used(plays),
+            'watching_riders': sum(1 for p in plays if p['ride'])}
 
 
 def connections_used(plays: list) -> int:
     """How many provider connections `plays` (_watching()) use between them: one for each shared
     connection, one for a play still opening its own, and one for each picture of a
-    picture-in-picture channel. From memory."""
-    return (len({p['conn'] for p in plays if p['conn']})
+    picture-in-picture channel. None for plays read from a recording. From memory."""
+    return (len({p['conn'] for p in plays if p['conn'] and not p['no_seat']})
             + sum(1 for p in plays if p['opening'] and not p['conn'])
             + (len(pip_engine.picture_accounts()) if plays else 0))
 
@@ -911,6 +930,17 @@ def shared_text(play) -> str:
     if all(play.seconds - seconds <= output_feed.SHARED_MIN_SECONDS for _name, seconds in named):
         return f', all of it shared with {join_labels([name for name, _seconds in shown] + more)}'
     return f', shared with {join_labels([f"{name} for {fmt_duration(seconds)}" for name, seconds in shown] + more)}'
+
+
+def ridden_text(play, legs) -> str:
+    """How much of a finished play was read from a recording, for "Played X for 44m", or ''. Its
+    stretches say so. Seconds of one or the other at a hand-over are not worth a word."""
+    ridden = sum(leg.seconds or 0 for leg in legs if leg.rode_recording_id is not None)
+    own = sum(leg.seconds or 0 for leg in legs if leg.rode_recording_id is None)
+    if own <= output_feed.SHARED_MIN_SECONDS and ridden >= own and any(
+            leg.rode_recording_id is not None for leg in legs):
+        return ' from a recording, no connection of its own'
+    return f', {fmt_duration(ridden)} of it from a recording' if ridden > output_feed.SHARED_MIN_SECONDS else ''
 
 
 def linked_text(text: str, channels: list) -> list:
@@ -1010,7 +1040,8 @@ def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dic
             line['chain'] = [_stretch_view(leg, accounts, tz, h24) for leg in legs.get(play.id, ())]
             # What was on when the player tuned in: the first stretch's listing.
             line['program'] = line['chain'][0]['program'] if line['chain'] else ''
-            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}{shared_text(play)}')
+            ridden = ridden_text(play, legs.get(play.id, ()))
+            line['played'] = played(play, 'Played', f' for {fmt_duration(play.seconds)}{ridden}{shared_text(play)}')
             line['moves_text'] = (f'moved to another channel {_times(play.moves)}' if play.moves else '')
         elif play.kind == FEED_PLAY_REFUSED:
             line['badge'] = ('b-warn', 'Refused')
@@ -1221,9 +1252,12 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
             if account_id in included:
                 included[account_id] += 1
     streams, on_conn = Counter(), {}
-    # Beside the players, the connections they use between them: several may share one.
+    # Beside the players, the connections they use between them: several may share one, and one
+    # reading a recording uses none.
     for s in sessions:
         streams[s.account_id] += 1
+        if output_feed.uses_no_seat(s):
+            continue
         on_conn.setdefault(s.account_id, set()).add(output_feed.connection_of(s) or s.id)
     # A picture-in-picture play names no account itself: its two pictures each hold a
     # connection, shared by every play of the row (DESIGN-pip-channels.md 8.1).

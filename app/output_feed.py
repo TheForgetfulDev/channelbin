@@ -283,7 +283,7 @@ REASON_TEXT = {
     REASON_HANDED_TO_RECORDING: 'Carried on from a recording of this channel, and gave up its own connection.',
     REASON_MOVED_BY_HAND: 'Moved to another channel by hand, from Watching now.',
     REASON_MOVED_BY_TV: 'Moved to another channel by hand, from the TV.',
-    REASON_MOVED_ALONG: 'Moved to another channel by hand, with everyone on its connection.',
+    REASON_MOVED_ALONG: 'Moved to another channel by hand, along with everyone watching it.',
     REASON_NO_MEMBER: 'Nothing left to play - every channel in the merged channel failed or is unavailable.',
     REASON_SHUTDOWN: 'Cut - the app is restarting.',
     REASON_DISABLED: 'Cut - the IPTV output was turned off.',
@@ -6225,7 +6225,7 @@ def _next_segment(conn: RelaySession, ride: _Ride, state, segment_number: int, n
     from the new one, its timestamps carried on. True when that is settled, either way: the
     reader is on the new segment, or the connection ended because the recording is on another
     channel now or takes no readers. False to ask again at the next turn (the new file is not
-    there yet), with the plays waiting meanwhile."""
+    there yet, on this channel or the one it moved to), with the plays waiting meanwhile."""
     from sqlalchemy.exc import SQLAlchemyError
     from . import db
     from .database import RecordingSegment
@@ -6237,6 +6237,12 @@ def _next_segment(conn: RelaySession, ride: _Ride, state, segment_number: int, n
             row = (db.session.query(RecordingSegment.file_path, RecordingSegment.channel_id)
                    .filter(RecordingSegment.recording_id == ride.recording_id,
                            RecordingSegment.segment_number == segment_number).first())
+            # On another channel now: its plays may want to follow it there, and can only once
+            # that file is being written. The recorder moves its segment on before it starts
+            # the ffmpeg, and a play that walks in between finds the new channel's connection
+            # taken by the recording and nothing to read.
+            capture = (_capturing([row.channel_id]).get(row.channel_id)
+                       if row is not None and row.channel_id != conn.channel_id else None)
     except SQLAlchemyError as exc:
         log.warning('Viewer %s: could not read segment %d of recording %d to read on from it; '
                     'asked again in a moment: %s', conn.id, segment_number, ride.recording_id, exc)
@@ -6245,6 +6251,8 @@ def _next_segment(conn: RelaySession, ride: _Ride, state, segment_number: int, n
         return False
     path, channel_id = row
     if channel_id != conn.channel_id:
+        if capture is None or not os.path.exists(capture.path):
+            return False        # asked again next turn, for the stall timeout at most
         _ride_lost(conn, REASON_RECORDING_LEFT,
                    f'The recording "{ride.name}" moved to another channel.')
         return True
@@ -10259,6 +10267,43 @@ def connection_of(session: 'RelaySession') -> str:
         return conn.id if conn is not None else ''
 
 
+def ride_of(session: 'RelaySession') -> Optional[dict]:
+    """The recording whose file a play is read from, {'id', 'name', 'waiting'}, or None for a
+    play on a provider connection or on none. `waiting` is a play whose connection a recording
+    took and whose file is not being read yet: `name` is '' then, since a hand-over knows only
+    the recording's id. From memory."""
+    with _lock:
+        conn = session.conn or session._joining
+        if conn is None:
+            return None
+        if conn.ride is not None:
+            return {'id': conn.ride.recording_id, 'name': conn.ride.name, 'waiting': False}
+        if conn._handing is not None:
+            return {'id': conn._handing.recording_id, 'name': '', 'waiting': True}
+        return None
+
+
+def uses_no_seat(session: 'RelaySession') -> bool:
+    """Whether the shared connection a play is on holds no provider connection: it reads a
+    recording's file, or gave its own up to a recording and waits for that file. False for a play
+    on none. From memory."""
+    return ride_of(session) is not None
+
+
+def recording_viewers() -> dict:
+    """{recording id: the live plays read from its file, who came first leading}, for the
+    recording's page, its row on Home and the account's page. Plays of the IPTV output only: the
+    website's player and a TV playing a recording are preview sessions. From memory."""
+    with _lock:
+        riding = [(c.ride.recording_id, c) for c in _connections.values() if c.live and c.ride is not None]
+    out = {}
+    for recording_id, conn in riding:
+        plays = [s for s in plays_on(conn) if s.live]
+        if plays:
+            out.setdefault(recording_id, []).extend(plays)
+    return out
+
+
 def others_on(session: 'RelaySession') -> list:
     """The other plays on `session`'s shared connection, who came first leading. From memory."""
     conn = session.conn
@@ -10337,6 +10382,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
     avoided = _copies_avoided(from_id, answer)
     along = others_on(session) if others else []
     asked_by = viewer_words(session)
+    rode = ride_of(session) is not None
     parked, taken = [], set()
     try:
         done = _move_one(session, avoided, from_id, reason, reopen, along, parked)
@@ -10345,7 +10391,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
         # its own move: nothing else would ever start it again.
         taken = {s.id for s, _added in parked}
         for viewer, _added in parked:
-            _note_once(viewer, _along_note(from_id, viewer, asked_by))
+            _note_once(viewer, _along_note(from_id, viewer, asked_by, rode))
         told = {s.id: _move_parked(s) for s, _added in parked}
     for viewer in along:
         if viewer.id in taken:
@@ -10365,7 +10411,7 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
                 continue
             done.others.append(OtherMove(viewer_words(viewer), MOVE_STAYED, viewer.channel_name, exc.message))
             continue
-        _note_once(viewer, _along_note(from_id, viewer, asked_by))
+        _note_once(viewer, _along_note(from_id, viewer, asked_by, rode))
         if not _went_away(viewer):
             done.others.append(OtherMove(viewer_words(viewer), went.outcome, went.to_name))
     return done
@@ -10376,11 +10422,13 @@ def _went_away(viewer: RelaySession) -> bool:
     return not viewer.live and viewer.reason == REASON_CLIENT_GONE
 
 
-def _along_note(from_id: int, viewer: RelaySession, asked_by: str) -> str:
-    """What Watching now and Recent plays say on a play the owner moved along with another."""
+def _along_note(from_id: int, viewer: RelaySession, asked_by: str, rode: bool) -> str:
+    """What Watching now and Recent plays say on a play the owner moved along with another.
+    `rode`: the two were watching from a recording, not on a provider connection."""
     with _lock:
         left = next((leg.channel_name for leg in reversed(viewer.stretches) if leg.channel_id == from_id), '')
-    return f'Moved off "{left}" along with {asked_by}, who was on the same connection.'
+    return f'Moved off "{left}" along with {asked_by}, who was ' \
+           f'{"watching from the same recording" if rode else "on the same connection"}.'
 
 
 def _move_one(session: RelaySession, avoided: set, expect_channel: Optional[int], reason: str,

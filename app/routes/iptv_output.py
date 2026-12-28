@@ -751,6 +751,7 @@ def move_play_options(session_id):
     body, status = play_moves.options(session)
     if status == 200:
         body['others'] = play_moves.others_along(session)
+        body['recording'] = output_feed.ride_of(session) is not None
     return _answered((body, status))
 
 

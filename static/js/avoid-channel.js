@@ -51,7 +51,7 @@ function openAvoidDialog(ctx) {
   const held = () => copiesChosen().some((cp) => cp.held);
 
   const intro = move
-    ? `Tell ChannelBin what is wrong with "${first.name}" and it switches the player at ${ctx.client} to the next best channel showing the same thing.`
+    ? `Tell ChannelBin what is wrong with "${first.name}" and it switches the player at ${ctx.client} to the next best channel showing the same thing.${ctx.recording ? ` It is watching from a recording, which stays on "${first.name}".` : ''}`
     : past
       ? `The IPTV player at ${ctx.client} played ${ctx.playName} on "${first.name}". Nothing is playing now, so nothing moves: say what was wrong, and what ChannelBin should avoid "${first.name}" for.${ctx.gameNote ? ` ${ctx.gameNote}` : ''}`
       : `${many ? `The ${counted(streams.length, 'channel')}${ctx.wording ? ` listing it as "${ctx.wording}"` : ''}` : `"${first.name}"`} ${many ? 'stop' : 'stops'} counting for ${game.name}. Say why, and how far that should go.`;
@@ -110,7 +110,7 @@ function openAvoidDialog(ctx) {
         ...stays.map((o) => `${o.who} stays: ${o.name} has no other channel to move to.`)])
       + list(!st.everyone, [...goes, ...stays].map((o) => `${o.who} stays on this channel.`));
     return fieldRow({ label: 'Move the others too',
-      meta: `${n === 1 ? '1 other person is' : `${n} other people are`} on this connection.<div class="av-along">${both}</div>`,
+      meta: `${n === 1 ? '1 other person is' : `${n} other people are`} ${ctx.recording ? 'watching this recording' : 'on this connection'}.<div class="av-along">${both}</div>`,
       control: `<label class="switch"><input type="checkbox" data-av="everyone" aria-label="Move the others too"${st.everyone ? ' checked' : ''}><span class="knob"></span></label>` });
   }
   const draw = () => {
@@ -226,7 +226,7 @@ async function moveOffPlay({ id, client, name }) {
     let asked = false;
     const modal = openAvoidDialog({
       mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, client, playName: name,
-      playAccount: opts.play_account, keepDefault: opts.keep_default, others: opts.others,
+      playAccount: opts.play_account, keepDefault: opts.keep_default, others: opts.others, recording: opts.recording,
       send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
         { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
         .then((r) => {

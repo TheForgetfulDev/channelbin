@@ -97,8 +97,9 @@ def _knows_program(rec) -> bool:
 
 
 def _built(cfg, login, whole: bool, now: datetime) -> tuple:
-    """({feed id as text: facts}, {feed id as text: the accounts a play of it may use}). A fixed
-    number of queries however many channels the login has."""
+    """({feed id as text: facts}, {feed id as text: the accounts a play of it may use}, {feed id
+    as text: the provider channel rows it may play}). A fixed number of queries however many
+    channels the login has."""
     from .channel_groups import (blocked_account_ids_now, effective_score, recording_members,
                                  serving_member)
     from .database import Account
@@ -122,7 +123,7 @@ def _built(cfg, login, whole: bool, now: datetime) -> tuple:
     pools = {r.feed_id: [m for m in recording_members(r.row.memberships) if may(m.account_id)]
              for r in groups}
     copies_of = playable_rows_by_stream([r.row for r in singles] + [m for ms in pools.values() for m in ms], cfg)
-    channel_of, accounts_of, count_of = {}, {}, {}
+    channel_of, accounts_of, count_of, rows_of = {}, {}, {}, {}
     for r in singles:
         # The rows a play of it walks, in its order (output_feed._channel_play()).
         ways = [r.row] + [c for c in copies_of.get(r.row.provider_channel_id, ()) if c.id != r.row.id]
@@ -133,6 +134,7 @@ def _built(cfg, login, whole: bool, now: datetime) -> tuple:
         # Nothing opens a channel none of the accounts lists.
         accounts_of[r.feed_id] = {c.account_id for c in ways} if r.row.stream_carried is not False else set()
         count_of[r.feed_id] = len(accounts_of[r.feed_id])
+        rows_of[r.feed_id] = {c.id for c in ways} if r.row.stream_carried is not False else set()
     member_ids = {m.id for ms in pools.values() for m in ms}
     latest = latest_tests_by_channel(member_ids) if member_ids else {}
     blocked = blocked_account_ids_now()
@@ -144,9 +146,10 @@ def _built(cfg, login, whole: bool, now: datetime) -> tuple:
             continue
         off = {m.provider_channel_id: m.off_account_ids for m in r.row.memberships}
         channel_of[r.feed_id] = (r, member)
-        accounts_of[r.feed_id] = {m.account_id for m in pool} | {
-            c.account_id for m in pool for c in copies_of.get(m.provider_channel_id, ())
-            if may(c.account_id) and c.account_id not in off.get(m.provider_channel_id, ())}
+        ways = pool + [c for m in pool for c in copies_of.get(m.provider_channel_id, ())
+                       if may(c.account_id) and c.account_id not in off.get(m.provider_channel_id, ())]
+        accounts_of[r.feed_id] = {c.account_id for c in ways}
+        rows_of[r.feed_id] = {c.id for c in ways}
         count_of[r.feed_id] = len(pool)
 
     ids = {ch.id for _row, ch in channel_of.values()}
@@ -178,19 +181,22 @@ def _built(cfg, login, whole: bool, now: datetime) -> tuple:
             one['accounts'] = sorted((names[a] for a in accounts_of[feed_id] if a in names), key=str.lower)
             one['recordings'] = recordings.get(feed_id, [])
         facts[str(feed_id)] = one
-    return facts, {str(feed_id): frozenset(ids) for feed_id, ids in accounts_of.items()}
+    return (facts, {str(feed_id): frozenset(ids) for feed_id, ids in accounts_of.items()},
+            {str(feed_id): frozenset(ids) for feed_id, ids in rows_of.items()})
 
 
 def answer(cfg, login, whole: bool) -> dict:
     """What GET /facts answers. Kept for a minute as the output's other answers are, all but
     `free`: a TV that has just left a channel asks at once, and would be told its own play still
-    holds the connection."""
+    holds the connection. A channel that is being watched or recorded is free whatever its account
+    holds, since a play of it joins that one (output_feed.receiving())."""
     from .connection_limits import SEAT_FREE, seat_standing
-    facts, accounts_of = output_feed.kept_answer(
+    facts, accounts_of, rows_of = output_feed.kept_answer(
         ('player-facts', whole) + output_feed.login_key(login),
         lambda: _built(cfg, login, whole, datetime.utcnow()))
     allowed = output_feed.play_accounts(output_feed.feed_config(cfg), login.accounts)
     standing = seat_standing(frozenset().union(*accounts_of.values()), 'viewer', carriers=allowed)
     free = {a for a, s in standing.items() if s == SEAT_FREE}
-    return {'whole': whole, 'channels': {fid: {**one, 'free': bool(accounts_of[fid] & free)}
+    running = output_feed.receiving(frozenset().union(*rows_of.values()))
+    return {'whole': whole, 'channels': {fid: {**one, 'free': bool(accounts_of[fid] & free or rows_of[fid] & running)}
                                          for fid, one in facts.items()}}

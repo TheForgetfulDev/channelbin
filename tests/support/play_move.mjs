@@ -19,6 +19,8 @@ const PAGE = `<!doctype html><html><head><meta name="csrf-token" content="t"></h
   <button id="stop-twice" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds"
           data-others="[&quot;10.0.0.7&quot;, &quot;10.0.0.7&quot;]">Stop</button>
   <button id="stop-alone" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds">Stop</button>
+  <button id="stop-recording" data-act="stop" data-id="s/1" data-client="10.0.0.9" data-name="Game feeds"
+          data-others="[&quot;mia&quot;]" data-recording="The game">Stop</button>
   <button id="move" data-act="move-play" data-id="s/1" data-client="10.0.0.9"
           data-name="Game feeds" data-channel="Feed a">Problem with this channel?</button>
 </body></html>`;
@@ -95,6 +97,7 @@ async function run(answer, confirm, { reason = 'picture', keep = null, alone = f
     title: text('.modal-head h2'),
     intro: text('.notice'),
     everyone: everyone() ? everyone().checked : null,
+    others: everyone() ? everyone().closest('.gd-field').textContent.replace(/\s+/g, ' ') : '',
     along: Array.from(ov.querySelectorAll('.av-along ul:not([aria-hidden]) li')).map((o) => o.textContent),
     keep: ov.querySelector('select[data-av="scope"]').value,
     keeps: Array.from(ov.querySelectorAll('select[data-av="scope"] option')).map((o) => o.value),
@@ -167,6 +170,9 @@ const stopText = async (id) => {
 out.stopShared = await stopText('stop');
 out.stopTwice = await stopText('stop-twice');
 out.stopAlone = await stopText('stop-alone');
+out.stopRecording = await stopText('stop-recording');
+options = { ...SHARED_OPTIONS, recording: true };
+out.recording = await run(null, false);
 options = GAME_OPTIONS;
 out.game = await run([200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }], true);
 options = OPTIONS;
