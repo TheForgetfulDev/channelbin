@@ -111,7 +111,7 @@
   }
 
   // The tester's tests in flight, one per account (channel_tester.get_status()'s `tests`).
-  // The card shows the first; every one of them marks its row as being tested.
+  // A check on one account shows the first; every one of them marks its row as being tested.
   const firstTest = (s) => ((s && s.tests) || [])[0] || null;
   // Built once per status read, not once per row: a list can hold thousands of rows.
   let testingIdsOf = null;
@@ -3929,6 +3929,20 @@
     log.style.display = isMine ? '' : 'none';
     if (!isMine) return;
     const s = testerStatus;
+    hero.classList.toggle('is-many', !!s.live);
+    log.classList.toggle('is-many', !!s.live);
+    byId('gd-hs-progress').textContent = `${s.completed_channels}/${s.total_channels}`;
+    // A magnitude, not a countdown: the server re-estimates about once per channel, so
+    // this holds steady between samples while Run elapsed keeps moving. The tilde is what
+    // says it is an estimate. Em dash while the run has not measured a channel yet.
+    byId('gd-hs-eta').textContent = s.eta_seconds != null ? `~${fmtDur(s.eta_seconds, false)}` : '—';
+    byId('gd-hero-bar').style.width = (s.total_channels > 0 ? Math.round(s.completed_channels / s.total_channels * 100) : 0) + '%';
+    if (s.live) {
+      byId('gd-hero-phase').textContent = s.live.heading;
+      drawAccountLines(s.live.lines);
+      drawLogAccounts(s.live.lines);
+      return;
+    }
     const t = firstTest(s);
     const waiting = (s.current_phase || 'testing') === 'waiting';
     byId('gd-hero-phase').textContent = waiting ? 'Between channels - waiting' : 'Testing channel';
@@ -3946,12 +3960,6 @@
       byId('gd-hs-drops').textContent = t.drop_count ?? 0;
       byId('gd-hs-data').textContent = fmtBytes(t.live_bytes || 0);
     }
-    byId('gd-hs-progress').textContent = `${s.completed_channels}/${s.total_channels}`;
-    // A magnitude, not a countdown: the server re-estimates about once per channel, so
-    // this holds steady between samples while Run elapsed keeps moving. The tilde is what
-    // says it is an estimate. Em dash while the run has not measured a channel yet.
-    byId('gd-hs-eta').textContent = s.eta_seconds != null ? `~${fmtDur(s.eta_seconds, false)}` : '—';
-    byId('gd-hero-bar').style.width = (s.total_channels > 0 ? Math.round(s.completed_channels / s.total_channels * 100) : 0) + '%';
     byId('gd-hs-elapsed-stat').style.display = waiting ? 'none' : '';
     const wrap = byId('gd-hero-shot-wrap');
     const img = byId('gd-hero-shot');
@@ -3961,6 +3969,73 @@
     } else if (waiting || t) {
       wrap.style.display = 'none';
     }
+  }
+
+  // ── A check on several accounts (app/tester_view.py, dev/changelog/2436) ───
+  // A line per account. A line keeps its place and its node for the whole run, and a cell is
+  // written only when it changed, so nothing moves and text you highlighted stays.
+  const accountDot = (color) => `<span class="color-dot" style="background:${escHtml(color || 'var(--text-faint)')}"></span>`;
+  const setHtml = (el, html) => { if (el.__drawn !== html) { el.innerHTML = html; el.__drawn = html; } };
+  const setLine = (el, html, tip) => { setHtml(el, html); if (el.title !== tip) el.title = tip; };
+  const sinceUtc = (iso) => (Date.now() - new Date(`${iso}Z`).getTime()) / 1000;
+
+  function drawAccountLines(lines) {
+    const body = byId('gd-accs');
+    const ids = lines.map(l => String(l.account_id));
+    if ([...body.children].map(tr => tr.dataset.account).join() !== ids.join()) {
+      body.innerHTML = lines.map(l => `<tr data-account="${l.account_id}">` +
+        `<td class="gd-la-acct"><div class="gd-la-who">${accountDot(l.color)}<b title="${escHtml(l.name)}">${escHtml(l.name)}</b></div></td>` +
+        '<td class="gd-la-what"><div class="gd-la-one gd-la-title"></div><div class="gd-la-one gd-la-sub"></div></td><td class="gd-la-time num" data-l="Test"></td><td class="gd-la-data num" data-l="Data"></td>' +
+        '<td class="gd-la-drops num" data-l="Drops"></td><td class="gd-la-shot"></td></tr>').join('');
+    }
+    lines.forEach((l, i) => {
+      const row = body.children[i];
+      const cell = (k) => row.querySelector(`.gd-la-${k}`);
+      const testing = l.kind === 'testing';
+      row.classList.toggle('is-still', !testing);
+      const title = checkLineTitle(l);
+      const sub = l.result ? `<span class="${l.result_cls}">${escHtml(l.result)}</span>: ${escHtml(l.sub)}` : escHtml(l.sub);
+      // Two nodes: a countdown writes its title each second and leaves the line under it alone.
+      setLine(cell('title'), escHtml(title), title);
+      setLine(cell('sub'), sub, l.sub || '');
+      setHtml(cell('time'), testing && l.started_at ? fmtDur(sinceUtc(l.started_at)) : '');
+      setHtml(cell('data'), testing ? fmtBytes(l.live_bytes || 0) : '');
+      setHtml(cell('drops'), testing ? String(l.drop_count || 0) : '');
+      // The dashed box keeps the picture's place until there is one.
+      setHtml(cell('shot'), l.screenshot_url
+        ? `<button type="button" class="gd-la-pic" data-shot="${escHtml(l.screenshot_url)}" aria-label="Open the screenshot from ${escHtml(l.name)}"><img src="${escHtml(l.screenshot_url)}" alt=""></button>`
+        : (testing || l.rest_ends_at ? '<span class="gd-la-pic is-none"></span>' : ''));
+    });
+  }
+
+  // The log's list of accounts, and each account's color on its lines: a line written while
+  // the check was on one account gets its dot when a second one joins.
+  let logAccount = '';
+  let logColors = new Map();
+  function drawLogAccounts(lines) {
+    const sig = JSON.stringify(lines.map(l => [l.account_id, l.name, l.color]));
+    const pick = byId('gd-log-pick');
+    if (pick.dataset.sig === sig) return;
+    pick.dataset.sig = sig;
+    logColors = new Map(lines.map(l => [String(l.account_id), l.color]));
+    pick.innerHTML = '<option value="">All accounts</option>' +
+      lines.map(l => `<option value="${l.account_id}">${escHtml(l.name)}</option>`).join('');
+    if (!logColors.has(logAccount)) logAccount = '';
+    pick.value = logAccount;
+    byId('gd-test-log').querySelectorAll('[data-account]').forEach(paintLogDot);
+    showLogLines();
+  }
+  function paintLogDot(row) {
+    const dot = row.querySelector('.color-dot');
+    if (dot) dot.style.background = logColors.get(row.dataset.account) || 'var(--text-faint)';
+  }
+  const logRows = () => [...byId('gd-test-log').children].filter(r => !r.classList.contains('gd-log-empty') && !r.hidden);
+  function showLogLines() {
+    [...byId('gd-test-log').children].forEach(r => { r.hidden = !!logAccount && r.dataset.account !== logAccount; });
+    countLogLines();
+  }
+  function countLogLines() {
+    byId('gd-log-count').textContent = counted(logRows().length, 'entry', 'entries');
   }
 
   // Sole live updater for the status bar's message. The bar is server-rendered from the
@@ -3974,7 +4049,7 @@
     const el = byId('gd-check-msg');
     if (!el) return;
     const s = testerStatus;
-    el.textContent = (s.current_phase || 'testing') === 'waiting'
+    el.textContent = s.live ? s.live.summary : (s.current_phase || 'testing') === 'waiting'
       ? `Between channels - ${s.completed_channels} of ${s.total_channels} done.`
       : `Testing channel ${s.completed_channels + 1} of ${s.total_channels}.`;
   }
@@ -3992,6 +4067,8 @@
       const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
       fresh.forEach(e => {
         const row = document.createElement('div');
+        row.dataset.account = e.account_id == null ? '' : e.account_id;
+        row.hidden = !!logAccount && row.dataset.account !== logAccount;
         const t = fmtTimeTz(utcIsoToDate(e.ts), { seconds: true });
         const ts = document.createElement('span');
         ts.style.color = 'var(--text-muted)';
@@ -4001,6 +4078,17 @@
         msg.textContent = e.msg;
         row.appendChild(ts);
         row.appendChild(document.createTextNode(' '));
+        // Whose line it is, shown (and copied) only with several accounts.
+        const who = document.createElement('span');
+        who.className = 'gd-log-acct';
+        if (e.account) {
+          const dot = document.createElement('span');
+          dot.className = 'color-dot';
+          who.appendChild(dot);
+        }
+        who.appendChild(document.createTextNode(`${e.account || 'The run'} `));
+        row.appendChild(who);
+        paintLogDot(row);
         row.appendChild(msg);
         el.appendChild(row);
         lastLogSeq = Math.max(lastLogSeq, e.seq || 0);
@@ -4011,7 +4099,7 @@
         while (el.childElementCount > 2000) el.removeChild(el.firstElementChild);
       }
     }
-    byId('gd-log-count').textContent = `${el.childElementCount} entr${el.childElementCount === 1 ? 'y' : 'ies'}`;
+    countLogLines();
   }
 
   function pollStatus() {
@@ -4065,6 +4153,7 @@
   setInterval(() => {
     if (!isMineRun(testerStatus)) return;
     const now = Date.now();
+    if (testerStatus.live) drawAccountLines(testerStatus.live.lines);
     const t = firstTest(testerStatus);
     if (testerStatus.current_phase === 'testing' && t && t.started_at) {
       byId('gd-hs-elapsed').textContent = fmtDur((now - new Date(t.started_at + 'Z').getTime()) / 1000);
@@ -4242,14 +4331,25 @@
     });
   }
 
+  const logPick = byId('gd-log-pick');
+  if (logPick) {
+    logPick.addEventListener('change', () => {
+      logAccount = logPick.value;
+      showLogLines();
+      const el = byId('gd-test-log');
+      el.scrollTop = el.scrollHeight;
+    });
+  }
+
   const logCopy = byId('gd-log-copy');
   if (logCopy) {
     logCopy.addEventListener('click', async () => {
-      const el = byId('gd-test-log');
-      const rows = [...el.children].filter(r => !r.classList.contains('gd-log-empty'));
+      const rows = logRows();
+      const many = byId('gd-log-card').classList.contains('is-many');
+      const words = (r) => [...r.childNodes].filter(n => many || n.className !== 'gd-log-acct').map(n => n.textContent).join('');
       if (!rows.length) { showToast('Nothing to copy.', { type: 'error' }); return; }
       try {
-        await copyText(rows.map(r => r.textContent).join('\n'));
+        await copyText(rows.map(words).join('\n'));
         showToast(`Copied ${counted(rows.length, 'log line')}.`);
       } catch (err) {
         showToast(err.message, { type: 'error' });

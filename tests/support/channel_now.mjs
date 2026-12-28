@@ -76,7 +76,7 @@ let checking = 0;   // polls left while event 1's check runs
 const LISTS = {
   // 1 carries two quality sides that say the same thing: one line (dev/changelog/1807).
   1: () => list(Array.from({ length: 14 }, (_, i) => row(11 + i)),
-    { ...(checking > 0 ? { running: { channel_id: 12, done: 1, total: 6 } } : {}),
+    { ...(checking > 0 ? { running: { channel_ids: [12], done: 1, total: 6 } } : {}),
       quality: { record: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
         output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
         settings: '' } }),

@@ -87,6 +87,46 @@ def _why_words(account_id, name, blocked, off) -> str:
     return f'account "{name}" has no connection free'
 
 
+def cannot_words(account_id, blocked, off, past: bool = False) -> str:
+    """_why_words() as the line an account has on a running check's card, where its name is
+    already beside it: a sentence without its full stop, naming what has the connection.
+    `past` words it as it was when a run gave the account up. Needs an app context."""
+    from . import connection_limits as connlim
+    from .account_links import UNUSABLE_HOSTS, UNUSABLE_LOGIN_HOSTS, UNUSABLE_LOGINS
+    be = 'was' if past else 'is'
+    if account_id in off:
+        words = {UNUSABLE_HOSTS: f'Every host on it {be} turned off',
+                 UNUSABLE_LOGINS: f'Every login on it {be} turned off',
+                 UNUSABLE_LOGIN_HOSTS: f'Every host its logins would use {be} turned off'}
+        return words[off[account_id]]
+    if account_id in blocked:
+        return 'It was blocked' if past else 'It is blocked right now'
+    held_by = connlim.describe_holders(account_id, ignore_kinds=('test',))
+    if held_by:
+        return f'Its connection {be} in use by {held_by}'
+    if _login_held_elsewhere(account_id):
+        return f'Its login {be} in use on another account'
+    return 'It had no connection free' if past else 'It has no connection free'
+
+
+def _login_held_elsewhere(account_id) -> bool:
+    """Whether another account's recording, viewer or preview is on a login this one shares."""
+    from . import connection_limits as connlim
+    from . import db
+    from .database import AccountLogin
+    logins = [lid for (lid,) in db.session.query(AccountLogin.login_id)
+              .filter(AccountLogin.account_id == account_id)]
+    return any(kind != 'test' and owner != account_id
+               for held in connlim.pool_holders(logins).values() for kind, _id, owner in held)
+
+
+def refused_words(account_id) -> str:
+    """cannot_words() for an account a run has just been refused by and gives up on, asked now."""
+    from .account_blocks import blocked_account_ids
+    from .account_links import unusable_reasons
+    return cannot_words(account_id, blocked_account_ids(None), unusable_reasons({account_id}), past=True)
+
+
 def _usable_now(rows, waits_out_tests: bool = False) -> tuple:
     """(blocked account ids, {account id: UNUSABLE_*}, the account ids with no seat a test
     could take) for the accounts of `rows`: the three reads _can_take() needs, each asked
@@ -117,8 +157,8 @@ STANDINGS = (STAND_FREE, STAND_WAIT, STAND_CANNOT)
 def standing(accounts: dict) -> dict:
     """{account id: (STAND_*, why)} for `accounts` ({id: name}), asked now: what each
     account's worker in a health check may do next (channel_tester._run_channel_loop).
-    `why` is the reason as the end of a sentence, '' for STAND_FREE. Advisory, as pick()
-    is: it decides who tries, and the test's own try_acquire() still decides who connects.
+    `why` is the reason as an account's line on the check's card says it (cannot_words()),
+    '' for STAND_FREE. Advisory, as pick() is: it decides who tries, and the test's own try_acquire() still decides who connects.
     A fixed handful of reads for any number of accounts."""
     from . import connection_limits as connlim
     from .account_blocks import blocked_account_ids
@@ -127,12 +167,12 @@ def standing(accounts: dict) -> dict:
     blocked, off = blocked_account_ids(None), unusable_reasons(ids)
     seats = connlim.test_seat_standing(ids)
     out = {}
-    for account_id, name in accounts.items():
+    for account_id in accounts:
         seat = seats.get(account_id, connlim.SEAT_NONE)
         if account_id in off or account_id in blocked or seat == connlim.SEAT_NONE:
-            out[account_id] = (STAND_CANNOT, _why_words(account_id, name, blocked, off))
+            out[account_id] = (STAND_CANNOT, cannot_words(account_id, blocked, off))
         elif seat == connlim.SEAT_HELD_BY_TEST:
-            out[account_id] = (STAND_WAIT, f'account "{name}" is testing another channel')
+            out[account_id] = (STAND_WAIT, 'Another test is using its login')
         elif seat == connlim.SEAT_FREE:
             out[account_id] = (STAND_FREE, '')
         else:

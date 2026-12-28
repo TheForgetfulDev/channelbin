@@ -19,7 +19,7 @@
                            whose fact it was (app/stream_outcome.py); `ran_by` on a test is
                            what ran it (app/test_sources.py).
       show_source        - render each row's `source` (the member or recording it came from).
-      in_progress_test_id - optional: the ChannelTest a health check is running against now.
+      in_progress_test_ids - optional: the ChannelTests running now, one per account.
     A test or a recording carries its own status as the chip; every other entry is a Change,
     or a Problem when its kind is a failure, so the label that names it is the row's name and
     is never cut short inside a chip.
@@ -40,8 +40,8 @@
                     'channel_event': 'edit-recording', 'group_event': 'edit-recording'} %}
 <ul class="act-list{{ ' act-icons' if icon_lead }}">
   {% for entry in entries %}
-  {% set test_in_progress = entry.kind == 'test' and in_progress_test_id is defined
-                             and in_progress_test_id and entry.obj.id == in_progress_test_id %}
+  {% set test_in_progress = entry.kind == 'test' and in_progress_test_ids is defined
+                             and entry.obj.id in in_progress_test_ids %}
   {% set tone = ch_dot.get(entry.obj.event_type if entry.kind in ('recording_event', 'channel_event', 'group_event') else '', 'neutral') %}
   {% set src %}{% if show_source and entry.source %}{% if entry.source_url %}<a href="{{ entry.source_url }}">{{ entry.source }}</a>{% else %}{{ entry.source }}{% endif %}{% endif %}{% endset %}
   {% set chip -%}

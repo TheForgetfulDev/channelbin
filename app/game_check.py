@@ -1750,14 +1750,15 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
 
 
 def running_pass(event_id: int, recording_ids) -> Optional[dict]:
-    """{'channel_id', 'done', 'total'} while a check of this game's channels holds the tester -
-    a game check of it, or a recording's own check of one of `recording_ids` - else None."""
-    from .channel_tester import first_test, get_status
+    """{'channel_ids', 'done', 'total'} while a check of this game's channels holds the tester -
+    a game check of it, or a recording's own check of one of `recording_ids` - else None. The channels are the
+    ones being tested at this moment, one per account."""
+    from .channel_tester import get_status, testing_channel_ids
     s = get_status()
     if not s['is_running'] or not runs_this_game(s['run_kind'], s.get('game_check_event_id'),
                                                  s.get('pre_check_recording_id'), event_id, recording_ids):
         return None
-    return {'channel_id': (first_test(s) or {}).get('channel_id'),
+    return {'channel_ids': sorted(testing_channel_ids(s)),
             'done': s.get('completed_channels') or 0,
             'total': s.get('total_channels') or 0}
 

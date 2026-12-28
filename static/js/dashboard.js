@@ -182,6 +182,7 @@ function connect() {
    exists to prevent, and it would keep asking the server forever. */
 
 let _hcRunStartedAt = null;
+let _hcLive = null;             // the running check's accounts at the last poll
 let _hcPolling = false;
 let _hcElapsedTimer = null;
 let _hcPollTimer = null;
@@ -198,6 +199,26 @@ function stopHealthCheckWidget() {
   if (_hcPollTimer !== null) { clearTimeout(_hcPollTimer); _hcPollTimer = null; }
   if (_hcElapsedTimer !== null) { clearInterval(_hcElapsedTimer); _hcElapsedTimer = null; }
   _hcRunStartedAt = null;
+  _hcLive = null;
+}
+
+// The running check's accounts, a line each (app/tester_view.py; none for a check on one
+// account): at every poll, and each second for the ones counting a rest down. The lines are
+// built when the accounts change; after that only a line whose words changed is written.
+function drawHealthLines() {
+  const box = document.getElementById('hc-accts');
+  if (!box) return;
+  box.hidden = !_hcLive;
+  if (!_hcLive) return;
+  const rows = () => [...box.querySelectorAll('.h-hc-line')];
+  if (rows().map((r) => r.dataset.account).join() !== _hcLive.lines.map((l) => l.account_id).join()) {
+    box.innerHTML = '<div class="h-hc-on"></div>' + _hcLive.lines.map((l) =>
+      `<div class="h-hc-line" data-account="${l.account_id}"><span class="color-dot" style="background: ${escHtml(l.color || 'var(--text-faint)')}"></span>` +
+      `<span class="h-hc-name">${escHtml(l.name)}</span><span class="h-hc-what"></span></div>`).join('');
+  }
+  const write = (el, words) => { if (el.textContent !== words) el.textContent = words; };
+  write(box.querySelector('.h-hc-on'), _hcLive.heading);
+  rows().forEach((r, i) => write(r.querySelector('.h-hc-what'), checkLineTitle(_hcLive.lines[i], true)));
 }
 
 function pollHealthCheck() {
@@ -242,6 +263,8 @@ function pollHealthCheck() {
       // a channel has finished, because until then nothing has been measured.
       setEl('hc-eta', data.eta_seconds != null ? `~${fmtDur(data.eta_seconds, false)} left` : '');
       _hcRunStartedAt = data.run_started_at;
+      _hcLive = data.live || null;
+      drawHealthLines();
 
       scheduleHealthPoll(3000);
     })
@@ -259,6 +282,7 @@ function startHealthCheckWidget() {
     if (!_hcRunStartedAt) return;
     const elapsed = (Date.now() - new Date(_hcRunStartedAt + 'Z').getTime()) / 1000;
     setEl('hc-elapsed', fmtDur(elapsed));
+    drawHealthLines();
   }, 1000);
 
   _hcPolling = true;

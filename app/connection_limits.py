@@ -796,14 +796,14 @@ def _kinds_label(kinds) -> str:
     return join_labels(HOLDER_LABELS.get(k, k) for k in kinds)
 
 
-def describe_holders(account_id: int) -> str:
+def describe_holders(account_id: int, ignore_kinds=()) -> str:
     """Prose naming what holds this account's slots right now, across its pools, for a
     refusal message - 'a recording', 'a recording and a live preview'. Empty string when
-    nothing does. Advisory, like at_limit(): read under the lock, but stale the moment it
-    returns."""
+    nothing does. `ignore_kinds` leaves those holder kinds out. Advisory, like at_limit():
+    read under the lock, but stale the moment it returns."""
     with _lock:
         kinds = [h[0] for pool, holders in _holders.items() for h in holders
-                 if _account_of(pool, h) == account_id]
+                 if _account_of(pool, h) == account_id and h[0] not in ignore_kinds]
     return _kinds_label(kinds)
 
 

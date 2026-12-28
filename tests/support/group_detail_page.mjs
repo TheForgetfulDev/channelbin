@@ -17,7 +17,7 @@ const [, , DIR, REPO] = process.argv;
 const read = (f) => fs.readFileSync(`${DIR}/${f}`, 'utf8');
 const META = JSON.parse(read('meta.json'));
 
-function boot(page, phone, query = '') {
+function boot(page, phone, query = '', live = null) {
   const html = read(`${page}.html`);
   const rows = JSON.parse(read(`${page}-rows.json`));
   const srcs = [...html.matchAll(/<script src="\/static\/js\/([\w.-]+\.js)"/g)].map((m) => m[1]);
@@ -43,7 +43,8 @@ function boot(page, phone, query = '') {
         let status = 200;
         let body = { success: true };
         const q = queued.findIndex((a) => url.includes(a.match) && method !== 'GET');
-        if (q >= 0) {
+        if (live && url.endsWith('/api/channel-tests/status')) body = live.status;
+        else if (q >= 0) {
           ({ status, body } = queued[q]);
           queued.splice(q, 1);
         } else if (url.includes('/detail-rows')) body = rows;
@@ -59,6 +60,11 @@ function boot(page, phone, query = '') {
           text: () => Promise.resolve(JSON.stringify(body)),
         });
       };
+      // A scenario that feeds the status poll does not wait out its two seconds.
+      if (live) {
+        const real = w.setTimeout.bind(w);
+        w.setTimeout = (fn, ms, ...a) => real(fn, ms === 2000 ? 5 : ms, ...a);
+      }
       w.matchMedia = (query) => ({
         media: query, matches: !!phone && /max-width:\s*960px/.test(query), onchange: null,
         addEventListener() {}, removeEventListener() {},
@@ -76,8 +82,8 @@ function boot(page, phone, query = '') {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => { for (let i = 0; i < 6; i += 1) await tick(); };
 
-async function run(page, scenarios, phone, query) {
-  const s = boot(page, phone, query);
+async function run(page, scenarios, phone, query, live) {
+  const s = boot(page, phone, query, live);
   const { w, d } = s;
   await settle();
   const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -725,5 +731,67 @@ result.tab_go = await run('kept', { goes: async (c, obs) => {
   obs.active = Array.from(c.d.querySelectorAll('#gd-tabs .tab.active')).map((t) => t.dataset.tab);
   obs.search = c.w.location.search;
 } });
+// A check running on several accounts, then the same page on one (dev/changelog/2436).
+const inSecs = (n) => new Date(Date.now() + n * 1000).toISOString().replace('Z', '');
+const line = (id, name, more) => ({ account_id: id, name, color: '#112233', kind: 'other', title: '', sub: '', short: '',
+  result: '', result_cls: '', channel_id: null, started_at: null, live_bytes: null, drop_count: null, screenshot_url: null, rest_ends_at: null, ...more });
+const entry = (seq, msg, id, name) => ({ seq, msg, level: 'INFO', ts: '2026-12-28T10:00:00', account_id: id, account: name });
+const liveStatus = {
+  is_running: true, run_kind: 'job', current_job_id: META.stuck.job_id, current_phase: 'testing', tests: [], accounts: [],
+  completed_channels: 3, total_channels: 9, eta_seconds: 120, run_started_at: inSecs(-90),
+  logs: [entry(1, 'Starting run', null, null), entry(2, 'URL: x', 1, 'One <b>'), entry(3, 'Skipped', 2, 'Two')],
+  live: { on: '2 of 3 accounts', heading: 'Testing on 2 of 3 accounts', summary: 'Testing on 2 of 3 accounts. 3 of 9 channels done.', lines: [
+    line(1, 'One <b>', { kind: 'testing', title: 'CW <East>', sub: 'http://x/***', started_at: inSecs(-12), live_bytes: 2048, drop_count: 1 }),
+    line(2, 'Two', { kind: 'cannot', title: 'Not testing', sub: 'Its connection is in use by a recording' }),
+    line(3, 'Three', { kind: 'resting', title: 'Resting', sub: 'CW West', result: 'Failed', result_cls: 'text-danger', rest_ends_at: inSecs(20), screenshot_url: '/channel-tests/screenshots/a.jpg' }),
+  ] },
+};
+const feed = { status: liveStatus };
+const later = () => new Promise((r) => setTimeout(r, 60));
+result.live = await run('stuck', { several: async (c, obs) => {
+  const d = c.d;
+  const logText = () => [...d.querySelectorAll('#gd-test-log > div')].filter((r) => !r.hidden).map((r) => text(r));
+  await later();
+  obs.many = d.getElementById('gd-hero').classList.contains('is-many') && d.getElementById('gd-log-card').classList.contains('is-many');
+  obs.heading = text(d.getElementById('gd-hero-phase'));
+  obs.msg = text(d.getElementById('gd-check-msg'));
+  obs.rows = [...d.querySelectorAll('#gd-accs tr')].map((tr) => [...tr.children].map((td) => text(td)));
+  obs.pics = [...d.querySelectorAll('#gd-accs .gd-la-shot')].map((td) => (td.querySelector('[data-shot]') ? td.querySelector('[data-shot]').dataset.shot : !!td.querySelector('.is-none')));
+  obs.log = logText();
+  obs.options = [...d.querySelectorAll('#gd-log-pick option')].map((o) => o.textContent);
+  // A poll that changes one line keeps every row's node and the lines' order.
+  const nodes = [...d.querySelectorAll('#gd-accs tr')];
+  // A countdown's second writes its title and leaves the line under it, which may be selected.
+  const [title, under] = nodes[2].children[1].children;
+  const before = [title.textContent, under.firstChild];
+  await new Promise((r) => setTimeout(r, 1300));
+  obs.ticked = [title.textContent !== before[0], under.firstChild === before[1]];
+  const lines = liveStatus.live.lines.slice();
+  lines[0] = line(1, 'One <b>', { kind: 'resting', title: 'Resting', sub: 'CW <East>', result: 'Passed', result_cls: 'text-success', rest_ends_at: inSecs(-1) });
+  feed.status = { ...liveStatus, live: { ...liveStatus.live, lines } };
+  await later();
+  obs.kept = [...d.querySelectorAll('#gd-accs tr')].every((tr, i) => tr === nodes[i]);
+  obs.after = text(nodes[0].children[1]);
+  // One account's log lines, a new line of another's included, and Copy takes what is shown.
+  const pick = d.getElementById('gd-log-pick');
+  pick.value = '1';
+  pick.dispatchEvent(new c.w.Event('change', { bubbles: true }));
+  feed.status = { ...feed.status, logs: [...liveStatus.logs, entry(4, 'Later', 2, 'Two'), entry(5, 'Mine', 1, 'One <b>')] };
+  await later();
+  obs.narrowed = logText();
+  obs.count = text(d.getElementById('gd-log-count'));
+  const copied = [];
+  Object.defineProperty(c.w.navigator, 'clipboard', { value: { writeText: (t) => { copied.push(t); return Promise.resolve(); } }, configurable: true });
+  Object.defineProperty(c.w, 'isSecureContext', { value: true, configurable: true });
+  c.click(d.getElementById('gd-log-copy'));
+  await c.settle();
+  obs.copied = copied;
+}, one: async (c, obs) => {
+  feed.status = { ...liveStatus, live: null, tests: [{ account_id: 1, account_name: 'One', channel_id: 5, channel_name: 'Solo', channel_url: 'http://y', started_at: inSecs(-3), drop_count: 0, live_bytes: 1 }] };
+  await later();
+  obs.many = c.d.getElementById('gd-hero').classList.contains('is-many');
+  obs.heading = text(c.d.getElementById('gd-hero-phase'));
+  obs.name = text(c.d.getElementById('gd-hero-name'));
+} }, false, '', feed);
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

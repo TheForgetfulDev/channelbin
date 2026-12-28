@@ -2746,10 +2746,62 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .gd-hero .hero-stats-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .gd-hero .hero-stat { text-align: left; min-width: 0; }
 .gd-hero .hero-stat-val { font-size: var(--fs-xl); }
+/* A check on several accounts (dev/changelog/2436, mockup 116): the bar, the run's three numbers,
+   then a line per account. The widths and the row's height are fixed, so nothing moves as a
+   line changes. The log names each line's account, and has a list to show one. */
+.gd-hero.is-many .gd-one, .gd-hero:not(.is-many) .gd-accs,
+.gd-log-card:not(.is-many) .gd-log-acct, .gd-log-card:not(.is-many) .gd-log-pick { display: none !important; }
+.gd-hero.is-many .hero-stats-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.gd-hero.is-many .gd-hs-first { order: -1; }
+.gd-hero.is-many .gd-hs-last { order: 1; }
+.gd-accs { table-layout: fixed; }
+.gd-accs th, .gd-accs td { padding-left: 0; }
+.gd-accs td { height: 71px; }
+.gd-accs tbody tr:hover td { background: none; }
+.gd-accs .gd-la-acct { width: 178px; }
+.gd-accs .gd-la-time, .gd-accs .gd-la-data { width: 84px; }
+.gd-accs .gd-la-drops { width: 58px; }
+.gd-accs .gd-la-shot { width: 104px; padding-right: 0; text-align: right; }
+.gd-la-who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gd-la-who b { font-weight: 600; }
+.gd-la-who b, .gd-la-one { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gd-la-title { font-weight: 600; }
+.gd-la-sub { font-size: var(--fs-xs); color: var(--text-muted); }
+.is-still .gd-la-title { font-weight: 400; color: var(--text-muted); }
+.gd-la-pic { display: block; width: 96px; height: 54px; margin-left: auto; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--bg0); cursor: zoom-in; }
+.gd-la-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gd-la-pic.is-none { border-style: dashed; cursor: default; }
+.gd-log-acct { font-weight: 600; }
+.gd-log-acct .color-dot { width: 8px; height: 8px; margin-right: 5px; }
+.gd-log-pick { width: auto; }
+/* The same accounts on Home's Health check row (templates/dashboard.html). */
+.h-hc-accts { grid-column: 2 / -1; grid-row: 2; min-width: 0; display: grid; gap: 4px; margin-top: 4px; font-size: var(--fs-sm); }
+.h-hc-accts[hidden] { display: none; }
+.h-hc-on, .h-hc-what { color: var(--text-muted); }
+.h-hc-line { display: grid; grid-template-columns: 10px minmax(0, 2fr) minmax(0, 3fr); gap: 8px; align-items: center; }
+.h-hc-name, .h-hc-what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1280px) {
+  .gd-accs .gd-la-acct { width: 130px; }
+}
 @media (max-width: 960px) {
   .gd-hero .hero-stats-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gd-hero .card-head-actions { flex: 1 1 100%; }
   .gd-hero .card-head-actions .btn { flex: 1; justify-content: center; }
+  .gd-accs, .gd-accs tbody { display: block; }
+  .gd-accs thead { display: none; }
+  .gd-accs tr { display: grid; grid-template-columns: minmax(0, 1fr) 96px; grid-template-areas: "acct shot" "what shot" "nums nums"; gap: 3px 12px; padding: 12px 0; border-bottom: 1px solid var(--border-soft); }
+  .gd-accs tr:last-child { border-bottom: 0; }
+  .gd-accs td { display: block; height: auto; padding: 0; border: 0; }
+  .gd-accs .gd-la-acct, .gd-accs .gd-la-what, .gd-accs .gd-la-time, .gd-accs .gd-la-data, .gd-accs .gd-la-drops, .gd-accs .gd-la-shot { width: auto; }
+  .gd-accs .gd-la-acct { grid-area: acct; }
+  .gd-accs .gd-la-what { grid-area: what; min-height: 38px; }
+  .gd-accs .gd-la-shot { grid-area: shot; }
+  .gd-accs .gd-la-time, .gd-accs .gd-la-data, .gd-accs .gd-la-drops { grid-area: nums; min-height: 20px; text-align: left; font-size: var(--fs-sm); }
+  .gd-accs .gd-la-data { padding-left: 34%; }
+  .gd-accs .gd-la-drops { padding-left: 68%; }
+  .gd-accs .num:not(:empty)::before { content: attr(data-l) " "; font-family: var(--font); color: var(--text-muted); }
+  .gd-log-pick { flex: 1; }
+  .h-hc-accts { grid-column: 1 / -1; grid-row: 3; }
 }
 
 /* ── A group's page (templates/channels/group_detail.html, dev/changelog/1968) ──

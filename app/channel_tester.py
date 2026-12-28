@@ -25,6 +25,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import List, NamedTuple, Optional
 
 from . import admission, check_skip
@@ -98,6 +99,8 @@ class ActiveTest:
     live_bytes: int = 0
     connect_attempt: int = 0
     max_connect_attempts: int = 1
+    # Its verdict, as fmt_utils.TEST_RESULT_WORDS names one; None until it has one.
+    result: Optional[str] = None
 
     def status(self) -> dict:
         """This test as get_status() lists it. The caller holds _lock."""
@@ -116,6 +119,7 @@ class ActiveTest:
             'connect_attempt': self.connect_attempt,
             'max_connect_attempts': self.max_connect_attempts,
             'screenshot_url': shot,
+            'result': self.result,
         }
 
 
@@ -144,13 +148,13 @@ class RunState:
 
     # The last test each account finished in this run, as ActiveTest.status() gave it at its
     # end plus 'ended_at', by account id: what an account's line shows while it rests.
-    # Written by the test's own `finally`, never cleared: a new run swaps the whole state.
+    # Written by the test's own `finally`; clear() leaves it, and a new run swaps the state.
     last_tests: dict = field(default_factory=dict)
 
     # The run's per-account workers (test_workers.AccountWorkers) while a health check, a
     # game's check or an account's stream check is testing, else None (a Test now and a
     # recording's one-channel check have none). get_status() reads who is testing, resting
-    # or unable to test from it.
+    # or unable to test from it. Gone when the run ends: a finished run has no accounts at work.
     workers: object = None
 
     total_channels: int = 0
@@ -226,6 +230,7 @@ class RunState:
         self.one_off_channel_id = None
         self.game_check_event_id = None
         self.eta_seconds = None
+        self.workers = None
 
 
 _state = RunState()
@@ -369,8 +374,9 @@ def get_status() -> dict:
             # (ActiveTest.status()). Empty between tests and while the run rests.
             'tests': [t.status() for t in s.tests.values()],
             # One entry per account the run is testing on, in a fixed order: its 'state'
-            # (test_workers.STATE_*), 'why' it is waiting, its rest, and 'last_test' (the
-            # test it last finished, or None). Empty for a run of one test (a Test now, a
+            # (test_workers.STATE_*), 'why' it is waiting, why it 'cannot' test, its rest, and
+            # 'last_test' (the test it last finished, or None). app/tester_view.py puts these
+            # in words for the pages. Empty for a run of one test (a Test now, a
             # recording's one-channel check).
             'accounts': accounts,
             'current_phase': s.current_phase,
@@ -396,8 +402,8 @@ def get_status() -> dict:
 
 
 def first_test(status: dict) -> Optional[dict]:
-    """The first test in flight in a get_status() answer, or None: what a page that shows one
-    test shows."""
+    """The first test in flight in a get_status() answer, or None: the one there is, for a
+    check on one account. Whatever shows a check on several asks tester_view.live_run()."""
     tests = status.get('tests') or []
     return tests[0] if tests else None
 
@@ -671,6 +677,8 @@ class _StreamQueue:
             state, why = standing({account_id: name})[account_id]
         with self._q:
             self._cannot[account_id] = state == STAND_CANNOT
+        self.workers.note_cannot(account_id, why if state == STAND_CANNOT else '')
+        with self._q:
             if state == STAND_WAIT:
                 return Wait(why)
             if self._directed.get(account_id):
@@ -815,6 +823,8 @@ class _StreamQueue:
                     # try_acquire() and the standing that sent us here disagreed for a moment.
                     self.workers.pause(1.0)
                     return False
+                if test_id is not None:
+                    self.workers.note_cannot(pick.account_id)   # it could: this test ran
                 with self._q:
                     self._last[pick.account_id] = pick
                 owed = test_id is not None and self._ask_for_second(i, test_id)
@@ -909,6 +919,7 @@ class _StreamQueue:
                         _append_log('INFO', 'That test did not run, so nothing was learned. The '
                                             'first failure stays on its own copy.')
                     else:
+                        self.workers.note_cannot(choice.account_id)
                         _append_log('INFO', self._settle(first_test_id, second_id))
             except Exception:
                 self._finish(i)
@@ -2719,7 +2730,7 @@ class _GameQueue:
             picks, held = self._picks()
             return account_id in picks or account_id in held
 
-    _STREAM_WAIT = 'its next channel is the same stream as one on another account'
+    _STREAM_WAIT = 'Its next channel is the same stream as one on another account'
 
     def next_for(self, account_id):
         from .stream_tests import STAND_CANNOT, STAND_FREE, STAND_WAIT, standing
@@ -2746,6 +2757,7 @@ class _GameQueue:
         if account_id is not None:
             with self.app.app_context():
                 state, why = standing({account_id: self._names[account_id]})[account_id]
+            self.workers.note_cannot(account_id, why if state == STAND_CANNOT else '')
             if state == STAND_WAIT:
                 # Another of the pass's tests has the seat (two accounts on one login). It
                 # frees itself; a refusal there would drop this account for nothing.
@@ -2784,7 +2796,7 @@ class _GameQueue:
                 self.p.stop = gc.STOP_MAX_CHECKS
             elif needs <= len(self._flying):
                 # One of the tests running may fail or be refused, and then another starts.
-                return Wait('the tests running now may be the last this check needs')
+                return Wait('The tests running now may be the last this check needs')
             elif any(i < at and other not in self._flying and other not in resting
                      and other not in self._seat_wait for other, i in picks.items()):
                 # Tests start in rank order: an account that could start a better-ranked
@@ -2792,7 +2804,7 @@ class _GameQueue:
                 # last places under the ceiling go to the best channels. It is asked again
                 # the moment that account starts (the wake below), or within half a second
                 # when that account turned out to be resting.
-                return Wait('a better-ranked channel starts first', 0.5)
+                return Wait('A better-ranked channel starts first', 0.5)
             else:
                 rank, cand = self.pending.pop(at)
                 self._flying[account_id] = cand
@@ -2827,8 +2839,15 @@ class _GameQueue:
                 pass        # no turn: the channel goes back in its place
             elif test_id is None:
                 why = _refusal_words(self.app, cand)
+                if why != _CHANNEL_GONE and account_id is not None:
+                    # The pass gives this account up (_land): why, for its line on the page.
+                    from .stream_tests import refused_words
+                    with self.app.app_context():
+                        words = refused_words(account_id)
+                    self.workers.note_cannot(account_id, words, lasting=True)
                 turn = gc.Turn(cand, gc.OUTCOME_REFUSED, why, rank=rank)
             else:
+                self.workers.note_cannot(account_id)    # it could: this test ran
                 turn = _game_check_turn(self.app, cand, test_id, self.recording_id, self.cfg,
                                         self.event_id)
                 turn.rank = rank
@@ -4117,6 +4136,10 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
             except OSError:
                 pass  # best-effort temp-file cleanup
 
+        from .routes.channel_tests import _test_status_label
+        result = _test_status_label(SimpleNamespace(status=status, error_detail=error_detail))
+        with _lock:
+            test.result = result
         _finalize_test(app, test_id, connected, drop_count, bitrate_kbps,
                        resolution, fps, actual_duration, connect_attempts_used,
                        screenshot_path, status, error_detail,

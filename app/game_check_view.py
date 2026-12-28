@@ -168,6 +168,7 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
     from .tz_utils import format_local, get_display_tz, is_24h
     import json
     from .channel_tester import get_status
+    from .tester_view import with_live
     league = db.session.get(SportsLeague, event.league_id)
     one = event_noun(league, event)
     start = gc.game_start(event)
@@ -180,7 +181,7 @@ def page_context(event, cfg: dict, now: datetime) -> dict:
         'payload': rows(event, cfg, now), 'head': top,
         # What the shared Channels card and live card read (channels/_check_*.html).
         'is_game': True, 'is_stored': False, 'is_system': False,
-        '_live': top['running'] is not None, 'tester_status': get_status(),
+        '_live': top['running'] is not None, 'tester_status': with_live(get_status()),
         'pass_json': pass_json(top['pass']), 'PASS': gc.PASS_STATES,
         'record_row': game_record_row(event, league, one, now, get_display_tz(), is_24h()) if league else {},
         'profiles': RecordingProfile.query.order_by(RecordingProfile.name).all(),

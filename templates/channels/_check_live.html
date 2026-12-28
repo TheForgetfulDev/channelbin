@@ -1,18 +1,21 @@
 {#  The card of a running check and its activity log, shared by a channel group's page
     (channels/group_detail.html) and a game's health check page (sports_game_check.html,
     dev/changelog/1888). Context in: `_live` (this page's check holds the tester), tester_status.
-    The channel shown is the first test in flight (tester_status.tests).
+    A check on one account shows its channel. One on several (tester_status.live,
+    app/tester_view.py) shows the run's numbers and then a line per account, dev/changelog/2436:
+    `is-many` on both cards says which, and group-detail.js draws the lines.
     static/js/group-detail.js is the sole updater once the page is up. One stack on a phone: the
     channel, the bar, the numbers two to a row, then Stop at full width (dev/changelog/1968). #}
 {% from '_macros.html' import icon_tile %}
+{% set _many = _live and tester_status.live %}
 {% set _test = tester_status.tests[0] if (_live and tester_status.tests) else none %}
-<section id="gd-hero" class="card gd-hero" style="{{ '' if _live else 'display:none' }}">
+<section id="gd-hero" class="card gd-hero{{ ' is-many' if _many else '' }}" style="{{ '' if _live else 'display:none' }}">
   <div class="card-head">
-    <h2>{{ icon_tile('health-check', 'green') }}<span id="gd-hero-phase">Testing channel</span></h2>
+    <h2>{{ icon_tile('health-check', 'green') }}<span id="gd-hero-phase">{{ tester_status.live.heading if _many else 'Testing channel' }}</span></h2>
     <div class="card-head-actions"><button class="btn btn-danger btn-sm" data-act="stop">{{ icon('stop') }} Stop</button></div>
   </div>
   <div class="card-body">
-    <div class="gd-hero-what">
+    <div class="gd-hero-what gd-one">
       <div class="gd-hero-name" id="gd-hero-name">{{ _test.channel_name if _test else '' }}</div>
       <div class="gd-hero-url" id="gd-hero-url">{{ (_test.channel_url or '') if _test else '' }}</div>
     </div>
@@ -21,19 +24,19 @@
            style="width:{{ ((tester_status.completed_channels / tester_status.total_channels * 100) | int) if tester_status.total_channels else 0 }}%"></div>
     </div>
     <div class="hero-stats-row">
-      <div class="hero-stat" id="gd-hs-elapsed-stat">
+      <div class="hero-stat gd-one" id="gd-hs-elapsed-stat">
         <div class="hero-stat-val" id="gd-hs-elapsed">&mdash;</div>
         <div class="hero-stat-lbl">This test</div>
       </div>
-      <div class="hero-stat">
+      <div class="hero-stat gd-one">
         <div class="hero-stat-val" id="gd-hs-drops">{{ _test.drop_count if _test else 0 }}</div>
         <div class="hero-stat-lbl">Drops</div>
       </div>
-      <div class="hero-stat">
+      <div class="hero-stat gd-one">
         <div class="hero-stat-val" id="gd-hs-data">&mdash;</div>
         <div class="hero-stat-lbl">Data</div>
       </div>
-      <div class="hero-stat">
+      <div class="hero-stat gd-hs-last">
         <div class="hero-stat-val" id="gd-hs-run-elapsed">&mdash;</div>
         <div class="hero-stat-lbl">The run</div>
       </div>
@@ -41,23 +44,28 @@
         <div class="hero-stat-val" id="gd-hs-eta">&mdash;</div>
         <div class="hero-stat-lbl">Left</div>
       </div>
-      <div class="hero-stat">
+      <div class="hero-stat gd-hs-first">
         <div class="hero-stat-val" id="gd-hs-progress">{{ tester_status.completed_channels }}/{{ tester_status.total_channels }}</div>
         <div class="hero-stat-lbl">Done</div>
       </div>
     </div>
-    <div id="gd-hero-shot-wrap" style="display:none;">
+    <div id="gd-hero-shot-wrap" class="gd-one" style="display:none;">
       <div class="gd-hero-shot-lbl">Channel screenshot</div>
       <img id="gd-hero-shot" alt="Current channel screenshot">
     </div>
+    <div class="table-scroll"><table class="tbl gd-accs">
+      <thead><tr><th class="gd-la-acct">Account</th><th class="gd-la-what">Channel</th><th class="gd-la-time num">This test</th><th class="gd-la-data num">Data</th><th class="gd-la-drops num">Drops</th><th class="gd-la-shot">Screenshot</th></tr></thead>
+      <tbody id="gd-accs"></tbody>
+    </table></div>
   </div>
 </section>
 
-<section id="gd-log-card" class="card gd-log-card" style="{{ '' if _live else 'display:none' }}">
+<section id="gd-log-card" class="card gd-log-card{{ ' is-many' if _many else '' }}" style="{{ '' if _live else 'display:none' }}">
   <div class="card-head">
     <h2>{{ icon_tile('nav-logs', 'teal') }}Activity log</h2>
     <div class="card-head-actions">
       <span class="text-muted small" id="gd-log-count"></span>
+      <select class="form-control gd-log-pick" id="gd-log-pick" aria-label="Which account's lines to show"><option value="">All accounts</option></select>
       <button class="btn btn-sm" id="gd-log-copy">Copy</button>
     </div>
   </div>

@@ -14,7 +14,8 @@
    dev/changelog/1143), and how many reloads it attempted, which must be none.
 
    argv: <fixture dir> <repo root>. The fixture dir holds page.html and scenarios.json:
-   {name: {frames: [{recording_id, event, data}], watch: [recording ids],
+   {name: {page?: another rendered page to boot, health?: what /active-run answers (then the
+           accounts' lines are read before and after a countdown's second), frames: [{recording_id, event, data}], watch: [recording ids],
            servePage?: answer the re-render with page.html itself instead of nothing,
            gapMs?: settle this long after each frame,
            steps?: ['open' | 'error' | 'wait', ...] played on the newest stream after the
@@ -27,7 +28,7 @@ const PAGE = fs.readFileSync(`${DIR}/page.html`, 'utf8');
 const SCENARIOS = JSON.parse(fs.readFileSync(`${DIR}/scenarios.json`, 'utf8'));
 const JS = ['util.js', 'dashboard.js'].map((f) => fs.readFileSync(`${REPO}/static/js/${f}`, 'utf8'));
 
-async function run({ frames = [], watch = [], servePage = false, gapMs = 0, steps = [] }) {
+async function run({ page = 'page.html', health = null, frames = [], watch = [], servePage = false, gapMs = 0, steps = [] }) {
   const errors = [];
   let reloads = 0;
   let refreshes = 0;
@@ -39,7 +40,7 @@ async function run({ frames = [], watch = [], servePage = false, gapMs = 0, step
   vc.on('error', (...a) => errors.push(`console.error: ${a.join(' ')}`));
 
   const sources = [];
-  const dom = new JSDOM(PAGE, {
+  const dom = new JSDOM(page === 'page.html' ? PAGE : fs.readFileSync(`${DIR}/${page}`, 'utf8'), {
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     url: 'http://localhost:5000/',
@@ -51,7 +52,7 @@ async function run({ frames = [], watch = [], servePage = false, gapMs = 0, step
           ok: true,
           status: 200,
           headers: { get: () => 'application/json' },
-          json: () => Promise.resolve({ active: false }),
+          json: () => Promise.resolve(health && String(target).includes('active-run') ? health : { active: false }),
           text: () => Promise.resolve(servePage ? PAGE : '{}'),
         });
       };
@@ -118,7 +119,19 @@ async function run({ frames = [], watch = [], servePage = false, gapMs = 0, step
   // Counted rather than flagged, so a re-render asked for on every repeated frame shows up
   // as more than one. Unless a scenario sets servePage, the stubbed page matches no region,
   // so a swap changes nothing and every badge read below is what SSE wrote.
-  return { errors, reloads, refreshes, rows, chip };
+  const accounts = {};
+  if (health) {
+    const lines = () => [...document.querySelectorAll('#hc-accts .h-hc-line')];
+    const words = () => lines().map((l) => l.querySelector('.h-hc-what').textContent);
+    const kept = lines();
+    const still = kept[0].querySelector('.h-hc-what').firstChild;
+    accounts.first = words();
+    await new Promise((r) => setTimeout(r, 1300));
+    accounts.later = words();
+    accounts.kept = lines().every((l, i) => l === kept[i]) && kept[0].querySelector('.h-hc-what').firstChild === still;
+    accounts.heading = document.querySelector('#hc-accts .h-hc-on').textContent;
+  }
+  return { errors, reloads, refreshes, rows, chip, accounts };
 }
 
 const out = {};

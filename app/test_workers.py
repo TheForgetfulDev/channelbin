@@ -57,9 +57,8 @@ STATES = (STATE_IDLE, STATE_TESTING, STATE_RESTING, STATE_WAITING, STATE_DONE)
 
 
 class Wait(NamedTuple):
-    """next_for()'s "nothing for this account right now": `why` in words for the page (the
-    end of a sentence, as stream_tests.standing() gives it), and how long before asking
-    again."""
+    """next_for()'s "nothing for this account right now": `why` in words for the account's
+    line on the page (a sentence without its full stop), and how long before asking again."""
     why: str = ''
     seconds: float = 1.0
 
@@ -77,6 +76,11 @@ class _Worker:
         self.owner = None
         self.state = STATE_IDLE
         self.why = ''
+        # Why its account cannot take a test at all, as its run last found (note_cannot()),
+        # '' when it can. Apart from `state`: an account that cannot test still rests
+        # between its refusals, and ends when its run drops it.
+        self.cannot = ''
+        self.cannot_lasts = False       # it outlives the worker: the run gave the account up
         self.rested_at = 0.0                       # monotonic: when its next turn may start
         self.rest_started_at: Optional[datetime] = None
         self.rest_seconds: Optional[float] = None
@@ -120,6 +124,11 @@ class AccountWorkers:
         """Work `accounts` ([(id, name)]) until every worker has ended, including any that
         ensure() started along the way. The first account's worker runs on this thread."""
         accounts = list(accounts)
+        with self._cond:
+            # Listed by name before any starts, so an account keeps one place on the page for
+            # the whole run. One that joins later (ensure()) goes after them.
+            for account_id, name in sorted(accounts, key=lambda a: (str(a[1]).lower(), a[0] or 0)):
+                self._workers.setdefault(account_id, _Worker(account_id, name))
         try:
             for account_id, name in accounts[1:]:
                 self.ensure(account_id, name)
@@ -170,6 +179,8 @@ class AccountWorkers:
             if done:
                 worker.parked = True
                 worker.state = STATE_DONE
+                if not worker.cannot_lasts:
+                    worker.cannot = ''
                 worker.why = ''
                 worker.rest_started_at = None
                 worker.rest_seconds = None
@@ -195,6 +206,16 @@ class AccountWorkers:
                     worker.parked = False
             self._cond.notify_all()
 
+    def note_cannot(self, account_id, why: str = '', lasting: bool = False) -> None:
+        """The run found that `account_id` cannot take a test (`why`, for the page), or that
+        it can ('', a test that ran included). Forgotten when the account's worker ends,
+        since nobody asks again after that, unless it is `lasting`: why the run gave the
+        account up."""
+        with self._cond:
+            worker = self._workers[account_id]
+            worker.cannot = why
+            worker.cannot_lasts = lasting
+
     def parked(self) -> tuple:
         """(how many workers nothing will move until the next wake(): paused on a Wait, or
         ended; how many workers there are). When every worker is parked or inside a turn,
@@ -206,15 +227,17 @@ class AccountWorkers:
     # ── what the pages read ──────────────────────────────────────────────────
 
     def status(self) -> list:
-        """One dict per account that has had a worker, in the order they were first seen:
-        'account_id', 'account_name', 'state' (STATE_*), 'why' (a waiting worker's reason),
-        and for a resting one 'rest_started_at' (ISO, UTC) and 'rest_seconds'."""
+        """One dict per account of the run: the ones it began with by name, then any that
+        joined, in the order they did. 'account_id', 'account_name', 'state' (STATE_*), 'why'
+        (a waiting worker's reason), 'cannot' (why the account can take no test, or ''), and
+        for a resting one 'rest_started_at' (ISO, UTC) and 'rest_seconds'."""
         with self._cond:
             return [{
                 'account_id': w.account_id,
                 'account_name': w.name,
                 'state': w.state,
                 'why': w.why,
+                'cannot': w.cannot,
                 'rest_started_at': iso_or_none(w.rest_started_at),
                 'rest_seconds': w.rest_seconds,
             } for w in self._workers.values()]
@@ -302,6 +325,7 @@ class AccountWorkers:
                 if token is None:
                     return      # ensure() got there first: that worker has it
         except Exception as exc:    # the source raised: this account's worker is gone
+            self.note_cannot(account_id, 'Testing on it stopped after an internal error', lasting=True)
             self._report(account_id, exc, fatal=True)
         finally:
             if self._retire(worker, token, done=True) and self._on_change is not None:

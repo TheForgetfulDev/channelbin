@@ -27,7 +27,7 @@ from tests.support import seed  # noqa: E402
 from tests.support.fakes import FakeTime, TurnsInOrder  # noqa: E402
 from tests.support.game_check import GameRig, LeaguePlanRig  # noqa: E402
 
-from app import channel_tester, db, game_check as gc, stream_tests, test_workers  # noqa: E402
+from app import channel_tester, connection_limits as connlim, db, game_check as gc, stream_tests, test_workers  # noqa: E402
 from app.database import (PRE_CHECK_PASSED, PRE_CHECK_SKIPPED, SCOPE_ACCOUNT,  # noqa: E402
                           SCOPE_STREAM, Channel, SportsEvent)
 
@@ -190,6 +190,31 @@ class SeatTests(GameRig):
         self.assertEqual(self.checked, [wide[0].id, lone.id])
         self.assertEqual(self.events(rid, PRE_CHECK_SKIPPED), [])
         self.assertNotIn('was not checked', self.events(rid, PRE_CHECK_PASSED)[0].detail)
+
+    def _lines_after(self, rid):
+        """{account id: its 'cannot'} as the pass's workers left it."""
+        kept = []
+
+        make = channel_tester.AccountWorkers
+
+        def keep(*a, **kw):
+            kept.append(make(*a, **kw))
+            return kept[-1]
+
+        with mock.patch.object(channel_tester, 'AccountWorkers', keep):
+            self.run_check(rid)
+        return {e['account_id']: e['cannot'] for e in kept[-1].status()}
+
+    def test_an_account_the_pass_gave_up_on_keeps_why_on_its_line(self):
+        """dev/changelog/2436: its worker ends there, and "Done" would hide the refusal."""
+        lone, wide = self.supercars(wide_scores=(80,))
+        self.verdicts[lone.id] = None
+        rid = self.recording(lone)
+        self.assertTrue(connlim.try_acquire(lone.account_id, 'recording', 999))
+        self.addCleanup(connlim.release, lone.account_id, 'recording', 999)
+        lines = self._lines_after(rid)
+        self.assertEqual(lines[lone.account_id], 'Its connection was in use by a recording')
+        self.assertEqual(lines[wide[0].account_id], '')
 
     def test_a_seat_lost_to_another_test_at_the_last_moment_is_tried_again(self):
         lone, wide = self.supercars(wide_scores=(80,))
