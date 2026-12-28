@@ -71,8 +71,10 @@ class EpgFetchMaskingTests(unittest.TestCase):
         with patch.object(accounts_mod.requests, 'get', side_effect=exc):
             with self.assertLogs(accounts_mod.log, level='INFO') as logs:
                 # No database here: the source is transient, so the refresh-in-flight stamp
-                # (dev/changelog/1104) is patched out along with the outcome write.
+                # (dev/changelog/1104) and the question whether its account is being deleted are
+                # patched out along with the outcome write.
                 with patch.object(accounts_mod, '_report_source_outcome'), \
+                     patch.object(accounts_mod, 'account_being_deleted', return_value=False), \
                      patch.object(accounts_mod, '_set_refreshing'):
                     imported, reason = accounts_mod.refresh_source(_source(), 5, 3, {})
         self.assertEqual(imported, 0)

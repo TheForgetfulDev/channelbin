@@ -3147,7 +3147,8 @@ def game_members(rec, members) -> GameMemberFilter:
     a member is chosen, before both format filters, like a member that already failed, so neither
     filter's zero-survivors override counts a member showing another game. A member that sends sound
     and no picture is left out the same way, unless no channel of its
-    group for the game has one. Seven queries at most,
+    group for the game has one; one on a blocked account counts as having one, so the recording waits
+    for that account and is not made of sound alone. Seven queries at most,
     none for a recording with no source listing."""
     from .program_titles import title_key
     from .sports_data import event_game_name
@@ -5961,8 +5962,14 @@ def stop_recording(app, recording_id: int, reason: str = 'STOP_TIME_REACHED',
         ).start()
 
 
-def abort_recording(app, recording_id: int):
-    """Cancel an in-progress or scheduled recording.
+def abort_recording(app, recording_id: int) -> bool:
+    """Cancel an in-progress or scheduled recording. True when it was cancelled; False when
+    its capture was already over (or the row is gone), and then its status is left as it is
+    and the caller deletes nothing: what it captured is being joined.
+
+    Whether it may still be cancelled is decided by the UPDATE that takes the write lock, so
+    a join starting beside it either lands first and refuses this, or finds ABORTED and does
+    not run (concatenator._run_concatenation()).
 
     The ABORTED commit comes FIRST and the teardown follows it. That order is load-bearing,
     not cosmetic: start_recording registers its live state before claiming the row, so
@@ -5981,17 +5988,28 @@ def abort_recording(app, recording_id: int):
             @retry_on_locked()
             def _mark_aborted_and_commit():
                 from .watchdog import close_retry_wait
-                r = db.session.get(Recording, recording_id)
-                add_recording_event(recording_id, RECORDING_ABORTED, detail='Recording manually cancelled')
                 now = datetime.utcnow()
+                if not Recording.query.filter(
+                        Recording.id == recording_id,
+                        Recording.status.in_((REC_STATUS_SCHEDULED, *WINDOW_OPEN_STATUSES))
+                        ).update({'completed_at': now}, synchronize_session=False):
+                    db.session.rollback()
+                    return False
+                r = db.session.get(Recording, recording_id)
+                db.session.refresh(r)
+                add_recording_event(recording_id, RECORDING_ABORTED, detail='Recording manually cancelled')
                 close_retry_wait(r, now)
                 r.status = REC_STATUS_ABORTED
                 r.cancel_reason = CANCEL_DURING_CAPTURE
                 r.stop_time = now
                 r.completed_at = now
                 db.session.commit()
+                return True
 
-            _mark_aborted_and_commit()
+            if not _mark_aborted_and_commit():
+                log.info('Recording %d was not cancelled: its capture was already over',
+                         recording_id, extra={'recording_id': recording_id})
+                return False
 
         _teardown_active_ffmpeg(app, recording_id, exit_reason='MANUAL_CANCEL', hard_kill=True)
 
@@ -6005,6 +6023,7 @@ def abort_recording(app, recording_id: int):
             end_capture_wait(recording_id)
 
         ev.publish(recording_id, RECORDING_ABORTED, {'status': REC_STATUS_ABORTED})
+        return rec is not None
 
 
 def pause_recording(app, recording_id: int):

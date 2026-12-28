@@ -14,14 +14,15 @@
 (() => {
   const section = () => document.getElementById('acct-providers');
 
-  function send(url, opts = {}) {
+  // With `quiet` a failure is only thrown: the caller says it (a dialog that shows it itself).
+  function send(url, { quiet = false, ...opts } = {}) {
     return jsonFetch(url, opts)
       .then((res) => {
         showToast(res.message || 'Done.');
         return swapFromServer(['#acct-providers']);
       })
       .catch((e) => {
-        showToast(e.message || 'Request failed.', e.cancelled ? {} : { type: 'error' });
+        if (!quiet) showToast(e.message || 'Request failed.', e.cancelled ? {} : { type: 'error' });
         throw e;
       });
   }
@@ -246,11 +247,12 @@
             {
               label: 'Delete provider',
               class: 'btn btn-danger',
-              onClick: (close) => {
+              onClick: (close, btn) => {
                 const payload = keepBox ? { keep_sources: keepBox.checked } : {};
-                send(`/api/providers/${card.dataset.providerId}`,
-                  { method: 'DELETE', body: JSON.stringify(payload) })
-                  .then(() => close()).catch(() => {});
+                runFromDialog(btn, 'Deleting', (onJob) => send(`/api/providers/${card.dataset.providerId}`,
+                  { method: 'DELETE', body: JSON.stringify(payload), onJob, quiet: true }))
+                  .then(() => close())
+                  .catch((e) => { if (!e.shown) showToast(e.message || 'Could not delete the provider.', { type: 'error' }); });
                 return false;
               },
             },

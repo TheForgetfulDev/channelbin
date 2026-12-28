@@ -243,7 +243,7 @@ class AutoRuleModalTests(unittest.TestCase):
         first = self.obs['unmatched_undetermined']['first']
         self.assertIn('could not tell which of the 2 recordings "Cup <Series>" has scheduled '
                       'the new search still matches, so all of them are listed.', first['text'])
-        self.assertIn('more than 1,000 upcoming showings', first['text'])
+        self.assertIn('more than 50,000 upcoming showings', first['text'])
         self.assertEqual(len(first['listed']), 2)
 
     def test_a_list_that_grew_is_shown_again_before_anything_is_saved(self):

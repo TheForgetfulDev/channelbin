@@ -415,6 +415,29 @@ class LongHistoryTests(_Base):
         self.assertIn(f'href="/rules/{rid}?hist=all&amp;shown=36&amp;tab=history">Show 6 more</a>', hist)
 
 
+class LongComingTests(_Base):
+
+    def test_a_broad_rules_showings_ahead_are_shown_a_page_at_a_time(self):
+        rid = make_rule()
+        checked(rid)
+        for i in range(120):
+            at = datetime.utcnow() + timedelta(days=1, hours=i)
+            db.session.add(RuleMatch(rule_id=rid, title_key=f't{i}', episode_key='',
+                                     program_title=f'Race {i}', program_start_time=at,
+                                     program_stop_time=at + timedelta(hours=1),
+                                     action_taken=RULE_MATCH_SKIPPED_CAP))
+        db.session.commit()
+        html = self.get(f'/rules/{rid}')
+        self.assertNotIn('>50</span>', html, 'a count of what is drawn, not of what there is')
+        coming = _section(html, 'coming')
+        self.assertEqual(len(re.findall(r'<span class="t">', coming)), 50)
+        self.assertIn('<span class="cnt">120</span>', coming)
+        self.assertIn(f'href="/rules/{rid}?coming=100&amp;tab=coming">Show 50 more of 70</a>', coming)
+        coming = _section(self.get(f'/rules/{rid}?coming=150'), 'coming')
+        self.assertEqual(len(re.findall(r'<span class="t">', coming)), 120)
+        self.assertNotIn('data-hist-more', coming)
+
+
 class StateTests(_Base):
 
     def page(self, rid):
@@ -454,8 +477,8 @@ class StateTests(_Base):
         checked(rid, problems='"Cup Race" on Sun Oct 18, 3:00 PM EDT could not be placed.')
         badge, notices, _msg, html = self.page(rid)
         self.assertEqual(badge, ('b-done', 'On'))
-        self.assertIn('Its last check could not schedule everything it found. "Cup Race" on Sun '
-                      'Oct 18, 3:00 PM EDT could not be placed. The next check tries again.',
+        self.assertIn('Its last check left something out. "Cup Race" on Sun '
+                      'Oct 18, 3:00 PM EDT could not be placed. The next check looks again.',
                       notices[0])
         self.assertNotIn('Not running', html.split('id="rule-notices"')[0].split('page-head ph-detail')[1])
 

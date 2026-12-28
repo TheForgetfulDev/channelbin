@@ -8,7 +8,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
 from ..json_numbers import is_whole, whole_number
 from .. import admission, long_jobs, channel_avoids, channel_hiding, db, duplicate_streams, pip_channels
 from ..long_jobs import long_job
-from ..accounts import (DELETE_OBLIGATION, NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
+from ..accounts import (DELETE_OBLIGATION, account_being_deleted, NORM_DISABLED, NORM_HLS, NORM_MODES, NORM_MPEGTS, NORM_MPEGTS_LIVE,
                         coerce_normalization_mode, global_normalization_mode,
                         norm_mode_example, norm_mode_label, normalize_url_with_mode,
                         resolve_normalization_mode, url_provider_stream_id,
@@ -1254,8 +1254,7 @@ def _start_sync(account, *, force=False, force_epg_resync=False, restart_schedul
     conversion = lineup_conversion.open_for(account.id)
     if conversion is not None:
         return False, f'Sync not started. {lineup_conversion.words(conversion)}', []
-    from ..migrations import obligation_pending
-    if obligation_pending(f'{_DELETE_OBLIGATION}{account.id}'):
+    if account_being_deleted(account.id):
         # sync_account() would skip it without a word (dev/changelog/2311).
         return False, (f'Sync not started. A delete of "{account.name}" has begun and has not '
                        'finished, so a sync would only bring back channels that are about to go. '
@@ -1329,9 +1328,9 @@ _DELETE_OBLIGATION = DELETE_OBLIGATION
 
 
 def _finish_delete_obligation(account_id) -> None:
-    """Clear the record that this account's delete began, in the caller's commit. Nothing
-    to clear for a delete that took no channel a chunk at a time (an account with none, a
-    conversion's): on a database that never registered one the ledger may not exist."""
+    """Clear the record that this account's delete began, in the caller's commit. A
+    conversion's delete registers none, and on a database that never registered one the
+    ledger may not exist."""
     from ..migrations import finish_obligation, obligation_pending
     name = f'{_DELETE_OBLIGATION}{account_id}'
     if obligation_pending(name):
@@ -1409,21 +1408,14 @@ def _delete_channels_in_chunks(account_id, channel_ids, cfg) -> None:
     teardown the missing-channel delete uses (routes/channels.py::delete_channel_chunk()).
     The account row and everything else it owns go afterward, in the caller's own unit.
 
-    That the delete began is recorded before the first chunk and cleared in the commit that
-    takes the account, so a stop in between is found at the next start and finished there
+    That the delete began was recorded before anything was stopped (_delete_account_and_jobs())
+    and is cleared in the commit that takes the account, so a stop in between is found at the next start and finished there
     (resume_interrupted_deletes()): what is left to do is every channel the account still
     has, read again each time, never inferred from what a chunk left behind."""
-    from ..migrations import register_obligation
     from .channels import _chain_ordered, delete_channel_chunk
     if not channel_ids:
         return
 
-    @retry_on_locked()
-    def _note_started_and_commit():
-        register_obligation(f'{_DELETE_OBLIGATION}{account_id}')
-        db.session.commit()
-
-    _note_started_and_commit()
     name = db.session.query(Account.name).filter(Account.id == account_id).scalar()
     reason = f'its last account, "{name}", was deleted'
     chunks = _chain_ordered(sorted(channel_ids))
@@ -1550,6 +1542,19 @@ def _capturing_message(account_id, channel_ids=None):
             'Stop the recording or wait for it to finish, then delete the account.')
 
 
+@retry_on_locked()
+def _note_delete_begun_and_commit(account_id):
+    from ..migrations import register_obligation
+    register_obligation(f'{_DELETE_OBLIGATION}{account_id}')
+    db.session.commit()
+
+
+@retry_on_locked()
+def _forget_delete_and_commit(account_id):
+    _finish_delete_obligation(account_id)
+    db.session.commit()
+
+
 def _delete_account_and_jobs(account_id, handing_on=None, resuming=False):
     """Delete an account and everything the create path scheduled for it.
 
@@ -1565,6 +1570,11 @@ def _delete_account_and_jobs(account_id, handing_on=None, resuming=False):
     so the refusal path leaves no trace: removing the jobs and then refusing would silently
     disable the account's scheduled sync.
 
+    That the delete began is recorded before any of it (register_obligation()), so nothing
+    that asks can start work for the account from then on, and a stop or an error at any point
+    leaves it owed. A refusal clears it again, unless an earlier delete left it: that one has
+    taken channels already and is still owed.
+
     `handing_on` (lineup_conversion.RowsHandedOn) is a curated-list account becoming a
     lineup: its rows' history goes to the rows that stay before anything is torn down, a
     group's channel only it had stays in its group, and the conversion's next step is stamped
@@ -1578,7 +1588,14 @@ def _delete_account_and_jobs(account_id, handing_on=None, resuming=False):
     if not _delete_lock.acquire(blocking=False):
         return False, 'An account is being deleted right now. Try again once that has finished.'
     try:
-        return _delete_account_and_jobs_locked(account_id, handing_on, resuming)
+        # A conversion's delete is its own record: its open conversion is what a sync asks.
+        begins = handing_on is None and not account_being_deleted(account_id)
+        if begins:
+            _note_delete_begun_and_commit(account_id)
+        deleted, said = _delete_account_and_jobs_locked(account_id, handing_on, resuming)
+        if begins and not deleted:
+            _forget_delete_and_commit(account_id)
+        return deleted, said
     except Exception:
         db.session.rollback()
         from ..migrations import obligation_pending
@@ -1587,8 +1604,8 @@ def _delete_account_and_jobs(account_id, handing_on=None, resuming=False):
             label = f'"{name}"' if name else f'account {account_id}'
             _alert_delete_interrupted(
                 account_id, label,
-                f'The delete of {label} stopped on an error after it had begun taking '
-                f'channels; the log has the details. Until it is deleted, the account is not '
+                f'The delete of {label} stopped on an error after it had begun; '
+                f'the log has the details. Until it is deleted, the account is not '
                 f'synced. ChannelBin finishes the delete at its next start, or delete the '
                 f'account again from its page.')
         raise

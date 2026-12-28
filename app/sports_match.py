@@ -3198,6 +3198,20 @@ def recording_game(rec):
     return db.session.get(SportsEvent, events.pop()) if len(events) == 1 else None
 
 
+def listing_games(provider_channel_ids, starts) -> dict:
+    """{(provider channel id, listing start): event id} for the guide listings of these streams
+    at these starts, each matched to one game and not rejected; a listing of two games says
+    nothing about which. One query per 500 streams."""
+    found = {}
+    for chunk in chunked(sorted(set(provider_channel_ids)), 500):
+        for pc, start, event_id in _live_matches().with_entities(
+                SportsMatch.provider_channel_id, SportsMatch.program_start_time, SportsMatch.event_id).filter(
+                SportsMatch.provider_channel_id.in_(chunk),
+                SportsMatch.program_start_time >= min(starts), SportsMatch.program_start_time <= max(starts)):
+            found.setdefault((pc, start), set()).add(event_id)
+    return {key: next(iter(events)) for key, events in found.items() if len(events) == 1}
+
+
 def recording_event(rec):
     """The SportsEvent a recording is of, live or a replay of it, or None: the listing it was
     made from (recording_game()), else the event its snapshot names (recording_sports), unless
@@ -3209,7 +3223,8 @@ def recording_event(rec):
     event = recording_game(rec)
     if event is not None:
         return event
-    snap = db.session.get(RecordingSports, rec.id)
+    # A recording still being planned has no id, and so no snapshot.
+    snap = db.session.get(RecordingSports, rec.id) if rec.id is not None else None
     if snap is None or snap.removed_at is not None:
         return None
     return SportsEvent.query.filter_by(tsdb_id=snap.tsdb_event_id).first()

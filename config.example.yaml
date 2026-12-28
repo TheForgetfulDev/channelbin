@@ -647,7 +647,7 @@ sports_data:                             # the schedules on the Sports Schedules
 auto_scheduling:                         # auto-record rules
   default_max_upcoming: 10               # per-rule cap on scheduled recordings when a rule sets none; 0 = uncapped
   sweep_interval_hours: 1                # periodic re-check of every rule; minimum 1
-  history_keep_days: 90                  # prune a rule's history older than this; 0 = keep
+  history_keep_days: 90                  # prune a rule's history older than this; 0 = keep (a rule's skips: the newest 5,000)
 
 config_backup:
   enabled: true

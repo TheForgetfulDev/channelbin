@@ -282,6 +282,11 @@ class OpenedWithARuleTests(unittest.TestCase):
     def test_the_address_loses_the_rule_so_a_reload_does_not_open_it_again(self):
         self.assertEqual(_observe()['prefilled']['search'], '')
 
+    def test_a_preview_that_answers_during_the_save_leaves_save_off(self):
+        got = _observe()['saving']
+        self.assertEqual(got['errors'], [])
+        self.assertEqual((got['disabled'], got['label'], got['saves']), (True, 'Saving…', 1))
+
 
 if __name__ == '__main__':
     unittest.main()

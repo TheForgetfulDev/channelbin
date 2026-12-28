@@ -394,6 +394,23 @@ class CancelTests(_Case):
         db.session.expire_all()
         self.assertEqual(db.session.get(Recording, rid).status, REC_STATUS_IN_PROGRESS)
 
+    def test_a_capture_that_ended_as_delete_was_pressed_is_not_deleted(self):
+        """dev/docs/BUGS.md 2026-12-28 (Abort against the join)."""
+        rec = self.own(status=REC_STATUS_IN_PROGRESS)
+        rid = rec.id
+
+        def join_starts(recording_id):
+            Recording.query.filter_by(id=recording_id).update({'status': database.REC_STATUS_CONCATENATING})
+            db.session.commit()
+            return ['/recordings/seg.ts']
+
+        with mock.patch('app.routes.recordings.recording_disk_paths', join_starts), \
+                mock.patch('app.routes.recordings.delete_files') as deleted:
+            resp = self.send(f'/recordings/{rid}/cancel', {'expect': 'running', 'keep': False})
+        self.assertEqual(resp.status_code, 409, resp.get_json())
+        self.assertEqual(resp.get_json()['cancel'], player_recordings.CANCEL_NONE)
+        self.assertFalse(deleted.called, 'the files being joined were deleted')
+
     def test_only_a_recording_its_own_login_made_from_a_tv(self):
         website = make_recording(status=REC_STATUS_SCHEDULED, channel_id=self.alpha.id)
         other_login = make_recording(status=REC_STATUS_SCHEDULED, channel_id=self.alpha.id,

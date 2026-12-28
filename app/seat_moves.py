@@ -39,6 +39,7 @@ TIER_UNTESTED = 1
 TIER_LANGUAGE = 2      # it passed, in another language than the wanted one (audio_language)
 TIER_FAILED = 3
 TIER_NO_PICTURE = 4    # its latest check worked and found sound with no video (test_lookup.no_picture())
+TIER_KEPT_OFF = 5      # a person kept it off the game; only start_candidates() gives it
 
 #: Where a channel stands among all of a game's channels, before anything else is compared
 #: (auto_rules._place_showings(), dev/changelog/2388). A health score alone moves nothing.
@@ -47,6 +48,7 @@ PLACE_LANGUAGE = 1  # its latest check passed in another language than the wante
 PLACE_FAILED = 2    # its latest check failed
 PLACE_LAST = 3      # a person set it to be tried last
 PLACE_NO_PICTURE = 4    # its latest check found no picture; skipped while another channel has one
+PLACE_KEPT_OFF = 5  # a person kept it off this game: a last resort, never a refusal
 
 
 def place_of(last: bool, tier: int) -> int:
@@ -67,6 +69,7 @@ TIER_WORDS = {
                    'Settings, and no channel with a better check was free',
     TIER_FAILED: 'its latest health check failed, and no channel with a better one was free',
     TIER_NO_PICTURE: 'its latest health check found no picture, and no channel with one was free',
+    TIER_KEPT_OFF: 'nothing else showing the program had a connection free, although you kept it off this game',
 }
 
 
@@ -195,22 +198,31 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     has no connection right now may move to at start, best first. Every one is on an account
     with a recording seat free now, shares no login with the full account, carries no other
     live recording, is not hidden and is not on a failing streak, and for a game is not one "Use PPV, event and
-    team channels" leaves out nor one whose latest check found no picture. Advisory, like every seat
+    team channels" leaves out nor one whose latest check found no picture. A channel a person kept
+    off the game comes after every other, as TIER_KEPT_OFF; one kept off on that account's copy
+    alone gives way to another account's (channel_avoids.stand_ins()). Advisory, like every seat
     read outside connection_limits' lock: the caller still has to take the seat."""
     from . import connection_limits as connlim
     from .account_links import login_siblings
-    from .channel_avoids import tried_last
+    from .channel_avoids import kept_off_listings, stand_ins, tried_last
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, effective_score, is_streaking
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
+    from .recording_copies import kept_off_for, like_marked_for
     from .sports_match import left_off_channel_ids, recording_event
     from .test_lookup import no_picture_ids
     ids = same_program_channel_ids(rec)
     if not ids:
         return []
     near = {full_account_id} | set(login_siblings([full_account_id]).get(full_account_id, {}))
-    channels = [ch for ch in Channel.query.filter(Channel.id.in_(ids)).all()
-                if ch.account_id not in near and not ch.hidden]
-    game = bool(channels) and recording_event(rec) is not None
+    channels = Channel.query.filter(Channel.id.in_(ids)).all()
+    event = recording_event(rec)
+    copy_kept = set()
+    if event is not None:
+        swaps = stand_ins((event.id, ch.id) for ch in channels)
+        channels = [swaps.get((event.id, ch.id), ch) for ch in channels]
+        copy_kept = kept_off_for(rec)
+    channels = [ch for ch in channels if ch.account_id not in near and not ch.hidden]
+    game = bool(channels) and event is not None
     if game:
         # A game is never moved to a channel games are not taken from.
         left = left_off_channel_ids([ch.id for ch in channels])
@@ -231,7 +243,9 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     full = connlim.accounts_without_free_recording_slot({ch.account_id for ch in channels})
     channels = [ch for ch in channels if ch.account_id not in full]
     tiers = health_tiers([ch.id for ch in channels])
-    from .recording_copies import like_marked_for
+    listings = kept_off_listings(rec.program_start_time, rec.program_start_time)
+    tiers.update({ch.id: TIER_KEPT_OFF for ch in channels if ch.id in copy_kept
+                  or (ch.provider_channel_id, rec.program_start_time) in listings})
     like = like_marked_for(rec, channels, cfg) if game else frozenset()
-    channels.sort(key=lambda ch: (tried_last(ch) or ch.id in like, tiers[ch.id], -effective_score(ch), ch.id))
+    channels.sort(key=lambda ch: (tiers[ch.id] == TIER_KEPT_OFF, tried_last(ch) or ch.id in like, tiers[ch.id], -effective_score(ch), ch.id))
     return [(ch, tiers[ch.id]) for ch in channels]

@@ -2453,12 +2453,17 @@ class CaptureArrival:
         self.factor = factor
         self.meter = ArrivalMeter()
         self.suspect = False
-        self.began: Optional[int] = None    # last_burst_start(), once the process has exited
+        self.began: Optional[BurstStart] = None     # last_burst_start(), once the process has exited
         self._last = None       # (time, content position, video frames, file size)
 
-    def update(self, position, frames, size: int, now: Optional[float] = None) -> bool:
-        """One look. True while what is arriving comes in the way the clip does."""
+    def update(self, position, frames, size: int, now: Optional[float] = None,
+               final: bool = False) -> bool:
+        """One look. True while what is arriving comes in the way the clip does. A look that reads
+        nothing leaves the answer as it was, but for the `final` one, after the process has exited:
+        a file is cut on that answer, and one from an earlier look says nothing of how it ended."""
         if not self.factor or self.factor <= 0 or position is None or frames is None:
+            if final:
+                self.suspect = False
             return self.suspect
         now = time.monotonic() if now is None else now
         if self._last is not None:
@@ -2474,34 +2479,63 @@ class CaptureArrival:
 _PROGRESS_EVERY_SECONDS = 0.5
 _BURST_STEP_SECONDS = 2.0
 _BURST_PAUSE_LINES = 4
-#: Far more than the lines of a clip that arrives at 10 times real time (60 s of them, 12 KB).
-_BURST_LOOKBACK_BYTES = 65536
+#: Far more than the lines of a clip that arrives at 10 times real time (60 s of them, 12 KB), with
+#: room for the warnings a bad feed writes between them.
+_BURST_LOOKBACK_BYTES = 1 << 20
 _PROGRESS_STEP_RE = re.compile(
-    rb'frame=\s*(\d+)\s[^\r\n]*?size=\s*(\d+)Ki?B\s+time=(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)')
+    rb'frame=\s*(\d+)\s[^\r\n]*?size=\s*(\d+)[Kk]i?B\s+time=(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)')
 
 
-def last_burst_start(path) -> Optional[int]:
+class BurstStart(NamedTuple):
+    """Where a capture's last burst of program began (last_burst_start())."""
+    size: int           # bytes in the file by then
+    steady: float       # seconds of program ahead of it that arrived at the pace of a live channel
+    burst: float        # and seconds that arrived in bursts of their own
+
+    @property
+    def follows_channel(self) -> bool:
+        """Whether what came ahead of the burst was the channel, and not a first piece of the same
+        clip: only a live feed is seen arriving at real time, and one opens with no more than
+        OPENING_BURST_ALLOWANCE_SECONDS at once."""
+        return self.steady >= CHANNEL_AHEAD_SECONDS and self.burst <= OPENING_BURST_ALLOWANCE_SECONDS
+
+
+#: How much of a channel must be seen arriving at real time ahead of the offline clip for a short
+#: segment to be kept for it.
+CHANNEL_AHEAD_SECONDS = 10.0
+
+
+def last_burst_start(path) -> Optional[BurstStart]:
     """How big a finished capture's file was when the last burst of program began, in bytes, read
     from the progress lines ffmpeg left in its stderr spool twice a second: to the half second,
     where a poll of the file every few seconds leaves up to a minute of the burst ahead of its own
-    mark (CaptureArrival). None when the lines cannot be read, show no burst longer than a
-    connection opens with, or do not reach back to where it began."""
+    mark (CaptureArrival), and what came ahead of it. None when the lines cannot be read, show no
+    burst longer than a connection opens with, or do not reach back to where it began."""
     raw = _read_spool_end(path, _BURST_LOOKBACK_BYTES)
     if raw is None:
         return None
     lines = [(int(f), int(kib) * 1024, int(h) * 3600 + int(m) * 60 + float(s))
              for f, kib, h, m, s in _PROGRESS_STEP_RE.findall(raw)]
+    steps = [(was[1], min(now[2] - was[2], (now[0] - was[0]) / _SLOWEST_FRAME_RATE))
+             for was, now in zip(lines, lines[1:])]
     start, quiet, content = None, 0, 0.0
-    for i in range(len(lines) - 1, 0, -1):
-        (was_f, was_size, was_t), now = lines[i - 1], lines[i]
-        step = min(now[2] - was_t, (now[0] - was_f) / _SLOWEST_FRAME_RATE)
-        if step >= _BURST_STEP_SECONDS:
-            start, quiet, content = was_size, 0, content + step
+    for i in range(len(steps) - 1, -1, -1):
+        if steps[i][1] >= _BURST_STEP_SECONDS:
+            start, quiet, content = i, 0, content + steps[i][1]
         elif start is not None:
             quiet += 1
             if quiet > _BURST_PAUSE_LINES:
-                return start if content > OPENING_BURST_ALLOWANCE_SECONDS else None
-    return None
+                break
+    else:
+        # Only quiet lines ahead of the burst say it began there, unless these are all the lines
+        # there were: the channel then ran for less than the pause that would show it.
+        if not start or len(raw) >= _BURST_LOOKBACK_BYTES:
+            return None
+    if content <= OPENING_BURST_ALLOWANCE_SECONDS:
+        return None
+    ahead = [max(0.0, step) for _size, step in steps[:start]]
+    return BurstStart(steps[start][0], sum(s for s in ahead if s < _BURST_STEP_SECONDS),
+                      sum(s for s in ahead if s >= _BURST_STEP_SECONDS))
 
 
 def placeholder_detail(content_seconds: float, wall_seconds: float) -> str:

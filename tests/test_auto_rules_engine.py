@@ -22,8 +22,8 @@ dev/changelog/1186).
     warnings never stop a create.
   - ReadinessTests (§4.2, R13): an index that stops being ready mid-search sends the search
     round again unindexed, and the first result is never acted on.
-  - TooBroadTests (§4.3 step 2): more than 1,000 upcoming showings is a broken rule, never a
-    silent truncation; exactly 1,000 runs.
+  - BroadSearchTests (§4.3 step 2): a rule matching thousands of showings runs; one past the
+    ceiling runs on the soonest and says how far it read, never a silent truncation.
   - GuideReachTests / GuideShortAlertTests / CappedAlertTests / BrokenAlertTests (§4.5, §6):
     the per-rule reach and the three self-clearing alerts, raised and cleared on their
     stated conditions.
@@ -58,6 +58,7 @@ from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from app import admission, auto_rules, channel_search, db, search_index  # noqa: E402
+from app.tz_utils import format_local  # noqa: E402
 from app.alerts import (ALERT_TYPES, AUTO_RULE_BROKEN, AUTO_RULE_CAPPED,  # noqa: E402
                         AUTO_RULES_GUIDE_SHORT, RETIRED_ALERT_TYPES, is_self_clearing)
 from app.database import (Alert, AutoRule, CANCEL_BEFORE_START, EPGEntry,  # noqa: E402
@@ -805,6 +806,22 @@ class TriggerTests(_EngineCase):
         db.session.expire_all()
         self.assertEqual([m.title_key for m in self.ledger(rid)], ['recent'])
 
+    def test_the_sweep_keeps_a_rules_newest_aired_skips(self):
+        rid = self.rule('grain=airings&q=Nothing')
+        now = datetime.utcnow()
+        for i in range(-2, 9):
+            db.session.add(RuleMatch(rule_id=rid, title_key=f'h{i}', episode_key='', program_title='x',
+                                     program_start_time=now - timedelta(hours=i, minutes=5), program_stop_time=now,
+                                     action_taken=RULE_MATCH_SKIPPED_REPEAT))
+        db.session.add(RuleMatch(rule_id=rid, title_key='made', episode_key='', program_title='x',
+                                 program_start_time=now - timedelta(days=3), program_stop_time=now,
+                                 action_taken=RULE_MATCH_SCHEDULED))
+        db.session.commit()
+        with patch.object(auto_rules, 'MAX_AIRED_SKIPS', 3), patch.object(auto_rules, '_VERDICTS_PER_COMMIT', 2):
+            self.assertEqual(auto_rules.prune_history(0), 6)
+        db.session.expire_all()
+        self.assertEqual({m.title_key for m in self.ledger(rid)}, {'h-2', 'h-1', 'h0', 'h1', 'h2', 'made'})
+
 
 class SchedulerTriggerTests(unittest.TestCase):
     """The queued evaluation and the sweep on a real scheduler, against its own temp
@@ -1028,40 +1045,84 @@ class ReadinessTests(_EngineCase):
 
 
 # ---------------------------------------------------------------------------
-# §4.3 step 2 - too broad
+# §4.3 step 2 - a broad search
 # ---------------------------------------------------------------------------
 
-class TooBroadTests(_EngineCase):
+class BroadSearchTests(_EngineCase):
 
-    def _seed(self, n):
-        ch = self.channel('Marathon')
-        base = _future(hours=1)
+    def _seed(self, n, channels=1):
+        """`n` programs a quarter hour apart, each on every one of `channels` channels."""
+        chans = [self.channel(f'Marathon {i}') for i in range(channels)]
+        self.base = _future(hours=1)
         db.session.execute(EPGEntry.__table__.insert(), [
             {'provider_channel_id': ch.provider_channel_id, 'title': 'Broadcast Marathon',
-             'start_time': base + timedelta(minutes=15 * i),
-             'stop_time': base + timedelta(minutes=15 * i + 15)} for i in range(n)])
+             'start_time': self.base + timedelta(minutes=15 * i),
+             'stop_time': self.base + timedelta(minutes=15 * i + 15)}
+            for i in range(n) for ch in chans])
         db.session.commit()
 
-    def test_more_than_a_thousand_upcoming_showings_is_not_run(self):
-        self._seed(1001)
-        rid = self.rule('grain=airings&q=Broadcast+Marathon')
-        out = self.evaluate(rid)
-        self.assertEqual(out['scheduled'], 0)
-        self.assertEqual(self.recordings(rid), [])
-        self.assertEqual(self.ledger(rid), [])
-        rule = self.get_rule(rid)
-        self.assertIn('too broad', rule.last_error or '')
-        self.assertIn('too broad', out['error'] or '')
-        self.assertEqual(len(self.broken_alerts(rid)), 1)
+    def _ceiling(self, showings, at_once):
+        for patcher in (patch.object(auto_rules, 'MAX_SHOWINGS', showings),
+                        patch.object(auto_rules, '_READ_AT_ONCE', at_once)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def test_exactly_a_thousand_is_run(self):
-        self._seed(1000)
+    def test_more_than_a_thousand_upcoming_showings_run(self):
+        self._seed(1200)
         rid = self.rule('grain=airings&q=Broadcast+Marathon', max_upcoming=3)
         out = self.evaluate(rid)
         self.assertEqual(out['scheduled'], 3)
-        self.assertEqual(out['skipped'], {RULE_MATCH_SKIPPED_CAP: 997})
+        self.assertEqual(out['skipped'], {RULE_MATCH_SKIPPED_CAP: 1197})
         self.assertEqual(self.broken_alerts(rid), [])
-        self.assertEqual(len(self.ledger(rid)), 1000)
+        self.assertEqual(len(self.ledger(rid)), 1200)
+        rule = self.get_rule(rid)
+        self.assertIsNone(rule.last_error)
+        self.assertIsNone(rule.last_problems)
+
+    def test_past_the_ceiling_it_runs_on_the_soonest_and_says_how_far_it_read(self):
+        self._ceiling(6, 2)
+        self._seed(10)
+        rid = self.rule('grain=airings&q=Broadcast+Marathon', max_upcoming=3)
+        out = self.evaluate(rid)
+        self.assertEqual(out['scheduled'], 3)
+        self.assertEqual(sorted(r.program_start_time for r in self.recordings(rid)),
+                         [self.base + timedelta(minutes=15 * i) for i in range(3)])
+        rule = self.get_rule(rid)
+        self.assertIsNone(rule.last_error)
+        self.assertEqual(self.broken_alerts(rid), [])
+        self.assertIn('matches more than 6 upcoming showings', rule.last_problems or '')
+        self.assertIn(format_local(self.base + timedelta(minutes=75), 'day_datetime'),
+                      rule.last_problems)
+
+    def test_a_program_cut_between_two_channels_is_left_for_later(self):
+        """Seven listings read, two channels: the fourth program was read on one of its two
+        channels, so judging it now could pick a channel without having seen the other."""
+        self._ceiling(7, 7)
+        self._seed(6, channels=2)
+        rid = self.rule('grain=airings&q=Broadcast+Marathon', max_upcoming=10)
+        self.assertEqual(self.evaluate(rid)['scheduled'], 3)
+
+    def test_exactly_the_ceiling_says_nothing(self):
+        self._ceiling(6, 2)
+        self._seed(6)
+        rid = self.rule('grain=airings&q=Broadcast+Marathon', max_upcoming=10)
+        self.assertEqual(self.evaluate(rid)['scheduled'], 6)
+        self.assertIsNone(self.get_rule(rid).last_problems)
+
+    def test_skips_are_written_a_part_at_a_time(self):
+        """Every skipped showing gets its row however many commits that takes."""
+        self._seed(10)
+        rid = self.rule('grain=airings&q=Broadcast+Marathon', max_upcoming=1)
+        real, sizes = auto_rules._write_some_verdicts, []
+
+        def some(rule_id, revision, verdicts):
+            sizes.append(len(verdicts))
+            return real(rule_id, revision, verdicts)
+        with patch.object(auto_rules, '_VERDICTS_PER_COMMIT', 4), \
+                patch.object(auto_rules, '_write_some_verdicts', some):
+            self.evaluate(rid)
+        self.assertEqual(sizes, [4, 4, 1])
+        self.assertEqual(len(self.ledger(rid)), 10)
 
 
 # ---------------------------------------------------------------------------

@@ -766,7 +766,7 @@ class WatchdogThread(threading.Thread):
                             monitor.update(os.path.getsize(seg_path))
                             if arrival.update(read_capture_content_position(self.state.stderr_path),
                                               read_capture_frame_count(self.state.stderr_path),
-                                              monitor.last_size):
+                                              monitor.last_size, final=True):
                                 # Read here: the spool is gone by the time the segment is judged.
                                 arrival.began = last_burst_start(self.state.stderr_path)
                         except OSError:
@@ -895,9 +895,16 @@ class WatchdogThread(threading.Thread):
                             seg, seg_duration, exit_code, proc_exited, monitor.last_size,
                             cfg['watchdog']['placeholder_content_ratio'])
                         # Or the channel, with the clip on the end of it: that much comes off.
+                        # A minute of channel ahead of ten of clip reads as the clip over the
+                        # whole segment. The minute is kept, and everything below that is about
+                        # the feed (its score, the dead-stream streak, the move) stays as it is
+                        # for a segment that held nothing else.
                         clip_cut = (self._cut_clip_off_end(seg_num, seg_path, arrival, monitor)
-                                    if placeholder is None and proc_exited and exit_code == 0
+                                    if proc_exited and exit_code == 0
+                                    and (placeholder is None or (
+                                        arrival.began is not None and arrival.began.follows_channel))
                                     else None)
+                        discarded = placeholder is not None and clip_cut is None
 
                         # Dead-stream classification, continued: a placeholder is an early
                         # failure whatever its byte count. The byte count is precisely what
@@ -1036,7 +1043,7 @@ class WatchdogThread(threading.Thread):
                                     segment_number=seg_num,
                                     extra={'kind': 'offline_clip_cut', 'bytes_cut': clip_cut.bytes_cut,
                                            'clip_seconds': round(clip_cut.seconds, 1)})
-                            if placeholder is not None:
+                            if discarded:
                                 # exit_reason keeps answering "how did this segment end" and
                                 # PROCESS_EXITED is still the true answer - the exclusion is
                                 # its own column with its own meaning (CLAUDE.md, one flag
@@ -1177,17 +1184,18 @@ class WatchdogThread(threading.Thread):
                         # A discarded segment is not in the finished file, so the claim it
                         # would make is simply false and is dropped rather than written and
                         # walked back.
-                        if deferred_format_pin is not None and placeholder is None:
+                        if deferred_format_pin is not None and not discarded:
                             self._check_format_pin(*deferred_format_pin)
                         deferred_format_pin = None
 
-                        if placeholder is not None:
+                        if discarded:
                             log.warning(
                                 'Recording %d: seg %d was a provider placeholder clip '
                                 '(%.1fs of content in %.1fs, %.0fx real time) - discarded, '
                                 'not joined into the final file',
                                 self.recording_id, seg_num, placeholder.content_seconds,
                                 placeholder.wall_seconds, placeholder.ratio)
+                        if placeholder is not None:
                             # The member answered with the offline card, so it takes the
                             # score hit whether or not there is anywhere to move
                             # (dev/changelog/957). Written before the failover below, which is
@@ -1797,9 +1805,14 @@ class WatchdogThread(threading.Thread):
 
         The cut is where ffmpeg's own progress lines say the burst began, to the half second
         (proc_utils.last_burst_start()). With no answer there it is the file's size at the last look
-        before the burst, which can leave up to a poll of the clip or take one of the channel. A file that cannot be cut is kept whole and the log says so."""
+        before the burst, which can take up to one poll (5 s) of the channel. The look after it is
+        not used instead: the clip brings 100 s of black a second, so a poll of it is minutes. A
+        file that cannot be cut is kept whole and the log says so.
+
+        A capture stopped for racing ahead is never cut, whatever its arrival looks like: without
+        the clean exit nothing says what raced was the clip and not the channel sent again."""
         meter = arrival.meter
-        keep = arrival.began if arrival.began is not None else meter.before or 0
+        keep = arrival.began.size if arrival.began is not None else meter.before or 0
         keep -= keep % TS_PACKET
         size = monitor.last_size
         if not arrival.suspect or keep <= 0 or keep >= size:
@@ -1808,7 +1821,7 @@ class WatchdogThread(threading.Thread):
             os.truncate(seg_path, keep)
         except OSError as exc:
             log.warning('Recording %d: seg %d ends in the provider\'s offline clip, which could not '
-                        'be cut off its file, so it stays in the recording: %s',
+                        'be cut off its file: %s',
                         self.recording_id, seg_num, exc)
             return None
         monitor.last_size = keep

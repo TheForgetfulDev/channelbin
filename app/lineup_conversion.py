@@ -536,9 +536,8 @@ def _make_lineup(app, conversion_id: int) -> None:
         # An account being deleted by hand goes a chunk of channels to a commit, and this
         # step could land between two: the lineup would be made from the rows still there
         # and then lose its account, with nothing able to finish or delete it.
-        from .accounts import DELETE_OBLIGATION
-        from .migrations import obligation_pending
-        going = account is None or obligation_pending(f'{DELETE_OBLIGATION}{account_id}')
+        from .accounts import account_being_deleted
+        going = account is None or account_being_deleted(account_id)
         if going or not is_list(facts_for(account_id)):
             conv.phase = LINEUP_CONVERSION_OFF
             conv.finished_at = datetime.utcnow()

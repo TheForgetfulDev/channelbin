@@ -10,7 +10,8 @@
      into #rule-settings from the data-dialog on #rule-notices, which arrives with the swap.
    * History's filter chips and "Show more" are the shared history filter
      (util.js::bindHistoryChips over app/history_filter.py): links to this page with ?hist=
-     and ?shown=, swapped in place on a plain click. */
+     and ?shown=, swapped in place on a plain click. Coming up's "Show more" is the same
+     behavior, with ?coming=. */
 (() => {
   const CFG = window.RULE_CONFIG || {};
   // Read from the notices region each time: a swap replaces it with the rule as it is now.
@@ -57,6 +58,7 @@
   }
 
   bindHistoryChips('#rule-history');
+  bindHistoryChips('#rule-coming');
 
   document.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]');

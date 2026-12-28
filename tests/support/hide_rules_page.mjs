@@ -275,5 +275,30 @@ async function prefilled() {
 }
 out.prefilled = await prefilled();
 
+// A preview that answers while the rule is being saved must not turn Save back on.
+async function savedWhileThePreviewAnswers() {
+  const saves = [];
+  let answerPreview;
+  const reply = (body) => ({ ok: true, status: 200, statusText: '', headers: { get: () => null }, json: async () => body });
+  const fetch = (url) => {
+    if (String(url).endsWith('/preview')) return new Promise((r) => { answerPreview = () => r(reply({ success: true, matched: 1, scope_total: 5, sample: [], categories: [] })); });
+    saves.push(String(url));
+    return new Promise(() => {});
+  };
+  const ctx = boot(false, { page: fs.readFileSync(`${DIR}/prefill.html`, 'utf8'), fetch,
+                            url: 'http://localhost:5000/channels/hide-rules?new=category_exact&pattern=UK%7C%20News' });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  await settle();
+  const save = ctx.w.document.querySelector('.modal .modal-foot .btn-primary');
+  save.disabled = false;
+  save.click();
+  answerPreview();
+  await settle();
+  const after = { disabled: save.disabled, label: text(save) };
+  save.click();
+  return { ...after, saves: saves.length, errors: ctx.errors };
+}
+out.saving = await savedWhileThePreviewAnswers();
+
 out.ids = IDS;
 process.stdout.write(JSON.stringify(out));

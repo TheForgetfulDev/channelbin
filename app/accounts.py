@@ -1108,29 +1108,29 @@ def sync_account(app, account_id: int, use_dump: bool = False, force_epg_resync:
                                      force=force_admission, ignoring=admission_ignoring)
         if not ticket.granted:
             return ticket
-        # Asked with the ticket held, which a conversion holds too, so neither can begin under
-        # the other (app/lineup_conversion.py).
-        with app.app_context():
-            from .lineup_conversion import open_for
-            converting = open_for(account_id)
-            if converting is not None:
-                log.info('Sync for account %d skipped: "%s" is being turned into a lineup',
-                         account_id, converting.account_name)
-                return None
-            # A delete takes an account's channels a chunk to a commit, for minutes, after it
-            # stopped the sync once (routes/accounts.py). A sync started in that time, from the
-            # queue or from Sync now, would write channels for an account about to be gone.
-            from .migrations import obligation_pending
-            if obligation_pending(f'{DELETE_OBLIGATION}{account_id}'):
-                log.info('Sync for account %d skipped: the account is being deleted', account_id)
-                return None
-        ran = True
-
+        # Known as running before the two questions below are asked: a delete registers itself
+        # and then stops the thread it finds here, so one of the two always sees the other.
         stop_event = threading.Event()
         with _sync_locks_mutex:
             _sync_threads[account_id] = threading.current_thread()
             _sync_stop_events[account_id] = stop_event
         try:
+            # Asked with the ticket held, which a conversion holds too, so neither can begin under
+            # the other (app/lineup_conversion.py).
+            with app.app_context():
+                from .lineup_conversion import open_for
+                converting = open_for(account_id)
+                if converting is not None:
+                    log.info('Sync for account %d skipped: "%s" is being turned into a lineup',
+                             account_id, converting.account_name)
+                    return None
+                # A delete takes an account's channels a chunk to a commit, for minutes, after it
+                # stopped the sync once (routes/accounts.py). A sync started in that time, from the
+                # queue or from Sync now, would write channels for an account about to be gone.
+                if account_being_deleted(account_id):
+                    log.info('Sync for account %d skipped: the account is being deleted', account_id)
+                    return None
+            ran = True
             with app.app_context():
                 _do_sync(account_id, stop_event, use_dump=use_dump,
                          force_epg_resync=force_epg_resync)
@@ -3253,6 +3253,10 @@ def refresh_source(source: EpgSource, timeout: int, epg_days: int, cfg: dict | N
     try:
         _set_refreshing(source_id, True)
         try:
+            # Asked again once the refresh is on record: a delete notes itself and then looks for
+            # one, so one of the two always sees the other.
+            if account_being_deleted(source.owner_account_id):
+                return 0, f'{REFRESH_SKIPPED} its account is being deleted.'
             return _refresh_source(source, timeout, epg_days, cfg, force_epg_resync,
                                    stop_event, track_progress, notes)
         finally:
@@ -3278,16 +3282,15 @@ _SOURCE_ALERTS = (('EPG_SOURCE_FETCH_FAILED', 'fetch'), ('EPG_SOURCE_COLLAPSE_RE
                   ('EPG_SOURCE_EXPIRING', 'expiring'), ('EPG_SOURCE_EXPIRED', 'expired'))
 
 
-def _owner_being_deleted(source: EpgSource) -> bool:
-    """Whether the account that owns `source` has a delete begun and not finished. The delete
-    refuses while one of the account's sources is refreshing, but it asks once and then takes
-    the channels for minutes (routes/accounts.py); a refresh started in that time would go on
-    writing guide rows for a source the delete's last step removes. The sync has the same
-    guard (sync_account)."""
-    if source.owner_account_id is None:
+def account_being_deleted(account_id: int | None) -> bool:
+    """Whether the account has a delete begun and not finished; False for None (nobody's).
+    The delete stops the sync and refuses over a refreshing source once, then takes the
+    channels for minutes (routes/accounts.py), so whatever writes for an account by itself,
+    its sync, its EPG sources' refreshes and its lineups', asks this before it starts."""
+    if account_id is None:
         return False
     from .migrations import obligation_pending
-    return obligation_pending(f'{DELETE_OBLIGATION}{source.owner_account_id}')
+    return obligation_pending(f'{DELETE_OBLIGATION}{account_id}')
 
 
 def start_source_refresh(app, source_id: int, force: bool = False) -> tuple[bool, str]:
@@ -3309,7 +3312,7 @@ def start_source_refresh(app, source_id: int, force: bool = False) -> tuple[bool
     if source is None:
         return False, 'That EPG source no longer exists.'
     name = source.name
-    if _owner_being_deleted(source):
+    if account_being_deleted(source.owner_account_id):
         return False, f'"{name}" was not refreshed. Its account is being deleted.'
     ticket = admission.try_start(admission.KIND_SYNC, f'EPG source {name}')
     if not ticket.granted and force:
@@ -3348,7 +3351,7 @@ def refresh_source_standalone(app, source_id: int, ticket=None, force_epg_resync
             source = db.session.get(EpgSource, source_id)
             if source is None:
                 return None
-            if _owner_being_deleted(source):
+            if account_being_deleted(source.owner_account_id):
                 log.info('Refresh of EPG source %d skipped: its account is being deleted', source_id)
                 return None
             cfg = load_config()

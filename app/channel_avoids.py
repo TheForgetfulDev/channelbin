@@ -31,7 +31,7 @@ from . import channel_likeness, db
 from .database import (
     CHANNEL_AVOID_CHANGED, CHANNEL_HEALTH_OVERRIDE_CHANGED, CHANNEL_HIDE_OVERRIDE_CHANGED,
     Account, Channel, ChannelAvoid, ChannelEvent, SportsEvent, SportsFollow, SportsLeague,
-    SportsMatch,
+    SPORTS_MATCH_KIND_GUIDE, SportsMatch,
 )
 from .db_utils import chunked
 from .fmt_utils import join_labels
@@ -404,6 +404,35 @@ def kept_off_rows(event_id) -> dict:
         if _covers_game(a, event_id, game[0], game[1]):
             out.setdefault(a.channel_id, a.id)
     return out
+
+
+def kept_off_listings(first: datetime, last: datetime) -> dict:
+    """{(provider channel id, listing start): the ids of its games} for the guide listings starting from `first` to
+    `last` that a person's answer keeps off their game whole: every match of the listing still
+    in the guide is rejected. For a reader that finds listings by itself rather than through
+    their matches (an auto-record rule's search, a recording leaving a full account): such a
+    listing is its last resort. A one-copy answer that leaves the stream another row rejects
+    nothing and is stand_ins()' to answer. Two queries, one when nothing is rejected."""
+    def matches(rejected):
+        return db.session.query(SportsMatch.provider_channel_id, SportsMatch.program_start_time,
+                                SportsMatch.event_id).filter(
+            SportsMatch.kind == SPORTS_MATCH_KIND_GUIDE, SportsMatch.gone_since.is_(None),
+            SportsMatch.rejected_at.isnot(None) if rejected else SportsMatch.rejected_at.is_(None),
+            SportsMatch.program_start_time >= first, SportsMatch.program_start_time <= last)
+
+    kept = {}
+    for pc, start, event_id in matches(True):
+        kept.setdefault((pc, start), set()).add(event_id)
+    for chunk in chunked(sorted({pc for pc, _start in kept}), 900):
+        for pc, start, _event_id in matches(False).filter(SportsMatch.provider_channel_id.in_(chunk)):
+            kept.pop((pc, start), None)
+    return kept
+
+
+def one_copy_channel_ids() -> frozenset:
+    """The rows a standing one-copy answer is about, whatever games it covers. One query."""
+    return frozenset(cid for (cid,) in db.session.query(ChannelAvoid.channel_id).filter(
+        ChannelAvoid.reach == REACH_ONE))
 
 
 def stand_ins(pairs) -> dict:

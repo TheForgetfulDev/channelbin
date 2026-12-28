@@ -829,8 +829,8 @@ def _run_concatenation(app, recording_id: int, *, reason: str):
         Recording, RecordingSegment, add_recording_event, preserve_cancelled_status,
         CAPTURE_COMPLETE, CONCATENATION_STARTED, CONCATENATION_DONE, CONCATENATION_FAILED,
         DIAGNOSTICS,
-        REC_STATUS_ANALYZING, REC_STATUS_CONCATENATING, REC_STATUS_FAILED, REC_STATUS_PAUSED,
-        FAILURE_ALL_SEGMENTS_PLACEHOLDER, FAILURE_SEGMENT_FILES_MISSING, FAILURE_NO_VALID_SEGMENTS,
+        REC_STATUS_ABORTED, REC_STATUS_ANALYZING, REC_STATUS_CONCATENATING, REC_STATUS_FAILED,
+        REC_STATUS_PAUSED, FAILURE_ALL_SEGMENTS_PLACEHOLDER, FAILURE_SEGMENT_FILES_MISSING, FAILURE_NO_VALID_SEGMENTS,
         FAILURE_PAUSED_NOTHING_CAPTURED, FAILURE_INSUFFICIENT_DISK_SPACE, FAILURE_CONCAT_ERROR,
     )
     from . import events as ev
@@ -891,11 +891,21 @@ def _run_concatenation(app, recording_id: int, *, reason: str):
 
         @retry_on_locked()
         def _mark_concatenating_and_commit():
+            # Decided by the write itself: a cancel that landed since the read above is
+            # deleting these segments (recorder.abort_recording()).
+            if not Recording.query.filter(
+                    Recording.id == recording_id, Recording.status != REC_STATUS_ABORTED
+                    ).update({'status': REC_STATUS_CONCATENATING}, synchronize_session=False):
+                db.session.rollback()
+                return False
             add_recording_event(recording_id, CAPTURE_COMPLETE, detail=reason)
-            rec.status = REC_STATUS_CONCATENATING
             db.session.commit()
+            return True
 
-        _mark_concatenating_and_commit()
+        if not _mark_concatenating_and_commit():
+            log.info('Recording %d was cancelled as its join was starting; nothing is joined',
+                     recording_id, extra={'recording_id': recording_id})
+            return
 
         ev.publish(recording_id, CAPTURE_COMPLETE, {'status': REC_STATUS_CONCATENATING})
 

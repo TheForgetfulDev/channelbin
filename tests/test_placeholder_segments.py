@@ -134,14 +134,14 @@ class CaptureArrivalTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.looks(step)[0])
 
-    def spool(self, *steps):
+    def spool(self, *steps, channel=120):
         """A stderr spool of ffmpeg 7.1's progress lines: 60 s of a channel at real time, then
         `steps` of (seconds of program, frames, KiB) every half second."""
         fd, path = tempfile.mkstemp()
         self.addCleanup(os.unlink, path)
         frames = kib = at = 0
         with os.fdopen(fd, 'w') as fh:
-            for seconds, count, grew in ((0.5, 15, 500),) * 120 + steps:
+            for seconds, count, grew in ((0.5, 15, 500),) * channel + ((0.0, 0, 0),) + steps:
                 at, frames, kib = at + seconds, frames + count, kib + grew
                 fh.write(f'frame={frames:5d} fps= 30 q=-1.0 size={kib:8d}KiB time={int(at // 3600):02d}:'
                          f'{int(at % 3600 // 60):02d}:{at % 60:05.2f} bitrate= 900.0kbits/s speed=   1x    \r')
@@ -152,15 +152,65 @@ class CaptureArrivalTests(unittest.TestCase):
         from app.proc_utils import last_burst_start
         channel = 120 * 500 * 1024
         clip = ((40.0, 1200, 960),) + ((50.0, 1500, 1200),) * 11 + ((10.0, 300, 240),)
-        self.assertEqual(last_burst_start(self.spool(*clip)), channel)
+        self.assertEqual(last_burst_start(self.spool(*clip)).size, channel)
         paused = ((0.0, 0, 0),) * 3
-        self.assertEqual(last_burst_start(self.spool(*paused, *clip[:5], *paused, *clip[5:], *paused)), channel)
+        self.assertEqual(last_burst_start(self.spool(*paused, *clip[:5], *paused, *clip[5:], *paused)).size, channel)
         for name, steps in (('a live channel', ()), ('a reconnect\'s buffer', ((25.0, 750, 9000),)),
                             ('a jump of its clock', ((7200.0, 15, 500),)),
                             ('sound alone', ((50.0, 0, 100),) * 12)):
             with self.subTest(name):
                 self.assertIsNone(last_burst_start(self.spool(*steps)))
         self.assertIsNone(last_burst_start('/nowhere'))
+
+    CLIP = ((40.0, 1200, 960),) + ((50.0, 1500, 1200),) * 11 + ((10.0, 300, 240),)
+
+    def test_warnings_between_the_lines_do_not_hide_where_the_clip_began(self):
+        """What a bad feed writes pushed the start past the last 64 KB, and a poll of the channel was
+        cut with the clip."""
+        from app.proc_utils import last_burst_start
+        path = self.spool(*self.CLIP)
+        with open(path, newline='') as fh:
+            text = fh.read()
+        noise = '[mpegts @ 0x5] Packet corrupt (stream = 0, dts = 1234567).\n' * 100
+        with open(path, 'w', newline='') as fh:
+            fh.write(text.replace('\r', '\r' + noise))
+        self.assertEqual(last_burst_start(path).size, 120 * 500 * 1024)
+
+    def test_the_older_spelling_of_a_size_is_read(self):
+        from app.proc_utils import last_burst_start
+        path = self.spool(*self.CLIP)
+        with open(path) as fh:
+            text = fh.read()
+        with open(path, 'w') as fh:
+            fh.write(text.replace('KiB', 'kB'))
+        self.assertEqual(last_burst_start(path).size, 120 * 500 * 1024)
+
+    def test_a_channel_too_short_to_show_a_pause_is_still_cut_where_the_clip_began(self):
+        from app.proc_utils import last_burst_start
+        self.assertEqual(last_burst_start(self.spool(*self.CLIP, channel=2)).size, 2 * 500 * 1024)
+        self.assertIsNone(last_burst_start(self.spool(*self.CLIP, channel=0)), 'nothing ahead of it to keep')
+
+    def test_what_came_ahead_of_the_clip_is_the_channel_or_a_piece_of_the_clip(self):
+        from app.proc_utils import last_burst_start
+        pause = ((0.0, 0, 0),) * 10
+        live = ((0.5, 15, 500),)
+        for name, ahead, is_channel in (
+                ('a minute of a channel', live * 120, True),
+                ('its opening burst and half a minute', ((25.0, 750, 9000),) + live * 60, True),
+                ('three seconds of a channel', live * 6, False),
+                ('the first half of the clip', self.CLIP[:6] + pause, False),
+                ('a channel, then the clip in two halves', live * 120 + self.CLIP[:6] + pause, False)):
+            with self.subTest(name):
+                found = last_burst_start(self.spool(*ahead, *self.CLIP, channel=0))
+                self.assertIs(found.follows_channel, is_channel, found)
+
+    def test_a_last_look_that_reads_nothing_says_nothing_of_how_it_ended(self):
+        """A segment was cut on what an earlier look had said."""
+        suspect, arrival = self.looks((5, 580, 17400, 14_000_000))
+        self.assertTrue(suspect)
+        self.assertTrue(arrival.update(None, None, 0), 'one missed look is a gap')
+        self.assertFalse(arrival.update(None, None, 0, final=True))
+        self.assertFalse(arrival.suspect)
 
     def test_a_look_that_reads_nothing_is_a_gap(self):
         from app.proc_utils import CaptureArrival
@@ -525,7 +575,7 @@ class WatchdogDiscardTests(unittest.TestCase):
     def _ends_in_the_clip(self, seconds=400.0, before=188 * 1000):
         """The watchdog's look at the file's arrival, as a clip that began `before` bytes in
         leaves it."""
-        def update(arrival, position, frames, size, now=None):
+        def update(arrival, position, frames, size, now=None, final=False):
             arrival.meter.content, arrival.meter.since = seconds, time.monotonic() - 5
             arrival.meter.before = before
             arrival.suspect = True
@@ -550,13 +600,39 @@ class WatchdogDiscardTests(unittest.TestCase):
 
     def test_the_cut_is_where_ffmpegs_lines_say_the_clip_began(self):
         """Its spool is deleted before the segment is judged, so it is read at the exit."""
+        from app.proc_utils import BurstStart
         def began(path):
             self.assertTrue(path and os.path.exists(path), 'the spool was already gone')
-            return 188 * 500
+            return BurstStart(188 * 500, 60.0, 0.0)
         with self._ends_in_the_clip(before=188 * 1000), mock.patch('app.watchdog.last_burst_start', began), \
              mock.patch.object(WatchdogThread, '_classify_placeholder', return_value=None):
             self._run()
         self.assertEqual(os.path.getsize(self.seg_path), 188 * 500)
+
+    def _short_segment(self, ahead):
+        from app.proc_utils import BurstStart
+        with self._ends_in_the_clip(), mock.patch('app.watchdog.last_burst_start',
+                                                  return_value=BurstStart(188 * 500, *ahead)):
+            return self._run()
+
+    def test_a_minute_of_the_channel_ahead_of_the_clip_is_kept(self):
+        """Over the whole segment it reads as the clip, and the minute was thrown away with it. The
+        feed is still one that answered with the clip: the score and the dead-stream mark stay."""
+        with mock.patch('app.health_score.apply_placeholder_health_observation') as scored, \
+             mock.patch.object(recorder, 'mark_stream_dead') as dead:
+            seg = self._short_segment((50.0, 0.0))
+        self.assertIsNone(seg.excluded_reason)
+        self.assertEqual((os.path.getsize(self.seg_path), seg.bytes_recorded), (188 * 500, 188 * 500))
+        self.assertEqual(len(self._cuts()), 1)
+        self.assertEqual(RecordingEvent.query.filter_by(
+            recording_id=self.rid, event_type=SEGMENT_DISCARDED).count(), 0)
+        self.assertEqual((scored.call_count, dead.call_count), (1, 1))
+
+    def test_a_clip_in_two_halves_is_left_out_whole(self):
+        size = os.path.getsize(self.seg_path)
+        seg = self._short_segment((0.0, 300.0))
+        self.assertEqual(seg.excluded_reason, SEGMENT_EXCLUDED_PLACEHOLDER)
+        self.assertEqual((os.path.getsize(self.seg_path), self._cuts()), (size, []))
 
     def test_a_file_that_cannot_be_cut_is_kept_whole(self):
         size = os.path.getsize(self.seg_path)
