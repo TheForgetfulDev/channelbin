@@ -44,10 +44,16 @@ function openAvoidDialog(ctx) {
   // Who else is on the play's provider connection: the owner's move takes them along unless the
   // switch is turned off. It is on each time the dialog opens (DESIGN-shared-connection.md 6).
   const others = ctx.others || [];
-  const st = { everyone: true, reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
+  const st = { everyone: true, like: true, reason: '', scope: startScope, reach: null, reachTouched: false, account: play ? ctx.playAccount.id : accounts[0].id, note: '' };
   const one = game ? game.one : 'game';
   const what = many ? counted(streams.length, 'channel') : `"${first.name}"`;
   const thisGame = !play ? ` It also stops counting for ${game.name}.` : '';
+  // The channels like it go after this game's others (app/channel_likeness.py). Offered with a game
+  // and the setting on, and on each time the dialog opens.
+  // Both answers are said, so the summary is as tall either way and the switch does not move.
+  const likeSaid = () => (!ctx.likeOffered ? ''
+    : st.like ? ` Channels like ${many ? 'them' : 'it'} are tried after this ${one}'s others${st.scope === 'play' ? ', for this play' : ''}.`
+      : ` Channels like ${many ? 'them' : 'it'} keep their usual place${st.scope === 'play' ? ' for this play' : ` in this ${one}`}.`);
   const held = () => copiesChosen().some((cp) => cp.held);
 
   const intro = move
@@ -86,6 +92,9 @@ function openAvoidDialog(ctx) {
   };
   function summary() {
     if (!st.reason) return 'Pick a reason, and what happens is said here before anything does.';
+    return `${choiceSaid()}${likeSaid()}`;
+  }
+  function choiceSaid() {
     const acct = accounts.find((a) => a.id === st.account);
     const on = !reachShown() ? '' : st.reach === 'one' ? ` on ${acct ? acct.name : 'one account'} only`
       : many ? ' on every account\'s copy of each' : ` on ${joinLabels(first.copies.map((cp) => cp.account.name))}`;
@@ -131,6 +140,9 @@ function openAvoidDialog(ctx) {
         ${fieldRow({ label: play ? 'Avoid this channel for' : 'Keep it off', meta: escHtml(keepOf(st.scope).sub), wide: true,
     control: `<select data-av="scope">${keeps.map((k) => avoidOpt(k.code, k.label, st.scope === k.code)).join('')}</select>` })}
         ${reachShown() ? fieldRow({ label: 'Which copies', meta: reachMeta(), wide: true, control: reachCtl }) : ''}
+        ${ctx.likeOffered ? fieldRow({ label: `Skip channels like ${many ? 'them' : 'it'}`,
+    meta: `The same channel in another quality or from another feed. For this ${st.scope === 'play' ? 'play' : escHtml(one)} only, they are tried after its other channels, and still used when nothing else is left.`,
+    control: `<label class="switch"><input type="checkbox" data-av="like" aria-label="Skip channels like ${many ? 'them' : 'it'}"${st.like ? ' checked' : ''}><span class="knob"></span></label>` }) : ''}
         ${others.length ? alongField() : ''}
         ${fieldRow({ full: true, label: 'What this will do', meta: `<span data-av-what>${escHtml(summary())}</span>` })}
       </fieldset>`;
@@ -141,6 +153,7 @@ function openAvoidDialog(ctx) {
     if (!k || k === 'note') return;
     const v = e.target.value;
     if (k === 'everyone') st.everyone = e.target.checked;
+    if (k === 'like') st.like = e.target.checked;
     if (k === 'reason') st.reason = v;
     if (k === 'scope') st.scope = v;
     if (k === 'reach') {
@@ -154,7 +167,7 @@ function openAvoidDialog(ctx) {
     }
     draw();
     // Drawn again: the keyboard stays on the switch it just flipped.
-    if (k === 'everyone') body.querySelector('[data-av="everyone"]').focus();
+    if (k === 'everyone' || k === 'like') body.querySelector(`[data-av="${k}"]`).focus();
   });
   body.addEventListener('input', (e) => {
     if (e.target.dataset.av !== 'note') return;
@@ -172,6 +185,7 @@ function openAvoidDialog(ctx) {
     copiesChosen().forEach((cp) => cp.channel_ids.forEach((i) => ids.push(i)));
     const answer = { keep: st.scope, reach: st.reach, reason: st.reason, note: st.note.trim(), channel_ids: ids };
     if (others.length) answer.others = st.everyone;
+    if (ctx.likeOffered) answer.like = st.like;
     const said = summary();
     // An answer the server did not keep keeps the dialog open, with why beside its buttons.
     ctx.send(answer, said)
@@ -197,7 +211,7 @@ async function removeFromGame({ eventId, channelIds, wording = '', onDone = null
     return;
   }
   openAvoidDialog({
-    mode: 'remove', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, wording,
+    mode: 'remove', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, likeOffered: opts.like_offered, wording,
     send: (answer, said) => jsonFetch(`/api/sports/events/${eventId}/remove`, { method: 'POST', body: JSON.stringify(answer) })
       .then((res) => {
         const stays = (res.deferred || []).length
@@ -226,7 +240,7 @@ async function moveOffPlay({ id, client, name }) {
     let asked = false;
     const modal = openAvoidDialog({
       mode: 'move', streams: opts.streams, game: opts.game, reasons: opts.reasons, keeps: opts.keeps, client, playName: name,
-      playAccount: opts.play_account, keepDefault: opts.keep_default, others: opts.others, recording: opts.recording,
+      playAccount: opts.play_account, keepDefault: opts.keep_default, likeOffered: opts.like_offered, others: opts.others, recording: opts.recording,
       send: (answer) => jsonFetch(`/api/iptv-output/plays/${encodeURIComponent(id)}/move`,
         { method: 'POST', body: JSON.stringify({ ...answer, channel_id: opts.streams[0].channel_id }) })
         .then((r) => {
@@ -260,7 +274,7 @@ async function stopUsingPast({ play, channel, client, name }) {
   }
   openAvoidDialog({
     mode: 'past', streams: opts.streams, game: opts.game, gameNote: opts.game_note, reasons: opts.reasons, keeps: opts.keeps,
-    client, playName: name, playAccount: opts.play_account,
+    client, playName: name, playAccount: opts.play_account, likeOffered: opts.like_offered,
     send: (answer) => jsonFetch(`/api/iptv-output/history/${play}/stop`,
       { method: 'POST', body: JSON.stringify({ ...answer, channel_id: Number(channel) }) })
       .then((r) => showToast(r.message, { type: 'success' })),

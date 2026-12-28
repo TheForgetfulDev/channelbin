@@ -2197,7 +2197,13 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         else:
             first = pick.program is None or s is pick.program.lead
             source = (s.channel_name if pick.channels == 1 or not first
-                      else f'{s.channel_name}, which you set to be tried last, as you did every other one' if s.last
+                      else f'{s.channel_name}, which is like one you marked for this {one}, with nothing better left'
+                      if s.like
+                      else f'{s.channel_name}, which you set to be tried last, with nothing better left' if s.last
+                      else f'{s.channel_name}, the healthiest of them, all in another language'
+                      if s.language and all(x.language for x in pick.program.showings)
+                      else f'{s.channel_name}, which is in another language, ahead of the ones that failed their '
+                           'check or go last' if s.language
                       else f'{s.channel_name}, the healthiest of them')
         if pick.kind == ar.PICK_REPLAY:
             lead = (f'The live airing of this {one} is over' if c.get('first') or c.get('unknown')
@@ -2216,7 +2222,7 @@ def _pick_notice(pick, event, league, one, many, now, tz, h24, times_text="The t
         if pick.wider is not None and near_start(event, pick.wider.lead.start):
             carried = f'{what} at the {one}\'s start, on {counted(pick.channels, "channel")}'
             passed = (f' Another listing of it is on {counted(len(pick.wider.showings), "channel")}, and every one of '
-                      'them failed its latest health check or is one you set to be tried last.')
+                      'them failed its latest health check, is in another language or is one to be tried last.')
         elif pick.wider is not None:
             carried = f'{what} at the {one}\'s start, on {counted(pick.channels, "channel")}'
             passed = (f' {counted(len(pick.wider.showings), "channel")} list it at {clock(pick.wider.lead.start)} '

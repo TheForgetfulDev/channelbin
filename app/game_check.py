@@ -69,8 +69,11 @@ class Candidate:
     #: with one value are the same stream on different accounts, and a pass checks it once
     #: (DESIGN-provider-streams.md 6.1, dev/changelog/1884).
     stream_key: Optional[int] = None
-    #: A person set the channel to be tried last (channel_avoids.tried_last()).
+    #: A person set the channel to be tried last (channel_avoids.tried_last()), or it is like one
+    #: they marked for the game (app/channel_likeness.py).
     tried_last: bool = False
+    #: Its latest check measured another language than the wanted one (app/audio_language.py).
+    language: bool = False
     #: The turn of another candidate of this stream whose check, in this pass, gave an answer
     #: about the stream (it played, or failed for a reason every account would meet): this
     #: one takes that answer and is not checked.
@@ -523,7 +526,8 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     account whose hosts or logins are all switched off. A few queries and one search."""
     from .recorder import game_failover_channels
     found = game_failover_channels(rec, now=now, cfg=cfg)
-    out = CandidateList(r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now)
+    out = CandidateList(r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now,
+                                                              found.like)
                         if not r.out)
     out.judge = PassJudge.of(found, cfg)
     return out
@@ -574,7 +578,7 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
     always has (dev/changelog/1807). A game that started and has no listing on now walks the
     channels that carried it at its start (event_walk())."""
     found = event_walk(event, cfg, now, exclude_ids).found
-    out = CandidateList(r.candidate for r in _screen(found.channels, now, now) if not r.out)
+    out = CandidateList(r.candidate for r in _screen(found.channels, now, now, found.like) if not r.out)
     if judged:
         out.judge = PassJudge.of(found, cfg)
     return out
@@ -590,7 +594,7 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     most and a fixed handful of queries."""
     walk = event_walk(event, cfg, now)
     found = walk.found
-    rows = _screen(found.channels, now, now)
+    rows = _screen(found.channels, now, now, found.like)
     cands = [r.candidate for r in rows if not r.out]
     began = event.guide_start or event.start_at
     left_off = 0 if rows else sports_match.left_off_counts(
@@ -736,10 +740,11 @@ class PassJudge:
     check can measure a larger picture than any before it. `refresh()` reads the tests, so it runs
     in an app context."""
 
-    def __init__(self, choice, channels, group_passed, cfg):
+    def __init__(self, choice, channels, group_passed, cfg, like=frozenset()):
         self.choice, self.group_passed, self.cfg = choice, frozenset(group_passed), cfg
         self.channels = [_Id(c.id, c.manual_health_adjustment) for c in channels]
         self.ids = [c.id for c in self.channels]
+        self.like = like
         self.verdict = None
 
     @classmethod
@@ -750,7 +755,7 @@ class PassJudge:
         if found.event is None:
             return None
         choice = choice_for(found.event, SIDE_RECORD, cfg)
-        return cls(choice, found.channels, found.group_passed, cfg) if choice.filters else None
+        return cls(choice, found.channels, found.group_passed, cfg, found.like) if choice.filters else None
 
     @property
     def compares(self) -> bool:
@@ -767,7 +772,7 @@ class PassJudge:
         latest, window = load_tests(self.ids, self.choice, self.cfg)
         # Every channel the walk takes is judged, a group's too: no group is choosing here.
         self.verdict = judge(self.choice, self.channels, latest, frozenset(), window,
-                             also_passed=self.group_passed)
+                             also_passed=self.group_passed, held=self.like)
         return self.verdict
 
 
@@ -791,10 +796,11 @@ class Row:
     out: str = ''
 
 
-def _screen(channels, at: datetime, now: datetime) -> List[Row]:
+def _screen(channels, at: datetime, now: datetime, like=frozenset()) -> List[Row]:
     """`channels` as Rows, in order, each with why a check leaves it out: its own test switch off,
-    its account blocked at `at`, or its account's hosts or logins all switched off. A fixed handful
-    of queries."""
+    its account blocked at `at`, or its account's hosts or logins all switched off. `like` are the
+    ones like a channel marked for the game, held back as one to try last is. A fixed handful of
+    queries."""
     from . import db
     from .account_blocks import blocked_account_ids, blocked_reason
     from .account_links import unusable_reason, unusable_reasons
@@ -813,9 +819,11 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         name = names.get(a) or f'account {a}'
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
+    from .audio_language import other_ids
     from .channel_avoids import tried_last
     from .duplicate_streams import own_key, stream_keys
     latest = latest_tests_by_channel([c.id for c in channels])
+    other = other_ids(latest, latest)
     streams = stream_keys(c.id for c in channels)
     out = []
     for c in channels:
@@ -823,7 +831,8 @@ def _screen(channels, at: datetime, now: datetime) -> List[Row]:
         recent = (t is not None and t.status == TEST_STATUS_COMPLETED and not no_picture(t)
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
-                         stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c))
+                         stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c) or c.id in like,
+                         language=c.id in other)
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
         elif c.account_id in why_account:
@@ -1068,6 +1077,16 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
     return _move_and_commit()
 
 
+def _hear_again(p: Pass) -> None:
+    """Read each candidate's language again: the pass's own checks may have measured it since the
+    candidates were listed. Asks nothing with no language wanted."""
+    from .audio_language import other_ids, wanted
+    if wanted():
+        other = other_ids([t.candidate.channel_id for t in p.turns])
+        for t in p.turns:
+            t.candidate.language = t.candidate.channel_id in other
+
+
 def move_target(p: Pass, own_id: int) -> Optional[Turn]:
     """The channel a single-channel recording moves to before it starts: the first that worked in
     a format the league's recording quality keeps, when its own channel failed its check in this
@@ -1080,15 +1099,19 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
     recording on a channel that does not work.
 
     A channel a person set to be tried last is taken only when its own channel failed and no other
-    worked, in any format (dev/changelog/2388)."""
+    worked, in any format (dev/changelog/2388). One in another language than the wanted one is taken
+    only when its own channel failed, after the ones that are not."""
+    _hear_again(p)
     outcome = p.outcome_of(own_id)
     off = outcome in (OUTCOME_PASSED, OUTCOME_RECENT) and p.quality is not None and p.quality.passes(own_id)
     if outcome != OUTCOME_FAILED and not off:
         return None
-    others = [t for t in p.working() if t.candidate.channel_id != own_id and not t.candidate.tried_last]
+    others = [t for t in p.working() if t.candidate.channel_id != own_id and not t.candidate.tried_last
+              and not (off and t.candidate.language)]
+    others.sort(key=lambda t: t.candidate.language)
     if not others and outcome == OUTCOME_FAILED:
         others = sorted((t for t in p.working_any() if t.candidate.channel_id != own_id),
-                        key=lambda t: t.candidate.tried_last)
+                        key=lambda t: (t.candidate.tried_last, t.candidate.language))
     return others[0] if others else None
 
 
@@ -1365,11 +1388,11 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     if rec is not None:
         found = game_failover_channels(rec, now=now, cfg=cfg)
         channels = _first(found.channels, rec.channel_id if rec.group_id is None else None)
-        rows = _screen(channels, rec.start_time, now)
+        rows = _screen(channels, rec.start_time, now, found.like)
     else:
         walk = event_walk(event, cfg, now)
         found = walk.found
-        rows = _screen(found.channels, now, now)
+        rows = _screen(found.channels, now, now, found.like)
     ids = [r.channel.id for r in rows]
     accounts = {a.id: a for a in Account.query.filter(
         Account.id.in_({r.channel.account_id for r in rows if r.channel.account_id is not None}))} if rows else {}
@@ -1383,7 +1406,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
             groups.setdefault(cid, (gid, name))
     latest = latest_tests_by_channel(ids)
     verdicts = _list_verdicts(event if rec is None else found.event, [r.channel for r in rows], latest,
-                              {'record': frozenset(), 'output': found.group_ids}, cfg)
+                              {'record': frozenset(), 'output': found.group_ids}, cfg, found.like)
     out = []
     for r in rows:
         c = r.channel
@@ -1485,7 +1508,8 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     latest = latest_tests_by_channel(ids, columns=(
         ChannelTest.status, ChannelTest.error_detail, ChannelTest.resolution, ChannelTest.fps,
         ChannelTest.bitrate_kbps, ChannelTest.bits_per_pixel_frame, ChannelTest.test_started_at,
-        ChannelTest.test_ended_at, ChannelTest.audio_codec, ChannelTest.video_codec))
+        ChannelTest.test_ended_at, ChannelTest.audio_codec, ChannelTest.video_codec, ChannelTest.audio_language,
+        ChannelTest.extra_tracks))
     tsdb = dict(db.session.query(SportsLeague.id, SportsLeague.tsdb_id)
                 .filter(SportsLeague.id.in_({e.league_id for e in events})))
     rules = Rules(cfg)
@@ -1499,6 +1523,9 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
     # game's summary does not depend on which other leagues' games were asked for beside it.
     window = next((w for w in (load_window(ids, c, cfg) for c in choices.values()) if w is not None), None)
 
+    from .channel_likeness import like_marked
+    like = like_marked(carried, cfg)
+
     def streams(pairs):
         return {stream_of.get(c.id, own_key(c.id)) for c, _t in pairs}
     out = {}
@@ -1510,7 +1537,8 @@ def summaries(events, cfg: dict, now: datetime) -> dict:
                 and t.status in (TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)]
         works = [(c, t) for c, t in done if t.status == TEST_STATUS_COMPLETED and not no_picture(t)]
         verdict = judge(choices[e.id], mine, latest,
-                        window_by_channel=window if choices[e.id].quality in _BITRATE_QUALITIES else None)
+                        window_by_channel=window if choices[e.id].quality in _BITRATE_QUALITIES else None,
+                        held=like.get(e.id, frozenset()))
         keys = [k for _c, t in works if (k := format_key(t)) is not None]
         scores = [round(effective_score(c)) for c, _t in works if c.health_score is not None]
         working, checked = streams(works), streams(done)
@@ -1539,7 +1567,7 @@ def _picture(key) -> tuple:
         return 0, fps
 
 
-def _list_verdicts(event, channels, latest, group_ids, cfg) -> dict:
+def _list_verdicts(event, channels, latest, group_ids, cfg, like=frozenset()) -> dict:
     """{side: game_quality.Verdict} for a game's list, on the tests already loaded, `group_ids`
     per side the channels a group chooses among itself. Empty without a game."""
     from .game_quality import choice_for, judge, load_window
@@ -1550,7 +1578,7 @@ def _list_verdicts(event, channels, latest, group_ids, cfg) -> dict:
     for side in SIDES:
         choice = choice_for(event, side, cfg)
         out[side] = judge(choice, channels, latest, group_ids[side],
-                          load_window([c.id for c in channels], choice, cfg))
+                          load_window([c.id for c in channels], choice, cfg), held=like)
     return out
 
 

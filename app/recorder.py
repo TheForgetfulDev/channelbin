@@ -36,9 +36,10 @@ from .database import (
     FAILURE_LAUNCH_FAILED, FAILURE_ACCOUNT_BLOCKED, FAILURE_NOT_CARRIED, FAILURE_SWITCHED_OFF,
     CANCEL_DURING_CAPTURE,
 )
-from .channel_groups import (effective_score, is_member, is_streaking, pick_best_member,
+from . import audio_language
+from .channel_groups import (effective_score, gives_way, is_last_resort, is_member, is_streaking, pick_best_member,
                              recording_members,
-                             format_eligible_members, format_key, format_label,
+                             format_eligible_members, format_key, format_label, format_override_words,
                              segment_pin_format_key, DEFAULT_FAILING_STREAK_THRESHOLD)
 from .db_utils import retry_on_locked
 from .fmt_utils import SECONDS_LIST_SHOWN, counted, seconds_list
@@ -1022,6 +1023,22 @@ NOTE_KEPT_OFF_LAST_RESORT = ('you kept this copy off this game, and nothing else
                              'the recording, so it is used rather than not recording')
 
 
+#: Said when a recording uses a channel like one a person marked for its game, because nothing else
+#: could carry it (app/channel_likeness.py).
+NOTE_LIKE_LAST_RESORT = ('it is like a channel you marked for this game, and nothing else could carry the '
+                         'recording, so it is used rather than not recording')
+
+
+def _like_note(rows) -> str:
+    """The clause a member-selection or failover event adds for members passed over for being like
+    a channel a person marked for the recording's game."""
+    if not rows:
+        return ''
+    return (' - passed over for being like a channel you marked for this game: '
+            + ', '.join(f'"{ch.name}"' for ch in rows[:3])
+            + (f' and {len(rows) - 3} more' if len(rows) > 3 else ''))
+
+
 def _kept_off_note(rows) -> str:
     """The clause a member-selection or failover event adds for rows passed over because a
     "this copy only" answer keeps them off the recording's game."""
@@ -1055,6 +1072,9 @@ class GroupStartPick:
     # pick; `kept_off_last_resort` when nothing else was left and the pick is one of them.
     kept_off_rows: list = field(default_factory=list)
     kept_off_last_resort: bool = False
+    # The same for members like a channel marked for the game (app/channel_likeness.py).
+    like_rows: list = field(default_factory=list)
+    like_last_resort: bool = False
 
     def starts_now(self) -> bool:
         """Whether the pick is a row the start can open right away: not one another
@@ -1098,7 +1118,18 @@ def _pick_group_start(rec, recording_id: int, cfg: dict, at=None) -> GroupStartP
     is a last resort, never a refusal, and the start's event says so."""
     from . import recording_copies
     kept_off = recording_copies.kept_off_for(rec)
-    pick = _group_start_pick(rec, recording_id, cfg, at, kept_off)
+    like = recording_copies.like_marked_for(rec, recording_members(rec.group.memberships), cfg)
+    pick = _group_start_pick(rec, recording_id, cfg, at, kept_off | like)
+    if like:
+        passed = [ch for ch in pick.kept_off_rows if ch.id in like and ch.id not in kept_off]
+        pick.kept_off_rows = [ch for ch in pick.kept_off_rows if ch.id in kept_off]
+        if passed and not pick.starts_now():
+            # The same last resort, tried before the rows the person kept off themselves.
+            again = _group_start_pick(rec, recording_id, cfg, at, kept_off)
+            if again.best is not None and again.best.id in like and (pick.best is None or again.starts_now()):
+                again.like_last_resort = True
+                return again
+        pick.like_rows = passed
     if not kept_off or not pick.kept_off_rows or pick.starts_now():
         return pick
     # Nothing, or only a row the start would wait on (busy, its account full or blocked):
@@ -1183,16 +1214,17 @@ def _group_start_pick(rec, recording_id: int, cfg: dict, at=None,
                                 streak_threshold=streak_threshold, streams=streams)
 
     best = _best(busy | busy_account | viewer_account)
-    if best is not None and viewer_account and is_streaking(best, streak_threshold):
+    if best is not None and viewer_account and gives_way(best, members, streak_threshold, latest_by_channel,
+                                                         busy | busy_account):
         # Sparing an IPTV player never sends a recording to a feed the health checks say
-        # is down: the recording always wins (DESIGN-output-feed.md 4.4).
+        # is down, one in another language, or one a person set to be tried last: the recording always wins (DESIGN-output-feed.md 4.4).
         best = None
     if best is None and viewer_account:
         # Nothing on an empty account. A picture-in-picture channel's small picture gives
         # way before anything a TV would lose its picture without
         # (DESIGN-pip-channels.md 8.2), and never for a feed on a failing streak.
         best = _best(busy | busy_account | _watched(viewer_account))
-        if best is not None and is_streaking(best, streak_threshold):
+        if best is not None and gives_way(best, members, streak_threshold, latest_by_channel, busy | busy_account):
             best = None
     if best is None:
         # Cut off an IPTV player before waiting: the recording is what the app is for
@@ -1351,6 +1383,9 @@ def start_recording(app, recording_id: int):
                 busy_note += _kept_off_note(pick.kept_off_rows)
                 if pick.kept_off_last_resort:
                     busy_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
+                busy_note += _like_note(pick.like_rows)
+                if pick.like_last_resort:
+                    busy_note += f' - {NOTE_LIKE_LAST_RESORT}'
                 from .channel_groups import stands_in_for
                 copy_of = stands_in_for(pick.streams, best)
 
@@ -1363,7 +1398,8 @@ def start_recording(app, recording_id: int):
                     got = format_label(format_key(latest_by_channel.get(best.id)))
                     override_detail = (
                         f'Recorded from "{best.name}" at {got}. This merged channel is locked to '
-                        f'{format_label(selection.reference)} and no channel matched.')
+                        f'{format_label(selection.reference)} and no channel matched'
+                        f'{format_override_words(selection, latest_by_channel)}.')
 
                 game_detail = None
                 if game_override:
@@ -3164,6 +3200,8 @@ class GameChannels:
     group_ids: frozenset = frozenset()
     group_passed: dict = field(default_factory=dict)
     why: dict = field(default_factory=dict)
+    #: The ones like a channel a person marked for the game (app/channel_likeness.py).
+    like: frozenset = frozenset()
 
 
 def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> GameChannels:
@@ -3207,7 +3245,9 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     from .auto_rules_sports import near_start
     from .channel_avoids import tried_last
     from .channel_groups import format_eligible_members, member_eager_options
+    from .channel_likeness import like_for
     from .database import ChannelGroup
+    from .seat_moves import PLACE_LANGUAGE, PLACE_LAST, PLACE_USUAL
     from .test_lookup import latest_tests_by_channel
     from .sports_data import event_game_name
     game = event_game_name(event)
@@ -3258,17 +3298,20 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
                 seen.add(ch.id)
                 out.append(ch)
                 shown_by[ch.id] = s
-    # A channel to try last that a merged channel brings goes after the game's other channels too,
-    # over the listings near its start, as game_sources() places a single one.
+    like = like_for(event.id, [ch.id for ch in out], cfg)
+    # A channel to try last, or in another language, that a merged channel brings goes after the
+    # game's other channels too, over the listings near its start, as game_sources() places a single one.
     near = [ch for ch in out if near_start(event, shown_by[ch.id].start)]
     if len(near) and found.pick.kind == PICK_LIVE:
         far = [ch for ch in out if not near_start(event, shown_by[ch.id].start)]
-        out = sorted(near, key=tried_last) + far
-    why = _why_listed(out, shown_by, found.pick, groups, group_passed)
-    return GameChannels(event, game, out, frozenset(from_group), group_passed, why)
+        other = audio_language.other_ids([ch.id for ch in near], cfg=cfg)
+        out = sorted(near, key=lambda ch: max(shown_by[ch.id].place, PLACE_LAST if tried_last(ch) or ch.id in like
+                                              else PLACE_LANGUAGE if ch.id in other else PLACE_USUAL)) + far
+    why = _why_listed(out, shown_by, found.pick, groups, group_passed, like)
+    return GameChannels(event, game, out, frozenset(from_group), group_passed, why, like)
 
 
-def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
+def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()) -> dict:
     """{channel id: why it is on a game's list and in its place} (dev/changelog/2187): the route
     that brought it in (its own guide's listing, the one Record picks or another, its name, or a
     channel group and whether its own guide lists the game or only says nothing against it), then
@@ -3278,13 +3321,16 @@ def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
     from .auto_rules import PICK_EVENT
     from .channel_groups import effective_score, format_label
     from .channel_avoids import tried_last
-    from .seat_moves import PLACE_FAILED, TIER_FAILED, TIER_NO_PICTURE, TIER_PASSED, TIER_UNTESTED, health_tier
+    from .seat_moves import (PLACE_FAILED, TIER_FAILED, TIER_LANGUAGE, TIER_NO_PICTURE, TIER_PASSED, TIER_UNTESTED,
+                             health_tier)
     from .test_lookup import latest_tests_by_channel
     both = {TIER_PASSED: 'the latest health check of each passed', TIER_UNTESTED: 'neither has been health checked',
+            TIER_LANGUAGE: 'the latest health check of each passed',
             TIER_FAILED: 'the latest health check of each failed',
             TIER_NO_PICTURE: 'the latest health check of each found no picture'}
     latest = latest_tests_by_channel([ch.id for ch in channels]) if channels else {}
-    tiers = {ch.id: health_tier(latest.get(ch.id)) for ch in channels}
+    want = audio_language.wanted()
+    tiers = {ch.id: health_tier(latest.get(ch.id), want) for ch in channels}
     a_picture = any(t != TIER_NO_PICTURE for t in tiers.values())
     program = getattr(pick, 'program', None)
     picked = {id(s) for s in program.showings} if program is not None else set()
@@ -3320,9 +3366,16 @@ def _why_listed(channels, shown_by, pick, groups, group_passed) -> dict:
                     and round(effective_score(ch)) == round(effective_score(nxt))):
                 words += (f' It has the same health score ({round(effective_score(ch))}) as the channel after it, '
                           f'and {both[tiers[ch.id]]}, so the one your guide listed first goes first.')
+        if tiers[ch.id] == TIER_LANGUAGE:
+            heard = audio_language.canonical(latest[ch.id].audio_language)
+            words += (f' Its latest health check measured {audio_language.name_of(heard)} audio, not '
+                      f'{audio_language.name_of(want)}, the language chosen in Settings, so it comes after the working '
+                      'channels that did not.')
         if tiers[ch.id] == TIER_NO_PICTURE:
             words += (' Its latest health check found no picture, only sound, so it is not used while another '
                       'channel has one.' if a_picture else ' Its latest health check found no picture, only sound.')
+        if ch.id in like and not tried_last(ch):
+            words += ' It is like a channel you marked for this game, so it comes after the others.'
         if tried_last(ch):
             words += (' You set it to be tried last, so it comes after the others.'
                       if any(not tried_last(c) for c in channels[:i]) else ' You set it to be tried last.')
@@ -3375,7 +3428,8 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
     dev/docs/DESIGN-pip-channels.md 8.2), then any free member,
     then knowingly take the best busy one rather than abort (busy-member skip rule; no
     handoff fires mid-recording, so both recordings share the feed's provider connection). The
-    tiers that spare a player never yield a member on a failing streak.
+    tiers that spare a player never yield a member on a failing streak, in another language than
+    the wanted one, or set to be tried last.
 
     A demote pass wraps a second round outside them: every tier is tried against the
     not-yet-demoted members first, and only then re-tried with the demoted ones allowed
@@ -3410,7 +3464,8 @@ def _pick_by_tiers(members, latest_by_channel, stay_put, busy, busy_account, dem
                 best = pick_best_member(members, latest_by_channel, exclude_ids=tier | avoid,
                                         streak_threshold=streak_threshold, streams=streams)
                 if (best is not None and (avoid or spares_viewer)
-                        and is_streaking(best, streak_threshold)):
+                        and gives_way(best, members, streak_threshold, latest_by_channel,
+                                      base | busy | busy_account)):
                     best = None
                 if best is not None:
                     break
@@ -3562,11 +3617,27 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
     if kept_rows:
         kept_ids = {ch.id for ch in kept_rows}
         members = [ch for ch in members if ch.id not in kept_ids]
+    # And the ones like a channel marked for the game, ahead of those (app/channel_likeness.py).
+    like = recording_copies.like_marked_for(rec, members + skipped_blocked, cfg)
+    like_rows = [ch for ch in members if ch.id in like and ch.id != rec.channel_id]
+    if like_rows:
+        like_ids = {ch.id for ch in like_rows}
+        members = [ch for ch in members if ch.id not in like_ids]
+    lend = [ch for ch in skipped_blocked if ch.id not in like] + kept_rows
     latest = latest_tests_by_channel(
-        [ch.id for ch in members + skipped_blocked + dead_rows + kept_rows])
-    chosen = _select_group_move(rec, state, recording_id, members, skipped_blocked + kept_rows,
+        [ch.id for ch in members + skipped_blocked + dead_rows + kept_rows + like_rows])
+    chosen = _select_group_move(rec, state, recording_id, members, lend,
                                 latest, cfg, streak_threshold, blocked_all, old_channel, demote,
-                                block_move, kept_off=kept_off)
+                                block_move, kept_off=kept_off | like)
+    # Before a stream found dead: these are only thought to have the same trouble.
+    took_like = False
+    if chosen.best is None and like:
+        here = [ch for ch in members if ch.id == rec.channel_id]
+        retry = _select_group_move(rec, state, recording_id, here + like_rows, skipped_blocked, latest, cfg,
+                                   streak_threshold, blocked_all, old_channel, demote,
+                                   block_move, kept_off=kept_off)
+        if retry.best is not None:
+            chosen, took_like = retry, True
     took_dead_stream = False
     if chosen.best is None and dead_rows:
         on_now = row_key(old_channel) if old_channel is not None else None
@@ -3578,6 +3649,7 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
                                        block_move)
             if retry.best is not None:
                 chosen, took_dead_stream = retry, True
+    chosen.like_rows, chosen.took_like = like_rows, took_like
     took_kept_off = False
     if chosen.best is None and kept_rows and not (demote or block_move):
         # Only a feed that died is worth a copy the person kept off: a stall move and a
@@ -3588,6 +3660,7 @@ def _choose_group_move(rec, state, recording_id: int, cfg, old_channel, demote: 
                                    block_move)
         if retry.best is not None:
             chosen, took_kept_off = retry, True
+            chosen.like_rows, chosen.took_like = like_rows, False
     chosen.skipped_blocked, chosen.dead_rows = skipped_blocked, dead_rows
     chosen.took_dead_stream, chosen.latest = took_dead_stream, latest
     chosen.kept_off_rows, chosen.took_kept_off = kept_rows, took_kept_off
@@ -3881,6 +3954,7 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
         # moved the choice off it, and what it shares with that feed.
         passed_near, passed_shares = None, ''
         kept_off_rows, took_kept_off = [], False
+        like_rows, took_like = [], False
         if manual:
             # The user's pick. No ranking and no format filter - but the busy sets are
             # still read, so the event can say what the pick cost, and the pin is read so
@@ -3940,11 +4014,14 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
             skipped_blocked, dead_rows = chosen.skipped_blocked, chosen.dead_rows
             took_dead_stream, latest_by_channel = chosen.took_dead_stream, chosen.latest
             kept_off_rows, took_kept_off = chosen.kept_off_rows, chosen.took_kept_off
+            like_rows, took_like = chosen.like_rows, chosen.took_like
             from .channel_avoids import tried_last
-            if (feed_died and best is not None and tried_last(best)
+            held = ('' if best is None else BEFORE_LIKE if took_like else BEFORE_LAST if tried_last(best)
+                    else BEFORE_LANGUAGE if best.id in audio_language.other_ids([best.id], latest_by_channel, cfg) else '')
+            if (feed_died and held
                     and _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg, score_departure,
-                                                   scope=stream_scope, before_last=True)):
-                # The merged channel is down to one a person set to be tried last, and the game
+                                                   scope=stream_scope, before_last=held)):
+                # The merged channel is down to one that goes after every other, and the game
                 # is on another channel.
                 return True
         took_busy = best is not None and best.id in busy
@@ -3969,8 +4046,14 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
                         recording_id, rec.group.name, reason)
             # A group recording of a game goes on to the game's channels outside the group
             # (dev/changelog/1793).
-            return _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
-                                              score_departure, scope=stream_scope)
+            if _fail_over_to_game_channel(app, rec, state, reason, old_channel, cfg,
+                                          score_departure, scope=stream_scope):
+                return True
+            # Nothing else is left: the copies of its own stream that were passed by for the
+            # channels that go ahead of them.
+            return (feed_died and old_channel is not None and row_key(old_channel) not in state.dead_stream_keys
+                    and _move_live_to_stream_copy(app, rec, state, reason, old_channel, cfg, scope=scope,
+                                                  score_departure=score_departure, held_back=True))
         # `members` already excludes the failed ones (see above), so this is only the
         # busy-and-not-chosen filter.
         skipped_busy = [ch for ch in members if ch.id in busy and ch.id != best.id]
@@ -4055,7 +4138,8 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
         override_note = ''
         if selection is not None and selection.override:
             override_note = (f' - no channel matches the locked format '
-                             f'{format_label(selection.reference)}, so the lock was '
+                             f'{format_label(selection.reference)}'
+                             f'{format_override_words(selection, latest_by_channel)}, so the lock was '
                              f'overridden to keep the recording going')
         if pin_override:
             override_note += (f' - no channel is still recording at {format_label(pin)}, '
@@ -4089,6 +4173,7 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
             override_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
         else:
             override_note += _kept_off_note(kept_off_rows)
+        override_note += f' - {NOTE_LIKE_LAST_RESORT}' if took_like else _like_note(like_rows)
         if manual:
             if pin_mismatch:
                 override_note += (f' - "{best.name}" records at {format_label(target_key)} and '
@@ -4368,7 +4453,7 @@ def _plain_feed_died(app, rec, state, reason: str, old_channel, cfg,
 
 def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, scope=None,
                               score_departure: bool = True, block_move: bool = False,
-                              last_resort: bool = False) -> bool:
+                              last_resort: bool = False, held_back: bool = False) -> bool:
     """Move a capturing recording to another account's copy of the stream it is on
     (recording_copies.after_failure). True when it moved; the caller owns stopping the old
     ffmpeg and launching the next segment, as for every failover.
@@ -4387,7 +4472,9 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     A row a "this copy only" answer keeps off the recording's game
     (recording_copies.kept_off_for()) is left out like one that already failed. With
     `last_resort`, asked once everything else has been tried, only those rows are asked,
-    and the move's event says why one is used after all."""
+    and the move's event says why one is used after all. For a group, a copy that goes after its
+    other channels (failing, in another language, set to be tried last) is passed by, and asked
+    with `held_back` once neither the group nor the game has another."""
     from . import connection_limits as connlim
     from . import recording_copies
     from .accounts import normalize_url
@@ -4411,14 +4498,17 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
         return False
     tried = frozenset(state.failed_member_ids) | (frozenset() if last_resort else kept_off)
     best = None
-    for ch in recording_copies.after_failure(old_channel, recording_id, cfg, left_accounts=left,
-                                             tried_ids=tried):
+    copies = recording_copies.after_failure(old_channel, recording_id, cfg, left_accounts=left,
+                                            tried_ids=tried)
+    # A copy is the same stream, so in the same language: a group's other channels go first.
+    other_language = audio_language.other_ids([ch.id for ch in copies], cfg=cfg) if group is not None else ()
+    for ch in copies:
         if not allows(ch) or (last_resort and ch.id not in kept_off):
             continue
-        if group is not None and is_streaking(ch, streak):
+        if group is not None and held_back != (is_last_resort(ch, streak) or ch.id in other_language):
             # A group has other members to go to, and a row failing its health checks
-            # never rides its stream's place ahead of them (rank_members()). It is still
-            # reachable where the group ranks what is left. A single channel has nowhere
+            # never rides its stream's place ahead of them (rank_members()). It is asked
+            # again with `held_back` when none of them is left. A single channel has nowhere
             # else, so it tries the copy whatever its checks say.
             continue
         target = ch.account_id
@@ -4521,9 +4611,18 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
     return True
 
 
+#: What a merged channel is down to when its game's other channels are asked first
+#: (_fail_over_to_game_channel()'s `before_last`), and how the move says it.
+BEFORE_LAST = 'last'            # one a person set to be tried last
+BEFORE_LIKE = 'like'            # one like a channel marked for the game (app/channel_likeness.py)
+BEFORE_LANGUAGE = 'language'    # one in another language than the wanted one
+BEFORE_WORDS = {BEFORE_LAST: 'you set to be tried last', BEFORE_LIKE: 'like one you marked for this game',
+                BEFORE_LANGUAGE: 'in another language'}
+
+
 def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                                score_departure: bool = True, scope=None,
-                               kept_off_too: bool = False, before_last: bool = False) -> bool:
+                               kept_off_too: bool = False, before_last: str = '') -> bool:
     """Move a recording of a game whose feed died onto the next channel carrying the game
     (game_failover_channels(), dev/changelog/1793): a recording outside a group, or a group
     recording whose members are used up. True when it moved; the caller relaunches. False when
@@ -4555,6 +4654,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     from .channel_avoids import tried_last
     from .test_lookup import latest_tests_by_channel, no_picture_ids
     recording_id = rec.id
+    streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
+                                                DEFAULT_FAILING_STREAK_THRESHOLD)
     tried = set(state.failed_member_ids)
     if rec.channel_id is not None:
         tried.add(rec.channel_id)
@@ -4571,8 +4672,16 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     if found.event is None:
         return False
     from .duplicate_streams import row_key
+    like = found.like
     if before_last:
-        found.channels = [ch for ch in found.channels if not tried_last(ch)]
+        # Only one that goes ahead of what the merged channel has left.
+        found.channels = [ch for ch in found.channels if not tried_last(ch) and ch.id not in like]
+        if before_last == BEFORE_LANGUAGE:
+            from .seat_moves import TIER_FAILED, health_tier
+            checks = latest_tests_by_channel([ch.id for ch in found.channels])
+            other = audio_language.other_ids(checks, checks, cfg)
+            found.channels = [ch for ch in found.channels if ch.id not in other and not is_streaking(ch, streak)
+                              and health_tier(checks.get(ch.id)) < TIER_FAILED]
     # Nor one that sends sound and no picture, unless the one it leaves is one too.
     without = no_picture_ids([ch.id for ch in found.channels] + [rec.channel_id])
     no_picture = [ch for ch in found.channels if ch.id in without]
@@ -4603,23 +4712,28 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     choice = choice_for(found.event, SIDE_RECORD, cfg)
     quality = (Verdict(choice) if pin is not None else
                judge(choice, members, latest, frozenset(), load_window([ch.id for ch in members], choice, cfg),
-                     also_passed=frozenset(found.group_passed)))
+                     also_passed=frozenset(found.group_passed), held=like))
     members = [ch for ch in members if not quality.passes(ch.id)]
     any_format = members
     members, pin_override = _pin_eligible_members(members, pin, latest)
-    streak = cfg.get('channel_testing', {}).get('failing_streak_threshold',
-                                                DEFAULT_FAILING_STREAK_THRESHOLD)
     # Inside the game's order, a channel whose account has a connection free goes first, then
     # one that pauses a picture-in-picture picture, then one that cuts an IPTV player off - the
     # group failover's preference (_pick_by_tiers) - and a failing streak only when nothing
-    # else is left. One a person set to be tried last goes after even those. The recording's own account keeps its seat, so it costs nobody anything.
+    # else is left, after one in another language. One a person set to be tried last goes after even
+    # those. The recording's own account keeps its seat, so it costs nobody anything.
+    other_language = audio_language.other_ids(latest, latest, cfg)
+    from .seat_moves import TIER_FAILED, health_tier
     seat_rank = {connlim.SEAT_FREE: 0, connlim.SEAT_BY_PAUSING_PICTURE: 1,
                  connlim.SEAT_BY_CUTTING_VIEWER: 2}
 
     def _rank(ch):
         seat = (0 if ch.account_id == old_account_id
                 else seat_rank.get(standing.get(ch.account_id), len(seat_rank)))
-        return (tried_last(ch), is_streaking(ch, streak), seat)
+        # Only with one in another language to place do the ones whose latest check failed need a
+        # place of their own after it; otherwise a free connection still counts for more.
+        turn = (0 if not other_language else 1 if ch.id in other_language
+                else 2 if health_tier(latest.get(ch.id)) >= TIER_FAILED else 0)
+        return (tried_last(ch) or ch.id in like, is_streaking(ch, streak), turn, seat)
 
     order = sorted(members, key=_rank)
     best = None
@@ -4650,13 +4764,16 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                     recording_id, found.game, old_name, why, reason)
         return False
     took_streaking = is_streaking(best, streak)
-    head = (f'Merged channel "{rec.group.name}" has only a channel you set to be tried last left to move to. '
+    head = (f'Merged channel "{rec.group.name}" has only a channel {BEFORE_WORDS[before_last]} left to move to. '
             if before_last else
             f'Merged channel "{rec.group.name}" has no channel left to move to. ' if rec.group is not None
             else '')
     detail = (f'{head}Feed "{old_name}" died ({reason}) - moving to "{best.name}" '
               f'({best.account.name}, score {effective_score(best)}), another channel carrying '
               f'{found.game}')
+    if best.id in other_language:
+        detail += (' - its latest health check measured another language than the one chosen in Settings, and no '
+                   'working channel in it could be used')
     if took_streaking:
         detail += (' - it is failing its health checks, but no other channel carrying the game '
                    'is left')
@@ -4666,6 +4783,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                    'the format this recording started in, could be used'
                    if any(ch.id not in kept and not tried_last(ch) for ch in any_format) else
                    ' - you set it to be tried last, and no other channel carrying the game could be used')
+    if best.id in like:
+        detail += f' - {NOTE_LIKE_LAST_RESORT}'
     if best.id in kept_off:
         detail += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
     if quality.passed:

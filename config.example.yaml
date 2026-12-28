@@ -492,6 +492,14 @@ sync:
   # Advisory only. 0 = disabled.
   feed_shrink_percent: 50
 
+# Which channel is tried first among several that could be used.
+channel_choice:
+  # The language to put first, as a three-letter code (eng, spa, fra, deu...), or any. A channel
+  # whose health check measured another language is tried after the working ones, never left out.
+  language: any
+  # Marking a channel bad for a game also puts the channels like it after the game's others.
+  skip_like_marked: true
+
 display:
   timezone: America/New_York            # any IANA timezone identifier (DST-aware)
   time_format: 12h                      # '12h' (AM/PM) or '24h'

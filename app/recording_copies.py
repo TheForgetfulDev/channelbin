@@ -57,6 +57,19 @@ def kept_off_for(rec) -> frozenset:
     return frozenset(kept_off_rows(event.id)) if event is not None else frozenset()
 
 
+def like_marked_for(rec, channels, cfg=None) -> frozenset:
+    """The ids among `channels`, and of their streams' rows on other accounts, that are like one a
+    person marked for the game `rec` is a recording of (app/channel_likeness.py): tried after the
+    game's other channels, like kept_off_for()'s and before them. Empty for a recording of no game."""
+    from .channel_likeness import enabled, like_for
+    from .sports_match import recording_event
+    if not channels or not enabled(cfg):
+        return frozenset()
+    event = recording_event(rec)
+    return (like_for(event.id, {ch.id for ch in channels}, cfg, copies=True) if event is not None
+            else frozenset())
+
+
 def target_of(rec):
     """The provider channel a recording (or a rule's ledger row) is of: the one stamped on
     it, followed through any merge, else its row's. None for a typed address."""

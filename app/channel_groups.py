@@ -102,8 +102,65 @@ def resolution_pixels(resolution) -> int:
         return 0
 
 
-def _own_rank_key(ch, latest_by_channel, streak_threshold) -> tuple:
-    """One row's own place in rank_members()' order, lower first: on a failing streak last,
+# The tiers of rank_members(), best first. A row's tier comes before its score, and a row never
+# rides its stream's place into a better one.
+RANK_USUAL = 0
+RANK_LANGUAGE = 1       # measured in another language than the wanted one (audio_language)
+RANK_STREAKING = 2      # on a failing streak (is_streaking())
+RANK_TRIED_LAST = 3     # a person set it to be tried last (channel_avoids.tried_last())
+
+
+def rank_tier(ch, streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, test=None, want='') -> int:
+    """Which RANK_* tier `ch` is in. One a person set to be tried last goes after one on a
+    failing streak, as it does for a game (seat_moves.PLACE_*): the mark says it is used only
+    when nothing else will start. `test` is its latest check and `want` audio_language.wanted(),
+    read once by the caller: without them no channel is in RANK_LANGUAGE."""
+    from .audio_language import in_another
+    from .channel_avoids import tried_last
+    if tried_last(ch):
+        return RANK_TRIED_LAST
+    if is_streaking(ch, streak_threshold):
+        return RANK_STREAKING
+    return RANK_LANGUAGE if in_another(test, want) else RANK_USUAL
+
+
+def is_last_resort(ch, streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, latest_by_channel=None) -> bool:
+    """Whether `ch` is one no preference about connections or backends may put ahead of an
+    ordinary channel: in another language than the wanted one (by its test in
+    `latest_by_channel`), on a failing streak, or set to be tried last."""
+    from .audio_language import wanted
+    test = (latest_by_channel or {}).get(ch.id)
+    return rank_tier(ch, streak_threshold, test, wanted() if test is not None else '') > RANK_USUAL
+
+
+def gives_way(ch, members, streak_threshold, latest_by_channel, taken=frozenset()) -> bool:
+    """Whether a preference about connections or backends that lands on `ch` is dropped for the plain
+    order: it is on a failing streak, or a member in a better tier could be had without it (`taken`
+    are the ones that could not). With every one held back alike there is nothing better to go to,
+    and the preference stands."""
+    from .audio_language import wanted
+    if not is_last_resort(ch, streak_threshold, latest_by_channel):
+        return False
+    if is_streaking(ch, streak_threshold):
+        return True
+    latest = latest_by_channel or {}
+    want = wanted()
+
+    def tier(m):
+        return rank_tier(m, streak_threshold, latest.get(m.id), want)
+    return any(tier(m) < tier(ch) for m in members if m.id not in taken)
+
+
+def _held_back(ch, latest_by_channel, want) -> int:
+    """0 for a channel with a say in a format, else how far back what holds it puts it: in another
+    language than `want`, then set to be tried last. A format is never decided by, or kept for,
+    one of these while a channel held back less is there (filter_by_format())."""
+    tier = rank_tier(ch, 0, latest_by_channel.get(ch.id), want)
+    return 0 if tier == RANK_USUAL else tier
+
+
+def _own_rank_key(ch, latest_by_channel, streak_threshold, want='') -> tuple:
+    """One row's own place in rank_members()' order, lower first: its tier (rank_tier()),
     then effective score, then the three quality signals, then id."""
     test = latest_by_channel.get(ch.id)
     if test is None:
@@ -114,7 +171,7 @@ def _own_rank_key(ch, latest_by_channel, streak_threshold) -> tuple:
         bitrate = -1 if bitrate is None else bitrate
         pixels = resolution_pixels(getattr(test, 'resolution', None))
         fps = -1 if fps is None else fps
-    return (is_streaking(ch, streak_threshold), -effective_score(ch),
+    return (rank_tier(ch, streak_threshold, test, want), -effective_score(ch),
             -bitrate, -pixels, -fps, ch.id)
 
 
@@ -162,7 +219,9 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     """Members sorted best-first: non-streaking members by effective score, then by the
     quality signals in _format_sort_key's own order - measured bitrate, then picture
     size, then frame rate - and only then id ascending; then streaking members the same
-    way. A streaking member ranks last-resort, never excluded outright, so a group where
+    way, then the ones a person set to be tried last (rank_tier()). With a language wanted, the
+    ones measured in another go between the first two (app/audio_language.py), a stated exception
+    to health score ranking. A streaking member ranks last-resort, never excluded outright, so a group where
     every member is streaking still hands back its best-scoring one rather than nothing
     (CLAUDE.md Product Principle 2: complete the recording at almost all costs).
 
@@ -182,20 +241,22 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     its other rows follow it directly, in their own order, taking no place of their own.
     So when the best row cannot be used (its account is busy, blocked or excluded here),
     the next pick is the same stream through another account, before a different stream.
-    A row on a failing streak never rides its stream's place: it stays with the streaking
-    rows. `streams` (stream_candidates()) adds the copies a group brings in from other
+    A row on a failing streak, in another language, or set to be tried last, never rides its stream's place: it
+    stays in its own tier. `streams` (stream_candidates()) adds the copies a group brings in from other
     accounts, which follow their stream's member rows, and the place of a stream whose
     best row is not in `members` at all.
 
     `latest_by_channel` is an optional channel_id -> ChannelTest map (e.g. from
     latest_tests_by_channel) supplying those tie-breaks; omit it (or pass None) to fall
     straight through to the id tie-break, as before this param existed."""
+    from .audio_language import wanted
     latest_by_channel = latest_by_channel or {}
+    want = wanted() if latest_by_channel else ''
     brought = streams.brought if streams is not None else {}
     lead = dict(streams.lead_keys) if streams is not None else {}
     own = {}
     for ch in members:
-        own[ch.id] = key = _own_rank_key(ch, latest_by_channel, streak_threshold)
+        own[ch.id] = key = _own_rank_key(ch, latest_by_channel, streak_threshold, want)
         if ch.id in brought:
             continue
         stream = member_stream_key(ch)
@@ -255,12 +316,14 @@ def stream_candidates(group, members, latest_by_channel, cfg,
 
     One query for the streams' rows and narrow_copies()' fixed handful; none for members
     in no cluster."""
+    from .audio_language import wanted
     from .duplicate_streams import narrow_copies, playable_rows_by_stream
     members = list(members)
+    want = wanted(cfg)
     holders = members + [ch for ch in lend if ch is not None]
     lead_keys, lead_row = {}, {}
     for ch in holders:
-        key = _own_rank_key(ch, latest_by_channel, streak_threshold)
+        key = _own_rank_key(ch, latest_by_channel, streak_threshold, want)
         stream = member_stream_key(ch)
         if stream not in lead_keys or key < lead_keys[stream]:
             lead_keys[stream], lead_row[stream] = key, ch
@@ -1053,7 +1116,7 @@ def members_by_channel_id(group, channel_ids) -> dict:
     return out
 
 
-def lock_ranking_ids(memberships):
+def lock_ranking_ids(memberships, latest_by_channel):
     """The channel ids a format lock is DECIDED over: the recording-enabled members when
     the group has any, else every member.
 
@@ -1070,10 +1133,26 @@ def lock_ranking_ids(memberships):
 
     Handed to format_buckets/plan_format_selection as `rank_ids`; the membership figures
     those return still cover every member, which is what the per-member previews
-    read."""
+    read. A channel a person set to be tried last, or measured in another language than the wanted
+    one, has no say while another is left, as in a game's format (game_quality.judge())."""
+    from .audio_language import wanted
     carried = [m for m in memberships if m.channel is not None]
-    return {m.channel_id for m in carried if m.recording_enabled} or {
-        m.channel_id for m in carried}
+    pool = [m for m in carried if m.recording_enabled] or carried
+    want = wanted()
+    held = {m.channel_id: _held_back(m.channel, latest_by_channel, want) for m in pool}
+    return {cid for cid, back in held.items() if back == min(held.values())}
+
+
+def format_override_words(selection, latest_by_channel) -> str:
+    """What follows "no channel matches the locked format" when one does and is held back, by its
+    language or a person's try it last, else ''."""
+    from .audio_language import wanted
+    want = wanted()
+    held = [_held_back(ch, latest_by_channel, want) for ch in selection.members
+            if format_key(latest_by_channel.get(ch.id)) == selection.reference] if selection.override else []
+    if not held:
+        return ''
+    return ' except one in another language' if min(held) == RANK_LANGUAGE else ' except one set to be tried last'
 
 
 def test_member_ids(memberships):
@@ -2627,11 +2706,16 @@ def pick_by_seat_standing(members, latest_by_channel=None, exclude_ids=frozenset
     """pick_best_member() preferring, in connection_limits.SEAT_STANDINGS order, a member whose
     account answers better in `seat_standing` - the best member on an account with a connection
     free, else the best one only an IPTV player is using, else the best of all. An account the
-    map does not name is not held against its members."""
+    map does not name is not held against its members. A member set to be tried last, or in
+    another language than the wanted one, is taken only when no other is on an account that could
+    give a connection."""
+    from .audio_language import wanted
     if callable(seat_standing):
         seat_standing = seat_standing({ch.account_id for ch in members})
     if seat_standing:
         from .connection_limits import SEAT_STANDINGS
+        last, latest = None, latest_by_channel or {}
+        want = wanted() if latest else ''
         for i in range(1, len(SEAT_STANDINGS)):
             worse = set(SEAT_STANDINGS[i:])
             # An IPTV output play's standing also knows the channels it can join for nothing
@@ -2639,11 +2723,19 @@ def pick_by_seat_standing(members, latest_by_channel=None, exclude_ids=frozenset
             of = getattr(seat_standing, 'of', None) or (lambda ch: seat_standing.get(ch.account_id))
             off = {ch.id for ch in members if of(ch) in worse}
             if not off:
+                last = None     # every account could give one, so the plain ranking answers
                 break
             best = pick_best_member(members, latest_by_channel, exclude_ids=set(exclude_ids) | off,
                                     streak_threshold=streak_threshold, streams=streams)
-            if best is not None:
+            if best is None:
+                continue
+            back = _held_back(best, latest, want)
+            if not back:
                 return best
+            if last is None or back < _held_back(last, latest, want):
+                last = best
+        if last is not None:
+            return last
     return pick_best_member(members, latest_by_channel, exclude_ids=exclude_ids,
                             streak_threshold=streak_threshold, streams=streams)
 
@@ -2964,15 +3056,25 @@ def filter_by_format(members, reference, latest_by_channel) -> FormatSelection:
     """format_eligible_members()' filter for any `reference` format key, a group's lock or a
     league's quality choice for a game (app/game_quality.py): `members` measured at another
     format are dropped, an untested one is never dropped, and zero survivors is the override
-    (the unfiltered list back, override=True). None filters nothing. Pure/DB-free."""
+    (the unfiltered list back, override=True). A channel a person set to be tried last, or
+    measured in another language than the wanted one, is not a survivor while one held back less
+    is dropped for it (_held_back()): the ranking then puts it after them. None filters nothing.
+    DB-free."""
+    from .audio_language import wanted
     if reference is None:
         return FormatSelection(list(members), [], False, None)
     keep, dropped = [], []
     for ch in members:
         key = format_key(latest_by_channel.get(ch.id))
         (dropped if (key is not None and key != reference) else keep).append(ch)
-    if not keep and members:
+    if members and not keep:
         return FormatSelection(list(members), [], True, reference)
+    if dropped:
+        want = wanted()
+        if (min(_held_back(ch, latest_by_channel, want) for ch in keep)
+                > min(_held_back(ch, latest_by_channel, want) for ch in dropped)):
+            # The only ones left are ones that go after a channel dropped for them.
+            return FormatSelection(list(members), [], True, reference)
     return FormatSelection(keep, dropped, False, reference)
 
 
@@ -3415,7 +3517,7 @@ def apply_format_strategy(group, streak_threshold=None, window_days=None):
             window_days = bitrate_window_days()
         window_by_channel = recent_tests_by_channel(member_ids, window_days)
     plan = strategy_lock_plan(group, members, latest_by_channel,
-                              rank_ids=lock_ranking_ids(memberships),
+                              rank_ids=lock_ranking_ids(memberships, latest_by_channel),
                               window_by_channel=window_by_channel)
     plan['moved'] = False
     if not plan['manages_lock']:

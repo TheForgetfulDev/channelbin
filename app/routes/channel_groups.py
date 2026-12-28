@@ -1490,7 +1490,7 @@ def group_detail_rows(group, job):
         'warnings': _banner_facts(group, channels, latest_any, recording_ids,
                                   format_blocked_ids, format_override, best_active_id,
                                   monitored_ids, ref_key,
-                                  lock_ranking_ids(memberships) if stored else None,
+                                  lock_ranking_ids(memberships, latest_any) if stored else None,
                                   participating_ids=participating_ids,
                                   window_by_channel=window_any)
         if stored else None,
@@ -2035,11 +2035,10 @@ def group_format_plan(group_id):
 
     memberships = list(group.memberships)
     channels = member_channels(memberships)
-    rank_ids = (None if request.args.get('rank_scope') == 'all'
-                else lock_ranking_ids(memberships))
-
     channel_ids = [ch.id for ch in channels]
     latest = _latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB)
+    rank_ids = (None if request.args.get('rank_scope') == 'all'
+                else lock_ranking_ids(memberships, latest))
     window = _recent_tests_by_channel(channel_ids, bitrate_window_days())
     plan = plan_format_selection(channels, latest, rank_ids=rank_ids, window_by_channel=window)
     return jsonify({'success': True, **plan})

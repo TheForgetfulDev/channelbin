@@ -6768,6 +6768,24 @@ def _m220_restart_notice(conn, cur):
     conn.commit()
 
 
+def _m221_game_channel_marks(conn, cur):
+    """game_channel_marks: the channels a person marked for one game, whose like go after its others
+    (app/channel_likeness.py, dev/changelog/2425). Starts empty: an answer kept before it says nothing
+    about the channels like it. CREATE ... IF NOT EXISTS, so the step re-runs from the top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS game_channel_marks (
+            id INTEGER NOT NULL PRIMARY KEY,
+            event_id INTEGER NOT NULL,
+            provider_channel_id INTEGER NOT NULL,
+            channel_keys TEXT NOT NULL,
+            avoid_id INTEGER,
+            created_at DATETIME NOT NULL
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_game_channel_marks_event ON game_channel_marks (event_id)')
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_game_channel_marks_avoid ON game_channel_marks (avoid_id)')
+    conn.commit()
+
+
 def _m208_player_messages(conn, cur):
     """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
     read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
@@ -7838,6 +7856,8 @@ SCHEMA_MIGRATIONS = [
      _m219_stretch_rode_recording),
     (220, 'player_messages.restart_notice: the notice a restart sends the TVs, which the next start '
           'takes down', _m220_restart_notice),
+    (221, 'game_channel_marks: the channels marked for one game, whose like go after its others',
+     _m221_game_channel_marks),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

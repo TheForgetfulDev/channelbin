@@ -61,6 +61,24 @@ class PlayMoveScriptTests(unittest.TestCase):
         self.assertEqual(game['shown']['labels'][1:3], ['This game', 'Every NHL game'], "the server's words")
         self.assertEqual(game['posts'][0]['body']['keep'], 'game')
 
+    def test_the_channels_like_it_have_a_switch_that_starts_on(self):
+        """dev/changelog/2425: offered only when the server says so, sent as `like`."""
+        self.assertIsNone(self.obs['game']['likeSeen'])
+        self.assertNotIn('like', self.obs['game']['posts'][0]['body'])
+        like = self.obs['like']
+        self.assertTrue(like['likeSeen']['on'])
+        self.assertIn('Skip channels like it', like['likeSeen']['row'])
+        self.assertIn("Channels like it are tried after this game's others.", like['likeSeen']['what'])
+        self.assertIs(like['posts'][0]['body']['like'], True)
+        self.assertIn("this game's others, for this play.", self.obs['likePlay']['likeSeen']['what'])
+
+    def test_turned_off_it_says_so_and_only_the_summary_changes(self):
+        off = self.obs['likeOff']
+        self.assertEqual((off['likeSeen']['off']['on'], off['likeSeen']['off']['focused']), (False, True))
+        self.assertIn('Channels like it keep their usual place in this game.', off['likeSeen']['off']['what'])
+        self.assertEqual(off['likeSeen']['off']['changed'], 1)
+        self.assertIs(off['posts'][0]['body']['like'], False)
+
     def test_cancel_posts_nothing(self):
         self.assertEqual(self.obs['cancelled']['posts'], [])
         self.assertFalse(self.obs['cancelled']['result'])

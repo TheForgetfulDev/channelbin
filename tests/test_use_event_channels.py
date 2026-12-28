@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import text  # noqa: E402
 
 from app import (  # noqa: E402
-    auto_rules, db, duplicate_streams, event_channels, game_check, recorder, seat_moves, sports_feed,
+    auto_rules, db, duplicate_streams, event_channels, game_auto_check, game_check, recorder, seat_moves, sports_feed,
     sports_match, sports_view)
 from app.auto_rules_sports import GameIndex  # noqa: E402
 from app.config import load_config  # noqa: E402
@@ -297,6 +297,50 @@ class KeptTests(_Case):
         rid = self.rule()
         self.evaluate(rid)
         self.assertEqual([r.channel_id for r in self.recordings(rid)], [self.ppv.id])
+
+
+class OneSpellingTests(_Case):
+    """Every reader asks one question about one stream (sports_match.left_off_streams(),
+    dev/docs/BUGS.md, "Record offered a merged channel for a game")."""
+
+    def test_a_member_with_recording_off_does_not_bring_its_merged_channel_in(self):
+        """The merged channel records from another member, which does not list the game."""
+        self.lists(self.ppv)
+        group = seed.make_group('My PFL', members=[self.ppv, self.net])
+        for m in group.memberships:
+            m.recording_enabled = m.channel_id == self.net.id
+        db.session.commit()
+        self.assertEqual(sports_match.game_counts([self.g.id]).get(self.g.id, {}).get('channels', 0), 0)
+        self.assertEqual(self.pick().pick.why, auto_rules.WHY_LEFT_OFF)
+        rid = self.rule(sports_league_id=self.league.id)
+        self.evaluate(rid)
+        self.assertEqual(self.recordings(rid), [])
+
+    def test_a_start_on_a_full_account_may_move_to_one_a_merged_channel_records(self):
+        """As the same recording's failover may."""
+        other = seed.make_channel(seed.make_account('Second'), stream_id=900, name='PPV 2', category_name=PPV)
+        db.session.commit()
+        self.lists(self.net, other)
+        rid = self.rule(sports_league_id=self.league.id)
+        self.evaluate(rid)
+        rec = self.recordings(rid)[0]
+        self.assertEqual(rec.channel_id, self.net.id)
+        seed.make_group('My PFL', members=[other])
+        db.session.commit()
+        self.assertIn(other.id, {c.id for c in recorder.event_failover_channels(self.g).channels})
+        self.assertEqual([c.id for c, _t in seat_moves.start_candidates(rec, self.acc.id, load_config())], [other.id])
+
+    def test_a_new_match_that_is_left_out_does_not_make_the_games_check_due_again(self):
+        self.lists(self.net)
+        newest = lambda: game_auto_check.newest_matches([self.g.id]).get(self.g.id)  # noqa: E731
+        sports_match.SportsMatch.query.update({'first_seen': datetime.utcnow() - timedelta(days=2)})
+        db.session.commit()
+        before = newest()
+        self.assertIsNotNone(before)
+        self.lists(self.ppv)
+        self.assertEqual(newest(), before)
+        self.switch(True)
+        self.assertGreater(newest(), before)
 
 
 class RuleTests(_Case):

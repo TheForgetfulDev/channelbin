@@ -17,7 +17,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
                    jsonify, send_file, current_app, session)
 
 from ..json_numbers import is_whole, whole_number
-from .. import db, health_bands, nav, output_feed, public_listener, themes
+from .. import audio_language, db, health_bands, nav, output_feed, public_listener, themes
 from ..config import (load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
                       _load_config_file, config_write_lock, load_for_edit, changed_from_default,
@@ -116,6 +116,11 @@ def _raw_yaml_problems(text):
         problem = health_bands.validate_floors(floors)
         if problem:
             refuse('channel_testing.health_bands', f'{problem}.')
+    choosing = data.get('channel_choice') if isinstance(data.get('channel_choice'), dict) else {}
+    if 'language' in choosing and not audio_language.is_choice(choosing['language']):
+        refuse('channel_choice.language', 'Must be any, or a three-letter code from Settings, like eng.')
+    if 'skip_like_marked' in choosing and not isinstance(choosing['skip_like_marked'], bool):
+        refuse('channel_choice.skip_like_marked', 'Must be true or false.')
     failing = testing.get('failing_band')
     if failing is not None and failing not in health_bands.FAILING_VALUES:
         refuse('channel_testing.failing_band',
@@ -367,6 +372,7 @@ def _render_settings(yaml_text=None, yaml_problems=None):
                 (unmasked_cfg.get('integrations') or {}).get('output_feed') or {}).items())],
         suggested_public_port=public_listener.SUGGESTED_PUBLIC_PORT,
         mcp_key_max_failures=KEY_MAX_FAILURES,
+        language_options=audio_language.options(),
         default_profile_options=_profile_options(
             unmasked_cfg.get('channel_testing', {}).get('default_profile_id'), 'None: use the numbers below'),
         game_check_profile_options=_profile_options(
@@ -653,6 +659,10 @@ def api_settings_field():
             if value < 10:
                 return jsonify({'error': 'Time between host checks must be at least 10 seconds'}), 400
 
+        if path == 'channel_choice.language' and not audio_language.is_choice(value):
+            return jsonify({'error': 'Pick one of the languages listed, or Any language'}), 400
+        if path == 'channel_choice.skip_like_marked' and not isinstance(value, bool):
+            return jsonify({'error': 'Must be on or off'}), 400
         if path == 'channel_testing.failing_band':
             if value not in health_bands.FAILING_VALUES:
                 return jsonify({'error': 'Unknown band - pick one of '

@@ -82,7 +82,7 @@ def options(session, rule: MoveRule = OWNER_RULE) -> tuple:
     channel it is opened on (`channel_id`). `session` is
     None for a play no longer held. `rule` is what whoever asks may do: with an answer set for
     them, `keeps` holds that one alone and `keep_fixed` is True."""
-    from . import channel_avoids
+    from . import channel_avoids, channel_likeness
     from .database import SportsEvent
     if session is None or not session.live:
         return {'error': 'That play has already ended.'}, 404
@@ -108,15 +108,35 @@ def options(session, rule: MoveRule = OWNER_RULE) -> tuple:
             'play_account': {'id': session.account_id, 'name': account.name if account else ''},
             'reasons': channel_avoids.reason_options(event is not None),
             'keeps': keeps, 'keep_default': keep_default, 'keep_fixed': fixed,
+            # Whether it can put the channels like this one back too (app/channel_likeness.py).
+            'like_offered': channel_likeness.offered(event.id if event is not None else None,
+                                                     [session.channel_id]),
             # The channel the dialog is opened on, for move's `channel_id`: a play that moved by
             # itself meanwhile is then not moved off a channel nobody judged.
             'channel_id': session.channel_id, 'channel': session.channel_name}, 200
+
+
+#: Said after an answer that also put the channels like it back (app/channel_likeness.py).
+LIKE_SAID = "Channels like it are tried after the others."
+
+
+def like_too(data: dict, event_id, channel_ids):
+    """Whether an answer also puts the channels like these after its game's others: `like` in the
+    body, which the dialog's switch sends, else the setting (a TV sends nothing). None when that is
+    not offered, so nothing already marked is touched."""
+    from . import channel_likeness
+    return data.get('like') is not False if channel_likeness.offered(event_id, channel_ids) else None
 
 
 def kept_said(kept, whole: bool = True) -> str:
     """The sentence the stop-using dialog's toast says for what channel_avoids.keep_off_channel()
     kept: the live Move's and a finished play's alike (dev/changelog/2018). Which other copies there
     are is the owner's to know, so `whole` False leaves them out, as `move-options` does."""
+    said = _kept_words(kept, whole)
+    return f'{said} {LIKE_SAID}' if kept.liked else said
+
+
+def _kept_words(kept, whole: bool) -> str:
     from . import channel_avoids
     name = f'"{kept.name}"'
     copies = ''
@@ -151,7 +171,8 @@ def keep_answer(choice, channel_id, data, source, event_id, where):
     from . import channel_avoids
     try:
         return channel_avoids.keep_off_channel(choice, channel_id, data.get('reach'), data.get('reason'),
-                                               data.get('note'), source, event_id=event_id, where=where), None
+                                               data.get('note'), source, event_id=event_id, where=where,
+                                               like=like_too(data, event_id, [channel_id])), None
     except channel_avoids.AvoidRefused as exc:
         return None, ({'error': exc.message}, exc.status)
     except SQLAlchemyError:
@@ -223,14 +244,14 @@ def _as_set(rule: MoveRule, data: dict, event_id) -> dict:
     reaches = {r['code']: r['reach'] for r in channel_avoids.reason_options(event_id is not None)}
     keeps = channel_avoids.keep_options(channel_avoids.MODE_MOVE, game)
     reason = data.get('reason')
-    return {**data, 'keep': _set_keep(rule.keep, keeps, game),
+    return {**data, 'like': True, 'keep': _set_keep(rule.keep, keeps, game),
             'reach': reaches.get(reason if isinstance(reason, str) else None, channel_avoids.REACH_ONE)}
 
 
 def move(session, data: dict, where: str, source: str, whole: bool = True,
          rule: MoveRule = OWNER_RULE, reopen: bool = False, name_others: bool = False) -> tuple:
     """Move `session` with the stop-using dialog's answer (output_feed.move_by_hand,
-    dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, and
+    dev/changelog/1675, 1889): `keep` (channel_avoids.KEEPS), `reach`, `reason`, `note`, `like` (like_too()), and
     `channel_id`, the channel the dialog was opened on. `where` is where the person asked from,
     as a kept answer's own text says it ("Watching now", a TV's name), and `source` which of
     channel_avoids.MOVE_SOURCES that is. `session` is None for a
@@ -274,7 +295,8 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
     if rule.how == GUEST_MOVE_SET:
         data = _as_set(rule, data, event_id)
     choice = data.get('keep')
-    answer = output_feed.MoveAnswer(choice, data.get('reach'), data.get('reason'), data.get('note'))
+    answer = output_feed.MoveAnswer(choice, data.get('reach'), data.get('reason'), data.get('note'),
+                                    like=bool(like_too(data, event_id, [channel_id])))
     try:
         answer.note = channel_avoids.check(choice, answer.reach, answer.reason, answer.note,
                                            source, event_id is not None)
@@ -323,6 +345,8 @@ def move(session, data: dict, where: str, source: str, whole: bool = True,
         raise ValueError(f'Unknown move outcome "{done.outcome}"')
     left = f'"{done.from_name}"'
     said = saved or f'Nothing else changes: {left} is still used everywhere else.'
+    if not saved and answer.like:
+        said += f' For this play, {lower_first(LIKE_SAID)}'
     log.info('IPTV output: play %s moved by hand from %s to "%s", asked from %s (%s, %s, %s; %d other '
              'copies marked)', session.id, left, done.to_name, where, choice, answer.reach, answer.reason,
              kept.copies_marked if kept else 0)

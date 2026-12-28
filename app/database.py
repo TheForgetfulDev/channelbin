@@ -6010,6 +6010,25 @@ class ChannelAvoid(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
+class GameChannelMark(db.Model):
+    """A provider stream a person said is wrong for one game, whose like go after the game's other
+    channels (app/channel_likeness.py, its one writer, dev/changelog/2425). Written beside whatever
+    else the answer keeps, and only while the setting and the dialog's switch are on. `channel_keys`
+    is a JSON list of what says which channel it was (channel_likeness.keys()) when it was marked, so
+    the row outlives the channel's own. `avoid_id` is the ChannelAvoid the same press kept, if it
+    kept one, and goes with it: each answer on a stream has its own row, so undoing one leaves what
+    another said. Deleted with its game."""
+    __tablename__ = 'game_channel_marks'
+    __table_args__ = (db.Index('ix_game_channel_marks_event', 'event_id'),
+                      db.Index('ix_game_channel_marks_avoid', 'avoid_id'))
+    id                  = db.Column(db.Integer, primary_key=True)
+    event_id            = db.Column(db.Integer, nullable=False)
+    provider_channel_id = db.Column(db.Integer, nullable=False)
+    channel_keys        = db.Column(db.Text, nullable=False)
+    avoid_id            = db.Column(db.Integer)
+    created_at          = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
 # CheckLineEntry.kind vocabulary: what a waiting run starts.
 CHECK_LINE_JOB  = 'job'    # an OnDemandTestJob's run: a group's, a category's or the TV Guide check
 CHECK_LINE_GAME = 'game'   # a game's health check (channel_tester.start_game_check())
