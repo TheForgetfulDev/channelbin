@@ -83,7 +83,13 @@
   // The Score, Format and Last checked cells say what a category's page says for the same
   // channel: both pages draw them with static/js/channel-table.js.
   const statusBadge = (r) => channelTable.statusBadge(B.status_words, r);
-  const checkedHtml = (r) => channelTable.checkedHtml(r, { whose: "This channel collection's", ranBy: true });
+  // A channel being tested right now says so in place of its last result, whichever check is
+  // testing it and on whichever account, as a merged channel's table does (dev/changelog/2443).
+  let testing = { ids: new Set(), streams: new Set() };
+  const isTesting = (r) => testing.ids.has(r.channel) || testing.streams.has(r.stream);
+  const TESTING = '<span class="badge b-running"><span class="pulse"></span>Testing</span>';
+  const checkedHtml = (r) => (isTesting(r) ? TESTING
+    : channelTable.checkedHtml(r, { whose: "This channel collection's", ranBy: true }));
   function accountHtml(r) {
     const bits = [];
     if (r.via) bits.push(`<a class="ch-pill" href="${escHtml(r.via.url)}">${escHtml(r.via.name)}</a>`);
@@ -116,7 +122,7 @@
     if (r.is_group) line.push('Merged channel');
     if (r.score != null) line.push(scoreHtml(r));
     if (r.format) line.push(formatHtml(r));
-    line.push(checkedHtml(r));
+    if (!isTesting(r)) line.push(checkedHtml(r));    // the card's chips say Testing
     if (r.account) line.push(escHtml(r.account.name));
     return `<div class="row-sub pc-only">${line.join(' &middot; ')}</div>`;
   }
@@ -132,7 +138,7 @@
       case 'chips': {
         // The phone card's chips: its status when it is not simply in, and what the columns say
         // that the card's one line does not.
-        const chips = [];
+        const chips = isTesting(r) ? [TESTING] : [];
         if (r.status !== 'in') chips.push(statusBadge(r));
         if (r.status === 'in' && !r.check_on) chips.push(badge('b-neutral', 'Health check off', 'This channel collection\'s check skips it. Its menu turns it back on.'));
         if (r.by_hand) chips.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
@@ -142,7 +148,7 @@
       case 'hc': return `<td class="ct-sw">${hcHtml(r)}</td>`;
       case 'score': return `<td>${scoreHtml(r)}</td>`;
       case 'format': return `<td>${formatHtml(r)}</td>`;
-      case 'checked': return `<td>${checkedHtml(r)}</td>`;
+      case 'checked': return `<td data-cell="checked">${checkedHtml(r)}</td>`;
       case 'account': return `<td class="ct-plays">${accountHtml(r)}</td>`;
       case 'since': return `<td class="text-muted">${escHtml(r.since || '-')}</td>`;
       case 'acts': return `<td class="row-menu pc-menu">${menuHtml(r)}</td>`;
@@ -181,6 +187,27 @@
       ? cut.map((r) => `<tr${r.status === 'in' ? '' : ' class="row-off"'} data-row="${r.member}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
       : channelTable.emptyRow(cols);
     channelTable.drawFoot('cl', { total: B.items.length, found: rows.length, drawn: cut.length, page: PAGE });
+  }
+
+  // The tests under way moved on: only the rows that started or stopped being tested are drawn
+  // again, so an open menu stays open. Returns whether a test of a channel here ended.
+  function markTesting(tests) {
+    const was = B.items.filter(isTesting);
+    testing = {
+      ids: new Set(tests.map((t) => t.channel_id).filter((id) => id != null)),
+      streams: new Set(tests.map((t) => t.stream).filter((id) => id != null)),
+    };
+    const now = B.items.filter(isTesting);
+    const ended = was.filter((r) => !now.includes(r));
+    [...ended, ...now.filter((r) => !was.includes(r))].forEach((r) => {
+      const row = document.querySelector(`#cl-tbody tr[data-row="${r.member}"]`);
+      if (!row) return;
+      const draw = (sel, k) => { const td = row.querySelector(sel); if (td) td.outerHTML = cell(r, k); };
+      draw('[data-cell="checked"]', 'checked');
+      draw('.gd-c-name', 'name');
+      draw('.pc-chips', 'chips');
+    });
+    return ended.length > 0;
   }
 
   /* ---- Saving ------------------------------------------------------------------------------ */
@@ -421,8 +448,10 @@
   // While the check runs, its card and the table follow it every 15 seconds. A poll that fails
   // (a restart, a dropped connection) is tried again at the next tick and never leaves the page.
   let checkTimer = null;
+  let resultsOwed = false;    // a channel here was tested since the rows were read
   const pollCheck = () => inTurn(() => {
-    if (document.querySelector('.modal-panel')) return null;
+    if (document.querySelector('.modal-panel, .menu.open')) return null;
+    resultsOwed = false;
     return swapPage(['#cl-head', '#cl-check']).then(watchCheck);
   });
   function watchCheck() {
@@ -439,7 +468,8 @@
 
   // The running check's cards at the top (static/js/check-live.js, dev/changelog/2442). The head
   // and the Health check card are the server's render, so they are read again when a run starts
-  // or ends under the page, and at the next answer if a dialog was open then.
+  // or ends under the page, and at the next answer if a dialog or menu was open then. So are the
+  // rows, when a test of a channel here ends: another check's run counts too.
   let statusTimer = null;
   async function pollStatus() {
     let s;
@@ -452,9 +482,10 @@
     const mine = !!(s.is_running && s.current_job_id === B.check.job_id);
     const card = byId('cl-check');
     const stale = !!card && mine !== !!card.dataset.running;
-    askStatusIn(mine || stale ? 2000 : 15000);
+    if (markTesting((s.is_running && s.tests) || [])) resultsOwed = true;
+    askStatusIn(mine || stale ? 2000 : s.is_running || resultsOwed ? 3000 : 15000);
     checkLive.draw(s, mine);
-    if (stale) await pollCheck();
+    if (stale || resultsOwed) await pollCheck();
   }
   function askStatusIn(ms) {
     clearTimeout(statusTimer);
