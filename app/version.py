@@ -35,5 +35,5 @@ def _build_stamp():
     return '+' + stamp if stamp else ''
 
 
-__version__ = '0.67.0'
+__version__ = '0.68.0'
 __version__ += _build_stamp()
