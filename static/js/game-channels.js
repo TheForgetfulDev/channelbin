@@ -16,9 +16,17 @@
 const GC_POLL_MS = 2500;
 const GC_TOP = 12;
 
-function gcCheckCell(c, running) {
+// The test running on a listed channel now, or undefined: of its own row, or of another account's
+// copy of it that is no row of the list (dev/changelog/2439).
+function gcTestOf(data, c) {
+  const tests = (data.running && data.running.tests) || [];
+  return tests.find((t) => t.channel_id === c.id)
+    || tests.find((t) => t.stream === c.stream && !data.channels.some((o) => o.id === t.channel_id));
+}
+
+function gcCheckCell(c, now) {
   const T = statusVocab('TEST_STATUS');
-  if (running && running.channel_ids.includes(c.id)) {
+  if (now) {
     return '<span class="badge b-running"><span class="pulse"></span>Checking now</span>';
   }
   const t = c.latest;
@@ -67,13 +75,13 @@ function gcTable(data, marks, expanded) {
   const body = rows.map((c, i) => {
     const sub = [c.category, c.group ? `of the merged channel ${c.group.name}` : ''].filter(Boolean).join(' · ');
     const preview = typeof previewButton === 'function' ? previewButton({ channelId: c.id, name: c.name }) : '';
-    const now = data.running && data.running.channel_ids.includes(c.id);
+    const now = !!gcTestOf(data, c);
     const allMarks = (marks[c.id] || '') + gcPassed(c);
     return `<tr class="${c.out ? 'gc-out' : ''}${now ? ' gc-now' : ''}">
       <td class="gc-n">${i + 1}</td>
       <td class="gc-ch"><a class="name-link" href="${escHtml(c.url)}">${escHtml(c.name)}</a> ${c.account ? accountPill(c.account) : ''}${sub ? `<span class="s">${escHtml(sub)}</span>` : ''}${c.out ? `<span class="s">${escHtml(c.out)}</span>` : ''}${c.why ? `<span class="s">${escHtml(c.why)}</span>` : ''}${allMarks ? `<span class="gc-marks">${allMarks}</span>` : ''}</td>
       <td class="gc-health">${gcHealth(c.health)}</td>
-      <td class="gc-check">${gcCheckCell(c, data.running)}</td>
+      <td class="gc-check">${gcCheckCell(c, now)}</td>
       <td class="gc-act">${preview}</td></tr>`;
   }).join('');
   const more = data.channels.length > GC_TOP
@@ -91,8 +99,8 @@ function gcCheckLink(data, label) {
 function gcStatus(data) {
   if (!data.running) return '';
   // Every account tests at once (dev/changelog/2426), so there can be more than one.
-  const on = data.channels.filter((c) => data.running.channel_ids.includes(c.id))
-    .map((c) => `${escHtml(c.name)}${c.account ? ` (${escHtml(c.account.name)})` : ''}`);
+  const on = data.channels.map((c) => [c, gcTestOf(data, c)]).filter(([, t]) => t)
+    .map(([c, t]) => `${escHtml(c.name)}${t.account ? ` (${escHtml(t.account)})` : ''}`);
   const most = data.running.total || data.max_checks;
   return `<p class="gc-progress">Checking ${Math.min(data.running.done + 1, most)} of up to ${most}${on.length ? `: ${joinLabels(on)}` : ''}.${gcCheckLink(data, 'Open the check')}</p>`;
 }
@@ -245,7 +253,8 @@ const GK_ALL = 'all';
 // Seconds a run of `n` checks takes at least, walked as the server walks it
 // (channel_tester._GameQueue, dev/changelog/2426): every account has a check running at once,
 // each on the next channel in order that is on it, and rests `waitSec` after its own check.
-// `order` is each channel's account id in the order tried. `atOnce` is the most checks running
+// `order` is, for each channel in the order tried, the ids of the accounts that can check it:
+// the first of them free takes it (dev/changelog/2439). `atOnce` is the most checks running
 // together: no limit for a run that checks a number of channels, and the working channels still
 // looked for otherwise (so with every check failing, that many at a time).
 // Each check counts its watch time only; connecting adds to it, hence "at least".
@@ -260,11 +269,14 @@ function gkRunSeconds(order, n, durSec, waitSec, atOnce = Infinity) {
     const slot = running.length >= atOnce ? running.shift() : t;
     let best = 0;
     let bestAt = Infinity;
+    let acct = null;
     for (let i = 0; i < pending.length && bestAt > slot; i++) {
-      const at = Math.max(slot, free.get(pending[i]) || 0);
-      if (at < bestAt) { best = i; bestAt = at; }
+      for (const a of pending[i]) {
+        const at = Math.max(slot, free.get(a) || 0);
+        if (at < bestAt) { best = i; bestAt = at; acct = a; }
+      }
     }
-    const [acct] = pending.splice(best, 1);
+    pending.splice(best, 1);
     t = bestAt;
     running.push(t + durSec);
     free.set(acct, t + durSec + waitSec);
@@ -456,10 +468,11 @@ async function openGameCheck(eventId) {
       gkAtOnce(st.rule, st.count, st.accounts));
     const upTo = plan.byCount(st.rule) ? '' : 'up to ';
     // The accounts of what is left: a skip can leave a single account's channels.
-    const accounts = new Set(order).size;
-    const spread = accounts > 1
+    const accounts = new Set(order.flat()).size;
+    // Never more at once than the checks it makes.
+    const spread = accounts > 1 && n === 1 ? '' : accounts > 1
       ? (plan.byCount(st.rule)
-        ? ` It checks on your ${accounts} accounts at once.`
+        ? ` It checks on ${n < accounts ? n : `your ${accounts}`} accounts at once.`
         : ` It checks on as many of your ${accounts} accounts at once as it still needs working channels.`)
       : ` All of them are on one account, so each check waits ${p.settings.wait_between_channels_seconds}s after the last.`;
     const short = st.rule === GK_ACCOUNTS && st.accounts > reach.accounts

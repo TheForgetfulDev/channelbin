@@ -117,7 +117,7 @@ class GameTests(_LikeCase):
         self.assertEqual([c.id for c in found.channels], self.order)
         self.assertIn('like a channel you marked for this game', found.why[self.like.id])
         self.assertNotIn('like a channel you marked', found.why[self.good.id])
-        rows = _screen(found.channels, self.now, self.now, found.like)
+        rows = _screen(found.channels, self.now, self.now, {}, found)
         self.assertEqual({r.channel.id for r in rows if r.candidate.tried_last}, {self.like.id, self.like2.id})
 
     def test_another_game_on_the_same_channels_is_not_touched(self):

@@ -35,7 +35,7 @@ const DATA = () => ({
   // Gulls game nothing lists yet.
   games: [
     { id: 1, name: 'Pretend Hawks at Pretend Owls', home: 11, away: 12, started: false, followed: true,
-      order: [1, 2, 1, 2], checked_ago: [600, null, 1800, null], checked: 0, worked: 0 },
+      order: [[1], [2], [1], [2]], checked_ago: [600, null, 1800, null], checked: 0, worked: 0 },
     { id: 2, name: 'Pretend Gulls at Pretend Hawks', home: 12, away: 13, started: false, followed: true,
       order: [], checked_ago: [], checked: 0, worked: 0 },
   ],
@@ -165,7 +165,7 @@ const out = {};
   await wait(30);
   out.removePut = calls.filter((c) => c.method === 'PUT').pop();
   // The estimate both dialogs read (game-channels.js gkRunSeconds): 30 s checks, a 30 s rest.
-  const run = (order, n, rule, count, accounts) => w.gkRunSeconds(order, n, 30, 30, w.gkAtOnce(rule, count, accounts));
+  const run = (order, n, rule, count, accounts) => w.gkRunSeconds(order.map((a) => [].concat(a)), n, 30, 30, w.gkAtOnce(rule, count, accounts));
   out.runSeconds = {
     fourAccounts: run([1, 2, 3, 4], 4, 'checks', 4, 1),
     twoAccountsTwoEach: run([1, 1, 2, 2], 4, 'checks', 4, 1),
@@ -173,6 +173,7 @@ const out = {};
     twoWorkingOfSix: run([1, 2, 3, 4, 5, 6], 6, 'working', 2, 1),
     twoOnThreeAccounts: run([1, 2, 3, 4, 5, 6], 6, 'accounts', 2, 3),
     fewerThanListed: run([1, 1, 2, 3], 2, 'checks', 2, 1),
+    threeAccountsCarryAll: run([[1, 2, 3], [1, 2, 3], [1, 2, 3]], 3, 'checks', 3, 1),
   };
   out.errors = errors;
   process.stdout.write(JSON.stringify(out));

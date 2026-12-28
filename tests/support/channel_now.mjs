@@ -36,7 +36,7 @@ const RECORDING = page(`<span id="status-badge" data-status="SCHEDULED"></span>
 
 const acct = (id, name) => ({ id, name: `${name}<b>`, color: '#3a7', url: `/accounts/${id}` });
 const ch = (id, name, a) => ({ id, name, url: `/channels/${id}`, account: a });
-const row = (id, extra = {}) => ({ id, name: `Local ${id}`, category: 'Locals', url: `/channels/${id}`,
+const row = (id, extra = {}) => ({ id, stream: 7000 + id, name: `Local ${id}`, category: 'Locals', url: `/channels/${id}`,
   account: acct(id % 2 ? 1 : 2, id % 2 ? 'Acct One' : 'Acct Two'), group: null, health: id === 11 ? 82 : null,
   latest: id === 11 ? { status: 'COMPLETED', at: '2026-11-28T10:00:00Z', resolution: '1920x1080', fps: 59.94, error: '' }
     : id === 12 ? { status: 'FAILED', at: '2026-11-28T10:00:00Z', resolution: null, fps: null, error: 'No data received' } : null,
@@ -65,7 +65,7 @@ const ANSWERS = {
 const SETTINGS = { test_duration_seconds: 30, wait_between_channels_seconds: 30, screenshots_enabled: true,
   connect_retries: 2, connect_timeout_seconds: 15, connect_retry_delay_seconds: 10 };
 const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
-  reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => (i % 2 ? 2 : 1)), left_out: 1, why: '',
+  reach: { channels: 13, accounts: 2, order: Array.from({ length: 13 }, (_, i) => [i % 2 ? 2 : 1]), left_out: 1, why: '',
     note: 'The league page counts 14 channels carrying this game. 1 more channel comes from your merged channels, though its own guide does not list it at that time.' },
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },
     { id: 7, name: 'Quick <check>', settings: { ...SETTINGS, test_duration_seconds: 5 }, from_default: ['wait_between_channels_seconds'] }],
@@ -76,7 +76,7 @@ let checking = 0;   // polls left while event 1's check runs
 const LISTS = {
   // 1 carries two quality sides that say the same thing: one line (dev/changelog/1807).
   1: () => list(Array.from({ length: 14 }, (_, i) => row(11 + i)),
-    { ...(checking > 0 ? { running: { channel_ids: [12], done: 1, total: 6 } } : {}),
+    { ...(checking > 0 ? { running: { channel_ids: [12], tests: [{ channel_id: 912, stream: 7012, account: 'Harbor spare' }], done: 1, total: 6 } } : {}),
       quality: { record: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
         output: { choice: 'healthiest', label: 'Healthiest channel', words: 'Healthiest channel: no channel is passed over for its format.', format: '' },
         settings: '' } }),
@@ -209,4 +209,10 @@ R.d.querySelector('[data-gc="check"]').dispatchEvent(new R.w.MouseEvent('click',
 await wait(20);
 out.cardCheck = R.calls.map((c) => ({ url: c.url, method: c.method, body: c.body }));
 // Exit once written: a timer left by the list (its poll) would otherwise keep node alive.
+// A running check in the list: Local 12's own row is not the one under test, another account's
+// copy of it is (dev/changelog/2439).
+checking = 1;
+const live = LISTS[1]();
+out.live = { status: L.w.gcStatus(live).replace(/<[^>]*>/g, ''),
+  now: Array.from(new JSDOM(`<div>${L.w.gcTable(live, {}, true)}</div>`).window.document.querySelectorAll('tr.gc-now .name-link')).map((a) => a.textContent) };
 process.stdout.write(JSON.stringify(out), () => process.exit(0));

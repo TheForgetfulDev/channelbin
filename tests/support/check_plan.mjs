@@ -31,7 +31,7 @@ const SETUP = { success: true, game: 'Gulls at Bears', one: 'game',
   // checked_ago: seconds since each channel's latest finished check (dev/changelog/1947). Every
   // channel on account 2 is inside 24 hours, so skipping them leaves one account; none is inside
   // an hour.
-  reach: { channels: 8, accounts: 2, order: [1, 2, 1, 2, 1, 2, 1, 2], left_out: 0, why: '', note: '',
+  reach: { channels: 8, accounts: 2, order: [[1], [2], [1], [2], [1], [2], [1], [2]], left_out: 0, why: '', note: '',
     checked_ago: [null, 3600, 100000, 7200, null, 50000, 90000, 5000] },
   skip_hours: 24,
   profiles: [{ id: null, name: 'Global defaults (no profile)', settings: SETTINGS, from_default: Object.keys(SETTINGS) },

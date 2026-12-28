@@ -17,7 +17,7 @@ import os
 import sys
 import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,8 +28,9 @@ from tests.support.fakes import FakeTime, TurnsInOrder  # noqa: E402
 from tests.support.game_check import GameRig, LeaguePlanRig  # noqa: E402
 
 from app import channel_tester, connection_limits as connlim, db, game_check as gc, stream_tests, test_workers  # noqa: E402
-from app.database import (PRE_CHECK_PASSED, PRE_CHECK_SKIPPED, SCOPE_ACCOUNT,  # noqa: E402
-                          SCOPE_STREAM, Channel, SportsEvent)
+from app.channel_avoids import LAST_ADJUSTMENT  # noqa: E402
+from app.database import (PRE_CHECK_PASSED, RECORDING_MOVED_AFTER_CHECK, PRE_CHECK_SKIPPED, SCOPE_ACCOUNT,  # noqa: E402
+                          SCOPE_STREAM, AccountBlock, Channel, Recording, SportsEvent)
 
 WAIT = 10   # seconds a test here will wait on another thread before it calls the run stuck
 
@@ -234,6 +235,181 @@ class SeatTests(GameRig):
         self.assertNotIn('was not checked', self.events(rid, PRE_CHECK_PASSED)[0].detail)
 
 
+class CarriersTests(_Pass):
+    """A channel is checked by any account that carries it (dev/changelog/2439)."""
+
+    def carried(self, n, accounts=2, **copy):
+        """`n` channels carrying the game, all listed on one account, each also carried by
+        `accounts` more: ([listed rows], [each one's other rows])."""
+        main = seed.make_account('Harbor main', max_connections=1)
+        spare = [seed.make_account(f'Harbor {k}', max_connections=1) for k in range(accounts)]
+        listed, others = [], []
+        for i in range(n):
+            ch = self.channel(f'Sport {i + 1}', 90 - i, account=main)
+            rows = [self.channel(f'Sport {i + 1} copy', 10, account=a, **copy) for a in spare]
+            seed.one_stream(ch, *rows)
+            self.lists(ch, self.race - timedelta(minutes=30), hours=3.5)
+            listed.append(ch)
+            others.append(rows)
+        db.session.commit()
+        return listed, others
+
+    def accounts_checked(self):
+        return {db.session.get(Channel, cid).account_id for cid in self.checked}
+
+    def streams_checked(self):
+        return sorted(db.session.get(Channel, cid).provider_channel_id for cid in self.checked)
+
+    def test_three_accounts_check_one_accounts_channels_at_once(self):
+        listed, others = self.carried(3)
+        barrier = threading.Barrier(3)
+
+        def fake(app, channel_id, *a, **kw):
+            barrier.wait(WAIT)      # passes only with all three inside their check
+            return self._fake_test(app, channel_id)
+
+        found = self.start(fake, rule=gc.RULE_CHECKS, count=3)
+        self.assertEqual(len(self.accounts_checked()), 3)
+        self.assertEqual(self.streams_checked(), sorted(c.provider_channel_id for c in listed), 'each once')
+        self.assertEqual({t['channel_id'] for t in found['turns']}, {c.id for c in listed},
+                         'a turn is the listed channel\'s, whichever copy was opened')
+        self.assertEqual({t['account_id'] for t in found['turns']}, self.accounts_checked())
+
+    def test_a_copy_a_person_said_no_to_is_never_opened(self):
+        listed, _others = self.carried(3, test_enabled=False)
+        self.start(rule=gc.RULE_CHECKS, count=3)
+        self.assertEqual(self.checked, [c.id for c in listed])
+
+    def test_a_copy_kept_off_this_game_is_never_opened(self):
+        listed, others = self.carried(3, accounts=1)
+        with mock.patch('app.channel_avoids.kept_off_rows', return_value={r.id: 1 for rows in others for r in rows}):
+            self.start(rule=gc.RULE_CHECKS, count=3)
+        self.assertEqual(self.checked, [c.id for c in listed])
+
+    def test_a_blocked_account_is_not_used_and_the_others_check_its_channels(self):
+        listed, others = self.carried(2)
+        for blocked, left in ((others[0][0].account_id, 2), (listed[0].account_id, 1)):
+            db.session.add(AccountBlock(account_id=blocked, start_time=self.now - timedelta(hours=1),
+                                        stop_time=self.now + timedelta(days=2)))
+            db.session.commit()
+            reach = gc.check_reach(self.event, {}, datetime.utcnow())
+            self.assertEqual((reach['channels'], reach['accounts']), (2, left))
+            self.assertNotIn(blocked, {a for able in reach['order'] for a in able})
+        self.start(rule=gc.RULE_CHECKS, count=2)
+        self.assertEqual(self.accounts_checked(), {others[0][1].account_id})
+        self.assertEqual(len(self.checked), 2)
+
+    def test_the_dialog_counts_every_account_that_can_check(self):
+        listed, others = self.carried(2)
+        reach = gc.check_reach(self.event, {}, datetime.utcnow())
+        self.assertEqual((reach['channels'], reach['accounts']), (2, 3))
+        for ch, rows, able in zip(listed, others, reach['order']):
+            self.assertEqual(able[0], ch.account_id)
+            self.assertEqual(set(able), {ch.account_id, *(r.account_id for r in rows)})
+            self.assertEqual(set(gc.checking_accounts([ch.id], {})[ch.id]), set(able))
+
+    def own(self):
+        """A recording's own channel, which one more account carries: (its row, the other row)."""
+        ch = self.channel('Event 12')
+        copy = self.channel('Event 12 copy')
+        seed.one_stream(ch, copy)
+        self.lists(ch, self.race)
+        return ch, copy
+
+    def test_a_recordings_own_channel_is_checked_on_its_own_account(self):
+        own, _copy = self.own()
+        self.carried(1)
+        rec = db.session.get(Recording, self.recording(own))
+        first, second = gc.candidates(rec, own.id, {}, datetime.utcnow())
+        self.assertEqual([r.channel_id for r in first.carriers()], [own.id])
+        self.assertEqual(len(second.carriers()), 3)
+
+    def test_a_recording_moves_to_the_copy_that_was_seen_working(self):
+        own, _copy = self.own()
+        listed, others = self.carried(1, accounts=1)
+        rid = self.recording(own)
+        self.verdicts[own.id] = 'FAILED'
+        # The listed row's account has no connection free, so the other account's copy is checked.
+        self.verdicts[listed[0].id] = None
+        self.run_check(rid)
+        self.assertEqual((self.checked[0], self.checked[-1]), (own.id, others[0][0].id))
+        self.assertEqual(db.session.get(Recording, rid).channel_id, others[0][0].id)
+
+    def passed_lately(self, ch):
+        seed.make_channel_test(ch, all_null=False, status='COMPLETED', scope=SCOPE_STREAM,
+                               test_started_at=self.now, test_ended_at=self.now)
+        db.session.commit()
+
+    def test_a_recordings_own_row_is_never_another_channels_copy(self):
+        """The game's list can have another account's row of the recording's own stream. The
+        recording's row was then checked twice, and it "moved" to where it already was."""
+        own = self.channel('Own row')
+        lead = self.channel('Lead row')
+        seed.one_stream(lead, own)
+        self.lists(lead, self.race)
+        rid = self.recording(own)
+        self.verdicts[own.id] = 'FAILED'
+        self.verdicts[lead.id] = None
+        self.run_check(rid)
+        self.assertEqual(self.checked.count(own.id), 1)
+        self.assertEqual(db.session.get(Recording, rid).channel_id, own.id)
+        self.assertEqual(self.events(rid, RECORDING_MOVED_AFTER_CHECK), [])
+
+    def test_a_recording_never_moves_to_a_blocked_account(self):
+        """The one copy that worked is set to be tried last: still the one to move to, not the
+        listed row, which nothing opened."""
+        own, _copy = self.own()
+        listed, others = self.carried(1, accounts=1)
+        others[0][0].manual_health_adjustment = LAST_ADJUSTMENT
+        db.session.add(AccountBlock(account_id=listed[0].account_id, start_time=self.now - timedelta(hours=1),
+                                    stop_time=self.now + timedelta(days=2)))
+        rid = self.recording(own)
+        self.verdicts[own.id] = 'FAILED'
+        self.run_check(rid)
+        self.assertEqual(db.session.get(Recording, rid).channel_id, others[0][0].id)
+
+    def test_a_recent_pass_counts_for_the_account_it_was_seen_on(self):
+        listed, others = self.carried(2, accounts=1)
+        self.passed_lately(others[0][0])
+        self.verdicts[listed[1].id] = None      # the listed account has no connection free
+        found = self.start(rule=gc.RULE_ACCOUNTS, count=2, accounts=2, max_checks=2)
+        self.assertEqual({t['account_id'] for t in found['turns']}, {others[0][0].account_id})
+        self.assertNotEqual(found['stop'], gc.STOP_ENOUGH, 'one account was seen working, not two')
+
+    def test_a_recent_pass_on_a_copy_is_not_the_recordings_own_check(self):
+        """Neither a copy the list does not name nor the row the list has of its stream."""
+        own = self.channel('Own row')
+        lead = self.channel('Lead row')
+        seed.one_stream(lead, own)
+        self.lists(lead, self.race)
+        self.passed_lately(lead)
+        self.run_check(self.recording(own))
+        self.assertEqual(self.checked[0], own.id)
+
+    def test_the_games_list_knows_which_channel_a_copy_under_test_is(self):
+        listed, others = self.carried(1, accounts=1)
+        self.verdicts[listed[0].id] = None
+        seen = []
+
+        def fake(app, channel_id, *a, **kw):
+            with app.app_context():
+                ch = db.session.get(Channel, channel_id)
+                record = channel_tester.ActiveTest(account_id=ch.account_id, account_name=ch.account.name,
+                                                   channel_id=ch.id, stream=ch.provider_channel_id,
+                                                   channel_name=ch.name, channel_url='')
+            with channel_tester._lock:
+                channel_tester._state.tests[ch.account_id] = record
+            seen.append((channel_id, gc.running_pass(self.event.id, [])))
+            return self._fake_test(app, channel_id)
+
+        self.start(fake, rule=gc.RULE_CHECKS, count=1)
+        running = next(r for cid, r in seen if cid == others[0][0].id)
+        row, = gc.channel_list(self.event, {}, datetime.utcnow())['channels']
+        self.assertEqual(row['id'], listed[0].id)
+        self.assertIn((others[0][0].id, row['stream'], others[0][0].account.name),
+                      [(t['channel_id'], t['stream'], t['account']) for t in running['tests']])
+
+
 class SameStreamTests(unittest.TestCase):
     """The walk itself over hand-made candidates: one stream on two accounts."""
 
@@ -296,6 +472,161 @@ class SameStreamTests(unittest.TestCase):
         p = self.walk(gc.Plan(rule=gc.RULE_CHECKS, count=2))
         self.assertEqual(self.tested, [a])
         self.assertEqual([(t.candidate.channel_id, t.covered) for t in p.turns], [(a, False), (b, True)])
+
+    def _copies(self, *extra):
+        """Account one's news, then its weather, which account two carries too."""
+        one, two = self.cands[0].account_id, self.cands[1].account_id
+        news = gc.Candidate(self.a.id, 'News on one', one, 'harbor-one', stream_key=7)
+        self.w = seed.make_channel(db.session.get(Channel, self.a.id).account, name='Weather on one')
+        db.session.commit()
+        copy = gc.Copy(self.c.id, 'Weather on two', two, 'harbor-two')
+        weather = gc.Candidate(self.w.id, 'Weather on one', one, 'harbor-one', stream_key=8, copies=(copy,) + extra)
+        self.cands = gc.CandidateList([news, weather])
+        return news, weather
+
+    def test_a_copys_own_failure_sends_the_channel_to_its_own_account_once(self):
+        a, _b, c = self.ids
+        self._copies()
+        self.rows[c] = ('FAILED', SCOPE_ACCOUNT)
+        p = self.walk(gc.Plan(rule=gc.RULE_CHECKS, count=2))
+        self.assertEqual(self.tested, [a, c, self.w.id])
+        self.assertEqual([(t.candidate.channel_id, t.outcome, t.ran_on) for t in p.turns],
+                         [(a, gc.OUTCOME_PASSED, None), (self.w.id, gc.OUTCOME_PASSED, None)])
+        self.assertEqual(p.checked(), 2, 'the first try takes no place under the ceiling')
+
+    def test_a_failure_that_is_the_streams_is_not_tried_again(self):
+        a, _b, c = self.ids
+        self._copies()
+        self.rows[c] = ('FAILED', SCOPE_STREAM)
+        p = self.walk(gc.Plan(rule=gc.RULE_CHECKS, count=2))
+        self.assertEqual(self.tested, [a, c])
+        self.assertEqual([t.outcome for t in p.turns], [gc.OUTCOME_PASSED, gc.OUTCOME_FAILED])
+        self.assertIn('"Weather on two" (harbor-two) failed', gc._turn_words(p.turns[1], p))
+
+    def test_a_channels_second_test_is_its_own_accounts_while_that_can_be_used(self):
+        _news, weather = self._copies(gc.Copy(99, 'Weather on three', 3, 'harbor-three'))
+        q = channel_tester._GameQueue(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=2), gc.Pass(),
+                                      None, {}, None, None, None, None)
+        copy = weather.copies[0]
+        self.assertTrue(q._goes_back(weather, copy, gc.Turn(weather, gc.OUTCOME_FAILED, ran_on=copy)))
+        self.assertEqual([r.channel_id for r in q._rows(weather)], [self.w.id])
+        q._refused.add(weather.account_id)
+        self.assertEqual([r.channel_id for r in q._rows(weather)], [99], 'then another that carries it')
+
+    def test_an_account_whose_worker_had_ended_is_started_for_the_channel_that_came_back(self):
+        """Account one had nothing left while account two had its only channel. The channel is
+        account one's from then on: a third account that carries it is free and is not asked."""
+        from app.stream_tests import standing as real
+        _a, _b, c = self.ids
+        three = seed.make_account(name='harbor-three')
+        third = seed.make_channel(three, name='Weather on three')
+        db.session.commit()
+        _news, weather = self._copies(gc.Copy(third.id, third.name, three.id, 'harbor-three'))
+        self.cands = gc.CandidateList([weather])
+        self.rows[c] = self.rows[third.id] = ('FAILED', SCOPE_ACCOUNT)
+        started = threading.Event()
+
+        def standing(names, *a, **kw):
+            if weather.account_id in names and not started.is_set():
+                self.assertTrue(started.wait(WAIT))
+            return real(names, *a, **kw)
+
+        def fake(app, channel_id, **kw):
+            started.set()
+            return self._fake(app, channel_id, **kw)
+
+        with mock.patch.object(stream_tests, 'standing', standing), \
+                mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            p = channel_tester._game_check_walk(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=1),
+                                                0, None, {})
+        self.assertIn(self.tested[0], (c, third.id))
+        self.assertEqual(self.tested[1:], [self.w.id])
+        self.assertEqual([(t.candidate.channel_id, t.outcome) for t in p.turns], [(self.w.id, gc.OUTCOME_PASSED)])
+
+    def test_an_account_that_refuses_leaves_the_channel_to_the_others(self):
+        a, _b, c = self.ids
+        self._copies()
+
+        def fake(app, channel_id, **kw):
+            if channel_id == a:
+                with self.gate.turn():
+                    return None
+            return self._fake(app, channel_id, **kw)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            p = channel_tester._game_check_walk(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=2),
+                                                0, None, {})
+        self.assertEqual(self.tested, [c])
+        by = {t.candidate.channel_id: t for t in p.turns}
+        self.assertEqual((by[a].outcome, by[self.w.id].outcome), (gc.OUTCOME_REFUSED, gc.OUTCOME_PASSED))
+        self.assertEqual(p.working_accounts(), {self.cands[1].copies[0].account_id})
+
+    def test_one_more_account_is_asked_and_no_third(self):
+        """The channel's own account is blocked: another that carries it gives the second answer,
+        and with its own account free no third account is ever opened."""
+        three, four = (seed.make_account(name=f'harbor-{n}') for n in ('three', 'four'))
+        rows = [seed.make_channel(acct, name=f'Weather on {acct.name}') for acct in (three, four)]
+        db.session.commit()
+        more = tuple(gc.Copy(r.id, r.name, r.account_id, r.name) for r in rows)
+        both = self.cands
+        for own in (False, True):
+            with self.subTest(own=own):
+                self.tested.clear()
+                self.cands = both
+                _news, weather = self._copies(*more)
+                weather.own = own
+                self.cands = gc.CandidateList([weather])
+                everyone = {r.channel_id for r in weather.carriers()}
+                for cid in everyone:
+                    self.rows[cid] = ('FAILED', SCOPE_ACCOUNT)
+                p = self.walk(gc.Plan(rule=gc.RULE_WORKING, count=1, max_checks=5))
+                self.assertLessEqual(len(self.tested), 2)
+                if own:
+                    self.assertEqual(self.tested[-1], self.w.id, 'its own account answers last')
+                else:
+                    self.assertEqual(len(set(self.tested)), 2)
+                self.assertEqual([t.outcome for t in p.turns], [gc.OUTCOME_FAILED])
+
+    def test_a_check_that_answered_nothing_is_kept_when_the_pass_ends_on_an_error(self):
+        a, _b, c = self.ids
+        self._copies()
+        self.rows[c] = ('FAILED', SCOPE_ACCOUNT)
+
+        def fake(app, channel_id, **kw):
+            if channel_id == self.w.id:
+                raise RuntimeError('boom')
+            return self._fake(app, channel_id, **kw)
+
+        kept = []
+        real = channel_tester._GameQueue.end
+
+        def end(queue):
+            try:
+                real(queue)
+            finally:
+                kept.extend(queue.p.turns)
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
+                mock.patch.object(channel_tester._GameQueue, 'end', end), self.assertRaises(RuntimeError):
+            channel_tester._game_check_walk(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=2),
+                                            0, None, {})
+        self.assertEqual([t.tested.channel_id for t in kept], [a, c])
+
+    def test_a_copys_failure_is_kept_when_its_own_account_cannot_answer(self):
+        a, _b, c = self.ids
+        self._copies()
+        self.rows[c] = ('FAILED', SCOPE_ACCOUNT)
+
+        def fake(app, channel_id, **kw):
+            if channel_id == self.w.id:
+                return None
+            return self._fake(app, channel_id, **kw)
+
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+            p = channel_tester._game_check_walk(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=2),
+                                                0, None, {})
+        self.assertEqual(self.tested, [a, c])
+        self.assertEqual([(t.outcome, t.tested.channel_id) for t in p.turns],
+                         [(gc.OUTCOME_PASSED, a), (gc.OUTCOME_FAILED, c)])
 
     def test_no_check_starts_once_the_connection_must_be_left_free(self):
         a, _b, c = self.ids

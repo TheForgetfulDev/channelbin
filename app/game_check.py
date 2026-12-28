@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from . import check_skip, event_channels, sports_match
+from .duplicate_streams import row_key
 from .fmt_utils import counted, iso_or_none
 from .sports_times import QUALITY_FORMAT
 from .json_numbers import is_whole
@@ -57,6 +58,16 @@ RULE_ACCOUNTS = 'accounts'       # until `count` work, on at least `accounts` di
 RULES = (RULE_CHECKS, RULE_WORKING, RULE_ACCOUNTS)
 
 
+@dataclass(frozen=True)
+class Copy:
+    """One account's row of a channel's stream: what a check of the channel opens."""
+    channel_id: int
+    name: str
+    account_id: Optional[int]
+    account_name: str
+    tried_last: bool = False
+
+
 @dataclass
 class Candidate:
     """One channel a pass may check, in the order it would be tried."""
@@ -78,6 +89,24 @@ class Candidate:
     #: about the stream (it played, or failed for a reason every account would meet): this
     #: one takes that answer and is not checked.
     answered_by: Optional['Turn'] = None
+    #: Other accounts' rows of this stream, best first, any of which may be checked in its place
+    #: (dev/changelog/2439). Empty for the channel a recording will start on, which is about
+    #: that one account.
+    copies: tuple = ()
+    #: The row its recent pass was seen on, when that was another account's (recent_pass).
+    recent_on: Optional[Copy] = None
+    #: Whether its own row may be checked: False while its account is blocked or switched off
+    #: and another account checks it instead.
+    own: bool = True
+
+    @property
+    def row(self) -> Copy:
+        """Its own row."""
+        return Copy(self.channel_id, self.name, self.account_id, self.account_name, self.tried_last)
+
+    def carriers(self) -> tuple:
+        """The rows a check of it may open, its own first, one to an account."""
+        return ((self.row,) if self.own else ()) + tuple(self.copies)
 
 
 @dataclass
@@ -86,7 +115,10 @@ class Turn:
     checks on every account at once, so turns end out of it). `stream_fact`: the check's
     result is about the provider's stream, the same on every account (ChannelTest.scope).
     `covered`: the candidate was not itself checked, its stream's answer having come from
-    another candidate's check in this pass; nothing was learned about its own account."""
+    another candidate's check in this pass; nothing was learned about its own account.
+    `ran_on` is the row the answer was seen on when it was another account's copy
+    (Candidate.copies), None when it was the candidate's own; for a covered turn it is set only
+    when the candidate's own row cannot be used."""
     candidate: Candidate
     outcome: str
     reason: str = ''
@@ -94,6 +126,13 @@ class Turn:
     rank: int = 0
     stream_fact: bool = False
     covered: bool = False
+    ran_on: Optional[Copy] = None
+
+    @property
+    def tested(self):
+        """The row the turn is about: the copy that was opened, else the candidate. The one a
+        recording moves to."""
+        return self.ran_on or self.candidate
 
 
 @dataclass
@@ -120,7 +159,7 @@ class Pass:
     def working_accounts(self) -> set:
         """The accounts a working channel was seen on. A covered turn says its stream works,
         not that its own account does, so it adds none."""
-        return {t.candidate.account_id for t in self.working() if not t.covered}
+        return {t.tested.account_id for t in self.working() if not t.covered}
 
     def checked(self) -> int:
         """How many checks the pass made: a candidate that took another copy's answer
@@ -151,13 +190,14 @@ def covered_turn(cand: Candidate, rank: int) -> Turn:
     (Candidate.answered_by) instead of a check of its own."""
     first = cand.answered_by
     if first.outcome == OUTCOME_PASSED:
-        reason = f'the same stream as {_label(first.candidate)}, which worked'
+        reason = f'the same stream as {_label(first.tested)}, which worked'
     elif first.outcome == OUTCOME_FAILED:
-        reason = (f'the same stream as {_label(first.candidate)}, which failed'
+        reason = (f'the same stream as {_label(first.tested)}, which failed'
                   + (f': {first.reason}' if first.reason else ''))
     else:
         raise ValueError(f'a turn that answers for a stream passed or failed, not {first.outcome!r}')
-    return Turn(cand, first.outcome, reason, rank=rank, stream_fact=True, covered=True)
+    return Turn(cand, first.outcome, reason, rank=rank, stream_fact=True, covered=True,
+                ran_on=None if cand.own else (first.ran_on or first.candidate.row))
 
 
 def settings(cfg: dict) -> dict:
@@ -536,13 +576,15 @@ def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[C
     """The channels to check for `rec`, a recording of a game: `first_id` (the channel the
     recording would start on) first, then the game's channels in the order the recording would
     move along them (recorder.game_failover_channels()). Left out: a channel whose own test switch
-    is off, one on an account blocked when the recording starts (the check would open the
-    connection the block keeps free, and the recording cannot use it anyway), and one on an
-    account whose hosts or logins are all switched off. A few queries and one search."""
+    is off, and one no account can check: each that carries it is blocked when the recording
+    starts (the check would open the connection the block keeps free, and the recording cannot
+    use it anyway) or has its hosts or logins all switched off. Every other account that carries
+    a channel may check it, except `first_id`'s, which is checked on the account the recording
+    would use. A few queries and one search."""
     from .recorder import game_failover_channels
     found = game_failover_channels(rec, now=now, cfg=cfg)
-    out = CandidateList(r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now,
-                                                              found.like)
+    out = CandidateList(r.candidate for r in _screen(_first(found.channels, first_id), rec.start_time, now, cfg,
+                                                              found, alone=first_id)
                         if not r.out)
     out.judge = PassJudge.of(found, cfg)
     return out
@@ -593,7 +635,7 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
     always has (dev/changelog/1807). A game that started and has no listing on now walks the
     channels that carried it at its start (event_walk())."""
     found = event_walk(event, cfg, now, exclude_ids).found
-    out = CandidateList(r.candidate for r in _screen(found.channels, now, now, found.like) if not r.out)
+    out = CandidateList(r.candidate for r in _screen(found.channels, now, now, cfg, found) if not r.out)
     if judged:
         out.judge = PassJudge.of(found, cfg)
     return out
@@ -601,15 +643,15 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
 
 def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     """What a person's health check of `event` could check now (dev/changelog/1835): `channels`,
-    the ones it would try, on `accounts` accounts, and `order`, each one's account id in the order
-    it would try them (the dialog's time estimate runs them on every account at once, as the walk does); `left_out`, the
+    the ones it would try, on `accounts` accounts, and `order`, the account ids that can check each
+    one, in the order it would try them (the dialog's time estimate runs them on every account at once, as the walk does); `left_out`, the
     ones carrying it a check leaves out; and `why`, '' when there is something to check, else why
     there is not; `at_start` says the list was read as of the game's start (event_walk()), which
     a game that started and has no listing on now reaches, and `note` says so. Two searches at
     most and a fixed handful of queries."""
     walk = event_walk(event, cfg, now)
     found = walk.found
-    rows = _screen(found.channels, now, now, found.like)
+    rows = _screen(found.channels, now, now, cfg, found)
     cands = [r.candidate for r in rows if not r.out]
     began = event.guide_start or event.start_at
     left_off = 0 if rows else sports_match.left_off_counts(
@@ -636,8 +678,8 @@ def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     else:
         note = walk_note(found, event, now, one)
     ended = check_skip.last_checked([c.channel_id for c in cands])
-    return {'channels': len(cands), 'accounts': len({c.account_id for c in cands}),
-            'order': [c.account_id for c in cands],
+    return {'channels': len(cands), 'accounts': len({r.account_id for c in cands for r in c.carriers()}),
+            'order': [[r.account_id for r in c.carriers()] for c in cands],
             'checked_ago': [int((now - ended[c.channel_id]).total_seconds()) if c.channel_id in ended else None
                             for c in cands],
             'left_out': len(rows) - len(cands), 'why': why,
@@ -811,20 +853,76 @@ class Row:
     out: str = ''
 
 
-def _screen(channels, at: datetime, now: datetime, like=frozenset()) -> List[Row]:
+def other_carriers(channels, cfg: dict, kept_off=frozenset(), alone: Optional[int] = None) -> dict:
+    """{channel id: [Channel, ...]} for `channels`: the rows other accounts have of each one's
+    stream that a check of it may open, best first, one to an account. Left out are what a person
+    said no to: a row whose own health checks are off and one in `kept_off`
+    (channel_avoids.kept_off_rows()). An account with a row of the stream in `channels` keeps
+    that row, and the first of those has the copies; `alone`, one of them, is given none. Whether an account can be used is the
+    caller's to ask. One query per 500 streams."""
+    from .duplicate_streams import playable_rows_by_stream
+    leads, listed = {}, {}
+    for c in channels:
+        if c.test_enabled and c.id != alone:
+            leads.setdefault(row_key(c), c.id)
+        listed.setdefault(row_key(c), set()).add(c.account_id)
+    out = {}
+    for key, rows in playable_rows_by_stream(channels, cfg).items():
+        if key not in leads:
+            continue
+        seen = set(listed[key])
+        for r in rows:
+            if r.account_id in seen or r.id in kept_off or not r.test_enabled:
+                continue
+            seen.add(r.account_id)
+            out.setdefault(leads[key], []).append(r)
+    return out
+
+
+def checking_accounts(channel_ids, cfg: dict) -> dict:
+    """{channel id: [account id, ...]} of the accounts a check could test each channel on now,
+    its own first, for the time estimate of a check of many games together: no game's one-copy
+    answers are read. A channel no account can test keeps its own, as the dialog counts it."""
+    from .account_blocks import blocked_account_ids
+    from .account_links import unusable_reasons
+    from .database import Channel
+    ids, channels = sorted(channel_ids), []
+    for i in range(0, len(ids), 900):
+        channels += Channel.query.filter(Channel.id.in_(ids[i:i + 900])).all()
+    # Asked for each channel by itself: two rows of one stream here can be two games' channels.
+    rows = {}
+    for c in channels:
+        rows.setdefault(row_key(c), c)
+    others = other_carriers(list(rows.values()), cfg)
+    accounts = {c.account_id for c in channels} | {r.account_id for found in others.values() for r in found}
+    barred = (set(blocked_account_ids(accounts)) | set(unusable_reasons(accounts))) if accounts else set()
+    out = {}
+    for c in channels:
+        lead = rows[row_key(c)]
+        able = dict.fromkeys([c.account_id, lead.account_id] + [r.account_id for r in others.get(lead.id, ())])
+        out[c.id] = [a for a in able if a not in barred] or [c.account_id]
+    return out
+
+
+def _screen(channels, at: datetime, now: datetime, cfg: dict, found, alone: Optional[int] = None) -> List[Row]:
     """`channels` as Rows, in order, each with why a check leaves it out: its own test switch off,
-    its account blocked at `at`, or its account's hosts or logins all switched off. `like` are the
-    ones like a channel marked for the game, held back as one to try last is. A fixed handful of
-    queries."""
+    or every account that carries it blocked at `at` or with its hosts or logins all switched
+    off. `found` (recorder.GameChannels) is the game they carry and the ones like a channel marked
+    for it, held back as one to try last is. `alone` is a channel checked on its own account only.
+    A fixed handful of queries."""
     from . import db
     from .account_blocks import blocked_account_ids, blocked_reason
     from .account_links import unusable_reason, unusable_reasons
     from .database import Account, TEST_STATUS_COMPLETED
     from .test_lookup import latest_tests_by_channel, no_picture
+    from .channel_avoids import kept_off_rows, tried_last
+    like = found.like
     channels = [c for c in channels if c is not None]
     if not channels:
         return []
-    accounts = {c.account_id for c in channels}
+    others = other_carriers(channels, cfg, kept_off_rows(found.event.id if found.event is not None else None),
+                            alone=alone)
+    accounts = {c.account_id for c in channels} | {r.account_id for rows in others.values() for r in rows}
     names = dict(db.session.query(Account.id, Account.name).filter(
         Account.id.in_({a for a in accounts if a is not None})))
     blocked = blocked_account_ids(accounts, at=at)
@@ -835,22 +933,31 @@ def _screen(channels, at: datetime, now: datetime, like=frozenset()) -> List[Row
         why_account[a] = (unusable_reason(a, name) if a in unusable else blocked_reason(a, name, at=at)) or \
             f'{name} cannot be used right now'
     from .audio_language import other_ids
-    from .channel_avoids import tried_last
     from .duplicate_streams import own_key, stream_keys
     latest = latest_tests_by_channel([c.id for c in channels])
     other = other_ids(latest, latest)
     streams = stream_keys(c.id for c in channels)
+    def copy_of(r):
+        return Copy(r.id, r.name, r.account_id, names.get(r.account_id) or f'account {r.account_id}', tried_last(r))
+    seen_on = {r.id: r for rows in others.values() for r in rows}
+    seen_on.update((c.id, c) for c in channels)
     out = []
     for c in channels:
         t = latest.get(c.id)
-        recent = (t is not None and t.status == TEST_STATUS_COMPLETED and not no_picture(t)
+        # A pass counts on the account it was seen on, when that one can be used, and for a
+        # channel checked on its own account only (`alone`) when it was seen there.
+        where = seen_on.get(t.channel_id) if t is not None else None
+        recent = (where is not None and where.account_id not in why_account
+                  and (c.id != alone or where.id == c.id) and t.status == TEST_STATUS_COMPLETED and not no_picture(t)
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
+        copies = tuple(copy_of(r) for r in others.get(c.id, ()) if r.account_id not in why_account)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
                          stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c) or c.id in like,
-                         language=c.id in other)
+                         language=c.id in other, copies=copies, own=c.account_id not in why_account,
+                         recent_on=copy_of(where) if recent and where.id != c.id else None)
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
-        elif c.account_id in why_account:
+        elif c.account_id in why_account and not copies:
             why = f'Not checked: {why_account[c.account_id]}.'
         else:
             why = ''
@@ -896,17 +1003,18 @@ def rule_for(event, cfg: dict) -> str:
     return Rules(cfg).of(league.tsdb_id if league is not None else None).check_games
 
 
-def _label(c: Candidate) -> str:
+def _label(c) -> str:
+    """A Candidate or a Copy by its name and account."""
     return f'"{c.name}" ({c.account_name})'
 
 
 def _turn_words(t: Turn, p: Pass = None) -> str:
     """One turn in words. Every outcome is named. A turn that worked in a format the league's
-    recording quality passes over says so."""
-    c = t.candidate
+    recording quality passes over says so. It names the copy that was checked."""
+    c = t.candidate if t.covered else t.tested
     off = ''
     if p is not None and p.passed_over(t):
-        off = f", at {_fmt(p.quality.measured_of.get(c.channel_id))}, which the league's recording quality passes over"
+        off = f", at {_fmt(p.quality.measured_of.get(t.candidate.channel_id))}, which the league's recording quality passes over"
     if t.covered:
         # Not checked itself: the answer is its stream's, from another account's copy.
         return f'{_label(c)} was not checked, being {t.reason}{off}'
@@ -1040,13 +1148,15 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
     the league's recording quality passes over (dev/changelog/1807) - and say so on the recording. True when it
     moved. A conditional UPDATE, as recorder._move_off_full_account's: a start, an edit or a
     cancel that changed the row since the check leaves it as it is now. No seat is taken: the
-    start takes one, and moves on again if this account is full then (app/seat_moves.py)."""
+    start takes one, and moves on again if this account is full then (app/seat_moves.py). A
+    channel another account's copy was checked for moves to that copy, the one seen working."""
     from . import db
     from .accounts import normalize_url
     from .database import (Channel, REC_STATUS_SCHEDULED, RECORDING_MOVED_AFTER_CHECK, Recording,
                            add_recording_event)
     from .db_utils import retry_on_locked
-    ch = db.session.get(Channel, target.candidate.channel_id)
+    row = target.tested
+    ch = db.session.get(Channel, row.channel_id)
     old = db.session.get(Channel, own_id)
     if ch is None or old is None:
         return False
@@ -1057,13 +1167,13 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
         got = p.quality.measured_of.get(target.candidate.channel_id)
         where = (f'worked in {p.quality.format_words()}' if got == p.quality.key
                  else 'worked, in a format its check did not measure')
-        detail = (f'Moved from {old_label} to {_label(target.candidate)} before the recording started: '
+        detail = (f'Moved from {old_label} to {_label(row)} before the recording started: '
                   f"{old_label} measured {_fmt(p.quality.measured_of.get(own_id))}, which the league's "
-                  f'recording quality ({p.quality.choice.label}) passes over, and {_label(target.candidate)}, '
+                  f'recording quality ({p.quality.choice.label}) passes over, and {_label(row)}, '
                   f'which carries the same game, {where}.')
     else:
-        detail = (f'Moved from {old_label} to {_label(target.candidate)} before the recording started: '
-                  f'{old_label} failed its check, and {_label(target.candidate)}, which carries the same '
+        detail = (f'Moved from {old_label} to {_label(row)} before the recording started: '
+                  f'{old_label} failed its check, and {_label(row)}, which carries the same '
                   f'game, worked.')
 
     @retry_on_locked()
@@ -1102,6 +1212,11 @@ def _hear_again(p: Pass) -> None:
             t.candidate.language = t.candidate.channel_id in other
 
 
+def _last_resort(t: Turn) -> bool:
+    """Whether a person set the channel, or the copy of it that worked, to be tried last."""
+    return t.candidate.tried_last or t.tested.tried_last
+
+
 def move_target(p: Pass, own_id: int) -> Optional[Turn]:
     """The channel a single-channel recording moves to before it starts: the first that worked in
     a format the league's recording quality keeps, when its own channel failed its check in this
@@ -1121,12 +1236,12 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
     off = outcome in (OUTCOME_PASSED, OUTCOME_RECENT) and p.quality is not None and p.quality.passes(own_id)
     if outcome != OUTCOME_FAILED and not off:
         return None
-    others = [t for t in p.working() if t.candidate.channel_id != own_id and not t.candidate.tried_last
+    others = [t for t in p.working() if t.candidate.channel_id != own_id and not _last_resort(t)
               and not (off and t.candidate.language)]
     others.sort(key=lambda t: t.candidate.language)
     if not others and outcome == OUTCOME_FAILED:
         others = sorted((t for t in p.working_any() if t.candidate.channel_id != own_id),
-                        key=lambda t: (t.candidate.tried_last, t.candidate.language))
+                        key=lambda t: (_last_resort(t), t.candidate.language))
     return others[0] if others else None
 
 
@@ -1195,7 +1310,7 @@ def _write_record(event_id: int, change, finished: bool = False):
 
 
 def turn_record(t: Turn) -> dict:
-    return {'channel_id': t.candidate.channel_id, 'account_id': t.candidate.account_id,
+    return {'channel_id': t.candidate.channel_id, 'account_id': t.tested.account_id,
             'outcome': t.outcome, 'test_id': t.test_id, 'covered': bool(t.covered)}
 
 
@@ -1403,11 +1518,11 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
     if rec is not None:
         found = game_failover_channels(rec, now=now, cfg=cfg)
         channels = _first(found.channels, rec.channel_id if rec.group_id is None else None)
-        rows = _screen(channels, rec.start_time, now, found.like)
+        rows = _screen(channels, rec.start_time, now, cfg, found, alone=rec.channel_id if rec.group_id is None else None)
     else:
         walk = event_walk(event, cfg, now)
         found = walk.found
-        rows = _screen(found.channels, now, now, found.like)
+        rows = _screen(found.channels, now, now, cfg, found)
     ids = [r.channel.id for r in rows]
     accounts = {a.id: a for a in Account.query.filter(
         Account.id.in_({r.channel.account_id for r in rows if r.channel.account_id is not None}))} if rows else {}
@@ -1428,7 +1543,7 @@ def channel_list(event, cfg: dict, now: datetime, rec=None, one: str = 'game') -
         a = accounts.get(c.account_id)
         g = groups.get(c.id)
         out.append({
-            'id': c.id, 'name': c.name, 'category': c.category_name or '',
+            'id': c.id, 'name': c.name, 'category': c.category_name or '', 'stream': row_key(c),
             'url': f'/channels/{c.id}',
             'account': ({'id': a.id, 'name': a.name, 'color': a.color, 'url': f'/accounts/{a.id}'}
                         if a is not None else None),
@@ -1750,15 +1865,18 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
 
 
 def running_pass(event_id: int, recording_ids) -> Optional[dict]:
-    """{'channel_ids', 'done', 'total'} while a check of this game's channels holds the tester -
+    """{'channel_ids', 'tests', 'done', 'total'} while a check of this game's channels holds the tester -
     a game check of it, or a recording's own check of one of `recording_ids` - else None. The channels are the
-    ones being tested at this moment, one per account."""
+    ones being tested at this moment, one per account; `tests` has each one's stream and account
+    too, since the row under test can be another account's copy of a listed channel."""
     from .channel_tester import get_status, testing_channel_ids
     s = get_status()
     if not s['is_running'] or not runs_this_game(s['run_kind'], s.get('game_check_event_id'),
                                                  s.get('pre_check_recording_id'), event_id, recording_ids):
         return None
     return {'channel_ids': sorted(testing_channel_ids(s)),
+            'tests': [{'channel_id': t['channel_id'], 'stream': t['stream'], 'account': t['account_name']}
+                      for t in s['tests']],
             'done': s.get('completed_channels') or 0,
             'total': s.get('total_channels') or 0}
 
