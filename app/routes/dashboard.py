@@ -311,7 +311,7 @@ def _timeline_payload(recordings, accounts, now, checks=None, cfg=None):
     left off, never drawn at an invented length.
     """
     from .jobs import _build_job_list, _check_group_url, _check_guard, TIMELINE_HORIZON_HOURS
-    from ..check_window import kept_estimate
+    from ..check_window import kept_estimates
 
     account_color = {a.id: a.color for a in accounts}
 
@@ -377,10 +377,11 @@ def _timeline_payload(recordings, accounts, now, checks=None, cfg=None):
         # The window's checks it closes on before they start are said, not silently left off.
         window = {'start': _ms(plan['start']), 'end': _ms(plan['end']),
                   'left_over': [j.name for j in plan.get('left_over', [])]}
+        lengths = kept_estimates({r['job'].id: r['job'] for r in checks['runs']}.values(), ct_cfg)
         for run in checks['runs']:
             job = run['job']
             row = check_rows.get(job.id) or {}
-            terms = kept_estimate(job, ct_cfg)
+            terms = lengths[job.id]
             work.append({
                 'id': job.id,
                 'name': job.name,
@@ -395,6 +396,7 @@ def _timeline_payload(recordings, accounts, now, checks=None, cfg=None):
                 'schedule': None if run['window'] or run['retry'] else schedule_phrase(job, ct_cfg),
                 'est_seconds': terms['seconds'],
                 'channels': terms['channels'],
+                'accounts': terms['accounts'],
                 'test_seconds': terms['test_seconds'],
                 'wait_seconds': terms['wait_seconds'],
                 'profile': terms['profile'],

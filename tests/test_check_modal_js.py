@@ -1,7 +1,7 @@
 """Tier 0 - the pure client-side math behind the "Create a health check" modal
 (static/js/check-modal.js, dev/changelog/321 spec / 325 implementation).
 
-The readout's run-time estimate, the "First run:" line and the POST body are computed in
+The readout's wording, the "First run:" line and the POST body are computed in
 the browser, so the Python suite cannot reach them - but they are the parts most likely to
 be quietly wrong, and the mockup round proved it by catching three of these with its own
 throwaway verify script (dev/changelog/321 "Outcome"). That script was gitignored and is
@@ -12,9 +12,9 @@ this can evaluate the file in node and call them directly. Nothing test-only liv
 shipped file - no module.exports tail, no injected globals. The file's DOM-touching parts
 are never invoked, and defining them costs nothing.
 
-Two things the estimate must get right, both spec'd in 321 and both easy to get wrong:
-the tester waits BETWEEN channels (N-1 waits, not N), and "already passed" is evaluated
-against the DISPLAY timezone's wall clock, never the browser's - which is why every
+How long a run takes is the server's sum (app/check_length.py, dev/changelog/2441); the
+dialog only words it, and DialogEstimateTests opens the real dialog to see that it asks.
+One thing is easy to get wrong here, spec'd in 321: "already passed" is evaluated against the DISPLAY timezone's wall clock, never the browser's - which is why every
 helper here takes `nowWall` as an argument instead of reading a clock.
 """
 import json
@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODAL_JS = os.path.join(REPO, 'static', 'js', 'check-modal.js')
 
-_EXPORTS = ('ccRunSeconds, ccDurationPhrase, ccNextRun, ccClock, ccWhenLabel, ccPayload, '
+_EXPORTS = ('ccRunLine, ccDurationPhrase, ccNextRun, ccClock, ccWhenLabel, ccPayload, '
             'ccWindowRecommendLine')
 
 _HARNESS = f"""
@@ -68,14 +68,24 @@ class RunTimeEstimateTests(_Base):
     """"One run over N channels takes about X." Wrong here and the modal misstates how
     long the user's group is tied up."""
 
-    def test_waits_happen_between_channels_not_after_the_last_one(self):
-        self.assertEqual(self.evaluate('ccRunSeconds(3, 120, 180)'), 3 * 120 + 2 * 180)
+    def test_the_line_says_how_many_accounts_test_at_once(self):
+        self.assertEqual(self.evaluate('ccRunLine(53, {seconds: 200, accounts: 4}, false, false)'),
+                         'One run over 53 channels, on 4 accounts at once, takes <strong>about 3 minutes</strong>.')
+        self.assertEqual(self.evaluate('ccRunLine(1, {seconds: 120, accounts: 1}, false, true)'),
+                         'One run over 1 channel takes <strong>about 2 minutes</strong>, less when it skips some.')
 
-    def test_single_channel_has_no_wait_at_all(self):
-        self.assertEqual(self.evaluate('ccRunSeconds(1, 120, 180)'), 120)
+    def test_the_line_names_the_channels_it_leaves_out(self):
+        self.assertEqual(self.evaluate('ccRunLine(3, {seconds: 90, accounts: 1, off: 1}, false, false)'),
+                         'One run over 2 channels takes <strong>about 2 minutes</strong>. '
+                         'It leaves out 1 whose health checks are off.')
+        self.assertEqual(self.evaluate('ccRunLine(1, {seconds: 0, accounts: 0, off: 1}, false, false)'),
+                         'Health checks are off for every channel picked, so a run tests nothing.')
 
-    def test_empty_group_is_zero(self):
-        self.assertEqual(self.evaluate('ccRunSeconds(0, 120, 180)'), 0)
+    def test_the_line_before_the_answer_and_without_one(self):
+        self.assertEqual(self.evaluate('ccRunLine(2, null, false, false)'),
+                         'One run over 2 channels. Working out how long it takes...')
+        self.assertEqual(self.evaluate('ccRunLine(2, null, true, false)'),
+                         'One run over 2 channels. How long it takes could not be worked out.')
 
     def test_under_a_minute(self):
         self.assertEqual(self.evaluate('ccDurationPhrase(45)'), 'under a minute')
@@ -254,6 +264,44 @@ class WindowRecommendLineTests(_Base):
         line = self.evaluate(f'ccWindowRecommendLine({self._PLAN}, 5, 300, "/s")')
         self.assertIn('Recommended.', line)
         self.assertNotIn('may not all finish', line)
+
+
+@unittest.skipIf(shutil.which('node') is None, 'node not installed')
+@unittest.skipUnless(os.path.isdir(os.path.join(REPO, 'node_modules', 'jsdom')), 'jsdom not installed')
+class DialogEstimateTests(unittest.TestCase):
+    """The dialog asks the server how long a run takes, once, and shows each profile's answer
+    (tests/support/check_modal_dialog.mjs opens the shipped one)."""
+
+    @classmethod
+    def setUpClass(cls):
+        proc = subprocess.run(['node', os.path.join(REPO, 'tests', 'support', 'check_modal_dialog.mjs'), REPO],
+                              capture_output=True, text=True, cwd=REPO, timeout=60)
+        if proc.returncode != 0:
+            raise AssertionError(f'node driver failed: {proc.stderr}')
+        cls.got = json.loads(proc.stdout)
+
+    def test_it_asks_once_for_the_picked_channels_and_follows_the_profile(self):
+        got = self.got['answered']
+        self.assertEqual(got['asked'], [{'channel_ids': [4, 5, 6]}])
+        self.assertIn('Working out how long it takes...', got['before'])
+        self.assertIn('One run over 3 channels, on 3 accounts at once, takes about 2 minutes.', got['after'])
+        self.assertIn('One run over 3 channels takes about 10 minutes.', got['other_profile'])
+        self.assertIn('could not be worked out', got['deleted_profile'])
+
+    def test_the_window_line_adds_the_servers_figure(self):
+        """The window holds 600 s and is empty: 120 s fits, the other profile's 601 s does not."""
+        got = self.got['answered']
+        self.assertIn('Recommended.', got['window_after'])
+        self.assertNotIn('may not all finish', got['window_after'])
+        self.assertIn('may not all finish', got['window_other_profile'])
+
+    def test_a_failed_answer_says_so_and_the_dialog_still_works(self):
+        """A maintenance window plan that could not be read was asked for again without end, which
+        froze the page (dev/docs/BUGS.md 2026-12-28)."""
+        got = self.got['failed']
+        self.assertIn('How long it takes could not be worked out.', got['after'])
+        self.assertIn('Recommended.', got['window_after'])
+        self.assertEqual(got['plan_asked'], 1)
 
 
 if __name__ == '__main__':

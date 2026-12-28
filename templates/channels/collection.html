@@ -201,7 +201,7 @@
         {% set e = check.estimate %}
         <div class="statlist rl-search-lines">
           <div class="srow"><span class="sk">Schedule</span><span class="sv">{{ s.label }}{% if s.next_run_et %}, next run {{ s.next_run_et }}{% endif %}</span></div>
-          <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
+          <div class="srow"><span class="sk">Checks</span><span class="sv">{% if e.count %}{{ e.count }} channel{{ '' if e.count == 1 else 's' }}{% if e.accounts > 1 %} on {{ e.accounts }} accounts at once{% endif %}, {{ e.phrase }} for a full pass{% else %}No channel right now{% endif %}</span></div>
           {% if st == 'running' and check.progress %}
           <div class="srow"><span class="sk">Running now</span><span class="sv">{{ check.progress.done }} of {{ check.progress.total }} checked{% if check.progress.on %}, on {{ check.progress.on }}{% endif %}</span></div>
           {% elif st == 'stuck' %}
