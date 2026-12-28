@@ -23,7 +23,7 @@ from tests.support.seed import one_stream  # noqa: E402
 
 from app import db, game_check, sports_match, sports_view  # noqa: E402
 from app.database import (  # noqa: E402
-    SportsEvent, SportsFollow, SportsLeague, SportsMatch, SportsState,
+    SCOPE_STREAM, SportsEvent, SportsFollow, SportsLeague, SportsMatch, SportsState,
 )
 
 FMT = {'sports_data': {'game_times': {'record_quality': 'format', 'record_format': '1920x1080@60'}}}
@@ -203,6 +203,26 @@ class ProviderStreamTests(SummaryCase):
         tip = sports_view.summary_view(s, self.league.name, 'game', self.now)['tip']
         self.assertIn(sports_view.COUNTED_ONCE, tip)
         self.assertIn('works when any of them worked', tip)
+
+    def test_a_working_stream_counts_the_account_its_check_ran_on(self):
+        """An automatic check that wants channels working on several accounts reads this between
+        its passes. Every account that carries a working stream was counted, tried or not
+        (dev/docs/BUGS.md 2026-12-28)."""
+        accounts = [self.account, make_account(name='Second'), make_account(name='Third')]
+
+        def on_each(n):
+            chans = []
+            for self.account in accounts[:n]:
+                chans.append(self.carrier())
+            one_stream(*chans)
+            db.session.flush()
+            return chans
+        one, two = on_each(3), on_each(2)
+        self.check(one[0], 'COMPLETED', '1920x1080', 60, scope=SCOPE_STREAM)
+        s = self.summary()
+        self.assertEqual((s.works, s.working_accounts), (1, frozenset({one[0].account_id})))
+        self.check(two[1], 'COMPLETED', '1920x1080', 60, scope=SCOPE_STREAM)
+        self.assertEqual(self.summary().working_accounts, frozenset({one[0].account_id, two[1].account_id}))
 
     def test_nothing_checked_counts_streams(self):
         self.copies(4)

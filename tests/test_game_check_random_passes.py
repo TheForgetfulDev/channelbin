@@ -9,7 +9,7 @@ turns, no row is opened twice, and the counts are right. The tests themselves ar
 take a few milliseconds; no database.
 
 A failure names its seed. Which thread is quicker is not part of the seed, so run that seed
-several times.
+several times. A longer run takes GAME_CHECK_PASSES, and GAME_CHECK_FIRST for the seed it starts at.
 
   python3 -m unittest tests.test_game_check_random_passes
 """
@@ -27,7 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import channel_tester, game_check as gc, stream_tests  # noqa: E402
 
-PASSES = 240
+PASSES = int(os.environ.get('GAME_CHECK_PASSES', 240))
+FIRST = int(os.environ.get('GAME_CHECK_FIRST', 0))
 STUCK = 20      # seconds before a pass that takes milliseconds is called stuck
 
 
@@ -59,8 +60,12 @@ class _Made:
         self.verdict = {i: rnd.choice(['works', 'works', 'stream', 'account', 'account', 'cut', 'gone'])
                         for i in self.account_of}
         n = rnd.randint(1, len(self.cands))
-        self.plan = (gc.Plan(gc.RULE_CHECKS, n) if rnd.random() < .5
-                     else gc.Plan(gc.RULE_WORKING, rnd.randint(1, n), max_checks=n))
+        rule, count = rnd.choice(gc.RULES), rnd.randint(1, n)
+        self.plan = (gc.Plan(rule, n) if rule == gc.RULE_CHECKS else gc.Plan(rule, count, max_checks=n)
+                     if rule == gc.RULE_WORKING
+                     else gc.Plan(rule, count, accounts=rnd.randint(1, count), max_checks=n,
+                                  prior_working=rnd.randint(0, 2),
+                                  prior_accounts=frozenset(rnd.sample(accounts, rnd.randint(0, 1)))))
         self.wait = rnd.choice([0, .004])
         self.opened, self.lock = [], threading.Lock()
 
@@ -123,7 +128,7 @@ class RandomPassTests(unittest.TestCase):
             channel_tester._state = channel_tester.RunState()
 
     def test_every_pass_ends_with_each_channel_answered_once(self):
-        for seed in range(PASSES):
+        for seed in range(FIRST, FIRST + PASSES):
             with self.subTest(seed=seed):
                 self._reset()
                 made = _Made(seed)

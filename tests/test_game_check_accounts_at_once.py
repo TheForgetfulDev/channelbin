@@ -503,6 +503,48 @@ class SameStreamTests(unittest.TestCase):
         self.assertEqual([t.outcome for t in p.turns], [gc.OUTCOME_PASSED, gc.OUTCOME_FAILED])
         self.assertIn('"Weather on two" (harbor-two) failed', gc._turn_words(p.turns[1], p))
 
+    def test_an_account_already_counted_leaves_the_next_check_to_another(self):
+        """An earlier pass found enough working channels, all on account one. Only an account is
+        missing, so account one, which is asked first and could check either, checks neither."""
+        _a, _b, c = self.ids
+        news, weather = self._copies()
+        weather.copies = (gc.Copy(c, 'Weather on two', weather.copies[0].account_id, 'harbor-two'),)
+        plan = gc.Plan(rule=gc.RULE_ACCOUNTS, count=2, accounts=2, max_checks=5, prior_working=2,
+                       prior_accounts=frozenset({news.account_id}))
+        asked, ask = threading.Event(), channel_tester._GameQueue.next_for
+
+        def one_first(queue, account_id):
+            if account_id != news.account_id:
+                asked.wait(10)
+                return ask(queue, account_id)
+            try:
+                return ask(queue, account_id)
+            finally:
+                asked.set()
+        with mock.patch.object(channel_tester._GameQueue, 'next_for', one_first):
+            p = self.walk(plan)
+        self.assertEqual(self.tested, [c])
+        self.assertEqual(p.stop, gc.STOP_ENOUGH)
+
+    def test_a_counted_account_checks_when_no_other_can(self):
+        """Nothing is left on another account: the pass goes on as it did, to its end."""
+        a = self.ids[0]
+        news, _weather = self._copies()
+        self.cands = gc.CandidateList([news])
+        p = self.walk(gc.Plan(rule=gc.RULE_ACCOUNTS, count=2, accounts=2, max_checks=5, prior_working=2,
+                              prior_accounts=frozenset({news.account_id})))
+        self.assertEqual((self.tested, p.stop), ([a], gc.STOP_END))
+
+    def test_a_counted_account_checks_the_channel_another_is_held_behind(self):
+        """Account two's only channel is the same stream as account one's, so it cannot start
+        until account one's check is over: account one must not wait for it."""
+        a, b, _c = self.ids
+        self.cands.pop()
+        self.rows[a] = ('FAILED', SCOPE_ACCOUNT)
+        p = self.walk(gc.Plan(rule=gc.RULE_ACCOUNTS, count=2, accounts=2, max_checks=5, prior_working=2,
+                              prior_accounts=frozenset({self.cands[0].account_id})))
+        self.assertEqual((self.tested, p.stop), ([a, b], gc.STOP_ENOUGH))
+
     def test_a_channels_second_test_is_its_own_accounts_while_that_can_be_used(self):
         _news, weather = self._copies(gc.Copy(99, 'Weather on three', 3, 'harbor-three'))
         q = channel_tester._GameQueue(self.t.app, self.cands, gc.Plan(rule=gc.RULE_CHECKS, count=2), gc.Pass(),

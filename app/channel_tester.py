@@ -2865,6 +2865,14 @@ class _GameQueue:
             kept = sum(1 for _r, c in self.pending
                        if c.channel_id in self._owed and c is not self.pending[at][1])
             left = self.plan.ceiling - self.p.checked() - kept
+            # Accounts whose check could not help: the plan has its working channels and wants
+            # them on more accounts. They leave the next check to an account not seen working
+            # yet, while there is one that could start a channel or is checking (dev/changelog/2440).
+            # One that is only held back does not count: it may be waiting for theirs.
+            # A second test is its channel's answer and is made all the same.
+            idle = frozenset() if self._to_ceiling() else self.plan.counted_accounts(self.p)
+            if not (set(picks) | set(self._flying)) - idle:
+                idle = frozenset()
             needs = left if self._to_ceiling() else min(left, self.plan.short(self.p))
             if unsettled:
                 pass
@@ -2876,7 +2884,9 @@ class _GameQueue:
             elif needs <= len(self._flying):
                 # One of the tests running may fail or be refused, and then another starts.
                 return Wait('The tests running now may be the last this check needs')
-            elif any(i < at and other not in self._flying and other not in resting
+            elif account_id in idle and self.pending[at][1].channel_id not in self._owed:
+                return Wait('A channel working on it is already counted, so another account checks next')
+            elif any(i < at and other not in self._flying and other not in resting and other not in idle
                      and other not in self._seat_wait for other, (i, _row) in picks.items()):
                 # Tests start in rank order: an account that could start a better-ranked
                 # channel now goes first, so the recording's own channel is first and the
