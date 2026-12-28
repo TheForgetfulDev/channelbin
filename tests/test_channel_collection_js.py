@@ -168,6 +168,17 @@ class CollectionScriptTests(unittest.TestCase):
     def test_a_run_starting_under_the_page_reads_the_head_again(self):
         self.assertGreaterEqual(self.obs['run']['page_reads'], 2)
 
+    def test_the_channels_under_test_are_marked_whichever_check_or_account_tests_them(self):
+        run = self.obs['run']
+        self.assertEqual(run['marked_none'], [])
+        self.assertEqual(run['marked_id'], ['Cinema'])
+        self.assertEqual(run['marked_stream'], ['News'], 'a test on another account\'s copy')
+        self.assertEqual(run['marked_after'], [])
+
+    def test_a_test_ending_reads_the_rows_again_even_from_another_check(self):
+        # One read is the press of Test now; the other brings the finished test's result.
+        self.assertEqual(self.obs['run']['reads_after'], 2)
+
     def test_a_second_run_on_an_open_page_starts_with_its_own_log(self):
         self.assertIn('Second run', self.obs['run']['second_log'])
         self.assertNotIn('First run', self.obs['run']['second_log'])

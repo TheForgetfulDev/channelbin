@@ -141,6 +141,7 @@ def _member_items(coll, ctx: dict) -> list:
     then by name. One query for the channels, two per 900 of them for their latest checks, and
     a fixed number more when it holds a group."""
     from .channel_collections import serving_channels, unchecked_in_groups
+    from .duplicate_streams import row_key
     from .dynamic_categories import Bar, category_of, check_time_words
     from .output_arrangement_view import _account, _measured, checked_on_accounts
     from .test_lookup import latest_finished_tests_by_channel
@@ -188,6 +189,8 @@ def _member_items(coll, ctx: dict) -> list:
             # The channel a group is checked through, for the Account cell and Preview.
             'via': ({'name': ch.name, 'url': ctx['channel_url'](ch.id)} if is_group and ch is not None else None),
             'channel': ch.id if ch is not None else None,
+            # What a running test names it by, whichever account's copy it opens.
+            'stream': row_key(ch) if ch is not None else None,
             **_measured(member, ch, ctx, checks_off=checks_off),
             'ran_by': ran_by.get(ch.id) if ch is not None else None,
             'check_on': member.check_off_at is None, 'by_hand': member.added_at is not None,

@@ -218,6 +218,24 @@ if (fs.existsSync(`${DIR}/on.html`)) {
   seen.page_reads = run.requests.slice(k).filter((r) => r.method === 'GET' && r.path === URL_).length;
   await tap(run.d.querySelector('#gd-accs [data-shot]'));
   seen.picture = !!run.d.querySelector('.lightbox img, #lightbox img, [class*="lightbox"] img');
+  // The table marks the channels under test: by the row's own id, or by the stream when the test
+  // is on another account's copy. A menu left open is not closed by it.
+  const rows = JSON.parse($('cl-boot').textContent).items;
+  const item = (name) => rows.find((r) => r.name === name);
+  const marked = () => Array.from(run.d.querySelectorAll('#cl-tbody tr')).filter((r) => r.querySelector('[data-cell="checked"] .b-running'))
+    .map((r) => `${text(r.querySelector('.gd-name-link'))}${r.querySelector('.pc-chips .b-running') ? '' : ', not on a phone'}`);
+  const poll = async (tests, is_running = true) => {
+    run.state.status = is_running ? { is_running, current_job_id: job + 1, run_started_at: ago(3), logs: [], tests } : { is_running };
+    k = run.requests.length;
+    await tap(run.d.querySelector('#cl-head [data-act="check-start"]'));
+    return marked();
+  };
+  seen.marked_none = marked();
+  seen.marked_id = await poll([{ channel_id: item('Cinema').channel, stream: null }]);
+  seen.marked_stream = await poll([{ channel_id: 99999, stream: item('News').stream }]);
+  seen.marked_after = await poll([], false);
+  seen.reads_after = run.requests.slice(k).filter((r) => r.method === 'GET' && r.path === URL_).length;
+  run.state.status = status(2, 'First run', ago(20));
   k = run.requests.length;
   await tap(run.d.querySelector('#gd-hero [data-act="stop"]'));
   seen.stopped = run.requests.slice(k).filter((r) => r.method !== 'GET').map((r) => r.path);
