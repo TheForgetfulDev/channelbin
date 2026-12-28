@@ -73,6 +73,8 @@ HISTORY_FILTERS = (
 )
 #: How many History rows a page shows at first, and how many more each "Show more" adds.
 HISTORY_PAGE = 12
+#: How many of the showings ahead show first, and per "Show more".
+COMING_PAGE = 50
 
 _WARNED = 'Scheduled with a warning:'
 #: The engine's retrack sentences (auto_rules._move_recording and its two siblings), picked
@@ -615,8 +617,8 @@ def _notices(state, rule, scheduled, cap, cap_waiting, wait, now, tz, h24, sync_
                     f'{rule.last_error} It schedules nothing new until this is fixed. The '
                     'recordings it already scheduled still record.', 'edit-search'))
     if rule.last_problems and state != STATE_BROKEN:
-        out.append(('warn', 'Its last check could not schedule everything it found.',
-                    f'{rule.last_problems} The next check tries again.', ''))
+        out.append(('warn', 'Its last check left something out.',
+                    f'{rule.last_problems} The next check looks again.', ''))
     if state == STATE_CAP:
         out.append(('warn', f'{counted(cap_waiting, "showing is", "showings are")} waiting for '
                             'room under the cap.',
@@ -870,9 +872,10 @@ def _sports_context(rule, scope, pairs, search_url, cfg, now, tz, h24):
     }
 
 
-def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
+def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, coming_shown=COMING_PAGE, now=None):
     """Everything templates/rule_detail.html renders, or None for a rule that does not
-    exist. `hist` and `shown` are History's filter and how many of its rows to show."""
+    exist. `hist` and `shown` are History's filter and how many of its rows to show,
+    `coming_shown` how many of Coming up's."""
     from .config import load_config
     from .scheduler import auto_rule_next_check
     from .tz_utils import ago, day_label, format_local, get_display_tz, is_24h
@@ -912,6 +915,7 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
     cap = _cap_of(rule, default_cap)
     nxt = next((e for e in coming if e['scheduled']), None)
 
+    coming_shown = max(COMING_PAGE, int(coming_shown or COMING_PAGE))
     hist = history_filter.pick(hist, HISTORY_FILTERS)
     chips, filtered = history_filter.apply(
         aired, lambda e: e['bucket'], HISTORY_FILTERS, hist,
@@ -973,7 +977,11 @@ def page_context(rule_id, *, hist='all', shown=HISTORY_PAGE, now=None):
             'reach': reach_text,
             'kept': f'{keep_days:,} days' if keep_days else 'Forever',
         },
-        'coming': coming,
+        'coming': coming[:coming_shown],
+        'coming_total': len(coming),
+        'coming_more': max(0, len(coming) - coming_shown),
+        'coming_shown': coming_shown,
+        'coming_page': COMING_PAGE,
         'history': filtered[:shown],
         'history_total': len(aired),
         'history_more': max(0, len(filtered) - shown),

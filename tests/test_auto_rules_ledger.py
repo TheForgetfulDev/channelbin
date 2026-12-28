@@ -1395,14 +1395,21 @@ class SearchEditTests(_LedgerCase):
         self.assertEqual(db.session.get(Recording, edited.id).rule_id, self.rid)
 
     def test_a_search_it_cannot_compare_asks_about_every_scheduled_pick(self):
-        """Too broad to read: every upcoming SCHEDULED pick is named, and the answer says it
-        could not tell and why - asking about all of them, never about none."""
-        with patch('app.auto_rules._search_rule', return_value=(None, {})):
+        """A pick later than the new search could be read: every upcoming SCHEDULED pick is
+        named, and the answer says it could not tell and why - all of them, never none."""
+        with patch('app.auto_rules._search_rule',
+                   return_value=([], {}, self.first.program_start_time)):
             body = self.ask()
         self.assertIs(body['determined'], False)
-        self.assertIn('more than 1,000 upcoming showings', body['reason'])
+        self.assertIn('more than 50,000 upcoming showings', body['reason'])
         self.assertEqual([r['id'] for r in body['unmatched']], [self.first.id])
         self.assert_unchanged()
+
+    def test_a_search_read_past_every_pick_is_compared_as_usual(self):
+        """What was not read starts after every pick, so nothing about them is in doubt."""
+        with patch('app.auto_rules._search_rule',
+                   return_value=([], {}, self.first.program_start_time + timedelta(days=30))):
+            self.assertIs(self.ask()['determined'], True)
 
     def test_the_answer_must_name_every_recording_and_be_well_formed(self):
         """An answer that misses a recording named now is asked again; a malformed one is

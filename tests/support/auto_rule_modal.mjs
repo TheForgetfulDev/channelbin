@@ -216,7 +216,7 @@ out.unmatched_keep = await unmatchedScenario(
   [{ success: true, kept: 1 }], 'keep');
 out.unmatched_undetermined = await unmatchedScenario(
   { unmatched: TWO, determined: false,
-    reason: 'The new search matches more than 1,000 upcoming showings, which is more than a rule will run.' },
+    reason: 'The new search matches more than 50,000 upcoming showings, and some of these start later than a rule reads.' },
   [], null, 0);
 out.unmatched_grew = await unmatchedScenario(
   { unmatched: TWO.slice(0, 1), determined: true, reason: null },

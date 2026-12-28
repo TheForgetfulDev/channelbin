@@ -255,18 +255,21 @@ def _apply_edit_and_reschedule(recording_id, name, url, start_utc, stop_utc,
     _rearm_replanned(recording_id, start_utc, stop_utc, start_moved)
 
 
-def _abort_and_delete_files(recording_id):
+def _abort_and_delete_files(recording_id) -> bool:
     """Abort an active recording, then delete its on-disk files (segments + live
     thumbnail; no concatenated output exists yet). Paths are collected before the
-    abort so the segment rows are still queryable."""
+    abort so the segment rows are still queryable. False when its capture ended since the
+    caller read it: the join has those files now, so none is deleted."""
     from flask import current_app
     paths = recording_disk_paths(recording_id)
-    abort_recording(current_app._get_current_object(), recording_id)
+    aborted = abort_recording(current_app._get_current_object(), recording_id)
     # abort_recording commits ABORTED inside its own nested app-context/session; expire
     # the outer session so the Recording row (loaded above by recording_disk_paths) is
     # re-read fresh rather than served stale from this session's identity map.
     db.session.expire_all()
-    delete_files(paths)
+    if aborted:
+        delete_files(paths)
+    return aborted
 
 
 def _delete_if_still_scheduled(recording_id) -> bool:
@@ -303,12 +306,18 @@ _STARTED_MEANWHILE = ('It has already started. Reload to see where it is now; Ab
                       'button that stops it.')
 
 
-def _too_late_to_cancel(recording_id) -> tuple:
-    """(what to say, status) when _delete_if_still_scheduled() touched nothing: the
-    recording started since the caller read it, or something else already removed it."""
+#: What Abort says when the capture ended as it was pressed.
+_ENDED_MEANWHILE = ('Its capture had just ended, so nothing was deleted. Reload to see where it is '
+                    "now; once it is finished you can delete it if you don't want it.")
+
+
+def _too_late_to_cancel(recording_id, said=_STARTED_MEANWHILE) -> tuple:
+    """(what to say, status) when _delete_if_still_scheduled() or _abort_and_delete_files()
+    (`said` _ENDED_MEANWHILE) touched nothing: the recording moved on since the caller read
+    it, or something else already removed it."""
     if db.session.query(Recording.id).filter(Recording.id == recording_id).first() is None:
         return 'Recording not found.', 404
-    return _STARTED_MEANWHILE, 409
+    return said, 409
 
 
 def _wants_file_deletion(payload) -> bool:
@@ -2448,8 +2457,13 @@ def cancel_recording(recording_id):
         log.info('Recording "%s" (#%d) cancelled before it started', name, recording_id)
         flash(f'Recording "{name}" cancelled.', 'success')
     elif rec.status in WINDOW_OPEN_STATUSES:
-        _abort_and_delete_files(recording_id)
-        flash(f'Recording "{rec.name}" cancelled and files deleted.', 'success')
+        name = rec.name
+        if not _abort_and_delete_files(recording_id):
+            said, status = _too_late_to_cancel(recording_id, _ENDED_MEANWHILE)
+            flash(said, 'error')
+            return redirect(url_for('recordings.index') if status == 404 else
+                            url_for('recordings.recording_detail', recording_id=recording_id))
+        flash(f'Recording "{name}" cancelled and files deleted.', 'success')
     elif rec.status == REC_STATUS_CONVERTING:
         flash(_cancel_conversion(recording_id, rec), 'success')
         return redirect(url_for('recordings.recording_detail', recording_id=recording_id))
@@ -2650,7 +2664,9 @@ def cancel_recording_json(recording_id):
         return jsonify({'error': _STARTED_MEANWHILE}), 409
 
     if rec.status in WINDOW_OPEN_STATUSES:
-        _abort_and_delete_files(recording_id)
+        if not _abort_and_delete_files(recording_id):
+            said, status = _too_late_to_cancel(recording_id, _ENDED_MEANWHILE)
+            return jsonify({'error': said}), status
     elif rec.status == REC_STATUS_CONVERTING:
         _cancel_conversion(recording_id, rec)
     elif rec.status == REC_STATUS_ANALYZING:

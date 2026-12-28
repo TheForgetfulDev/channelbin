@@ -1659,7 +1659,7 @@ function buildModal({ title = '', body = '', footer = [], dismissable = true, on
       b.className = cls;
       b.innerHTML = `${before ? icon(before) : ''}${escHtml(label)}${iconAfter ? icon(iconAfter) : ''}`;
       b.addEventListener('click', () => {
-        if (onClick && onClick(close) === false) return;
+        if (onClick && onClick(close, b) === false) return;
         if (!onClick) close();
       });
       foot.appendChild(b);
@@ -1669,6 +1669,55 @@ function buildModal({ title = '', body = '', footer = [], dismissable = true, on
   document.body.appendChild(overlay);
   overlay.openModal();
   return overlay;
+}
+
+/* The request behind a dialog's button when it can run for a while (a `@long_job` route): the
+   button goes off at the press and counts what the job has got through, so a second press can
+   not start it again and a minutes-long run never looks frozen. `btn` is what buildModal()
+   hands a footer's onClick second, `doing` what it says meanwhile ("Deleting"), and
+   `send(onJob)` starts the request, passing `onJob` to jsonFetch. Cancel reads Close
+   meanwhile, since it does not call the work off. A refusal puts both back, says why inside
+   the dialog when it is still open (`shown` on the error tells the caller so), and still
+   rejects. `data-running` is on the button meanwhile, for a page that sets `disabled` itself. */
+function runFromDialog(btn, doing, send) {
+  const idle = btn.innerHTML;
+  const panel = btn.closest('.modal-panel');
+  const cancel = Array.from(btn.parentNode.querySelectorAll('.btn')).find((b) => b.textContent === 'Cancel');
+  const old = panel.querySelector('.modal-refusal');
+  if (old) old.remove();
+  btn.disabled = true;
+  btn.dataset.running = '1';
+  btn.textContent = `${doing}…`;
+  if (cancel) cancel.textContent = 'Close';
+  const onJob = (job) => {
+    if (job.total) btn.textContent = `${doing}… ${nf(job.done || 0)} of ${nf(job.total)}`;
+    if (!btn.isConnected) return;
+    // Said in the dialog and not in the toast, which would sit over Close on a phone. Once the
+    // dialog is closed the toast is all there is.
+    hideToast();
+    let line = panel.querySelector('.modal-working');
+    if (!line) {
+      panel.querySelector('.modal-body').insertAdjacentHTML('beforeend', '<p class="text-muted small modal-working" role="status"></p>');
+      line = panel.querySelector('.modal-working');
+    }
+    line.textContent = longJobLine(job);
+  };
+  return send(onJob).catch((e) => {
+    btn.disabled = false;
+    delete btn.dataset.running;
+    btn.innerHTML = idle;
+    if (cancel) cancel.textContent = 'Cancel';
+    const line = panel.querySelector('.modal-working');
+    if (line) line.remove();
+    if (btn.isConnected && e.message && !e.cancelled) {
+      panel.querySelector('.modal-body').insertAdjacentHTML('beforeend',
+        `<p class="notice notice-bad modal-refusal" role="alert">${escHtml(e.message)}</p>`);
+      const said = panel.querySelector('.modal-refusal');
+      if (said.scrollIntoView) said.scrollIntoView({ block: 'nearest' });
+      e.shown = true;
+    }
+    throw e;
+  });
 }
 
 // The phone's bottom sheet (DESIGN.md 17.5 item 2): the same actions a row's kebab menu

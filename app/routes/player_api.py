@@ -748,14 +748,18 @@ def recording_cancel(recording_id):
         return jsonify({'error': _CHANGED_SINCE,
                         'cancel': kind}), 409
     name = rec.name
+
+    def _moved_on():
+        db.session.expire_all()
+        now = db.session.get(Recording, recording_id)
+        if now is None:
+            return jsonify({'error': player_recordings.NO_RECORDING}), 404
+        return jsonify({'error': _CHANGED_SINCE,
+                        'cancel': player_recordings.cancel_kind(now, login)}), 409
+
     if kind == player_recordings.CANCEL_SCHEDULED:
         if not _delete_if_still_scheduled(recording_id):
-            db.session.expire_all()
-            rec = db.session.get(Recording, recording_id)
-            if rec is None:
-                return jsonify({'error': player_recordings.NO_RECORDING}), 404
-            return jsonify({'error': _CHANGED_SINCE,
-                            'cancel': player_recordings.cancel_kind(rec, login)}), 409
+            return _moved_on()
         text = f'"{name}" was taken off the schedule.'
     elif kind == player_recordings.CANCEL_RUNNING:
         keep = data.get('keep')
@@ -766,7 +770,8 @@ def recording_cancel(recording_id):
             stop_recording(current_app._get_current_object(), recording_id, reason='MANUAL_STOP')
             text = f'"{name}" was stopped. What was recorded is kept.'
         else:
-            _abort_and_delete_files(recording_id)
+            if not _abort_and_delete_files(recording_id):
+                return _moved_on()
             text = f'"{name}" was stopped and what was recorded was deleted.'
     else:
         raise ValueError(f'unknown cancel kind {kind!r}')

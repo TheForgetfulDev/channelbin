@@ -257,12 +257,11 @@ function buildDeleteAccountModal(opts, readers, facts = {}) {
       {
         label: 'Delete account',
         class: 'btn btn-danger',
-        onClick: (close) => {
-          jsonFetch(`/api/accounts/${opts.id}`, { method: 'DELETE' })
+        onClick: (close, btn) => {
+          runFromDialog(btn, 'Deleting', (onJob) => jsonFetch(`/api/accounts/${opts.id}`, { method: 'DELETE', onJob }))
             .then((res) => { close(); accountActionDone(res, opts); })
             .catch((e) => {
-              close();
-              accountActionFailed(e.message || 'The account could not be deleted.', opts);
+              if (!e.shown) accountActionFailed(e.message || 'The account could not be deleted.', opts);
             });
           return false;
         },

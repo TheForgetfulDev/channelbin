@@ -244,8 +244,8 @@ class ListPageTests(_Base):
                              self.rules[rid].name)
 
     def test_a_check_that_ran_with_a_problem_is_a_warning_not_not_running(self):
-        self.assertIn('Its last check could not schedule everything', self.rows[self.problem])
-        self.assertNotIn('Its last check could not schedule everything', self.rows[self.broken])
+        self.assertIn('Its last check left something out', self.rows[self.problem])
+        self.assertNotIn('Its last check left something out', self.rows[self.broken])
 
     def test_the_next_recording_cell(self):
         on = _text(self.rows[self.on].split('row-check pc-desk')[1].split('row-chips')[0])

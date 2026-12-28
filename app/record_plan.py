@@ -411,25 +411,27 @@ def _listing_of(source, of_stream=None):
     showings holds each one's row), which saves a stand-in listing its lookup."""
     if isinstance(source, Recording):
         return source
-    return SimpleNamespace(source_provider_channel_id=of_stream or _listing_provider_channel_id(source),
+    return SimpleNamespace(id=None, source_provider_channel_id=of_stream or _listing_provider_channel_id(source),
                            program_start_time=source.start_time, program_title=source.title)
 
 
 def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_threshold,
                           exclude_recording_id=None, pending_blocks=None, pending=None,
-                          listing=None):
+                          listing=None, cfg=None):
     """The member a group-backed recording should be stamped with for [start_utc, stop_utc).
 
     Returns (channel_id, reason). The supplied `channel_id` is kept (reason None) unless it
     is genuinely unusable in this window - not a recording-enabled member, outside the
-    format lock, on an account already committed then, or showing another game than the one
-    `listing` is of - so a schedule that would have gone through is never quietly moved to a
-    different feed. `listing` (_listing_of()) is asked the question record start asks,
+    format lock, on an account already committed then, showing another game than the one
+    `listing` is of, or kept off that game by a person - so a schedule that would have gone
+    through is never quietly moved to a different feed. `listing` (_listing_of()) is asked the question record start asks,
     recorder.game_members(): a group of local stations shows each city's own game, and the
     member named before the start should be one that shows this one (dev/changelog/1758).
     No member showing it is an override, never a skip: the stamp is then chosen as if no
     game were known, and record start says so when it comes to it. Otherwise the best member on
     an uncommitted account wins, and `reason` says why the supplied one was passed over.
+    A channel kept off the game, and one like it, is left out as record start leaves it out
+    (recorder._pick_group_start()): used before the recording would wait, the ones alike first.
     Every account committed is an override, never a skip: the supplied member is kept if
     it is one, else the plain best member is taken. (None, None) only when the group has
     no member to stamp and nothing usable was supplied.
@@ -438,34 +440,47 @@ def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_thresho
     """
     from .routes.channel_tests import _latest_tests_by_channel
     from .account_blocks import blocked_account_ids
+    from .recording_copies import kept_off_for, like_marked_for
     enabled = recording_members(group.memberships)
     latest_by_channel = _latest_tests_by_channel([ch.id for ch in enabled])
     # Members showing another game come out before the format lock, as at record start, so
     # its zero-survivors override never counts one.
     by_game = game_members(listing, enabled) if listing is not None else None
     in_game = by_game.members if by_game is not None and by_game.members else enabled
+    kept_off = kept_off_for(listing) if listing is not None else frozenset()
+    like = like_marked_for(listing, enabled, cfg) if listing is not None else frozenset()
     # A member on an account blocked in this window is as unusable as one on a full
     # account - including a block this same request is setting (dev/changelog/1151). Only
     # the stamp: record start re-decides against the blocks as they stand then.
     blocked = blocked_account_ids({ch.account_id for ch in in_game}, start=start_utc,
                                   stop=stop_utc, pending=pending_blocks,
                                   exclude_recording_id=exclude_recording_id)
-    shows_other, no_guide = {}, set()
-    if by_game is not None and by_game.members:
-        # In record start's order: blocked members drop out first, then a member whose
-        # guide shows the game goes ahead of one with no guide. A blocked member stays a
-        # candidate here so the stamp can say its account is blocked.
-        shows_other = dict((ch.id, what) for ch, what in by_game.skipped)
-        free = [ch for ch in in_game if ch.account_id not in blocked] or in_game
-        preferred = {ch.id for ch in by_game.preferred(free)}
-        no_guide = {ch.id for ch in free} - preferred
-        in_game = [ch for ch in in_game if ch.id not in no_guide]
-    # Format lock filters, health score ranks (DESIGN-channel-groups-model.md 5).
-    active = format_eligible_members(group, in_game, latest_by_channel).members
-    committed = _members_committed_in_window(
-        active, start_utc, stop_utc, exclude_recording_id=exclude_recording_id,
-        pending=pending)
-    committed |= {ch.id for ch in active if ch.account_id in blocked}
+    known = by_game is not None and bool(by_game.members)
+    shows_other = dict((ch.id, what) for ch, what in by_game.skipped) if known else {}
+    # Format lock filters, health score ranks (DESIGN-channel-groups-model.md 5). Asked first
+    # without the members left out for the game, then with them, until one has a connection.
+    first = None
+    for left_out in dict.fromkeys((kept_off | like, kept_off, frozenset())):
+        pool = [ch for ch in in_game if ch.id not in left_out]
+        no_guide = set()
+        if known and pool:
+            # In record start's order: blocked members drop out first, then a member whose
+            # guide shows the game goes ahead of one with no guide. A blocked member stays a
+            # candidate here so the stamp can say its account is blocked.
+            free = [ch for ch in pool if ch.account_id not in blocked] or pool
+            no_guide = {ch.id for ch in free} - {ch.id for ch in by_game.preferred(free)}
+            pool = [ch for ch in pool if ch.id not in no_guide]
+        active = format_eligible_members(group, pool, latest_by_channel).members if pool else []
+        committed = _members_committed_in_window(
+            active, start_utc, stop_utc, exclude_recording_id=exclude_recording_id,
+            pending=pending)
+        committed |= {ch.id for ch in active if ch.account_id in blocked}
+        first = first or (active and (active, committed, left_out, no_guide)) or None
+        if any(ch.id not in committed for ch in active):
+            break
+    else:
+        # None has: the recording waits, on what it would have started from.
+        active, committed, left_out, no_guide = first or ([], set(), frozenset(), set())
 
     supplied_is_member = (channel_id is not None
                           and channel_id in members_by_channel_id(group, [channel_id]))
@@ -477,6 +492,9 @@ def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_thresho
         reason = 'it is no longer a channel of this merged channel'
     elif channel_id not in {ch.id for ch in enabled}:
         reason = 'it is no longer enabled for recording in this merged channel'
+    elif channel_id in left_out:
+        reason = ('you kept it off this game' if channel_id in kept_off
+                  else 'it is like a channel you marked for this game')
     elif channel_id in shows_other:
         reason = (f'its guide shows {shows_other[channel_id]} at this time, not '
                   f'{by_game.game}')
@@ -493,7 +511,8 @@ def _resolve_group_member(group, channel_id, start_utc, stop_utc, streak_thresho
     member = pick_best_member(active, latest_by_channel, exclude_ids=committed,
                               streak_threshold=streak_threshold)
     if member is None and supplied_is_member and not (channel_id in shows_other
-                                                      or channel_id in no_guide):
+                                                      or channel_id in no_guide
+                                                      or channel_id in left_out):
         return channel_id, None
     if member is None:
         # Nothing on an uncommitted account and nothing supplied to fall back on: stamp
@@ -607,7 +626,7 @@ def _plan_bulk_schedule(items, profile_choice, cfg, skip_overlapped=True, rows=N
             # earlier picks, so a multi-account group rolls onto an account with room.
             resolved, _reason = _resolve_group_member(
                 group, ch.id, start, stop, streak_threshold, pending=pending,
-                listing=_listing_of(entry, ch.provider_channel_id))
+                listing=_listing_of(entry, ch.provider_channel_id), cfg=cfg)
             if resolved is None:
                 group = None
                 plan['group_id'] = None
@@ -901,7 +920,7 @@ def settle_group(cfg, group_id, channel_id, start_utc, stop_utc, *, listed=None,
     resolved, _reason = _resolve_group_member(
         group, channel_id, start_utc, stop_utc, streak_threshold,
         exclude_recording_id=exclude_recording_id, pending_blocks=pending_blocks,
-        listing=_listing_of(listed) if listed is not None else None)
+        listing=_listing_of(listed) if listed is not None else None, cfg=cfg)
     if resolved is None:
         return None, channel_id
     return group_id, resolved

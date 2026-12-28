@@ -63,7 +63,8 @@
     errBox.style.display = msg ? '' : 'none';
   }
 
-  function post(url, opts = {}) {
+  // With `quiet` a failure is only thrown: the caller says it (a dialog that shows it itself).
+  function post(url, { quiet = false, ...opts } = {}) {
     showActionError('');
     return jsonFetch(url, opts)
       .then((res) => {
@@ -71,6 +72,7 @@
         return res;
       })
       .catch((e) => {
+        if (quiet) throw e;
         if (e.cancelled) { showToast(e.message); throw e; }
         // Never swallowed: an action that fails silently is the defect the Alerts page
         // shipped with (dev/docs/BUGS.md 2026-08-03 @ 07:43:07 PM ET).
@@ -634,7 +636,7 @@
         {
           label: editing ? 'Save' : 'Add source',
           class: 'btn btn-primary',
-          onClick: (close) => {
+          onClick: (close, btn) => {
             const url = $m('#src-url').value.trim();
             if (!url) { showToast('An XMLTV URL is required.', { type: 'error' }); return false; }
             const payload = {
@@ -646,13 +648,13 @@
             };
             const target = provider ? `/api/providers/${provider.id}/epg-sources`
               : sourceUrl(editing ? s.id : null);
-            jsonFetch(target, {
-              method: 'POST', body: JSON.stringify(payload),
-            }).then((res) => {
+            runFromDialog(btn, 'Saving', (onJob) => jsonFetch(target, {
+              method: 'POST', body: JSON.stringify(payload), onJob,
+            })).then((res) => {
               close();
               showToast(res.message || 'Saved.', { durationMs: 7000 });
               setTimeout(reload, 1500);
-            }).catch((e) => showToast(e.message || 'Could not save the source.', { type: 'error' }));
+            }).catch((e) => { if (!e.shown) showToast(e.message || 'Could not save the source.', { type: 'error' }); });
             return false;
           },
         },
@@ -720,21 +722,18 @@
         {
           label: 'Add source',
           class: 'btn btn-primary',
-          onClick: (close) => {
+          onClick: (close, btn) => {
             const picked = body.querySelector('input[name="src-pick"]:checked');
             if (!picked) { showToast('Choose a source.', { type: 'error' }); return false; }
             if (picked.value === 'url') { close(); openSourceModal(null); return false; }
             if (picked.value === 'provider') { close(); openSourceModal(null, A.epgProvider); return false; }
-            // Copying a large feed's listings takes a few seconds (dev/changelog/1106).
-            showToast('Adding the source and copying the listings it already has...',
-              { durationMs: 15000 });
-            jsonFetch(sourceUrl('subscribe'), {
-              method: 'POST', body: JSON.stringify({ source_id: Number(picked.value) }),
-            }).then((res) => {
+            runFromDialog(btn, 'Adding', (onJob) => jsonFetch(sourceUrl('subscribe'), {
+              method: 'POST', body: JSON.stringify({ source_id: Number(picked.value) }), onJob,
+            })).then((res) => {
               close();
               showToast(res.message || 'Added.', { durationMs: 10000 });
               setTimeout(reload, 1500);
-            }).catch((e) => showToast(e.message || 'Could not add the source.', { type: 'error' }));
+            }).catch((e) => { if (!e.shown) showToast(e.message || 'Could not add the source.', { type: 'error' }); });
             return false;
           },
         },
@@ -864,14 +863,14 @@
         {
           label: `Move to ${prov.name}`,
           class: 'btn btn-primary',
-          onClick: (close) => {
+          onClick: (close, btn) => {
             const sel = body.querySelector('#src-move-hours');
-            showToast('Moving the source and copying the listings it already has...',
-              { durationMs: 15000 });
-            post(`${sourceUrl(el.dataset.sourceId)}/move-to-provider`, {
+            runFromDialog(btn, 'Moving', (onJob) => post(`${sourceUrl(el.dataset.sourceId)}/move-to-provider`, {
               method: 'POST',
               body: JSON.stringify(sel ? { refresh_interval_hours: Number(sel.value) } : {}),
-            }).then(() => { close(); setTimeout(reload, 1500); }).catch(() => {});
+              onJob, quiet: true,
+            })).then(() => { close(); setTimeout(reload, 1500); })
+              .catch((e) => { if (!e.shown) showToast(e.message || 'Could not move the source.', { type: 'error' }); });
             return false;
           },
         },

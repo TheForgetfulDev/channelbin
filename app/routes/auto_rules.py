@@ -127,10 +127,11 @@ def rules_page():
 def rule_page(rule_id):
     """A rule's own page. `hist` and `shown` are History's filter chip and how many of its
     rows show, so the filter survives a reload and the card can be swapped for a fresh render
-    (rule-detail.js). `tab` is one of the page's tabs, the first when absent or not one."""
+    (rule-detail.js). `coming` is how many of Coming up's rows show. `tab` is one of the page's tabs, the first when absent or not one."""
     ctx = auto_rules_view.page_context(
         rule_id, hist=request.args.get('hist', 'all'),
-        shown=request.args.get('shown', auto_rules_view.HISTORY_PAGE, type=whole_number))
+        shown=request.args.get('shown', auto_rules_view.HISTORY_PAGE, type=whole_number),
+        coming_shown=request.args.get('coming', auto_rules_view.COMING_PAGE, type=whole_number))
     if ctx is None:
         abort(404)
     tab = request.args.get('tab')

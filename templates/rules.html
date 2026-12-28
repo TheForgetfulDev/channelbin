@@ -70,7 +70,7 @@
       <div class="row-main">
         <div class="row-name"><a class="rl-name" href="{{ url_for('auto_rules.rule_page', rule_id=r.id) }}">{{ r.name }}</a></div>
         <div class="row-sub"><span class="tip-plain" data-tip="{{ r.search_tip }}">{{ r.summary }}</span></div>
-        {% if r.problems %}<div class="row-note warn"><span>Its last check could not schedule everything</span></div>{% endif %}
+        {% if r.problems %}<div class="row-note warn"><span>Its last check left something out</span></div>{% endif %}
       </div>
       <div class="row-check pc-desk">
         {% if r.next.day %}

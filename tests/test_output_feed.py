@@ -5425,6 +5425,14 @@ class SharedConnectionTests(_Relay):
                 play.seen_video = play in had_one
             conn.no_picture = self.SOUND
 
+    @staticmethod
+    def _moved(play, times):
+        """Whether `play` has moved `times` times and its new channel is sending. A move names the
+        new channel while the play still reads as streaming from the old one and is on no
+        connection; the move is written down with the state put back to starting, so only a
+        state read after it is the new channel's."""
+        return len(play.failovers) >= times and play.state == feed.STATE_STREAMING
+
     def _scored(self, channel_id):
         from app.database import CHANNEL_PLAY_HEALTH_OBSERVATION, ChannelEvent
         feed.flush_play_log()
@@ -5496,10 +5504,11 @@ class SharedConnectionTests(_Relay):
         a_id, b_id = a.id, b.id
         (play,) = self._on('10.0.0.5', feed_id=feed.feed_id_for_group(group.id))
         self._sound_only(receiver(play), play)
-        self.assertTrue(_wait(lambda: play.channel_id == b_id and play.state == feed.STATE_STREAMING, 15))
+        self.assertTrue(_wait(lambda: self._moved(play, 1), 15), play.to_dict())
+        self.assertEqual(play.channel_id, b_id)
         receiver(play).proc.kill()
-        self.assertTrue(_wait(lambda: play.channel_id == a_id and play.state == feed.STATE_STREAMING, 20),
-                        play.to_dict())
+        self.assertTrue(_wait(lambda: self._moved(play, 2), 20), play.to_dict())
+        self.assertEqual(play.channel_id, a_id)
         self.assertIn('went back to "Feed a", which sends only sound', feed.play_notes(play))
         # And the sound stopping there too is the end of it.
         receiver(play).proc.kill()

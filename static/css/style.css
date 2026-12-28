@@ -2370,6 +2370,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
    overflow even a wide panel, worst on the narrow .modal-narrow class. Wrapping is a no-op
    for the common 1-2 button footer - it only engages once content actually overflows a row. */
 .modal-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 20px 18px; border-top: 1px solid var(--border-soft); }
+/* A label longer than a phone is wide (one that names a provider) breaks onto a second line. */
+.modal-foot .btn { max-width: 100%; white-space: normal; }
+.modal-working { margin-top: 12px; }
 /* text-width-ok: a flex item wraps on its max-content width, so an uncapped note takes the
    whole footer row and pushes the buttons onto a second line (dev/changelog/1501). */
 .modal-foot-note { margin-right: auto; font-size: var(--fs-sm); color: var(--text-muted); max-width: 46ch; }

@@ -50,7 +50,7 @@ from .database import (
     add_recording_event,
     detach_recording_references,
 )
-from .db_utils import chunked, retry_on_locked
+from .db_utils import chunked, in_ids, retry_on_locked
 from .epg_sources import filling_source_ids, filling_sources, latest_listing_start
 from .fmt_utils import counted, iso_seconds_or_none, plural
 from .program_titles import title_key
@@ -58,10 +58,18 @@ from .provider_channels import lead_rows, of_rows
 
 log = logging.getLogger(__name__)
 
-#: The engine reads at most this many upcoming showings per rule - two pages of the search's
-#: MAX_PAGE_SIZE. A rule matching more is too broad to be what anyone meant, and is reported
-#: broken rather than silently truncated (§4.3 step 2).
-MAX_SHOWINGS = 1000
+#: The engine reads at most this many upcoming showings per rule, soonest first. A rule matching
+#: more runs on those and says so in last_problems (§4.3 step 2). A whole sport on every channel
+#: is about 15,000 listings; the ceiling bounds the memory and time one rule can take.
+MAX_SHOWINGS = 50_000
+#: Listings per read of a rule's search. Each read sorts the whole result again, so the cost
+#: grows with the number of reads: 15,000 listings take 7.4 s by 500 and 2.2 s by 5,000.
+_READ_AT_ONCE = 5_000
+#: Skipped showings written per commit, so a broad rule never holds the write lock for long.
+_VERDICTS_PER_COMMIT = 1_000
+#: Skipped showings that have aired, kept per rule. A broad rule skips thousands a day, and every
+#: check and its page read them all.
+MAX_AIRED_SKIPS = 5_000
 #: Under this, the guide (or a source a rule depends on) is too short to be trusted (§4.5).
 #: A constant, not a setting, by decision (§9).
 GUIDE_REACH_MIN = timedelta(hours=24)
@@ -418,6 +426,11 @@ class _Showing:
     # `last` because it is like a channel a person marked for this game (app/channel_likeness.py),
     # not because it was set to be tried last.
     like: bool = False
+    # A person kept this channel off the game its listing is of (_mark_kept_off()): after every
+    # other channel, and used when there is no other.
+    kept_off: bool = False
+    # And another channel the rule's search found lists that game over this one's time: its name.
+    game_elsewhere: str = ''
 
 
 @dataclass
@@ -852,7 +865,8 @@ def _run(trigger, rule_ids):
         keep = _setting_int(settings, 'history_keep_days', 0)
         pruned = prune_history(keep, now)
         if pruned:
-            log.info('Auto-record: pruned %d history rows older than %d days', pruned, keep)
+            log.info('Auto-record: pruned %d history rows (older than %d days, or past the newest '
+                     '%d skips of a rule)', pruned, keep, MAX_AIRED_SKIPS)
     reach = _guide_reach()
     query = db.session.query(AutoRule.id).filter(AutoRule.enabled.is_(True))
     if rule_ids is not None:
@@ -1049,16 +1063,18 @@ def _mark_broken(rule_id, revision, message, now) -> RuleOutcome:
 
 
 def _search_rule(state, run, capped=True):
-    """(entries, group wins) for the rule's search, start order, at most MAX_SHOWINGS - or None
-    when it matches more. `capped` False reads every page. Readiness is re-read before and after: a
-    search that ran while an index it used stopped being ready is run again unindexed and
-    never acted on (§4.2, R13)."""
-    from .channel_search import MAX_PAGE_SIZE, search
+    """(entries, group wins, read_to) for the rule's search, start order. `read_to` is None when
+    every showing was read; when it matches more than MAX_SHOWINGS it is the start from which
+    showings may be missing, and no entry starts at or after it unless all of them start then. `capped` False reads every page.
+    Readiness is re-read before and after: a search that ran while an index it used stopped being
+    ready is run again unindexed and never acted on (§4.2, R13)."""
+    from .channel_search import search
     from .search_index import readiness_map
 
     cap = MAX_SHOWINGS if capped else None
-    pages = None if cap is None else cap // MAX_PAGE_SIZE
-    base = replace(state, sort='when', sort_desc=False, page_size=MAX_PAGE_SIZE, page=1,
+    size = _READ_AT_ONCE if cap is None else min(_READ_AT_ONCE, cap)
+    pages = None if cap is None else cap // size
+    base = replace(state, sort='when', sort_desc=False, page_size=size, page=1,
                    facets=())
     while True:
         before = readiness_map()
@@ -1074,13 +1090,17 @@ def _search_rule(state, run, capped=True):
             entries += [_EntrySnap.of(e, shown_on[e.provider_channel_id].id)
                         for e in result.rows if e.provider_channel_id in shown_on]
             wins.update(result.airing_group_ids)
-            if len(result.rows) < MAX_PAGE_SIZE:
+            if len(result.rows) < size:
                 break
-        more = False
-        if cap is not None and len(entries) >= cap:
-            probe = search(replace(base, page=cap + 1, page_size=1), run.ctx,
+        read_to = None
+        if cap is not None and len(result.rows) == size:
+            probe = search(replace(base, page=pages * size + 1, page_size=1), run.ctx,
                            want_counts=False, want_facets=False)
-            more = bool(probe.rows)
+            if probe.rows:
+                # The last start read may be cut between two channels showing one program, which
+                # would then be judged without the rest of its channels.
+                read_to = result.rows[-1].start_time
+                entries = [e for e in entries if e.start is None or e.start < read_to] or entries
         after = readiness_map()
         degraded = [k for k, (ready, _reason) in before.items()
                     if ready and not after.get(k, (False, ''))[0]]
@@ -1088,7 +1108,7 @@ def _search_rule(state, run, capped=True):
             log.info('Auto-record: a search index stopped being ready mid-search (%s); '
                      'searching again without it', ', '.join('+'.join(k) for k in degraded))
             continue
-        return (None if more else entries), wins
+        return entries, wins, read_to
 
 
 def channels_found(search_params: str, ctx) -> set:
@@ -1096,7 +1116,7 @@ def channels_found(search_params: str, ctx) -> set:
     settings would then pick: what a change that moves channels compares before and after
     (app/lineup_conversion.py). Raises SearchStateError for one that cannot be run."""
     run = SimpleNamespace(ctx=ctx)
-    entries, _wins = _search_rule(parse_search(search_params), run, capped=False)
+    entries, _wins, _read_to = _search_rule(parse_search(search_params), run, capped=False)
     rows = {e.channel_id for e in entries}
     out = set()
     for chunk in chunked(sorted(rows), 900):
@@ -1141,7 +1161,7 @@ class _Prepared:
 
 def _prepare_rule(rule_id, run):
     """§4.3 steps 1-3 for one rule: a _Prepared, or the RuleOutcome of a rule that stops here
-    (paused, broken, too broad, or changed under a write)."""
+    (paused, broken, or changed under a write)."""
     from .channel_search import SearchStateError
 
     now = datetime.utcnow()
@@ -1169,7 +1189,7 @@ def _prepare_rule(rule_id, run):
     # 2. Search.
     try:
         try:
-            entries, wins = _search_rule(state, run)
+            entries, wins, read_to = _search_rule(state, run)
         except ObjectDeletedError:
             # A tag the run read was deleted under it (its own commits expire what it read,
             # and the next touch finds the row gone). Read again and judge the rule afresh -
@@ -1178,16 +1198,11 @@ def _prepare_rule(rule_id, run):
             gone = missing_names(state, run.known)
             if gone:
                 return _mark_broken(rule_id, revision, gone, now)
-            entries, wins = _search_rule(state, run)
+            entries, wins, read_to = _search_rule(state, run)
     except SearchStateError as exc:
         return _mark_broken(rule_id, revision, f'Its search can no longer be run: {exc}.', now)
-    if entries is None:
-        return _mark_broken(
-            rule_id, revision,
-            f'Its search matches more than {MAX_SHOWINGS:,} upcoming showings, which is too '
-            'broad to be what anyone meant. Use Edit search on the rule\'s page to narrow it '
-            '(a channel, a merged channel or a tag), then save it to the rule.', now)
     showings = _showings([e for e in entries if e.start is not None and e.start > now], wins)
+    kept = _mark_kept_off(showings)
 
     rows = [_row_snapshot(m) for m in
             RuleMatch.query.filter_by(rule_id=rule_id).populate_existing()]
@@ -1215,10 +1230,17 @@ def _prepare_rule(rule_id, run):
                         moved)
     if problems is _CHANGED:
         return _abandon(rule_id, 'it changed while it was being checked')
+    if read_to is not None:
+        problems.insert(0, f'Its search matches more than {MAX_SHOWINGS:,} upcoming showings, so '
+                           f'this check read only the soonest ones, up to {_local(read_to, run)}. '
+                           'Later ones are read as they come closer.')
     # After the moves, which follow a recording already made wherever its channel's guide goes.
     from .auto_rules_sports import scope_of
     if scope_of(rule) is not None:
         showings = _without_left_off(programs, showings, ledger)
+    # After that, since only a listing this rule may record stands in for one kept off its game.
+    if any(s.kept_off for s in showings):
+        _find_elsewhere(showings + _on_air_held(entries, wins, run, now), kept)
     return _Prepared(rule_id=rule_id, revision=revision, settings=settings, now=now, rows=rows,
                      showings=showings, slots=slots, outcome=outcome, problems=problems,
                      moved=moved, state=state)
@@ -1239,7 +1261,7 @@ def _showings(entries, wins) -> list:
     group_last = {gid: _group_last(g) for gid, g in groups.items()}
     channel_rows = {c.id: c for c in db.session.query(
         Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment
-    ).filter(Channel.id.in_(sorted({e.channel_id for e in entries})))} if entries else {}
+    ).filter(in_ids(Channel.id, {e.channel_id for e in entries}))} if entries else {}
     could = {gid: [c.id for c in recording_members(g.memberships)] for gid, g in groups.items()}
     other = other_ids(set(channel_rows).union(*could.values()))
     group_other = {gid for gid, ids in could.items() if ids and other.issuperset(ids)}
@@ -1257,6 +1279,96 @@ def _showings(entries, wins) -> list:
             last=group_last.get(gid, False) if gid is not None else tried_last(ch),
             language=gid in group_other if gid is not None else ch.id in other))
     return showings
+
+
+def _mark_kept_off(showings) -> dict:
+    """Set `kept_off` on the showings whose listing a person's answer keeps off its game
+    (channel_avoids.kept_off_listings()). A rule's search finds listings by their words, so
+    without this it takes a channel Record and the output leave out. A merged channel's showing
+    stands on one listing, which may be the kept-off channel's: it moves to another of its
+    channels' listing of the same program, whose start is then told which game this is
+    (recorder._pick_group_start()), and is kept off only when it has none. Returns the kept-off
+    listings, for _find_elsewhere(). One query when no listing here is kept off, a fixed
+    handful otherwise."""
+    from .channel_avoids import kept_off_listings
+    if not showings:
+        return {}
+    kept = kept_off_listings(min(s.start for s in showings), max(s.start for s in showings))
+    if not kept:
+        return kept
+    stream_of = of_rows({s.channel_id for s in showings})
+    marked = [s for s in showings if (stream_of.get(s.channel_id), s.start) in kept]
+    for s in marked:
+        s.kept_off = True
+    grouped = [s for s in marked if s.group_id is not None]
+    if grouped:
+        _off_kept_member(grouped, kept)
+    return kept
+
+
+def _on_air_held(entries, wins, run, now) -> list:
+    """The search's showings already on that a recording has: a game being recorded from its
+    pregame listing is not recorded again from a kept-off channel's later one."""
+    spoken = _spoken_for()
+    held = {(r.title_key, r.program_start) for r in run.library if r.status in spoken}
+    return _showings([e for e in entries if e.start is not None and e.start <= now
+                      and (title_key(e.title), e.start) in held], wins)
+
+
+def _find_elsewhere(showings, kept) -> None:
+    """Fill `game_elsewhere` on the showings kept off their game: another showing here that is the
+    same game under another title, which is a program of its own (_Judge._kept_off_elsewhere())."""
+    from .sports_match import listing_games
+    marked = [s for s in showings if s.kept_off]
+    stream_of = of_rows({s.channel_id for s in showings})
+    others = [s for s in showings if not s.kept_off and any(s.start < k.stop and s.stop > k.start for k in marked)]
+    if not others:
+        return
+    games = listing_games({stream_of.get(s.channel_id) for s in others} - {None}, [s.start for s in others])
+    for k in marked:
+        mine = kept[(stream_of.get(k.channel_id), k.start)]
+        k.game_elsewhere = next((s.group_name or s.channel_name for s in others if s.start < k.stop and s.stop > k.start
+                                 and games.get((stream_of.get(s.channel_id), s.start)) in mine), '')
+
+
+def _off_kept_member(grouped, kept) -> None:
+    """Move each merged channel's showing off a kept-off channel's listing (_mark_kept_off())."""
+    members = _group_member_ids(grouped, recording_only=True)
+    ids = sorted({cid for found in members.values() for cid in found})
+    rows, listed = {}, {}
+    for chunk in chunked(ids, 500):
+        rows.update({c.id: c for c in db.session.query(Channel.id, Channel.name, Channel.provider_channel_id)
+                     .filter(Channel.id.in_(chunk))})
+    for chunk in chunked(sorted({c.provider_channel_id for c in rows.values()} - {None}), 500):
+        for e in EPGEntry.query.filter(EPGEntry.provider_channel_id.in_(chunk),
+                                       EPGEntry.start_time >= min(s.start for s in grouped),
+                                       EPGEntry.start_time <= max(s.start for s in grouped)).order_by(EPGEntry.id):
+            listed.setdefault((e.provider_channel_id, e.start_time), []).append(e)
+    for s in grouped:
+        for cid in sorted(members.get(s.group_id, ())):
+            key = (rows[cid].provider_channel_id, s.start) if cid in rows else None
+            entry = next((e for e in listed.get(key, ()) if key not in kept and title_key(e.title) == s.title_key
+                          and title_key(e.sub_title) == s.episode_raw), None)
+            if entry is not None:
+                s.entry_id, s.channel_id, s.channel_name = entry.id, cid, rows[cid].name
+                s.title, s.sub_title, s.stop = entry.title or '', entry.sub_title or '', entry.stop_time
+                s.kept_off = False
+                break
+
+
+def _stand_off_one_copies(showings) -> None:
+    """_stand_off_kept_rows() for a rule that names no league, whose showings' games are not
+    known yet: they are read for the rows a one-copy answer is about and no others. One query
+    when there is none here."""
+    from .channel_avoids import one_copy_channel_ids
+    from .sports_match import listing_games
+    asked = one_copy_channel_ids()
+    mine = [s for s in showings if s.group_id is None and s.channel_id in asked]
+    if not mine:
+        return
+    stream_of = of_rows({s.channel_id for s in mine})
+    games = listing_games(set(stream_of.values()), [s.start for s in mine])
+    _stand_off_kept_rows([(s, games.get((stream_of.get(s.channel_id), s.start))) for s in mine])
 
 
 def _group_last(group, only=None) -> bool:
@@ -1429,13 +1541,14 @@ def _local(dt, run) -> str:
 def _programs(showings, slots) -> list:
     """Showings grouped into programs, in start order. Within one program the order is §3.7's
     simulcast order - a group row before a single channel, then the healthier channel, one in
-    another language than the wanted one after those and one a person set to be tried last after them all - so the first is the one a recording is made from and the rest end at its ledger row."""
+    another language than the wanted one after those, one a person set to be tried last after them
+    and one a person kept off the game after them all - so the first is the one a recording is made from and the rest end at its ledger row."""
     by_identity = {}
     for s in showings:
         by_identity.setdefault(slots.identity(s.title_key, s.start, s.episode_raw), []).append(s)
     programs = []
     for identity, group in by_identity.items():
-        group.sort(key=lambda s: (s.last, s.language, 0 if s.group_id is not None else 1, -s.score, s.entry_id))
+        group.sort(key=lambda s: (s.kept_off, s.last, s.language, 0 if s.group_id is not None else 1, -s.score, s.entry_id))
         programs.append(_Program(identity=identity, showings=group))
     programs.sort(key=lambda p: (p.lead.start, p.identity[0], p.identity[1], p.lead.entry_id))
     return programs
@@ -1521,8 +1634,9 @@ class _Judge:
         known replay, the one near the game's believed start, then the one most channels carry
         (auto_rules_sports.keepers()) - is judged before the game's other listings,
         so they find it scheduled and are covered by it (auto_rules_sports, dev/changelog/1490).
-        Everything else keeps its start order. A rule that names nothing is returned as it is."""
+        Everything else keeps its start order, and so does a rule that names nothing."""
         if self.games is None:
+            _stand_off_one_copies([s for p in programs for s in p.showings])
             return programs
         from .auto_rules_sports import ranked_programs
         for p in programs:
@@ -1602,12 +1716,21 @@ class _Judge:
         """(action, detail) for a skip, or (None, None) when the program should be
         scheduled. Order matters: a repeat is judged before the limit, so the limit's one
         slot goes to the race rather than the replay (§3.5)."""
-        for check in (self._existing, self._same_game, self._replay, self._repeat, self._limit,
+        for check in (self._kept_off_elsewhere, self._existing, self._same_game, self._replay, self._repeat, self._limit,
                       self._cap):
             found = check(program)
             if found is not None:
                 return found
         return None, None
+
+    def _kept_off_elsewhere(self, program):
+        """A channel a person kept off a game is recorded only when nothing else has it."""
+        lead = program.lead     # a kept-off showing leads only when every one is (_programs())
+        if not lead.kept_off or not lead.game_elsewhere:
+            return None
+        return (RULE_MATCH_SKIPPED_EXISTING,
+                f'You kept "{lead.group_name or lead.channel_name}" off this game, and "{lead.game_elsewhere}" '
+                'lists it at the same time.')
 
     def _same_game(self, program):
         """One recording per game, for a rule that names a league (DESIGN-autoschedule.md §3.3's
@@ -1780,6 +1903,9 @@ def _schedule(rule_id, revision, program, row, settings, run, judge, event=None)
         detail += ' ' + picked.text
     if choice is not None and (choice.refused or choice.kept is not None):
         detail += ' ' + choice.sentence()
+    if used.kept_off:
+        detail += (f' You kept "{used.group_name or used.channel_name}" off this game: it is used because nothing '
+                   "else this rule's search found could carry it.")
     if chosen_over:
         # A simulcast on a big provider can be twenty feeds; name a few and count the rest.
         shown = ', '.join(chosen_over[:_CHOSEN_OVER_NAMED])
@@ -1929,7 +2055,8 @@ def seat_order(program, tiers=None) -> list:
     order for a recording moving off a full account (seat_choice()) and for a sports channel's
     play walking past a channel it cannot use (game_sources()). `tiers`, when handed a dict, is
     filled with the single channels' tiers. One query, and none for a program of one showing."""
-    from .seat_moves import PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_PASSED, health_tiers, place_of
+    from .seat_moves import (PLACE_KEPT_OFF, PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL,
+                             TIER_PASSED, health_tiers, place_of)
     lead, out, groups = program.lead, [], {program.lead.group_id} - {None}
     for s in program.showings[1:]:
         if s.group_id is not None:
@@ -1945,6 +2072,8 @@ def seat_order(program, tiers=None) -> list:
     passed = getattr(program, 'passed', frozenset())
 
     def place(s):
+        if s.kept_off:
+            return PLACE_KEPT_OFF
         if s.group_id is not None:
             return (PLACE_NO_PICTURE if s.place == PLACE_NO_PICTURE else PLACE_LAST if s.last
                     else PLACE_LANGUAGE if s.language else PLACE_USUAL)
@@ -2248,11 +2377,11 @@ def _place_showings(programs) -> None:
     """Set each showing of a game's `programs` its place (seat_moves.PLACE_*) and put each
     program's showings in that order, the order within a place kept: a channel whose latest check
     failed after the rest, one in another language than the wanted one between the two, one a person
-    set to be tried last after those (dev/changelog/2388), and one that sent no picture after everything. A group picks its own channel by health, so it is set back only when every
+    set to be tried last after those (dev/changelog/2388), one that sent no picture after those and one a person kept off the game after everything. A group picks its own channel by health, so it is set back only when every
     channel it could take is one to try last, or in another language, or none of them has a picture. The league's quality is applied inside a place
     (_record_quality_first()). One read of the latest checks."""
-    from .seat_moves import (PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_LANGUAGE,
-                             TIER_NO_PICTURE, health_tiers, place_of)
+    from .seat_moves import (PLACE_KEPT_OFF, PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL,
+                             TIER_LANGUAGE, TIER_NO_PICTURE, health_tiers, place_of)
     showings = [s for p in programs for s in p.showings]
     members = _group_member_ids(showings, recording_only=True)
     tiers = health_tiers({s.channel_id for s in showings if s.group_id is None}
@@ -2267,6 +2396,8 @@ def _place_showings(programs) -> None:
 
     for s in showings:
         s.place = group_place(s) if s.group_id is not None else place_of(s.last, tiers[s.channel_id])
+        if s.kept_off:
+            s.place = PLACE_KEPT_OFF
     for p in programs:
         p.showings.sort(key=lambda s: s.place)
 
@@ -2441,8 +2572,8 @@ def listing_reason(game, program, same) -> tuple:
     if near_start(game, program.lead.start):
         if any(len(p.showings) > n and near_start(game, p.lead.start) for p in same):
             return LISTING_WORKS, (f'Its listing is on {n} of the {total} channels that list it. Every channel of a '
-                                   'listing on more of them failed its latest health check, is in another language or is '
-                                   'one to be tried last.')
+                                   'listing on more of them failed its latest health check, is in another language, is '
+                                   'one to be tried last or was kept off this game.')
         return LISTING_NEAR, (f'Its listing starts when ChannelBin believes it starts, on {n} of the {total} channels '
                               f'that list it. A listing on {widest} channels starts too far from that time.')
     raise ValueError('a picked listing that is neither the widest nor at the start')
@@ -2473,9 +2604,11 @@ def channel_reason(program, used) -> tuple:
                   else '')
     language = (f"{' is' if back == 1 else ' are'} in another language,"
                 if any(s.language and s.place > used.place for s in program.showings) else '')
+    kept = (f"{' was' if back == 1 else ' were'} kept off this game by you,"
+            if any(s.kept_off for s in program.showings) and not used.kept_off else '')
     alike = (f"{' is' if back == 1 else ' are'} like one you marked for this game,"
              if any(s.like and s.place > used.place for s in program.showings) else '')
-    set_back = (f" {counted(back, 'other channel')}{language}{alike} failed the latest health check or "
+    set_back = (f" {counted(back, 'other channel')}{language}{alike}{kept} failed the latest health check or "
                 f"{'is' if back == 1 else 'are'} set to be tried last{no_picture}, and {'goes' if back == 1 else 'go'} after it."
                 if back else '')
     if len(level) == 1:
@@ -2594,11 +2727,11 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     if listings is not None or ended:
         state = replace(state, standing=default_standing_for(GRAIN_AIRINGS) | {'showpast'})
     # Uncapped: the event filter already narrows the search to one game's matched listings, so
-    # its size is how many channels carry the game, never a search too broad to mean anything.
-    # A network game on every local station is past a rule's MAX_SHOWINGS (1,722 listings of
-    # one Sunday night game, dev/changelog/1691).
+    # its size is how many channels carry the game, never a search to be cut short.
+    # A network game is on every local station (1,722 listings of one Sunday night game,
+    # dev/changelog/1691).
     ctx = SearchContext.build(cfg).for_recording()
-    entries, wins = _search_rule(state, SimpleNamespace(ctx=ctx), capped=False)
+    entries, wins, _read_to = _search_rule(state, SimpleNamespace(ctx=ctx), capped=False)
     if listings is None:
         entries = [e for e in entries if e.stop is not None and e.stop > now]
     else:
@@ -3347,9 +3480,15 @@ def _fill_episodes(rule_id, revision, fills) -> bool:
 
 
 def _write_verdicts(rule_id, revision, verdicts) -> bool:
-    """Every skip this rule's run reached, in one commit after its last create (§4.4). Only
-    changed verdicts arrive here: a re-judged row that reaches the same verdict is not
-    rewritten."""
+    """Every skip this rule's run reached, written after its last create (§4.4),
+    _VERDICTS_PER_COMMIT to a commit. Only changed verdicts arrive here: a re-judged row that
+    reaches the same verdict is not rewritten. False when the rule changed part way; what was
+    already written is judged again by the next check."""
+    return all(_write_some_verdicts(rule_id, revision, some)
+               for some in chunked(verdicts, _VERDICTS_PER_COMMIT))
+
+
+def _write_some_verdicts(rule_id, revision, verdicts) -> bool:
     @retry_on_locked()
     def _write():
         if not _claim_rule(rule_id, revision):
@@ -3526,10 +3665,40 @@ def evaluate_now(rule_id: int, trigger: str = TRIGGER_SAVE) -> dict:
 
 
 def prune_history(keep_days: int, now=None) -> int:
-    """Delete ledger rows whose program started more than `keep_days` ago (0 = keep)."""
+    """Delete ledger rows whose program started more than `keep_days` ago (0 = keep them), and
+    each rule's aired skips past its newest MAX_AIRED_SKIPS, whatever `keep_days` says."""
+    now = now or datetime.utcnow()
+    return _prune_aged(keep_days, now) + _prune_aired_skips(now)
+
+
+def _prune_aired_skips(now) -> int:
+    aired = (RuleMatch.action_taken.in_(RULE_MATCH_SKIPS), RuleMatch.program_start_time < now)
+    over = [rid for (rid,) in db.session.query(RuleMatch.rule_id).filter(*aired)
+            .group_by(RuleMatch.rule_id).having(func.count(RuleMatch.id) > MAX_AIRED_SKIPS)]
+    gone = 0
+    for rule_id in over:
+        while n := _prune_some_skips(rule_id, aired):
+            gone += n
+    return gone
+
+
+@retry_on_locked()
+def _prune_some_skips(rule_id, aired) -> int:
+    """One commit's worth of a rule's aired skips past the newest MAX_AIRED_SKIPS."""
+    ids = [i for (i,) in db.session.query(RuleMatch.id).filter(RuleMatch.rule_id == rule_id, *aired)
+           .order_by(RuleMatch.program_start_time.desc(), RuleMatch.id.desc())
+           .offset(MAX_AIRED_SKIPS).limit(_VERDICTS_PER_COMMIT)]
+    if not ids:
+        return 0
+    n = RuleMatch.query.filter(in_ids(RuleMatch.id, ids)).delete(synchronize_session=False)
+    db.session.commit()
+    return n
+
+
+def _prune_aged(keep_days, now) -> int:
     if not keep_days or keep_days <= 0:
         return 0
-    cutoff = (now or datetime.utcnow()) - timedelta(days=keep_days)
+    cutoff = now - timedelta(days=keep_days)
 
     @retry_on_locked()
     def _prune():
@@ -3763,12 +3932,13 @@ def unmatched_by_search(rule_id: int, search_params: str) -> Unmatched:
     # _search_rule reads only the run's search context.
     run = SimpleNamespace(ctx=SearchContext.build(load_config()).for_recording())
     try:
-        entries, _wins = _search_rule(state, run)
+        entries, _wins, read_to = _search_rule(state, run)
     except SearchStateError as exc:
         return undetermined(f'The new search cannot be run: {exc}.')
-    if entries is None:
+    if read_to is not None and any(r.program_start_time >= read_to for r in picks
+                                   if not r.sports_event_tsdb_id):
         return undetermined(f'The new search matches more than {MAX_SHOWINGS:,} upcoming '
-                            'showings, which is more than a rule will run.')
+                            'showings, and some of these start later than a rule reads.')
     exact, titled = set(), set()
     for e in entries:
         exact.add((title_key(e.title), title_key(e.sub_title), e.start))

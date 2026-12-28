@@ -463,7 +463,7 @@ function openPatternForm(existingRule, opts) {
   const footer = [];
   if (opts.onBack && !isEdit) footer.push({ label: 'Back', class: 'btn', onClick: (close) => { close(); opts.onBack(); return false; } });
   footer.push({ label: 'Cancel', class: 'btn' });
-  footer.push({ label: isEdit ? 'Save' : 'Save rule', class: 'btn btn-primary', onClick: (close) => trySaveForm(close) });
+  footer.push({ label: isEdit ? 'Save' : 'Save rule', class: 'btn btn-primary', onClick: (close, btn) => trySaveForm(close, btn) });
 
   const modal = buildModal({
     title: isEdit ? 'Edit rule' : (formState.target === 'name_glob' ? 'Add rule - channel name pattern'
@@ -475,6 +475,7 @@ function openPatternForm(existingRule, opts) {
   activeWizardOverlay = modal;
   const saveBtn = modal.querySelector('.modal-foot .btn-primary');
   const updateSaveState = (p) => {
+    if (saveBtn.dataset.running) return;
     const dup = duplicateRuleExists();
     saveBtn.disabled = !formState.pattern || dup || (p && p.hides_everything && !formState.confirmed);
     saveBtn.title = dup ? 'That rule already exists.' : '';
@@ -493,20 +494,21 @@ function savedReach(preview) {
 
 // Always returns false: closing is this function's own job (only on a successful save),
 // never buildModal's automatic one, so a failed save leaves the form open to fix and retry.
-function trySaveForm(closeFn) {
+function trySaveForm(closeFn, btn) {
   if (!formState.pattern) return false;
   if (duplicateRuleExists()) { showToast('That rule already exists.', { type: 'error' }); return false; }
   const isEdit = formState.editingId != null;
   const payload = { target: formState.target, account_id: formState.account_id, pattern: formState.pattern };
   if (formState.confirmed) payload.confirm = true;
   const url = isEdit ? `${API_BASE}/${formState.editingId}` : API_BASE;
-  showToast('Saving the rule...', { type: 'busy', durationMs: 3600000 });
-  jsonFetch(url, { method: isEdit ? 'PATCH' : 'POST', body: JSON.stringify(payload) })
+  runFromDialog(btn, 'Saving', (onJob) => jsonFetch(url, { method: isEdit ? 'PATCH' : 'POST', body: JSON.stringify(payload), onJob }))
     .then((data) => {
       closeFn();
       afterSave(data, isEdit ? 'Rule updated.' : `Rule saved. Re-applying to ${savedReach(data.preview)}...`);
     })
-    .catch((err) => showToast(err.message || 'Could not save that rule.', { type: 'error' }));
+    .catch((err) => {
+      if (!err.shown) showToast(err.message || 'Could not save that rule.', { type: 'error' });
+    });
   return false;
 }
 

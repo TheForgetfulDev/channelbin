@@ -102,7 +102,7 @@
 <div id="rule-panels">
 <nav class="tabs" id="rule-tabs" role="tablist">
   {% if 'games' in rule_tabs %}<button type="button" class="tab{{ ' active' if tab == 'games' }}" data-tab="games" role="tab" aria-selected="{{ 'true' if tab == 'games' else 'false' }}">Expected {{ sports.many }}{% if sports.rows %} <span class="count">{{ sports.rows | length }}</span>{% endif %}</button>{% endif %}
-  <button type="button" class="tab{{ ' active' if tab == 'coming' }}" data-tab="coming" role="tab" aria-selected="{{ 'true' if tab == 'coming' else 'false' }}">Coming up{% if coming %} <span class="count">{{ coming | length }}</span>{% endif %}</button>
+  <button type="button" class="tab{{ ' active' if tab == 'coming' }}" data-tab="coming" role="tab" aria-selected="{{ 'true' if tab == 'coming' else 'false' }}">Coming up{% if coming %} <span class="count">{{ coming_total }}</span>{% endif %}</button>
   <button type="button" class="tab{{ ' active' if tab == 'history' }}" data-tab="history" role="tab" aria-selected="{{ 'true' if tab == 'history' else 'false' }}">History{% if history_total %} <span class="count">{{ history_total }}</span>{% endif %}</button>
   <button type="button" class="tab{{ ' active' if tab == 'settings' }}" data-tab="settings" role="tab" aria-selected="{{ 'true' if tab == 'settings' else 'false' }}">Settings</button>
 </nav>
@@ -165,9 +165,9 @@
   <p class="card-note" id="rule-action-message">{{ action_message }}</p>
   <div class="lg-cols">
     <div class="lg-col">
-  <div class="card band-list" id="rule-coming">
+  <div class="card band-list" id="rule-coming" data-owns="coming">
     <div class="card-head">
-      <h2>Coming up{% if coming %} <span class="cnt">{{ coming | length }}</span>{% endif %}</h2>
+      <h2>Coming up{% if coming %} <span class="cnt">{{ '{:,}'.format(coming_total) }}</span>{% endif %}</h2>
       {% if coming %}
       <p class="card-note">Every showing ahead that this rule has judged, and what it decided. A
         recording it scheduled can be opened, edited or cancelled like any other; a cancelled one
@@ -176,6 +176,14 @@
     </div>
     {% if coming %}
     {{ ledger(coming, false) }}
+    {% if coming_more %}
+    <div class="rl-more">
+      <a class="btn btn-sm" data-hist-more="1"
+         href="{{ url_for('auto_rules.rule_page', rule_id=rule.id, coming=coming_shown + coming_page, tab='coming') }}">
+        {%- if coming_more > coming_page %}Show {{ coming_page }} more of {{ '{:,}'.format(coming_more) }}{% else %}Show {{ coming_more }} more{% endif -%}
+      </a>
+    </div>
+    {% endif %}
     {% else %}
     <div class="card-body">
       {% if state == 'new' %}
@@ -205,7 +213,7 @@
         <div class="srow"><span class="sk">Last checked</span><span class="sv tip-plain" data-tip="Last checked.&#10;{{ ('%s.' % checks.last_at) if checks.last_at else 'This rule has not been checked yet.' }}">{{ checks.last }}</span></div>
         <div class="srow"><span class="sk">Next check</span><span class="sv tip-plain" data-tip="Next check.&#10;Every rule is checked every hour, after every guide refresh, and whenever it is saved or resumed.">{{ checks.next }}</span></div>
         <div class="srow"><span class="sk">Guide reaches</span><span class="sv tip-plain" data-tip="Guide reaches.&#10;How far ahead the guide this rule searches is listed, at its last check. A rule cannot schedule past it.">{{ checks.reach }}</span></div>
-        <div class="srow"><span class="sk">History kept</span><span class="sv tip-plain" data-tip="History kept.&#10;How long a decision stays in History after its program airs (auto_scheduling.history_keep_days in Settings).">{{ checks.kept }}</span></div>
+        <div class="srow"><span class="sk">History kept</span><span class="sv tip-plain" data-tip="History kept.&#10;How long a decision stays in History after its program airs (auto_scheduling.history_keep_days in Settings). Only the newest 5,000 it skipped are kept.">{{ checks.kept }}</span></div>
       </div>
     </div>
   </div>
@@ -245,7 +253,7 @@
 </div>
 
 <div data-tab-panel="history"{{ ' hidden' if tab != 'history' }}>
-  <div class="card band-list" id="rule-history">
+  <div class="card band-list" id="rule-history" data-owns="hist,shown">
     <div class="card-head">
       <h2>History{% if history_total %} <span class="cnt">{{ history_total }}</span>{% endif %}</h2>
       {% if history_total %}

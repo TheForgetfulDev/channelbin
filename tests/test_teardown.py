@@ -177,7 +177,7 @@ class AbortAndDeleteFilesTests(unittest.TestCase):
     must remove every segment file AND the live thumbnail, and mark the row ABORTED."""
 
     def setUp(self):
-        self.t = make_test_app(start_scheduler=True)
+        self.t = make_test_app(start_scheduler=True, csrf=False)
         self.acc = seed.make_account()
         self.ch = seed.make_channel(self.acc, stream_id=1, name='Ch')
         db.session.commit()
@@ -231,6 +231,57 @@ class AbortAndDeleteFilesTests(unittest.TestCase):
         for p in seg_paths:
             self.assertFalse(os.path.exists(p), f'segment file left on disk: {p}')
         self.assertFalse(os.path.exists(thumb_path), 'live thumbnail left on disk')
+        self.assertEqual(db.session.get(Recording, rid).status, 'ABORTED')
+
+    def _with_segment(self, status):
+        rec = seed.make_recording(status=status, channel_id=self.ch.id)
+        db.session.flush()
+        path = os.path.join(self.t._tmpdir, f'seg_{rec.id}.ts')
+        with open(path, 'wb') as f:
+            f.write(b'\x00' * 32)
+        db.session.add(RecordingSegment(
+            recording_id=rec.id, segment_number=1, file_path=path,
+            started_at=datetime.utcnow(), exit_reason='STOP_TIME_REACHED', bytes_recorded=32))
+        db.session.commit()
+        return rec.id, path
+
+    def test_a_capture_that_ended_as_abort_was_pressed_keeps_its_files(self):
+        """dev/docs/BUGS.md 2026-12-28 (Abort against the join)."""
+        from app.routes import recordings as routes
+        real = routes.recording_disk_paths
+        for path in ('cancel', 'cancel-json'):
+            with self.subTest(path):
+                rid, segment = self._with_segment('IN_PROGRESS')
+
+                def _join_starts(recording_id):
+                    paths = real(recording_id)
+                    Recording.query.filter_by(id=recording_id).update({'status': 'CONCATENATING'})
+                    db.session.commit()
+                    return paths
+
+                with mock.patch.object(routes, 'recording_disk_paths', _join_starts):
+                    resp = self.t.app.test_client().post(f'/recordings/{rid}/{path}')
+                self.assertTrue(os.path.exists(segment), 'a segment being joined was deleted')
+                db.session.expire_all()
+                self.assertEqual(db.session.get(Recording, rid).status, 'CONCATENATING')
+                if path == 'cancel-json':
+                    self.assertEqual(resp.status_code, 409)
+                    self.assertIn('nothing was deleted', resp.get_json()['error'])
+
+    def test_a_join_that_starts_as_the_abort_lands_does_not_run(self):
+        """The other order: ABORTED is committed after the join read the row."""
+        from app import concatenator
+        rid, _segment = self._with_segment('IN_PROGRESS')
+
+        def _abort_lands(_rec):
+            recorder.abort_recording(self.t.app, rid)
+            return None
+
+        with mock.patch.object(concatenator, 'committed_concat_output', _abort_lands), \
+                mock.patch.object(concatenator, 'joinable_segments') as joined:
+            concatenator.do_concatenation(self.t.app, rid)
+        self.assertFalse(joined.called, 'a cancelled recording was joined')
+        db.session.expire_all()
         self.assertEqual(db.session.get(Recording, rid).status, 'ABORTED')
 
 

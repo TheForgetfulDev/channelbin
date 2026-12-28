@@ -262,6 +262,130 @@ class AccountDeleteChunkTests(unittest.TestCase):
         self.assertIn('An account is being deleted right now', why)
         self.assertIsNotNone(db.session.get(Account, self.account_id))
 
+    # dev/docs/BUGS.md 2026-12-28 (work starting under an account delete)
+
+    def _owed(self):
+        return pending_obligations(routes._DELETE_OBLIGATION)
+
+    def test_the_delete_is_on_record_before_the_sync_is_stopped(self):
+        seen = []
+
+        def stopping(account_id, *a, **k):
+            seen.append(self._owed())
+            return True
+
+        with mock.patch('app.accounts.stop_sync_and_wait', stopping):
+            self.assertTrue(self._delete()[0])
+        self.assertEqual(seen, [[f'account_delete.{self.account_id}']])
+        self.assertEqual(self._owed(), [])
+
+    def test_an_account_with_no_channels_is_on_record_too(self):
+        empty = seed.make_account(name='Empty').id
+        db.session.commit()
+        seen = []
+        with mock.patch('app.accounts.stop_sync_and_wait',
+                        side_effect=lambda *a, **k: seen.append(self._owed()) or True):
+            self.assertEqual(routes._delete_account_and_jobs(empty), (True, 'Empty'))
+        self.assertEqual(seen, [[f'account_delete.{empty}']])
+        self.assertEqual(self._owed(), [])
+
+    def test_every_refusal_leaves_nothing_owed(self):
+        from datetime import datetime
+        from app.database import EpgSource, Recording
+        with mock.patch('app.accounts.stop_sync_and_wait', return_value=False):
+            self.assertFalse(self._delete()[0])
+        self.assertEqual(self._owed(), [], 'a sync that would not stop')
+        row = Channel.query.filter_by(account_id=self.account_id).first().id
+        rec = seed.make_recording(status='IN_PROGRESS', channel_id=row, name='Live')
+        db.session.commit()
+        self.assertFalse(self._delete()[0])
+        self.assertEqual(self._owed(), [], 'a recording running')
+        db.session.delete(db.session.get(Recording, rec.id))
+        db.session.add(EpgSource(kind='url', owner_account_id=self.account_id, name='Guide',
+                                 url='http://guide.test/x.xml', refresh_started_at=datetime.utcnow()))
+        db.session.commit()
+        self.assertFalse(self._delete()[0])
+        self.assertEqual(self._owed(), [], 'a source refreshing')
+
+    def test_a_refusal_keeps_what_an_earlier_delete_still_owes(self):
+        from app.migrations import register_obligation
+        register_obligation(f'{routes._DELETE_OBLIGATION}{self.account_id}')
+        db.session.commit()
+        with mock.patch('app.accounts.stop_sync_and_wait', return_value=False):
+            self.assertFalse(self._delete()[0])
+        self.assertEqual(self._owed(), [f'account_delete.{self.account_id}'])
+
+    def test_an_error_before_the_first_chunk_stays_owed_and_says_so(self):
+        from app.database import Alert
+        with mock.patch.object(routes, 'manual_screenshot_paths', side_effect=RuntimeError('disk')):
+            with self.assertRaises(RuntimeError):
+                self._delete()
+        db.session.expire_all()
+        self.assertEqual(self._owed(), [f'account_delete.{self.account_id}'])
+        self.assertEqual(Alert.query.filter_by(alert_type='ACCOUNT_DELETE_INTERRUPTED',
+                                               dismissed_at=None).count(), 1)
+
+    def test_a_sync_is_known_as_running_before_it_asks_about_a_delete(self):
+        from app import accounts
+        seen = []
+
+        def asked(account_id):
+            seen.append(accounts._sync_threads.get(account_id) is not None)
+            return True
+
+        with mock.patch.object(accounts, 'account_being_deleted', asked), \
+                mock.patch.object(accounts, '_do_sync') as synced:
+            accounts.sync_account(self.t.app, self.account_id)
+        self.assertEqual(seen, [True])
+        self.assertFalse(synced.called)
+        self.assertIsNone(accounts._sync_threads.get(self.account_id))
+
+    def test_a_guide_source_is_known_as_refreshing_before_it_asks_about_a_delete(self):
+        from app import accounts
+        from app.database import EpgSource
+        source = EpgSource(kind='url', name='Guide', owner_account_id=self.account_id, url='http://guide.test/x.xml')
+        db.session.add(source)
+        db.session.commit()
+        seen = []
+
+        def asked(account_id):
+            seen.append(source.refresh_started_at is not None)
+            return True
+
+        with mock.patch.object(accounts, 'account_being_deleted', asked), \
+                mock.patch.object(accounts, '_refresh_source') as refreshed:
+            count, why = accounts.refresh_source(source, 5, 3, {})
+        self.assertEqual((seen, count), ([True], 0))
+        self.assertIn('being deleted', why)
+        self.assertFalse(refreshed.called)
+        self.assertIsNone(source.refresh_started_at)
+
+    def test_a_lineup_is_not_refreshed_under_its_accounts_delete(self):
+        from app import provider_lineups
+        from app.database import ProviderLineup
+        from app.migrations import register_obligation
+        lineup = ProviderLineup(name='List', owner_account_id=self.account_id,
+                                url='http://list.test/x.m3u')
+        db.session.add(lineup)
+        db.session.commit()
+        lid = lineup.id
+
+        def begins(*a, **k):
+            register_obligation(f'{routes._DELETE_OBLIGATION}{self.account_id}')
+            db.session.commit()
+            return []
+
+        with mock.patch.object(provider_lineups, 'store_lines') as stored:
+            with mock.patch.object(provider_lineups, 'fetch_lines', side_effect=begins):
+                self.assertIsNone(provider_lineups.refresh(lid))
+            self.assertFalse(stored.called, 'a delete that began during the download')
+            with mock.patch.object(provider_lineups, 'fetch_lines') as fetched:
+                self.assertIsNone(provider_lineups.refresh(lid))
+            self.assertFalse(fetched.called)
+        started, why = provider_lineups.start_refresh(self.t.app, lid)
+        self.assertFalse(started)
+        self.assertIn('is being deleted', why)
+
     def test_a_start_with_nothing_owed_finds_nothing(self):
         self.assertEqual(routes.resume_interrupted_deletes(self.t.app), 0)
         self.assertIsNotNone(db.session.get(Account, self.account_id))

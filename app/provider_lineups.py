@@ -1593,10 +1593,14 @@ def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
     """Refresh one lineup now: fetch its file, then replace its entries and place, in one
     commit. A failed fetch keeps the entries, stamps the reason and raises the lineup's
     alert, which a good refresh clears. The caller holds admission's sync ticket. None for
-    a lineup that is gone."""
+    a lineup that is gone, or whose account is being deleted."""
+    from .accounts import account_being_deleted
     from .config import load_config
     lineup = db.session.get(ProviderLineup, lineup_id)
     if lineup is None:
+        return None
+    if account_being_deleted(lineup.owner_account_id):
+        log.info('Refresh of lineup %d skipped: its account is being deleted', lineup_id)
         return None
     cfg = load_config()
     url = lineup.url
@@ -1622,7 +1626,9 @@ def refresh(lineup_id: int, force: bool = False) -> Optional[RefreshResult]:
     @retry_on_locked()
     def _store_and_commit():
         current = db.session.get(ProviderLineup, lineup_id)
-        if current is None:
+        # Asked again after the download: a delete of its account that began meanwhile is
+        # taking the channels this would place.
+        if current is None or account_being_deleted(current.owner_account_id):
             return None
         result = store_lines(current, lines, force=force)
         db.session.commit()
@@ -1738,6 +1744,9 @@ def start_refresh(app, lineup_id: int, force: bool = False) -> tuple:
     from .lineup_conversion import open_for_lineup
     if open_for_lineup(lineup_id) is not None:
         return False, f'"{name}" is still being set up. Refresh it once that has finished.'
+    from .accounts import account_being_deleted
+    if account_being_deleted(lineup.owner_account_id):
+        return False, f'"{name}" was not refreshed. Its account is being deleted.'
     ticket = admission.try_start(admission.KIND_SYNC, f'"{name}"', what=_REFRESH_WHAT)
     if not ticket.granted:
         reason = f'{ticket.reason[0].upper()}{ticket.reason[1:]}'

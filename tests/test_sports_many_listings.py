@@ -44,7 +44,7 @@ class ManyListingsTests(unittest.TestCase):
                                                                 'mode': 'redirect'}},
                                'display': {'timezone': 'America/New_York', 'time_format': '12h'}})
         for patch in (mock.patch.object(auto_rules, 'MAX_SHOWINGS', 4),
-                      mock.patch.object(channel_search, 'MAX_PAGE_SIZE', 2)):
+                      mock.patch.object(auto_rules, '_READ_AT_ONCE', 2)):
             patch.start()
             self.addCleanup(patch.stop)
         connlim._holders.clear()
@@ -86,12 +86,13 @@ class ManyListingsTests(unittest.TestCase):
         self.assertIsNotNone(play.member, play.why_none)
         self.assertEqual(play.member.id, self.best.id)
 
-    def test_a_rules_search_is_still_capped(self):
-        """The cap still stands where it means something: a rule's search past it is refused."""
+    def test_a_rules_search_still_stops_at_its_ceiling(self):
+        """A rule's own search past the ceiling is cut there and says from when."""
         state = channel_search.SearchState(grain=channel_search.GRAIN_AIRINGS, q='PFL')
         ctx = channel_search.SearchContext.build(load_config())
-        entries, _wins = auto_rules._search_rule(state, SimpleNamespace(ctx=ctx))
-        self.assertIsNone(entries)
+        entries, _wins, read_to = auto_rules._search_rule(state, SimpleNamespace(ctx=ctx))
+        self.assertEqual(len(entries), 4)
+        self.assertEqual(read_to, self.event.start_at)
 
 
 if __name__ == '__main__':
