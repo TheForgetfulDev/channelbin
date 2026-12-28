@@ -5,6 +5,59 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.68.0 - 2026-12-27
+
+Everyone watching the same channel on the IPTV output now shares one connection to the IPTV provider, and a channel that is being recorded is watched from the recording, with no connection of its own. The provider's "channel offline" clip is kept off the TV, the Up next channels are redrawn, and a new switch decides whether games are taken from PPV, event and team channels.
+
+ChannelBin TV, the app for watching ChannelBin on a TV, is still in testing and has not been released yet. This release has more of the groundwork for it.
+
+**Added**
+
+- People watching the same channel on the IPTV output share one connection to the IPTV provider. Each still has their own buffer and limits, and the connection closes when the last one leaves.
+- A channel ChannelBin is recording can be watched on the IPTV output from the recording itself, so it plays even on an account that allows one connection. Nothing a viewer does can slow or stop the recording. When it ends, the player goes on with a connection of its own if one is free.
+- When a recording starts on the channel someone is watching and needs their connection, the picture carries on from the recording after a short break. It used to be cut, or moved to another channel.
+- Use PPV, event and team channels, on the Sports page under Settings, decides whether games are taken from those channels. It is off on a new install and stays on for an install that is upgraded.
+- The Up next channels can show the latest results, a racing series' last race and a soccer league's table. This is off to start, since a score can spoil a game you have not watched.
+- "Problem with this channel?" has Move the others too, for when other people are watching on the same connection.
+- A merged channel's Activity tab lists its IPTV output plays.
+- When a play moves to another channel, its history also names the channels left out because their account was blocked or the login does not play from it.
+- Groundwork for ChannelBin TV: hiding event channels with nothing on, sorting a league's channels by when their games start, naming rows after their games, keeping each TV's settings, and a notice before a restart, after which the channel comes back by itself.
+
+**Changed**
+
+- The Up next channel for every league is one list by start time for the next 3 days, each game with its league's logo and name. Every Up next channel with more than one page shows which page is up and when it changes. (#75)
+- The Up next pages and the sports waiting screens no longer drift around the screen. (#74)
+- Watching now and Recent plays show people sharing a connection together. The time counts once for the account and in full for each person. Someone watching from a recording is marked A recording, and the recording's page says who is watching.
+- A health check of a PPV, event or team channel counts toward its score only while its game is on, whether it passed or failed. Checks already on record are gone through again at the upgrade.
+- A channel with no health score yet ranks a little below one known to work, where it used to rank in the middle.
+- For a game, a channel marked to be tried last, or whose latest health check failed, goes after the game's other channels.
+- A game is not taken from a channel whose health check found sound and no picture while another channel has a picture. The check now says "No picture: this channel sent sound only".
+- An IPTV output category that no IPTV provider sends any more is now yours, to rename or delete. An empty one goes by itself after a week, unless you renamed or hid it.
+- The Sports page loads faster on a busy day.
+
+**Fixed**
+
+- The provider's "channel offline" clip, about ten minutes of black, played on the TV before ChannelBin moved to another channel. It is now held back and dropped, whether it comes at the start or while the channel is playing, and it is cut off the end of a recording's segment. (#380)
+- An M3U playlist that gave a channel's number to a different channel renamed the old one where it stood, which could leave a merged channel holding the wrong channel. The new one is now added beside it.
+- An account delete stopped by a recording left the account without its syncs, and deleted it at the next restart. The delete is now called off and the account stays.
+- An EPG source could be refreshed while its account was being deleted.
+- Cancel recording could still delete a recording that started in the same instant.
+- A recording moved off an account for a block could not go back once the block ended.
+- A lineup could keep naming a guide its account no longer had.
+- A guide choice asked for while another was being made could be lost.
+- When two channels in a collection turned out to be the same stream, what you had set for them there could be lost.
+- Hiding a very large selection of channels failed.
+- Moving a play off a channel by hand could raise that channel's health score.
+- In redirect mode, a sports channel's waiting screen did not count toward the login's stream limit or show whose it was.
+- An error while checking one live preview stopped every later preview from being looked after.
+- An Up next page could name a placeholder channel as the place to watch a game.
+- The time above the TV Guide and a channel's What's on read "4:00 PM - 4:00 PM" when the filter matched nothing. (#384)
+- On a phone, Search's box left the screen as the list scrolled. (#387)
+- Home's setup banner disappeared when the setup steps could not be read. It now says so.
+- A collection's history said a channel "left" when it had only fallen under its category's bar.
+- Some saves on a recording's page and in the record dialog gave no sign that they had not finished.
+- A very long number in an address or a request gave a server error on more than a dozen pages. It is now treated as not a number.
+
 ## 0.67.0 - 2026-12-25
 
 A set of channels can now be saved as a channel collection, with a health check of its own and a place on the IPTV output, and channel groups are now called merged channels, since that is what they do. Every health check is listed on one page, a channel's guide times can be moved by hand, and a guide refresh no longer empties the guide while it runs.
