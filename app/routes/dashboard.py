@@ -829,8 +829,8 @@ def _tester_run_href(ct: dict) -> str:
         return url_for('recordings.recording_detail', recording_id=ct['pre_check_recording_id'])
     elif kind == 'stream_check' and ct.get('stream_check_account_id') is not None:
         return url_for('accounts.account_detail', account_id=ct['stream_check_account_id'])
-    elif kind == 'one_off' and ct.get('current_channel_id') is not None:
-        return url_for('channels.channel_detail', channel_id=ct['current_channel_id'])
+    elif kind == 'one_off' and ct.get('one_off_channel_id') is not None:
+        return url_for('channels.channel_detail', channel_id=ct['one_off_channel_id'])
     elif kind not in ('job', 'game_check', 'pre_check', 'stream_check', 'one_off', None):
         log.warning('The tester is running a %r, which the top bar does not know where to send.', kind)
     return url_for('jobs.jobs_page')
@@ -939,7 +939,7 @@ def _activity_status_dict():
     }
 
     # ── Background indicator ──────────────────────────────────────────────────
-    from ..channel_tester import get_status as ct_status, running_words
+    from ..channel_tester import first_test, get_status as ct_status, running_words
     ct = ct_status()
 
     # Every row carries an `href`: the chip's tooltip renders each task as a link to the
@@ -952,7 +952,7 @@ def _activity_status_dict():
     if ct['is_running']:
         total = ct.get('total_channels') or 0
         done = ct.get('completed_channels') or 0
-        ch_name = ct.get('current_channel_name', '')
+        ch_name = (first_test(ct) or {}).get('channel_name') or ''
         if ch_name:
             detail = f'Testing {ch_name} ({done + 1} of {total})' if total else f'Testing {ch_name}'
         else:

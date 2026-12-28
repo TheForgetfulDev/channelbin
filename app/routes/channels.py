@@ -91,7 +91,8 @@ CHANNEL_SEARCH_AIRING_CARD_FIELDS_PREF = 'channel_search_airing_card_fields_v2'
 # and in that file, and the two must agree - the JS posts it back to this key.
 GROUP_INTRO_SEEN_PREF = 'group_intro_seen_version'
 from .channel_tests import _serialize_dup_groups, guide_check_note, schedule_phrase
-from ..channel_tester import get_status, health_check_profile_payload, health_check_signature
+from ..channel_tester import (get_status, health_check_profile_payload, health_check_signature,
+                              testing_channel_ids)
 
 channels_bp = Blueprint('channels', __name__)
 
@@ -1480,7 +1481,7 @@ def channel_detail(channel_id):
     in_progress_test_id = (
         own_latest.id
         if own_latest and tester_status['is_running']
-           and tester_status['current_channel_id'] == channel_id
+           and channel_id in testing_channel_ids(tester_status)
         else None
     )
 
@@ -2782,7 +2783,7 @@ def _deletable_test_or_error(channel_id, test_id):
         return None, None, (jsonify({'error': 'Health check not found on this channel'}), 404)
     status = get_status()
     if (test.test_ended_at is None and status['is_running']
-            and status['current_channel_id'] == channel_id):
+            and channel_id in testing_channel_ids(status)):
         return None, None, (jsonify({'error': 'This health check is still running - '
                                               'wait for it to finish'}), 409)
     return channel, test, None

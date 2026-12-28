@@ -187,7 +187,7 @@ class RouteGuardTests(_DeleteBase):
     def test_a_test_still_running_is_refused(self):
         running = seed.make_channel_test(self.channel, test_ended_at=None)
         db.session.commit()
-        status = {'is_running': True, 'current_channel_id': self.channel.id}
+        status = {'is_running': True, 'tests': [{'channel_id': self.channel.id}]}
         with mock.patch('app.routes.channels.get_status', return_value=status):
             resp = self._delete(running.id)
         self.assertEqual(resp.status_code, 409)

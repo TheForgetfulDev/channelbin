@@ -1,9 +1,11 @@
 {#  The card of a running check and its activity log, shared by a channel group's page
     (channels/group_detail.html) and a game's health check page (sports_game_check.html,
     dev/changelog/1888). Context in: `_live` (this page's check holds the tester), tester_status.
+    The channel shown is the first test in flight (tester_status.tests).
     static/js/group-detail.js is the sole updater once the page is up. One stack on a phone: the
     channel, the bar, the numbers two to a row, then Stop at full width (dev/changelog/1968). #}
 {% from '_macros.html' import icon_tile %}
+{% set _test = tester_status.tests[0] if (_live and tester_status.tests) else none %}
 <section id="gd-hero" class="card gd-hero" style="{{ '' if _live else 'display:none' }}">
   <div class="card-head">
     <h2>{{ icon_tile('health-check', 'green') }}<span id="gd-hero-phase">Testing channel</span></h2>
@@ -11,8 +13,8 @@
   </div>
   <div class="card-body">
     <div class="gd-hero-what">
-      <div class="gd-hero-name" id="gd-hero-name">{{ tester_status.current_channel_name if _live else '' }}</div>
-      <div class="gd-hero-url" id="gd-hero-url">{{ tester_status.current_channel_url if _live else '' }}</div>
+      <div class="gd-hero-name" id="gd-hero-name">{{ _test.channel_name if _test else '' }}</div>
+      <div class="gd-hero-url" id="gd-hero-url">{{ (_test.channel_url or '') if _test else '' }}</div>
     </div>
     <div class="hero-progress">
       <div class="hero-progress-bar" id="gd-hero-bar"
@@ -24,7 +26,7 @@
         <div class="hero-stat-lbl">This test</div>
       </div>
       <div class="hero-stat">
-        <div class="hero-stat-val" id="gd-hs-drops">{{ tester_status.current_test_drop_count or 0 }}</div>
+        <div class="hero-stat-val" id="gd-hs-drops">{{ _test.drop_count if _test else 0 }}</div>
         <div class="hero-stat-lbl">Drops</div>
       </div>
       <div class="hero-stat">

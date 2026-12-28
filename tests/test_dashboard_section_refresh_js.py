@@ -133,7 +133,8 @@ def _observe():
         with ct._lock:
             ct._state = ct.RunState(
                 is_running=True, current_phase='testing', current_job_id=job_id,
-                current_channel_name='Ch 1', total_channels=4, completed_channels=1,
+                tests={1: ct.ActiveTest(account_id=1, channel_name='Ch 1')},
+                total_channels=4, completed_channels=1,
                 nominal_channel_seconds=35.0,
                 run_started_at=datetime.utcnow() - timedelta(seconds=40),
                 eta_seconds=105,
@@ -152,7 +153,8 @@ def _observe():
         with ct._lock:
             ct._state = ct.RunState(
                 is_running=True, current_phase='testing', current_job_id=job2_id,
-                current_channel_name='Two 0', total_channels=3, completed_channels=2,
+                tests={1: ct.ActiveTest(account_id=1, channel_name='Two 0')},
+                total_channels=3, completed_channels=2,
                 nominal_channel_seconds=35.0,
                 run_started_at=datetime.utcnow() - timedelta(seconds=5),
                 eta_seconds=35,

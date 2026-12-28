@@ -36,7 +36,7 @@ class HealthCardTests(unittest.TestCase):
         self.t.cleanup()
 
     def _get(self, ch, status=None):
-        status = status or {'is_running': False, 'current_channel_id': None}
+        status = status or {'is_running': False, 'tests': []}
         with patch('app.routes.channels.get_status', return_value=status):
             resp = self.t.client.get(f'/channels/{ch.id}')
         self.assertEqual(resp.status_code, 200)

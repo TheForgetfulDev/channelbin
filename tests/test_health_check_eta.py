@@ -52,8 +52,11 @@ class _Run:
         s.run_started_at = now - timedelta(seconds=wall)
         s.completed_channels = completed
         s.current_phase = phase
-        s.current_test_started_at = (now - timedelta(seconds=in_flight)
-                                     if phase == 'testing' else None)
+        # The test in flight, as run_channel_test() registers it: none while the run rests.
+        s.tests.clear()
+        if phase == 'testing':
+            s.tests[1] = ct.ActiveTest(account_id=1,
+                                       started_at=now - timedelta(seconds=in_flight))
         if not blocked:
             # Far enough back that max(floor, nominal) has certainly elapsed.
             ct._eta_last_sample -= 10_000.0

@@ -1723,7 +1723,7 @@ def build_group_detail_context(group, job):
     `job` is `group.check` - every group carries exactly one, so there is nothing to pin
     and the Activity Timeline is always the group's (dev/changelog/1077)."""
     from .channels import _ListPagination, CHANNEL_HEALTH_PAGE_SIZES
-    from ..channel_tester import get_status, health_check_profile_payload, no_profile_label
+    from ..channel_tester import first_test, get_status, health_check_profile_payload, no_profile_label
 
     cfg = load_config()
     ct_cfg = cfg.get('channel_testing', {})
@@ -1746,11 +1746,12 @@ def build_group_detail_context(group, job):
     # and only gets its real terminal status once the test finishes).
     tester_status = get_status()
     in_progress_test_id = None
-    if tester_status['is_running'] and tester_status['current_channel_id'] is not None:
+    testing = first_test(tester_status) if tester_status['is_running'] else None
+    if testing is not None:
         # The row under test's own newest row, never a copy's result (own_only).
         running_test = _latest_tests_by_channel(
-            [tester_status['current_channel_id']], for_job_id=ANY_JOB, own_only=True
-        ).get(tester_status['current_channel_id'])
+            [testing['channel_id']], for_job_id=ANY_JOB, own_only=True
+        ).get(testing['channel_id'])
         if running_test is not None:
             in_progress_test_id = running_test.id
 

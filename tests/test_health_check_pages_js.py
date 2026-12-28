@@ -100,7 +100,8 @@ def _observe():
         with t.app.app_context():
             with channel_tester._lock:
                 channel_tester._reset_run_state(job_id=job_id, label='test run')
-                channel_tester._state.current_channel_id = alpha_id
+                channel_tester._state.tests[1] = channel_tester.ActiveTest(
+                    account_id=1, channel_id=alpha_id)
             db.session.get(OnDemandTestJob, job_id).status = OD_JOB_STATUS_RUNNING
             running = seed.make_channel_test(db.session.get(Channel, alpha_id),
                                              test_started_at=datetime.utcnow(),

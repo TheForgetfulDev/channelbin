@@ -20,7 +20,7 @@ from app import db  # noqa: E402
 from app.database import (HealthCheckProfile, TEST_NOT_COUNTED_OUTSIDE_GAME,  # noqa: E402
                           TEST_STATUS_COMPLETED)
 
-_IDLE = {'is_running': False, 'current_channel_id': None}
+_IDLE = {'is_running': False, 'tests': []}
 
 
 class _Thread:

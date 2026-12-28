@@ -1,12 +1,14 @@
 """Tier 2 - the slotless-test preemption race (DESIGN-concurrency.md G1/G2, §5.1).
 
 Guards BUGS.md 2026-07-20 (channel test launched ffmpeg after a recording stripped its
-connection slot). The defect: channel_tester registered `active_test_account_id` only
+connection slot). The defect: channel_tester registered the test's account only
 alongside the ffmpeg proc, deep inside the connect loop, so between
 `connlim.try_acquire()` and that registration - and again across every connect-retry
 sleep, where the proc is deregistered - `kill_active_test_for_account()` matched nothing,
-early-returned False without setting `preempted_by_recording`, and the test went on to
-open a second provider connection on a one-slot account.
+early-returned False without setting the preemption flag, and the test went on to
+open a second provider connection on a one-slot account. The account's test is a record
+of its own now (channel_tester.ActiveTest in RunState.tests, dev/changelog/2418),
+registered before the slot is asked for.
 
 The invariant every test here defends, stated in DESIGN-concurrency.md §5.1:
 **a test ffmpeg process must never outlive the slot that authorized it**, and the
@@ -106,6 +108,15 @@ class TesterPreemptionRaceTests(unittest.TestCase):
         """Exactly what a starting recording does when it needs the slot."""
         recorder._try_acquire_slot_with_preemption(self.t.app, self.recording_id, self.account_id)
 
+    def _register(self, account_id=None, **fields):
+        """A test registered as in flight with no ffmpeg yet, as run_channel_test() leaves it
+        between taking the slot and Popen."""
+        test = channel_tester.ActiveTest(account_id=account_id or self.account_id, **fields)
+        with channel_tester._lock:
+            channel_tester._state.is_running = True
+            channel_tester._state.tests[test.account_id] = test
+        return test
+
     def _latest_test_row(self):
         with self.t.app.app_context():
             db.session.expire_all()
@@ -203,38 +214,32 @@ class TesterPreemptionRaceTests(unittest.TestCase):
         """kill_active_test_for_account must report handled (True) and set the flag on an
         account match even with no proc registered - the early return it used to take is
         what let the tester continue into Popen."""
-        with channel_tester._lock:
-            channel_tester._state.is_running = True
-            channel_tester._state.active_test_account_id = self.account_id
-            channel_tester._state.active_test_proc = None
+        test = self._register()
 
         self.assertTrue(channel_tester.kill_active_test_for_account(self.t.app, self.account_id))
-        self.assertTrue(channel_tester._is_preempted())
+        self.assertTrue(channel_tester._is_preempted(test))
 
     def test_kill_helper_ignores_other_accounts(self):
         """A different account's recording must not preempt this test."""
-        with channel_tester._lock:
-            channel_tester._state.is_running = True
-            channel_tester._state.active_test_account_id = self.account_id
-            channel_tester._state.active_test_proc = None
+        test = self._register()
 
         self.assertFalse(channel_tester.kill_active_test_for_account(self.t.app, self.account_id + 999))
-        self.assertFalse(channel_tester._is_preempted())
+        self.assertFalse(channel_tester._is_preempted(test))
 
     def test_account_registered_at_acquire_not_at_popen(self):
-        """The registration must be visible before any Popen happens - this is the field
-        kill_active_test_for_account() matches on."""
+        """The registration must be visible before any Popen happens - this is the record
+        kill_active_test_for_account() finds the test by."""
         seen = {}
 
         def _popen_records_state(*a, **kw):
             with channel_tester._lock:
-                seen['account_id_at_popen'] = channel_tester._state.active_test_account_id
+                seen['accounts_at_popen'] = list(channel_tester._state.tests)
             raise OSError('stop the test here, the assertion is above')
 
         with mock.patch.object(channel_tester.subprocess, 'Popen', _popen_records_state):
             channel_tester.run_channel_test(self.t.app, self.channel_id)
 
-        self.assertEqual(seen.get('account_id_at_popen'), self.account_id)
+        self.assertEqual(seen.get('accounts_at_popen'), [self.account_id])
 
     # ── normal (non-window) preemption still works ────────────────────────────
 
@@ -273,8 +278,7 @@ class TesterPreemptionRaceTests(unittest.TestCase):
             channel_tester.run_channel_test(self.t.app, self.channel_id)
 
         with channel_tester._lock:
-            self.assertIsNone(channel_tester._state.active_test_account_id)
-            self.assertIsNone(channel_tester._state.active_test_proc)
+            self.assertEqual(channel_tester._state.tests, {})
         self.assertEqual(self._holders(), [])
 
 
