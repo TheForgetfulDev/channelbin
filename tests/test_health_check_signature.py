@@ -77,6 +77,13 @@ class HealthCheckSignatureTests(unittest.TestCase):
             for k, v in fields.items():
                 setattr(channel_tester._state, k, v)
 
+    def _test_in_flight(self, **fields):
+        """A test registered as in flight on the channel, as run_channel_test() registers it."""
+        with channel_tester._lock:
+            test = channel_tester.ActiveTest(account_id=1, channel_id=self.ch_id, **fields)
+            channel_tester._state.tests[1] = test
+        return test
+
     def _set_job(self, **cols):
         job = db.session.get(OnDemandTestJob, self.job_id)
         for k, v in cols.items():
@@ -118,7 +125,7 @@ class HealthCheckSignatureTests(unittest.TestCase):
         """Before its row exists, the channel page for the channel now being tested
         should start saying so."""
         self._start_run()
-        self._moves(lambda: self._set_state(current_channel_id=self.ch_id))
+        self._moves(self._test_in_flight)
 
     def test_a_test_row_being_written_moves_it(self):
         def add():
@@ -141,10 +148,13 @@ class HealthCheckSignatureTests(unittest.TestCase):
         """Bytes and connect attempts move every second while a channel is under test;
         a signature that moved with them would re-render both pages on every poll."""
         self._start_run()
-        self._set_state(current_channel_id=self.ch_id)
-        self._still(lambda: self._set_state(current_live_bytes=123456,
-                                            current_connect_attempt=2,
-                                            current_phase='waiting'))
+        test = self._test_in_flight()
+
+        def progress():
+            with channel_tester._lock:
+                test.live_bytes, test.connect_attempt, test.drop_count = 123456, 2, 1
+            self._set_state(current_phase='waiting')
+        self._still(progress)
 
     def test_an_unrelated_edit_leaves_it_still(self):
         def rename():

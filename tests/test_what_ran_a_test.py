@@ -110,7 +110,9 @@ class StoredTests(_Base):
             with self.subTest(kind), mock.patch.object(channel_tester, '_is_stop_requested', return_value=True):
                 channel_tester._reset_run_state(run_kind=kind, label='test')
                 try:
-                    channel_tester._run_channel_test_inner(self.t.app, self.ch.id)
+                    channel_tester._run_channel_test_inner(
+                        self.t.app, self.ch.id,
+                        channel_tester.ActiveTest(account_id=self.ch.account_id))
                 finally:
                     channel_tester._end_run()
                 db.session.expire_all()

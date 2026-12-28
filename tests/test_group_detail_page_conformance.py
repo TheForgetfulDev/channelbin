@@ -46,6 +46,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.tester import running_status  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_group,  # noqa: E402
                                 make_channel_test, make_test_job)
 from app import db  # noqa: E402
@@ -1487,7 +1488,8 @@ class RunProgressBarTests(unittest.TestCase):
         from app import channel_tester
         status = channel_tester.get_status()
         status.update(is_running=True, current_job_id=self.job_id,
-                      current_channel_id=self.first_cid, current_phase='testing',
+                      tests=[dict(running_status(self.first_cid)['tests'][0])],
+                      current_phase='testing',
                       completed_channels=2, total_channels=10)
         status.update(overrides)
         with patch.object(channel_tester, 'get_status', return_value=status):
@@ -1545,7 +1547,8 @@ class RunProgressBarTests(unittest.TestCase):
         polls, still moves the next poll."""
         js = _read('static/js/group-detail.js')
         poll = js[js.index('function pollStatus()'):]
-        self.assertIn('${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}', poll)
+        self.assertIn('${s.run_started_at}|${testsSig(s)}', poll)
+        self.assertIn('`${t.channel_id}@${t.started_at}`', js)
         self.assertIn('const otherMoved = otherSig !== otherTestSig;', poll)
         self.assertIn("(ownRunning || otherSig !== null) ? 3000 : 15000", poll)
 

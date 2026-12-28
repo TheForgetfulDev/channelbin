@@ -744,15 +744,18 @@ class EventPassTests(_Game):
         seen = []
 
         def fake(app, channel_id, *a, **kw):
-            seen.append((channel_id, channel_tester.get_status()['current_channel_id'],
+            seen.append((channel_id,
+                         channel_tester.testing_channel_ids(channel_tester.get_status()),
                          game_check.running_pass(self.event.id, [])))
             return self._fake_test(app, channel_id)
 
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
+        # The test itself is faked, not run_channel_test(): the channel under test is named
+        # by the record run_channel_test() registers (dev/changelog/2418).
+        with mock.patch.object(channel_tester, '_run_channel_test_inner', side_effect=fake):
             channel_tester.start_game_check(self.t.app, self.event.id, wait=True)
         self.assertTrue(seen)
         for channel_id, current, running in seen:
-            self.assertEqual(current, channel_id)
+            self.assertEqual(current, {channel_id})
             self.assertEqual(running['channel_id'], channel_id)
 
     def test_a_busy_tester_is_a_refusal_that_says_so(self):

@@ -78,12 +78,14 @@ class FakeProc:
 class PreemptDuringFinalizeTailTests(unittest.TestCase):
     """BUGS.md 2026-08-18 - the preemption flag leaked past its only consumer.
 
-    `active_test_account_id` stayed set from slot-acquire until run_channel_test's finally, i.e.
-    through the whole finalize tail that runs AFTER the end-of-test block consumes
-    `preempted_by_recording`. A recording preempting in that window set the flag with nothing
-    left to read it, and only _reset_run_state (start of the next RUN, not the next channel)
-    cleared it - so the next channel of the same run aborted at its connect loop and was
-    recorded CANCELLED with "Interrupted by recording start".
+    The test's account stayed registered from slot-acquire until run_channel_test's finally,
+    i.e. through the whole finalize tail that runs AFTER the end-of-test block reads the
+    preemption flag. The flag was the run's then, not the test's: a recording preempting in
+    that window set it with nothing left to read it, and only _reset_run_state (start of the
+    next RUN, not the next channel) cleared it - so the next channel of the same run aborted
+    at its connect loop and was recorded CANCELLED with "Interrupted by recording start".
+    The flag is on the test's own record now (ActiveTest, dev/changelog/2418), which
+    stops being preemptible at that read and ends with its test.
     """
 
     def setUp(self):
@@ -162,12 +164,14 @@ class PreemptDuringFinalizeTailTests(unittest.TestCase):
                          'a test in its finalize tail can no longer be preempted, so the kill '
                          'helper must not claim it handled one')
 
-    def test_flag_is_not_left_set_after_a_tail_preempt(self):
-        """Nothing consumes the flag between the end-of-test block and the next RUN, so a flag
-        set in the tail survives every remaining channel of this run."""
+    def test_nothing_of_the_test_is_left_after_a_tail_preempt(self):
+        """A flag set in the tail used to survive every remaining channel of the run. The
+        flag is the test's own now, so nothing of a finished test may stay registered for a
+        later preemption to land on or a later test to inherit."""
         self._run_with_preempt_in_tail(self.first_id, [])
-        self.assertFalse(channel_tester._is_preempted(),
-                         'preemption flag outlived the test that was its only consumer')
+        with channel_tester._lock:
+            self.assertEqual(channel_tester._state.tests, {},
+                             'a test\'s record outlived the test')
 
     def test_the_preempted_test_itself_is_not_retro_cancelled(self):
         """The test had already measured its result when the preempt landed; it must keep it."""

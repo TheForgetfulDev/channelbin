@@ -103,6 +103,9 @@ class HealthCheckNormalizationTests(unittest.TestCase):
 
         def _popen(cmd, **kw):
             procs.append(cmd)
+            # The test's record lives only as long as the test, so the live status is read
+            # while it is in flight.
+            self.status_at_popen = channel_tester.get_status()
             return FakeProc()
 
         with mock.patch.object(channel_tester.subprocess, 'Popen', _popen), \
@@ -121,11 +124,11 @@ class HealthCheckNormalizationTests(unittest.TestCase):
 
     def test_live_status_reports_the_renormalized_url(self):
         self._run()
-        status = channel_tester.get_status()
+        [test] = self.status_at_popen['tests']
         # mask_creds masks the user/pass segment; assert on the parts it leaves alone
         # (scheme+host+path shape) rather than the exact masked string.
-        self.assertIn('/live/', status['current_channel_url'])
-        self.assertTrue(status['current_channel_url'].endswith('.m3u8'))
+        self.assertIn('/live/', test['channel_url'])
+        self.assertTrue(test['channel_url'].endswith('.m3u8'))
 
     def test_error_log_lines_cite_the_renormalized_url_masked(self):
         self._run()

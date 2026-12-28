@@ -46,6 +46,7 @@ class Pick(NamedTuple):
     channel_id: int
     name: str
     stream_url: str
+    account_id: int
     account_name: str
     kind: str
     why: str
@@ -134,21 +135,21 @@ def pick(target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
         return None
     first = targets[0]
     if len(targets) == 1 and not first.is_duplicate_stream:
-        return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+        return Pick(first.id, first.name, first.stream_url, first.account_id, _account_name(first), PICK_TARGET, '')
     listed = {t.id for t in targets}
     copies = [c for c in usable_copies(first, cfg)
               if c.id not in listed and c.id not in never and c.test_enabled]
     blocked, off, full = _usable_now(targets + copies)
     if _can_take(first, blocked, off, full):
-        return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+        return Pick(first.id, first.name, first.stream_url, first.account_id, _account_name(first), PICK_TARGET, '')
     reason = _why_not(first, blocked, off, full)
     for kind, rows in ((PICK_OTHER_TARGET, targets[1:]), (PICK_COPY, copies)):
         for ch in rows:
             if _can_take(ch, blocked, off, full):
-                return Pick(ch.id, ch.name, ch.stream_url, _account_name(ch), kind,
+                return Pick(ch.id, ch.name, ch.stream_url, ch.account_id, _account_name(ch), kind,
                             f'Testing the copy of "{first.name}" on account "{_account_name(ch)}": '
                             f'{reason}.')
-    return Pick(first.id, first.name, first.stream_url, _account_name(first), PICK_TARGET, '')
+    return Pick(first.id, first.name, first.stream_url, first.account_id, _account_name(first), PICK_TARGET, '')
 
 
 def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) -> Optional[Pick]:
@@ -177,7 +178,7 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset()) 
     if not ranked:
         return None
     ch = min(ranked, key=lambda r: r[:3])[3]
-    return Pick(ch.id, ch.name, ch.stream_url, _account_name(ch), PICK_COPY,
+    return Pick(ch.id, ch.name, ch.stream_url, ch.account_id, _account_name(ch), PICK_COPY,
                 f'Testing "{first.name}" once more on account "{_account_name(ch)}", to learn '
                 f'whether that failure was the stream\'s or account "{_account_name(first)}"\'s.')
 

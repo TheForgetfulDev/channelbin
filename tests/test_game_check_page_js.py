@@ -29,6 +29,7 @@ JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 from app import channel_tester  # noqa: E402
 from app.database import OnDemandTestJob, SportsEvent, SportsFollow, SportsLeague, db  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.tester import running_status  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_guide_match, one_stream)
 
@@ -81,7 +82,8 @@ def _observe():
         meta = {}
         idle = {'is_running': False, 'run_kind': 'job', 'logs': []}
         running = {'is_running': True, 'run_kind': 'game_check', 'game_check_event_id': event.id,
-                   'current_channel_id': a.id, 'completed_channels': 1, 'total_channels': 3,
+                   'tests': [dict(running_status(a.id)['tests'][0], channel_name=a.name)],
+                   'completed_channels': 1, 'total_channels': 3,
                    'current_phase': 'testing', 'logs': [], 'run_started_at': now.isoformat()}
         for key, status in (('done', idle), ('running', running), ('folded', idle)):
             if key == 'folded':

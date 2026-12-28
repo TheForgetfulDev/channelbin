@@ -6,7 +6,9 @@ clip, then extracts resolution/fps/bitrate/drop metrics and a screenshot.
 
 Run state lives in a single module-level RunState instance (_state), protected
 by _lock. Only one test run can be active at a time; is_running covers both the
-active test and the wait period between channels.
+active tests and the wait period between channels. Everything about one test in
+flight lives in its own ActiveTest record, kept in RunState.tests by account id
+(dev/changelog/2418).
 """
 import collections
 import itertools
@@ -17,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import List, NamedTuple, Optional
@@ -60,6 +63,64 @@ class TestSignals:
 
 
 @dataclass
+class ActiveTest:
+    """One test in flight: everything about it that is not the run's. Guarded by _lock.
+
+    run_channel_test_signals() makes one and registers it in RunState.tests under its account
+    id just before it asks for the account's connection, and removes it in its `finally`, so
+    a record never outlives its test and nothing of one test is left for the next.
+
+    proc, preempted, preemptible: how a recording takes this account's connection back
+    (kill_active_test_for_account(), DESIGN-concurrency.md 5.1). `preempted` means a recording
+    took this test's connection, and nothing else; it is never reset, since the record ends
+    with the test. `preemptible` goes False once the test has read that flag for its verdict:
+    from there it can no longer act on one, so the kill must not match it.
+
+    signals: this test's raw failure signals (TestSignals), handed back to the caller.
+    The rest is what the pages show while it runs."""
+    account_id: int
+    account_name: str = ''
+    channel_id: Optional[int] = None
+    channel_name: str = ''
+    channel_url: Optional[str] = None
+    proc: Optional[subprocess.Popen] = None
+    preempted: bool = False
+    preemptible: bool = True
+    signals: TestSignals = field(default_factory=TestSignals)
+    started_at: Optional[datetime] = None
+    drop_count: int = 0
+    screenshot_path: Optional[str] = None
+    live_bytes: int = 0
+    connect_attempt: int = 0
+    max_connect_attempts: int = 1
+
+    def status(self) -> dict:
+        """This test as get_status() lists it. The caller holds _lock."""
+        shot = (f'/channel-tests/screenshots/{os.path.basename(self.screenshot_path)}'
+                if self.screenshot_path else None)
+        return {
+            'account_id': self.account_id,
+            'account_name': self.account_name,
+            'channel_id': self.channel_id,
+            'channel_name': self.channel_name,
+            'channel_url': mask_creds(self.channel_url),
+            'started_at': iso_or_none(self.started_at),
+            'drop_count': self.drop_count,
+            'live_bytes': self.live_bytes,
+            'connect_attempt': self.connect_attempt,
+            'max_connect_attempts': self.max_connect_attempts,
+            'screenshot_url': shot,
+        }
+
+
+class TestRun(NamedTuple):
+    """What run_channel_test_signals() hands back: the ChannelTest id (None when the test
+    never ran) and what the test saw on its way to its verdict."""
+    test_id: Optional[int]
+    signals: TestSignals
+
+
+@dataclass
 class RunState:
     """All mutable run state, guarded by _lock. _reset_run_state() swaps in a
     fresh instance at run start so every field (including any added later)
@@ -68,16 +129,13 @@ class RunState:
     is_running: bool = False
     stop_requested: bool = False
 
-    # Which account's connection slot the currently-running test's ffmpeg process is
-    # holding, and the process itself - lets recorder.py find and kill it to preempt
-    # a test when a recording needs that account's connection slot (see
-    # kill_active_test_for_account() below and app/connection_limits.py).
-    active_test_proc: Optional[subprocess.Popen] = None
-    active_test_account_id: Optional[int] = None
-    preempted_by_recording: bool = False
+    # The tests in flight, by the account whose connection each holds (ActiveTest). One per
+    # account at most: an account runs one test at a time whatever its connection limit.
+    # Registered the instant the connection is taken and removed by that test's own
+    # `finally`, so clear() leaves it alone - recorder.py finds a test here to take its
+    # connection back (kill_active_test_for_account() below and app/connection_limits.py).
+    tests: dict = field(default_factory=dict)
 
-    current_channel_id: Optional[int] = None
-    current_channel_name: str = ''
     total_channels: int = 0
     completed_channels: int = 0
     run_started_at: Optional[datetime] = None
@@ -88,32 +146,23 @@ class RunState:
     # system and custom OnDemandTestJob runs (current_job_id set or None respectively);
     # 'pre_check' is a DESIGN-prerecord-checks.md §3 run, where current_job_id is always
     # None and pre_check_recording_id names the recording being protected instead.
-    # 'one_off' is a channel page's Test now; 'stream_check' is an account's stream check
-    # (app/stream_check.py), which names its account in stream_check_account_id. Every
+    # 'one_off' is a channel page's Test now, which names its channel in one_off_channel_id;
+    # 'stream_check' is an account's stream check (app/stream_check.py), which names its
+    # account in stream_check_account_id. Every
     # render/branch site of run state must name both kinds explicitly, never infer the
     # kind from current_job_id being None/set.
     run_kind: str = 'job'
     pre_check_recording_id: Optional[int] = None
     stream_check_account_id: Optional[int] = None
+    one_off_channel_id: Optional[int] = None
     # 'game_check' is a check of a game's channels with no recording to protect (a person's
     # health check of a game, or a league that checks games nobody records - app/game_check.py,
     # dev/changelog/1806); it names its game here. A recording's own game check is 'pre_check'.
     game_check_event_id: Optional[int] = None
 
-    # The latest single test's raw failure signals - see TestSignals. Replaced at the start
-    # of every run_channel_test, so it never describes an earlier channel.
-    last_signals: TestSignals = field(default_factory=TestSignals)
-
     # Live visibility state
     log_entries: collections.deque = field(default_factory=lambda: collections.deque(maxlen=500))
     current_phase: str = 'idle'            # 'idle' | 'testing' | 'waiting'
-    current_test_started_at: Optional[datetime] = None
-    current_test_drop_count: int = 0
-    current_test_screenshot_path: Optional[str] = None
-    current_channel_url: Optional[str] = None
-    current_live_bytes: int = 0
-    current_connect_attempt: int = 0
-    max_connect_attempts: int = 1
     wait_started_at: Optional[datetime] = None
     wait_duration_seconds: Optional[float] = None
 
@@ -141,16 +190,12 @@ class RunState:
 
     def clear(self):
         """Partial end-of-run reset: back to idle, but keep the last-run summary
-        (totals, run_started_at, last_skip_reason, last screenshot/drop count,
-        log_entries) so the status UI can still show the finished run.
+        (totals, run_started_at, last_skip_reason, log_entries) so the status UI can
+        still show the finished run. `tests` is not touched: each record is removed by
+        its own test's `finally`, and every run ends after its tests do.
         Must be called with _lock held."""
         self.is_running = False
         self.current_phase = 'idle'
-        self.current_channel_id = None
-        self.current_channel_name = ''
-        self.current_channel_url = None
-        self.current_live_bytes = 0
-        self.current_connect_attempt = 0
         self.wait_started_at = None
         self.wait_duration_seconds = None
         self.last_channel_name = ''
@@ -161,6 +206,7 @@ class RunState:
         self.run_kind = 'job'
         self.pre_check_recording_id = None
         self.stream_check_account_id = None
+        self.one_off_channel_id = None
         self.game_check_event_id = None
         self.eta_seconds = None
 
@@ -176,11 +222,40 @@ _eta_last_sample: float = 0.0
 # Monotonic across the process lifetime - see _append_log for why it must never reset.
 _log_seq = itertools.count(1)
 
+# Whose test this thread is writing log lines about: (account id, account name), or unset.
+# Per thread, so a line needs no lock to find its account and two accounts' tests on two
+# threads can never label each other's lines.
+_log_account = threading.local()
+
+
+@contextmanager
+def _logging_as(account_id: Optional[int], account_name: str = ''):
+    """For the length of the block, every _append_log() on this thread names this account.
+    Puts back what was there before, so a test's block inside a caller's leaves the caller's."""
+    before = getattr(_log_account, 'who', None)
+    _log_account.who = (account_id, account_name) if account_id is not None else None
+    try:
+        yield
+    finally:
+        _log_account.who = before
+
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def _append_log(level: str, message: str):
+def _account_of(ch) -> tuple:
+    """(account id, account name) of a channel row for _logging_as(), or (None, '') for a row
+    that is gone. Reads the row's account, so the caller is inside an app context."""
+    if ch is None:
+        return None, ''
+    return ch.account_id, ch.account.name if ch.account else f'#{ch.account_id}'
+
+
+def _append_log(level: str, message: str, account: Optional[tuple] = None):
     """Append a timestamped log entry to the in-memory ring buffer.
+
+    Each entry names the account its line is about ('account_id', 'account'), or None for a
+    line about the whole run: `account` (id, name) when the caller is not that test's own
+    thread (a recording taking the connection), else whatever _logging_as() set on this one.
 
     Lock-free by design (deque.append and next() on an itertools.count are both
     atomic) - callers invoke it both with and without _lock held, and _lock is not
@@ -192,11 +267,14 @@ def _append_log(level: str, message: str):
     evicts from the front once maxlen is hit, so a positional diff would silently skip or
     duplicate lines, and a per-run reset would let a client re-append a previous run's
     entries."""
+    who = account or getattr(_log_account, 'who', None) or (None, None)
     _state.log_entries.append({
         'ts': datetime.utcnow().isoformat(),
         'level': level,
         'msg': message,
         'seq': next(_log_seq),
+        'account_id': who[0],
+        'account': who[1] or None,
     })
 
 
@@ -220,8 +298,8 @@ def _advance_eta():
     across samples, so driving it from get_status() would make the estimate depend on how
     many browser tabs happen to be open. get_status() reads _state.eta_seconds instead.
 
-    Progress is counted in fractional channels - completed, plus how far into the current
-    one we are - because whole channels alone step once every half-minute or so, and a
+    Progress is counted in fractional channels - completed, plus how far into each test in
+    flight we are - because whole channels alone step once every half-minute or so, and a
     step function is what makes an estimate lurch. The in-flight fraction is capped just
     under a whole channel so a channel that overruns flattens progress and pushes the
     estimate UP, rather than letting it sit still and read as a stopped clock."""
@@ -240,9 +318,10 @@ def _advance_eta():
 
         wall = (datetime.utcnow() - s.run_started_at).total_seconds()
         fraction = 0.0
-        if s.current_phase == 'testing' and s.current_test_started_at and nominal > 0:
-            in_flight = (datetime.utcnow() - s.current_test_started_at).total_seconds()
-            fraction = min(0.99, max(0.0, in_flight / nominal))
+        if nominal > 0:
+            now = datetime.utcnow()
+            fraction = sum(min(0.99, max(0.0, (now - t.started_at).total_seconds() / nominal))
+                           for t in s.tests.values() if t.started_at)
         progress = min(float(s.total_channels), s.completed_channels + fraction)
 
         eta = smoother.update(wall, progress)
@@ -261,23 +340,13 @@ def _advance_eta():
 def get_status() -> dict:
     with _lock:
         s = _state
-        screenshot_url = None
-        if s.current_test_screenshot_path:
-            filename = os.path.basename(s.current_test_screenshot_path)
-            screenshot_url = f'/channel-tests/screenshots/{filename}'
         return {
             'is_running': s.is_running,
             'stop_requested': s.stop_requested,
-            'current_channel_id': s.current_channel_id,
-            'current_channel_name': s.current_channel_name,
-            'current_channel_url': mask_creds(s.current_channel_url),
+            # Every test in flight, one per account, in the order they started
+            # (ActiveTest.status()). Empty between tests and while the run rests.
+            'tests': [t.status() for t in s.tests.values()],
             'current_phase': s.current_phase,
-            'current_test_started_at': iso_or_none(s.current_test_started_at),
-            'current_test_drop_count': s.current_test_drop_count,
-            'current_test_screenshot_url': screenshot_url,
-            'current_live_bytes': s.current_live_bytes,
-            'current_connect_attempt': s.current_connect_attempt,
-            'max_connect_attempts': s.max_connect_attempts,
             'wait_started_at': iso_or_none(s.wait_started_at),
             'wait_duration_seconds': s.wait_duration_seconds,
             'last_channel_name': s.last_channel_name,
@@ -293,9 +362,22 @@ def get_status() -> dict:
             'run_kind': s.run_kind,
             'pre_check_recording_id': s.pre_check_recording_id,
             'stream_check_account_id': s.stream_check_account_id,
+            'one_off_channel_id': s.one_off_channel_id,
             'game_check_event_id': s.game_check_event_id,
             'logs': list(s.log_entries),
         }
+
+
+def first_test(status: dict) -> Optional[dict]:
+    """The first test in flight in a get_status() answer, or None: what a page that shows one
+    test shows."""
+    tests = status.get('tests') or []
+    return tests[0] if tests else None
+
+
+def testing_channel_ids(status: dict) -> set:
+    """The channel ids under test right now in a get_status() answer."""
+    return {t['channel_id'] for t in status.get('tests') or [] if t['channel_id'] is not None}
 
 
 def is_running() -> bool:
@@ -318,7 +400,7 @@ def health_check_signature() -> dict:
       completed_channels          a channel finishing mid-run; it moves after that
                                   channel's test row is written, so a render made after it
                                   holds the result
-      current_channel_id          the next channel starting, before its row exists
+      the channels under test     a test starting, before its row exists
       max(ChannelTest.id)         a test row being created
       RUNNING job ids             a check's own status, written just after the tester
                                   starts and just before it stops - without it a render in
@@ -336,7 +418,8 @@ def health_check_signature() -> dict:
         s = _state
         busy = s.is_running
         run = (s.run_started_at.isoformat() if s.run_started_at else '',
-               int(s.is_running), s.completed_channels, s.current_channel_id or '')
+               int(s.is_running), s.completed_channels,
+               ','.join(str(t.channel_id) for t in s.tests.values()))
     latest_test = db.session.query(func.max(ChannelTest.id)).scalar() or 0
     running_jobs = [job_id for (job_id,) in db.session.query(OnDemandTestJob.id)
                     .filter(OnDemandTestJob.status == OD_JOB_STATUS_RUNNING)
@@ -370,25 +453,30 @@ def request_stop_if(matches) -> bool:
 
 
 def kill_active_test_for_account(app, account_id: int) -> bool:
-    """Preempt the currently-running test IF it belongs to account_id. Called by
-    recorder.py when a recording needs the connection slot the test holds -
+    """Preempt the test running on account_id, if there is one, and no other account's.
+    Called by recorder.py when a recording needs the connection slot the test holds -
     recordings always win over tests. Returns True if the test was preempted.
 
-    The flag is set on an account match even when no ffmpeg process is registered
-    yet: the test's account is registered at slot-acquire time, so a match with
-    proc=None means the tester is inside the acquire→Popen window (or a
-    connect-retry sleep). Returning False there would let it launch ffmpeg after
-    its slot was already stripped - two provider connections on a one-slot
-    account. The tester re-reads this flag at every connect-loop boundary and
-    aborts itself; see _run_channel_test_inner. Do not restore the old
-    `active_test_proc is None` early return."""
+    The flag is set on that account's record even when no ffmpeg process is registered
+    yet: the record is registered at slot-acquire time, so a match with proc=None means
+    the test is inside the acquire→Popen window (or a connect-retry sleep). Returning
+    False there would let it launch ffmpeg after its slot was already stripped - two
+    provider connections on a one-slot account. The test re-reads its flag at every
+    connect-loop boundary and aborts itself; see _run_channel_test_inner. Do not add a
+    `proc is None` early return.
+
+    A record past `preemptible` is in its finalize tail: its ffmpeg is dead and it has
+    already read its flag, so it is not matched (ActiveTest)."""
     with _lock:
-        if _state.active_test_account_id != account_id:
+        test = _state.tests.get(account_id)
+        if test is None or not test.preemptible:
             return False
-        proc = _state.active_test_proc
-        _state.preempted_by_recording = True
+        proc = test.proc
+        test.preempted = True
+        who = (test.account_id, test.account_name)
     log.warning('Channel test on account %d preempted by a starting recording', account_id)
-    _append_log('WARN', 'Test interrupted - a recording is starting and needs this connection slot')
+    _append_log('WARN', 'Test interrupted - a recording is starting and needs this connection slot',
+                account=who)
     if proc is not None:
         terminate_or_kill(proc)
     return True
@@ -474,19 +562,6 @@ def _pick_for_stream(app, target_ids, never):
         return pick(target_ids, load_config(), never)
 
 
-def _show_testing(choice):
-    """Point the live status at the row about to be tested. The caller holds _lock."""
-    _state.current_phase = 'testing'
-    _state.current_channel_id = choice.channel_id
-    _state.current_channel_name = choice.name
-    _state.current_channel_url = choice.stream_url
-    _state.current_test_started_at = None
-    _state.current_test_drop_count = 0
-    _state.current_test_screenshot_path = None
-    _state.current_live_bytes = 0
-    _state.current_connect_attempt = 0
-
-
 def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
     """The one more test a stream gets, on another account's copy, when its test failed for
     a reason that is the account's or not yet anyone's (stream_tests.needs_second,
@@ -526,7 +601,6 @@ def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
         if _state.stop_requested:
             return
         _state.current_phase = 'waiting'
-        _state.current_channel_id = None
         _state.next_channel_name = choice.name
         _state.next_channel_id = choice.channel_id
         _state.wait_started_at = datetime.utcnow()
@@ -539,9 +613,11 @@ def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
         _state.wait_duration_seconds = None
         if _state.stop_requested:
             return
-        _show_testing(choice)
-    _append_log('INFO', f'URL: {mask_creds(choice.stream_url)}')
-    second_id = run_channel_test(app, choice.channel_id, job_id=job_id, defer_group_format=True)
+        _state.current_phase = 'testing'
+    with _logging_as(choice.account_id, choice.account_name):
+        _append_log('INFO', f'URL: {mask_creds(choice.stream_url)}')
+        second_id = run_channel_test(app, choice.channel_id, job_id=job_id,
+                                     defer_group_format=True)
     if second_id is None:
         _append_log('INFO', 'That test did not run, so nothing was learned. The first failure '
                             'stays on its own copy.')
@@ -614,22 +690,24 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
                                 f'list - not tested')
         else:
             with _lock:
-                _show_testing(ch)
+                _state.current_phase = 'testing'
 
             log.info('Testing channel %d/%d: %s (id=%d)', i + 1, n, ch.name, ch.channel_id)
-            _append_log('INFO', f'[{i + 1}/{n}] Testing: {ch.name}')
-            if ch.why:
-                _append_log('INFO', ch.why)
-            if len(targets) > 1:
-                others = len(targets) - 1
-                _append_log('INFO', f'Same stream as {others} other listed '
-                                    f'{plural(others, "channel")}: tested once, on '
-                                    f'account "{ch.account_name}"')
-            _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
+            with _logging_as(ch.account_id, ch.account_name):
+                _append_log('INFO', f'[{i + 1}/{n}] Testing: {ch.name}')
+                if ch.why:
+                    _append_log('INFO', ch.why)
+                if len(targets) > 1:
+                    others = len(targets) - 1
+                    _append_log('INFO', f'Same stream as {others} other listed '
+                                        f'{plural(others, "channel")}: tested once, on '
+                                        f'account "{ch.account_name}"')
+                _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
 
-            # defer_group_format: a run settles its groups' formats once at the end, over a
-            # complete test map - see _settle_group_formats (dev/changelog/934).
-            test_id = run_channel_test(app, ch.channel_id, job_id=job_id, defer_group_format=True)
+                # defer_group_format: a run settles its groups' formats once at the end, over
+                # a complete test map - see _settle_group_formats (dev/changelog/934).
+                test_id = run_channel_test(app, ch.channel_id, job_id=job_id,
+                                           defer_group_format=True)
 
         if test_id is not None:
             _second_test(app, test_id, target_ids, wait_sec, job_id, never)
@@ -653,16 +731,10 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
             next_ch = streams[i + 1][0]
             with _lock:
                 _state.current_phase = 'waiting'
-                _state.current_channel_id = None
                 _state.last_channel_name = ch.name if ch is not None else targets[0].name
                 _state.last_channel_id = ch.channel_id if ch is not None else targets[0].id
                 _state.next_channel_name = next_ch.name
                 _state.next_channel_id = next_ch.id
-                _state.current_channel_name = ''
-                _state.current_channel_url = ''
-                _state.current_test_screenshot_path = None
-                _state.current_test_drop_count = 0
-                _state.current_live_bytes = 0
                 _state.wait_started_at = datetime.utcnow()
                 _state.wait_duration_seconds = float(wait_sec)
             _append_log('INFO', f'Waiting {wait_sec}s before next channel…')
@@ -2146,16 +2218,14 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
             if yield_to is not None and p.checked() and yield_to():
                 p.stop = gc.STOP_YIELD
                 break
-            # The channel under test, as every other run kind sets it: the game's channel list and
-            # the health checks' widget name it from here (dev/docs/BUGS.md 2026-11-28 10:11 PM).
+            # The channel under test is named by the test's own record (RunState.tests), as in
+            # every other run kind: the game's channel list and the health checks' widget read
+            # it from there (dev/docs/BUGS.md 2026-11-28 10:11 PM).
             with _lock:
                 _state.current_phase = 'testing'
-                _state.current_channel_id = cand.channel_id
-                _state.current_channel_name = cand.name
-            _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
-            test_id = run_channel_test(app, cand.channel_id, settings=settings)
-            with _lock:
-                _state.current_channel_id = None
+            with _logging_as(cand.account_id, cand.account_name):
+                _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
+                test_id = run_channel_test(app, cand.channel_id, settings=settings)
             if test_id is None:
                 why = _refusal_words(app, cand)
                 # A channel deleted mid-pass says nothing about its account, whose other
@@ -2522,6 +2592,7 @@ def run_single_channel_test(app, channel_id: int, settings: Optional[dict] = Non
             return None
         _reset_run_state(run_kind='one_off', label='one-off test')
         _state.total_channels = 1
+        _state.one_off_channel_id = channel_id
 
     # Everything below is guarded, not just the test: the run is already registered above,
     # so a raise anywhere past that point - a contended-SQLite OperationalError on the
@@ -2534,16 +2605,11 @@ def run_single_channel_test(app, channel_id: int, settings: Optional[dict] = Non
             from .database import Channel
             ch = db.session.get(Channel, channel_id)
             name = ch.name if ch is not None else ''
-            url = ch.stream_url if ch is not None else ''
+            who = _account_of(ch)
 
-        with _lock:
-            _state.current_phase = 'testing'
-            _state.current_channel_id = channel_id
-            _state.current_channel_name = name
-            _state.current_channel_url = url
-
-        _append_log('INFO', f'One-off test: {name}')
-        return run_channel_test(app, channel_id, settings=settings)
+        with _logging_as(*who):
+            _append_log('INFO', f'One-off test: {name}')
+            return run_channel_test(app, channel_id, settings=settings)
     except Exception:
         # Logged, then re-raised - never swallowed. This runs on a bare daemon thread with
         # no excepthook, so an unlogged raise reaches stderr and nothing else, while the
@@ -2600,30 +2666,23 @@ def run_channel_sample(app, account_id: int, channel_ids: List[int], settings: d
                 from .database import Channel
                 ch = db.session.get(Channel, channel_id)
                 name = ch.name if ch is not None else ''
-                url = ch.stream_url if ch is not None else ''
+                who = _account_of(ch)
             with _lock:
                 _state.current_phase = 'testing'
-                _state.current_channel_id = channel_id
-                _state.current_channel_name = name
-                _state.current_channel_url = url
-                _state.current_test_started_at = None
-                _state.current_live_bytes = 0
-                _state.current_connect_attempt = 0
-            _append_log('INFO', f'[{i + 1}/{len(channel_ids)}] Testing: {name}')
-
-            test_id = run_channel_test(app, channel_id, defer_group_format=True,
-                                       settings=settings)
+            with _logging_as(*who):
+                _append_log('INFO', f'[{i + 1}/{len(channel_ids)}] Testing: {name}')
+                ran = run_channel_test_signals(app, channel_id, defer_group_format=True,
+                                               settings=settings)
             with _lock:
-                signals = _state.last_signals
                 _state.completed_channels = i + 1
-            results.append({'channel_id': channel_id, 'test_id': test_id, 'signals': signals})
+            results.append({'channel_id': channel_id, 'test_id': ran.test_id,
+                            'signals': ran.signals})
 
             if stop_after is not None and stop_after(results[-1]):
                 break
             if i < len(channel_ids) - 1 and not _is_stop_requested():
                 with _lock:
                     _state.current_phase = 'waiting'
-                    _state.current_channel_id = None
                     _state.wait_started_at = datetime.utcnow()
                     _state.wait_duration_seconds = float(wait_seconds)
                 _interruptible_sleep(wait_seconds)
@@ -2654,8 +2713,8 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
 
     Returns the created ChannelTest.id, or None if the test never ran (channel
     not found, or the account was at its connection limit) - run_pre_check needs
-    to distinguish "ran" from "skipped at the slot"; _run_channel_loop ignores
-    the return value entirely.
+    to distinguish "ran" from "skipped at the slot". run_channel_test_signals() is
+    the same test for a caller that also wants what it saw (TestSignals).
 
     `defer_group_format` leaves this test's groups to the caller's own end-of-run settle
     pass rather than reconciling them here - see _settle_group_formats. A separate
@@ -2667,9 +2726,18 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
     like resolve_health_check_settings()' answer) - an account's stream check runs short
     tests that are not any job's (app/stream_check.py).
     """
-    from . import connection_limits as connlim
-    with _lock:
-        _state.last_signals = TestSignals()
+    return run_channel_test_signals(app, channel_id, job_id=job_id,
+                                    defer_group_format=defer_group_format,
+                                    settings=settings).test_id
+
+
+def run_channel_test_signals(app, channel_id: int, job_id: Optional[int] = None,
+                             defer_group_format: bool = False,
+                             settings: Optional[dict] = None) -> TestRun:
+    """run_channel_test(), handing back the test's raw signals beside its id (TestRun). The
+    signals are this test's own, carried on its record and never through shared state, so a
+    caller that has to tell a refused login from a dead channel (app/stream_check.py) reads
+    the test it asked for and no other. The parameters are run_channel_test()'s."""
     with app.app_context():
         from . import db
         from .database import Channel
@@ -2677,58 +2745,92 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
         if ch is None:
             log.error('run_channel_test: channel %d not found', channel_id)
             _append_log('ERROR', f'Channel {channel_id} not found in database')
-            return None
-        account_id = ch.account_id
+            return TestRun(None, TestSignals())
+        account_id, account_name = _account_of(ch)
+        carried = ch.stream_carried is not False
+        test = ActiveTest(account_id=account_id, account_name=account_name,
+                          channel_id=channel_id, channel_name=ch.name,
+                          channel_url=ch.stream_url)
 
-        if ch.stream_carried is False:
+    with _logging_as(account_id, test.account_name):
+        if not carried:
             # Nothing opens a channel none of the subscriptions lists
             # (DESIGN-provider-lineups.md 4.2). Not a health observation: nothing was read.
             from .provider_channels import NOT_CARRIED_WORDS
             log.info('Channel %d: skipping test - %s', channel_id, NOT_CARRIED_WORDS)
             _append_log('INFO', f'Skipped test - {NOT_CARRIED_WORDS}, so there is nothing '
                                 f'to open')
-            return None
+            return TestRun(None, test.signals)
+        return TestRun(_run_on_account(app, channel_id, test, job_id, defer_group_format,
+                                       settings), test.signals)
 
-        if not connlim.try_acquire(account_id, 'test', channel_id):
-            # A block is not a limit being hit and must not read as one: the user asked for
-            # the account to be left alone, and this skip is that request being honored.
-            from .account_blocks import blocked_reason
-            from .account_links import unusable_reason
-            name = ch.account.name if ch.account else f'#{account_id}'
-            # Every host or login turned off is the user's switch too (dev/changelog/1670).
-            blocked = unusable_reason(account_id, name) or blocked_reason(account_id, name)
-            if blocked:
-                log.info('Channel %d: skipping test - %s', channel_id, blocked)
-                _append_log('INFO', f'Skipped test - {blocked}')
-                return None
-            log.info('Channel %d: skipping test - account %d at its connection limit', channel_id, account_id)
-            _append_log('WARN', 'Skipped test - account at its connection limit (in use by a recording)')
-            return None
 
-    # Register the account the instant the slot is held, not later alongside the
-    # ffmpeg proc: kill_active_test_for_account() matches on this field, so any gap
-    # between acquire and registration is a window where a preempting recording
-    # strips the slot silently and the test launches ffmpeg without one.
+def _run_on_account(app, channel_id: int, test: ActiveTest, job_id: Optional[int],
+                    defer_group_format: bool, settings: Optional[dict]) -> Optional[int]:
+    """Take the account's connection for `test`, run it and give the connection back.
+    run_channel_test_signals()'s body, with this thread's log lines already naming the
+    account. None when the account had no connection for it."""
+    from . import connection_limits as connlim
+    account_id = test.account_id
+    held = False
+    # Register the test's record BEFORE asking for the slot, not after and not later
+    # alongside the ffmpeg proc: kill_active_test_for_account() finds the test by it, so
+    # any gap between the acquire and the registration is a window where a preempting
+    # recording strips the slot silently and the test launches ffmpeg without one. A
+    # record with no slot yet is harmless: a kill is only ever sent for a slot that was
+    # held, and a refusal takes the record back off in the `finally` below.
     with _lock:
-        _state.active_test_account_id = account_id
-
+        _state.tests[account_id] = test
     try:
-        return _run_channel_test_inner(app, channel_id, job_id=job_id,
+        with app.app_context():
+            held = connlim.try_acquire(account_id, 'test', channel_id)
+            if not held:
+                # A block is not a limit being hit and must not read as one: the user asked
+                # for the account to be left alone, and this skip is that request being
+                # honored.
+                from .account_blocks import blocked_reason
+                from .account_links import unusable_reason
+                name = test.account_name
+                # Every host or login turned off is the user's switch too
+                # (dev/changelog/1670).
+                blocked = unusable_reason(account_id, name) or blocked_reason(account_id, name)
+                if blocked:
+                    log.info('Channel %d: skipping test - %s', channel_id, blocked)
+                    _append_log('INFO', f'Skipped test - {blocked}')
+                    return None
+                log.info('Channel %d: skipping test - account %d at its connection limit',
+                         channel_id, account_id)
+                _append_log('WARN', 'Skipped test - account at its connection limit (in use '
+                                    'by a recording)')
+                return None
+        return _run_channel_test_inner(app, channel_id, test, job_id=job_id,
                                        defer_group_format=defer_group_format,
                                        settings_override=settings)
     finally:
-        with app.app_context():
-            connlim.release(account_id, 'test', channel_id)
-        with _lock:
-            _state.active_test_proc = None
-            _state.active_test_account_id = None
+        # The connection and the record go on every path: a test that finished, one a
+        # recording preempted, one that raised, one that was refused its slot. Only this
+        # test's own record: a thread left over from an earlier run must not take another
+        # run's test off the list.
+        try:
+            if held:
+                with app.app_context():
+                    connlim.release(account_id, 'test', channel_id)
+        finally:
+            with _lock:
+                test.proc = None
+                test.preemptible = False
+                if _state.tests.get(account_id) is test:
+                    del _state.tests[account_id]
 
 
-def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
+def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
+                            job_id: Optional[int] = None,
                             defer_group_format: bool = False,
                             settings_override: Optional[dict] = None):
     """Run a quality test for a single channel and persist results to ChannelTest.
 
+    `test` is this test's record, already registered by the caller: everything this
+    function knows about the test in flight is written there, never on the run.
     `defer_group_format` and `settings_override`: see run_channel_test."""
     with app.app_context():
         from . import db
@@ -2752,10 +2854,10 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
         stream_url, _login_id, test_host_login_id, carrier = render_held_login(
             stream_url, ch.account_id, 'test', channel_id)
         with _lock:
-            # Overrides the raw value _run_channel_loop set before this test started -
-            # this is the URL actually handed to ffmpeg below, so the live status/log
-            # must reflect any normalization-mode change too, not just the stored spelling.
-            _state.current_channel_url = stream_url
+            # Overrides the stored spelling the record was made with - this is the URL
+            # actually handed to ffmpeg below, so the live status/log must reflect any
+            # normalization-mode change too.
+            test.channel_url = stream_url
         ct_cfg = cfg.get('channel_testing', {})
         job = db.session.get(OnDemandTestJob, job_id) if job_id else None
         settings = (settings_override if settings_override is not None
@@ -2778,9 +2880,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
         test_started = datetime.utcnow()
 
         with _lock:
-            _state.current_test_started_at = test_started
-            _state.current_test_drop_count = 0
-            _state.current_test_screenshot_path = None
+            test.started_at = test_started
 
         from .db_utils import retry_on_locked
 
@@ -2789,7 +2889,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
 
         @retry_on_locked()
         def _create_test_row_and_commit():
-            test = ChannelTest(
+            row = ChannelTest(
                 channel_id=channel_id,
                 job_id=job_id,
                 run_kind=run_kind,
@@ -2799,9 +2899,9 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 # Who carries the test's stream (DESIGN-provider-lineups.md 6.1).
                 **carrier.columns(),
             )
-            db.session.add(test)
+            db.session.add(row)
             db.session.commit()
-            return test.id
+            return row.id
 
         test_id = _create_test_row_and_commit()
 
@@ -2856,7 +2956,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
 
         max_attempts = connect_retries + 1
         with _lock:
-            _state.max_connect_attempts = max_attempts
+            test.max_connect_attempts = max_attempts
 
         try:
             launch_mono = None
@@ -2865,12 +2965,12 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
             for attempt in range(max_attempts):
                 if _is_stop_requested():
                     break
-                if _is_preempted():
+                if _is_preempted(test):
                     break
 
                 connect_attempts_used = attempt + 1
                 with _lock:
-                    _state.current_connect_attempt = connect_attempts_used
+                    test.connect_attempt = connect_attempts_used
 
                 if max_attempts > 1:
                     _append_log('INFO', f'Connection attempt {connect_attempts_used}/{max_attempts}')
@@ -2899,14 +2999,13 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     )
                     stderr_thread.start()
                     with _lock:
-                        _state.active_test_proc = proc
-                        _state.active_test_account_id = ch.account_id
+                        test.proc = proc
                         # Re-read the flag in the SAME locked block that registers the
                         # proc. This is what makes the race airtight: a preempting
                         # recording either sees the registered proc and kills it, or set
                         # the flag before registration and we kill our own proc one
                         # instruction later. Never split this read into its own lock.
-                        preempted_after_register = _state.preempted_by_recording
+                        preempted_after_register = test.preempted
                 except Exception as exc:
                     error_detail = f'Failed to launch ffmpeg: {mask_creds_in_text(str(exc))}'
                     log.error('Channel %d: %s', channel_id, error_detail)
@@ -2918,7 +3017,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     terminate_or_kill(proc)
                     proc = None
                     with _lock:
-                        _state.active_test_proc = None
+                        test.proc = None
                     break
 
                 launch_mono = time.monotonic()
@@ -2942,7 +3041,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 stderr_thread.join(timeout=2.0)
                 stderr_snippet = _extract_stderr_error(list(stderr_buf))
                 with _lock:
-                    _state.last_signals = TestSignals(
+                    test.signals = TestSignals(
                         stderr='\n'.join(stderr_buf), hung=exit_code_before_kill is None)
 
                 # ffmpeg exited because the stream host did not resolve: the one failure
@@ -2968,14 +3067,14 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
 
                 proc = None
                 with _lock:
-                    _state.active_test_proc = None
+                    test.proc = None
 
                 if attempt < max_attempts - 1:
                     _append_log('WARN', f'Attempt {connect_attempts_used}/{max_attempts}: {fail_class} - waiting {retry_delay}s before retry')
                     _interruptible_sleep(retry_delay)
                     # proc is None across the sleep, so a preemption landing here is
                     # exactly the G2 window - re-check before looping into another Popen.
-                    if _is_preempted():
+                    if _is_preempted(test):
                         break
                 else:
                     error_detail = f'No data received after {connect_attempts_used} connection {plural(connect_attempts_used, "attempt")}: {fail_class}'
@@ -2995,6 +3094,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     stall_threshold=stall_threshold,
                     proc=proc,
                     stop_check=_is_stop_requested,
+                    test=test,
                 )
 
             if os.path.exists(tmp_path):
@@ -3010,7 +3110,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                     terminate_or_kill(proc, hard=True)
                 proc = None
                 with _lock:
-                    _state.active_test_proc = None
+                    test.proc = None
 
             if stderr_thread is not None:
                 stderr_thread.join(timeout=2.0)
@@ -3132,7 +3232,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 source_duration = _probe_source_container_duration(stream_url, _append_log)
                 if source_duration is not None:
                     with _lock:
-                        _state.last_signals.placeholder = True
+                        test.signals.placeholder = True
                     connected = False
                     status = TEST_STATUS_FAILED
                     placeholder_msg = (
@@ -3190,7 +3290,7 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 if shot_ok:
                     screenshot_path = shot_path
                     with _lock:
-                        _state.current_test_screenshot_path = shot_path
+                        test.screenshot_path = shot_path
                     if color_warn:
                         note = ' - recaptured from later in the clip, still blank' if recaptured else ''
                         full_warn = color_warn + note
@@ -3209,18 +3309,18 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
                 _append_log('WARN', NO_PICTURE_DETAIL)
 
             with _lock:
-                was_preempted, _state.preempted_by_recording = _state.preempted_by_recording, False
-                # Deregister the account in the SAME locked block that consumes the flag.
+                was_preempted = test.preempted
+                # Stop being preemptible in the SAME locked block that reads the flag.
                 # This test can no longer act on a preemption, so from here on
                 # kill_active_test_for_account() must not match it: a preempt landing in
                 # the finalize tail below (health scoring, group recheck, screenshot
-                # cleanup - seconds of DB work) would otherwise set a flag with no
-                # consumer left, and the NEXT channel would abort at its connect loop and
-                # be recorded CANCELLED for a recording that started before it existed.
+                # cleanup - seconds of DB work) would report a test stopped that had
+                # already finished with its own verdict. The record stays listed until
+                # run_channel_test's `finally`, so the pages keep showing the channel.
                 # Safe because the capture ffmpeg is already dead and deregistered above,
                 # and connection_limits.preempt_tests_for_slot() strips the slot from
                 # _holders whatever this helper answers, so the recording still gets it.
-                _state.active_test_account_id = None
+                test.preemptible = False
             # An aborted test says nothing about the channel, so it must never reach
             # 'FAILED' - score_test_quality applies the fail floor to every FAILED test
             # and would tank the health score of a perfectly good channel. Both aborts
@@ -3278,13 +3378,11 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
             # buffer and ChannelTest.error_detail are not log handlers), so exc must be
             # masked explicitly here too.
             error_detail = mask_creds_in_text(str(exc))
-            # Consume the flag here too: an exception raised before the normal consumer
-            # block would otherwise leave it set for the NEXT channel to pick up, marking
-            # an unrelated test CANCELLED. An abort that surfaced as an exception is still
-            # an abort, so it must not take the fail floor either.
+            # Read the flag here too: an abort that surfaced as an exception is still an
+            # abort, so it must not take the fail floor either.
             with _lock:
-                was_preempted, _state.preempted_by_recording = _state.preempted_by_recording, False
-                _state.active_test_account_id = None  # same reason as the normal path above
+                was_preempted = test.preempted
+                test.preemptible = False  # same reason as the normal path above
             status = TEST_STATUS_CANCELLED if (was_preempted or _is_stop_requested()) else TEST_STATUS_FAILED
             _append_log('ERROR', f'Unexpected error: {error_detail}')
 
@@ -3320,9 +3418,9 @@ def _run_channel_test_inner(app, channel_id: int, job_id: Optional[int] = None,
 
         from .health_score import apply_test_health_observation, assess_scheduled_recording_impact
         # This test's own raw signals, from which its outcome and so whose fact it is are read
-        # (app/stream_outcome.py): reset at the test's start, so never an earlier test's.
+        # (app/stream_outcome.py): carried on its own record, so never another test's.
         with _lock:
-            signals = _state.last_signals
+            signals = test.signals
         apply_test_health_observation(app, test_id, signals=signals)
         assess_scheduled_recording_impact(app, test_id)
 
@@ -3436,13 +3534,12 @@ def _is_stop_requested() -> bool:
         return _state.stop_requested
 
 
-def _is_preempted() -> bool:
-    """Peek at the preemption flag without consuming it. The single consumer is
-    the end-of-test block in _run_channel_test_inner, which flips it back to False
-    while turning it into the channel's failure result - this must not clear it or
-    that result is lost and the channel reports a bare connection failure."""
+def _is_preempted(test: ActiveTest) -> bool:
+    """Whether a recording has taken this test's connection (ActiveTest.preempted). The
+    end-of-test block in _run_channel_test_inner reads the same flag to turn it into the
+    test's CANCELLED result."""
     with _lock:
-        return _state.preempted_by_recording
+        return test.preempted
 
 
 def _probe_source_container_duration(url: str, append_log, timeout: int = 20):
@@ -3521,8 +3618,10 @@ def _extract_stderr_error(lines: list) -> str:
 
 
 def _poll_for_stalls(filepath: str, duration: float, stall_threshold: float,
-                     proc, stop_check) -> int:
-    """Poll file size growth; return count of stall events detected.
+                     proc, stop_check, test: Optional[ActiveTest] = None) -> int:
+    """Poll file size growth; return count of stall events detected. `test` is the test's
+    record, whose live byte and drop counts the pages show; None for a caller with no test
+    in flight to show.
 
     A stall is when the file hasn't grown for >= stall_threshold seconds.
     We count it and reset (no restart - this is a bounded test).
@@ -3549,13 +3648,15 @@ def _poll_for_stalls(filepath: str, duration: float, stall_threshold: float,
         except OSError:
             current_size = 0
 
-        with _lock:
-            _state.current_live_bytes = current_size
+        if test is not None:
+            with _lock:
+                test.live_bytes = current_size
 
         if monitor.update(current_size) >= stall_threshold:
             drop_count += 1
-            with _lock:
-                _state.current_test_drop_count = drop_count
+            if test is not None:
+                with _lock:
+                    test.drop_count = drop_count
             _append_log('WARN', f'Stall #{drop_count} detected - stream paused at {monitor.last_size:,} bytes')
             log.debug('Channel test stall #%d detected at %d bytes', drop_count, monitor.last_size)
             monitor.reset()

@@ -276,19 +276,19 @@ def stop_channel_tester_run(timeout=None):
         state = channel_tester._state
         if not (state.is_running and state.run_started_at is not None):
             return None
-        proc = state.active_test_proc
+        procs = [t.proc for t in state.tests.values() if t.proc is not None]
         # Snapshotted before the stop: RunState.clear() blanks the channel and phase, so
         # reading them afterwards describes every leak as an idle run on no channel.
         found = (f'a channel-test run (kind={state.run_kind!r}, '
                  f'job_id={state.current_job_id}, phase={state.current_phase!r}, '
-                 f'channel={state.current_channel_name!r}, '
+                 f'testing={[t.channel_name for t in state.tests.values()]!r}, '
                  f'{state.completed_channels}/{state.total_channels} done)')
 
     channel_tester.request_stop()
     # The loop only re-checks stop_requested between connection attempts, so a run parked
     # in ffmpeg's own wait would sit out the whole timeout. Killing the child is what makes
     # the stop prompt rather than eventual.
-    if proc is not None:
+    for proc in procs:
         try:
             terminate_or_kill(proc, hard=True)
         except OSError:

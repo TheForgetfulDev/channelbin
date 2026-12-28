@@ -324,7 +324,7 @@ class LoadThreadTests(_Case):
 
         held = []
 
-        def fake_inner(app, channel_id, **_kw):
+        def fake_inner(app, channel_id, *_a, **_kw):
             with app.app_context():
                 held.append((channel_id, connection_limits.at_limit(acc_id)))
             return 7

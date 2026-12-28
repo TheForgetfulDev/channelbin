@@ -131,7 +131,9 @@ class DeferralIsHonoredTests(_Case):
                 mock.patch.object(channel_tester, '_drain_stderr', lambda *a, **kw: None), \
                 mock.patch.object(channel_tester, 'wait_for_file_data', lambda *a, **kw: False), \
                 mock.patch.object(channel_tester, '_interruptible_sleep', lambda _d: None):
-            channel_tester._run_channel_test_inner(self.t.app, ch.id, defer_group_format=defer)
+            channel_tester._run_channel_test_inner(
+                self.t.app, ch.id, channel_tester.ActiveTest(account_id=ch.account_id),
+                defer_group_format=defer)
         return spy
 
     def tearDown(self):

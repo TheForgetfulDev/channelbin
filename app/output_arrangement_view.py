@@ -740,7 +740,7 @@ def check_view(job, cfg: dict, ctx: dict) -> dict:
     asked to do now. None when it has no check, which the card says. A fixed number of
     queries."""
     from . import check_line, check_owner
-    from .channel_tester import get_status, health_check_profile_payload, no_profile_label
+    from .channel_tester import first_test, get_status, health_check_profile_payload, no_profile_label
     from .check_window import format_window_label
     from .database import HealthCheckProfile
     from .routes.channel_groups import _action_bar_state, _schedule_ctx
@@ -764,7 +764,8 @@ def check_view(job, cfg: dict, ctx: dict) -> dict:
         'last_run': format_local(job.completed_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
         'last_full': format_local(job.last_full_run_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
         'progress': ({'done': live.get('completed_channels', 0), 'total': live.get('total_channels', 0),
-                      'channel': live.get('current_channel_name') or ''} if live else None),
+                      'channel': (first_test(live) or {}).get('channel_name') or ''}
+                     if live else None),
         # A run of it waiting for the tester (app/check_line.py), beside `state`, never one of them.
         'waiting': check_line.page_view(check_line.for_job(job.id)),
     }

@@ -54,7 +54,7 @@ class ChannelDetailInProgressStatusTests(unittest.TestCase):
         db.session.commit()
 
         with patch('app.routes.channels.get_status',
-                    return_value={'is_running': False, 'current_channel_id': None}):
+                    return_value={'is_running': False, 'tests': []}):
             resp = self.t.client.get(f'/channels/{self.ch.id}')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)
@@ -106,7 +106,7 @@ class GroupDetailTimelineInProgressStatusTests(unittest.TestCase):
         db.session.commit()
 
         with patch('app.channel_tester.get_status',
-                    return_value={'is_running': False, 'current_channel_id': None}):
+                    return_value={'is_running': False, 'tests': []}):
             resp = self.t.client.get(f'/channel-groups/{self.job.group_id}')
         self.assertEqual(resp.status_code, 200)
         body = resp.get_data(as_text=True)

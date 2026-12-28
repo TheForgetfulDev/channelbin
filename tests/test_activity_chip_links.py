@@ -176,7 +176,7 @@ class TesterRunDestinationTests(unittest.TestCase):
         self.assertEqual(self._href(run_kind='pre_check', pre_check_recording_id=7), '/recordings/7')
 
     def test_a_one_off_test_opens_its_channel(self):
-        self.assertEqual(self._href(run_kind='one_off', current_channel_id=12), '/channels/12')
+        self.assertEqual(self._href(run_kind='one_off', one_off_channel_id=12), '/channels/12')
 
     def test_a_check_whose_owner_is_gone_opens_the_jobs_page(self):
         self.assertEqual(self._href(run_kind='job', current_job_id=999), '/jobs')

@@ -110,12 +110,29 @@
     return Math.max(0, Math.min(100, Math.round(r.health_score + (r.manual_health_adjustment || 0))));
   }
 
+  // The tester's tests in flight, one per account (channel_tester.get_status()'s `tests`).
+  // The card shows the first; every one of them marks its row as being tested.
+  const firstTest = (s) => ((s && s.tests) || [])[0] || null;
+  // Built once per status read, not once per row: a list can hold thousands of rows.
+  let testingIdsOf = null;
+  let testingIdSet = new Set();
+  const testingIds = () => {
+    const tests = testerStatus.tests || null;
+    if (tests !== testingIdsOf) {
+      testingIdsOf = tests;
+      testingIdSet = new Set((tests || []).map(t => t.channel_id));
+    }
+    return testingIdSet;
+  };
+  // Changes whenever a test starts or ends: each test's channel and its start time.
+  const testsSig = (s) => (s.tests || []).map(t => `${t.channel_id}@${t.started_at}`).join(',');
+
   // A row under test right now outranks its stored result: showing the previous
   // outcome while it is being re-measured is a lie about the current state. Whatever run
   // is testing it - this check, another one or a game's check - since the row shows the
   // channel's latest result from any of them (dev/changelog/1887).
   function rowStatus(r) {
-    if (testerStatus.is_running && testerStatus.current_channel_id === r.channel_id) return 'TESTING';
+    if (testerStatus.is_running && testingIds().has(r.channel_id)) return 'TESTING';
     return filterStatus(r);
   }
 
@@ -339,7 +356,7 @@
   // Is a check on any copy of the channel right now. A check tests one row of a stream,
   // picked at its turn, and it is not always the row the channel's facts are drawn from.
   const streamTesting = (st) => !!testerStatus.is_running &&
-    st.rows.some(r => r.channel_id === testerStatus.current_channel_id);
+    st.rows.some(r => testingIds().has(r.channel_id));
   // Every account's copy of the stream: the rows this group holds, then its auto backups.
   const linesOf = (st) => st.rows.concat(st.others);
   // An opened row lists them by account name, the group's own rows and its auto backups
@@ -3912,12 +3929,23 @@
     log.style.display = isMine ? '' : 'none';
     if (!isMine) return;
     const s = testerStatus;
+    const t = firstTest(s);
     const waiting = (s.current_phase || 'testing') === 'waiting';
     byId('gd-hero-phase').textContent = waiting ? 'Between channels - waiting' : 'Testing channel';
-    byId('gd-hero-name').textContent = waiting ? (s.next_channel_name ? `Up next: ${s.next_channel_name}` : '') : (s.current_channel_name || '');
-    byId('gd-hero-url').textContent = waiting ? '' : (s.current_channel_url || '');
-    byId('gd-hs-drops').textContent = s.current_test_drop_count ?? 0;
-    byId('gd-hs-data').textContent = fmtBytes(s.current_live_bytes || 0);
+    // A test is listed only while it runs. In the moments between one ending and the run
+    // moving on (its result being settled, the next test taking its connection) the card
+    // keeps the channel it last showed, never a heading with no channel under it.
+    if (waiting) {
+      byId('gd-hero-name').textContent = s.next_channel_name ? `Up next: ${s.next_channel_name}` : '';
+      byId('gd-hero-url').textContent = '';
+      byId('gd-hs-drops').textContent = 0;
+      byId('gd-hs-data').textContent = fmtBytes(0);
+    } else if (t) {
+      byId('gd-hero-name').textContent = t.channel_name || '';
+      byId('gd-hero-url').textContent = t.channel_url || '';
+      byId('gd-hs-drops').textContent = t.drop_count ?? 0;
+      byId('gd-hs-data').textContent = fmtBytes(t.live_bytes || 0);
+    }
     byId('gd-hs-progress').textContent = `${s.completed_channels}/${s.total_channels}`;
     // A magnitude, not a countdown: the server re-estimates about once per channel, so
     // this holds steady between samples while Run elapsed keeps moving. The tilde is what
@@ -3927,10 +3955,10 @@
     byId('gd-hs-elapsed-stat').style.display = waiting ? 'none' : '';
     const wrap = byId('gd-hero-shot-wrap');
     const img = byId('gd-hero-shot');
-    if (!waiting && s.current_test_screenshot_url) {
-      if (img.src !== location.origin + s.current_test_screenshot_url) img.src = s.current_test_screenshot_url;
+    if (!waiting && t && t.screenshot_url) {
+      if (img.src !== location.origin + t.screenshot_url) img.src = t.screenshot_url;
       wrap.style.display = '';
-    } else {
+    } else if (waiting || t) {
       wrap.style.display = 'none';
     }
   }
@@ -4003,12 +4031,12 @@
         // that starts and ends between two polls still moves the next one
         // (dev/changelog/1887).
         const otherSig = (s.is_running && !isMine)
-          ? `${s.run_started_at}|${s.current_channel_id}|${s.current_test_started_at}` : null;
+          ? `${s.run_started_at}|${testsSig(s)}` : null;
         const otherMoved = otherSig !== otherTestSig;
         otherTestSig = otherSig;
         // A game's rows ask for a search each time (the star), so its own run re-reads them only
         // when the run moves on to another channel or finishes one, not on every poll.
-        const mineSig = isMine ? `${s.run_started_at}|${s.current_channel_id}|${s.completed_channels}` : null;
+        const mineSig = isMine ? `${s.run_started_at}|${(s.tests || []).map(x => x.channel_id).join(',')}|${s.completed_channels}` : null;
         const mineMoved = mineSig !== mineTestSig;
         mineTestSig = mineSig;
         if ((isMine && (!isGame || mineMoved)) || justFinished || otherMoved) refreshRows();
@@ -4037,8 +4065,9 @@
   setInterval(() => {
     if (!isMineRun(testerStatus)) return;
     const now = Date.now();
-    if (testerStatus.current_phase === 'testing' && testerStatus.current_test_started_at) {
-      byId('gd-hs-elapsed').textContent = fmtDur((now - new Date(testerStatus.current_test_started_at + 'Z').getTime()) / 1000);
+    const t = firstTest(testerStatus);
+    if (testerStatus.current_phase === 'testing' && t && t.started_at) {
+      byId('gd-hs-elapsed').textContent = fmtDur((now - new Date(t.started_at + 'Z').getTime()) / 1000);
     }
     if (testerStatus.run_started_at) {
       byId('gd-hs-run-elapsed').textContent = fmtDur((now - new Date(testerStatus.run_started_at + 'Z').getTime()) / 1000);

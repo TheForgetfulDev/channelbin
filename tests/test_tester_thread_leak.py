@@ -73,7 +73,7 @@ class _FakeRun:
             ct._state.run_kind = 'job'
             ct._state.total_channels = 50
             ct._state.current_phase = 'testing'
-            ct._state.current_channel_name = 'Leaky Channel'
+            ct._state.tests[1] = ct.ActiveTest(account_id=1, channel_name='Leaky Channel')
         threading.Thread(target=self._loop, name='od-test-job-fake', daemon=True).start()
         return self
 
@@ -91,6 +91,7 @@ class _FakeRun:
                 time.sleep(0.005)
         finally:
             with ct._lock:
+                ct._state.tests.clear()
                 ct._state.clear()
             self.finished.set()
 
