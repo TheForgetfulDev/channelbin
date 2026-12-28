@@ -15,6 +15,7 @@ teams; a throwaway temp SQLite database.
 import json
 import os
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -26,7 +27,7 @@ from tests.support.game_check import GameRig, LeaguePlanRig, OwnPlanRig  # noqa:
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_group, make_recording)
 
-from app import channel_tester, db, game_check  # noqa: E402
+from app import channel_tester, db, game_check, stream_tests  # noqa: E402
 from app import scheduler as sched  # noqa: E402
 from app.database import (PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED,  # noqa: E402
                           RECORDING_MOVED_AFTER_CHECK, REC_STATUS_IN_PROGRESS,
@@ -144,6 +145,42 @@ class WalkTests(GameRig):
         self.assertEqual(self.checked, [lone.id])
         self.assertIn('"Sport 1" (Account 2) passed a check in the last 2 hours',
                       self.events(rid, PRE_CHECK_PASSED)[0].detail)
+
+    def test_a_recent_pass_behind_a_channel_that_just_started_is_counted_first(self):
+        """The third account asks while the recording's own channel is still ahead of the
+        recent pass, and decides once that channel's check has started. The check in flight
+        and the recent pass are the two the plan needs, so it opens nothing."""
+        # No fourth account: its worker would count the recent pass before the third decides.
+        lone, wide = self.supercars(wide_scores=(80, 60))
+        make_channel_test(wide[0], all_null=False, status='COMPLETED',
+                          test_started_at=self.now - timedelta(minutes=30),
+                          test_ended_at=self.now - timedelta(minutes=29))
+        db.session.commit()
+        rid = self.recording(lone)
+        first, third = lone.account_id, wide[1].account_id
+        both_asked, started = threading.Barrier(2), threading.Event()
+        asked = set()
+        real_standing, real_test = stream_tests.standing, self._fake_test
+
+        def standing(names, *a, **kw):
+            out = real_standing(names, *a, **kw)
+            for account_id in names:
+                if account_id in (first, third) and account_id not in asked:
+                    asked.add(account_id)
+                    both_asked.wait(10)
+                    if account_id == third:
+                        self.assertTrue(started.wait(10))
+            return out
+
+        def fake(*a, **kw):
+            started.set()
+            return real_test(*a, **kw)
+
+        with mock.patch.object(stream_tests, 'standing', standing), \
+                mock.patch.object(self, '_fake_test', fake):
+            self.run_check(rid)
+        self.assertEqual(asked, {first, third})
+        self.assertEqual(self.checked, [lone.id])
 
     def test_an_old_pass_is_checked_again(self):
         lone, wide = self.supercars()

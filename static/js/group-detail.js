@@ -114,16 +114,24 @@
   // A check on one account shows the first; every one of them marks its row as being tested.
   const firstTest = (s) => ((s && s.tests) || [])[0] || null;
   // Built once per status read, not once per row: a list can hold thousands of rows.
-  let testingIdsOf = null;
-  let testingIdSet = new Set();
-  const testingIds = () => {
+  // `streams` are the tests running on an account's row this page does not list: a check tests
+  // a channel on any account that carries it (dev/changelog/2438), and the row listed here is
+  // the same stream.
+  let testingFor = [];
+  let testingNow = { ids: new Set(), streams: new Set() };
+  const testing = () => {
     const tests = testerStatus.tests || null;
-    if (tests !== testingIdsOf) {
-      testingIdsOf = tests;
-      testingIdSet = new Set((tests || []).map(t => t.channel_id));
+    if (testingFor[0] !== tests || testingFor[1] !== ROWS) {
+      testingFor = [tests, ROWS];
+      testingNow = { ids: new Set((tests || []).map(t => t.channel_id)), streams: new Set() };
+      if (tests && tests.length) {
+        const here = new Set(ROWS.map(r => r.channel_id));
+        tests.forEach(t => { if (t.stream != null && !here.has(t.channel_id)) testingNow.streams.add(t.stream); });
+      }
     }
-    return testingIdSet;
+    return testingNow;
   };
+  const isTesting = (r) => testing().ids.has(r.channel_id) || (r.stream != null && testing().streams.has(r.stream));
   // Changes whenever a test starts or ends: each test's channel and its start time.
   const testsSig = (s) => (s.tests || []).map(t => `${t.channel_id}@${t.started_at}`).join(',');
 
@@ -132,7 +140,7 @@
   // is testing it - this check, another one or a game's check - since the row shows the
   // channel's latest result from any of them (dev/changelog/1887).
   function rowStatus(r) {
-    if (testerStatus.is_running && testingIds().has(r.channel_id)) return 'TESTING';
+    if (testerStatus.is_running && isTesting(r)) return 'TESTING';
     return filterStatus(r);
   }
 
@@ -356,7 +364,7 @@
   // Is a check on any copy of the channel right now. A check tests one row of a stream,
   // picked at its turn, and it is not always the row the channel's facts are drawn from.
   const streamTesting = (st) => !!testerStatus.is_running &&
-    st.rows.some(r => testingIds().has(r.channel_id));
+    st.rows.some(isTesting);
   // Every account's copy of the stream: the rows this group holds, then its auto backups.
   const linesOf = (st) => st.rows.concat(st.others);
   // An opened row lists them by account name, the group's own rows and its auto backups

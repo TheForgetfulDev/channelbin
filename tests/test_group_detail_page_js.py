@@ -214,6 +214,15 @@ class GroupPageDialogTests(unittest.TestCase):
         self.assertFalse(o['many'])
         self.assertEqual((o['heading'], o['name']), ('Testing channel', 'Solo'))
 
+    def test_a_row_is_testing_while_another_accounts_copy_of_it_is(self):
+        """A check tests a channel on any account that carries it (dev/changelog/2438), and
+        this page lists one account's row: that row says Testing, and only that row."""
+        o = self.obs['fold_testing']['copy']
+        self._ran_clean(o)
+        ids = self.meta['fold']['ids']
+        self.assertEqual(o['marked'], [ids['zed']])
+        self.assertEqual(self.obs['fold_testing_own']['own']['marked'], [ids['solo']])
+
     def test_a_row_showing_another_checks_result_names_it(self):
         """dev/changelog/1887: a row's test from another check never reads the same as this
         check's own; the row names the check, and the bar says how many rows differ."""

@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support import seed  # noqa: E402
 from tests.support.sim_copies import FERN, OneStreamTwoHostsRig  # noqa: E402
-from app import channel_tester, db  # noqa: E402
+from app import channel_tester, db, stream_tests  # noqa: E402
 from app.database import (  # noqa: E402
     Channel, ChannelTest, SCOPE_ACCOUNT, SCOPE_STREAM, TEST_STATUS_COMPLETED,
     TEST_STATUS_FAILED)
@@ -38,8 +38,21 @@ class _RunRig(OneStreamTwoHostsRig):
         self.job_id = seed.make_test_job(name='Cove check', channels=channels).id
         db.session.commit()
 
-    def run_job(self) -> list:
-        with mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None):
+    def run_job(self, first=None) -> list:
+        """The run's tests in order. `first` gives the stream's first test to that row's
+        account, for a test about what one account's failure leads to; otherwise either may
+        take it (dev/changelog/2438)."""
+        real = stream_tests.carriers
+
+        def carriers(*args, **kw):
+            rows, names = real(*args, **kw)
+            if first is None:
+                return rows, names
+            rows = [{a: p for a, p in by.items() if p.channel_id == first} for by in rows]
+            return rows, {a: n for a, n in names.items() if any(a in by for by in rows)}
+
+        with mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None), \
+                mock.patch.object(stream_tests, 'carriers', carriers):
             channel_tester.run_on_demand_test_job(self.t.app, self.job_id, force=True)
         db.session.expire_all()
         return ChannelTest.query.order_by(ChannelTest.id).all()
@@ -49,7 +62,9 @@ class OneTestPerStreamTests(_RunRig):
 
     def test_a_stream_that_plays_is_tested_once_and_both_rows_read_it(self):
         tests = self.run_job()
-        self.assertEqual([t.channel_id for t in tests], [self.a])
+        # Either account may be the one that takes it (dev/changelog/2438).
+        self.assertEqual(len(tests), 1)
+        self.assertIn(tests[0].channel_id, (self.a, self.b))
         self.assertEqual((tests[0].status, tests[0].scope), (TEST_STATUS_COMPLETED, SCOPE_STREAM),
                          tests[0].error_detail)
         latest = latest_tests_by_channel([self.a, self.b], for_job_id=self.job_id)
@@ -60,7 +75,7 @@ class OneTestPerStreamTests(_RunRig):
 
     def test_a_host_that_refuses_one_login_costs_one_more_test_and_the_stream_is_answered(self):
         self.sim.inject('wrong_reseller_login', self.h1, accepts=[FERN[0]])
-        tests = self.run_job()
+        tests = self.run_job(first=self.a)
         self.assertEqual([t.channel_id for t in tests], [self.a, self.b])
         refused, played = tests
         self.assertEqual((refused.status, refused.scope), (TEST_STATUS_FAILED, SCOPE_ACCOUNT),
@@ -78,7 +93,7 @@ class OneTestPerStreamTests(_RunRig):
     def test_a_stream_dead_on_both_accounts_is_the_streams_after_two_tests_and_no_third(self):
         self.sim.inject('refuse_at_open', self.label)
         tests = self.run_job()
-        self.assertEqual([t.channel_id for t in tests], [self.a, self.b])
+        self.assertCountEqual([t.channel_id for t in tests], [self.a, self.b])
         self.assertEqual([t.status for t in tests], [TEST_STATUS_FAILED, TEST_STATUS_FAILED])
         self.assertEqual([t.scope for t in tests], [SCOPE_STREAM, SCOPE_STREAM],
                          [t.error_detail for t in tests])
@@ -95,11 +110,11 @@ class StderrHandleTests(_RunRig):
     to the end and never closed, so the handle stayed open until the garbage collector found
     it (`ResourceWarning: unclosed file`, at the lines that drop the finished process)."""
 
-    def _run_collecting_warnings(self):
+    def _run_collecting_warnings(self, first=None):
         before = set(threading.enumerate())
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
-            tests = self.run_job()
+            tests = self.run_job(first)
             for th in set(threading.enumerate()) - before:
                 th.join(timeout=10)
             gc.collect()
@@ -113,7 +128,7 @@ class StderrHandleTests(_RunRig):
 
     def test_a_test_that_fails_to_connect_leaves_none_either(self):
         self.sim.inject('wrong_reseller_login', self.h1, accepts=[FERN[0]])
-        tests, unclosed = self._run_collecting_warnings()
+        tests, unclosed = self._run_collecting_warnings(first=self.a)
         self.assertEqual(len(tests), 2)
         self.assertEqual(unclosed, [])
 
@@ -137,10 +152,10 @@ class OfflineClipRunTests(_RunRig):
     def test_the_offline_clip_is_the_streams_at_once_and_gets_no_second_test(self):
         self.sim.inject('placeholder', self.label, profile='test_tiny_black')
         tests = self.run_job()
-        self.assertEqual([t.channel_id for t in tests], [self.a])
+        self.assertEqual(len(tests), 1)
         self.assertEqual((tests[0].status, tests[0].scope), (TEST_STATUS_FAILED, SCOPE_STREAM),
                          tests[0].error_detail)
-        self.assertEqual(latest_tests_by_channel([self.b])[self.b].id, tests[0].id)
+        self.assertEqual({t.id for t in latest_tests_by_channel([self.a, self.b]).values()}, {tests[0].id})
 
 
 if __name__ == '__main__':

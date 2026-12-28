@@ -144,7 +144,7 @@ class AccountWorkers:
     def ensure(self, account_id, name: str = '') -> None:
         """Make sure `account_id` has a worker: start one when it has none running. Called by
         a run that has just put work aside for an account (a stream's second test), whose
-        worker may have ended, or which had none because the check lists no row on it."""
+        worker may have ended, or which had none because it had nothing to test."""
         token = self._claim(account_id, name)
         if token is None:
             return
