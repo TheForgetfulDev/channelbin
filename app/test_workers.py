@@ -29,6 +29,11 @@ a thread that is listed and not yet started).
 One worker is one account's turns in order, so an account never runs two at once. The first
 account's worker runs on the thread that called run(), so a run on one account has no extra
 thread and behaves exactly as a plain loop would.
+
+A rest is owed before a test, not after one: a worker whose source has nothing left for its
+account ends its rest there, so a run never waits a rest out after its last test. A Wait's
+pause ends at wake(), and a wake() that lands while the source was still working out its
+answer is not slept through (dev/changelog/2426).
 """
 from __future__ import annotations
 
@@ -75,6 +80,9 @@ class _Worker:
         self.rested_at = 0.0                       # monotonic: when its next turn may start
         self.rest_started_at: Optional[datetime] = None
         self.rest_seconds: Optional[float] = None
+        # Nothing will move this worker until wake(): it is inside a Wait's pause, or it has
+        # ended. parked() counts them.
+        self.parked = False
 
 
 class AccountWorkers:
@@ -101,6 +109,10 @@ class AccountWorkers:
         self._cond = threading.Condition(threading.Lock())
         self._workers: dict = {}
         self._threads: list = []
+        # Counts wake()s. A worker reads it before it asks its source and pauses only while
+        # it has not moved, so a wake() that lands between the answer and the pause is not
+        # slept through.
+        self._wakes = 0
 
     # ── starting and ending ──────────────────────────────────────────────────
 
@@ -143,6 +155,7 @@ class AccountWorkers:
             if worker.alive:
                 return None
             worker.alive = True
+            worker.parked = False
             worker.owner = object()
             return worker.owner
 
@@ -155,6 +168,7 @@ class AccountWorkers:
                 return False
             worker.alive = False
             if done:
+                worker.parked = True
                 worker.state = STATE_DONE
                 worker.why = ''
                 worker.rest_started_at = None
@@ -175,7 +189,19 @@ class AccountWorkers:
     def wake(self) -> None:
         """Something changed that a waiting worker may care about: ask again now."""
         with self._cond:
+            self._wakes += 1
+            for worker in self._workers.values():
+                if worker.alive:
+                    worker.parked = False
             self._cond.notify_all()
+
+    def parked(self) -> tuple:
+        """(how many workers nothing will move until the next wake(): paused on a Wait, or
+        ended; how many workers there are). When every worker is parked or inside a turn,
+        nothing changes until a turn ends, which is what a test that lines turns up waits
+        to see."""
+        with self._cond:
+            return sum(1 for w in self._workers.values() if w.parked), len(self._workers)
 
     # ── what the pages read ──────────────────────────────────────────────────
 
@@ -192,6 +218,15 @@ class AccountWorkers:
                 'rest_started_at': iso_or_none(w.rest_started_at),
                 'rest_seconds': w.rest_seconds,
             } for w in self._workers.values()]
+
+    def resting(self) -> set:
+        """The accounts that may not start a test yet: their rest after their last turn is
+        not over. Known from the moment that turn returned, before the worker is seen
+        resting, so a run that asks "who could start now" is not told a moment too early
+        that an account which has just finished could."""
+        now = self._clock()
+        with self._cond:
+            return {w.account_id for w in self._workers.values() if w.rested_at > now}
 
     def phase(self) -> tuple:
         """(whether any account is inside a turn, the rest that ends first as (account id,
@@ -221,8 +256,20 @@ class AccountWorkers:
         with self._cond:
             self._cond.wait(timeout=max(0.0, seconds))
 
+    def _pause_on(self, worker, seconds: float, seen: int) -> None:
+        """A Wait's pause: up to `seconds`, or until wake(), and not at all when a wake()
+        has come since the worker read `seen` (before it asked)."""
+        with self._cond:
+            if self._wakes != seen:
+                return
+            worker.parked = True
+            self._cond.wait(timeout=max(0.0, seconds))
+            worker.parked = False
+
     def _rest_out(self, worker) -> bool:
-        """Wait until the account has rested. False when the run was stopped meanwhile."""
+        """Wait until the account has rested. False when the run was stopped meanwhile, or
+        nothing is left for the account: a rest is owed before a test, so a run that has
+        finished around a resting account does not wait the rest out."""
         left = worker.rested_at - self._clock()
         if left > 0:
             self._set(worker, STATE_RESTING, rest_started_at=datetime.utcnow(),
@@ -235,6 +282,8 @@ class AccountWorkers:
             left = worker.rested_at - self._clock()
             if left <= 0:
                 return True
+            if not self._source.has_more(worker.account_id):
+                return False
             # In slices, since a stop has no way to wake a rest by itself.
             self._sleep(min(1.0, left))
 
@@ -264,12 +313,14 @@ class AccountWorkers:
         while not self._stop() and self._source.has_more(account_id):
             if not self._rest_out(worker):
                 return
+            with self._cond:
+                seen = self._wakes
             turn = self._source.next_for(account_id)
             if turn is None:
                 return
             if isinstance(turn, Wait):
                 self._set(worker, STATE_WAITING, why=turn.why)
-                self.pause(turn.seconds)
+                self._pause_on(worker, turn.seconds, seen)
                 continue
             self._set(worker, STATE_TESTING)
             rest = True
@@ -278,7 +329,8 @@ class AccountWorkers:
             except Exception as exc:    # one turn failing must not end the account's others
                 self._report(account_id, exc, fatal=False)
             if rest:
-                worker.rested_at = self._clock() + self._rest
+                with self._cond:
+                    worker.rested_at = self._clock() + self._rest
             self._set(worker, STATE_IDLE)
             self.wake()
 

@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -13,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.fakes import TurnsInOrder, own_app_context  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test, make_group,  # noqa: E402
                                 make_guide_match, make_recording)
 
@@ -59,6 +61,7 @@ class _Game(unittest.TestCase):
         self.checked = []
         self.verdicts = {}
         self.during = None   # called inside each fake test, before it returns
+        self.gate = TurnsInOrder()
 
     def _reset_tester(self):
         with channel_tester._lock:
@@ -66,11 +69,18 @@ class _Game(unittest.TestCase):
 
     def _fake_test(self, app, channel_id, *a, **kw):
         self.checked.append(channel_id)
-        if self.during:
-            self.during(channel_id)
         verdict = self.verdicts.get(channel_id, 'COMPLETED')
-        if verdict is None:
-            return None
+        # A pass checks on every account at once (dev/changelog/2426), so this runs on a
+        # worker's thread for all but the first account. The stand-ins end in the order they
+        # began, each once the rest of the pass has settled.
+        with self.gate.turn(), own_app_context(app):
+            if self.during:
+                self.during(channel_id)
+            if verdict is None:
+                return None
+            return self._write_test(app, channel_id, verdict)
+
+    def _write_test(self, app, channel_id, verdict):
         with app.app_context():
             from app.database import Channel
             t = make_channel_test(db.session.get(Channel, channel_id), all_null=False, status=verdict,
@@ -88,6 +98,14 @@ class _Game(unittest.TestCase):
     def record(self):
         db.session.expire_all()
         return game_check._check_record(db.session.get(SportsEvent, self.event.id))
+
+    def wait_for_check(self):
+        """Wait for the game check a route started on a thread of its own."""
+        for thread in threading.enumerate():
+            if thread.name == f'gamecheck-event-{self.event.id}':
+                thread.join(20)
+                self.assertFalse(thread.is_alive(), 'the game check never ended')
+        db.session.expire_all()
 
 
 class TestLinkAndPassTests(_Game):
@@ -113,7 +131,7 @@ class TestLinkAndPassTests(_Game):
         self.during = lambda cid: seen.append(len(self.record().get('turns') or []))
         self.verdicts[self.channels[1].id] = 'FAILED'
         self.start(plan=game_check.Plan(game_check.RULE_CHECKS, 3, own=True))
-        self.assertEqual(seen, [0, 1, 2], 'each turn was written before the next began')
+        self.assertEqual(seen, [0, 1, 2], 'each turn was written as it ended')
         rec = self.record()
         self.assertFalse(rec['running'])
         self.assertEqual([t['outcome'] for t in rec['turns']], ['passed', 'failed', 'passed'])
@@ -180,7 +198,7 @@ class TestLinkAndPassTests(_Game):
         page says it ended on an error, and the tester is given back. The sweep's words after it
         sum that pass up and keep its turns."""
         def boom(cid):
-            if len(self.checked) == 2:
+            if cid == self.channels[1].id:
                 raise RuntimeError('probe exploded')
         self.during = boom
         with self.assertRaises(RuntimeError):
@@ -188,7 +206,8 @@ class TestLinkAndPassTests(_Game):
         rec = self.record()
         self.assertFalse(rec['running'])
         self.assertIn('probe exploded', rec['error'])
-        self.assertEqual(len(rec['turns']), 1)
+        # The first account's check had ended, and the third's was in flight and finished.
+        self.assertEqual([t['channel_id'] for t in rec['turns']], [self.channels[0].id, self.channels[2].id])
         view = game_check.pass_view(db.session.get(SportsEvent, self.event.id), live=False)
         self.assertEqual(view['state'], game_check.PASS_ERROR)
         self.assertFalse(channel_tester.is_running())
@@ -197,7 +216,7 @@ class TestLinkAndPassTests(_Game):
         db.session.expire_all()
         view = game_check.pass_view(db.session.get(SportsEvent, self.event.id), live=False)
         self.assertEqual(view['state'], game_check.PASS_ERROR)
-        self.assertEqual(len(view['turns']), 1)
+        self.assertEqual(len(view['turns']), 2)
         self.assertEqual(view['summary'], 'The check ended on an error: probe exploded')
 
 
@@ -208,18 +227,26 @@ class StopTests(_Game):
         keeps what it reached, the tester and its admission ticket are released, and the game's
         record is no longer running."""
         client = self.t.app.test_client()
+        # A second channel on the first account: it would be that account's next check.
+        extra = make_channel(self.channels[0].account, stream_id=990, name='Sport 1 HD')
+        make_guide_match(self.event, extra, self.race - timedelta(minutes=30), hours=3.5, title=TITLE)
+        db.session.commit()
+        pressed = []
 
         def press(cid):
-            if len(self.checked) == 1:
+            # As the first check ends, with the other two accounts' checks in flight.
+            if not pressed:
+                pressed.append(cid)
                 r = client.post(f'/api/sports/events/{self.event.id}/check/stop')
                 self.assertEqual(r.status_code, 200, r.get_json())
         self.during = press
-        self.start(plan=game_check.Plan(game_check.RULE_CHECKS, 3, own=True))
-        self.assertEqual(len(self.checked), 1, 'nothing after the stop was checked')
+        self.start(plan=game_check.Plan(game_check.RULE_CHECKS, 4, own=True))
+        self.assertEqual(sorted(self.checked), sorted(c.id for c in self.channels),
+                         'nothing after the stop was checked')
         rec = self.record()
         self.assertEqual(rec['stop'], game_check.STOP_STOPPED)
         self.assertFalse(rec['running'])
-        self.assertEqual(len(rec['turns']), 1)
+        self.assertEqual(len(rec['turns']), 3, 'the checks in flight finished and are kept')
         self.assertIn('Stop was pressed', rec['summary'])
         self.assertFalse(channel_tester.is_running())
         self.assertNotIn(admission.KIND_TESTER, admission.active_kinds())
@@ -274,11 +301,10 @@ class TestSelectedTests(_Game):
                           test_started_at=self.now - timedelta(minutes=10), test_ended_at=self.now - timedelta(minutes=9))
         db.session.commit()
         picked = [self.channels[2].id, self.channels[0].id]
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test), \
-                mock.patch.object(channel_tester.threading, 'Thread') as thread:
-            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs['args'][0]()
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
             r = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
                                               json={'channel_ids': picked})
+            self.wait_for_check()
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(sorted(self.checked), sorted(picked))
         self.assertEqual(self.checked[0], self.channels[0].id, 'in the order a recording takes them')
@@ -290,11 +316,10 @@ class TestSelectedTests(_Game):
         off.test_enabled = False  # participation-write-ok: the channel-wide switch, set up by the test
         db.session.commit()
         picked = [self.channels[0].id, off.id]
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test), \
-                mock.patch.object(channel_tester.threading, 'Thread') as thread:
-            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs['args'][0]()
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
             r = self.t.app.test_client().post(f'/api/sports/events/{self.event.id}/check',
                                               json={'channel_ids': picked})
+            self.wait_for_check()
         self.assertEqual(r.status_code, 200, r.get_json())
         self.assertEqual(r.get_json()['left_out'], [off.id])
         self.assertEqual(self.checked, [self.channels[0].id])

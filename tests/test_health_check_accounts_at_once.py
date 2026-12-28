@@ -21,7 +21,7 @@ from unittest import mock  # noqa: E402
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
-from tests.support.fakes import FakeTestFfmpeg, own_app_context  # noqa: E402
+from tests.support.fakes import FakeTestFfmpeg, FakeTime, own_app_context  # noqa: E402
 from app import db  # noqa: E402
 from app.database import (  # noqa: E402
     Channel, ChannelTest, HealthCheckProfile, TEST_STATUS_CANCELLED, TEST_STATUS_COMPLETED,
@@ -30,29 +30,6 @@ from app import channel_tester, connection_limits as connlim, recorder, stream_t
 from app import test_workers  # noqa: E402
 
 WAIT = 10   # seconds a test here will wait on another thread before it calls the run stuck
-
-
-class FakeTime:
-    """A clock only sleep() moves, so a rest takes no real time and its length can be read."""
-
-    def __init__(self):
-        self.now = 0.0
-        self.slept = []
-        self._lock = threading.Lock()
-        self.on_sleep = None
-
-    def clock(self):
-        return self.now
-
-    def sleep(self, seconds):
-        if self.on_sleep is not None:
-            self.on_sleep()
-        with self._lock:
-            self.now += seconds
-            self.slept.append(seconds)
-
-    def workers(self, *args, **kw):
-        return test_workers.AccountWorkers(*args, clock=self.clock, sleep=self.sleep, **kw)
 
 
 class _Row:

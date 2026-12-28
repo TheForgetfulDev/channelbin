@@ -70,7 +70,7 @@ w.eval(read('util.js'));
 w.eval(read('check-modal.js'));
 // One eval for the two: game-channels.js's GK_* are top-level consts, which the page's scripts share
 // as one global scope but an indirect eval keeps to itself.
-w.eval(`${read('game-channels.js')}\n${read('league-auto-check.js')}\nwindow.openAutoCheck = openAutoCheck;\nwindow.removeAutoCheckTeam = removeAutoCheckTeam;`);
+w.eval(`${read('game-channels.js')}\n${read('league-auto-check.js')}\nwindow.openAutoCheck = openAutoCheck;\nwindow.removeAutoCheckTeam = removeAutoCheckTeam;\nwindow.gkRunSeconds = gkRunSeconds;\nwindow.gkAtOnce = gkAtOnce;`);
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const click = (el) => el.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
@@ -164,6 +164,16 @@ const out = {};
   click(Array.from(conf.querySelectorAll('.modal-foot button')).find((b) => b.textContent === 'Remove'));
   await wait(30);
   out.removePut = calls.filter((c) => c.method === 'PUT').pop();
+  // The estimate both dialogs read (game-channels.js gkRunSeconds): 30 s checks, a 30 s rest.
+  const run = (order, n, rule, count, accounts) => w.gkRunSeconds(order, n, 30, 30, w.gkAtOnce(rule, count, accounts));
+  out.runSeconds = {
+    fourAccounts: run([1, 2, 3, 4], 4, 'checks', 4, 1),
+    twoAccountsTwoEach: run([1, 1, 2, 2], 4, 'checks', 4, 1),
+    oneAccount: run([1, 1, 1], 3, 'all', null, 1),
+    twoWorkingOfSix: run([1, 2, 3, 4, 5, 6], 6, 'working', 2, 1),
+    twoOnThreeAccounts: run([1, 2, 3, 4, 5, 6], 6, 'accounts', 2, 3),
+    fewerThanListed: run([1, 1, 2, 3], 2, 'checks', 2, 1),
+  };
   out.errors = errors;
   process.stdout.write(JSON.stringify(out));
 })().catch((e) => { process.stdout.write(JSON.stringify({ errors: [...errors, String(e.stack || e)] })); });
