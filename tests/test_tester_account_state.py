@@ -20,36 +20,10 @@ from unittest import mock  # noqa: E402
 
 from tests.support.app import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
+from tests.support.fakes import FakeTestFfmpeg  # noqa: E402
 from app import db  # noqa: E402
 from app.database import ChannelTest  # noqa: E402
 from app import channel_tester, connection_limits as connlim, recorder  # noqa: E402
-
-
-class FakeProc:
-    """Stands in for a Popen'd ffmpeg that stays connected and sends nothing."""
-
-    def __init__(self):
-        self.stderr = None
-        self._returncode = None
-        self.signalled = False
-
-    def send_signal(self, sig):
-        pass
-
-    def poll(self):
-        return self._returncode
-
-    def terminate(self):
-        self.signalled = True
-        self._returncode = -15
-
-    def kill(self):
-        self.signalled = True
-        self._returncode = -9
-
-    def wait(self, timeout=None):
-        self._returncode = self._returncode if self._returncode is not None else 0
-        return self._returncode
 
 
 class _Case(unittest.TestCase):
@@ -85,7 +59,7 @@ class _Case(unittest.TestCase):
         with self.t.app.app_context():
             self.assertTrue(connlim.try_acquire(account_id, 'test', channel_id))
         test = channel_tester.ActiveTest(account_id=account_id, channel_id=channel_id,
-                                         proc=FakeProc())
+                                         proc=FakeTestFfmpeg())
         with channel_tester._lock:
             channel_tester._state.is_running = True
             channel_tester._state.tests[account_id] = test
@@ -94,7 +68,7 @@ class _Case(unittest.TestCase):
     def _no_data(self):
         """Patches under which a test connects, receives nothing and fails."""
         return [
-            mock.patch.object(channel_tester.subprocess, 'Popen', lambda *a, **kw: FakeProc()),
+            mock.patch.object(channel_tester.subprocess, 'Popen', lambda *a, **kw: FakeTestFfmpeg()),
             mock.patch.object(channel_tester, '_drain_stderr', lambda *a, **kw: None),
             mock.patch.object(channel_tester, 'wait_for_file_data', lambda *a, **kw: False),
             mock.patch.object(channel_tester, '_interruptible_sleep', lambda _d: None),
@@ -154,7 +128,7 @@ class ConnectionTakenToFfmpegStartedTests(_Case):
 
         def _popen(*a, **kw):
             popen_calls.append(a)
-            return FakeProc()
+            return FakeTestFfmpeg()
 
         with mock.patch.object(connlim, 'try_acquire', _acquire_then_preempt), \
                 mock.patch.object(channel_tester.subprocess, 'Popen', _popen), \

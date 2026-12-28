@@ -175,7 +175,9 @@ line the same way. A waiting check shows on its own page and on **Jobs**, each w
 ### Health Check Profiles
 
 A health check profile bundles the test length, the wait between channels, screenshots, and the
-connection retry settings, so you can pick them by name. Having none is normal. Every health
+connection retry settings, so you can pick them by name. The wait is per IPTV account: a health
+check tests on every account that carries its channels at once, and each account rests that
+long after its own test. Having none is normal. Every health
 check uses the defaults in **Settings → Health checks** until you give it a profile.
 
 ## Accounts, logins, hosts and providers

@@ -11,10 +11,56 @@ a suspension that never happened look exactly like one that did.
 One copy, here, where tests/test_conversion_monitor.py and tests/test_conversion_collision.py
 each used to spell it (dev/changelog/1246).
 """
+import contextlib
 import errno
 import os
 import signal
 from unittest import mock
+
+
+class FakeTestFfmpeg:
+    """Stands in for the ffmpeg a channel test opens: it stays connected and sends nothing,
+    until it is stopped. `signalled` says whether anything terminated or killed it, which is
+    how a test tells a preempted test from one left alone. Shared by the tester's
+    per-account tests (dev/changelog/2418, 2419); FakePopen above is the supervised
+    conversion's and has no stderr pipe for the tester to hand its reader."""
+
+    def __init__(self):
+        self.stderr = None
+        self._returncode = None
+        self.signalled = False
+
+    def send_signal(self, sig):
+        pass
+
+    def poll(self):
+        return self._returncode
+
+    def terminate(self):
+        self.signalled = True
+        self._returncode = -15
+
+    def kill(self):
+        self.signalled = True
+        self._returncode = -9
+
+    def wait(self, timeout=None):
+        self._returncode = self._returncode if self._returncode is not None else 0
+        return self._returncode
+
+
+@contextlib.contextmanager
+def own_app_context(app):
+    """An app context for the block when this thread has none, for a stand-in that a test
+    patches over a call the code makes both on the test's own thread (inside the context
+    make_test_app() users push) and on a worker thread (which has none). A nested context on
+    the test's thread would be a second session beside the one holding its rows."""
+    from flask import has_app_context
+    if has_app_context():
+        yield
+        return
+    with app.app_context():
+        yield
 
 
 def patched_run_start():

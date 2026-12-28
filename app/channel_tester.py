@@ -8,7 +8,8 @@ Run state lives in a single module-level RunState instance (_state), protected
 by _lock. Only one test run can be active at a time; is_running covers both the
 active tests and the wait period between channels. Everything about one test in
 flight lives in its own ActiveTest record, kept in RunState.tests by account id
-(dev/changelog/2418).
+(dev/changelog/2418). A health check tests on every account at once, one worker per
+account (_run_channel_loop, app/test_workers.py, dev/changelog/2419).
 """
 import collections
 import itertools
@@ -35,6 +36,7 @@ from .proc_utils import GrowthMonitor, terminate_or_kill, wait_for_file_data
 from .request_memo import once
 from .storage_dirs import SCREENSHOTS, image_dir
 from .test_lookup import NO_PICTURE_DETAIL, no_picture
+from .test_workers import AccountWorkers, Wait
 from .toolchain import ffprobe_missing
 from .url_utils import mask_creds, mask_creds_in_text
 
@@ -83,6 +85,7 @@ class ActiveTest:
     channel_id: Optional[int] = None
     channel_name: str = ''
     channel_url: Optional[str] = None
+    test_id: Optional[int] = None      # its ChannelTest row, once that is written
     proc: Optional[subprocess.Popen] = None
     preempted: bool = False
     preemptible: bool = True
@@ -104,6 +107,7 @@ class ActiveTest:
             'channel_id': self.channel_id,
             'channel_name': self.channel_name,
             'channel_url': mask_creds(self.channel_url),
+            'test_id': self.test_id,
             'started_at': iso_or_none(self.started_at),
             'drop_count': self.drop_count,
             'live_bytes': self.live_bytes,
@@ -135,6 +139,16 @@ class RunState:
     # `finally`, so clear() leaves it alone - recorder.py finds a test here to take its
     # connection back (kill_active_test_for_account() below and app/connection_limits.py).
     tests: dict = field(default_factory=dict)
+
+    # The last test each account finished in this run, as ActiveTest.status() gave it at its
+    # end plus 'ended_at', by account id: what an account's line shows while it rests.
+    # Written by the test's own `finally`, never cleared: a new run swaps the whole state.
+    last_tests: dict = field(default_factory=dict)
+
+    # The run's per-account workers (test_workers.AccountWorkers) while a health check is
+    # testing on several accounts, else None. get_status() reads who is testing, resting or
+    # unable to test from it.
+    workers: object = None
 
     total_channels: int = 0
     completed_channels: int = 0
@@ -340,12 +354,21 @@ def _advance_eta():
 def get_status() -> dict:
     with _lock:
         s = _state
+        # Read under _lock: the workers' own lock is a leaf (nothing is called while it is
+        # held), so taking it inside this one cannot deadlock.
+        accounts = s.workers.status() if s.workers is not None else []
+        for entry in accounts:
+            entry['last_test'] = s.last_tests.get(entry['account_id'])
         return {
             'is_running': s.is_running,
             'stop_requested': s.stop_requested,
             # Every test in flight, one per account, in the order they started
             # (ActiveTest.status()). Empty between tests and while the run rests.
             'tests': [t.status() for t in s.tests.values()],
+            # One entry per account a health check is testing on, in a fixed order: its
+            # 'state' (test_workers.STATE_*), 'why' it is waiting, its rest, and 'last_test'
+            # (the test it last finished, or None). Empty for every other kind of run.
+            'accounts': accounts,
             'current_phase': s.current_phase,
             'wait_started_at': iso_or_none(s.wait_started_at),
             'wait_duration_seconds': s.wait_duration_seconds,
@@ -555,108 +578,478 @@ def _note_check_ended():
 
 
 def _pick_for_stream(app, target_ids, never):
-    """stream_tests.pick() for one stream's targets, in its own short context."""
+    """stream_tests.pick() for one stream's targets, in its own short context. An account
+    busy with another of the run's tests still counts as able: its own worker runs what is
+    picked when that test is over."""
     with app.app_context():
         from .config import load_config
         from .stream_tests import pick
-        return pick(target_ids, load_config(), never)
+        return pick(target_ids, load_config(), never, waits_out_tests=True)
 
 
-def _second_test(app, first_test_id, target_ids, wait_sec, job_id, never):
-    """The one more test a stream gets, on another account's copy, when its test failed for
-    a reason that is the account's or not yet anyone's (stream_tests.needs_second,
-    DESIGN-provider-streams.md 4.3), and the settling of the pair. Never a third: this runs
-    once per stream and tests one row. Says what it did, and why not when it did nothing."""
-    with app.app_context():
-        from . import db
-        from .config import load_config
-        from .database import ChannelTest
-        from .stream_outcome import SCOPE_ACCOUNT, SCOPE_UNCONFIRMED
-        from .stream_tests import has_second_copy, needs_second, second_pick
-        first = db.session.get(ChannelTest, first_test_id)
-        if first is None or not needs_second(first):
+class _StreamQueue:
+    """A health check's streams, handed out to the accounts that can test them: the `source`
+    of the run's AccountWorkers (app/test_workers.py, dev/changelog/2419).
+
+    Each account's worker takes the next stream in the run's order that lists a row on its
+    account and that nobody has taken. A stream is taken under `_q`, so it is tested once
+    however many accounts list it. What an account may do is stream_tests.standing(), asked
+    as its turn comes:
+
+    - free: it takes the next open stream that lists it.
+    - its seat is held by another test (two accounts on one login): it waits, quietly.
+    - it cannot test (a recording has its connection, a block, switched off): it leaves a
+      stream another account lists to that account. A stream whose listed accounts all cannot
+      is settled as a run always has: stream_tests.pick() offers a copy the check does not
+      list on an account that can, else the stream's first row, whose test is refused and
+      says why.
+
+    A test that is not this worker's account's to run (that copy, or a stream's second test)
+    is put aside for the account it is on (`_directed`) and run by that account's worker at
+    its next turn, so one account never has two tests at once and never waits on another.
+
+    `_q` guards everything below it and is a leaf lock: no I/O, no logging and no other lock
+    while it is held. A stream is done (and the run's count moves) only after its test row,
+    and its second test's, are written."""
+
+    def __init__(self, app, streams, rows, names, wait_sec, job_id, never):
+        self.app = app
+        self.n = len(streams)
+        self.wait_sec = wait_sec
+        self.job_id = job_id
+        self.never = never
+        self.rows = rows
+        self.target_ids = [[t.id for t in targets] for targets in streams]
+        self.first_names = [targets[0].name for targets in streams]
+        self.listed = [len(targets) for targets in streams]
+        self.workers: Optional[AccountWorkers] = None
+        self._q = threading.Lock()
+        self._names = dict(names)
+        self._by_account = {a: [i for i, by in enumerate(rows) if a in by] for a in names}
+        self._cursor = {a: 0 for a in names}
+        self._taken: set = set()
+        self._done: set = set()
+        self._number: dict = {}             # stream -> its place in the order tests began
+        self._announced: set = set()        # what has had its heading lines written
+        # account -> the turns put aside for it, each (stream, turn)
+        self._directed: dict = collections.defaultdict(collections.deque)
+        self._cannot: dict = {}             # account -> its last standing was STAND_CANNOT
+        self._gone: set = set()             # accounts whose worker died
+        self._held_tries: dict = {}         # stream -> times another test held its seat
+        self._solo = len(names) == 1        # the check lists one account: show its wait
+        self._last: dict = {}               # account -> the Pick it last tested
+
+    # ── what the workers ask ─────────────────────────────────────────────────
+
+    def _open(self, account_id):
+        """The streams still open to `account_id`, in run order. The caller holds _q."""
+        mine = self._by_account.get(account_id, ())
+        at = self._cursor.get(account_id, 0)
+        while at < len(mine) and mine[at] in self._done:
+            at += 1
+        self._cursor[account_id] = at
+        for i in mine[at:]:
+            if i not in self._taken and i not in self._done:
+                yield i
+
+    def has_more(self, account_id) -> bool:
+        with self._q:
+            return (bool(self._directed.get(account_id))
+                    or next(self._open(account_id), None) is not None)
+
+    def next_for(self, account_id):
+        from .stream_tests import STAND_CANNOT, STAND_FREE, STAND_WAIT, standing
+        if _is_stop_requested():
+            return None
+        with self._q:
+            name = self._names.get(account_id, f'#{account_id}')
+        with self.app.app_context():
+            state, why = standing({account_id: name})[account_id]
+        with self._q:
+            self._cannot[account_id] = state == STAND_CANNOT
+            if state == STAND_WAIT:
+                return Wait(why)
+            if self._directed.get(account_id):
+                # Put aside for this account by another's worker. Run whatever the standing:
+                # a refusal there is the test's own to word.
+                return self._directed[account_id].popleft()[1]
+            if state == STAND_FREE:
+                i = next(self._open(account_id), None)
+                if i is None:
+                    return None
+                return self._take(i, self._listed_test(i, self.rows[i][account_id]))
+            if state != STAND_CANNOT:
+                raise ValueError(f'unknown standing {state!r}')
+            any_open = False
+            for i in self._open(account_id):
+                any_open = True
+                if all(self._cannot.get(a) or a in self._gone for a in self.rows[i]):
+                    return self._take(i, self._nobody_can(i, account_id))
+            # What is left is another account's to test. Asked again every few seconds: the
+            # recording may end, or that account may lose its own connection.
+            return Wait(why, 5.0) if any_open else None
+
+    def _take(self, i, turn):
+        """Mark stream `i` taken and number it. The caller holds _q."""
+        self._taken.add(i)
+        if i not in self._number:
+            self._number[i] = len(self._number) + 1
+        return turn
+
+    # ── the turns ────────────────────────────────────────────────────────────
+
+    def _listed_test(self, i, pick):
+        """The turn that tests stream `i` on one of its listed rows. When another test turns
+        out to hold the seat, the stream goes back for whoever is free first."""
+        def put_back():
+            with self._q:
+                self._taken.discard(i)
+                others = [(a, self._names.get(a, '')) for a in self.rows[i]
+                          if a != pick.account_id and a not in self._gone]
+            _append_log('INFO', 'Another test has this account\'s connection, so this channel '
+                                'goes back in line.')
+            # The stream's other accounts may have ended with nothing left to do: it is
+            # theirs to take again, and one of them may be the only one that can.
+            for account_id, name in others:
+                self.workers.ensure(account_id, name)
+        return lambda: self._first_test(i, pick, put_back)
+
+    def _nobody_can(self, i, account_id):
+        """The turn for a stream none of whose listed accounts can test now: ask pick(), which
+        looks past the listed rows, and have its answer run by the account it is on. With
+        nobody able that is the stream's first row, whose refused test says why."""
+        def turn():
+            try:
+                pick = _pick_for_stream(self.app, self.target_ids[i], self.never)
+            except Exception:
+                self._finish(i)
+                raise
+            if pick is None:
+                _append_log('WARN', f'[{self._place(i)}/{self.n}] {self.first_names[i]} is no '
+                                    f'longer in the channel list - not tested')
+                self._finish(i)
+                return False
+
+            def run():
+                return self._first_test(
+                    i, pick, lambda: self._direct(i, pick.account_id, run, front=True))
+
+            if pick.account_id == account_id:
+                return run()
+            self._direct(i, pick.account_id, run, name=pick.account_name)
+            # Rested after, though this account opened nothing: it cannot test, and without
+            # the rest it would hand over everything it lists in one burst.
+            return True
+        return turn
+
+    def _direct(self, i, account_id, turn, name: str = '', front: bool = False):
+        """Put stream `i`'s `turn` aside for `account_id`'s worker and make sure it has one.
+        An account whose worker died can run nothing: the stream is said to be untested and
+        finished, never left waiting on it."""
+        with self._q:
+            if name:
+                self._names.setdefault(account_id, name)
+            name = self._names.get(account_id, name)
+            gone = account_id in self._gone
+            if not gone and front:
+                self._directed[account_id].appendleft((i, turn))
+            elif not gone:
+                self._directed[account_id].append((i, turn))
+        if gone:
+            self._give_up(i, account_id, name)
             return
-        cfg = load_config()
-        choice = second_pick(first.channel_id, target_ids, cfg, never)
-        # Read only when nothing was picked: most failed channels have no other row of their
-        # stream, and a line about a copy that does not exist is noise on every one of them.
-        has_copy = choice is None and has_second_copy(first.channel_id, cfg, never)
-        first_scope = first.scope
-    if choice is None:
-        if not has_copy:
-            return
-        # needs_second() let only these two scopes through.
-        if first_scope == SCOPE_ACCOUNT:
-            _append_log('INFO', 'That failure was this account\'s, and no copy on another '
-                                'account can take a test now, so the stream itself was not '
-                                'checked.')
-        elif first_scope == SCOPE_UNCONFIRMED:
-            _append_log('INFO', 'That failure could be the stream\'s or one account\'s, and no '
-                                'copy on another account can take a test now to tell which. It '
-                                'stays on this copy.')
+        self.workers.ensure(account_id, name)
+        self.workers.wake()
+
+    def _give_up(self, i, account_id, name):
+        _append_log('WARN', f'{self.first_names[i]}: the test owed on this account did not '
+                            f'run, since testing on it stopped after an internal error.',
+                    account=(account_id, name))
+        self._finish(i)
+
+    def _place(self, i) -> int:
+        with self._q:
+            if i not in self._number:
+                self._number[i] = len(self._number) + 1
+            return self._number[i]
+
+    def _announce(self, key) -> bool:
+        """Whether `key`'s heading lines are still to write (a test tried again after another
+        test held its seat is announced once)."""
+        with self._q:
+            if key in self._announced:
+                return False
+            self._announced.add(key)
+            return True
+
+    def _first_test(self, i, pick, put_back):
+        """Test stream `i` on `pick`'s row, on the calling worker's thread, and ask for its
+        second test when the result leaves the stream unanswered. False (no rest) when another
+        test held the seat: `put_back()` has the stream tried again."""
+        held = []
+        try:
+            with _logging_as(pick.account_id, pick.account_name):
+                if self._announce((i, pick.account_id)):
+                    log.info('Testing channel %d/%d: %s (id=%d)', self._place(i), self.n,
+                             pick.name, pick.channel_id)
+                    _append_log('INFO', f'[{self._place(i)}/{self.n}] Testing: {pick.name}')
+                    if pick.why:
+                        _append_log('INFO', pick.why)
+                    if self.listed[i] > 1:
+                        others = self.listed[i] - 1
+                        _append_log('INFO', f'Same stream as {others} other listed '
+                                            f'{plural(others, "channel")}: tested once, on '
+                                            f'account "{pick.account_name}"')
+                    _append_log('INFO', f'URL: {mask_creds(pick.stream_url)}')
+                # defer_group_format: a run settles its groups' formats once at the end, over
+                # a complete test map - see _settle_group_formats (dev/changelog/934).
+                test_id = run_channel_test(self.app, pick.channel_id, job_id=self.job_id,
+                                           defer_group_format=True,
+                                           on_test_held=self._may_retry(i, held))
+                if held:
+                    put_back()
+                    # try_acquire() and the standing that sent us here disagreed for a moment.
+                    self.workers.pause(1.0)
+                    return False
+                with self._q:
+                    self._last[pick.account_id] = pick
+                owed = test_id is not None and self._ask_for_second(i, test_id)
+        except Exception:
+            self._finish(i)
+            raise
+        if not owed:
+            self._finish(i)
+        return True
+
+    #: How many times one stream's test may be put off because another test held its seat
+    #: at the last moment. The standing asked beforehand keeps an account whose seat is
+    #: held from trying at all, so each of these is a lost race; past this many something
+    #: else is wrong, and the next refusal is logged as the skip it would always have been.
+    _HELD_TRIES = 5
+
+    def _may_retry(self, i, held: list):
+        """run_channel_test()'s `on_test_held` for stream `i`: notes the refusal in `held`.
+        None once the stream has used its tries."""
+        with self._q:
+            tries = self._held_tries.get(i, 0)
+            if tries >= self._HELD_TRIES:
+                return None
+            self._held_tries[i] = tries + 1
+        return lambda: held.append(True)
+
+    def _ask_for_second(self, i, first_test_id) -> bool:
+        """The one more test a stream gets, on another account's copy, when its test failed
+        for a reason that is the account's or not yet anyone's (stream_tests.needs_second,
+        DESIGN-provider-streams.md 4.3). Put aside for that account's worker, which runs it
+        when the account is free and rested; the account that asked carries on. True when one
+        is owed (the stream is finished by it). Says why not when a copy exists and none can
+        take it. Never a third: this is asked once per stream, of its first test."""
+        with self.app.app_context():
+            from . import db
+            from .config import load_config
+            from .database import ChannelTest
+            from .stream_outcome import SCOPE_ACCOUNT, SCOPE_UNCONFIRMED
+            from .stream_tests import has_second_copy, needs_second, second_pick
+            first = db.session.get(ChannelTest, first_test_id)
+            if first is None or not needs_second(first):
+                return False
+            cfg = load_config()
+            # An account busy with another of this run's tests still counts: its worker
+            # takes this when that test is over.
+            choice = second_pick(first.channel_id, self.target_ids[i], cfg, self.never,
+                                 waits_out_tests=True)
+            # Read only when nothing was picked: most failed channels have no other row of
+            # their stream, and a line about a copy that does not exist is noise on every one.
+            has_copy = choice is None and has_second_copy(first.channel_id, cfg, self.never)
+            first_scope = first.scope
+        if choice is None:
+            if not has_copy:
+                return False
+            # needs_second() let only these two scopes through.
+            if first_scope == SCOPE_ACCOUNT:
+                _append_log('INFO', 'That failure was this account\'s, and no copy on another '
+                                    'account can take a test now, so the stream itself was not '
+                                    'checked.')
+            elif first_scope == SCOPE_UNCONFIRMED:
+                _append_log('INFO', 'That failure could be the stream\'s or one account\'s, and no '
+                                    'copy on another account can take a test now to tell which. It '
+                                    'stays on this copy.')
+            else:
+                raise ValueError(f'unexpected scope for a second test: {first_scope!r}')
+            return False
+        _append_log('INFO', f'One more test of this stream is owed on account '
+                            f'"{choice.account_name}", to learn whose that failure was. It runs '
+                            f'when that account is next free.')
+        self._direct(i, choice.account_id, self._second_test(i, first_test_id, choice),
+                     name=choice.account_name)
+        return True
+
+    def _second_test(self, i, first_test_id, choice):
+        """The turn that runs a stream's second test on `choice`'s account and settles the
+        pair. The stream is finished when it ends, however it ends."""
+        def turn():
+            held = []
+            try:
+                with _logging_as(choice.account_id, choice.account_name):
+                    if self._announce(('second', i)):
+                        _append_log('INFO', choice.why)
+                        _append_log('INFO', f'URL: {mask_creds(choice.stream_url)}')
+                    second_id = run_channel_test(self.app, choice.channel_id, job_id=self.job_id,
+                                                 defer_group_format=True,
+                                                 on_test_held=self._may_retry(i, held))
+                    if held:
+                        self._direct(i, choice.account_id, turn, front=True)
+                        self.workers.pause(1.0)
+                        return False
+                    if second_id is None:
+                        _append_log('INFO', 'That test did not run, so nothing was learned. The '
+                                            'first failure stays on its own copy.')
+                    else:
+                        _append_log('INFO', self._settle(first_test_id, second_id))
+            except Exception:
+                self._finish(i)
+                raise
+            self._finish(i)
+            return True
+        return turn
+
+    def _settle(self, first_test_id, second_id) -> str:
+        with self.app.app_context():
+            from . import db
+            from .config import load_config
+            from .db_utils import retry_on_locked
+            from .stream_tests import SETTLED_WORDS, settle
+            cfg = load_config()
+
+            @retry_on_locked()
+            def _settle_and_commit():
+                found = settle(first_test_id, second_id, cfg)
+                db.session.commit()
+                return found
+
+            return SETTLED_WORDS[_settle_and_commit()]
+
+    def _finish(self, i):
+        """Stream `i` is done: every row it owes is written. Moves the run's count once."""
+        with self._q:
+            if i in self._done:
+                return
+            self._done.add(i)
+            self._taken.discard(i)
+        with _lock:
+            _state.completed_channels += 1
+        # A finished stream is a sample point as well as the in-test poll, so the estimate
+        # keeps moving through a connect-retry loop or a rest, where no growth poll is
+        # running. It is deliberately NOT forced past the interval floor: a sample taken
+        # moments after the previous one has an almost zero denominator, and feeding that to
+        # the EWMA is the jitter this is avoiding.
+        _advance_eta()
+        if self.workers is not None:
+            self.workers.wake()
+
+    # ── the run's own ends ───────────────────────────────────────────────────
+
+    def drop_gone(self):
+        """Streams whose every listed row was deleted before the run began: said and done."""
+        for i, by_account in enumerate(self.rows):
+            if not by_account:
+                _append_log('WARN', f'[{self._place(i)}/{self.n}] {self.first_names[i]} is no '
+                                    f'longer in the channel list - not tested')
+                self._finish(i)
+
+    def not_done(self) -> list:
+        """The first row's name of every stream the run ended without finishing."""
+        with self._q:
+            return [self.first_names[i] for i in range(self.n) if i not in self._done]
+
+    # ── the workers' hooks ───────────────────────────────────────────────────
+
+    def rest_began(self, account_id, _seconds):
+        with self._q:
+            name = self._names.get(account_id, '')
+        _append_log('INFO', f'Waiting {self.wait_sec}s before next channel…',
+                    account=(account_id, name))
+
+    def worker_failed(self, account_id, exc, fatal: bool):
+        """A turn raised, or (`fatal`) the account's worker is gone. Logged inside an app
+        context, which is what lets the ERROR reach the log-to-alert handler."""
+        owed = []
+        with self._q:
+            name = self._names.get(account_id, '')
+            if fatal:
+                self._gone.add(account_id)
+                owed = [i for i, _turn in self._directed.pop(account_id, ())]
+        with self.app.app_context():
+            log.error('Health check: %s on account %s failed',
+                      'the test worker' if fatal else 'a test', account_id, exc_info=exc)
+        if fatal:
+            _append_log('ERROR', 'Testing on this account stopped after an internal error - see '
+                                 'the application log. Channels only it carries are not tested.',
+                        account=(account_id, name))
         else:
-            raise ValueError(f'unexpected scope for a second test: {first_scope!r}')
-        return
-    with _lock:
-        if _state.stop_requested:
-            return
-        _state.current_phase = 'waiting'
-        _state.next_channel_name = choice.name
-        _state.next_channel_id = choice.channel_id
-        _state.wait_started_at = datetime.utcnow()
-        _state.wait_duration_seconds = float(wait_sec)
-    _append_log('INFO', choice.why)
-    _append_log('INFO', f'Waiting {wait_sec}s before that test…')
-    _interruptible_sleep(wait_sec)
-    with _lock:
-        _state.wait_started_at = None
-        _state.wait_duration_seconds = None
-        if _state.stop_requested:
-            return
-        _state.current_phase = 'testing'
-    with _logging_as(choice.account_id, choice.account_name):
-        _append_log('INFO', f'URL: {mask_creds(choice.stream_url)}')
-        second_id = run_channel_test(app, choice.channel_id, job_id=job_id,
-                                     defer_group_format=True)
-    if second_id is None:
-        _append_log('INFO', 'That test did not run, so nothing was learned. The first failure '
-                            'stays on its own copy.')
-        return
-    with app.app_context():
-        from . import db
-        from .config import load_config
-        from .db_utils import retry_on_locked
-        from .stream_tests import SETTLED_WORDS, settle
-        cfg = load_config()
+            _append_log('ERROR', 'A test failed with an internal error - see the application log',
+                        account=(account_id, name))
+        for i in owed:
+            self._give_up(i, account_id, name)
 
-        @retry_on_locked()
-        def _settle_and_commit():
-            found = settle(first_test_id, second_id, cfg)
-            db.session.commit()
-            return found
+    def refresh_phase(self):
+        """Keep the run's own phase in step with its workers. A check that lists one account
+        shows what a run always has: 'testing' while it tests (or while another account runs
+        the second test it asked for), 'waiting' through its rest, with the last and next
+        channel. A check on several accounts has no one wait and no one next channel, so it
+        stays 'testing' and each account's own state is in get_status()['accounts'].
 
-        _append_log('INFO', SETTLED_WORDS[_settle_and_commit()])
+        Read and written in one hold of _lock, so two workers changing state at once cannot
+        leave the older reading standing. The workers' lock and _q are taken inside it, in
+        that direction only (both are leaves)."""
+        with _lock:
+            s = _state
+            testing, rest = self.workers.phase()
+            if not self._solo or testing or rest is None:
+                s.current_phase = 'testing'
+                s.wait_started_at = None
+                s.wait_duration_seconds = None
+                return
+            with self._q:
+                last = self._last.get(rest[0])
+                i = next(self._open(rest[0]), None)
+                upcoming = self.rows[i][rest[0]] if i is not None else None
+            s.current_phase = 'waiting'
+            s.wait_started_at = rest[1]
+            s.wait_duration_seconds = float(self.wait_sec)
+            s.last_channel_name = last.name if last else ''
+            s.last_channel_id = last.channel_id if last else None
+            s.next_channel_name = upcoming.name if upcoming else ''
+            s.next_channel_id = upcoming.channel_id if upcoming else None
 
 
 def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=None,
                       never=frozenset()):
-    """Inner loop: one test for each provider stream among a check's targets.
+    """One test for each provider stream among a check's targets, on every account at once.
 
     Called by run_on_demand_test_job for custom and system jobs alike. `streams` is
     stream_tests.fold() over the targets: each entry is the target rows that are one stream
-    (a list of one for a channel no other account carries). The row to test is picked when
-    the stream's turn comes (stream_tests.pick), since an account free when the run began
-    may not be an hour in; the rows not tested read the same test through
-    app/test_lookup.py. The run's total and its progress count streams. `never` is the ids
-    the check lists and skips (a Health check switch a person turned off), which are never
-    tested in a target's place.
+    (a list of one for a channel no other account carries). Each account that lists a row
+    gets a worker (app/test_workers.py), which takes the next stream in order that it lists
+    and nobody has taken, tests it, and rests `wait_sec` before its own next test; no account
+    waits for another. Which account tests a stream is so decided when its turn comes
+    (_StreamQueue), since an account free when the run began may not be an hour in; the rows
+    not tested read the same test through app/test_lookup.py. The run's total and its
+    progress count streams. `never` is the ids the check lists and skips (a Health check
+    switch a person turned off), which are never tested in a target's place.
+
+    `wait_sec` is the wait the check's health check profile resolves to
+    (resolve_health_check_settings), per account: an account rests after its own test.
 
     test_duration_sec is the job's resolved per-channel test length. Together with
     wait_sec it is what one channel is expected to cost, which is the denominator the
     ETA measures itself against; it falls back to the configured default so a caller
-    that does not resolve settings still gets a usable estimate. A stream's second test
-    (_second_test) is not in that plan: the estimate corrects itself against the measured
-    rate.
+    that does not resolve settings still gets a usable estimate. Neither the number of
+    accounts nor a stream's second test is in that plan: the estimate corrects itself
+    against the measured rate.
+
+    Every worker has ended before this returns, so the caller's _end_run() never leaves a
+    test in flight behind it (DESIGN-concurrency.md G17). False when the run was stopped.
     """
     global _eta_smoother
     n = len(streams)
@@ -668,83 +1061,44 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
         _state.nominal_channel_seconds = float(test_duration_sec or 0) + float(wait_sec or 0)
         _eta_smoother = EtaSmoother(float(n))
 
-    _append_log('INFO', f'Starting run - {n} {plural(n, "channel")} to test')
+    plan, names = [], {}
+    if streams:
+        with app.app_context():
+            from .stream_tests import carriers
+            plan, names = carriers(streams)
+
+    on = f' on {counted(len(names), "account")}' if names else ''
+    _append_log('INFO', f'Starting run - {n} {plural(n, "channel")} to test{on}')
+    if len(names) > 1:
+        rest = f' and rests {wait_sec}s after it' if wait_sec else ''
+        _append_log('INFO', f'Each account tests one channel at a time{rest}. The accounts do '
+                            f'not wait for each other.')
     if rows != n:
         _append_log('INFO', f'The {rows} channels listed are {n} provider streams: a stream '
                             f'several accounts carry is tested once, and its other copies '
                             f'read that test.')
-    log.info('Starting channel test run: %d streams over %d channel rows', n, rows)
+    log.info('Starting channel test run: %d streams over %d channel rows on %d accounts',
+             n, rows, len(names))
 
-    for i, targets in enumerate(streams):
-        with _lock:
-            if _state.stop_requested:
-                log.info('Channel test run cancelled after %d/%d channels', i, n)
-                _append_log('WARN', f'Run stopped by user after {i}/{n} channels')
-                return False  # cancelled
-
-        target_ids = [t.id for t in targets]
-        ch = _pick_for_stream(app, target_ids, never)
-        test_id = None
-        if ch is None:
-            _append_log('WARN', f'[{i + 1}/{n}] {targets[0].name} is no longer in the channel '
-                                f'list - not tested')
-        else:
-            with _lock:
-                _state.current_phase = 'testing'
-
-            log.info('Testing channel %d/%d: %s (id=%d)', i + 1, n, ch.name, ch.channel_id)
-            with _logging_as(ch.account_id, ch.account_name):
-                _append_log('INFO', f'[{i + 1}/{n}] Testing: {ch.name}')
-                if ch.why:
-                    _append_log('INFO', ch.why)
-                if len(targets) > 1:
-                    others = len(targets) - 1
-                    _append_log('INFO', f'Same stream as {others} other listed '
-                                        f'{plural(others, "channel")}: tested once, on '
-                                        f'account "{ch.account_name}"')
-                _append_log('INFO', f'URL: {mask_creds(ch.stream_url)}')
-
-                # defer_group_format: a run settles its groups' formats once at the end, over
-                # a complete test map - see _settle_group_formats (dev/changelog/934).
-                test_id = run_channel_test(app, ch.channel_id, job_id=job_id,
-                                           defer_group_format=True)
-
-        if test_id is not None:
-            _second_test(app, test_id, target_ids, wait_sec, job_id, never)
-
-        with _lock:
-            _state.completed_channels = i + 1
-            stopped = _state.stop_requested
-
-        # The channel boundary is a sample point as well as the in-test poll, so the
-        # estimate keeps moving through a connect-retry loop or a between-channel wait,
-        # where no growth poll is running. It is deliberately NOT forced past the
-        # interval floor: a sample taken moments after the previous one has an almost
-        # zero denominator, and feeding that to the EWMA is the jitter this is avoiding.
-        _advance_eta()
-
-        if stopped:
-            _append_log('WARN', f'Run stopped by user after {i + 1}/{n} channels')
-            return False  # cancelled
-
-        if i < n - 1:
-            next_ch = streams[i + 1][0]
-            with _lock:
-                _state.current_phase = 'waiting'
-                _state.last_channel_name = ch.name if ch is not None else targets[0].name
-                _state.last_channel_id = ch.channel_id if ch is not None else targets[0].id
-                _state.next_channel_name = next_ch.name
-                _state.next_channel_id = next_ch.id
-                _state.wait_started_at = datetime.utcnow()
-                _state.wait_duration_seconds = float(wait_sec)
-            _append_log('INFO', f'Waiting {wait_sec}s before next channel…')
-            _interruptible_sleep(wait_sec)
-            with _lock:
-                _state.wait_started_at = None
-                _state.wait_duration_seconds = None
+    queue = _StreamQueue(app, streams, plan, names, wait_sec, job_id, never)
+    workers = AccountWorkers(queue, wait_sec, _is_stop_requested,
+                             on_change=queue.refresh_phase, on_rest=queue.rest_began,
+                             on_error=queue.worker_failed)
+    queue.workers = workers
+    with _lock:
+        _state.workers = workers
+    queue.drop_gone()
+    workers.run(names.items())
 
     with _lock:
         done = _state.completed_channels
+        stopped = _state.stop_requested
+    if stopped:
+        log.info('Channel test run cancelled after %d/%d channels', done, n)
+        _append_log('WARN', f'Run stopped by user after {done}/{n} channels')
+        return False  # cancelled
+    for name in queue.not_done():
+        _append_log('WARN', f'{name} was not tested: the tests on its account stopped early')
     log.info('Channel test run finished: %d/%d channels tested', done, n)
     _append_log('INFO', f'Run complete - {done}/{n} channels tested')
     return True  # completed normally
@@ -2699,7 +3053,7 @@ def run_channel_sample(app, account_id: int, channel_ids: List[int], settings: d
 
 def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
                      defer_group_format: bool = False,
-                     settings: Optional[dict] = None) -> Optional[int]:
+                     settings: Optional[dict] = None, on_test_held=None) -> Optional[int]:
     """Run a quality test for a single channel, respecting the channel's account
     connection limit (shared with recordings - see app/connection_limits.py).
 
@@ -2725,15 +3079,20 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
     `settings` replaces the resolved health check settings for this one test (a dict shaped
     like resolve_health_check_settings()' answer) - an account's stream check runs short
     tests that are not any job's (app/stream_check.py).
+
+    `on_test_held` is for a run that tests on several accounts at once: when the account's
+    connection is refused and nothing but another test holds it (two accounts on one login
+    share their seats), it is called with no arguments in place of the skip line, and the
+    caller tries the channel again once that test has ended. None still comes back.
     """
     return run_channel_test_signals(app, channel_id, job_id=job_id,
                                     defer_group_format=defer_group_format,
-                                    settings=settings).test_id
+                                    settings=settings, on_test_held=on_test_held).test_id
 
 
 def run_channel_test_signals(app, channel_id: int, job_id: Optional[int] = None,
                              defer_group_format: bool = False,
-                             settings: Optional[dict] = None) -> TestRun:
+                             settings: Optional[dict] = None, on_test_held=None) -> TestRun:
     """run_channel_test(), handing back the test's raw signals beside its id (TestRun). The
     signals are this test's own, carried on its record and never through shared state, so a
     caller that has to tell a refused login from a dead channel (app/stream_check.py) reads
@@ -2762,11 +3121,12 @@ def run_channel_test_signals(app, channel_id: int, job_id: Optional[int] = None,
                                 f'to open')
             return TestRun(None, test.signals)
         return TestRun(_run_on_account(app, channel_id, test, job_id, defer_group_format,
-                                       settings), test.signals)
+                                       settings, on_test_held), test.signals)
 
 
 def _run_on_account(app, channel_id: int, test: ActiveTest, job_id: Optional[int],
-                    defer_group_format: bool, settings: Optional[dict]) -> Optional[int]:
+                    defer_group_format: bool, settings: Optional[dict],
+                    on_test_held=None) -> Optional[int]:
     """Take the account's connection for `test`, run it and give the connection back.
     run_channel_test_signals()'s body, with this thread's log lines already naming the
     account. None when the account had no connection for it."""
@@ -2798,6 +3158,15 @@ def _run_on_account(app, channel_id: int, test: ActiveTest, job_id: Optional[int
                     log.info('Channel %d: skipping test - %s', channel_id, blocked)
                     _append_log('INFO', f'Skipped test - {blocked}')
                     return None
+                if (on_test_held is not None and connlim.test_seat_standing([account_id])
+                        .get(account_id) != connlim.SEAT_NONE):
+                    # Not a skip: only a test has the seat, which frees itself when that test
+                    # ends (or already has, between the refusal and this question), and the
+                    # caller asked to be told so it can try again (run_channel_test()).
+                    log.debug('Channel %d: account %d is held by another test', channel_id,
+                              account_id)
+                    on_test_held()
+                    return None
                 log.info('Channel %d: skipping test - account %d at its connection limit',
                          channel_id, account_id)
                 _append_log('WARN', 'Skipped test - account at its connection limit (in use '
@@ -2821,6 +3190,10 @@ def _run_on_account(app, channel_id: int, test: ActiveTest, job_id: Optional[int
                 test.preemptible = False
                 if _state.tests.get(account_id) is test:
                     del _state.tests[account_id]
+                    if test.test_id is not None:
+                        # Only a test that ran: a refused one showed nothing worth keeping.
+                        _state.last_tests[account_id] = {
+                            **test.status(), 'ended_at': datetime.utcnow().isoformat()}
 
 
 def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
@@ -2900,10 +3273,20 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
                 **carrier.columns(),
             )
             db.session.add(row)
+            # The id is read before the commit, not after: reading it afterward reloads the
+            # row, and that read's transaction would keep a pooled connection checked out
+            # for the whole capture. With a test per account in flight that is a connection
+            # per account held idle (8 of the background pool's 12, measured,
+            # dev/changelog/2419).
+            db.session.flush()
+            row_id = row.id
             db.session.commit()
-            return row.id
+            return row_id
 
+        channel_name = ch.name
         test_id = _create_test_row_and_commit()
+        with _lock:
+            test.test_id = test_id
 
         # A bounded test can be 100-200+ MB and a health-check run does this once per
         # channel for hours; '' (the default) uses the system temp dir, same as any
@@ -3360,7 +3743,7 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
 
             log.info(
                 'Channel %d (%s): %s - res=%s fps=%s bitrate=%.0f kbps drops=%d dur=%s frame_pct=%s attempts=%d',
-                channel_id, ch.name, status,
+                channel_id, channel_name, status,
                 resolution or 'n/a',
                 f'{fps:.1f}' if fps else 'n/a',
                 bitrate_kbps or 0,

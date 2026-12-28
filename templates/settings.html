@@ -577,7 +577,7 @@
         {{ field_number('channel_testing.test_duration_seconds', 'Test duration (seconds)',
            'How long to test each channel.', ct.get('test_duration_seconds', 30), overridable_by='health_check_profile', tier='advanced') }}
         {{ field_number('channel_testing.wait_between_channels_seconds', 'Wait between channels (seconds)',
-           'Delay between finishing one channel test and starting the next.', ct.get('wait_between_channels_seconds', 30), overridable_by='health_check_profile', tier='advanced') }}
+           'How long an IPTV account rests after one channel\'s test before it starts its next. Each account in a health check tests and rests on its own, so accounts do not wait for each other.', ct.get('wait_between_channels_seconds', 30), overridable_by='health_check_profile', tier='advanced') }}
         {{ field_number('channel_testing.connect_retries', 'Connect retries',
            'Extra connection attempts after the first failure.', ct.get('connect_retries', 2), overridable_by='health_check_profile', tier='advanced') }}
         {{ field_number('channel_testing.connect_timeout_seconds', 'Connect timeout (seconds)',
