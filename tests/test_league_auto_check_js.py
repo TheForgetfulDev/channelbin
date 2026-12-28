@@ -42,6 +42,19 @@ class LeagueAutoCheckScriptTests(unittest.TestCase):
         self.assertNotIn('modal-narrow', o['panel'])
         self.assertEqual((o['uses'], o['use'], o['ownShown']), (['off', 'on'], 'off', False))
 
+    def test_the_time_estimate_runs_the_checks_on_every_account_at_once(self):
+        """gkRunSeconds(), which this dialog and a game's check dialog both read, walks the
+        checks as the server does (dev/changelog/2426): every account at once, an account
+        resting after its own check, and no more at once than the plan still needs."""
+        self.assertEqual(self.obs['runSeconds'], {
+            'fourAccounts': 30,           # four checks at the same moment
+            'twoAccountsTwoEach': 90,     # check, rest, check on each of two accounts
+            'oneAccount': 150,            # one account: one after another with its rest
+            'twoWorkingOfSix': 90,        # two at a time when every check fails
+            'twoOnThreeAccounts': 60,     # three at a time: it needs three accounts
+            'fewerThanListed': 30,        # two checks, on the first two accounts in order
+        })
+
     def test_every_channel_is_a_choice_of_its_own_with_no_all_button(self):
         o = self.obs['all']
         self.assertEqual(o['rules'], ['checks', 'all', 'working', 'accounts'])

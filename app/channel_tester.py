@@ -8,8 +8,10 @@ Run state lives in a single module-level RunState instance (_state), protected
 by _lock. Only one test run can be active at a time; is_running covers both the
 active tests and the wait period between channels. Everything about one test in
 flight lives in its own ActiveTest record, kept in RunState.tests by account id
-(dev/changelog/2418). A health check tests on every account at once, one worker per
-account (_run_channel_loop, app/test_workers.py, dev/changelog/2419).
+(dev/changelog/2418). Every run tests on every account at once, one worker per account
+(app/test_workers.py): a health check (_run_channel_loop, dev/changelog/2419), a game's check
+and an account's stream check (_GameQueue, _SampleQueue, dev/changelog/2426). Nothing else in
+the app rests an account between tests or decides which account tests next.
 """
 import collections
 import itertools
@@ -145,9 +147,10 @@ class RunState:
     # Written by the test's own `finally`, never cleared: a new run swaps the whole state.
     last_tests: dict = field(default_factory=dict)
 
-    # The run's per-account workers (test_workers.AccountWorkers) while a health check is
-    # testing on several accounts, else None. get_status() reads who is testing, resting or
-    # unable to test from it.
+    # The run's per-account workers (test_workers.AccountWorkers) while a health check, a
+    # game's check or an account's stream check is testing, else None (a Test now and a
+    # recording's one-channel check have none). get_status() reads who is testing, resting
+    # or unable to test from it.
     workers: object = None
 
     total_channels: int = 0
@@ -365,9 +368,10 @@ def get_status() -> dict:
             # Every test in flight, one per account, in the order they started
             # (ActiveTest.status()). Empty between tests and while the run rests.
             'tests': [t.status() for t in s.tests.values()],
-            # One entry per account a health check is testing on, in a fixed order: its
-            # 'state' (test_workers.STATE_*), 'why' it is waiting, its rest, and 'last_test'
-            # (the test it last finished, or None). Empty for every other kind of run.
+            # One entry per account the run is testing on, in a fixed order: its 'state'
+            # (test_workers.STATE_*), 'why' it is waiting, its rest, and 'last_test' (the
+            # test it last finished, or None). Empty for a run of one test (a Test now, a
+            # recording's one-channel check).
             'accounts': accounts,
             'current_phase': s.current_phase,
             'wait_started_at': iso_or_none(s.wait_started_at),
@@ -2481,12 +2485,14 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     health check profile's, resolve_health_check_settings()) or the global ones, and is stamped
     with `recording_id` (None for a game nobody's recording is being checked for).
 
-    An account is asked for another connection only `wait_seconds` after its last check ended,
-    the pause a health check gives a provider. Rather than wait, the pass takes the next channel in
-    order on an account that has rested, so with several accounts it staggers its checks across
-    them and rarely waits at all (dev/changelog/1835); it waits only when every account left is
-    still resting. A turn keeps its place in the order (Turn.rank), so what worked is still read
-    best-ranked first.
+    The pass tests on every account at once (_GameQueue, dev/changelog/2426): each account
+    checks the best-ranked channel left on it and is asked for another connection only
+    `wait_seconds` after its own check ended, the pause a health check gives a provider; no
+    account waits for another. Which account is free, which has rested and who tests next are
+    app/test_workers.py's to answer, as for a health check: the walk keeps no stagger of its own.
+    No more checks are in flight than the plan still needs, so a pass that looks for two working
+    channels checks on two accounts at once, not on all of them. A turn keeps its place in the
+    order (Turn.rank), so what worked is still read best-ranked first.
 
     Under a league's recording quality (`cands.judge`, game_check.PassJudge, dev/changelog/1807)
     only a channel that worked in the format it lands on counts toward the plan, and that format
@@ -2500,104 +2506,25 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
     `for_recording` and `auto` (the game's automatic health check) say whose pass it is."""
     from . import game_check as gc
     p = gc.Pass()
-    judge = getattr(cands, 'judge', None)
-
-    def _keep(turn):
-        p.turns.append(turn)
-        if event_id is not None:
-            with app.app_context():
-                gc.note_turn(event_id, turn)
-
     if event_id is not None:
         with app.app_context():
             gc.note_pass_start(event_id, manual, for_recording, plan.how_words(),
                                min(len(cands), plan.ceiling), auto=auto)
 
-    def _judge():
-        if judge is not None:
-            with app.app_context():
-                p.quality = judge.refresh()
-
-    def _found():
-        return plan.reached(p) and not (plan.compare_formats and judge is not None and judge.compares)
-
     # The walk's end is kept on the game before the caller gives the tester back, on an error
     # too: a pass left marked running with nothing live behind it reads as cut off.
     try:
-        _judge()
-        refused = set()
-        rested_at = {}          # account id -> time.monotonic() its last check ended
-        pending = list(enumerate(cands))
-        while pending:
-            if _found():
-                break
-            if _is_stop_requested():
-                p.stop = gc.STOP_STOPPED
-                break
-            rank, cand = pending[0]
-            if cand.recent_pass:
-                pending.pop(0)
-                _keep(gc.Turn(cand, gc.OUTCOME_RECENT, rank=rank))
-                continue
-            if cand.answered_by is not None:
-                # The same stream as a channel this pass just checked, whose answer was about the
-                # stream: it takes that answer, and no connection is opened to learn it again.
-                pending.pop(0)
-                _keep(gc.covered_turn(cand, rank))
-                continue
-            if cand.account_id in refused:
-                pending.pop(0)
-                continue
-            if p.checked() >= plan.ceiling:
-                p.stop = gc.STOP_MAX_CHECKS
-                break
-            # The first channel in order on an account that has rested, else the one whose account
-            # is soonest rested. A recent pass or a refused account further down waits for its turn
-            # at the front, where it is counted or skipped in order.
-            now = time.monotonic()
-            rest_left, pick = min((max(wait_seconds - (now - rested_at[c.account_id]), 0)
-                                   if c.account_id in rested_at else 0, i)
-                                  for i, (_r, c) in enumerate(pending)
-                                  if not c.recent_pass and c.answered_by is None
-                                  and c.account_id not in refused)
-            rank, cand = pending.pop(pick)
-            if rest_left > 0:
-                _interruptible_sleep(rest_left)
-                if _is_stop_requested():
-                    p.stop = gc.STOP_STOPPED
-                    break
-            if out_of_time is not None and out_of_time():
-                p.stop = gc.STOP_TIME
-                break
-            if yield_to is not None and p.checked() and yield_to():
-                p.stop = gc.STOP_YIELD
-                break
-            # The channel under test is named by the test's own record (RunState.tests), as in
-            # every other run kind: the game's channel list and the health checks' widget read
-            # it from there (dev/docs/BUGS.md 2026-11-28 10:11 PM).
-            with _lock:
-                _state.current_phase = 'testing'
-            with _logging_as(cand.account_id, cand.account_name):
-                _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
-                test_id = run_channel_test(app, cand.channel_id, settings=settings)
-            if test_id is None:
-                why = _refusal_words(app, cand)
-                # A channel deleted mid-pass says nothing about its account, whose other
-                # channels still get their turn.
-                if why != _CHANNEL_GONE:
-                    refused.add(cand.account_id)
-                _keep(gc.Turn(cand, gc.OUTCOME_REFUSED, why, rank=rank))
-                continue
-            rested_at[cand.account_id] = time.monotonic()
-            turn = _game_check_turn(app, cand, test_id, recording_id, cfg, event_id)
-            turn.rank = rank
-            _keep(turn)
-            p.note_stream(turn, pending)
-            _judge()
-            with _lock:
-                _state.completed_channels += 1
-        if plan.reached(p):
-            p.stop = plan.done_stop
+        queue = _GameQueue(app, cands, plan, p, recording_id, cfg, settings, out_of_time,
+                           yield_to, event_id)
+        workers = AccountWorkers(queue, wait_seconds, _is_stop_requested,
+                                 on_error=queue.worker_failed)
+        queue.workers = workers
+        with _lock:
+            _state.current_phase = 'testing'
+            _state.workers = workers
+        queue.begin()
+        workers.run(queue.accounts())
+        queue.end()
     except Exception as exc:
         if event_id is not None:
             with app.app_context():
@@ -2607,6 +2534,369 @@ def _game_check_walk(app, cands, plan, wait_seconds: float, recording_id: Option
         with app.app_context():
             gc.note_pass_end(event_id, p)
     return p
+
+
+class _GameQueue:
+    """A game check's channels, handed out to the accounts they are on: the `source` of the
+    pass's AccountWorkers (app/test_workers.py, dev/changelog/2426), as _StreamQueue is a
+    health check's. Each account's worker takes the best-ranked channel left on its account,
+    tests it, and rests before its next; no account waits for another.
+
+    What a pass promises holds with several tests in flight:
+
+    - No test starts once the pass is closed: the plan has what it looks for, the ceiling is
+      reached, `out_of_time()` or `yield_to()` said so, a person pressed Stop, or a turn
+      raised. Tests in flight then finish and are kept as turns.
+    - The ceiling counts tests started: the checks made plus the tests in flight. A test the
+      account refused gives its place back.
+    - A channel that is the same stream as one being tested now is not handed out. It takes
+      that test's answer when the answer is about the stream (Pass.note_stream()), and is
+      open again when it is not; its account takes its next channel meanwhile.
+    - A turn that needs no connection (a recent pass, a covered channel) is kept when it
+      reaches the front of the order, as a walk one at a time keeps it.
+
+    `_q` guards `pending`, `_flying`, `_refused`, `_closed`, `p.turns` and `p.stop`, and is a
+    leaf: no I/O, no logging and no other lock while it is held. `_one` makes the pass's
+    database work (game_check.note_turn(), PassJudge.refresh()) one at a time; `_q` is taken
+    inside it and never the other way round."""
+
+    #: As _StreamQueue._HELD_TRIES: how many times one channel's test may be put off because
+    #: another test held its account's seat at the last moment.
+    _HELD_TRIES = 5
+
+    def __init__(self, app, cands, plan, p, recording_id, cfg, settings, out_of_time,
+                 yield_to, event_id):
+        self.app, self.plan, self.p = app, plan, p
+        self.recording_id, self.cfg, self.settings = recording_id, cfg, settings
+        self.out_of_time, self.yield_to, self.event_id = out_of_time, yield_to, event_id
+        self.judge = getattr(cands, 'judge', None)
+        self.workers: Optional[AccountWorkers] = None
+        self.pending = list(enumerate(cands))       # (rank, Candidate), best first
+        self._names: dict = {}
+        for cand in cands:
+            self._names.setdefault(cand.account_id, cand.account_name)
+        self._q = threading.Lock()
+        self._one = threading.Lock()
+        self._flying: dict = {}                     # account -> the Candidate it is testing
+        self._refused: set = set()
+        self._seat_wait: set = set()                # accounts whose seat another test holds
+        self._closed = False
+        self._held_tries: dict = {}                 # channel -> times a test held its seat
+        self._error: Optional[BaseException] = None
+
+    def accounts(self) -> list:
+        """[(account id, name)] of every account with a channel to test, the best-ranked
+        first."""
+        ids = dict.fromkeys(c.account_id for _rank, c in self.pending
+                            if not c.recent_pass and c.answered_by is None)
+        return [(account_id, self._names[account_id]) for account_id in ids]
+
+    # ── the pass's own ends ──────────────────────────────────────────────────
+
+    def begin(self):
+        with self._one:
+            self._refresh_quality()
+        self._settle()
+
+    def end(self):
+        """After every worker has ended: a turn's error goes to the caller, a Stop that left
+        channels unchecked is said, and what needs no connection at the front is kept."""
+        if self._error is not None:
+            raise self._error
+        if _is_stop_requested():
+            with self._q:
+                if not self._closed and self.pending and not self._found():
+                    self.p.stop = self._gc.STOP_STOPPED
+        else:
+            self._settle()
+        with self._q:
+            if self.plan.reached(self.p):
+                self.p.stop = self.plan.done_stop
+
+    @property
+    def _gc(self):
+        from . import game_check
+        return game_check
+
+    def _to_ceiling(self) -> bool:
+        """A choice that compares formats can only rank what it has measured, so the pass
+        spends its whole ceiling when the plan says so (Plan.compare_formats)."""
+        return self.plan.compare_formats and self.judge is not None and self.judge.compares
+
+    def _found(self) -> bool:
+        """Whether the pass has what it looks for. The caller holds _q."""
+        return self.plan.reached(self.p) and not self._to_ceiling()
+
+    def _close(self, stop: Optional[str] = None):
+        """No test starts from here. `stop` is why, kept from the first to say so."""
+        with self._q:
+            if not self._closed:
+                self._closed = True
+                if stop is not None:
+                    self.p.stop = stop
+        self.workers.wake()
+
+    def _refresh_quality(self):
+        """The caller holds _one."""
+        if self.judge is not None:
+            with self.app.app_context():
+                self.p.quality = self.judge.refresh()
+
+    def _note(self, turn):
+        """The caller holds _one, and has put `turn` in p.turns."""
+        if self.event_id is not None:
+            with self.app.app_context():
+                self._gc.note_turn(self.event_id, turn)
+
+    def _settle(self):
+        """Keep the turns at the front of the order that need no connection, and close the
+        pass once it has what it looks for."""
+        gc = self._gc
+        while True:
+            with self._one:
+                with self._q:
+                    if self._closed:
+                        return
+                    if self._found():
+                        self._closed = True
+                        break
+                    if not self.pending:
+                        return
+                    rank, cand = self.pending[0]
+                    if cand.recent_pass:
+                        turn = gc.Turn(cand, gc.OUTCOME_RECENT, rank=rank)
+                    elif cand.answered_by is not None:
+                        # The same stream as a channel this pass checked, whose answer was
+                        # about the stream: no connection is opened to learn it again.
+                        turn = gc.covered_turn(cand, rank)
+                    elif cand.account_id in self._refused:
+                        turn = None
+                    elif self.plan.ceiling - self.p.checked() <= 0 and not self._flying:
+                        # A channel is left to check and the ceiling leaves it no place:
+                        # said now, not after its account has rested for a check that
+                        # will not be made.
+                        self._closed = True
+                        self.p.stop = gc.STOP_MAX_CHECKS
+                        break
+                    else:
+                        return
+                    self.pending.pop(0)
+                    if turn is not None:
+                        self.p.turns.append(turn)
+                if turn is not None:
+                    self._note(turn)
+        self.workers.wake()
+
+    # ── what the workers ask ─────────────────────────────────────────────────
+
+    def _picks(self) -> tuple:
+        """({account: the index in `pending` of the channel it would test next}, the accounts
+        with a channel held back for its stream). A channel is held back while the same
+        stream is being tested on another account, or a better-ranked copy of it on another
+        account still has its turn to come: a stream is checked on its best-ranked channel,
+        and once. The caller holds _q."""
+        flying = {c.stream_key: a for a, c in self._flying.items() if c.stream_key is not None}
+        first: dict = {}        # stream -> the account its best-ranked channel left is on
+        picks: dict = {}
+        held = set()
+        for at, (_rank, cand) in enumerate(self.pending):
+            account_id = cand.account_id
+            if cand.recent_pass or cand.answered_by is not None or account_id in self._refused:
+                continue
+            key = cand.stream_key
+            if key is not None:
+                if flying.get(key, account_id) != account_id \
+                        or first.setdefault(key, account_id) != account_id:
+                    held.add(account_id)
+                    continue
+            picks.setdefault(account_id, at)
+        return picks, held
+
+    def has_more(self, account_id) -> bool:
+        with self._q:
+            if self._closed:
+                return False
+            picks, held = self._picks()
+            return account_id in picks or account_id in held
+
+    _STREAM_WAIT = 'its next channel is the same stream as one on another account'
+
+    def next_for(self, account_id):
+        from .stream_tests import STAND_CANNOT, STAND_FREE, STAND_WAIT, standing
+        gc = self._gc
+        if _is_stop_requested():
+            self._close(gc.STOP_STOPPED)
+            return None
+        self._settle()
+        with self._q:
+            if self._closed:
+                return None
+            picks, held = self._picks()
+            checked = self.p.checked()
+        if account_id not in picks:
+            return Wait(self._STREAM_WAIT) if account_id in held else None
+        # Asked before every start, on every account: a test that starts has its whole
+        # worst-case length left before the recording does, however many are in flight.
+        if self.out_of_time is not None and self.out_of_time():
+            self._close(gc.STOP_TIME)
+            return None
+        if self.yield_to is not None and checked and self.yield_to():
+            self._close(gc.STOP_YIELD)
+            return None
+        if account_id is not None:
+            with self.app.app_context():
+                state, why = standing({account_id: self._names[account_id]})[account_id]
+            if state == STAND_WAIT:
+                # Another of the pass's tests has the seat (two accounts on one login). It
+                # frees itself; a refusal there would drop this account for nothing.
+                with self._q:
+                    new = account_id not in self._seat_wait
+                    self._seat_wait.add(account_id)
+                if new:
+                    self.workers.wake()     # the accounts ranked after it need not wait for it
+                return Wait(why)
+            # Free, or it cannot test (a recording or a viewer has its connection, a block,
+            # switched off): the check is tried either way, and a refusal there is the
+            # test's own to word and drops the account from the pass.
+            if state not in (STAND_FREE, STAND_CANNOT):
+                raise ValueError(f'unknown standing {state!r}')
+        resting = self.workers.resting()
+        last = False
+        with self._q:
+            self._seat_wait.discard(account_id)
+            if self._closed:
+                return None
+            picks, held = self._picks()
+            at = picks.get(account_id)
+            if at is None:
+                return Wait(self._STREAM_WAIT) if account_id in held else None
+            # The ceiling counts tests started: the checks made and the tests in flight.
+            # And no more tests are in flight than the plan still needs to be reached, so
+            # a pass that would stop at two working channels does not open a connection on
+            # every account to find them. A pass that compares formats needs every check
+            # up to its ceiling.
+            left = self.plan.ceiling - self.p.checked()
+            needs = left if self._to_ceiling() else min(left, self.plan.short(self.p))
+            if self._found():
+                self._closed = last = True
+            elif left <= 0 and not self._flying:
+                self._closed = last = True
+                self.p.stop = gc.STOP_MAX_CHECKS
+            elif needs <= len(self._flying):
+                # One of the tests running may fail or be refused, and then another starts.
+                return Wait('the tests running now may be the last this check needs')
+            elif any(i < at and other not in self._flying and other not in resting
+                     and other not in self._seat_wait for other, i in picks.items()):
+                # Tests start in rank order: an account that could start a better-ranked
+                # channel now goes first, so the recording's own channel is first and the
+                # last places under the ceiling go to the best channels. It is asked again
+                # the moment that account starts (the wake below), or within half a second
+                # when that account turned out to be resting.
+                return Wait('a better-ranked channel starts first', 0.5)
+            else:
+                rank, cand = self.pending.pop(at)
+                self._flying[account_id] = cand
+        self.workers.wake()
+        if last:
+            return None
+        return lambda: self._test(rank, cand)
+
+    # ── one turn ─────────────────────────────────────────────────────────────
+
+    def _test(self, rank, cand):
+        """Check `cand` on the calling worker's thread and keep its turn. False (no rest)
+        when no connection was opened."""
+        gc = self._gc
+        account_id = cand.account_id
+        held = []
+        with self._q:
+            tries = self._held_tries.get(cand.channel_id, 0)
+            self._held_tries[cand.channel_id] = tries + 1
+        on_held = (lambda: held.append(True)) if tries < self._HELD_TRIES else None
+        turn = None
+        try:
+            # The channel under test is named by the test's own record (RunState.tests), as
+            # in every other run kind: the game's channel list and the health checks' widget
+            # read it from there (dev/docs/BUGS.md 2026-11-28 10:11 PM).
+            with _logging_as(account_id, cand.account_name):
+                if not tries:
+                    _append_log('INFO', f'Game check: {cand.name} ({cand.account_name})')
+                test_id = run_channel_test(self.app, cand.channel_id, settings=self.settings,
+                                           on_test_held=on_held)
+            if held:
+                pass        # no turn: the channel goes back in its place
+            elif test_id is None:
+                why = _refusal_words(self.app, cand)
+                turn = gc.Turn(cand, gc.OUTCOME_REFUSED, why, rank=rank)
+            else:
+                turn = _game_check_turn(self.app, cand, test_id, self.recording_id, self.cfg,
+                                        self.event_id)
+                turn.rank = rank
+        except Exception as exc:
+            # Closed before the channel goes back, so the wake that follows starts nothing.
+            self._fail(exc)
+            raise
+        finally:
+            self._land(rank, cand, turn)
+        if held:
+            # try_acquire() and the standing that sent us here disagreed for a moment.
+            self.workers.pause(1.0)
+            return False
+        return test_id is not None
+
+    def _land(self, rank, cand, turn):
+        """`cand`'s test is over: it stops counting as in flight in the same hold of _q that
+        keeps its turn, so the ceiling and a waiting copy of its stream never see neither.
+        With no turn (another test held the seat, or the test raised) the channel goes back
+        in its place in the order."""
+        gc = self._gc
+        tested = turn is not None and turn.outcome != gc.OUTCOME_REFUSED
+        with self._one:
+            with self._q:
+                self._flying.pop(cand.account_id, None)
+                if turn is None:
+                    at = next((i for i, (r, _c) in enumerate(self.pending) if r > rank),
+                              len(self.pending))
+                    self.pending.insert(at, (rank, cand))
+                else:
+                    # A channel deleted mid-pass says nothing about its account, whose
+                    # other channels still get their turn.
+                    if turn.outcome == gc.OUTCOME_REFUSED and turn.reason != _CHANNEL_GONE:
+                        self._refused.add(cand.account_id)
+                    self.p.turns.append(turn)
+                    if tested:
+                        self.p.note_stream(turn, self.pending)
+            if turn is not None:
+                self._note(turn)
+                if tested:
+                    self._refresh_quality()
+        if tested:
+            with _lock:
+                _state.completed_channels += 1
+        self._settle()
+        self.workers.wake()
+
+    def _fail(self, exc) -> bool:
+        """Close the pass on `exc`. True when it is the error end() will raise (the first)."""
+        with self._q:
+            first = self._error is None
+            if first:
+                self._error = exc
+        self._close()
+        return first
+
+    def worker_failed(self, account_id, exc, _fatal: bool):
+        """A turn raised, or the worker did: the pass ends as a walk one at a time ends on
+        an error. No new test starts, the ones in flight finish, and end() raises the first.
+        An error after the first reaches nobody that way, so it is logged here, inside an app
+        context, which is what lets the ERROR reach the log-to-alert handler."""
+        with self._q:
+            first = self._error is None or self._error is exc
+        self._fail(exc)
+        if not first:
+            with self.app.app_context():
+                log.error('Game check: a check on account %s failed after the pass had already '
+                          'ended on an error', account_id, exc_info=exc)
 
 
 class GameCheckRefusal(NamedTuple):
@@ -2981,7 +3271,9 @@ def run_single_channel_test(app, channel_id: int, settings: Optional[dict] = Non
 
 def run_channel_sample(app, account_id: int, channel_ids: List[int], settings: dict,
                        wait_seconds: float, stop_after=None):
-    """Test `channel_ids` one at a time as an account's stream check (app/stream_check.py).
+    """Test `channel_ids` one at a time as an account's stream check (app/stream_check.py),
+    resting the account `wait_seconds` between them: one account, so one worker of
+    app/test_workers.py, on the caller's thread (_SampleQueue, dev/changelog/2426).
 
     Returns (results, busy): `busy` is the sentence naming what already holds the tester when
     nothing ran, else None. Each result is {'channel_id', 'test_id', 'signals'} - test_id
@@ -3008,47 +3300,96 @@ def run_channel_sample(app, account_id: int, channel_ids: List[int], settings: d
         with app.app_context():
             return [], _describe_run(*running)
 
-    results = []
+    sample = _SampleQueue(app, channel_ids, settings, wait_seconds, stop_after)
     try:
         _append_log('INFO', f'Stream check - up to {len(channel_ids)} channels to test')
-        for i, channel_id in enumerate(channel_ids):
-            if _is_stop_requested():
-                _append_log('WARN', f'Stream check stopped by user after {i} channels')
-                break
-            with app.app_context():
-                from . import db
-                from .database import Channel
-                ch = db.session.get(Channel, channel_id)
-                name = ch.name if ch is not None else ''
-                who = _account_of(ch)
-            with _lock:
-                _state.current_phase = 'testing'
-            with _logging_as(*who):
-                _append_log('INFO', f'[{i + 1}/{len(channel_ids)}] Testing: {name}')
-                ran = run_channel_test_signals(app, channel_id, defer_group_format=True,
-                                               settings=settings)
-            with _lock:
-                _state.completed_channels = i + 1
-            results.append({'channel_id': channel_id, 'test_id': ran.test_id,
-                            'signals': ran.signals})
-
-            if stop_after is not None and stop_after(results[-1]):
-                break
-            if i < len(channel_ids) - 1 and not _is_stop_requested():
-                with _lock:
-                    _state.current_phase = 'waiting'
-                    _state.wait_started_at = datetime.utcnow()
-                    _state.wait_duration_seconds = float(wait_seconds)
-                _interruptible_sleep(wait_seconds)
-                with _lock:
-                    _state.wait_started_at = None
-                    _state.wait_duration_seconds = None
+        workers = AccountWorkers(sample, wait_seconds, _is_stop_requested,
+                                 on_change=sample.refresh_phase, on_error=sample.worker_failed)
+        sample.workers = workers
+        with _lock:
+            _state.workers = workers
+        with app.app_context():
+            from . import db
+            from .database import Account
+            account = db.session.get(Account, account_id)
+            name = account.name if account is not None else f'#{account_id}'
+        # One account, so one worker, on this thread.
+        workers.run([(account_id, name)])
+        sample.end()
     finally:
-        tested = [r['channel_id'] for r in results if r['test_id'] is not None]
+        tested = [r['channel_id'] for r in sample.results if r['test_id'] is not None]
         if tested:
             _settle_group_formats(app, tested)
         _end_run()
-    return results, None
+    return sample.results, None
+
+
+class _SampleQueue:
+    """An account stream check's channels, in order: the `source` of its one worker
+    (app/test_workers.py, dev/changelog/2426), so the rest between its tests is the same
+    code every other run of tests rests on. Used from one thread (one account, whose worker
+    runs on the caller's), so it has no lock."""
+
+    def __init__(self, app, channel_ids, settings, wait_seconds, stop_after):
+        self.app, self.channel_ids, self.settings = app, list(channel_ids), settings
+        self.wait_seconds, self.stop_after = wait_seconds, stop_after
+        self.workers: Optional[AccountWorkers] = None
+        self.results: list = []
+        self._at = 0
+        self._closed = False
+        self._error: Optional[BaseException] = None
+
+    def has_more(self, _account_id) -> bool:
+        return not self._closed and self._at < len(self.channel_ids)
+
+    def next_for(self, account_id):
+        if not self.has_more(account_id):
+            return None
+        i = self._at
+        self._at += 1
+        return lambda: self._test(i)
+
+    def _test(self, i):
+        channel_id = self.channel_ids[i]
+        with self.app.app_context():
+            from . import db
+            from .database import Channel
+            ch = db.session.get(Channel, channel_id)
+            name = ch.name if ch is not None else ''
+            who = _account_of(ch)
+        with _logging_as(*who):
+            _append_log('INFO', f'[{i + 1}/{len(self.channel_ids)}] Testing: {name}')
+            ran = run_channel_test_signals(self.app, channel_id, defer_group_format=True,
+                                           settings=self.settings)
+        with _lock:
+            _state.completed_channels = i + 1
+        self.results.append({'channel_id': channel_id, 'test_id': ran.test_id,
+                             'signals': ran.signals})
+        if self.stop_after is not None and self.stop_after(self.results[-1]):
+            self._closed = True
+        return True
+
+    def end(self):
+        if self._error is not None:
+            raise self._error
+        if _is_stop_requested() and self.has_more(None):
+            _append_log('WARN', f'Stream check stopped by user after {self._at} channels')
+
+    def worker_failed(self, _account_id, exc, _fatal: bool):
+        """A test raised: the sample ends there and end() hands the error to the caller.
+        One account and one worker, so there is no second error to lose."""
+        if self._error is None:
+            self._error = exc
+        self._closed = True
+
+    def refresh_phase(self):
+        """'waiting' through the account's rest, 'testing' otherwise, as a stream check has
+        always shown."""
+        with _lock:
+            _testing, rest = self.workers.phase()
+            _state.current_phase = 'waiting' if rest is not None else 'testing'
+            _state.wait_started_at = rest[1] if rest is not None else None
+            _state.wait_duration_seconds = float(self.wait_seconds) if rest is not None else None
 
 
 def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,

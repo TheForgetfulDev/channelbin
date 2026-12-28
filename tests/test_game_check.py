@@ -21,127 +21,21 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.support.seed import stream_of as _pc_of
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.game_check import GameRig, LeaguePlanRig, OwnPlanRig  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
-                                make_group, make_guide_match, make_recording)
+                                make_group, make_recording)
 
 from app import channel_tester, db, game_check  # noqa: E402
 from app import scheduler as sched  # noqa: E402
 from app.database import (PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED,  # noqa: E402
                           RECORDING_MOVED_AFTER_CHECK, REC_STATUS_IN_PROGRESS,
                           REC_STATUS_SCHEDULED, AccountBlock,
-                          ChannelTest, Recording, RecordingEvent, RecordingSports, SportsEvent,
-                          SportsFollow, SportsLeague)
-
-TITLE = 'PFL Racing'
+                          ChannelTest, Recording, RecordingEvent, RecordingSports, SportsEvent)
 
 
-class _Game(unittest.TestCase):
-    """One game two hours out: a lone event channel listing it at its start (the recording's
-    channel), and a wider listing on other channels, the shape of prod recording 88."""
 
-    lead = timedelta(hours=2)
-    game_check = {}
-    wait = 0
-    check_games = 'recorded'   # every league's answer (sports_times.check_games)
-
-    def setUp(self):
-        self.t = make_test_app(csrf=False)
-        self.addCleanup(self.t.cleanup)
-        self.addCleanup(self._reset_tester)
-        self.t.sandbox_config({
-            'display': {'timezone': 'America/New_York', 'time_format': '12h'},
-            'recording': {'live_thumbnail': {'enabled': False}},
-            # worst case = (1+0)*1 + 0*0 + 1 + 60 = 62 s, plus a 5 s margin
-            'channel_testing': {'connect_retries': 0, 'connect_timeout_seconds': 1,
-                                'connect_retry_delay_seconds': 0, 'test_duration_seconds': 1,
-                                'wait_between_channels_seconds': self.wait,
-                                'pre_check': {'min_margin_seconds': 5, 'retry_minutes': 5},
-                                'game_check': dict(self.game_check)},
-            'sports_data': {'game_times': {'check_games': self.check_games}}})
-        self.now = datetime.utcnow().replace(second=0, microsecond=0)
-        self.race = self.now + self.lead
-        league = SportsLeague(tsdb_id=9201, name='Pretend Racing', sport='Motorsport',
-                              current_season='2099', match_terms=json.dumps(['PFL']))
-        db.session.add(league)
-        db.session.flush()
-        db.session.add(SportsFollow(league_id=league.id, team_tsdb_id=0, rule_id=0))
-        self.event = SportsEvent(tsdb_id=8201, league_id=league.id, name='Pretend Grand Final Race 35',
-                                 start_at=self.race, guide_start=self.race, local_date=self.race.date())
-        db.session.add(self.event)
-        db.session.commit()
-        self._n = 0
-        self.verdicts = {}
-        self.formats = {}          # channel id -> (resolution, fps) a check measures
-        self.checked = []
-        self.rescheduled = []
-
-    def _reset_tester(self):
-        with channel_tester._lock:
-            channel_tester._state = channel_tester.RunState()
-
-    def channel(self, name, score=None, account=None, **kw):
-        self._n += 1
-        account = account or make_account(f'Account {self._n}', max_connections=1)
-        ch = make_channel(account, stream_id=900 + self._n, name=name, **kw)
-        ch.health_score = score
-        db.session.flush()
-        return ch
-
-    def lists(self, channel, start, hours=1.0):
-        make_guide_match(self.event, channel, start, hours=hours, title=TITLE)
-        db.session.commit()
-
-    def supercars(self, wide_scores=(80, 60, 40)):
-        lone = self.channel('Event 12')
-        self.lists(lone, self.race)
-        wide = [self.channel(f'Sport {i}', score) for i, score in enumerate(wide_scores, 1)]
-        for ch in wide:
-            self.lists(ch, self.race - timedelta(minutes=30), hours=3.5)
-        return lone, wide
-
-    def recording(self, channel, group=None):
-        start = self.race - timedelta(minutes=5)
-        rec = make_recording(status=REC_STATUS_SCHEDULED, name='race', channel_id=channel.id,
-                             group_id=group.id if group else None, url=channel.stream_url,
-                             start_time=start, stop_time=self.race + timedelta(hours=3),
-                             program_start_time=self.race,
-                             program_stop_time=self.race + timedelta(hours=1),
-                             program_title=TITLE, source_provider_channel_id=_pc_of(channel))
-        db.session.commit()
-        return rec.id
-
-    def _fake_test(self, app, channel_id, *a, **kw):
-        """run_channel_test's stand-in: the ChannelTest a real check leaves, or None when the
-        verdict says the account had no connection free."""
-        self.checked.append(channel_id)
-        verdict = self.verdicts.get(channel_id, 'COMPLETED')
-        if verdict is None:
-            return None
-        with app.app_context():
-            from app.database import Channel
-            res, fps = self.formats.get(channel_id, (None, None))
-            t = make_channel_test(db.session.get(Channel, channel_id), all_null=False, status=verdict,
-                                  error_detail='no data received' if verdict == 'FAILED' else None,
-                                  resolution=res, fps=fps,
-                                  test_started_at=datetime.utcnow(), test_ended_at=datetime.utcnow())
-            db.session.commit()
-            return t.id
-
-    def run_check(self, rid):
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test), \
-             mock.patch.object(sched, 'reschedule_game_check',
-                               side_effect=lambda r, at: self.rescheduled.append((r, at))):
-            channel_tester.run_game_check(self.t.app, rid)
-        db.session.expire_all()
-        return db.session.get(Recording, rid)
-
-    def events(self, rid, event_type):
-        return RecordingEvent.query.filter_by(recording_id=rid, event_type=event_type).all()
-
-
-class WalkTests(_Game):
+class WalkTests(GameRig):
 
     def test_a_channel_deleted_during_the_pass_does_not_cost_its_account_its_other_channels(self):
         """A check that took no connection because its channel was gone was read as the account
@@ -269,12 +163,18 @@ class WalkTests(_Game):
         self.lists(twin, self.race)
         other = self.channel('Sport 1', 50)
         self.lists(other, self.race - timedelta(minutes=30), hours=3.5)
+        third = self.channel('Sport 2', 40)
+        self.lists(third, self.race - timedelta(minutes=30), hours=3.5)
         rid = self.recording(lone)
+        # The other accounts' channels fail, so the twin is the second that works: two
+        # working on one account is not what the pass looks for.
+        self.verdicts[other.id] = self.verdicts[third.id] = 'FAILED'
         self.run_check(rid)
-        self.assertEqual(set(self.checked), {lone.id, twin.id, other.id})
+        self.assertEqual(self.checked, [lone.id, other.id, third.id, twin.id])
+        self.assertTrue(self.rescheduled, 'short of two accounts, so one more pass is armed')
 
 
-class QualityTests(_Game):
+class QualityTests(GameRig):
     """The league's recording quality during the check (app/game_quality.py, dev/changelog/1807):
     only a channel that worked in the format it lands on counts toward the ones a pass looks for,
     and a single-channel recording whose own channel worked in a format it passes over moves to
@@ -345,7 +245,7 @@ class QualityNobodyCarriesTests(QualityTests):
         self.assertEqual(rec.channel_id, self.wide[0].id, 'with nothing passed over, the first that worked')
 
 
-class StopTests(_Game):
+class StopTests(GameRig):
 
     game_check = {'max_checks': 2}
 
@@ -363,7 +263,7 @@ class StopTests(_Game):
         self.assertEqual(rec.channel_id, lone.id, 'nothing worked, so nothing to move to')
 
 
-class LastPassTests(_Game):
+class LastPassTests(GameRig):
 
     # Starts 22 minutes out: inside the last pass's slack, with its 20-minute mark still ahead,
     # so only the last-pass rule keeps it from arming another.
@@ -381,7 +281,7 @@ class LastPassTests(_Game):
         self.assertTrue(json.loads(failed.extra_data)['last_pass'])
 
 
-class SeatTests(_Game):
+class SeatTests(GameRig):
 
     def test_a_busy_account_is_skipped_and_its_other_channels_with_it(self):
         lone = self.channel('Event 12')
@@ -427,7 +327,7 @@ class SeatTests(_Game):
         self.assertAlmostEqual((at - datetime.utcnow()).total_seconds(), 300, delta=10)
 
 
-class ScopeTests(_Game):
+class ScopeTests(GameRig):
 
     def test_a_recording_of_no_game_is_left_alone(self):
         ch = self.channel('Movies')
@@ -459,7 +359,7 @@ class ScopeTests(_Game):
         self.assertEqual(self.checked, [])
 
 
-class SwitchedOffTests(_Game):
+class SwitchedOffTests(GameRig):
 
     game_check = {'enabled': False}
 
@@ -471,7 +371,7 @@ class SwitchedOffTests(_Game):
         self.assertEqual(self.events(rid, PRE_CHECK_SKIPPED), [])
 
 
-class PreCheckTests(_Game):
+class PreCheckTests(GameRig):
 
     def pre_check(self, rid):
         from app.config import load_config
@@ -507,7 +407,7 @@ class PreCheckTests(_Game):
         self.assertEqual(self.checked, [ch.id])
 
 
-class VerdictTests(_Game):
+class VerdictTests(GameRig):
     """What a pass's event says: a channel's verdict, never a check that was cut off."""
 
     def test_a_pass_of_only_cut_off_checks_is_a_skip_not_a_failure(self):
@@ -541,12 +441,13 @@ class VerdictTests(_Game):
         self.assertEqual(self.events(rid, PRE_CHECK_FAILED), [])
 
 
-class StopPressedTests(_Game):
+class StopPressedTests(GameRig):
 
     def test_stop_ends_the_pass_and_logs_no_failure(self):
         lone, wide = self.supercars()
         rid = self.recording(lone)
-        self.verdicts[lone.id] = 'CANCELLED'
+        # Stop cuts off every check in flight.
+        self.verdicts[lone.id] = self.verdicts[wide[0].id] = 'CANCELLED'
         fake = self._fake_test
 
         def stop_after_first(app, channel_id, *a, **kw):
@@ -556,14 +457,16 @@ class StopPressedTests(_Game):
             return out
         self._fake_test = stop_after_first
         self.run_check(rid)
-        self.assertEqual(self.checked, [lone.id])
+        # The pass looks for two working channels, so two checks began together, one on
+        # each of two accounts. Stop starts no third.
+        self.assertEqual(self.checked, [lone.id, wide[0].id])
         self.assertEqual(self.events(rid, PRE_CHECK_FAILED), [])
         [skipped] = self.events(rid, PRE_CHECK_SKIPPED)
         self.assertIn('Stop was pressed', skipped.detail)
         self.assertEqual(self.rescheduled, [], 'a pass a person stopped arms no other')
 
 
-class RaceTests(_Game):
+class RaceTests(GameRig):
     """An edit, cancel or delete landing while a pass runs."""
 
     game_check = {'max_checks': 1}
@@ -601,7 +504,7 @@ class RaceTests(_Game):
         self.assertEqual(len(self.events(rid, PRE_CHECK_FAILED)), 1)
 
 
-class LateLinkTests(_Game):
+class LateLinkTests(GameRig):
 
     def test_a_recording_not_yet_of_a_game_is_looked_at_again_before_its_start(self):
         ch = self.channel('Movies')
@@ -613,7 +516,7 @@ class LateLinkTests(_Game):
         self.assertEqual(self.rescheduled, [(rec.id, self.race - game_check.LAST_PASS_LEAD)])
 
 
-class RefusalTests(_Game):
+class RefusalTests(GameRig):
 
     def test_a_refusal_names_a_block_rather_than_a_full_account(self):
         lone, wide = self.supercars()
@@ -630,7 +533,7 @@ class RefusalTests(_Game):
         self.assertNotIn('no connection free', detail)
 
 
-class PauseTests(_Game):
+class PauseTests(GameRig):
 
     wait = 30
 
@@ -643,36 +546,31 @@ class PauseTests(_Game):
         self.lists(other, self.race - timedelta(minutes=30), hours=3.5)
         return lone, twin, other
 
-    def test_another_account_is_checked_while_the_first_rests(self):
-        """Staggered across accounts (dev/changelog/1835): the next channel on a rested account
-        goes before one whose account was just checked, and nothing waits."""
+    def test_another_account_is_checked_at_the_same_time_and_nothing_rests(self):
+        """Every account at once (dev/changelog/2426): the two the pass needs are checked
+        together, one on each account, and no account is asked for a second connection."""
         lone, twin, other = self._three()
         rid = self.recording(lone)
-        with mock.patch.object(channel_tester, '_interruptible_sleep') as sleep:
-            self.run_check(rid)
+        self.run_check(rid)
         self.assertEqual(self.checked, [lone.id, other.id])
-        sleep.assert_not_called()
 
-    def test_one_account_left_waits_the_rest_of_its_pause(self):
+    def test_an_account_rests_the_profiles_wait_before_its_next_check(self):
         lone = self.channel('Event 12')
         self.lists(lone, self.race)
         twin = self.channel('Event 12 HD', account=lone.account)
         self.lists(twin, self.race)
         rid = self.recording(lone)
-        with mock.patch.object(channel_tester, '_interruptible_sleep') as sleep:
-            self.run_check(rid)
+        self.run_check(rid)
         self.assertEqual(self.checked, [lone.id, twin.id])
-        sleep.assert_called_once()
-        self.assertAlmostEqual(sleep.call_args[0][0], 30.0, delta=1.0)
+        self.assertEqual(sum(self.clock.slept), 30.0)
 
     def test_what_worked_is_read_best_ranked_first_whatever_order_it_was_checked_in(self):
-        """A staggered pass checks out of order, but a failed own channel still moves to the
+        """A pass checks out of order, but a failed own channel still moves to the
         best-ranked channel that worked."""
         lone, twin, other = self._three()
         rid = self.recording(lone)
         self.verdicts[lone.id] = 'FAILED'
-        with mock.patch.object(channel_tester, '_interruptible_sleep'):
-            rec = self.run_check(rid)
+        rec = self.run_check(rid)
         self.assertEqual(self.checked, [lone.id, other.id, twin.id])
         self.assertEqual(rec.channel_id, twin.id)
 
@@ -700,7 +598,7 @@ class SelectsTests(unittest.TestCase):
             game_check.selects('sometimes', True, True)
 
 
-class LeagueRuleTests(_Game):
+class LeagueRuleTests(GameRig):
     """A recorded game is checked only when its league's answer takes recorded games."""
     check_games = 'output'
 
@@ -715,7 +613,7 @@ class LeagueRuleTests(_Game):
         self.assertEqual(ChannelTest.query.filter_by(pre_check_recording_id=rid).count(), 0)
 
 
-class EventPassTests(_Game):
+class EventPassTests(GameRig):
     """A game's channels checked when a person asks, with no recording (dev/changelog/1806)."""
 
     def start(self, **kw):
@@ -755,8 +653,9 @@ class EventPassTests(_Game):
             channel_tester.start_game_check(self.t.app, self.event.id, wait=True)
         self.assertTrue(seen)
         for channel_id, current, running in seen:
-            self.assertEqual(current, {channel_id})
-            self.assertEqual(running['channel_id'], channel_id)
+            # Several accounts test at once (dev/changelog/2426): its own is among them.
+            self.assertIn(channel_id, current)
+            self.assertIn(running['channel_id'], current)
 
     def test_a_busy_tester_is_a_refusal_that_says_so(self):
         self.supercars()
@@ -786,41 +685,11 @@ class EventPassTests(_Game):
         self.assertEqual(game_check.last_pass(db.session.get(SportsEvent, self.event.id))['recording_id'], rid)
 
 
-class OwnPlanTests(_Game):
+class OwnPlanTests(OwnPlanRig):
     """A game's health check set up by a person (dev/changelog/1835): a profile, and how far it
     goes - check X channels, until X work at the league's recording quality, or until X work on Y
     accounts, with a ceiling of checks. Every check is a normal health check, so it feeds the
     health score either way."""
-
-    def wide(self, n, account_pairs=False):
-        """`n` channels carrying the game, each on its own account (two to an account with
-        `account_pairs`), healthiest first."""
-        out, acct = [], None
-        for i in range(n):
-            if account_pairs and i % 2:
-                ch = self.channel(f'Sport {i + 1}', 90 - i, account=acct)
-            else:
-                ch = self.channel(f'Sport {i + 1}', 90 - i)
-                acct = ch.account
-            self.lists(ch, self.race - timedelta(minutes=30), hours=3.5)
-            out.append(ch)
-        return out
-
-    def start(self, **data):
-        plan, why = game_check.plan_from(data)
-        self.assertIsNone(why)
-        seen = []
-
-        def fake(app, channel_id, *a, **kw):
-            seen.append(kw.get('settings'))
-            return self._fake_test(app, channel_id)
-
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
-                mock.patch.object(channel_tester, '_interruptible_sleep'):
-            self.assertIsNone(channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan))
-        db.session.expire_all()
-        self.settings_seen = seen
-        return game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary']
 
     def test_check_x_channels_checks_that_many_even_when_enough_worked_sooner(self):
         chans = self.wide(5)
@@ -883,28 +752,32 @@ class OwnPlanTests(_Game):
         self.assertTrue(all(c.kwargs.get('settings') is None for c in run.call_args_list))
 
     def test_a_long_run_gives_the_tester_up_when_a_recordings_check_is_due(self):
-        self.wide(5)
-        calls = iter([False, False, True])
+        chans = self.wide(6, account_pairs=True)
+        # Asked once when the run is set up (not due), then before each check that starts
+        # once one has ended. The three accounts' first checks begin together, unasked.
+        calls = iter([False, True])
         with mock.patch.object(sched, 'tester_wanted_soon', side_effect=lambda **kw: next(calls, True)):
-            words = self.start(rule=game_check.RULE_CHECKS, count=5)
-        self.assertEqual(len(self.checked), 2)
+            words = self.start(rule=game_check.RULE_CHECKS, count=6)
+        self.assertEqual(self.checked, [chans[0].id, chans[2].id, chans[4].id])
         self.assertIn("leave the tester free for a recording's check", words)
         self.assertFalse(channel_tester.is_running())
 
     def test_stop_ends_a_long_run(self):
-        chans = self.wide(5)
+        chans = self.wide(6, account_pairs=True)
 
         def fake(app, channel_id, *a, **kw):
-            if len(self.checked) == 1:
-                with channel_tester._lock:
-                    channel_tester._state.stop_requested = True
-            return self._fake_test(app, channel_id)
+            # Pressed as the first check ends, with the other accounts' first checks in
+            # flight: those finish, and no account starts its second.
+            out = self._fake_test(app, channel_id)
+            with channel_tester._lock:
+                channel_tester._state.stop_requested = True
+            return out
 
-        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 5})
+        plan, _ = game_check.plan_from({'rule': game_check.RULE_CHECKS, 'count': 6})
         with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake):
             channel_tester.start_game_check(self.t.app, self.event.id, wait=True, plan=plan)
         db.session.expire_all()
-        self.assertEqual(self.checked, [chans[0].id, chans[1].id])
+        self.assertEqual(self.checked, [chans[0].id, chans[2].id, chans[4].id])
         words = game_check.last_pass(db.session.get(SportsEvent, self.event.id))['summary']
         self.assertIn('It stopped when Stop was pressed', words)
         self.assertFalse(channel_tester.is_running())
@@ -932,7 +805,7 @@ class OwnPlanTests(_Game):
         self.assertTrue(all(t.pre_check_recording_id is None for t in ChannelTest.query.all()))
 
 
-class SkipCheckedTests(_Game):
+class SkipCheckedTests(GameRig):
     """A person's check of a number of channels that skips the ones checked lately
     (dev/changelog/1947): a channel whose latest finished check, passed or failed, ended within
     the hours asked for is left out, and the check's summary says how many were. Only with a number
@@ -1046,7 +919,7 @@ class SkipCheckedTests(_Game):
         self.assertIsNone(plan.skip_checked_hours)
 
 
-class OwnPlanYieldTests(_Game):
+class OwnPlanYieldTests(GameRig):
     """A person's run and the tester's other work (dev/changelog/1835): it does not start while a
     recording's check or a health check is due, it gives the tester up only between checks, and
     the automatic check of a game nobody records is never cut short (its sweep asks first, and its
@@ -1083,7 +956,7 @@ class OwnPlanYieldTests(_Game):
         self.assertNotIn('switched off for health checks', words)
 
 
-class TesterWantedSoonTests(_Game):
+class TesterWantedSoonTests(GameRig):
     """scheduler.tester_wanted_soon() counts a job that will take the tester (dev/changelog/1835):
     precheck_<id> and gamecheck_<id> are registered for every recording and decide when they fire,
     so one counts only while its check is on, and a game check only for a recording of a game."""
@@ -1147,7 +1020,7 @@ class TesterWantedSoonTests(_Game):
             self.assertTrue(sched.tester_wanted_soon())
 
 
-class OwnPlanScoreTests(_Game):
+class OwnPlanScoreTests(GameRig):
     """Every check a person's health check makes feeds the channel's health score, good or bad
     (dev/changelog/1835). Characterization: the walk goes through the real run_channel_test, with
     ffmpeg refused at its spawn (so every check fails as a dead feed does) and the good channel's
@@ -1227,7 +1100,7 @@ class PlanFromTests(unittest.TestCase):
         self.assertTrue(plan.compare_formats)
 
 
-class CheckRouteTests(_Game):
+class CheckRouteTests(GameRig):
     """The dialog's setup and its start, validated on the server (dev/changelog/1835)."""
 
     def test_setup_offers_the_profiles_the_defaults_and_what_it_could_check(self):
@@ -1276,7 +1149,7 @@ class CheckRouteTests(_Game):
         self.assertEqual((plan.rule, plan.count), (game_check.RULE_CHECKS, 3))
 
 
-class EarlierGuideStartTests(_Game):
+class EarlierGuideStartTests(GameRig):
     """The game's guide start is an earlier block than the listing Record picks: a check and the
     channel list still see the picked listing's channels (dev/docs/BUGS.md 2026-11-30 @
     09:58:37 PM). Prod's Chiefs at Rams had a 7:00 PM guide start from 153 weak matches and every
@@ -1300,7 +1173,7 @@ class EarlierGuideStartTests(_Game):
         self.assertEqual([c.channel_id for c in cands], [w.id for w in self.wide])
 
 
-class OverGameTests(_Game):
+class OverGameTests(GameRig):
     """A person's check of a game that is over still reaches the channels that carried it
     (dev/docs/BUGS.md 2026-12-05 @ 09:33:59 PM). The league page said "On 18 channels" with all 18
     already aired, and the check dialog offered 0: every listing had ended, and the walk keeps only
@@ -1347,7 +1220,7 @@ class OverGameTests(_Game):
         self.assertEqual(sorted(self.checked), sorted(self.order))
 
 
-class OverGameNoListingTests(_Game):
+class OverGameNoListingTests(GameRig):
     """A game that is over with no listing left says so, not that the guide does not list it yet."""
 
     lead = timedelta(hours=-3)
@@ -1359,7 +1232,7 @@ class OverGameNoListingTests(_Game):
         self.assertNotIn('yet', reach['why'])
 
 
-class LiveWalkKeptTests(_Game):
+class LiveWalkKeptTests(GameRig):
     """A game not yet over walks its live listings as before, and never reads its start: a game
     in progress with a listing still on is checked from what carries it now."""
 
@@ -1373,7 +1246,7 @@ class LiveWalkKeptTests(_Game):
         self.assertEqual(game_check.check_reach(self.event, {}, datetime.utcnow())['note'], '')
 
 
-class ChannelListTests(_Game):
+class ChannelListTests(GameRig):
     """What the game's channel list shows (dev/changelog/1806)."""
 
     def test_the_games_order_with_the_reason_a_channel_is_left_out(self):
@@ -1445,7 +1318,7 @@ class ChannelListTests(_Game):
         self.assertEqual(r.status_code, 400)
 
 
-class DueEventsTests(_Game):
+class DueEventsTests(GameRig):
     """The automatic check of games nobody records (dev/changelog/1806)."""
     check_games = 'all'
 
@@ -1495,7 +1368,7 @@ class DueEventsTests(_Game):
         self.assertEqual(self.due(), [])
 
 
-class DueEventsRuleTests(_Game):
+class DueEventsRuleTests(GameRig):
     check_games = 'recorded'
 
     def test_a_league_that_checks_recorded_games_has_no_unrecorded_game_due(self):
@@ -1506,7 +1379,7 @@ class DueEventsRuleTests(_Game):
         self.assertEqual(game_check.due_events(load_config(), datetime.utcnow()), [])
 
 
-class SweepTests(_Game):
+class SweepTests(GameRig):
     """The sweep's thread (scheduler._game_check_sweep_work, dev/changelog/1806)."""
     check_games = 'all'
 
@@ -1557,7 +1430,7 @@ class SweepTests(_Game):
         self.assertEqual(self.sweep(wanted_soon=True), [])
 
 
-class CheckNowTests(_Game):
+class CheckNowTests(GameRig):
     """A person's Check channels for a recording (dev/changelog/1806)."""
 
     def start(self, rid):
@@ -1624,44 +1497,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertIsNone(sched.get_scheduler().get_job(f'gamecheck_{rec.id}'))
 
 
-class _LeaguePlanRig(_Game):
-    """A league that chooses its own profile and numbers for its check before a game."""
-
-    LEAGUE = 9201
-
-    def own(self, **changes):
-        from app import sports_times
-        sports_times.set_league(self.LEAGUE, changes)
-
-    def profile(self, name='Quick', duration=5, wait=2):
-        from app.database import HealthCheckProfile
-        p = HealthCheckProfile(name=name, test_duration_seconds=duration, wait_between_channels_seconds=wait)
-        db.session.add(p)
-        db.session.commit()
-        return p.id
-
-    def run_seeing(self, rid):
-        """run_check, keeping the settings each test ran on."""
-        self.settings_seen = []
-
-        def fake(app, channel_id, *a, **kw):
-            self.settings_seen.append(kw.get('settings'))
-            return self._fake_test(app, channel_id)
-
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
-                mock.patch.object(channel_tester, '_interruptible_sleep'), \
-                mock.patch.object(sched, 'reschedule_game_check',
-                                  side_effect=lambda r, at: self.rescheduled.append((r, at))):
-            channel_tester.run_game_check(self.t.app, rid)
-        db.session.expire_all()
-
-    def detail(self, rid):
-        ev = RecordingEvent.query.filter(RecordingEvent.recording_id == rid, RecordingEvent.event_type.in_(
-            [PRE_CHECK_PASSED, PRE_CHECK_FAILED, PRE_CHECK_SKIPPED])).one()
-        return ev.detail
-
-
-class LeaguePlanTests(_LeaguePlanRig):
+class LeaguePlanTests(LeaguePlanRig):
     """The automatic check before a game on its league's own profile and numbers, or the defaults
     in Settings (dev/changelog/1840): a recording's own check and the check of a game nobody
     records both take them, the profile's settings reach each test and the time a check needs
@@ -1735,17 +1571,20 @@ class LeaguePlanTests(_LeaguePlanRig):
     def test_its_own_numbers_give_way_only_to_another_recordings_check(self):
         """Never to its own recording's jobs, and never to a health check, which can wait."""
         lone, wide = self.supercars()
+        twin = self.channel('Event 12 HD', account=lone.account)
+        self.lists(twin, self.race)
         rid = self.recording(lone)
-        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 4})
+        self.own(check_plan={'rule': game_check.RULE_CHECKS, 'count': 5})
         asked = []
 
         def wanted(**kw):
             asked.append(kw)
-            return len(asked) >= 2
+            return True
 
         with mock.patch.object(sched, 'tester_wanted_soon', side_effect=wanted):
             self.run_seeing(rid)
-        self.assertEqual(self.checked, [lone.id, wide[0].id])
+        # The four accounts' first checks begin together; it is asked before the fifth.
+        self.assertEqual(self.checked, [lone.id] + [c.id for c in wide])
         self.assertTrue(asked and all(a == {'exclude_recording': rid, 'health_checks': False} for a in asked))
         self.assertIn("leave the tester free for a recording's check", self.detail(rid))
         self.assertTrue(self.rescheduled, 'a pass that gave way is checked again before the start')
@@ -1770,7 +1609,6 @@ class LeaguePlanTests(_LeaguePlanRig):
             return self._fake_test(app, channel_id)
 
         with mock.patch.object(channel_tester, 'run_channel_test', side_effect=fake), \
-                mock.patch.object(channel_tester, '_interruptible_sleep'), \
                 mock.patch.object(sched, 'tester_wanted_soon', return_value=False):
             self.assertIsNone(channel_tester.start_game_check(self.t.app, self.event.id, wait=True, manual=False))
         db.session.expire_all()
@@ -1795,7 +1633,7 @@ class LeaguePlanTests(_LeaguePlanRig):
         self.assertEqual(got['opens_on'], '')
 
 
-class LeaguePlanLastPassTests(_LeaguePlanRig):
+class LeaguePlanLastPassTests(LeaguePlanRig):
     """A recording starting 17 minutes out: its check is the last pass, and nothing checks again
     after it, so on its league's own numbers it keeps the tester to the end (dev/changelog/1840)."""
 
@@ -1813,7 +1651,7 @@ class LeaguePlanLastPassTests(_LeaguePlanRig):
 
 
 
-class LeaguePlanRouteTests(_Game):
+class LeaguePlanRouteTests(GameRig):
     """Where a league's choices and the default profile are set, and what a deleted profile leaves
     behind (dev/changelog/1840, mockup 74). Enforcement is the server's: every route refuses what
     the dialogs refuse."""

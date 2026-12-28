@@ -96,7 +96,8 @@ class GameChannelsScriptTests(unittest.TestCase):
         self.assertIn("Every check counts toward the channel's health score", s['text'])
         self.assertIn('Watches each channel for30s default', s['readout'])
         self.assertIn('It makes up to 6 checks: about 3 minutes of watching and pauses, more with connecting. '
-                      'It moves between your 2 accounts', s['readout'])
+                      'It checks on as many of your 2 accounts at once as it still needs working channels.',
+                      s['readout'])
 
     def test_a_choice_the_server_would_refuse_holds_start_back_and_says_why(self):
         s = self.obs['setupBad']

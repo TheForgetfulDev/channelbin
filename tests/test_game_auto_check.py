@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests.support.app import make_test_app  # noqa: E402
+from tests.support.fakes import TurnsInOrder  # noqa: E402
 from tests.support.seed import (make_account, make_channel, make_channel_test,  # noqa: E402
                                 make_guide_match)
 
@@ -107,15 +108,16 @@ class _Rig(unittest.TestCase):
         self.verdicts = {}
         self.checked = []
         self.wanted = False
+        self.gate = TurnsInOrder()
 
     def _reset(self):
         gac.forget_looks()
         with channel_tester._lock:
             channel_tester._state = channel_tester.RunState()
 
-    def channel(self, name='Sport', score=None, listed=True):
+    def channel(self, name='Sport', score=None, listed=True, account=None):
         self._n += 1
-        account = make_account(f'Account {self._n}', max_connections=1)
+        account = account or make_account(f'Account {self._n}', max_connections=1)
         ch = make_channel(account, stream_id=700 + self._n, name=f'{name} {self._n}')
         ch.health_score = score
         db.session.flush()
@@ -133,7 +135,9 @@ class _Rig(unittest.TestCase):
         verdict = self.verdicts.get(channel_id, 'COMPLETED')
         if verdict is None:
             return None
-        with app.app_context():
+        # A pass checks on every account at once (dev/changelog/2426): the stand-ins end in
+        # the order they began, each once the rest of the pass has settled.
+        with self.gate.turn(), app.app_context():
             from app.database import Channel
             t = make_channel_test(db.session.get(Channel, channel_id), all_null=False, status=verdict,
                                   error_detail='no data received' if verdict == 'FAILED' else None,
@@ -376,8 +380,11 @@ class PassTests(_Rig):
         self.assertIsNone(gac.look_of(self.event.id), 'the next sweep tries again')
 
     def test_a_pass_gives_the_tester_up_between_checks_and_the_next_sweep_goes_on(self):
-        for _ in range(3):
-            self.channel()
+        # Two accounts with two channels each: the accounts' first checks begin together,
+        # and the pass is asked again before either starts its second.
+        for _ in range(2):
+            first = self.channel()
+            self.channel(account=first.account)
         self.answer({'rule': 'all'})
         calls = []
 
@@ -390,13 +397,13 @@ class PassTests(_Rig):
                  mock.patch.object(sched, 'tester_wanted_soon', return_value=False), \
                  mock.patch.object(sched, '_app', self.t.app):
                 sched._auto_check_sweep()
-        self.assertEqual(len(self.checked), 1)
+        self.assertEqual(len(self.checked), 2)
         db.session.expire_all()
         self.assertEqual(self.record()['stop'], game_check.STOP_YIELD)
         self.assertIn('Its next pass checks the rest.', self.record()['summary'])
         self.assertIsNone(gac.look_of(self.event.id))
         self.sweep()
-        self.assertEqual(len(self.checked), 3)
+        self.assertEqual(len(self.checked), 4)
 
     def test_a_teams_off_keeps_its_games_unchecked_while_the_league_is_on(self):
         self.channel()

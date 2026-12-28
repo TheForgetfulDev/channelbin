@@ -143,7 +143,7 @@ class CheckPlanScriptTests(unittest.TestCase):
         self.assertEqual(o['allText'], 'All 4')
 
     def test_the_readout_counts_the_accounts_of_what_is_left(self):
-        self.assertIn('It moves between your 2 accounts', self.obs['skipChecks']['readout'])
+        self.assertIn('It checks on your 2 accounts at once.', self.obs['skipChecks']['readout'])
         self.assertIn('All of them are on one account', self.obs['skipOn']['readout'])
 
     def test_the_count_follows_the_hours(self):

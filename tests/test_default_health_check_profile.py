@@ -21,7 +21,7 @@ from app.database import HealthCheckProfile, OnDemandTestJob
 from tests.support import seed
 from tests.support.app import make_test_app
 from tests.support.fakes import patched_run_start
-from tests.test_game_check import OwnPlanTests, _Game
+from tests.support.game_check import OwnPlanRig
 
 NUMBERS = {'test_duration_seconds': 30, 'wait_between_channels_seconds': 20, 'connect_retries': 2,
            'connect_timeout_seconds': 15, 'connect_retry_delay_seconds': 10, 'screenshots_enabled': True}
@@ -312,11 +312,8 @@ class SkipRunTests(_Base):
         self.assertIn('left out 1 of its 3 channels', self.job.last_run_note)
 
 
-class GameSkipTests(_Game):
+class GameSkipTests(OwnPlanRig):
     """A game's check: the profile's skip on its league's list of channels, and "ever"."""
-
-    wide = OwnPlanTests.wide
-    start = OwnPlanTests.start
 
     def league(self, plan):
         chans = self.wide(3)
@@ -325,8 +322,7 @@ class GameSkipTests(_Game):
         self.t.sandbox_config({'channel_testing': {
             'default_profile_id': p.id, 'connect_retries': 0, 'wait_between_channels_seconds': 0},
             'sports_data': {'game_times': {'check_games': 'all', 'leagues': {'9201': {'check_plan': plan}}}}})
-        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test), \
-                mock.patch.object(channel_tester, '_interruptible_sleep'):
+        with mock.patch.object(channel_tester, 'run_channel_test', side_effect=self._fake_test):
             self.assertIsNone(channel_tester.start_game_check(self.t.app, self.event.id, wait=True, manual=False))
         return chans
 

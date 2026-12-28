@@ -241,27 +241,42 @@ const GK_ACCOUNTS = 'accounts';
 const GK_ALL = 'all';
 
 // Seconds a run of `n` checks takes at least, walked as the server walks it
-// (channel_tester._game_check_walk): an account rests `waitSec` after its check before it is asked
-// again, and the next channel in order on a rested account goes first, so with several accounts
-// the checks stagger and rarely wait. `order` is each channel's account id in the order tried.
+// (channel_tester._GameQueue, dev/changelog/2426): every account has a check running at once,
+// each on the next channel in order that is on it, and rests `waitSec` after its own check.
+// `order` is each channel's account id in the order tried. `atOnce` is the most checks running
+// together: no limit for a run that checks a number of channels, and the working channels still
+// looked for otherwise (so with every check failing, that many at a time).
 // Each check counts its watch time only; connecting adds to it, hence "at least".
-function gkRunSeconds(order, n, durSec, waitSec) {
+function gkRunSeconds(order, n, durSec, waitSec, atOnce = Infinity) {
   const pending = order.slice();
-  const rested = new Map();
-  let t = 0;
+  const free = new Map();   // account -> when it may start its next check
+  let running = [];         // when each check running ends
+  let t = 0;                // when the last check started
+  let last = 0;
   for (let done = 0; done < n && pending.length; done++) {
+    running = running.filter((end) => end > t).sort((x, y) => x - y);
+    const slot = running.length >= atOnce ? running.shift() : t;
     let best = 0;
-    let bestLeft = Infinity;
-    for (let i = 0; i < pending.length && bestLeft > 0; i++) {
-      const at = rested.get(pending[i]);
-      const left = at === undefined ? 0 : Math.max(waitSec - (t - at), 0);
-      if (left < bestLeft) { best = i; bestLeft = left; }
+    let bestAt = Infinity;
+    for (let i = 0; i < pending.length && bestAt > slot; i++) {
+      const at = Math.max(slot, free.get(pending[i]) || 0);
+      if (at < bestAt) { best = i; bestAt = at; }
     }
     const [acct] = pending.splice(best, 1);
-    t += bestLeft + durSec;
-    rested.set(acct, t);
+    t = bestAt;
+    running.push(t + durSec);
+    free.set(acct, t + durSec + waitSec);
+    last = Math.max(last, t + durSec);
   }
-  return t;
+  return last;
+}
+
+// The most checks a run on `rule` has running together, for gkRunSeconds(): see there.
+function gkAtOnce(rule, count, accounts) {
+  if (rule === GK_CHECKS || rule === GK_ALL) return Infinity;
+  if (rule === GK_WORKING) return count;
+  if (rule === GK_ACCOUNTS) return Math.max(count, accounts);
+  throw new Error(`a rule gkAtOnce() does not name: ${rule}`);
 }
 
 /* The "How far it goes" rows, one builder for the two dialogs that set a plan: a game's health
@@ -392,7 +407,7 @@ async function openGameCheck(eventId) {
     return `<option value="${v}"${v === st.profile ? ' selected' : ''}>${escHtml(p.name)}</option>`;
   }).join('');
   body.innerHTML =
-    `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} one at a time, from the ones a recording would start on down its order, moving on to another account while one rests between checks. Every check counts toward the channel's health score, whether it works or not, except a check of an event or team channel before the ${escHtml(one)} starts: those channels usually show nothing of it until then, so that check is kept on their history and not counted.</div>` +
+    `<div class="notice notice-info">Checks the channels carrying this ${escHtml(one)} from the ones a recording would start on down its order, on several accounts at once: each account checks one channel at a time and rests between its checks. Every check counts toward the channel's health score, whether it works or not, except a check of an event or team channel before the ${escHtml(one)} starts: those channels usually show nothing of it until then, so that check is kept on their history and not counted.</div>` +
     (reach.why
       ? `<div class="notice notice-warn">${escHtml(reach.why)}</div>`
       : `<p class="sp-intro">${escHtml(`${counted(reach.channels, 'channel')} ${reach.at_start ? 'that carried' : 'carrying'} it can be checked, on ${counted(reach.accounts, 'account')}.${left}`)}</p>${reach.note ? `<p class="sp-why">${escHtml(reach.note)}</p>` : ''}`) +
@@ -435,12 +450,15 @@ async function openGameCheck(eventId) {
     const order = leftOrder();
     if (!most || !order.length) return '';
     const n = Math.min(most, order.length);
-    const secs = gkRunSeconds(order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds);
+    const secs = gkRunSeconds(order, n, p.settings.test_duration_seconds, p.settings.wait_between_channels_seconds,
+      gkAtOnce(st.rule, st.count, st.accounts));
     const upTo = plan.byCount(st.rule) ? '' : 'up to ';
     // The accounts of what is left: a skip can leave a single account's channels.
     const accounts = new Set(order).size;
     const spread = accounts > 1
-      ? ` It moves between your ${accounts} accounts, so a check rarely waits out an account's pause.`
+      ? (plan.byCount(st.rule)
+        ? ` It checks on your ${accounts} accounts at once.`
+        : ` It checks on as many of your ${accounts} accounts at once as it still needs working channels.`)
       : ` All of them are on one account, so each check waits ${p.settings.wait_between_channels_seconds}s after the last.`;
     const short = st.rule === GK_ACCOUNTS && st.accounts > reach.accounts
       ? ` Only ${counted(reach.accounts, 'account')} can be reached, so it cannot find working channels on ${st.accounts}.` : '';

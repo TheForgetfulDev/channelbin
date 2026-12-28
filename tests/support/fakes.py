@@ -13,8 +13,11 @@ each used to spell it (dev/changelog/1246).
 """
 import contextlib
 import errno
+import itertools
 import os
 import signal
+import threading
+import time
 from unittest import mock
 
 
@@ -61,6 +64,75 @@ def own_app_context(app):
         return
     with app.app_context():
         yield
+
+
+class FakeTime:
+    """A clock only sleep() moves, so a rest takes no real time and its length can be read.
+    `workers` stands in for channel_tester.AccountWorkers to put a run on it."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.slept = []
+        self._lock = threading.Lock()
+        self.on_sleep = None
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        if self.on_sleep is not None:
+            self.on_sleep()
+        with self._lock:
+            self.now += seconds
+            self.slept.append(seconds)
+
+    def workers(self, *args, **kw):
+        from app import test_workers
+        return test_workers.AccountWorkers(*args, clock=self.clock, sleep=self.sleep, **kw)
+
+
+class TurnsInOrder:
+    """Lines up the stand-in tests of a run that tests on several accounts at once, so what
+    the run comes to never depends on which thread was quicker. A stand-in wraps its body in
+    `with gate.turn():`; the body runs only once every other worker of the run is inside a
+    stand-in too or parked (test_workers.AccountWorkers.parked()), and the stand-ins end in
+    the order they began. That is a run whose tests all take the same time. Outside such a
+    run (no workers) a turn passes straight through."""
+
+    def __init__(self, timeout: float = 20.0):
+        self._lock = threading.Lock()
+        self._inside: list = []
+        self._seq = itertools.count()
+        self._timeout = timeout
+
+    @contextlib.contextmanager
+    def turn(self):
+        import app.channel_tester as channel_tester
+        with channel_tester._lock:
+            workers = channel_tester._state.workers
+        if workers is None:
+            yield
+            return
+        with self._lock:
+            n = next(self._seq)
+            self._inside.append(n)
+        try:
+            deadline = time.monotonic() + self._timeout
+            while True:
+                parked, total = workers.parked()
+                with self._lock:
+                    ready = self._inside[0] == n and parked + len(self._inside) >= total
+                if ready:
+                    break
+                if time.monotonic() > deadline:
+                    raise AssertionError(
+                        f'the run never settled: {parked} of {total} workers parked, '
+                        f'{len(self._inside)} inside a test')
+                time.sleep(0.001)
+            yield
+        finally:
+            with self._lock:
+                self._inside.remove(n)
 
 
 def patched_run_start():

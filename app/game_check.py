@@ -82,8 +82,8 @@ class Candidate:
 
 @dataclass
 class Turn:
-    """What one candidate's turn came to. `rank` is the candidate's place in the order (a pass that
-    staggers its checks across accounts takes them out of it). `stream_fact`: the check's
+    """What one candidate's turn came to. `rank` is the candidate's place in the order (a pass
+    checks on every account at once, so turns end out of it). `stream_fact`: the check's
     result is about the provider's stream, the same on every account (ChannelTest.scope).
     `covered`: the candidate was not itself checked, its stream's answer having come from
     another candidate's check in this pass; nothing was learned about its own account."""
@@ -239,6 +239,21 @@ class Plan:
         if self.rule == RULE_ACCOUNTS:
             return working >= self.count and len(p.working_accounts() | self.prior_accounts) >= self.accounts
         raise ValueError(f'a rule Plan.reached() does not name: {self.rule!r}')
+
+    def short(self, p: 'Pass') -> int:
+        """How many more checks `p` needs at the least before this plan is reached, 0 once
+        it is: the checks still to make under RULE_CHECKS, else the working channels still
+        to find (and the accounts still to find one on). A pass that tests on several
+        accounts at once keeps no more tests than this in flight, so looking for two that
+        work it checks on two accounts, not on all of them (dev/changelog/2426)."""
+        if self.rule == RULE_CHECKS:
+            return max(self.count - self.prior_checked - p.checked(), 0)
+        working = max(self.count - self.prior_working - len(p.working()), 0)
+        if self.rule == RULE_WORKING:
+            return working
+        if self.rule == RULE_ACCOUNTS:
+            return max(working, self.accounts - len(p.working_accounts() | self.prior_accounts), 0)
+        raise ValueError(f'a rule Plan.short() does not name: {self.rule!r}')
 
     @property
     def done_stop(self) -> str:
@@ -587,7 +602,7 @@ def event_candidates(event, cfg: dict, now: datetime, exclude_ids=frozenset(),
 def check_reach(event, cfg: dict, now: datetime, one: str = 'game') -> dict:
     """What a person's health check of `event` could check now (dev/changelog/1835): `channels`,
     the ones it would try, on `accounts` accounts, and `order`, each one's account id in the order
-    it would try them (the dialog's time estimate staggers them as the walk does); `left_out`, the
+    it would try them (the dialog's time estimate runs them on every account at once, as the walk does); `left_out`, the
     ones carrying it a check leaves out; and `why`, '' when there is something to check, else why
     there is not; `at_start` says the list was read as of the game's start (event_walk()), which
     a game that started and has no listing on now reaches, and `note` says so. Two searches at

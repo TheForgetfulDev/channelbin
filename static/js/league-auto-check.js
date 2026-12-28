@@ -129,7 +129,8 @@ async function openAutoCheck(card, teamId, adding, done) {
       }
       const n = Math.max(0, Math.min(acTarget(a, order.length), order.length) - g.checked);
       checks += n;
-      secs += gkRunSeconds(order, n, prof.settings.test_duration_seconds, prof.settings.wait_between_channels_seconds);
+      secs += gkRunSeconds(order, n, prof.settings.test_duration_seconds, prof.settings.wait_between_channels_seconds,
+        gkAtOnce(a.rule, a.count, a.accounts));
     });
     return { checks, secs, listed, waiting, started, skipped };
   };
