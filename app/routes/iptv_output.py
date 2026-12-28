@@ -792,7 +792,7 @@ def past_play_options(play_id):
     the Activity tab, dev/changelog/2018): the channel as a provider stream with every account's
     copy, its account, the reasons, and the game the play was on that channel when it stored one.
     A game pruned since offers only the answers that need no game, and `game_note` says so."""
-    from .. import channel_avoids
+    from .. import channel_avoids, channel_likeness
     from ..database import Channel, SportsEvent
     channel_id = request.args.get('channel_id', type=whole_number)
     _play, leg, failed = _past_play(play_id, channel_id)
@@ -812,6 +812,7 @@ def past_play_options(play_id):
                     'game_note': note, 'streams': streams,
                     'play_account': {'id': channel.account_id, 'name': account.name if account else ''},
                     'keeps': channel_avoids.keep_options(channel_avoids.MODE_PAST, game),
+                    'like_offered': channel_likeness.offered(event.id if event is not None else None, [channel_id]),
                     'reasons': channel_avoids.reason_options(event is not None)})
 
 
@@ -819,7 +820,7 @@ def past_play_options(play_id):
 def past_play_stop(play_id):
     """Keep a channel a finished play was on off what the stop-using dialog says (dev/changelog/
     2018): `channel_id`, `keep` (any of channel_avoids.KEEPS but Just this play: nothing is
-    playing), `reach`, `reason` and `note`. Nothing moves; the answer is kept in one unit."""
+    playing), `reach`, `reason`, `note` and `like`. Nothing moves; the answer is kept in one unit."""
     from .. import channel_avoids
     data = request.get_json(silent=True) or {}
     channel_id = play_moves.requested_channel(data, None)

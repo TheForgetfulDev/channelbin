@@ -145,7 +145,7 @@ class SettingsPageConformanceTests(unittest.TestCase):
         """
         cards = re.findall(r'class="card setlist sec-card" id="sec-([a-z-]+)" data-sec="([a-z-]+)" '
                            r'data-sec-title="[^"]+" data-icon="([a-z-]+)" data-tone="([a-z]+)"', self.html)
-        self.assertEqual(len(cards), 13)
+        self.assertEqual(len(cards), 14)
         for elem_id, data_sec, ic, tone in cards:
             self.assertEqual(elem_id, data_sec)
             self.assertIn(f'<span class="icon-tile it-{tone}"', self.html)
@@ -153,10 +153,11 @@ class SettingsPageConformanceTests(unittest.TestCase):
 
     def test_the_sections_have_their_plainer_names(self):
         """Mockup 106, settled in round 1 (dev/changelog/2138): Account sync and guide,
-        Health checks, Config backups, in sentence case."""
+        Health checks, Config backups, in sentence case. Choosing channels came with
+        dev/changelog/2424."""
         titles = re.findall(r'data-sec-title="([^"]+)"', self.html)
         self.assertEqual(titles, ['Display', 'Recording', 'Watchdog', 'FFmpeg', 'Account sync and guide',
-                                  'HTTP', 'Health checks', 'Logging', 'Config backups', 'Security',
+                                  'HTTP', 'Choosing channels', 'Health checks', 'Logging', 'Config backups', 'Security',
                                   'Integrations', 'System', 'Debug'])
 
     def test_a_setting_another_page_holds_too_says_where(self):

@@ -2580,6 +2580,26 @@ class RelayCopyCapTests(_Relay):
         self.assertEqual(len(events), 1)
         self.assertEqual(json.loads(events[0].extra_data)['scope'], 'account')
 
+    def test_a_merged_channels_last_channel_set_to_be_tried_last_still_moves_to_its_copy(self):
+        """The copy waits for the merged channel's other channels and is used when there is none
+        (dev/changelog/2420), as a recording's is."""
+        second, = self._accounts('Second')
+        a = self._clip_channel('Feed a', clip='a.ts')
+        a_copy = self._clip_channel('Feed a copy', clip='a.ts', account=second)
+        a.manual_health_adjustment = a_copy.manual_health_adjustment = -100
+        group = make_group('Game feeds', members=[a])
+        db.session.commit()
+        self._dupes(a, a_copy)
+        resp = self._play(feed.feed_id_for_group(group.id))
+        self._read(resp, 1)
+        session = self._session()
+        first = session.channel_id
+        self._refused_tail()
+        receiver(session).proc.kill()
+        self.assertTrue(_wait(lambda: bool(session.failovers) or not session.live, 15), session.to_dict())
+        self.assertEqual({first, session.channel_id}, {a.id, a_copy.id})
+        self.assertIn('nothing else could play', feed.play_notes(session))
+
     def test_the_accounts_trouble_keeps_moving_while_copies_remain(self):
         second, third = self._accounts('Second', 'Third')
         ch = self._clip_channel('HBO', clip='a.ts')

@@ -460,6 +460,39 @@ class FailoverTests(_LiveCase):
         self.assertIn(self.a3.id, why, 'every account the group may use is offered')
 
 
+    def held(self, by):
+        """Every row of stream 501 goes after a merged channel's other channels, `by` a mark or its
+        language."""
+        for ch in (self.a1, self.a2, self.a3):
+            if by == 'last':
+                ch.manual_health_adjustment = -100
+            else:
+                seed.make_channel_test(ch, all_null=False, status='COMPLETED', resolution='1280x720', fps=60,
+                                       bitrate_kbps=4000, audio_language='spa')
+        db.session.commit()
+        if by == 'language':
+            self.t.sandbox_config({'channel_choice': {'language': 'eng'}, 'recording': {
+                'dvr_output_dir': self.dvr, 'live_thumbnail': {'enabled': False}}})
+
+    def goes_to(self, *members):
+        moved, rec = self.feed_dies(self.recording(self.group(*members), self.a1), REFUSED)
+        return moved, rec.channel_id
+
+    def test_a_stream_set_to_be_tried_last_moves_to_its_copy_when_nothing_else_is_left(self):
+        """The copy goes after the merged channel's other channels, never away (dev/changelog/2420,
+        2424): the review of that batch found the recording left with nowhere to go."""
+        self.held('last')
+        self.assertEqual(self.goes_to(self.a1), (True, self.a2.id))
+
+    def test_a_stream_in_another_language_moves_to_its_copy_when_nothing_else_is_left(self):
+        self.held('language')
+        self.assertEqual(self.goes_to(self.a1), (True, self.a2.id))
+
+    def test_the_other_channels_go_before_such_a_copy(self):
+        self.held('language')
+        self.assertEqual(self.goes_to(self.a1, self.c), (True, self.c.id))
+
+
 class ResumeTests(_StartCase):
 
     def resume(self, rid):

@@ -893,6 +893,16 @@ _DEFAULTS = {
         # unseen in one sync (advisory only - channels are never deleted). 0 = disabled.
         'feed_shrink_percent': 50,
     },
+    # Which channel is tried first among several that could be used.
+    'channel_choice': {
+        # The language to put first: a code from app/audio_language.py, or 'any'. A channel whose
+        # health check measured another language goes after the working ones, never away.
+        'language': 'any',
+        # Whether marking a channel bad for a game also puts the channels like it (the same guide
+        # id, or the same channel under another name) after the game's others
+        # (app/channel_likeness.py). The dialog has a switch for one mark; a TV follows this.
+        'skip_like_marked': True,
+    },
     'display': {
         'timezone': 'America/New_York',  # IANA timezone identifier (DST-aware)
         'time_format': '12h',            # '12h' (AM/PM) or '24h'

@@ -272,6 +272,9 @@ class LeagueText:
     #: {event id: the bowl's short name, normalized (`gasparilla bowl`)} for this run's games an
     #: outside source names a bowl for (_load_bowls).
     bowls: dict = field(default_factory=dict)
+    #: {provider channel id: the tied category whose line shares an event id with one of its own}
+    #: (_load_shared_ids).
+    shared: dict = field(default_factory=dict)
     _longer: dict = field(default_factory=dict)
 
     @property
@@ -493,6 +496,9 @@ class Row:
     #: for a row built by hand, reads as the channel itself. A start's votes are counted in
     #: provider channels (_starts()).
     stream: int | None = None
+    #: `category` is not the channel's own but the tied one its lineup's event id gave it
+    #: (LeagueText.shared, _candidate_rows).
+    by_id: bool = False
 
     @property
     def voter(self) -> int:
@@ -545,15 +551,26 @@ def _candidate_rows(lt: LeagueText, lo: datetime, hi: datetime, model=EPGEntry, 
 
     `model` and `scope` are for source_games(), which reads one source's listings for one account's
     channels from either table, so its dry run reads rows by this one rule and no second spelling
-    of it. A run reads the guide, EPGEntry, whole."""
+    of it. A run reads the guide, EPGEntry, whole.
+
+    A channel whose lineup line shares an event id with a line in a tied category (lt.shared) is
+    read too, and a listing of it that says no league is read as in that category. The teams and
+    the time still decide which game it is, if any."""
     conds = []
     for needle in lt.needles:
         conds += [model.title.ilike(f'%{needle}%'), model.sub_title.ilike(f'%{needle}%')]
     if lt.categories:
         conds.append(Channel.category_name.in_(list(lt.categories)))
+    if lt.shared:
+        conds.append(model.provider_channel_id.in_(sorted(lt.shared)))
     if not conds:
         return []
-    return _rows(model, (model.start_time >= lo, model.start_time < hi, or_(*conds), *scope))
+    rows = _rows(model, (model.start_time >= lo, model.start_time < hi, or_(*conds), *scope))
+    for row in rows:
+        if (row.stream in lt.shared and row.category not in lt.categories
+                and row.category not in lt.other_categories and lt.evidence(row.text, None) is None):
+            row.category, row.by_id = lt.shared[row.stream], True
+    return rows
 
 
 def _rows(model, filters) -> list:
@@ -1029,6 +1046,47 @@ def _load_bowls(lt: LeagueText, events: list):
     lt.bowls = {next(iter(ids)): phrase for phrase, ids in phrases.items() if len(ids) == 1}
 
 
+#: The event ids a curated playlist writes on its lines: one curator's convention, `teamarr-event-<id>`
+#: as the guide id, or a `dsx-event-id` tag. Lines with one id are one game.
+_EVENT_GUIDE_ID = re.compile(r'teamarr-event-(\d+)$')
+_EVENT_ID_TAG = 'dsx-event-id'
+
+
+def _load_shared_ids(lt: LeagueText):
+    """lt.shared, from the lineups' lines (dev/changelog/2062): `Duke vs. Arizona` in `ESPN+` carries
+    the id of a line in `College Basketball`, which the league is tied to. Evidence of the league
+    only. An id is ESPN's, so it names no event of ours, and a line from an earlier day keeps its id,
+    so the listing's own teams and time decide. A guide id of any other kind is never read: a
+    network's is shared by hundreds of lines. One query."""
+    from . import provider_lineups
+    from .database import ProviderLineupEntry as entry
+    tied = {name for name, is_replay in lt.categories.items() if not is_replay}
+    if not tied:
+        return
+    category_of, streams = {}, defaultdict(set)
+    for pc, category, guide_id, tags in db.session.execute(
+            provider_lineups.listings(entry.provider_channel_id, entry.category, entry.guide_id, entry.tags)
+            .where(or_(entry.guide_id.like('teamarr-event-%'), entry.tags.like(f'%"{_EVENT_ID_TAG}"%')))):
+        found = _EVENT_GUIDE_ID.match(guide_id or '')
+        event_id = found.group(1) if found else _tagged_event_id(tags)
+        if not event_id:
+            continue
+        streams[event_id].add(pc)
+        if category in tied:
+            category_of[event_id] = min(category, category_of.get(event_id, category))
+    lt.shared = {pc: category for event_id, category in sorted(category_of.items()) for pc in streams[event_id]}
+
+
+def _tagged_event_id(tags: str | None) -> str:
+    """The event id in a line's stored tags, '' when it has none that reads."""
+    try:
+        read = json.loads(tags) if tags else {}
+    except ValueError:
+        return ''
+    value = read.get(_EVENT_ID_TAG) if isinstance(read, dict) else None
+    return value.strip() if isinstance(value, str) else ''
+
+
 def _bowl_games(lt: LeagueText, by_id: dict, row) -> list:
     """[(event id, 'name', 'name')] for a row that names no team and names a game's bowl, within
     OFF_LIMIT of the game: `NCAA Football: Union Home Mortgage Gasparilla Bowl (ESP)`. A bowl's name
@@ -1276,7 +1334,8 @@ def _judge_matchup(event, lt: LeagueText, hits: list, trusted: bool, now: dateti
         if league == 'text':
             where = 'the league named in the listing'
         elif league == 'category':
-            where = f'its category, {row.category}'
+            where = (f'the event id its lineup gives it, which a channel in {row.category} shares' if row.by_id
+                     else f'its category, {row.category}')
         elif league == 'teams':
             where = 'its two teams, whose full names no other league has'
         else:
@@ -1769,13 +1828,18 @@ def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: 
     """{event id: [NameFound]} for a league's games. A name naming more than one game is not
     matched: `NHL: MTL vs. TOR • NJ vs. NYI` is a schedule, not a slot. A name naming no league may
     take it from its two teams (league 'teams', _pair_named); in a league of schools only when the
-    name's clock, with a timezone, is within DISAGREE of the game's start (_pair_fits says why)."""
+    name's clock, with a timezone, is within DISAGREE of the game's start (_pair_fits says why).
+
+    A name with no date is not matched when another name of the same stream gives the same two teams
+    and a date that is over, and none gives one still to come (_over_already()): it is the same old
+    event with its date left off."""
     pairs = defaultdict(list)
     for e in events:
         if e.home_team_id and e.away_team_id:
             pairs[(e.home_team_id, e.away_team_id) if e.home_team_id < e.away_team_id
                   else (e.away_team_id, e.home_team_id)].append(e)
     out = defaultdict(list)
+    read = []
     for ch in channels:
         if lt.skips.says(sports_skips.KIND_GAME, ch.text):
             continue
@@ -1805,7 +1869,11 @@ def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: 
                     named.append((candidates, got_a, got_b))
         if len(named) != 1:
             continue
-        candidates, got_a, got_b = named[0]
+        read.append((ch, league, *named[0]))
+    over = _over_already([(ch, candidates) for ch, _l, candidates, _a, _b in read], now)
+    for ch, league, candidates, got_a, got_b in read:
+        if ch.read.clock.level == event_names.LEVEL_NONE and (ch.voter, id(candidates)) in over:
+            continue
         picked = _pick_by_name(ch.read.clock, candidates, now)
         if picked is None:
             continue
@@ -1815,6 +1883,20 @@ def _match_name_matchups(lt: LeagueText, events: list, channels: list, trusted: 
             continue
         out[event.id].append(_judge_name(event, lt, ch, league, got_a, got_b, others, trusted, clock))
     return out
+
+
+def _over_already(named: list, now: datetime) -> set:
+    """The (stream, pair) keys whose dated names are all over, from [(NamedChannel, the pair's games)]:
+    accounts and lineups name one stream differently, and a lineup's name often leaves the date off
+    (`Canucks vs Kraken` beside the accounts' `... @ Nov 19 6:10 PM`). A name of another pair says
+    nothing: the row it is on may be the one left behind (dev/changelog/1579)."""
+    old, ahead = set(), set()
+    today = now.date()
+    for ch, candidates in named:
+        day = ch.read.clock.day
+        if day is not None:
+            (old if today - day > NAME_DAY_SLACK else ahead).add((ch.voter, id(candidates)))
+    return old - ahead
 
 
 #: What stands between two teams in a name that is one game: `Bills @ Vikings`, `Buccaneers at Bears`,
@@ -2303,6 +2385,7 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
                       skip_rules or sports_skips.SkipRules())
     _load_teams(lt, list({e.id: e for e in events + name_events}.values()), every_team=bool(capped))
     _load_bowls(lt, events)
+    _load_shared_ids(lt)
     pairs = pairs or PairListings(now)
     lt.foreign = pairs.foreign_to(league_id)
     trusted = league_trusted(league)
@@ -2592,6 +2675,7 @@ def source_games(account_id: int, source_ids, now: datetime, skip_rules=None) ->
         lt = _league_text(league, [o for o in leagues if o.id != league.id], categories, skip_rules)
         _load_teams(lt, events)
         _load_bowls(lt, events)
+        _load_shared_ids(lt)
         trusted = league_trusted(league)
         matchup_lo = min((_anchor(e) for e in events if e.home_team_id or e.away_team_id), default=None)
         matchups = [e for e in events if e.home_team_id or e.away_team_id]
@@ -2738,6 +2822,26 @@ def left_off():
                       ChannelGroupMember.recording_enabled.is_(True))
               .correlate(SportsMatch).exists())
     return and_(event, or_(SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME, ~merged))
+
+
+def left_off_channel_ids(channel_ids) -> set:
+    """The ones of `channel_ids`, rows their streams show as, that left_off() leaves out as a guide
+    match while the switch is off; empty, with no query, while it is on. What code holding channels
+    and no match asks: Record and a rule over the Programs search, and a start that moves off a full
+    account."""
+    from .database import ChannelGroupMember
+    if event_channels.used_for_sports():
+        return set()
+    rows = {}
+    for chunk in chunked(sorted(set(channel_ids)), 900):
+        rows.update({cid: pc for cid, pc, category in db.session.query(
+            Channel.id, Channel.provider_channel_id, Channel.category_name).filter(Channel.id.in_(chunk))
+            if event_channels.is_event_category(category)})
+    recorded = set()
+    for chunk in chunked(sorted({pc for pc in rows.values() if pc is not None}), 900):
+        recorded |= {pc for (pc,) in db.session.query(ChannelGroupMember.provider_channel_id).filter(
+            ChannelGroupMember.provider_channel_id.in_(chunk), ChannelGroupMember.recording_enabled.is_(True))}
+    return {cid for cid, pc in rows.items() if pc not in recorded}
 
 
 def not_left_off():

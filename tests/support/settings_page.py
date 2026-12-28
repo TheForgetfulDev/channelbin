@@ -25,6 +25,8 @@ BASIC_SETTINGS = frozenset({
     'integrations.home_assistant.enabled',
     'integrations.output_feed.enabled', 'integrations.output_feed.mode',
     'flask.public_url',
+    # Which channel goes first (dev/changelog/2424, 2425).
+    'channel_choice.language', 'channel_choice.skip_like_marked',
 })
 
 

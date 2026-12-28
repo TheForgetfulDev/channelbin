@@ -412,8 +412,12 @@ class _Showing:
     # among a game's channels (_place_showings()), PLACE_USUAL on any other program's.
     last: bool = False
     place: int = 0
-    # The channel's category, and so whether "Use PPV, event and team channels" is about it.
-    category: str = ''
+    # Its latest check measured another language than the wanted one (audio_language); for a
+    # group, every channel of it a recording could take did.
+    language: bool = False
+    # `last` because it is like a channel a person marked for this game (app/channel_likeness.py),
+    # not because it was set to be tried last.
+    like: bool = False
 
 
 @dataclass
@@ -1225,6 +1229,8 @@ def _showings(entries, wins) -> list:
     collapsed it into, with the channel's effective score. Two queries."""
     from .channel_avoids import tried_last
     from .channel_groups import effective_score, member_eager_options
+    from .audio_language import other_ids
+    from .channel_groups import recording_members
     from .channel_search_rows import label_group_id
     won_ids = sorted({gid for e in entries for gid in wins.get(e.id, ())})
     groups = ({g.id: g for g in ChannelGroup.query.options(*member_eager_options())
@@ -1232,9 +1238,11 @@ def _showings(entries, wins) -> list:
     group_names = {gid: g.name for gid, g in groups.items()}
     group_last = {gid: _group_last(g) for gid, g in groups.items()}
     channel_rows = {c.id: c for c in db.session.query(
-        Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment,
-        Channel.category_name
+        Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment
     ).filter(Channel.id.in_(sorted({e.channel_id for e in entries})))} if entries else {}
+    could = {gid: [c.id for c in recording_members(g.memberships)] for gid, g in groups.items()}
+    other = other_ids(set(channel_rows).union(*could.values()))
+    group_other = {gid for gid, ids in could.items() if ids and other.issuperset(ids)}
     showings = []
     for e in entries:
         ch = channel_rows.get(e.channel_id)
@@ -1245,8 +1253,9 @@ def _showings(entries, wins) -> list:
             entry_id=e.id, channel_id=e.channel_id, channel_name=ch.name, group_id=gid,
             group_name=group_names.get(gid), title=e.title, sub_title=e.sub_title,
             title_key=title_key(e.title), episode_raw=title_key(e.sub_title),
-            start=e.start, stop=e.stop, score=effective_score(ch), category=ch.category_name or '',
-            last=group_last.get(gid, False) if gid is not None else tried_last(ch)))
+            start=e.start, stop=e.stop, score=effective_score(ch),
+            last=group_last.get(gid, False) if gid is not None else tried_last(ch),
+            language=gid in group_other if gid is not None else ch.id in other))
     return showings
 
 
@@ -1259,23 +1268,17 @@ def _group_last(group, only=None) -> bool:
     return bool(rows) and all(tried_last(c) for c in rows)
 
 
-def _left_off(showing) -> bool:
-    """Whether a showing is one "Use PPV, event and team channels" leaves out while it is off: on
-    a PPV, event or team channel itself, never on a merged channel, which the person built."""
-    from .event_channels import is_event_category
-    return showing.group_id is None and is_event_category(showing.category)
-
-
 def _without_left_off(programs, showings, ledger) -> list:
     """`showings` without those the switch leaves out, for a rule that names a league. A pick
     already scheduled keeps its showings: turning the switch off changes what is chosen from now
     on and never a recording already made (dev/changelog/2372)."""
-    from .event_channels import used_for_sports
-    if used_for_sports():
+    from .sports_match import left_off_channel_ids
+    left = left_off_channel_ids({s.channel_id for s in showings})
+    if not left:
         return showings
     kept = {id(s) for p in programs for s in p.showings
             if (row := ledger.get(p.identity)) is not None and row.action == RULE_MATCH_SCHEDULED}
-    return [s for s in showings if id(s) in kept or not _left_off(s)]
+    return [s for s in showings if id(s) in kept or s.channel_id not in left]
 
 
 def _episode_fills(rows, slots) -> list:
@@ -1425,14 +1428,14 @@ def _local(dt, run) -> str:
 
 def _programs(showings, slots) -> list:
     """Showings grouped into programs, in start order. Within one program the order is §3.7's
-    simulcast order - a group row before a single channel, then the healthier channel, one a person
-    set to be tried last after them all - so the first is the one a recording is made from and the rest end at its ledger row."""
+    simulcast order - a group row before a single channel, then the healthier channel, one in
+    another language than the wanted one after those and one a person set to be tried last after them all - so the first is the one a recording is made from and the rest end at its ledger row."""
     by_identity = {}
     for s in showings:
         by_identity.setdefault(slots.identity(s.title_key, s.start, s.episode_raw), []).append(s)
     programs = []
     for identity, group in by_identity.items():
-        group.sort(key=lambda s: (s.last, 0 if s.group_id is not None else 1, -s.score, s.entry_id))
+        group.sort(key=lambda s: (s.last, s.language, 0 if s.group_id is not None else 1, -s.score, s.entry_id))
         programs.append(_Program(identity=identity, showings=group))
     programs.sort(key=lambda p: (p.lead.start, p.identity[0], p.identity[1], p.lead.entry_id))
     return programs
@@ -1529,6 +1532,8 @@ class _Judge:
                               if self.game_of[p.identity][0] is not None for s in p.showings])
         _narrow_marked_groups([(s, self.game_of[p.identity][0].id) for p in programs
                                if self.game_of[p.identity][0] is not None for s in p.showings])
+        _hold_like_marked([(s, self.game_of[p.identity][0].id) for p in programs
+                           if self.game_of[p.identity][0] is not None for s in p.showings], self.run.cfg)
         _place_showings([p for p in programs if self.game_of[p.identity][0] is not None])
         self.ranked = ranked_programs(programs, self.game_of)
         # Each game's recording quality, applied where its channel is chosen, as Record does.
@@ -1924,7 +1929,7 @@ def seat_order(program, tiers=None) -> list:
     order for a recording moving off a full account (seat_choice()) and for a sports channel's
     play walking past a channel it cannot use (game_sources()). `tiers`, when handed a dict, is
     filled with the single channels' tiers. One query, and none for a program of one showing."""
-    from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_PASSED, health_tiers, place_of
+    from .seat_moves import PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_PASSED, health_tiers, place_of
     lead, out, groups = program.lead, [], {program.lead.group_id} - {None}
     for s in program.showings[1:]:
         if s.group_id is not None:
@@ -1941,7 +1946,8 @@ def seat_order(program, tiers=None) -> list:
 
     def place(s):
         if s.group_id is not None:
-            return PLACE_NO_PICTURE if s.place == PLACE_NO_PICTURE else PLACE_LAST if s.last else PLACE_USUAL
+            return (PLACE_NO_PICTURE if s.place == PLACE_NO_PICTURE else PLACE_LAST if s.last
+                    else PLACE_LANGUAGE if s.language else PLACE_USUAL)
         return place_of(s.last, found[s.channel_id])
 
     out.sort(key=lambda s: (place(s), s.group_id is None and s.channel_id in passed,
@@ -2048,12 +2054,13 @@ def _event_program(pick):
 
 def _event_showing(pick, named):
     """One channel naming an event pick's game, as a showing at the pick's start and end."""
-    from .seat_moves import TIER_NO_PICTURE, TIER_UNTESTED, place_of
+    from .seat_moves import TIER_LANGUAGE, TIER_NO_PICTURE, TIER_UNTESTED, place_of
+    tier = (TIER_NO_PICTURE if named.no_picture else TIER_LANGUAGE if named.language else TIER_UNTESTED)
     return _Showing(entry_id=0, channel_id=named.channel_id, channel_name=named.channel_name,
                     group_id=None, group_name=None, title=pick.game.title, sub_title='',
                     title_key=title_key(pick.game.title), episode_raw='', start=pick.start, stop=pick.stop,
-                    score=named.score, last=named.last, 
-                    place=place_of(named.last, TIER_NO_PICTURE if named.no_picture else TIER_UNTESTED))
+                    score=named.score, last=named.last, language=named.language, like=named.like,
+                    place=place_of(named.last, tier))
 
 
 def recordable_pick(games, game, state, ctx):
@@ -2172,7 +2179,9 @@ def _record_quality_first(games, cfg) -> None:
         single_ids = [s.channel_id for p in programs for s in p.showings if s.group_id is None]
         member_ids = {cid for p in programs for s in p.showings if s.group_id is not None for cid in of(s)}
         everyone = [channels[cid] for cid in dict.fromkeys(single_ids + sorted(member_ids)) if cid in channels]
-        verdict = judge(choice, everyone, latest, frozenset(member_ids), windows[choice.quality])
+        verdict = judge(choice, everyone, latest, frozenset(member_ids), windows[choice.quality],
+                        held=frozenset(s.channel_id for p in programs for s in p.showings
+                                       if s.group_id is None and s.like))
         passed = verdict.passed_ids - member_ids
         if not passed:
             continue
@@ -2203,14 +2212,47 @@ def _narrow_marked_groups(showings) -> None:
         _mark_game_members(mine, event_id, _group_member_ids(mine))
 
 
+def _hold_like_marked(showings, cfg) -> None:
+    """Set `last` on the showings of a game, `showings` being [(showing, its game's id)], whose
+    channel is like one a person marked for that game (app/channel_likeness.py); a group's when every
+    channel it could take is that or one to try last. One query while no game here has a mark."""
+    from .channel_avoids import tried_last
+    from .channel_likeness import like_marked
+    members = _group_member_ids([s for s, _e in showings], recording_only=True)
+
+    def could(s):
+        found = members.get(s.group_id, set())
+        return found if s.members is None else found & set(s.members)
+
+    by_game = {}
+    for s, event_id in showings:
+        by_game.setdefault(event_id, set()).update({s.channel_id} if s.group_id is None else could(s))
+    like = like_marked(by_game, cfg)
+    if not like:
+        return
+    grouped = sorted({c for s, e in showings if e in like and s.group_id is not None for c in could(s)})
+    last = {c.id for chunk in chunked(grouped, 500)
+            for c in Channel.query.filter(Channel.id.in_(chunk)) if tried_last(c)}
+    for s, event_id in showings:
+        mine = like.get(event_id, frozenset())
+        if s.group_id is None:
+            held = s.channel_id in mine
+        else:
+            ids = could(s)
+            held = bool(ids & mine) and ids <= mine | last
+        if held:
+            s.like, s.last = not s.last, True
+
+
 def _place_showings(programs) -> None:
     """Set each showing of a game's `programs` its place (seat_moves.PLACE_*) and put each
     program's showings in that order, the order within a place kept: a channel whose latest check
-    failed after the rest, one a person set to be tried last after those
-    (dev/changelog/2388), and one that sent no picture after everything. A group picks its own channel by health, so it is set back only when every
-    channel it could take is one to try last, or none of them has a picture. The league's quality is applied inside a place
+    failed after the rest, one in another language than the wanted one between the two, one a person
+    set to be tried last after those (dev/changelog/2388), and one that sent no picture after everything. A group picks its own channel by health, so it is set back only when every
+    channel it could take is one to try last, or in another language, or none of them has a picture. The league's quality is applied inside a place
     (_record_quality_first()). One read of the latest checks."""
-    from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_NO_PICTURE, health_tiers, place_of
+    from .seat_moves import (PLACE_LANGUAGE, PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL, TIER_LANGUAGE,
+                             TIER_NO_PICTURE, health_tiers, place_of)
     showings = [s for p in programs for s in p.showings]
     members = _group_member_ids(showings, recording_only=True)
     tiers = health_tiers({s.channel_id for s in showings if s.group_id is None}
@@ -2220,7 +2262,8 @@ def _place_showings(programs) -> None:
         could = [c for c in members.get(s.group_id, ()) if s.members is None or c in s.members]
         if could and all(tiers[c] == TIER_NO_PICTURE for c in could):
             return PLACE_NO_PICTURE
-        return PLACE_LAST if s.last else PLACE_USUAL
+        s.language = bool(could) and all(tiers[c] == TIER_LANGUAGE for c in could)
+        return PLACE_LAST if s.last else PLACE_LANGUAGE if s.language else PLACE_USUAL
 
     for s in showings:
         s.place = group_place(s) if s.group_id is not None else place_of(s.last, tiers[s.channel_id])
@@ -2398,8 +2441,8 @@ def listing_reason(game, program, same) -> tuple:
     if near_start(game, program.lead.start):
         if any(len(p.showings) > n and near_start(game, p.lead.start) for p in same):
             return LISTING_WORKS, (f'Its listing is on {n} of the {total} channels that list it. Every channel of a '
-                                   'listing on more of them failed its latest health check or is one you set to be '
-                                   'tried last.')
+                                   'listing on more of them failed its latest health check, is in another language or is '
+                                   'one to be tried last.')
         return LISTING_NEAR, (f'Its listing starts when ChannelBin believes it starts, on {n} of the {total} channels '
                               f'that list it. A listing on {widest} channels starts too far from that time.')
     raise ValueError('a picked listing that is neither the widest nor at the start')
@@ -2428,7 +2471,11 @@ def channel_reason(program, used) -> tuple:
     back = n - len(level)
     no_picture = (', or sent no picture' if any(s.place == PLACE_NO_PICTURE for s in program.showings)
                   else '')
-    set_back = (f" {counted(back, 'other channel')} failed the latest health check or "
+    language = (f"{' is' if back == 1 else ' are'} in another language,"
+                if any(s.language and s.place > used.place for s in program.showings) else '')
+    alike = (f"{' is' if back == 1 else ' are'} like one you marked for this game,"
+             if any(s.like and s.place > used.place for s in program.showings) else '')
+    set_back = (f" {counted(back, 'other channel')}{language}{alike} failed the latest health check or "
                 f"{'is' if back == 1 else 'are'} set to be tried last{no_picture}, and {'goes' if back == 1 else 'go'} after it."
                 if back else '')
     if len(level) == 1:
@@ -2478,14 +2525,24 @@ def name_reason(named: list) -> PickReason:
     else:
         zone = ('a name that gives a time zone goes first, then ' if best.start is not None
                 and any(x.start is None for x in named) else '')
-        back = sum(1 for x in named if x.last and not x.no_picture)
+        back = sum(1 for x in named if x.last and not x.like and not x.no_picture)
+        alike = sum(1 for x in named if x.like and not x.no_picture)
+        other = sum(1 for x in named if x.language and not x.last and not x.no_picture)
         silent = sum(1 for x in named if x.no_picture)
         last = ''
-        if best.last and back < n:
+        if best.like and alike < n:
+            last = ' It is like one you marked for this game, but only its name gives a start for it.'
+        elif best.last and back < n:
             last = ' You set it to be tried last, but only its name gives a start for it.'
         elif back and not best.last:
             last = (f" {counted(back, 'channel')} you set to be tried last {'goes' if back == 1 else 'go'} after "
                     f"the rest.")
+        if alike and not best.last:
+            last += (f" {counted(alike, 'channel')} like one you marked for this game {'goes' if alike == 1 else 'go'} "
+                     'after the rest.')
+        if other and not best.language and not best.last:
+            last += (f" {counted(other, 'channel')} measured in another language {'goes' if other == 1 else 'go'} "
+                     'after the ones in yours.')
         if silent and not best.no_picture:
             last += (f" {counted(silent, 'channel')} sent no picture at the latest health check and "
                      f"{'is' if silent == 1 else 'are'} not used.")
@@ -2522,7 +2579,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
     from .channel_search import GRAIN_AIRINGS, DimensionFilter, SearchContext, SearchState, default_standing_for
     from .config import load_config
     from .database import SportsEvent
-    from .event_channels import used_for_sports
+    from .sports_match import left_off_channel_ids
     now = now or datetime.utcnow()
     cfg = cfg or load_config()
     event = db.session.get(SportsEvent, event_id)
@@ -2548,8 +2605,8 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
         starts = {start for _channel, start in listings}
         entries = [e for e in entries if e.start in starts]
     showings = _showings(entries, wins)
-    if not used_for_sports(cfg):
-        showings = [s for s in showings if not _left_off(s)]
+    left = left_off_channel_ids({s.channel_id for s in showings})
+    showings = [s for s in showings if s.channel_id not in left]
     members = _group_member_ids(showings)
     if listings is not None:
         showings = _held(showings, listings, members)
@@ -2566,6 +2623,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
             games_of[p.identity] = found
             mine.append(p)
     _stand_off_kept_rows([(s, event.id) for p in mine for s in p.showings])
+    _hold_like_marked([(s, event.id) for p in mine for s in p.showings], cfg)
     _place_showings(mine)
     for kind, replays in ((PICK_LIVE, False), (PICK_REPLAY, True)):
         if replays and listings is not None:
@@ -2599,7 +2657,7 @@ def game_sources(event_id, now=None, cfg=None, listings=None, ended=False):
                            [_event_showing(pick, n) for n in named], why=name_reason(named),
                            # A play needs no start of the channel's own, so one to try last waits
                            # its turn even where Record has to start from it.
-                           play_sources=[_event_showing(pick, n) for n in sorted(named, key=lambda n: n.last)])
+                           play_sources=[_event_showing(pick, n) for n in sorted(named, key=lambda n: (n.last, n.language))])
     if games.named_by.get(game.id):
         return GameSources(GamePick(PICK_NONE, game=game, why=WHY_NO_START, said=event_pick(games, game)[1]))
     return GameSources(GamePick(PICK_NONE, game=game, why=WHY_LEFT_OFF if games.only_left_off(game.id) else WHY_UNLISTED))

@@ -27,7 +27,7 @@ from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select
 
-from . import db
+from . import channel_likeness, db
 from .database import (
     CHANNEL_AVOID_CHANGED, CHANNEL_HEALTH_OVERRIDE_CHANGED, CHANNEL_HIDE_OVERRIDE_CHANGED,
     Account, Channel, ChannelAvoid, ChannelEvent, SportsEvent, SportsFollow, SportsLeague,
@@ -607,6 +607,7 @@ def undo(avoid_id: int, now: datetime = None):
     now = now or datetime.utcnow()
     shared = _one_copy_streams([a])
     _release([a.id])
+    channel_likeness.forget_answers([a.id])
     _event(a, 'undone', now, _label(a, *_names([a])))
     db.session.delete(a)
     db.session.flush()
@@ -652,6 +653,7 @@ def _forget(answers, without=()) -> int:
         return 0
     shared = _one_copy_streams(answers)
     _release([a.id for a in answers])
+    channel_likeness.forget_answers([a.id for a in answers])
     for chunk in chunked(sorted(a.id for a in answers), 900):
         ChannelAvoid.query.filter(ChannelAvoid.id.in_(chunk)).delete(synchronize_session=False)
     _settle_one_copy(shared, datetime.utcnow(), without)
@@ -700,8 +702,9 @@ def forget_channels(channel_ids, now: datetime = None, going=None) -> int:
 
 def forget_events(event_ids) -> int:
     """The game answers of these games, when they are pruned or their league deleted: a game's id
-    can be handed to the next game stored, which must not inherit them."""
+    can be handed to the next game stored, which must not inherit them. The marks on them go too."""
     ids = sorted({i for i in event_ids if i is not None})
+    channel_likeness.forget_events(ids)
     found = []
     for chunk in chunked(ids, 900):
         found += ChannelAvoid.query.filter(ChannelAvoid.scope == AVOID_GAME, ChannelAvoid.event_id.in_(chunk)).all()
@@ -709,7 +712,8 @@ def forget_events(event_ids) -> int:
 
 
 def forget_league(league_id: int) -> int:
-    """A deleted league's answers, and those of its games."""
+    """A deleted league's answers, and those of its games, with its games' marks."""
+    channel_likeness.forget_league(league_id)
     found = ChannelAvoid.query.filter(or_(
         and_(ChannelAvoid.scope == AVOID_LEAGUE, ChannelAvoid.league_id == league_id),
         and_(ChannelAvoid.scope == AVOID_GAME, ChannelAvoid.event_id.in_(
@@ -754,6 +758,8 @@ class Done:
         return len(self.touched) if self.kind == KEEP_HIDE else 0
 
     kind = None
+    #: How many streams were marked, for the ones like them to go after the game's others.
+    liked = 0
 
 
 def _rows_for(channel_ids, reach: str, skip=()) -> list:
@@ -807,7 +813,7 @@ def check(choice: str, reach: str, reason: str, note, source: str, has_game: boo
 
 
 def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, event=None, skip=(),
-        where: str = '', now: datetime = None) -> Done:
+        where: str = '', now: datetime = None, like=None) -> Done:
     """Write the dialog's answer for these rows, in the caller's retry_on_locked unit (no commit):
 
     - KEEP_PLAY writes nothing (a move's own failed_ids keeps the play off the channel);
@@ -819,13 +825,27 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
       game off a row whose hide is deferred while it is in the guide or a group.
 
     `event` is the game the dialog was opened on (None for a play with no game), `skip` the rows
-    never touched (the one a play moved to), `where` the surface for the adjustment's note.
+    never touched (the one a play moved to), `where` the surface for the adjustment's note. `like`
+    also marks the channels for the game, which puts the channels like them after its others,
+    whichever answer it was (app/channel_likeness.py); False takes such a mark back, since the last
+    answer about a channel is the one that holds, and None (not asked) leaves it as it is.
     Raises AvoidRefused before writing anything when the answer cannot be kept."""
     note = check(choice, reach, reason, note, source, event is not None)
     now = now or datetime.utcnow()
     done = Done()
     if choice == KEEP_PLAY:
         return done
+    _keep_choice(done, choice, channel_ids, reach, reason, note, source, event, skip, where, now)
+    if event is not None and like is not None:
+        if like:
+            done.liked = channel_likeness.mark(event.id, channel_ids, done.answers)
+        else:
+            channel_likeness.unmark(channel_ids, event.id)
+    return done
+
+
+def _keep_choice(done, choice, channel_ids, reach, reason, note, source, event, skip, where, now) -> None:
+    """act()'s writes for an answer that keeps something, into `done`."""
     if event is not None:
         league = db.session.get(SportsLeague, event.league_id)
         target = {'event_id': event.id, 'league_id': event.league_id,
@@ -835,7 +855,7 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
     set_on = _one_per_stream(channel_ids, reach)
     if choice in AVOID_SCOPES:
         done.answers = keep(set_on, choice, reach, reason, note, source, now=now, **target)
-        return done
+        return
     extra = {'cause': CAUSE, 'reason': reason, 'note': note or None, 'source': source}
     rows = _rows_for(channel_ids, reach, skip)
     if choice == KEEP_LAST:
@@ -852,7 +872,7 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
                 done.touched.append(ch.id)
         if source == SOURCE_REMOVE:
             done.answers = keep(set_on, AVOID_GAME, reach, reason, note, source, now=now, **target)
-        return done
+        return
     if choice == KEEP_HIDE:
         from . import channel_hiding
         done.kind = KEEP_HIDE
@@ -865,7 +885,7 @@ def act(choice: str, channel_ids, reach: str, reason: str, note, source: str, ev
         # Read back, not from the loaded rows: the recompute is one UPDATE the session never saw.
         done.deferred = [n for (n,) in db.session.query(Channel.name).filter(
             Channel.id.in_(ids), Channel.hidden_deferred.is_(True)).order_by(Channel.name)] if ids else []
-        return done
+        return
     raise ValueError(f'Unknown keep choice "{choice}"')
 
 
@@ -877,13 +897,15 @@ class Kept:
     Guide or a channel group."""
 
     def __init__(self, choice: str, name: str, outcome: str, copies_marked: int = 0, kept_off: str = '',
-                 deferred=()):
+                 deferred=(), liked=False):
         self.choice, self.name, self.outcome = choice, name, outcome
         self.copies_marked, self.kept_off, self.deferred = copies_marked, kept_off, list(deferred)
+        #: Whether the channels like it now go after its game's others (app/channel_likeness.py).
+        self.liked = liked
 
 
 def keep_off_channel(choice: str, channel_id: int, reach: str, reason: str, note, source: str,
-                     event_id=None, where: str = '') -> Kept:
+                     event_id=None, where: str = '', like=None) -> Kept:
     """Keep the stop-using dialog's answer for the one channel a play was on (act()), in its own
     unit, committed: a move from Watching now saves it BEFORE it asks the play to move, so a move
     that is refused or ends the play never loses it, and a finished play in the history has no
@@ -905,7 +927,7 @@ def keep_off_channel(choice: str, channel_id: int, reach: str, reason: str, note
         if event_id is not None and event is None and choice in AVOID_SCOPES:
             # The play's game was pruned since: there is no game left to keep it off.
             raise AvoidRefused('Its game is no longer stored.', 409)
-        done = act(choice, [channel_id], reach, reason, note, source, event=event, where=where)
+        done = act(choice, [channel_id], reach, reason, note, source, event=event, where=where, like=like)
         label = ''
         if choice in AVOID_SCOPES:
             ctx = game_context(event)
@@ -925,12 +947,14 @@ def keep_off_channel(choice: str, channel_id: int, reach: str, reason: str, note
         from .scheduler import queue_sports_match
         queue_sports_match(reason='a stop-using answer kept a channel off games')
     marked = sum(1 for i in done.touched if i != channel_id)
+    liked = bool(done.liked)
     if choice in AVOID_SCOPES:
-        return Kept(choice, name, KEPT_OFF, kept_off=label)
+        return Kept(choice, name, KEPT_OFF, kept_off=label, liked=liked)
     if choice == KEEP_LAST:
-        return Kept(choice, name, KEPT_ADJUSTED if done.touched else KEPT_ALREADY, copies_marked=marked)
+        return Kept(choice, name, KEPT_ADJUSTED if done.touched else KEPT_ALREADY, copies_marked=marked,
+                    liked=liked)
     if choice == KEEP_HIDE:
-        return Kept(choice, name, KEPT_HIDDEN, copies_marked=marked, deferred=done.deferred)
+        return Kept(choice, name, KEPT_HIDDEN, copies_marked=marked, deferred=done.deferred, liked=liked)
     raise ValueError(f'Unknown keep choice "{choice}"')
 
 
@@ -1327,6 +1351,7 @@ def take_back(kind: str, channel_ids, where: str = 'Kept off on the Sports page'
         from .health_score import set_manual_adjustment
         for c in held:
             set_manual_adjustment(c, 0, None, why=f'No longer tried last everywhere, from {where}')
+        channel_likeness.unmark([c.id for c in held])
         was_hidden = False
     else:
         from . import channel_hiding

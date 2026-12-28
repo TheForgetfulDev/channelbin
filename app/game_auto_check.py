@@ -448,6 +448,19 @@ def answer_now(event_id: int, cfg: dict):
     return resolve(event, Rules(cfg).of(league.tsdb_id))[0]
 
 
+def newest_matches(event_ids) -> dict:
+    """{event id: when its newest match was first seen}, over the matches a game's check could
+    test, so one "Use PPV, event and team channels" leaves out starts no new check. A game is
+    absent when it has none."""
+    from sqlalchemy import func
+    from . import db
+    from .database import SportsMatch
+    from .sports_match import not_left_off
+    return dict(db.session.query(SportsMatch.event_id, func.max(SportsMatch.first_seen)).filter(
+        SportsMatch.event_id.in_(list(event_ids)), SportsMatch.gone_since.is_(None),
+        SportsMatch.rejected_at.is_(None), not_left_off()).group_by(SportsMatch.event_id).all())
+
+
 def due(cfg: dict, now: datetime) -> list:
     """The games the sweep passes over now, soonest first: followed, in a league with an
     automatic health check on (the league's or a team's), not called off or dropped by its sources
@@ -455,9 +468,9 @@ def due(cfg: dict, now: datetime) -> list:
     game_check.SWEEP_TOO_LATE to spare), listed in the guide, going by an answer that is on, not
     already at what it asks for, and not looked at since its last look unless the guide listed a
     new channel for it or its wake came. A fixed handful of queries, and no walk."""
-    from sqlalchemy import func, or_
+    from sqlalchemy import or_
     from . import db
-    from .database import SportsEvent, SportsLeague, SportsMatch
+    from .database import SportsEvent, SportsLeague
     from .sports_feed import follow_scope
     from .sports_times import Rules
     rules = Rules(cfg)
@@ -483,9 +496,7 @@ def due(cfg: dict, now: datetime) -> list:
     _keep_looks(e.id for e, _a, _t in picked)
     if not picked:
         return []
-    newest = dict(db.session.query(SportsMatch.event_id, func.max(SportsMatch.first_seen)).filter(
-        SportsMatch.event_id.in_([e.id for e, _a, _t in picked]), SportsMatch.gone_since.is_(None),
-        SportsMatch.rejected_at.is_(None)).group_by(SportsMatch.event_id).all())
+    newest = newest_matches([e.id for e, _a, _t in picked])
     waiting = []
     for e, answer, team in picked:
         if e.id not in newest:

@@ -22,7 +22,8 @@ from tests.support.game_rig import TITLE, GameCase  # noqa: E402
 from tests.support.seed import make_channel_test, make_group, make_guide_match  # noqa: E402
 
 import app.output_feed as feed  # noqa: E402
-from app import auto_rules, db, game_check, recorder, sports_feed  # noqa: E402
+from app import auto_rules, channel_groups as groups, connection_limits as connlim  # noqa: E402
+from app import db, game_check, recorder, sports_feed  # noqa: E402
 from app.auto_rules_sports import Named, event_pick, named_order  # noqa: E402
 from app.game_quality import Choice, judge  # noqa: E402
 
@@ -244,6 +245,66 @@ class RuleAndSeatTests(_Case):
         rec = db.session.get(Recording, self.recording(on))
         self.assertEqual([c.id for c, _t in seat_moves.start_candidates(rec, on.account_id, load_config())],
                          [failing.id, marked.id])
+
+
+class MergedChannelRankTests(unittest.TestCase):
+    """Inside a merged channel, one set to be tried last goes after one that keeps failing its
+    checks (dev/docs/BUGS.md, "A merged channel tried a channel marked"). In memory."""
+
+    def ch(self, cid, score=100, last=False, failing=0, account=None):
+        return SimpleNamespace(id=cid, name=f'C{cid}', health_score=score, account_id=account or cid,
+                               manual_health_adjustment=-100 if last else 0, consecutive_test_failures=failing,
+                               provider_channel_id=None)
+
+    def check(self, res):
+        return SimpleNamespace(resolution=res, fps=60, status='COMPLETED', bitrate_kbps=4000)
+
+    def test_a_failing_one_goes_before_a_marked_one(self):
+        marked, failing, good = self.ch(1, last=True), self.ch(2, 10, failing=5), self.ch(3, 40)
+        self.assertEqual([c.id for c in groups.rank_members([marked, failing, good])], [3, 2, 1])
+
+    def test_a_marked_and_failing_one_is_still_last(self):
+        both, failing = self.ch(1, last=True, failing=9), self.ch(2, 10, failing=5)
+        self.assertEqual([c.id for c in groups.rank_members([both, failing])], [2, 1])
+
+    def test_a_lock_only_a_marked_one_matches_is_an_override_and_says_so(self):
+        marked, other = self.ch(1, last=True), self.ch(2, 60)
+        tests = {1: self.check(BIG), 2: self.check(SMALL)}
+        got = groups.filter_by_format([marked, other], (BIG, 60), tests)
+        self.assertTrue(got.override)
+        self.assertEqual(groups.pick_best_member(got.members, tests).id, 2)
+        self.assertEqual(groups.format_override_words(got, tests), ' except one set to be tried last')
+
+    def test_a_lock_an_ordinary_one_matches_still_filters(self):
+        marked, good, other = self.ch(1, last=True), self.ch(2, 60), self.ch(3, 90)
+        tests = {1: self.check(BIG), 2: self.check(BIG), 3: self.check(SMALL)}
+        got = groups.filter_by_format([marked, good, other], (BIG, 60), tests)
+        self.assertEqual(([c.id for c in got.members], got.override), ([1, 2], False))
+
+    def test_the_format_is_not_decided_by_a_marked_one(self):
+        def member(ch):
+            return SimpleNamespace(channel=ch, channel_id=ch.id, recording_enabled=True)
+        self.assertEqual(groups.lock_ranking_ids([member(self.ch(1, last=True)), member(self.ch(2))], {}), {2})
+        self.assertEqual(groups.lock_ranking_ids([member(self.ch(1, last=True))], {}), {1})
+
+    def test_a_free_connection_does_not_bring_a_marked_one_forward(self):
+        marked, good = self.ch(1, last=True), self.ch(2, 60)
+        standing = {1: connlim.SEAT_FREE, 2: connlim.SEAT_BY_CUTTING_VIEWER}
+        self.assertEqual(groups.pick_by_seat_standing([marked, good], seat_standing=standing).id, 2)
+        standing[2] = connlim.SEAT_NONE
+        self.assertEqual(groups.pick_by_seat_standing([marked, good], seat_standing=standing).id, 1)
+
+    def test_a_move_that_spares_a_viewer_does_not_take_a_marked_one(self):
+        marked, good = self.ch(1, last=True), self.ch(2, 60)
+        got = recorder._pick_by_tiers([marked, good], {}, frozenset(), frozenset(), frozenset(), frozenset(), 3,
+                                      viewer_account=frozenset({2}))
+        self.assertEqual(got.id, 2)
+
+    def test_with_every_one_marked_a_move_still_spares_the_viewer(self):
+        watched, free = self.ch(1, 90, last=True), self.ch(2, 80, last=True)
+        got = recorder._pick_by_tiers([watched, free], {}, frozenset(), frozenset(), frozenset(), frozenset(), 3,
+                                      viewer_account=frozenset({1}))
+        self.assertEqual(got.id, 2)
 
 
 class NameOnlyTests(unittest.TestCase):

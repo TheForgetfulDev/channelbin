@@ -17,7 +17,8 @@ The order is the health tiers below, then health score, with a channel a person 
 last (`channel_avoids.tried_last()`) after every other whatever its check said, and one whose
 latest check found no picture never for a game while another has one. A channel nobody has tested is tried
 after one whose latest check passed and before one whose latest check failed: a recording on
-an unknown feed beats no recording at all. A channel on a failing streak is never taken.
+an unknown feed beats no recording at all. With a language wanted, one that works in another
+language goes between those two (app/audio_language.py). A channel on a failing streak is never taken.
 """
 import logging
 import re
@@ -35,15 +36,17 @@ LEVEL_GLOBAL = 'global'
 #: inside each one.
 TIER_PASSED = 0
 TIER_UNTESTED = 1
-TIER_FAILED = 2
-TIER_NO_PICTURE = 3    # its latest check worked and found sound with no video (test_lookup.no_picture())
+TIER_LANGUAGE = 2      # it passed, in another language than the wanted one (audio_language)
+TIER_FAILED = 3
+TIER_NO_PICTURE = 4    # its latest check worked and found sound with no video (test_lookup.no_picture())
 
 #: Where a channel stands among all of a game's channels, before anything else is compared
 #: (auto_rules._place_showings(), dev/changelog/2388). A health score alone moves nothing.
 PLACE_USUAL = 0     # its latest check passed, or it has not been checked
-PLACE_FAILED = 1    # its latest check failed
-PLACE_LAST = 2      # a person set it to be tried last
-PLACE_NO_PICTURE = 3    # its latest check found no picture; skipped while another channel has one
+PLACE_LANGUAGE = 1  # its latest check passed in another language than the wanted one
+PLACE_FAILED = 2    # its latest check failed
+PLACE_LAST = 3      # a person set it to be tried last
+PLACE_NO_PICTURE = 4    # its latest check found no picture; skipped while another channel has one
 
 
 def place_of(last: bool, tier: int) -> int:
@@ -52,12 +55,16 @@ def place_of(last: bool, tier: int) -> int:
         return PLACE_NO_PICTURE
     if last:
         return PLACE_LAST
-    return PLACE_FAILED if tier == TIER_FAILED else PLACE_USUAL
+    if tier == TIER_FAILED:
+        return PLACE_FAILED
+    return PLACE_LANGUAGE if tier == TIER_LANGUAGE else PLACE_USUAL
 
 
 TIER_WORDS = {
     TIER_PASSED: 'its latest health check passed',
     TIER_UNTESTED: 'it has not been health checked',
+    TIER_LANGUAGE: 'its latest health check passed, though in another language than the one you chose in '
+                   'Settings, and no channel with a better check was free',
     TIER_FAILED: 'its latest health check failed, and no channel with a better one was free',
     TIER_NO_PICTURE: 'its latest health check found no picture, and no channel with one was free',
 }
@@ -121,26 +128,30 @@ def parse_choice(raw):
     raise ValueError('The "if the account is full" choice must be blank, 1 or 0.')
 
 
-def health_tier(latest_test) -> int:
+def health_tier(latest_test, want='') -> int:
     """`latest_test` is the channel's latest ChannelTest (routes.channel_tests.
     latest_tests_by_channel) or None. A canceled test, and one still running (written FAILED
     until it ends, with no test_ended_at), say nothing about the feed yet, so they read as
-    untested."""
+    untested. `want` is audio_language.wanted(), read once by the caller."""
+    from .audio_language import in_another
     from .test_lookup import no_picture
     if (latest_test is None or latest_test.status == TEST_STATUS_CANCELLED
             or latest_test.test_ended_at is None):
         return TIER_UNTESTED
     if latest_test.status == TEST_STATUS_COMPLETED:
-        return TIER_NO_PICTURE if no_picture(latest_test) else TIER_PASSED
+        if no_picture(latest_test):
+            return TIER_NO_PICTURE
+        return TIER_LANGUAGE if in_another(latest_test, want) else TIER_PASSED
     return TIER_FAILED
 
 
 def health_tiers(channel_ids) -> dict:
     """{channel_id: tier} in one query."""
+    from .audio_language import wanted
     from .test_lookup import latest_tests_by_channel
     ids = [c for c in channel_ids if c is not None]
-    latest = latest_tests_by_channel(ids)
-    return {c: health_tier(latest.get(c)) for c in ids}
+    latest, want = latest_tests_by_channel(ids), wanted()
+    return {c: health_tier(latest.get(c), want) for c in ids}
 
 
 def _same_episode(a: str, b: str) -> bool:
@@ -191,8 +202,7 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     from .channel_avoids import tried_last
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, effective_score, is_streaking
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
-    from .event_channels import is_event_category, used_for_sports
-    from .sports_match import recording_event
+    from .sports_match import left_off_channel_ids, recording_event
     from .test_lookup import no_picture_ids
     ids = same_program_channel_ids(rec)
     if not ids:
@@ -201,9 +211,10 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     channels = [ch for ch in Channel.query.filter(Channel.id.in_(ids)).all()
                 if ch.account_id not in near and not ch.hidden]
     game = bool(channels) and recording_event(rec) is not None
-    if game and not used_for_sports(cfg):
+    if game:
         # A game is never moved to a channel games are not taken from.
-        channels = [ch for ch in channels if not is_event_category(ch.category_name)]
+        left = left_off_channel_ids([ch.id for ch in channels])
+        channels = [ch for ch in channels if ch.id not in left]
     if game:
         # Nor to one that sends sound and no picture, unless its own is one.
         without = no_picture_ids([ch.id for ch in channels] + [rec.channel_id])
@@ -220,5 +231,7 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     full = connlim.accounts_without_free_recording_slot({ch.account_id for ch in channels})
     channels = [ch for ch in channels if ch.account_id not in full]
     tiers = health_tiers([ch.id for ch in channels])
-    channels.sort(key=lambda ch: (tried_last(ch), tiers[ch.id], -effective_score(ch), ch.id))
+    from .recording_copies import like_marked_for
+    like = like_marked_for(rec, channels, cfg) if game else frozenset()
+    channels.sort(key=lambda ch: (tried_last(ch) or ch.id in like, tiers[ch.id], -effective_score(ch), ch.id))
     return [(ch, tiers[ch.id]) for ch in channels]

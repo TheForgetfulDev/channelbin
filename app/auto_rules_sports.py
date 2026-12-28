@@ -137,6 +137,10 @@ class Named:
     last: bool = False
     # Its latest check found sound and no picture (test_lookup.no_picture()).
     no_picture: bool = False
+    # Its latest check measured another language than the wanted one (audio_language).
+    language: bool = False
+    # `last` because it is like a channel a person marked for this game (app/channel_likeness.py).
+    like: bool = False
     # The stream's lead row, when `channel_id` is another row standing in for it because a
     # "this copy only" answer keeps the lead off the game (channel_avoids.stand_ins()).
     stands_in_for: int | None = None
@@ -318,6 +322,7 @@ class GameIndex:
                 out.reasons[m.event_id] = m.reason
         out._stand_off_kept_rows()
         out._mark_no_picture()
+        out._hold_like_marked()
         if not names_only:
             out._load_held()
         return out
@@ -356,16 +361,30 @@ class GameIndex:
                 n.last = tried_last(row)
 
     def _mark_no_picture(self):
-        """Mark the names whose channel sends sound and no picture, for the games more than one
-        channel names: with one there is nothing to order. One read of the latest checks."""
+        """Mark the names whose channel sends sound and no picture, and the ones measured in another
+        language than the wanted one, for the games more than one channel names: with one there is nothing to order. One read of the latest checks."""
+        from .audio_language import other_ids
         from .database import ChannelTest as T
         from .test_lookup import latest_tests_by_channel, no_picture
         many = [n for names in self.named_by.values() if len(names) > 1 for n in names]
         if many:
             latest = latest_tests_by_channel({n.channel_id for n in many}, columns=(
-                T.status, T.audio_codec, T.video_codec, T.resolution))
+                T.status, T.audio_codec, T.video_codec, T.resolution, T.audio_language, T.extra_tracks))
+            other = other_ids(latest, latest)
             for n in many:
+                n.language = n.channel_id in other
                 n.no_picture = no_picture(latest.get(n.channel_id))
+
+    def _hold_like_marked(self):
+        """Set back the names whose channel is like one a person marked for the game
+        (app/channel_likeness.py). One query while no game here has a mark."""
+        from .channel_likeness import like_marked
+        like = like_marked({eid: {n.channel_id for n in names} for eid, names in self.named_by.items()
+                            if len(names) > 1})
+        for eid, ids in like.items():
+            for n in self.named_by[eid]:
+                if n.channel_id in ids:
+                    n.like, n.last = not n.last, True
 
     def _load_held(self):
         by_tsdb = {g.tsdb_id: g.id for g in self.games.values()}
@@ -511,14 +530,14 @@ def _no_tsdb_start(games, game) -> str:
 
 def named_order(games, game, usable=None) -> list:
     """The strong name matches for `game` in the order they are taken: a name that gives a time
-    zone first, then health, and a channel a person set to be tried last after every other
+    zone first, then health, one in another language than the wanted one after those, and a channel a person set to be tried last after every other
     (dev/changelog/2388). One of those goes first after all when only its name gives a start to stand
     behind, since the game could not be taken otherwise. One that sends no picture goes after even
     those. `usable(Named)` leaves out the ones a rule
     may not record from. event_pick() takes the first; a sports
     channel's play walks on past one it cannot use (auto_rules.game_sources())."""
     out = sorted((n for n in games.named_by.get(game.id, ()) if usable is None or usable(n)),
-                 key=lambda n: (n.no_picture, n.last, n.start is None, -n.score, n.channel_id))
+                 key=lambda n: (n.no_picture, n.last, n.language, n.start is None, -n.score, n.channel_id))
     if out and out[0].start is None and any(n.start is not None for n in out) and _no_tsdb_start(games, game):
         out.sort(key=lambda n: (n.no_picture, n.start is None))
     return out

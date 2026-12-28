@@ -85,7 +85,7 @@ const tick = async () => { for (let i = 0; i < 4; i += 1) await new Promise((r) 
    shows, picks a reason (and a "Keep it off" answer when `keep` is given), presses the confirm
    button or Cancel, and reports whether the dialog stayed open and what its foot said then. A
    dialog left open is cancelled after that, so the run always ends. */
-async function run(answer, confirm, { reason = 'picture', keep = null, alone = false, open = () => w.movePlay(d.getElementById('move')) } = {}) {
+async function run(answer, confirm, { likeOff = false, reason = 'picture', keep = null, alone = false, open = () => w.movePlay(d.getElementById('move')) } = {}) {
   if (answer) answers.push(answer);
   const before = posts.length;
   const p = open();
@@ -116,6 +116,18 @@ async function run(answer, confirm, { reason = 'picture', keep = null, alone = f
       scope.dispatchEvent(new w.Event('change', { bubbles: true }));
     }
   }
+  const like = () => ov.querySelector('[data-av="like"]');
+  const likeSeen = like() ? { on: like().checked, row: like().closest('.gd-field').textContent.replace(/\s+/g, ' ').trim(),
+    what: text('[data-av-what]') } : null;
+  if (likeOff) {
+    const rows = () => Array.from(ov.querySelectorAll('.gd-field')).map((x) => x.textContent.replace(/\s+/g, ' ').trim());
+    const before2 = rows();
+    like().checked = false;
+    like().dispatchEvent(new w.Event('change', { bubbles: true }));
+    const after2 = rows();
+    likeSeen.off = { what: text('[data-av-what]'), focused: d.activeElement === like(), on: like().checked,
+      changed: before2.length === after2.length ? before2.filter((x, n) => x !== after2[n]).length : -1 };
+  }
   let alongOff = null;
   if (alone) {
     everyone().checked = false;
@@ -134,7 +146,7 @@ async function run(answer, confirm, { reason = 'picture', keep = null, alone = f
   }
   const result = await p;
   await tick();
-  const out = { shown, alongOff, result, stayed, footAfter, posts: posts.slice(before), toasts: toasts() };
+  const out = { shown, likeSeen, alongOff, result, stayed, footAfter, posts: posts.slice(before), toasts: toasts() };
   d.querySelectorAll('.toast').forEach((t) => t.remove());
   while (modal()) modal().remove();
   return out;
@@ -175,6 +187,10 @@ options = { ...SHARED_OPTIONS, recording: true };
 out.recording = await run(null, false);
 options = GAME_OPTIONS;
 out.game = await run([200, { success: true, moved: true, message: 'Moved to "Feed b".', warning: false }], true);
+options = { ...GAME_OPTIONS, like_offered: true };
+out.like = await run(went, true);
+out.likeOff = await run(went, true, { likeOff: true });
+out.likePlay = await run(went, true, { keep: 'play' });
 options = OPTIONS;
 out.gets = gets;
 out.errors = errors;

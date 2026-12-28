@@ -6,7 +6,7 @@ import time
 from flask import Blueprint, abort, jsonify, render_template, request, url_for
 
 from ..json_numbers import is_whole, whole_number, whole_number_or_none
-from .. import channel_avoids, check_skip, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
+from .. import channel_avoids, channel_likeness, check_skip, db, sports_data, sports_match, sports_skips, sports_times, sports_view, sports_words
 from ..database import SportsLeague
 from ..db_utils import in_ids
 from ..fmt_utils import iso_or_none, join_labels
@@ -1092,6 +1092,7 @@ def remove_options(event_id):
     game = channel_avoids.game_context(event)
     return jsonify({'success': True, 'game': game, 'streams': streams,
                     'keeps': channel_avoids.keep_options(channel_avoids.MODE_REMOVE, game),
+                    'like_offered': channel_likeness.offered(event_id, ids),
                     'reasons': channel_avoids.reason_options(True)})
 
 
@@ -1100,9 +1101,10 @@ def remove_channels(event_id):
     """Remove channels from a game, with why and how far (the listings dialog's Remove... and the
     game page's, dev/changelog/1889): `channel_ids` are the rows the dialog chose (every copy of
     a stream through `reach`), `keep` one of channel_avoids.KEEPS but Just this play, `reason` and
-    `note` the dialog's Why. One unit, then the matcher runs again."""
+    `note` the dialog's Why, `like` its Skip channels like it (app/channel_likeness.py). One unit, then the matcher runs again."""
     from ..database import SportsEvent
     from ..db_utils import retry_on_locked
+    from ..play_moves import like_too
     from ..scheduler import queue_sports_match
     data = request.get_json(silent=True) or {}
     try:
@@ -1120,7 +1122,8 @@ def remove_channels(event_id):
         event = db.session.get(SportsEvent, event_id)
         done = channel_avoids.act(choice, ids, reach, data.get('reason'), data.get('note'),
                                   channel_avoids.SOURCE_REMOVE, event=event,
-                                  where=f'Remove on {sports_data.event_game_name(event)}')
+                                  where=f'Remove on {sports_data.event_game_name(event)}',
+                                  like=like_too(data, event_id, ids))
         db.session.commit()
         return done
 
@@ -1133,7 +1136,7 @@ def remove_channels(event_id):
     log.info('Sports: game %d, %d channel(s) removed (%s, %s, %s): %d answer(s), %d adjusted, %d hidden',
              event_id, len(ids), choice, reach, data.get('reason'), len(done.answers), done.adjusted, done.hidden)
     return jsonify({'success': True, 'answer_ids': [a.id for a in done.answers], 'adjusted': done.adjusted,
-                    'hidden': done.hidden, 'deferred': done.deferred})
+                    'hidden': done.hidden, 'deferred': done.deferred, 'liked': done.liked})
 
 
 @sports_bp.route('/api/channel-avoids/<int:avoid_id>/undo', methods=['POST'])

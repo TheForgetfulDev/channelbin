@@ -1789,6 +1789,10 @@ PICKED_KEPT_OFF = ('You kept this copy off this game, and no other channel carry
 PICKED_LAST = ('You set this channel to be tried last, and no other channel carrying the game at its start '
                'could be used, so it plays rather than nothing.')
 
+#: Said on a play that takes a channel like one a person marked for its game (channel_likeness).
+PICKED_LIKE = ('This channel is like one you marked for this game, and no other channel carrying the game could be '
+               'used, so it plays rather than nothing.')
+
 _GROUP_WHY = {
     _DROP_RECORDING: 'no channel in the merged channel has Recording on',
     _DROP_BLOCKED: 'every channel in the merged channel is on a blocked account',
@@ -2887,6 +2891,8 @@ def _play_found(play: Play, found, allowed, exclude_ids, now, cfg, viewer_id) ->
         play.picked = PICKED_KEPT_OFF
     elif report.get('last'):
         play.picked = PICKED_LAST
+    elif report.get('like'):
+        play.picked = PICKED_LIKE
     elif report.get('override') or report.get('skipped'):
         play.picked = quality_words(report)
     elif picked.why is not None:
@@ -2994,6 +3000,15 @@ def sports_member_now(sources, blocked, allowed, quality=None, report=None, cfg=
                           event_id=event_id, as_group=as_group)
 
 
+def _play_marks(play_id, event_id) -> tuple:
+    """The channels marked for this play alone, on the game `event_id` (RelaySession.like_marks)."""
+    session = get_session(play_id) if play_id is not None and event_id is not None else None
+    if session is None:
+        return ()
+    with _lock:
+        return tuple(session.like_marks.get(event_id, ()))
+
+
 def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
                    viewer_id=None, quality=None, report=None, cfg=None, event_id=None, as_group=False) -> tuple:
     """(the first channel down `sources` - auto_rules._Showing in game_sources()' order - that
@@ -3034,6 +3049,7 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
     standing in for it, as a recording of the game leaves it out
     (recording_copies.kept_off_for()). A last resort, never a refusal: when the walk finds
     nothing else it goes again with those rows, and `report` says so ('kept_off')."""
+    from .audio_language import other_rows
     from .channel_avoids import kept_off_rows, tried_last
     from .channel_groups import member_eager_options
     from .database import Channel, ChannelGroup
@@ -3067,27 +3083,40 @@ def _sports_member(sources, blocked, allowed, exclude_ids, live: bool = False,
                        if live and copies_of else None)
     # Asked once by each group's pick with the accounts its members and their copies are on.
     standing = (lambda ids: _viewer_standing(ids, viewer_id, allowed)) if live and groups else None
+    from .channel_likeness import like_for
+    from .seat_moves import PLACE_LAST
+    like = (like_for(event_id, set(singles) | {m.channel_id for g in groups.values() for m in g.memberships
+                                               if m.channel is not None}, cfg,
+                     play_marks=_play_marks(viewer_id, event_id), copies=True) if not as_group else frozenset())
     verdict = None
     if quality is not None and quality.filters:
         from .game_quality import judge, load_window
         members_of = [m.channel for g in groups.values() for m in g.memberships if m.channel is not None]
         everyone = list(singles.values()) + members_of
         verdict = judge(quality, everyone, latest, frozenset(c.id for c in members_of),
-                        load_window([c.id for c in everyone], quality, cfg))
+                        load_window([c.id for c in everyone], quality, cfg), held=like)
     kept_off = frozenset(kept_off_rows(event_id))
     last_ids = frozenset(c.id for c in (
         *singles.values(), *(r for rows in by_stream.values() for r in rows),
         *(m.channel for g in groups.values() for m in g.memberships if m.channel is not None))
         if tried_last(c)) if not as_group else frozenset()
+    if like:
+        # After everything else the game is on, wherever its listing put them.
+        last_ids |= like
+        sources = ([s for s in sources if s.group_id is not None or s.channel_id not in like]
+                   + [replace(s, place=max(getattr(s, 'place', PLACE_LAST), PLACE_LAST)) for s in sources
+                      if s.group_id is None and s.channel_id in like])
+    other_language = other_rows(latest, latest, cfg) if not as_group else frozenset()
     passed = verdict.passed_ids if verdict is not None else frozenset()
     found = None
     for kept in ((kept_off, frozenset()) if kept_off else (frozenset(),)):
         walk = _SportsWalk(groups, singles, latest, blocked, allowed, exclude_ids, standing,
                            copies_of, single_standing, cfg, kept, no_picture=no_picture)
-        found, said = _sports_places(sources, walk, passed, last_ids)
+        found, said = _sports_places(sources, walk, passed, last_ids, other_language)
         if report is not None:
             report.update(said, verdict=verdict, kept_off=bool(kept_off) and not kept,
-                          last=found[0] is not None and tried_last(found[0]))
+                          last=found[0] is not None and tried_last(found[0]),
+                          like=found[0] is not None and found[0].id in like)
         if found[0] is not None:
             break
     if report is not None and found[0] is None:
@@ -3116,21 +3145,25 @@ class _SportsWalk(NamedTuple):
     no_picture: frozenset = frozenset()     # sound and no picture at the latest check, never played
 
 
-def _sports_places(sources, walk: _SportsWalk, passed, last_ids) -> tuple:
+def _sports_places(sources, walk: _SportsWalk, passed, last_ids, other_language=frozenset()) -> tuple:
     """(_sports_walk()'s answer, {'skipped', 'override', 'waiting'}) over `sources` one stretch of
     one place at a time (_Showing.place, seat_moves.PLACE_*): in each, the channels in the
     league's quality, then the ones `passed` over for it. `last_ids` are the channels a person set
     to be tried last. They wait for the stretch they are in, or for a walk of everything at the
     end when a group or a copy is what brings them, which is also what says why nothing could be
-    used."""
+    used. `other_language` are the ones measured in another language than the wanted one: one a
+    group brings waits for the place after the working channels (_language_turn())."""
     from itertools import groupby
     from .seat_moves import PLACE_LAST, PLACE_NO_PICTURE, PLACE_USUAL
     stretches = [(place, list(run)) for place, run in
                  groupby(sources, key=lambda s: getattr(s, 'place', PLACE_USUAL))]
+    if other_language:
+        stretches = _language_turn(stretches)
     waiting = walk._replace(waits=last_ids)
+    in_mine = walk._replace(waits=last_ids | other_language)
     skipped = {}
     for i, (place, run) in enumerate(stretches):
-        this = walk if place in (PLACE_LAST, PLACE_NO_PICTURE) else waiting
+        this = walk if place in (PLACE_LAST, PLACE_NO_PICTURE) else in_mine if place == PLACE_USUAL else waiting
         found = _sports_walk(run, this, passed)
         skipped.update((c.id, c) for c in found[3])
         override = False
@@ -3142,9 +3175,25 @@ def _sports_places(sources, walk: _SportsWalk, passed, last_ids) -> tuple:
                         for _place, rest in stretches[i + 1:] for s in rest)
             return found, {'skipped': list(skipped.values()), 'override': override,
                            'waiting': override and later}
-    if last_ids or len(stretches) != 1:
+    if last_ids or other_language or len(stretches) != 1:
         found = _sports_walk(sources, walk, frozenset())
     return found, {'skipped': list(skipped.values()), 'override': False, 'waiting': False}
+
+
+def _language_turn(stretches) -> list:
+    """`stretches` ([(place, showings)]) with the groups of each usual one tried again in
+    PLACE_LANGUAGE, where the channels they passed by for their language have their turn."""
+    from .seat_moves import PLACE_LANGUAGE, PLACE_USUAL
+    out, groups = [], []
+    for place, run in stretches:
+        if groups and place != PLACE_LANGUAGE:
+            out.append((PLACE_LANGUAGE, groups))
+            groups = []
+        out.append((place, groups + run))
+        groups = [s for s in run if s.group_id is not None] if place == PLACE_USUAL else []
+    if groups:
+        out.append((PLACE_LANGUAGE, groups))
+    return out
 
 
 def _sports_walk(sources, walk: _SportsWalk, passed) -> tuple:
@@ -4000,6 +4049,9 @@ class RelaySession:
     # Members that died this play, so a failover never returns to one (section 4.5). Never one
     # that was only refused a seat (SeatRefused): that one is out of a single walk and no more.
     failed_ids: set = field(default_factory=set)
+    # {game: the channels a person marked for this play alone ("Just this play")}: the ones like them go
+    # after the game's others for the rest of it (app/channel_likeness.py).
+    like_marks: dict = field(default_factory=dict)
     # The other rows of the provider streams a feed died on this play (duplicate_streams.
     # same_stream_ids): out of every walk a failover makes, so a copy of a stream it left is
     # reached only through _copy_after_failure(), under the one-copy cap (dev/changelog/1894).
@@ -10082,7 +10134,7 @@ def _failover(session: RelaySession, reason: str, detail: str,
                              f'which is that account\'s trouble and not the stream\'s, so it moved '
                              f'to the same stream on {_account_words(member)}.')
         play = None
-        asked_owed = asked_last = False
+        asked_owed = asked_last = asked_held = False
         while member is None:
             tried = frozenset(session.failed_ids | refused)
             play = _resolve_again(session, cfg, tried | session.same_stream_ids, session.event_id)
@@ -10096,6 +10148,18 @@ def _failover(session: RelaySession, reason: str, detail: str,
                                  f'{_account_words(member)}. That tries the stream once on '
                                  f'another account: if it fails there the same way, the stream '
                                  f'itself is down and no other account is tried.')
+                    break
+                continue
+            if nothing and copy_first and not asked_held:
+                # The copies passed by for the merged channel's other channels, before a dead stream.
+                asked_held = True
+                member = _copy_after_failure(session, cfg, failed_id, refused, busy, held_back=True)
+                if member is not None:
+                    moved_from = _Owed(failed_id, failed_name, failed_account, failed_account_name, None,
+                                       session.event_id)
+                    copy_note = (f'"{failed_name}" {_died_phrase(reason)} on {failed_account_name}, and nothing '
+                                 f'else could play {said_name(session.label)}, so it moved to the same stream on '
+                                 f'{_account_words(member)}.')
                     break
                 continue
             if nothing and departure is not None and not asked_last:
@@ -10248,7 +10312,8 @@ def _owed_copy(session: RelaySession, cfg: dict, refused: set, busy: set) -> tup
         key, owed = session.copy_owed.popitem()
         if key in session.dead_stream_keys or owed.event_id != session.event_id:
             continue
-        member = _copy_after_failure(session, cfg, owed.channel_id, refused, busy)
+        member = (_copy_after_failure(session, cfg, owed.channel_id, refused, busy)
+                  or _copy_after_failure(session, cfg, owed.channel_id, refused, busy, held_back=True))
         if member is not None:
             return member, owed
     return None, None
@@ -10303,7 +10368,8 @@ def _copies_why(session: RelaySession, departure: _Departure, why: str) -> str:
     return why
 
 
-def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refused: set, busy: set):
+def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refused: set, busy: set,
+                        held_back: bool = False):
     """Open another account's copy of the stream whose feed just died on `failed_id`, and
     return it, or None when none would start. The copies are recording_copies'
     copies_after_failure(), the list a recording's move draws from: usable now and inside the
@@ -10316,7 +10382,8 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
     (_copy_after_failure_pass()). The one sharing least goes
     first, then one on an account with a connection free, then the better score. One that
     will not start joins `refused` (and `busy`, when only its seat was refused) and the next is
-    asked; the first that starts is the play's one move. Needs an app context."""
+    asked; the first that starts is the play's one move. `held_back` asks a group's copies that go
+    after its other channels, once none of those is left. Needs an app context."""
     from . import db
     from .database import Channel, ChannelGroup
     from .channel_avoids import kept_off_rows
@@ -10331,26 +10398,31 @@ def _copy_after_failure(session: RelaySession, cfg: dict, failed_id: int, refuse
     passes = (False, True) if kept_off else (False,)
     for kept_only in passes:
         copy = _copy_after_failure_pass(session, cfg, failed, allows, group, refused, busy,
-                                        kept_off, kept_only)
+                                        kept_off, kept_only, held_back)
         if copy is not None or not session.live:
             return copy
     return None
 
 
 def _copy_after_failure_pass(session: RelaySession, cfg: dict, failed, allows, group, refused: set,
-                             busy: set, kept_off: frozenset, kept_only: bool):
+                             busy: set, kept_off: frozenset, kept_only: bool, held_back: bool = False):
     """One asking of _copy_after_failure(): over the rows no answer keeps off the game, or,
     with `kept_only`, over the kept-off rows alone, which are tried when nothing else would
     start (a last resort, as a recording's move has, recorder._move_live_to_stream_copy())."""
-    from .channel_groups import blocked_account_ids_now, is_streaking
+    from .audio_language import other_ids
+    from .channel_groups import blocked_account_ids_now, is_last_resort
     from .recording_copies import copies_after_failure
     pairs = [(shared, c) for shared, c in copies_after_failure(
         failed, cfg, left_accounts=session.copy_left_accounts | {failed.account_id},
         tried_ids=frozenset(session.failed_ids | refused) | (frozenset() if kept_only else kept_off),
         blocked=blocked_account_ids_now(),
         allowed=play_accounts(feed_config(cfg), session.login_accounts))
-        if allows(c) and not (group is not None and is_streaking(c))
-        and (not kept_only or c.id in kept_off)]
+        if allows(c) and (not kept_only or c.id in kept_off)]
+    if group is not None:
+        # A copy is the same stream, so in the same language: the group's other channels go first.
+        other_language = other_ids([c.id for _shared, c in pairs], cfg=cfg)
+        pairs = [(shared, c) for shared, c in pairs
+                 if held_back == (is_last_resort(c) or c.id in other_language)]
     if not pairs:
         return None
     standing = _viewer_standing({c.account_id for _shared, c in pairs}, session.id,
@@ -10582,10 +10654,11 @@ MOVE_STAYED = 'stayed'            # one of the others on the connection: nowhere
 
 class MoveAnswer:
     """The stop-using dialog's answer for a move: one of channel_avoids.KEEPS, which copies
-    (channel_avoids.REACHES), why and the reminder."""
+    (channel_avoids.REACHES), why and the reminder. `like` also puts the channels like it after its
+    game's others (app/channel_likeness.py): for Just this play, on the plays that move."""
 
-    def __init__(self, choice: str, reach: str, reason: str, note: str = ''):
-        self.choice, self.reach, self.reason, self.note = choice, reach, reason, note
+    def __init__(self, choice: str, reach: str, reason: str, note: str = '', like: bool = False):
+        self.choice, self.reach, self.reason, self.note, self.like = choice, reach, reason, note, like
 
 
 class MoveResult:
@@ -10757,8 +10830,13 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
     asked_by = viewer_words(session)
     rode = ride_of(session) is not None
     parked, taken = [], set()
+    marked = _mark_plays([session] + along, from_id, answer)
     try:
         done = _move_one(session, avoided, from_id, reason, reopen, along, parked)
+    except FeedRefused:
+        # Left as it was, the mark too.
+        _unmark_plays(marked, from_id)
+        raise
     finally:
         # Whatever became of the play asked about, one taken off its connection for it is owed
         # its own move: nothing else would ever start it again.
@@ -10788,6 +10866,28 @@ def move_by_hand(session_id: str, answer: Optional[MoveAnswer] = None,
         if not _went_away(viewer):
             done.others.append(OtherMove(viewer_words(viewer), went.outcome, went.to_name))
     return done
+
+
+def _mark_plays(plays, from_id: int, answer: Optional[MoveAnswer]) -> list:
+    """Keep on each of `plays` that `from_id` is marked for its game, for a Just this play answer
+    that asks for the channels like it too: [(play, game)] newly marked. Any other answer's mark is
+    kept with the game (channel_avoids.act())."""
+    from .channel_avoids import KEEP_PLAY
+    if answer is None or answer.choice != KEEP_PLAY or not answer.like:
+        return []
+    out = []
+    with _lock:
+        for play in plays:
+            if play.event_id is not None and from_id not in play.like_marks.get(play.event_id, ()):
+                play.like_marks.setdefault(play.event_id, set()).add(from_id)
+                out.append((play, play.event_id))
+    return out
+
+
+def _unmark_plays(marked: list, from_id: int) -> None:
+    with _lock:
+        for play, event_id in marked:
+            play.like_marks.get(event_id, set()).discard(from_id)
 
 
 def _went_away(viewer: RelaySession) -> bool:

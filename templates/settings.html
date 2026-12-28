@@ -544,6 +544,18 @@
          'User-Agent header sent on all M3U, XMLTV, and Xtream API requests. Some providers restrict access based on this.', http.get('user_agent', 'VLC/3.0.18 LibVLC/3.0.18'), tier='advanced') }}
     {% endcall %}
 
+    {#- Which of several channels goes first, wherever ChannelBin picks one: app/audio_language.py and
+        app/channel_likeness.py. -#}
+    {% set choosing = cfg.get('channel_choice', {}) %}
+    {% call section('choosing', 'Choosing channels', 'channel', 'violet') %}
+      {{ field_select('channel_choice.language', 'Language',
+         'The language you want to hear. A channel whose health check measured another language is tried after the working channels and before the ones that are failing, for a merged channel, a game, a recording and a play. It is never left out, and a channel with no language measured is not held back. A provider\'s language tag is sometimes wrong, so a channel can be put later by mistake.', choosing.get('language', 'any'),
+         language_options, tier='basic') }}
+      {{ field_bool('channel_choice.skip_like_marked', 'Skip channels like one you mark',
+         'When you say something is wrong with a channel playing a game, or remove one from a game, the channels like it are tried after that game\'s other channels: the same channel in another quality or from another feed, by its guide ID or its name. They still play when nothing else is left, and other games are not affected. The dialog has a switch for a single time; a TV follows this setting. Off, only the channel you mark is affected, and channels put back earlier go back to their usual place.',
+         choosing.get('skip_like_marked', true), tier='basic') }}
+    {% endcall %}
+
     {% call section('channel-testing', 'Health checks', 'health-check', 'green') %}
       <div class="set-block" data-sub="scheduling">
         <div class="band"><span class="band-name">Scheduling around recordings</span><span class="band-n" data-blk-n></span></div>
