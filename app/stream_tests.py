@@ -2,10 +2,12 @@
 4.3, dev/changelog/1884).
 
 A check's targets are channel rows, and several of them can be one provider stream reached
-through different accounts. This module is the four decisions a check makes about that:
+through different accounts. This module is the decisions a check makes about that:
 
 - `fold()`: which of its targets are one stream;
-- `pick()`: which row of a stream to test, asked when the stream's turn comes;
+- `carriers()`: which accounts may test each stream, and on which row: every account that
+  carries it, and the first one free takes it;
+- `pick()`: which row to try when none of those accounts can take a test;
 - `second_pick()` and `settle()`: the one more test on another account after a failure that
   could not be called the stream's, and what the pair of answers says;
 - `coverage()`: for a page, which row stood in for each row that was not itself tested.
@@ -30,7 +32,7 @@ log = logging.getLogger(__name__)
 #: Which row pick() chose, in the order it prefers them.
 PICK_TARGET = 'target'          # the first target row of the stream
 PICK_OTHER_TARGET = 'other'     # another target row of the same stream
-PICK_COPY = 'copy'              # a copy of the stream the check does not list
+PICK_COPY = 'copy'              # another account's row of the stream, not one the check lists
 PICKS = (PICK_TARGET, PICK_OTHER_TARGET, PICK_COPY)
 
 #: What settle() found, for the run's log and the second test's row.
@@ -180,14 +182,28 @@ def standing(accounts: dict) -> dict:
     return out
 
 
-def carriers(streams) -> tuple:
+def carriers(streams, cfg=None, never=frozenset()) -> tuple:
     """(rows, names) for a run's `streams` (fold()'s answer): `rows` is, per stream and in
-    the same order, {account id: Pick} of the listed row each account would test (the first
-    on that account, so the stream's first target comes first), and `names` is {account id:
-    account name} for every account in it. A stream whose rows are all gone since the run
-    was put together is an empty dict. Listed rows only: a copy the check does not list is
-    pick()'s to offer, when no listed row's account can take a test. One query per 900 rows."""
+    the same order, {account id: Pick} of the row each account would test, and `names` is
+    {account id: account name} for every account in it.
+
+    Every account that carries a stream is in it, not only the ones whose row the check
+    lists (dev/changelog/2438): a merged channel or a collection holds the provider's channel
+    and lists one account's row for it, so its other accounts would sit idle. A listed row is
+    its account's row; an account with none gets its best row the provider still lists
+    (duplicate_streams.playable_rows_by_stream()). Left out are what a person said no to: a
+    row whose own health checks are off, a row in `never` (as in pick()), and an account
+    whose logins or hosts are all switched off. An account under a block is kept, since a
+    block can end mid-run: standing() keeps tests off it until then, and says so.
+
+    A stream whose listed rows are all gone since the run was put together is an empty dict.
+    A fixed handful of reads per 500 streams and one per account, never one per stream."""
+    from .account_links import unusable_reasons
+    from .duplicate_streams import playable_rows_by_stream, row_key
     loaded = {c.id: c for c in _load([t.id for targets in streams for t in targets])}
+    copies = {key: [c for c in found if c.id not in never and c.test_enabled]
+              for key, found in playable_rows_by_stream(loaded.values(), cfg).items()}
+    off = unusable_reasons({c.account_id for found in copies.values() for c in found})
     rows, names = [], {}
     for targets in streams:
         by_account: dict = {}
@@ -199,6 +215,15 @@ def carriers(streams) -> tuple:
             by_account[ch.account_id] = Pick(
                 ch.id, ch.name, ch.stream_url, ch.account_id, names[ch.account_id],
                 PICK_TARGET if ch is present[0] else PICK_OTHER_TARGET, '')
+        for ch in copies.get(row_key(present[0]), ()) if present else ():
+            if ch.account_id in by_account or ch.account_id in off:
+                continue
+            names[ch.account_id] = _account_name(ch)
+            # Said only when the names differ: the log would otherwise name a channel the
+            # check's own list does not have.
+            why = '' if ch.name == present[0].name else f'This account\'s copy of "{present[0].name}".'
+            by_account[ch.account_id] = Pick(
+                ch.id, ch.name, ch.stream_url, ch.account_id, names[ch.account_id], PICK_COPY, why)
         rows.append(by_account)
     return rows, names
 
@@ -268,7 +293,9 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset(),
     can take a test now. A copy that shares neither a login nor a stream host with the first
     is preferred, since its answer rules out the most; one that shares both proves nothing
     and is never used. Among equals a row the check lists goes before one it does not, then
-    the better score. None when no such copy exists - nothing is learned then, and nothing
+    the better score. When the first test ran on a row the check does not list, a listed row
+    goes before everything: that failure is not the listed row's answer, so testing another
+    unlisted copy could leave the check with no result for a channel it was asked about. None when no such copy exists - nothing is learned then, and nothing
     else is tried. `never` as in pick(): a row the check lists and skips is not tested.
     `waits_out_tests`: an account busy with another test only still counts as able, for a run
     that hands the second test to that account's own worker to run when it is free."""
@@ -286,10 +313,11 @@ def second_pick(first_channel_id: int, target_ids, cfg=None, never=frozenset(),
     for order, (shared, ch) in enumerate(copies_by_independence(first, copies)):
         if not _can_take(ch, blocked, off, full):
             continue
-        ranked.append((shared, 0 if ch.id in listed else 1, order, ch))
+        unlisted = 0 if ch.id in listed else 1
+        ranked.append((unlisted if first.id not in listed else 0, shared, unlisted, order, ch))
     if not ranked:
         return None
-    ch = min(ranked, key=lambda r: r[:3])[3]
+    ch = min(ranked, key=lambda r: r[:4])[4]
     return Pick(ch.id, ch.name, ch.stream_url, ch.account_id, _account_name(ch), PICK_COPY,
                 f'Testing "{first.name}" once more on account "{_account_name(ch)}", to learn '
                 f'whether that failure was the stream\'s or account "{_account_name(first)}"\'s.')

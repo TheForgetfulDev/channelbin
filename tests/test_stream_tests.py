@@ -13,7 +13,8 @@ What this file pins:
     sharing neither login nor host, and never one sharing both.
   - SettleTests: what the pair of answers says, for every pair of scopes.
   - RunTests: a run makes one test per stream, at most one more per stream and never a
-    third, and its total counts streams.
+    third, on any account that carries it whether or not the check lists that account's row
+    (dev/changelog/2438), and its total counts streams.
   - PageTests: a check's tally counts each stream once and a covered row names the copy that
     stood in for it.
   - GameWalkTests: in a game check's pass a copy of a stream that was just checked takes
@@ -53,6 +54,7 @@ from app.test_lookup import (  # noqa: E402
 from tests.support import make_test_app  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.fakes import own_app_context  # noqa: E402
+from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 
 REFUSED = 'Server returned 401 Unauthorized (authorization failed)'
 TIMED_OUT = 'Connection timed out'
@@ -448,6 +450,9 @@ class RunTests(_Case):
         db.session.commit()
         self.job_id = self.job.id
         self.results = {}
+        # What the stream's first test answers, whichever account's copy it runs on: every
+        # account that carries it is free to take it (dev/changelog/2438).
+        self.first_result = None
         self.tested = []
         self._one_at_a_time = threading.Lock()   # observe() keeps a counter of its own
 
@@ -456,17 +461,30 @@ class RunTests(_Case):
         thread of its own (dev/changelog/2419), so it brings its own app context, and the
         order of `tested` across accounts is not fixed."""
         with self._one_at_a_time, own_app_context(app):
+            first = channel_id in self.copies() and not self.stream_tested()
             self.tested.append(channel_id)
             status, stderr = self.results.get(channel_id, (TEST_STATUS_COMPLETED, ''))
+            if first and self.first_result is not None:
+                status, stderr = self.first_result
             if status is None:
                 return None
             return self.observe(db.session.get(Channel, channel_id), status, stderr=stderr,
                                 job_id=job_id).id
 
-    def assert_second_followed_first(self):
-        """The second test is on another account's worker, so where the run's other tests
-        fall around it is not fixed; that it began after the first test of its stream is."""
-        self.assertLess(self.tested.index(self.a.id), self.tested.index(self.c.id))
+    def copies(self):
+        return {self.a.id, self.b.id, self.c.id}
+
+    def stream_tested(self):
+        """The shared stream's tests in the order they began, wherever each ran."""
+        return [cid for cid in self.tested if cid in self.copies()]
+
+    def assert_two_tests_of_the_stream(self):
+        """Two, on two accounts, and the channel nobody else carries tested once. Returns
+        (first, second), the channel ids."""
+        both = self.stream_tested()
+        self.assertEqual((len(both), len(set(both))), (2, 2), self.tested)
+        self.assertEqual(self.tested.count(self.solo.id), 1)
+        return both
 
     def run_job(self):
         with mock.patch.object(channel_tester, 'imminent_recording_conflict', return_value=None), \
@@ -476,44 +494,109 @@ class RunTests(_Case):
 
     def test_one_test_for_a_stream_three_accounts_carry(self):
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id, self.solo.id])
+        self.assertEqual(len(self.stream_tested()), 1, self.tested)
+        self.assertEqual(self.tested.count(self.solo.id), 1)
         self.assertEqual(channel_tester.get_status()['total_channels'], 2)
         self.assertEqual(ChannelTest.query.count(), 2)
-        latest = latest_tests_by_channel([self.b.id, self.c.id], for_job_id=self.job_id)
-        self.assertEqual({t.channel_id for t in latest.values()}, {self.a.id})
+        latest = latest_tests_by_channel(self.copies(), for_job_id=self.job_id)
+        self.assertEqual({cid: t.channel_id for cid, t in latest.items()},
+                         dict.fromkeys(self.copies(), self.stream_tested()[0]))
+
+    def test_every_account_that_carries_a_stream_can_take_it(self):
+        """The check lists harbor-one's row of the stream only. The other two accounts are
+        given workers all the same (dev/changelog/2438)."""
+        targets = [[db.session.get(Channel, self.a.id)], [db.session.get(Channel, self.solo.id)]]
+        rows, names = stream_tests.carriers(targets, self.cfg)
+        self.assertEqual({a: p.channel_id for a, p in rows[0].items()},
+                         {self.acct_a.id: self.a.id, self.acct_b.id: self.b.id, self.acct_c.id: self.c.id})
+        self.assertEqual({a: p.kind for a, p in rows[0].items()},
+                         {self.acct_a.id: stream_tests.PICK_TARGET, self.acct_b.id: stream_tests.PICK_COPY,
+                          self.acct_c.id: stream_tests.PICK_COPY})
+        self.assertEqual(list(rows[1]), [self.acct_a.id])
+        self.assertEqual(names, {self.acct_a.id: 'harbor-one', self.acct_b.id: 'harbor-two',
+                                 self.acct_c.id: 'harbor-three'})
+
+    def test_an_account_a_person_said_no_to_is_given_nothing(self):
+        """A copy whose own health checks are off, one this check skips, and one whose
+        account has every login switched off."""
+        db.session.get(Channel, self.b.id).test_enabled = False
+        db.session.commit()
+        targets = [[db.session.get(Channel, self.a.id)]]
+        rows, _names = stream_tests.carriers(targets, self.cfg)
+        self.assertEqual(set(rows[0]), {self.acct_a.id, self.acct_c.id})
+        rows, _names = stream_tests.carriers(targets, self.cfg, never={self.c.id})
+        self.assertEqual(set(rows[0]), {self.acct_a.id})
+        with mock.patch.object(links, 'unusable_reasons',
+                               return_value={self.acct_c.id: links.UNUSABLE_LOGINS}):
+            rows, names = stream_tests.carriers(targets, self.cfg)
+        self.assertEqual(set(rows[0]), {self.acct_a.id})
+        self.assertEqual(set(names), {self.acct_a.id})
+
+    def test_a_blocked_account_is_never_tested_on(self):
+        until = datetime.utcnow() + timedelta(hours=1)
+        account_blocks.add_account_block(self.acct_b.id, until)
+        account_blocks.add_account_block(self.acct_c.id, until)
+        rows, _names = stream_tests.carriers([[db.session.get(Channel, self.a.id)]], self.cfg)
+        self.assertEqual(set(rows[0]), {self.acct_a.id, self.acct_b.id, self.acct_c.id},
+                         'a blocked account joins the check when its block ends mid-run')
+        self.run_job()
+        self.assertEqual(self.stream_tested(), [self.a.id])
+
+    def test_after_a_first_test_on_an_unlisted_copy_the_second_goes_to_the_listed_row(self):
+        """harbor-three shares nothing with harbor-two and would answer more about the stream,
+        but the check lists harbor-one's row, which would be left with no result."""
+        self.assertEqual(stream_tests.second_pick(self.b.id, [self.a.id], self.cfg).channel_id, self.a.id)
+        # From a listed row the copy that shares the least is still the better question.
+        self.assertEqual(stream_tests.second_pick(self.a.id, [self.a.id], self.cfg).channel_id, self.c.id)
+
+    def test_the_reads_do_not_grow_with_the_channels(self):
+        def cost(n):
+            targets = [[c] for c in Channel.query.filter_by(account_id=self.acct_a.id).limit(n)]
+            self.assertEqual(len(targets), n)
+            with IOCounter(all_engines()) as io:
+                stream_tests.carriers(targets, self.cfg)
+            return io.queries
+        for i in range(40):
+            for acct in (self.acct_a, self.acct_b):
+                ch = seed.make_channel(acct, name=f'Pier {i}')
+                ch.stream_url = ch.raw_stream_url = f'http://one.example/live/u{acct.id}/p/{900 + i}.ts'
+                ch.provider_stream_id = str(900 + i)
+        db.session.commit()
+        duplicate_streams.recompute_and_commit()
+        cost(2)
+        few = cost(4)
+        self.assertGreater(few, 0)
+        self.assertEqual(few, cost(40))
 
     def test_an_unclear_failure_gets_one_more_test_on_another_account_and_never_a_third(self):
-        self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT),
-                        self.c.id: (TEST_STATUS_FAILED, TIMED_OUT),
-                        self.b.id: (TEST_STATUS_FAILED, TIMED_OUT)}
+        self.results = dict.fromkeys(self.copies(), (TEST_STATUS_FAILED, TIMED_OUT))
         self.run_job()
-        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
-        self.assert_second_followed_first()
+        first, second = self.assert_two_tests_of_the_stream()
         tests = {t.channel_id: t for t in ChannelTest.query.all()}
-        self.assertEqual(tests[self.c.id].confirms_test_id, tests[self.a.id].id)
-        self.assertEqual((tests[self.a.id].scope, tests[self.c.id].scope), (SCOPE_STREAM, SCOPE_STREAM))
-        self.assertIsNotNone(db.session.get(Channel, self.b.id).health_score)
+        self.assertEqual(tests[second].confirms_test_id, tests[first].id)
+        self.assertEqual((tests[first].scope, tests[second].scope), (SCOPE_STREAM, SCOPE_STREAM))
+        for cid in self.copies():
+            self.assertIsNotNone(db.session.get(Channel, cid).health_score)
 
     def test_a_failure_about_the_account_gets_the_stream_its_one_answer(self):
-        self.results = {self.a.id: (TEST_STATUS_FAILED, REFUSED)}
+        self.first_result = (TEST_STATUS_FAILED, REFUSED)
         self.run_job()
-        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
-        self.assert_second_followed_first()
-        second = ChannelTest.query.filter_by(channel_id=self.c.id).one()
+        refused, played = self.assert_two_tests_of_the_stream()
+        second = ChannelTest.query.filter_by(channel_id=played).one()
         self.assertEqual(second.scope, SCOPE_STREAM)
-        self.assertEqual(ChannelTest.query.filter_by(channel_id=self.a.id).one().scope, SCOPE_ACCOUNT)
+        self.assertEqual(ChannelTest.query.filter_by(channel_id=refused).one().scope, SCOPE_ACCOUNT)
         # The stream played, so the row that was refused reads the pass as its latest.
-        self.assertEqual(latest_tests_by_channel([self.a.id])[self.a.id].id, second.id)
+        self.assertEqual(latest_tests_by_channel([refused])[refused].id, second.id)
 
     def test_a_stream_that_played_gets_no_second_test(self):
         self.run_job()
-        self.assertNotIn(self.c.id, self.tested)
-        self.assertNotIn(self.b.id, self.tested)
+        self.assertEqual(len(self.stream_tested()), 1, self.tested)
 
     def test_a_channel_nobody_else_carries_gets_no_second_test(self):
         self.results = {self.solo.id: (TEST_STATUS_FAILED, TIMED_OUT)}
         self.run_job()
-        self.assertEqual(self.tested, [self.a.id, self.solo.id])
+        self.assertEqual(self.tested.count(self.solo.id), 1)
+        self.assertEqual(len(self.stream_tested()), 1, self.tested)
         self.assertEqual(ChannelTest.query.filter_by(channel_id=self.solo.id).one().scope,
                          SCOPE_UNCONFIRMED)
 
@@ -560,38 +643,39 @@ class RunTests(_Case):
         self.assertNotIn("could be the stream's", said[0])
 
     def test_a_second_test_that_never_ran_changes_nothing(self):
-        self.results = {self.a.id: (TEST_STATUS_FAILED, TIMED_OUT), self.c.id: (None, '')}
+        self.results = dict.fromkeys(self.copies(), (None, ''))
+        self.first_result = (TEST_STATUS_FAILED, TIMED_OUT)
         self.run_job()
-        self.assertCountEqual(self.tested, [self.a.id, self.c.id, self.solo.id])
-        self.assert_second_followed_first()
-        self.assertEqual(ChannelTest.query.filter_by(channel_id=self.a.id).one().scope,
+        first, _never_ran = self.assert_two_tests_of_the_stream()
+        self.assertEqual(ChannelTest.query.filter_by(channel_id=first).one().scope,
                          SCOPE_UNCONFIRMED)
 
     def test_the_copy_on_an_account_busy_with_another_test_is_still_tested(self):
-        """With a worker per account the copy's account is often mid-test when it is asked
-        for. That is a wait, not a reason to skip the stream: the copy is put aside for that
-        account and tested when its test is over."""
+        """An account mid-test is a wait, not a reason to skip the stream: with the listed
+        account unable, a copy's account is waited for and tests it when its test is over."""
         self.fill(self.acct_a)
         self.results = {self.solo.id: (None, '')}
         self.assertTrue(connlim.try_acquire(self.acct_b.id, 'test', 777))
         self.assertTrue(connlim.try_acquire(self.acct_c.id, 'test', 778))
         real = stream_tests.standing
         asked = []
+        one = threading.Lock()      # both copies' workers ask at once
 
         def standing(accounts):
             answer = real(accounts)
-            if self.acct_a.id not in accounts and not asked:
-                # The first time a copy's account asks, it is told to wait; the tests in
-                # its way end now, so its next ask finds the seat free.
-                asked.append(1)
-                connlim.release(self.acct_b.id, 'test', 777)
-                connlim.release(self.acct_c.id, 'test', 778)
+            with one:
+                if self.acct_a.id not in accounts and not asked:
+                    # The first time either copy's account asks, it is told to wait; the tests
+                    # in their way end now, so the next ask finds the seat free.
+                    asked.append(1)
+                    connlim.release(self.acct_b.id, 'test', 777)
+                    connlim.release(self.acct_c.id, 'test', 778)
             return answer
 
         with mock.patch.object(stream_tests, 'standing', standing):
             self.run_job()
-        self.assertEqual(asked, [1], 'no copy was handed to its own account')
-        self.assertIn(self.b.id, self.tested)
+        self.assertEqual(asked, [1], 'no copy\'s account was asked')
+        self.assertEqual(len(self.stream_tested()), 1, self.tested)
         self.assertNotIn(self.a.id, self.tested)
         self.assertEqual([m for m in self._log() if 'Skipped' in m and 'connection limit' in m], [])
 
@@ -599,7 +683,8 @@ class RunTests(_Case):
         self.fill(self.acct_a)
         self.results = {self.solo.id: (None, '')}
         self.run_job()
-        self.assertEqual(self.tested[0], self.b.id)
+        self.assertEqual(len(self.stream_tested()), 1, self.tested)
+        self.assertNotIn(self.a.id, self.tested)
 
     def _resume(self):
         from app.database import OD_JOB_STATUS_CANCELLED, OnDemandTestJob

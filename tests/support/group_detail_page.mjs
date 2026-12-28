@@ -793,5 +793,20 @@ result.live = await run('stuck', { several: async (c, obs) => {
   obs.heading = text(c.d.getElementById('gd-hero-phase'));
   obs.name = text(c.d.getElementById('gd-hero-name'));
 } }, false, '', feed);
+// A test on Zed's other account, whose row this group does not list: Zed's row says Testing,
+// and no other does. Then one on a row the group does list.
+const zed = JSON.parse(read('fold-rows.json')).rows.find((r) => r.channel_id === META.fold.ids.zed);
+const onRow = (cid, stream) => ({ is_running: true, run_kind: 'job', current_job_id: META.fold.job_id, current_phase: 'testing', accounts: [], live: null,
+  completed_channels: 0, total_channels: 4, eta_seconds: 60, run_started_at: inSecs(-9), logs: [],
+  tests: [{ account_id: 2, account_name: 'Basement', channel_id: cid, stream, channel_name: 'Zed', channel_url: 'http://y', started_at: inSecs(-3), drop_count: 0, live_bytes: 1 }] });
+// A row draws the badge once in the table and once in its phone form, so each row counts once.
+const marked = (c) => [...new Set([...c.d.querySelectorAll('.b-running')].map((b) => b.closest('tr')).filter((tr) => tr && tr.dataset.cid).map((tr) => Number(tr.dataset.cid)))];
+feed.status = onRow(META.fold.ids.zed_b, zed.stream);
+result.fold_testing = await run('fold', { copy: async (c, obs) => {
+  await later();
+  obs.marked = marked(c);
+} }, false, '', feed);
+feed.status = onRow(META.fold.ids.solo, null);
+result.fold_testing_own = await run('fold', { own: async (c, obs) => { await later(); obs.marked = marked(c); } }, false, '', feed);
 process.stdout.write(JSON.stringify(result));
 process.exit(0);

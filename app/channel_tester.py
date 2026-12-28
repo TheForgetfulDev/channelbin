@@ -86,6 +86,9 @@ class ActiveTest:
     account_id: int
     account_name: str = ''
     channel_id: Optional[int] = None
+    # Which provider stream that row is (duplicate_streams.row_key()): a page that lists
+    # another account's row of it marks that row as being tested.
+    stream: Optional[int] = None
     channel_name: str = ''
     channel_url: Optional[str] = None
     test_id: Optional[int] = None      # its ChannelTest row, once that is written
@@ -110,6 +113,7 @@ class ActiveTest:
             'account_id': self.account_id,
             'account_name': self.account_name,
             'channel_id': self.channel_id,
+            'stream': self.stream,
             'channel_name': self.channel_name,
             'channel_url': mask_creds(self.channel_url),
             'test_id': self.test_id,
@@ -601,20 +605,20 @@ class _StreamQueue:
     """A health check's streams, handed out to the accounts that can test them: the `source`
     of the run's AccountWorkers (app/test_workers.py, dev/changelog/2419).
 
-    Each account's worker takes the next stream in the run's order that lists a row on its
-    account and that nobody has taken. A stream is taken under `_q`, so it is tested once
-    however many accounts list it. What an account may do is stream_tests.standing(), asked
+    Each account's worker takes the next stream in the run's order that its account carries
+    and that nobody has taken, whether or not the check lists that account's row
+    (stream_tests.carriers(), dev/changelog/2438). A stream is taken under `_q`, so it is
+    tested once however many accounts carry it. What an account may do is stream_tests.standing(), asked
     as its turn comes:
 
-    - free: it takes the next open stream that lists it.
+    - free: it takes the next open stream it carries.
     - its seat is held by another test (two accounts on one login): it waits, quietly.
     - it cannot test (a recording has its connection, a block, switched off): it leaves a
-      stream another account lists to that account. A stream whose listed accounts all cannot
-      is settled as a run always has: stream_tests.pick() offers a copy the check does not
-      list on an account that can, else the stream's first row, whose test is refused and
-      says why.
+      stream another account carries to that account. A stream whose accounts all cannot is
+      settled as a run always has: stream_tests.pick() is asked once more, and with nobody
+      able the stream's first row is tried, whose test is refused and says why.
 
-    A test that is not this worker's account's to run (that copy, or a stream's second test)
+    A test that is not this worker's account's to run (that pick, or a stream's second test)
     is put aside for the account it is on (`_directed`) and run by that account's worker at
     its next turn, so one account never has two tests at once and never waits on another.
 
@@ -646,7 +650,7 @@ class _StreamQueue:
         self._cannot: dict = {}             # account -> its last standing was STAND_CANNOT
         self._gone: set = set()             # accounts whose worker died
         self._held_tries: dict = {}         # stream -> times another test held its seat
-        self._solo = len(names) == 1        # the check lists one account: show its wait
+        self._solo = len(names) == 1        # one account carries it all: show its wait
         self._last: dict = {}               # account -> the Pick it last tested
 
     # ── what the workers ask ─────────────────────────────────────────────────
@@ -711,7 +715,7 @@ class _StreamQueue:
     # ── the turns ────────────────────────────────────────────────────────────
 
     def _listed_test(self, i, pick):
-        """The turn that tests stream `i` on one of its listed rows. When another test turns
+        """The turn that tests stream `i` on the row `pick` names. When another test turns
         out to hold the seat, the stream goes back for whoever is free first."""
         def put_back():
             with self._q:
@@ -727,8 +731,8 @@ class _StreamQueue:
         return lambda: self._first_test(i, pick, put_back)
 
     def _nobody_can(self, i, account_id):
-        """The turn for a stream none of whose listed accounts can test now: ask pick(), which
-        looks past the listed rows, and have its answer run by the account it is on. With
+        """The turn for a stream none of whose accounts can test now: ask pick(), whose reads
+        are a moment newer, and have its answer run by the account it is on. With
         nobody able that is the stream's first row, whose refused test says why."""
         def turn():
             try:
@@ -798,6 +802,7 @@ class _StreamQueue:
         """Test stream `i` on `pick`'s row, on the calling worker's thread, and ask for its
         second test when the result leaves the stream unanswered. False (no rest) when another
         test held the seat: `put_back()` has the stream tried again."""
+        from .stream_tests import PICK_COPY
         held = []
         try:
             with _logging_as(pick.account_id, pick.account_name):
@@ -807,8 +812,9 @@ class _StreamQueue:
                     _append_log('INFO', f'[{self._place(i)}/{self.n}] Testing: {pick.name}')
                     if pick.why:
                         _append_log('INFO', pick.why)
+                    # The listed rows this test also answers for: a copy is none of them.
+                    others = self.listed[i] - (0 if pick.kind == PICK_COPY else 1)
                     if self.listed[i] > 1:
-                        others = self.listed[i] - 1
                         _append_log('INFO', f'Same stream as {others} other listed '
                                             f'{plural(others, "channel")}: tested once, on '
                                             f'account "{pick.account_name}"')
@@ -1008,7 +1014,7 @@ class _StreamQueue:
             self._give_up(i, account_id, name)
 
     def refresh_phase(self):
-        """Keep the run's own phase in step with its workers. A check that lists one account
+        """Keep the run's own phase in step with its workers. A check only one account carries
         shows what a run always has: 'testing' while it tests (or while another account runs
         the second test it asked for), 'waiting' through its rest, with the last and next
         channel. A check on several accounts has no one wait and no one next channel, so it
@@ -1044,9 +1050,9 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
 
     Called by run_on_demand_test_job for custom and system jobs alike. `streams` is
     stream_tests.fold() over the targets: each entry is the target rows that are one stream
-    (a list of one for a channel no other account carries). Each account that lists a row
-    gets a worker (app/test_workers.py), which takes the next stream in order that it lists
-    and nobody has taken, tests it, and rests `wait_sec` before its own next test; no account
+    (a list of one when the check lists one account's row). Each account that carries any of
+    them, listed or not, gets a worker (app/test_workers.py), which takes the next stream in
+    order that it carries and nobody has taken, tests it, and rests `wait_sec` before its own next test; no account
     waits for another. Which account tests a stream is so decided when its turn comes
     (_StreamQueue), since an account free when the run began may not be an hour in; the rows
     not tested read the same test through app/test_lookup.py. The run's total and its
@@ -1079,8 +1085,9 @@ def _run_channel_loop(app, streams, wait_sec, job_id=None, test_duration_sec=Non
     plan, names = [], {}
     if streams:
         with app.app_context():
+            from .config import load_config
             from .stream_tests import carriers
-            plan, names = carriers(streams)
+            plan, names = carriers(streams, load_config(), never)
 
     on = f' on {counted(len(names), "account")}' if names else ''
     _append_log('INFO', f'Starting run - {n} {plural(n, "channel")} to test{on}')
@@ -2659,6 +2666,14 @@ class _GameQueue:
             with self.app.app_context():
                 self._gc.note_turn(self.event_id, turn)
 
+    def _front_needs_no_test(self) -> bool:
+        """Whether _settle() has a channel to take off the front of the order without a
+        test. The caller holds _q."""
+        if not self.pending:
+            return False
+        cand = self.pending[0][1]
+        return cand.recent_pass or cand.answered_by is not None or cand.account_id in self._refused
+
     def _settle(self):
         """Keep the turns at the front of the order that need no connection, and close the
         pass once it has what it looks for."""
@@ -2787,9 +2802,15 @@ class _GameQueue:
             # a pass that would stop at two working channels does not open a connection on
             # every account to find them. A pass that compares formats needs every check
             # up to its ceiling.
+            # The channel ahead of it may have started since this account's _settle() above,
+            # and what is at the front now may be a recent pass that is all the plan still
+            # needs. It is counted before this decides, or a connection is opened for nothing.
+            unsettled = self._front_needs_no_test()
             left = self.plan.ceiling - self.p.checked()
             needs = left if self._to_ceiling() else min(left, self.plan.short(self.p))
-            if self._found():
+            if unsettled:
+                pass
+            elif self._found():
                 self._closed = last = True
             elif left <= 0 and not self._flying:
                 self._closed = last = True
@@ -2808,6 +2829,8 @@ class _GameQueue:
             else:
                 rank, cand = self.pending.pop(at)
                 self._flying[account_id] = cand
+        if unsettled:
+            return self.next_for(account_id)    # its _settle() takes that channel off
         self.workers.wake()
         if last:
             return None
@@ -3460,6 +3483,7 @@ def run_channel_test_signals(app, channel_id: int, job_id: Optional[int] = None,
     with app.app_context():
         from . import db
         from .database import Channel
+        from .duplicate_streams import row_key
         ch = db.session.get(Channel, channel_id)
         if ch is None:
             log.error('run_channel_test: channel %d not found', channel_id)
@@ -3468,7 +3492,7 @@ def run_channel_test_signals(app, channel_id: int, job_id: Optional[int] = None,
         account_id, account_name = _account_of(ch)
         carried = ch.stream_carried is not False
         test = ActiveTest(account_id=account_id, account_name=account_name,
-                          channel_id=channel_id, channel_name=ch.name,
+                          channel_id=channel_id, stream=row_key(ch), channel_name=ch.name,
                           channel_url=ch.stream_url)
 
     with _logging_as(account_id, test.account_name):
