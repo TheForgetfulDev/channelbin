@@ -6009,6 +6009,16 @@ class HandOverTests(_Riding):
         self.addCleanup(recorder._active.pop, rec.id, None)
         return state, proc, path
 
+    def _on_the_file(self, play, conn, rec_id, note):
+        """Whether `conn` reads recording `rec_id`'s file and `play` is all the way onto it. The
+        read starts first; the play's stretch and then its note (`note`, a part of it) follow on
+        the thread doing the move, so a look at either waits for the note
+        (dev/docs/BUGS.md 2026-12-27)."""
+        ride = conn.ride
+        return (ride is not None and ride.recording_id == rec_id and ride.reading
+                and play.stretches[-1].rode_recording_id == rec_id
+                and note in feed.play_notes(play))
+
     def _watching(self, ch, address='10.0.0.5'):
         resp = self.client.get(f'/live/{USER}/{PASS}/{feed.feed_id_of(ch)}.ts',
                                environ_base={'REMOTE_ADDR': address})
@@ -6051,7 +6061,8 @@ class HandOverTests(_Riding):
         rec, ch = db.session.get(type(rec), rec_id), db.session.get(type(ch), ch_id)
         signature = self.client.get('/api/nav-status').get_json()['feed_signature']
         state, proc, path = self._captures(rec, ch)
-        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertTrue(_wait(lambda: self._on_the_file(play, conn, rec_id, 'started on'), 10),
+                        play.reason)
         self.assertNotEqual(self.client.get('/api/nav-status').get_json()['feed_signature'], signature,
                             'Home would go on showing the account: the channel did not change')
         self.assertEqual(conn.ride.recording_id, rec_id)
@@ -6223,7 +6234,8 @@ class HandOverTests(_Riding):
         self.addCleanup(connlim.release, self.account.id, 'recording', new.id)
         self.assertTrue(watching.live and receiver(watching).proc.poll() is None,
                         'the play that would lose its picture was cut first')
-        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertTrue(_wait(lambda: self._on_the_file(play, conn, rec_id, 'was receiving it too'), 10),
+                        play.reason)
         self.assertEqual(conn.ride.recording_id, rec_id)
         self.assertTrue(play.live)
         self.assertTrue(self._read(resp, 2))
@@ -6259,11 +6271,14 @@ class HandOverTests(_Riding):
         self.assertTrue(connlim.try_acquire(ch.account_id, 'recording', rec_id))
         self.addCleanup(connlim.release, ch.account_id, 'recording', rec_id)
         self._captures(rec, ch)
-        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.reading, 10), play.reason)
+        self.assertTrue(_wait(lambda: self._on_the_file(play, conn, rec_id, 'made from a TV on this login'),
+                              10), play.reason)
         self.assertTrue(play.live, play.reason)
         self.assertIsNotNone(own.poll())
         self.assertEqual(conn.ride.recording_id, rec_id)
-        self.assertEqual(self._viewer_seats(self.account), [], 'it kept the connection it gave up')
+        # Given up last, once the play is on the file (_switch_to_recording).
+        self.assertTrue(_wait(lambda: self._viewer_seats(self.account) == [], 5),
+                        'it kept the connection it gave up')
         self.assertIn('made from a TV on this login', feed.play_notes(play))
         self.assertTrue(self._read(resp, 2))
         time.sleep(0.5)
@@ -6361,8 +6376,8 @@ class HandOverTests(_Riding):
         nxt, nxt_state, nxt_proc, nxt_path = self._recording(ch, name='Second half')
         first_id, next_id = rec.id, nxt.id
         self._finish_recording(rec, state, ch)
-        self.assertTrue(_wait(lambda: conn.ride is not None and conn.ride.recording_id == next_id
-                              and conn.ride.reading, 10), play.reason)
+        self.assertTrue(_wait(lambda: self._on_the_file(play, conn, next_id, '"Second half" was receiving'),
+                              10), play.reason)
         self.assertTrue(play.live)
         self.assertIsNone(conn.proc)
         self.assertEqual(self._viewer_seats(self.account), [], 'it took a seat it did not need')
