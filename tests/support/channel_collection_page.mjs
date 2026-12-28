@@ -58,7 +58,7 @@ const names = () => Array.from(d.querySelectorAll('#cl-tbody tr .gd-c-name a')).
 out.heads = Array.from(d.querySelectorAll('#cl-thead th')).map((th) => th.textContent.trim());
 out.names = names();
 out.statuses = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody tr')).map((r) =>
-  [r.querySelector('.gd-c-name a').textContent.trim(), r.querySelector('td:nth-child(2) .badge').textContent.trim()]));
+  [r.querySelector('.gd-c-name a').textContent.trim(), r.querySelector('td:nth-child(3) .badge').textContent.trim()]));
 out.dimmed = Array.from(d.querySelectorAll('#cl-tbody tr.row-off .gd-c-name a')).map((a) => a.textContent.trim());
 out.switches = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody [data-act="member-hc"]')).map((b) =>
   [b.closest('tr').querySelector('.gd-c-name a').textContent.trim(), `${b.checked ? 'on' : 'off'}${b.disabled ? ', locked' : ''}`]));
@@ -103,6 +103,52 @@ await click(d.querySelector('#cl-thead th[data-k="name"]'));
 out.by_name = names();
 await click(d.querySelector('#cl-thead th[data-k="name"]'));
 out.by_name_reversed = names();
+
+// Tick channels, then Test selected (dev/changelog/2444). Its own page, so nothing above sees it.
+{
+  const p = open();
+  const $ = (id) => p.d.getElementById(id);
+  const rows = () => Array.from(p.d.querySelectorAll('#cl-tbody tr'));
+  const name = (r) => r.querySelector('.gd-name-link').textContent.trim();
+  const box = (n2) => rows().find((r) => name(r) === n2).querySelector('[data-act="pick"]');
+  const change = (el, on) => { el.checked = on; el.dispatchEvent(new p.w.Event('change', { bubbles: true })); };
+  const find = (v) => { $('cl-q').value = v; $('cl-q').dispatchEvent(new p.w.Event('input', { bubbles: true })); };
+  const tap = async (el) => { el.dispatchEvent(new p.w.MouseEvent('click', { bubbles: true })); await wait(150); };
+  const bar_ = () => ({ hidden: $('cl-bulk').hidden, words: $('cl-picked').textContent, all: $('cl-pick-all').textContent, off: $('cl-test-picked').disabled });
+  const pick = out.pick = { boxes: rows().filter((r) => r.querySelector('[data-act="pick"]')).map(name), start: bar_().hidden };
+  change(box('Cinema'), true);
+  pick.one = bar_();
+  pick.some = $('cl-pick-head').indeterminate;
+  find('news');
+  pick.filtered_away = bar_();
+  await tap($('cl-pick-all'));
+  pick.all_that_match = bar_();
+  pick.boxed = box('News').checked;
+  let from = p.requests.length;
+  p.state.answer = { channels_to_test: 1 };
+  await tap($('cl-test-picked'));
+  pick.sent = p.requests.slice(from).filter((r) => r.method === 'POST').map((r) => ({ path: r.path, body: r.body }));
+  pick.said = p.d.getElementById('app-toast').textContent.trim();
+  pick.after = bar_().hidden;
+  find('');
+  change($('cl-pick-head'), true);
+  pick.head = bar_();
+  await tap(p.d.querySelector('[data-act="pick-none"]'));
+  pick.none = [bar_().hidden, rows().some((r) => (r.querySelector('[data-act="pick"]') || {}).checked)];
+  // The tester is busy: nothing is let go until the run is taken.
+  change(box('Cinema'), true);
+  const fetch_ = p.w.fetch;
+  p.w.fetch = (url, o = {}) => (String(url).endsWith('/test-selected') && !JSON.parse(o.body).wait
+    ? Promise.resolve({ ok: false, status: 409, statusText: 'x', json: () => Promise.resolve({ error: 'Busy', can_wait: true }) }) : fetch_(url, o));
+  p.state.answer = { waiting: true, message: 'It waits in line.' };
+  await tap($('cl-test-picked'));
+  pick.busy = bar_().words;
+  from = p.requests.length;
+  await tap(Array.from(p.d.querySelectorAll('.modal .btn')).find((b) => b.textContent.trim() === 'Wait and run it after'));
+  pick.waited = p.requests.slice(from).filter((r) => r.method === 'POST').map((r) => r.body);
+  pick.waited_after = bar_().hidden;
+  pick.errors = p.errors;
+}
 
 // A tab is chosen in place.
 await click(d.querySelector('#cl-tabs .tab[data-tab="settings"]'));

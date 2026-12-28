@@ -126,6 +126,18 @@ class BusyRouteOffersToWaitTests(_Base):
         self.assertEqual(resp.status_code, 409)
         self.assertTrue(resp.get_json()['can_wait'])
 
+    def test_test_selected_on_a_collections_check_takes_its_channels_and_no_other(self):
+        from app import channel_collections as cc
+        a, b, c = (ch.id for ch in self.chans)
+        coll = cc.make_collection('Films', '', [a, b])['id']
+        job_id = cc.check_job(cc.of_collection(coll)).id
+        db.session.remove()
+        resp = self.client.post(f'/api/channel-tests/on-demand/{job_id}/test-selected',
+                                json={'channel_ids': [a, c], 'wait': True})
+        self.assertEqual(resp.status_code, 200, resp.get_json())
+        [entry] = self._entries()
+        self.assertEqual((entry.job_id, self._request(entry)['channel_ids']), (job_id, [a]))
+
     def test_a_waiting_one_off_keeps_its_schedule_until_it_starts(self):
         job = db.session.get(OnDemandTestJob, self.job_id)
         job.status, job.scheduler_job_id = 'SCHEDULED', f'od_job_{self.job_id}'
