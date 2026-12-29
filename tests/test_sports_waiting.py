@@ -364,7 +364,9 @@ class WaitingScreenToGameTests(_Waiting):
         self.assertFalse(s.pace_realtime)
         ch = self.game_comes_on()      # the rig's channels have pace_realtime on
         feed.recheck_waiting()
-        self.assertTrue(_wait(lambda: s.channel_id == ch.id, 15), s)
+        # The channel is named before it is opened, and its pacing is known once it has been
+        # (dev/docs/BUGS.md 2026-12-29 @ 12:14:16 PM).
+        self.assertTrue(_wait(lambda: s.channel_id == ch.id and s.state == feed.STATE_STREAMING, 15), s)
         self.assertTrue(s.pace_realtime)
 
     def test_a_tune_in_to_a_game_with_no_seat_waits_on_the_screen(self):
