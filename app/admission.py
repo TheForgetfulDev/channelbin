@@ -62,6 +62,7 @@ KIND_EPG_CHECK = 'epg_check'
 KIND_OUTPUT_CATEGORIES = 'output_categories'
 KIND_CHANNEL_DELETE = 'channel_delete'
 KIND_EPG_CHANGE = 'epg_change'
+KIND_EVENT_CATEGORIES = 'event_categories'
 
 # Human prose for a refusal message, so a refused caller can hand the reason straight to a
 # user-facing surface without restating it. Keep these lowercase noun phrases - they are
@@ -80,6 +81,7 @@ KIND_LABELS = {
     KIND_OUTPUT_CATEGORIES: 'refreshing channel collections and the IPTV output\'s categories',
     KIND_CHANNEL_DELETE: 'a channel delete',
     KIND_EPG_CHANGE: 'an EPG source change',
+    KIND_EVENT_CATEGORIES: 'finding event categories',
 }
 
 # The yield order, as a table rather than as branches scattered across four modules.
@@ -160,6 +162,11 @@ KIND_LABELS = {
 #   maintenance. It yields to a channel delete, maintenance and itself. It does NOT yield to
 #   sync: the routes already refuse while a source they touch is being refreshed, and a sync of
 #   an unrelated account is no reason to refuse a person.
+# - **Event categories** - counting which categories' guides carry event markers, and marking the
+#   checks of a category that started or stopped being an event one (app/event_categories.py). About
+#   a second, more when a big category changed. It reads every listing and rewrites scores, so it
+#   yields to what the EPG check yields to, and to itself; maintenance yields to it in turn. A
+#   refusal queues the next try.
 # - **Maintenance** yields to everything but the ledger, itself included. It is the most
 #   deferrable work in the app (pruning, retention, WAL reporting) and the heaviest per run,
 #   because EPG cleanup drags a `programs` index update and compaction behind it.
@@ -180,9 +187,10 @@ BLOCKED_BY = {
                              _DELETE),
     KIND_CHANNEL_DELETE: (KIND_SYNC, KIND_MAINTENANCE, _DELETE, _EPG),
     KIND_EPG_CHANGE: (KIND_MAINTENANCE, _DELETE, _EPG),
+    KIND_EVENT_CATEGORIES: (KIND_SYNC, KIND_MAINTENANCE, KIND_EVENT_CATEGORIES, _DELETE, _EPG),
     KIND_MAINTENANCE: (KIND_TESTER, KIND_SYNC, KIND_REBUILD, KIND_HIDING, KIND_RULES,
                        KIND_EPG_SCAN, KIND_SPORTS_MATCH, KIND_EPG_CHECK, KIND_MAINTENANCE,
-                       _DELETE, _EPG),
+                       KIND_EVENT_CATEGORIES, _DELETE, _EPG),
 }
 
 

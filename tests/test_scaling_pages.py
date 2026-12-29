@@ -1205,6 +1205,22 @@ def _scaling_sports_league_id():
     return SportsLeague.query.filter_by(name='Scaling league').one().id
 
 
+def _seed_event_categories(n):
+    """n categories of each kind the Settings table lists: by name, by a person's answer, by the
+    guide, and removed (app/event_categories.py)."""
+    from app import event_categories
+    from app.database import EventCategory
+    acc = seed.make_account(name='Scaling categories')
+    for i in range(n):
+        for kind in ('PPV', 'Added', 'Found', 'Event gone'):
+            seed.make_channel(acc, name=f'{kind} {i}', category_name=f'{kind} {i}')
+        db.session.add_all([EventCategory(category_name=f'Added {i}', answer=True),
+                            EventCategory(category_name=f'Found {i}', by_guide=True),
+                            EventCategory(category_name=f'Event gone {i}', answer=False)])
+    db.session.commit()
+    event_categories.reload()
+
+
 def _seed_sports_rule(n):
     """One auto-record rule that names a team, with n of its games in the next weeks: each listed
     on two channels and matched, named by an event channel, judged by the rule and recorded, and
@@ -2127,6 +2143,10 @@ class PageScalingTests(unittest.TestCase):
                 self.assertTrue(built.call_args.args[0], f'{url}: no game was summarized')
             finally:
                 t.cleanup()
+
+    def test_event_categories_list(self):
+        """The Settings tab's table of PPV, event and team categories."""
+        self._assert_row_independent(_seed_event_categories, '/api/sports/event-categories')
 
     def test_league_auto_check_dialog_read(self):
         """The dialog's read over every game on the page: no walk, no query per game."""

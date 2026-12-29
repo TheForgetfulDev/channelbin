@@ -2872,6 +2872,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
 .ptable > .table-scroll { border-top: 1px solid var(--border-soft); }
 .tbl .pt-sel { width: 36px; }
 .ptable .pt-sort, .ptable .list-bar.pt-sort-only { display: none; }
+/* A table that takes the card form in a narrow desktop column (.cards-under-900) has no headings
+   there either, so its Sort button shows at that same width. The button is outside the
+   .table-scroll the cards measure, so the whole table is a container too (dev/changelog/2449). */
+.ptable:has(> .table-scroll > .cards-under-900) { container: ptable / inline-size; }
+@container ptable (max-width: 900px) {
+  .ptable .pt-sort, .ptable .list-bar.pt-sort-only { display: flex; }
+}
 .ptable > .card-foot > .btn { margin-left: auto; }
 /* What a guide lists next, a line a program (Name matches' Coming up). */
 .up-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: var(--fs-sm); display: grid; gap: 2px; }
@@ -4340,6 +4347,13 @@ th.gd-c-part { text-align: center; }
 .sp-offer-main { min-width: 0; overflow-wrap: anywhere; }
 .sp-offer-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 3px; font-size: var(--fs-sm); color: var(--text-muted); }
 .sp-offer-search { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.sp-hits { margin-top: 10px; }
+/* The PPV, event and team categories (the Sports page's Settings tab): a provider's category name can
+   be long and is what the row is about, so it wraps whole, a phone's card included, and an
+   account's pill moves to the next line before it wraps. */
+#sp-event-cats .row-name { display: block; white-space: normal; overflow-wrap: anywhere; }
+#sp-event-cats td .acct-pill { white-space: nowrap; margin: 2px 0; }
+.sp-event-table > .card-note { padding: 0 18px 14px; }
 .sp-offer-search h3 { font-size: var(--fs-md); font-weight: 600; color: var(--text-muted); margin: 0 0 4px; }
 /* A league's IPTV output channels and its Update log (design/standard.md 4.11): the channel's name
    wraps in a quarter of the row ("NCAA Division 1 Football 1 to NCAA Division 1 Football 12"), what
@@ -5323,6 +5337,8 @@ a.al-t:hover { color: var(--accent-hover); }
   table.pcard.cards-under-900 .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard.cards-under-900 .row-sub { white-space: normal; }
   table.pcard.cards-under-900 .band { padding: 10px 14px 8px; }
+  table.pcard.cards-under-900 tbody > tr:not(.band-head):hover { background: var(--bg2); }
+  table.pcard.cards-under-900 tbody > tr:not(.band-head):hover > td { background: none; }
 }
 /* The same at 1,100px, for a table that needs that much column (a channel's Test history,
    dev/changelog/2103; the Channels table of a category built on a channel collection). Duplicated from the block above, and the three change together. */
@@ -5350,6 +5366,8 @@ a.al-t:hover { color: var(--accent-hover); }
   table.pcard.cards-under-1100 .row-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   table.pcard.cards-under-1100 .row-sub { white-space: normal; }
   table.pcard.cards-under-1100 .band { padding: 10px 14px 8px; }
+  table.pcard.cards-under-1100 tbody > tr:not(.band-head):hover { background: var(--bg2); }
+  table.pcard.cards-under-1100 tbody > tr:not(.band-head):hover > td { background: none; }
   table.pcard.cards-under-1100 tbody > tr.row-dim, table.pcard.gd-table.cards-under-1100 tbody > tr.row-off { background: var(--bg0); border-top-style: dashed; }
   table.pcard.cards-under-1100 tbody > tr.row-dim > td, table.pcard.gd-table.cards-under-1100 tbody > tr.row-off > td { background: none; border-top: none; }
 }

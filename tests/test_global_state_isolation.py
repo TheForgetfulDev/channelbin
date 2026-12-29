@@ -54,6 +54,7 @@ APP_DIR = os.path.join(REPO, 'app')
 # imported so the two lists have to be edited together and a silent drop on one side is a
 # red test rather than a no-op.
 RESET = {
+    'app/event_channels.py': {'_answers'},
     'app/check_window.py': {'_estimates'},
     'app/long_jobs.py': {'_jobs'},
     'app/player_app.py': {'_known'},

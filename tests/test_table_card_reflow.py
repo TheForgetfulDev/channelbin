@@ -322,6 +322,15 @@ class OptInTests(unittest.TestCase):
             'longer opts in). Add it to REFLOWING_PAGES / REFLOWING_JS and to this set, '
             'so its cells are checked for data-label.')
 
+    def test_a_plain_table_that_is_cards_in_a_narrow_column_has_its_sort_button_there(self):
+        """Cards have no headings to sort by. dev/docs/BUGS.md 2026-12-29 @ 07:38:45 AM."""
+        css = _read('static/css/style.css')
+        self.assertIn('.ptable:has(> .table-scroll > .cards-under-900) { container: ptable / inline-size; }', css)
+        self.assertRegex(css, r'@container ptable \(max-width: 900px\) \{\s*\.ptable \.pt-sort,[^{]*\{ display: flex; \}')
+        used = {n for f in os.listdir(os.path.join(REPO, 'static/js')) if f.endswith('.js')
+                for n in re.findall(r"tableClass: '[^']*cards-under-(\d+)", _read(f'static/js/{f}'))}
+        self.assertEqual(used, {'900'}, 'a plain table that turns to cards at another width needs its Sort button there')
+
     def test_modal_tables_do_not_opt_in(self):
         """The Hide Rules category picker and preview tables live inside a sheet that
         already constrains them; reflowing a table there buys nothing and was the reason

@@ -6786,6 +6786,25 @@ def _m221_game_channel_marks(conn, cur):
     conn.commit()
 
 
+def _m222_event_categories(conn, cur):
+    """event_categories: a person's answer on which categories are PPV, event or team channels, and
+    the ones found by their guide (app/event_categories.py). Starts empty: every category reads as
+    its name does until someone answers or a guide is counted. CREATE ... IF NOT EXISTS, so the
+    step re-runs from the top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS event_categories (
+            id INTEGER NOT NULL PRIMARY KEY,
+            category_name VARCHAR(255) NOT NULL,
+            answer BOOLEAN,
+            by_guide BOOLEAN NOT NULL DEFAULT 0,
+            changes INTEGER NOT NULL DEFAULT 0,
+            settled_changes INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            CONSTRAINT uq_event_category UNIQUE (category_name)
+        )""")
+    conn.commit()
+
+
 def _m208_player_messages(conn, cur):
     """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
     read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
@@ -7858,6 +7877,8 @@ SCHEMA_MIGRATIONS = [
           'takes down', _m220_restart_notice),
     (221, 'game_channel_marks: the channels marked for one game, whose like go after its others',
      _m221_game_channel_marks),
+    (222, "event_categories: a person's answer on which categories are PPV, event or team channels, and "
+          'the ones found by their guide', _m222_event_categories),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

@@ -88,6 +88,7 @@ SAMPLE_IDS = {
     ('schedule_lineup_conversions', 'LINEUP_CONVERSIONS_JOB_ID'): ['lineup_conversions'],
     ('queue_sports_match', 'SPORTS_MATCH_JOB_ID'): ['sports_match'],
     ('queue_epg_check', 'EPG_CHECK_JOB_ID'): ['epg_check'],
+    ('queue_event_categories', 'EVENT_CATEGORIES_JOB_ID'): ['event_categories'],
     ('queue_output_categories_refresh', 'OUTPUT_CATEGORIES_REFRESH_JOB_ID'): ['output_categories_refresh'],
     ('schedule_output_categories_refresh', 'OUTPUT_CATEGORIES_HOURLY_JOB_ID'): ['output_categories_hourly'],
     ('_register_window_close_job', "'hc_window_close'"): ['hc_window_close'],

@@ -377,6 +377,9 @@ def create_app(config_overrides=None, start_scheduler=True):
         # its game's time stop counting, and the scores that read them are replayed
         # (dev/changelog/2372).
         from . import event_channels
+        # The categories a person or a guide answered for, before anything asks which are event ones.
+        from . import event_categories
+        event_categories.reload()
         event_channels.backfill_outside_game(cfg)
         # Migration 212's: the switch for using those channels is off on a new install and stays
         # on for one that had none (dev/changelog/2372).
@@ -642,6 +645,8 @@ def create_app(config_overrides=None, start_scheduler=True):
     if start_scheduler:
         from .scheduler import init_scheduler
         init_scheduler(app)
+        from .event_categories import queue_at_startup
+        queue_at_startup(app)
         from .readiness import start_gpu_trial_at_startup
         start_gpu_trial_at_startup(app, cfg)
         _resume_account_deletes(app)

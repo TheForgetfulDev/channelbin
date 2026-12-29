@@ -351,18 +351,39 @@ def set_event_channels():
     """A person's switch for taking games from PPV, event and team channels
     (app/event_channels.py, dev/changelog/2372). Everything that picks a game's channel reads it
     as it picks; the rules that name a league are checked again now rather than at the next sweep."""
-    from .. import event_channels
-    from ..game_auto_check import forget_looks
+    from .. import event_categories, event_channels
     data = request.get_json(silent=True) or {}
     if not isinstance(data.get('enabled'), bool):
         return jsonify({'error': 'enabled must be true or false.'}), 400
     event_channels.set_used_for_sports(data['enabled'])
-    # A game's automatic check is due again when a match is new, and a switched-on channel's is not.
-    forget_looks()
     log.info('Sports: %s turned %s', event_channels.SWITCH_NAME, 'on' if data['enabled'] else 'off')
-    sports_match.queue_rule_checks([i for (i,) in db.session.query(SportsLeague.id)],
-                                   f'{event_channels.SWITCH_NAME} was changed')
+    event_categories.look_again(f'{event_channels.SWITCH_NAME} was changed')
     return jsonify({'success': True, 'enabled': data['enabled']})
+
+
+@sports_bp.route('/api/sports/event-categories')
+def event_category_list():
+    """Every category on the accounts, with whether it counts as PPV, event or team channels and
+    what says so: the Settings tab's table and its Add categories dialog."""
+    from .. import event_categories
+    return jsonify({'success': True, **event_categories.listing()})
+
+
+@sports_bp.route('/api/sports/event-categories', methods=['PUT'])
+def set_event_categories():
+    """A person's answer on whether these categories (`names`) are PPV, event or team channels
+    (`counts`: true, false, or null to take the answer back). The checks on record follow in the
+    background (app/event_categories.py)."""
+    from .. import event_categories
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    names, counts = data.get('names'), data.get('counts')
+    if (not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names)
+            or 'counts' not in data or not (counts is None or isinstance(counts, bool))):
+        return jsonify({'error': 'names must be a list of category names, and counts true, false or null.'}), 400
+    if not event_categories.answer(names, counts):
+        return jsonify({'error': 'None of your accounts has a category of that name any more.'}), 404
+    return jsonify({'success': True, **event_categories.listing()})
 
 
 @sports_bp.route('/api/sports/up-next', methods=['PUT'])

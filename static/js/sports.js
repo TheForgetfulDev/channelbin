@@ -879,9 +879,20 @@
     }).join('');
     const notes = [];
     if (c.via) notes.push(`<span>Matches ${escHtml(c.via)}, a name this league does not have yet.</span><button type="button" class="btn btn-sm" data-add-name="${escHtml(c.via)}">Add name</button>`);
-    if (c.tied) notes.push('<span>Already added to this league.</span>');
+    if (c.tied) notes.push(`<span>${escHtml(d.tiedNote || 'Already added to this league.')}</span>`);
     else if (c.other) notes.push(`<span>Added to ${escHtml(c.other)}, so its listings already count as that league's.</span>`);
     return `<label class="sp-offer-row${c.tied ? ' tied' : ''}"><input type="checkbox" value="${escHtml(c.name)}"${c.tied ? ' disabled checked' : ''}${picked.has(c.name) ? ' checked' : ''}> <span class="sp-offer-main">${escHtml(c.name)}<span class="sp-offer-sub">${pills}${notes.join(' ')}</span></span><span class="sp-cat">${catWord(c.channels)}</span></label>`;
+  }
+
+  // What typing in a dialog's category search finds, over every category on the accounts.
+  function offerHitsHtml(typed, d, picked) {
+    const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return '<p class="sp-intro">Type part of a category\'s name.</p>';
+    const hits = d.categories.filter((c) => words.every((w) => c.name.toLowerCase().includes(w)));
+    const shown = hits.slice(0, 50);
+    return hits.length
+      ? `<div class="sp-offer">${shown.map((c) => offerRowHtml({ ...c, via: null }, d, picked)).join('')}</div>${hits.length > shown.length ? `<p class="sp-intro">${hits.length - shown.length} more. Type more of the name to narrow it down.</p>` : ''}`
+      : '<p class="sp-intro">No category on your accounts has that in its name.</p>';
   }
 
   function openTie() {
@@ -904,14 +915,7 @@
 
     function drawHits() {
       const box = body.querySelector('.sp-hits');
-      const words = body.querySelector('.sp-offer-search input').value.toLowerCase().split(/\s+/).filter(Boolean);
-      if (!everything) { box.innerHTML = ''; return; }
-      if (!words.length) { box.innerHTML = '<p class="sp-intro">Type part of a category\'s name.</p>'; return; }
-      const hits = everything.categories.filter((c) => words.every((w) => c.name.toLowerCase().includes(w)));
-      const shown = hits.slice(0, 50);
-      box.innerHTML = hits.length
-        ? `<div class="sp-offer">${shown.map((c) => offerRowHtml({ ...c, via: null }, everything, picked)).join('')}</div>${hits.length > shown.length ? `<p class="sp-intro">${hits.length - shown.length} more. Type more of the name to narrow it down.</p>` : ''}`
-        : '<p class="sp-intro">No category on your accounts has that in its name.</p>';
+      box.innerHTML = everything ? offerHitsHtml(body.querySelector('.sp-offer-search input').value, everything, picked) : '';
     }
 
     function load() {
@@ -955,6 +959,108 @@
       saveTerms([...termsNow(), add.dataset.addName]).then(() => { everything = null; load(); });
     });
     load();
+  }
+
+  /* ---- The categories that count as PPV, event or team channels (app/event_categories.py) -----
+     The Settings tab's table, read when the tab is first shown: every such category with what says
+     so, and the ones a person removed under a chip of their own. No swap redraws the card. */
+  const EVENT_WHY = { person: 'You added it', name: 'By its name', guide: 'Found by its guide' };
+  const eventCats = document.getElementById('sp-event-cats');
+  let eventCatData = null;
+  let eventCatTable = null;
+  let eventCatsAsked = false;
+
+  const eventCatWhy = (c) => (c.removed ? 'You removed it' : EVENT_WHY[c.why]);
+  const eventCatAccounts = (c) => c.accounts.map(([id, n]) => {
+    const a = eventCatData.accounts[id];
+    return `<span class="tip-plain" data-tip="${escHtml(`${catWord(n)} on ${a.name}${a.provider ? ` (${a.provider})` : ''}.`)}">${accountPill({ ...a, url: null })}</span>`;
+  }).join(' ') || '<span class="text-muted small">On none of your accounts now</span>';
+
+  function drawEventCats(data) {
+    eventCatData = data;
+    const rows = data.categories.filter((c) => c.counts || c.removed);
+    if (eventCatTable) { eventCatTable.setRows(rows); return; }
+    const box = eventCats.querySelector('.sp-event-table');
+    box.innerHTML = '';
+    eventCatTable = createPlainTable({
+      el: box, rows, key: (c) => c.name, noun: 'category', many: 'categories', per: 25, tableClass: 'cards-under-900',
+      search: { hint: 'Find a category', text: (c) => c.name },
+      sort: { k: 'name', dir: 1 },
+      toggles: [{ k: 'removed', label: 'Removed', test: (c, on) => c.removed === on, count: (c) => c.removed,
+        tip: 'The categories you removed, each with Put back.' }],
+      dims: [
+        { k: 'why', label: 'Counts', values: Object.entries(EVENT_WHY).map(([v, label]) => ({ v, label })), match: (c, v) => c.why === v },
+        { k: 'account', label: 'Account', values: () => Object.values(eventCatData.accounts).map((a) => ({ v: String(a.id), label: a.name })),
+          match: (c, v) => c.accounts.some(([id]) => String(id) === v) },
+      ],
+      empty: '<div class="empty-state"><b>No category counts</b><span>Add one if your provider keeps PPV, event or team channels in it.</span></div>',
+      cols: [
+        { k: 'name', label: 'Category', cls: 'pc-main', sort: (c) => c.name,
+          cell: (c) => `<div class="row-name">${escHtml(c.name)}</div><div class="row-sub pc-only">${catWord(c.channels)}. ${eventCatWhy(c)}.</div>` },
+        { k: 'channels', label: 'Channels', cls: 'num', sort: (c) => c.channels, start: -1, up: 'fewest first', down: 'most first',
+          cell: (c) => nf(c.channels) },
+        { k: 'accounts', label: 'Accounts', cls: 'pc-chips',
+          sort: (c) => (c.accounts.length ? c.accounts.map(([id]) => eventCatData.accounts[id].name).sort().join(', ') : null),
+          cell: eventCatAccounts },
+        { k: 'why', label: 'Why it counts', sort: eventCatWhy, cell: eventCatWhy,
+          tip: 'Its name says so, more than half its channels list "Next Game", "No event" or "Tonight @" in the guide, or you added it. Your own answer comes first.' },
+        { k: 'acts', label: '', cls: 'pc-menu row-menu',
+          cell: (c) => `<button type="button" class="btn btn-sm" data-act="${c.removed ? 'event-cat-back' : 'event-cat-remove'}">${c.removed ? 'Put back' : 'Remove'}</button>` },
+      ],
+    });
+  }
+
+  function loadEventCats() {
+    if (!eventCats || eventCatsAsked) return;
+    eventCatsAsked = true;
+    jsonFetch('/api/sports/event-categories').then(drawEventCats).catch((err) => {
+      eventCatsAsked = false;
+      eventCats.querySelector('.sp-event-table').innerHTML = `<p class="card-note">Could not read your categories: ${escHtml(err.message)} Open this tab again to retry.</p>`;
+    });
+  }
+
+  function saveEventCats(names, counts, said) {
+    return jsonFetch('/api/sports/event-categories', { method: 'PUT', body: JSON.stringify({ names, counts }) })
+      .then((data) => {
+        drawEventCats(data);
+        const line = typeof said === 'function' ? said(data) : said;
+        showToast(`${line} The health scores of its channels follow in a moment.`, { type: 'success', durationMs: 7000 });
+        // The events beside it: which channels each may be taken from has changed.
+        return refresh();
+      })
+      .catch((err) => showToast(err.message, { type: 'error' }));
+  }
+
+  function openAddEventCats() {
+    if (!eventCatData) return;
+    const picked = new Set();
+    const modal = buildModal({
+      title: 'Add categories',
+      body: `<div class="sp-dialog-body"><p class="sp-intro">Add a category when its channels are set up for one event or one team and are dark the rest of the time. A category of the same name counts on every account that has it.</p>
+        <input class="form-control" type="search" placeholder="Search all categories" aria-label="Search every category on your accounts" autocomplete="off">
+        <div class="sp-hits"></div></div>`,
+      footer: [{ label: 'Cancel', class: 'btn' }, {
+        label: 'Add', class: 'btn btn-primary',
+        onClick: (close) => {
+          if (!picked.size) { showToast('Tick at least one category.', { type: 'error' }); return false; }
+          close();
+          const names = Array.from(picked);
+          saveEventCats(names, true, names.length === 1 ? `Added "${names[0]}".` : `Added ${names.length} categories.`);
+          return false;
+        },
+      }],
+    });
+    const body = modal.querySelector('.sp-dialog-body');
+    const input = body.querySelector('input');
+    const all = { ...eventCatData, tiedNote: 'Already counts.', categories: eventCatData.categories.map((c) => ({ ...c, tied: c.counts })) };
+    const draw = () => { body.querySelector('.sp-hits').innerHTML = offerHitsHtml(input.value, all, picked); };
+    input.addEventListener('input', draw);
+    body.addEventListener('change', (e) => {
+      const box = e.target.closest('.sp-offer input');
+      if (!box || box.disabled) return;
+      if (box.checked) picked.add(box.value); else picked.delete(box.value);
+    });
+    draw();
   }
 
   /* ---- The words and lengths that keep a listing out (mockup 59, dev/changelog/1634) ---------
@@ -1320,9 +1426,11 @@
         const cust = document.getElementById('sp-customize');
         if (cust) cust.hidden = id !== FIRST_TAB;
         if (id !== FIRST_TAB && sectionLayout) sectionLayout.close();
+        if (id === 'settings') loadEventCats();
       },
     });
   }
+  if (eventCats && !eventCats.closest('[data-tab-panel]').hidden) loadEventCats();
   // A card's link to another tab chooses it through initTabs (goLinks, above), which has
   // already run by the time this does: it was added first. This is only what the page adds: a
   // link naming a block of the Settings list (data-set-focus) opens it lit a moment, and opens
@@ -1403,6 +1511,18 @@
       return;
     }
     if (name === 'tie') { openTie(); return; }
+    if (name === 'event-cats-add') { openAddEventCats(); return; }
+    if (name === 'event-cat-remove' || name === 'event-cat-back') {
+      const cat = act.closest('tr').dataset.key;
+      const back = name === 'event-cat-back';
+      act.disabled = true;
+      // Put back takes the answer away, so its name and guide decide again, and they can say no.
+      saveEventCats([cat], back ? null : false, back
+        ? (data) => (data.categories.some((c) => c.name === cat && c.counts) ? `"${cat}" counts again.`
+          : `"${cat}" is no longer marked as removed. Its name and guide don't say it is one now, so it doesn't count.`)
+        : `Removed "${cat}".`).finally(() => { act.disabled = false; });
+      return;
+    }
     if (name === 'untie') { saveCategories({ remove: [act.dataset.name] }); return; }
     if (name === 'remove-skip') { saveSkipWord({ remove: act.dataset.word }); return; }
     if (name === 'restore-skips') { restoreSkips(); return; }

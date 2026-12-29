@@ -10,7 +10,8 @@ pregame; within the hour after it 51 to 62% passed and most of those showed the 
 So a finished test, passed or failed, is kept out of the score, and says why, when all hold:
   - it is not about the account (a refused login, a stream server that cannot be reached), which
     says the same thing at any hour,
-  - the tested row's category reads as an event or team category (EVENT_CATEGORY),
+  - the tested row's category is an event or team category (is_event_category()): what a person
+    said of it, else its name (EVENT_CATEGORY), else its channels' guides (app/event_categories.py),
   - a game listed on its stream starts within GAME_REACH of the test, before or after it, and the
     test ran during none of them: from a game's start to GAME_LENGTH past it.
 
@@ -19,7 +20,8 @@ of these categories hold channels that are always on.
 
 The decision is taken once, when the test finishes, and stored on the test
 (ChannelTest.not_counted), so a replay a month later reads the same answer and never asks a
-guide that has moved on. This replaced the first form of the rule, which left out only some
+guide that has moved on. It is taken again only when a category starts or stops being one of these
+(app/event_categories.py). This replaced the first form of the rule, which left out only some
 failures and only before a game (dev/changelog/2203).
 
 The same category test decides which channels "Use PPV, event and team channels" is about
@@ -41,6 +43,7 @@ order (passed_before_start()) and changes nothing else.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -82,10 +85,28 @@ EVENT_CATEGORY = re.compile(
 
 
 @lru_cache(maxsize=4096)
-def is_event_category(category: Optional[str]) -> bool:
-    """Also a SQL function of this name on every connection (db_utils), so a query and Python
-    can never answer it two ways."""
+def named_event_category(category: Optional[str]) -> bool:
+    """What the name alone says: one input to is_event_category(), which everything else asks."""
     return bool(category) and EVENT_CATEGORY.search(category) is not None
+
+
+#: {category name: answer} for the categories where something other than the name decides: a
+#: person's answer, or the guide's. app/event_categories.py reads it from its table and puts a
+#: whole new dict here, never a change to this one, since every connection reads it as it queries.
+_answers = {}
+
+
+def set_answers(answers: dict) -> None:
+    global _answers
+    _answers = answers
+
+
+def is_event_category(category: Optional[str]) -> bool:
+    """Whether a category holds PPV, event or team channels: a person's answer, else its name,
+    else its channels' guides. Also a SQL function of this name on every connection (db_utils), so
+    a query and Python can never answer it two ways. Asks nothing of the database."""
+    said = _answers.get(category)
+    return said if said is not None else named_event_category(category)
 
 
 #: How far back a category's record reads, so a category a provider fixes or lets die moves
@@ -340,9 +361,23 @@ def passed_before_start(rec) -> frozenset:
 
 def leave_out(test, event_id: int) -> None:
     """Mark `test` as kept out of the score because it ran outside game `event_id`. Mutates;
-    does not commit."""
+    does not commit. count_again() is the way back."""
     test.not_counted = TEST_NOT_COUNTED_OUTSIDE_GAME
     test.not_counted_event_id = event_id
+
+
+def count_again(test, cfg) -> None:
+    """Take leave_out()'s mark off `test`. One left out as it finished was never scored, and a replay
+    reads only scored tests, so it is scored now. The game it ran outside of stays on it: the game is
+    pruned a month later, and the mark could not be worked out again without it. Mutates; does not
+    commit."""
+    from .health_score import score_test_quality
+    test.not_counted = None
+    if test.quality_score is None:
+        result = score_test_quality(test, cfg)
+        if result is not None:
+            test.quality_score = result[0]
+            test.quality_breakdown = json.dumps(result[1])
 
 
 def game_words(tests) -> dict:
@@ -395,6 +430,19 @@ def backfill_outside_game(cfg) -> int:
             if is_event_category(r[1])]
     stream_of = {cid: pc for cid, _cat, pc in rows}
 
+    marked = mark_outside(stream_of)
+    replayed = replay_marked(cfg)
+    _finish()
+    log.info('Health scores: %d earlier test(s) of event or team channels outside their game\'s '
+             'time no longer count; %d channel(s) recomputed.', marked, replayed)
+    return marked
+
+
+def mark_outside(stream_of: dict, chunk_size: int = 500) -> int:
+    """Leave out every test on record that ran outside its game, on the channels of `stream_of`
+    ({channel id: provider channel id}). A test that was left out once before (count_again()) goes
+    by the game it kept, the others by the games still stored. Commits a chunk at a time; returns
+    how many it marked."""
     @retry_on_locked()
     def _mark(chunk):
         tests = ChannelTest.query.filter(
@@ -406,30 +454,50 @@ def backfill_outside_game(cfg) -> int:
                          [t.game_check_event_id for t in tests])
         marked = 0
         for t in tests:
-            event_id = _game_for(t, stream_of[t.channel_id], games)
+            event_id = t.not_counted_event_id
+            if event_id is None:
+                event_id = _game_for(t, stream_of[t.channel_id], games)
             if event_id is not None:
                 leave_out(t, event_id)
                 marked += 1
         db.session.commit()
         return marked
 
-    marked = sum(_mark(chunk) for chunk in chunked(sorted(stream_of), 500))
-    replayed = replay_marked(cfg)
-    _finish()
-    log.info('Health scores: %d earlier test(s) of event or team channels outside their game\'s '
-             'time no longer count; %d channel(s) recomputed.', marked, replayed)
-    return marked
+    return sum(_mark(chunk) for chunk in chunked(sorted(stream_of), chunk_size))
+
+
+def count_all_again(channel_ids, cfg, chunk_size: int = 500) -> int:
+    """mark_outside() taken back on these channels. Commits a chunk at a time; returns how many
+    tests count again."""
+    @retry_on_locked()
+    def _unmark(chunk):
+        tests = ChannelTest.query.filter(
+            ChannelTest.channel_id.in_(chunk),
+            ChannelTest.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME).all()
+        for t in tests:
+            count_again(t, cfg)
+        db.session.commit()
+        return len(tests)
+
+    return sum(_unmark(chunk) for chunk in chunked(sorted(channel_ids), chunk_size))
 
 
 def replay_marked(cfg) -> int:
-    """Replay every channel whose score read a test this rule left out: the channel holding it,
+    """replay_channels() for every channel holding a test this rule left out."""
+    return replay_channels(
+        {cid for (cid,) in db.session.query(ChannelTest.channel_id).filter(
+            ChannelTest.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME).distinct()},
+        cfg, "checks of an event or team channel outside its game's time no longer count")
+
+
+def replay_channels(marked: set, cfg, reason: str, batch_size: int = 200) -> int:
+    """Replay every channel whose score read a test held by one of `marked`: the channel itself,
     every other copy of its stream (which read it when it was a fact about the stream), and every
-    channel that carries its history through a replacement link. Commits a batch at a time.
-    A fixed handful of queries, plus one per replacement hop."""
+    channel that carries its history through a replacement link. `reason` is what the line on each
+    channel's history says. Commits a batch at a time. A fixed handful of queries, plus one per
+    replacement hop."""
     from .database import ChannelReplacement
     from .health_recompute import replay_and_note
-    marked = {cid for (cid,) in db.session.query(ChannelTest.channel_id).filter(
-        ChannelTest.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME).distinct()}
     owed = set(marked)
     clusters = set()
     for chunk in chunked(sorted(marked), 500):
@@ -450,7 +518,6 @@ def replay_marked(cfg) -> int:
                 ChannelReplacement.new_channel_id.isnot(None)))
         frontier = nxt - owed
         owed |= nxt
-    reason = "checks of an event or team channel outside its game's time no longer count"
 
     @retry_on_locked()
     def _replay(batch):
@@ -460,7 +527,7 @@ def replay_marked(cfg) -> int:
         db.session.commit()
         return len(channels)
 
-    return sum(_replay(batch) for batch in chunked(sorted(owed), 200))
+    return sum(_replay(batch) for batch in chunked(sorted(owed), batch_size))
 
 
 @retry_on_locked()
