@@ -617,6 +617,14 @@ _DEFAULTS = {
             # True = it answers on the public port too (public.port). Every play there is
             # relayed whatever `mode` says. Read per request.
             'public': False,
+            # Pause and rewind of live TV on ChannelBin TV (app/rewind.py, dev/changelog/2453):
+            # while a TV that can pause watches a channel, its last `rewind_minutes` are kept as
+            # small files in `rewind_dir` ('' -> the system temp dir). Point the folder at a
+            # memory-mounted one to keep it in memory. Each login has a switch of its own
+            # (output_feed_logins.can_rewind). A change reaches the plays that are running.
+            'rewind': False,
+            'rewind_minutes': 5,
+            'rewind_dir': '',
         },
         # The player API (app/player_api.py, dev/changelog/2292): what a ChannelBin TV app
         # talks to. It plays through the IPTV output, so it answers only while that is on too.

@@ -790,6 +790,15 @@
       {{ field_bool('integrations.output_feed.up_next_results', 'Up next channels: show results and tables',
          'After the coming games, the Up next channels also show the latest results, a racing series\' last race and the top of a soccer league\'s table, all from TheSportsDB. A score spoils a game you have not watched yet, so this is off until you turn it on. Every mode.',
          feedcfg.get('up_next_results', false) is sameas true, tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
+      {{ field_bool('integrations.output_feed.rewind', 'ChannelBin TV: pause and rewind live TV',
+         'A ChannelBin TV can pause a live channel, skip back and go back to live. While one is watching a channel, ChannelBin keeps the last few minutes of it in the folder set below, and deletes them when the TV leaves. Nothing is kept for other IPTV players. Each login has a switch of its own on the IPTV Output page. Every mode.',
+         feedcfg.get('rewind', false) is sameas true, tier='advanced', gated_by=['integrations.output_feed.enabled'], also=also_feed) }}
+      {{ field_number('integrations.output_feed.rewind_minutes', 'ChannelBin TV: minutes kept for pause and rewind',
+         'How far back a TV can skip, and the longest a pause lasts before the picture plays on by itself. Five minutes of an 8.5 Mbps channel is about 335 MB for each channel a ChannelBin TV is watching. The IPTV Output page works the size out for the length set.',
+         feedcfg.get('rewind_minutes', 5), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.rewind'], also=also_feed) }}
+      {{ field_text('integrations.output_feed.rewind_dir', 'ChannelBin TV: folder pause and rewind is kept in',
+         'Empty uses the system\'s temporary folder. Point it at a memory-mounted folder to keep it in memory and off the disk. In Docker, /dev/shm holds 64 MB unless the container is started with a bigger --shm-size. The IPTV Output page shows how much room the folder has.',
+         feedcfg.get('rewind_dir', ''), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.rewind'], placeholder='The system\'s temporary folder', also=also_feed) }}
       {{ field_number('integrations.output_feed.idle_seconds', 'Cut when the player reads nothing for (seconds)',
          'Proxy and mixed modes. An IPTV player that has read nothing for this long is treated as gone and its stream ended, so a device switched off at the wall does not hold a provider connection.',
          feedcfg.get('idle_seconds', 30), tier='advanced', gated_by=['integrations.output_feed.enabled', 'integrations.output_feed.mode!=redirect'], also=also_feed) }}

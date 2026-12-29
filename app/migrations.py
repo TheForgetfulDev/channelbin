@@ -6847,6 +6847,16 @@ def _m207_still_watching(conn, cur):
     conn.commit()
 
 
+def _m224_login_can_rewind(conn, cur):
+    """output_feed_logins.can_rewind: whether a ChannelBin TV on the login may pause and rewind
+    live TV, yes for every login there is (dev/changelog/2453). Re-runnable from the top: the ADD
+    COLUMN asks PRAGMA table_info first."""
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_feed_logins)').fetchall()}
+    if have and 'can_rewind' not in have:
+        cur.execute('ALTER TABLE output_feed_logins ADD COLUMN can_rewind BOOLEAN NOT NULL DEFAULT 1')
+    conn.commit()
+
+
 def _m206_guest_logins(conn, cur):
     """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
     a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
@@ -7888,6 +7898,8 @@ SCHEMA_MIGRATIONS = [
     (222, "event_categories: a person's answer on which categories are PPV, event or team channels, and "
           'the ones found by their guide', _m222_event_categories),
     (223, "sports_matches of a team's own channel: one per game and channel", _m223_team_channel_matches),
+    (224, 'output_feed_logins.can_rewind: whether a ChannelBin TV on the login may pause and rewind '
+          'live TV', _m224_login_can_rewind),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

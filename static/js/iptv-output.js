@@ -354,6 +354,8 @@
         <span class="text-muted">A ChannelBin TV paired on this login can record a program or a game, and cancel a recording made from one of its TVs. A recording it makes counts as one of the login's streams while it records.</span></span></label>
       <label class="check-row"><input type="checkbox" id="of-l-watch"${checked(editing && tr.dataset.watch)}> <span>TVs on this login can watch recordings
         <span class="text-muted">A ChannelBin TV paired on this login lists and plays every recording here, not only those from its own channels.</span></span></label>
+      <label class="check-row"><input type="checkbox" id="of-l-rewind"${checked(!editing || tr.dataset.rewind)}> <span>TVs on this login can pause and rewind live TV
+        <span class="text-muted">Only while "Pause and rewind live TV" is on, on the Settings tab. A paused TV holds its connection until it plays again, which it does by itself after the minutes kept.</span></span></label>
       <div class="of-login">
         <label for="of-l-ask">Ask "Are you still watching?" after (hours)</label>
         <input class="form-control" id="of-l-ask" type="number" min="0" step="any" value="${editing ? Number((tr.dataset.askAfter / 60).toFixed(2)) : 4}">
@@ -389,6 +391,7 @@
             full_refusals: $('#of-l-whole', overlay).checked,
             can_record: $('#of-l-record', overlay).checked,
             can_watch_recordings: $('#of-l-watch', overlay).checked,
+            can_rewind: $('#of-l-rewind', overlay).checked,
             // Left empty is not 0, which means never: null is refused with a sentence.
             ask_after_minutes: $('#of-l-ask', overlay).value === '' ? null : Math.round(Number($('#of-l-ask', overlay).value) * 60),
             is_guest: $('#of-l-guest', overlay).checked,

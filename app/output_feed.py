@@ -127,6 +127,7 @@ from typing import NamedTuple, Optional
 from xml.sax.saxutils import escape as xml_escape
 
 from . import capture_readers
+from . import rewind
 from . import connection_limits as connlim
 from .auth import FailureTracker
 from .database import FEED_PLAY_ENDED, FEED_PLAY_REDIRECTED, FEED_PLAY_REFUSED, GUEST_MOVE_SET
@@ -548,6 +549,8 @@ class FeedLogin:
     guest_move_keep: str = 'game'
     # OutputFeedLogin.ask_after_minutes, 0 for never.
     ask_after_minutes: int = 0
+    # OutputFeedLogin.can_rewind: its TVs may pause and rewind live TV.
+    can_rewind: bool = True
     # Whether it has anything of its own in the output's arrangement
     # (output_arrangement.login_has_own(), DESIGN-output-feed.md 16.8, dev/changelog/1804): only
     # then are its catalog answers arranged for it and kept apart from everyone's.
@@ -585,6 +588,7 @@ def _feed_login_of(row, counts: tuple) -> FeedLogin:
                      is_guest=bool(row.is_guest), guest_move=row.guest_move,
                      guest_move_keep=row.guest_move_keep,
                      ask_after_minutes=row.ask_after_minutes,
+                     can_rewind=bool(row.can_rewind),
                      arranged=login_has_own(row))
 
 
@@ -3643,6 +3647,12 @@ class Ring:
                     return None
                 self._cv.wait(wait)
 
+    def touch(self) -> None:
+        """The player is about to take again after a wait it said it was making (a TV that was
+        paused, or is opening its play at another place): untaken_age() counts from now."""
+        with self._cv:
+            self._took_at = time.monotonic()
+
     def taken_source(self) -> int:
         """The number of the source the last chunk taken came from. Only the response reading
         asks, right after its take()."""
@@ -3807,12 +3817,19 @@ class _FanRing(Ring):
         # While a source every play will start again from is being put in (restart_viewers()):
         # what arrives goes to the late joiner's stretch and to no play.
         self._paused = False
+        # The minutes kept for the TVs on it that can pause and rewind (app/rewind.py,
+        # dev/docs/DESIGN-own-player.md 16): None while no such TV is on it. A play that is
+        # behind live is sent from it by a follower of its own (`RelaySession._behind`) and is
+        # handed nothing here.
+        self.stretch: Optional[rewind.Stretch] = None
 
     def _append_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
         if data is SOURCE_MARK:
             self._flush_locked()
             self._carry = b''
             self.window.mark()
+            if self.stretch is not None:
+                self.stretch.mark()
             return
         if self._carry:
             data = self._carry + data
@@ -3847,11 +3864,16 @@ class _FanRing(Ring):
             self._pop_emit_locked()
 
     def _emit_locked(self, data: bytes, now: float, at: Optional[float]) -> None:
-        self.window.append(data, now, at, ts_join_points(data))
+        points = ts_join_points(data)
+        self.window.append(data, now, at, points)
+        if self.stretch is not None:
+            self.stretch.append(data, now, at, points)
         self._taken = (self.source, at)
         if self._paused:
             return
         for viewer, shift in self._viewers:
+            if viewer._behind is not None:
+                continue
             moved = None if at is None else at + shift
             viewer.ring.append(data, now, at=moved)
             viewer.clock.note(moved, self)
@@ -3881,6 +3903,9 @@ class _FanRing(Ring):
             self.window = PictureBuffer(keep_seconds=self.window._keep_seconds,
                                         max_bytes=self.window._max_bytes)
             self._carry = b''
+            for viewer, _shift in self._viewers:
+                self._unfollow_locked(viewer)
+            self._end_stretch_locked()
         return super().clear()
 
     def join(self, viewer: 'RelaySession', resume_at: float) -> float:
@@ -3906,7 +3931,124 @@ class _FanRing(Ring):
             if self.held is not None:
                 viewer.ring.hold_source(True, self.held_from)
             self._viewers.append((viewer, shift))
+            self._keep_for_locked(viewer)
             return shift
+
+    # ── Pause and rewind (dev/docs/DESIGN-own-player.md 16) ────────────────────────────────
+
+    def _keep_for_locked(self, viewer: 'RelaySession') -> None:
+        """Start keeping the stream when `viewer` is a play that may pause and nothing is kept
+        yet. One that failed stays as it is, so its sentence can be told, until the settings
+        change or the connection ends."""
+        if self.stretch is None and viewer.rewind_on:
+            self.stretch = rewind.Stretch(viewer.rewind_root, viewer.rewind_keep,
+                                          label=f'"{viewer.channel_name}"')
+
+    def _end_stretch_locked(self) -> None:
+        stretch, self.stretch = self.stretch, None
+        if stretch is not None:
+            stretch.close()
+
+    def _end_unused_stretch_locked(self) -> None:
+        """Kept only while a TV that can use it is watching."""
+        if not any(v.rewind_on for v, _shift in self._viewers):
+            self._end_stretch_locked()
+
+    def _unfollow_locked(self, viewer: 'RelaySession', note: str = '') -> None:
+        """Stop `viewer`'s follower and end its pause. With `note`, a play that was behind is
+        also told why it is at live now (`play-live`): for a play taken off what it was behind
+        on by something other than its own TV. A pause that ends here is not counted against
+        the play as time it read nothing."""
+        follower, viewer._behind = viewer._behind, None
+        if viewer.paused:
+            viewer.paused = False
+            viewer.ring.touch()
+        if follower is not None:
+            follower.stop()
+            if note:
+                viewer.rewind_note, viewer.rewind_detail = note, ''
+                viewer.rewind_turns += 1
+
+    def _follow_locked(self, viewer: 'RelaySession', seq: int, offset: int, shift: float) -> None:
+        ring, clock = viewer.ring, viewer.clock
+
+        def emit(data: bytes, arrived: float, at: Optional[float]) -> None:
+            moved = None if at is None else at + shift
+            ring.append(data, arrived, at=moved)
+            clock.note(moved, self)
+
+        viewer._behind = rewind.Follower(
+            self.stretch, seq, offset, room=lambda: ring.size < rewind.FEED_LOW_WATER_BYTES,
+            emit=emit, lost=lambda follower: _rewind_lost(viewer, follower)).start()
+
+    def go_behind(self, viewer: 'RelaySession') -> bool:
+        """From the next chunk on, `viewer` is sent from what is kept, as fast as it takes it:
+        for a TV that paused. Nothing is skipped or sent twice, and its response carries on.
+        False when nothing can be kept for it. The caller holds _lock."""
+        with self._cv:
+            if viewer._behind is not None:
+                return True
+            shift = next((s for v, s in self._viewers if v is viewer), None)
+            if shift is None:
+                return False
+            self._keep_for_locked(viewer)
+            if self.stretch is None or not self.stretch.usable:
+                return False
+            self._follow_locked(viewer, self.stretch.next_seq, 0, shift)
+            return True
+
+    def seek(self, viewer: 'RelaySession', behind: float, now: float) -> Optional[float]:
+        """Start `viewer` again `behind` seconds behind live, on a keyframe, for a new response
+        (Ring.hold_for_reader()), its timestamps carried on. How far behind it landed, or None
+        when nothing is kept to start from. The caller holds _lock."""
+        with self._cv:
+            if self.stretch is None or not any(v is viewer for v, _s in self._viewers):
+                return None
+            point = self.stretch.start_point(behind, now)
+            if point is None:
+                return None
+            seq, offset, at, landed = point
+            paused = viewer.paused
+            self._unfollow_locked(viewer)
+            viewer.paused = paused
+            viewer.ring.hold_for_reader()
+            viewer.ring.mark()
+            viewer.clock.new_source(self)
+            resume_at = viewer.clock.resume_at()
+            shift = resume_at - (at if at is not None else self.origin) if resume_at > 0 else 0.0
+            if abs(shift) < 0.001:
+                shift = 0.0
+            if shift:
+                viewer._shifts[viewer.ring.source] = shift
+            self._viewers = [(v, shift if v is viewer else s) for v, s in self._viewers]
+            self._follow_locked(viewer, seq, offset, shift)
+            return landed
+
+    def to_live(self, viewer: 'RelaySession', reopen: bool) -> bool:
+        """Put a play that is behind back at live, as a play joining late starts. With `reopen`
+        for a new response; without, in the middle of the one it has. False when it is not on
+        this connection. The caller holds _lock."""
+        with self._cv:
+            if not any(v is viewer for v, _s in self._viewers):
+                return False
+            self._unfollow_locked(viewer)
+            self._viewers = [(v, s) for v, s in self._viewers if v is not viewer]
+            if reopen:
+                viewer.ring.hold_for_reader()
+            viewer.ring.mark()
+            viewer.clock.new_source(self)
+            self.join(viewer, viewer.clock.resume_at())
+            return True
+
+    def drop_stretch(self) -> list:
+        """Let go of what is kept; every play that was behind is at live again, in the
+        response it has. Returns those plays. The caller holds _lock."""
+        with self._cv:
+            behind = [v for v, _s in self._viewers if v._behind is not None]
+            for viewer in behind:
+                self.to_live(viewer, reopen=False)
+            self._end_stretch_locked()
+            return behind
 
     def pause(self, on: bool = True) -> None:
         """Stop handing what arrives to the plays (the late joiner's stretch still takes it),
@@ -3925,6 +4067,7 @@ class _FanRing(Ring):
             viewers, self._viewers = [v for v, _shift in self._viewers], []
             self._paused = False
             for viewer in viewers:
+                self._unfollow_locked(viewer, REWIND_SWITCHED)
                 viewer.ring.mark()
                 viewer.clock.new_source(self)
                 self.join(viewer, viewer.clock.resume_at())
@@ -3933,7 +4076,9 @@ class _FanRing(Ring):
     def leave(self, viewer: 'RelaySession') -> int:
         """Take `viewer` off. How many plays are left on the connection."""
         with self._cv:
+            self._unfollow_locked(viewer, REWIND_SWITCHED)
             self._viewers = [(v, shift) for v, shift in self._viewers if v is not viewer]
+            self._end_unused_stretch_locked()
             return len(self._viewers)
 
     def viewers(self) -> list:
@@ -3948,6 +4093,9 @@ class _FanRing(Ring):
     def leave_all(self) -> list:
         with self._cv:
             gone, self._viewers = [v for v, _shift in self._viewers], []
+            for viewer in gone:
+                self._unfollow_locked(viewer, REWIND_SWITCHED)
+            self._end_stretch_locked()
             return gone
 
 
@@ -4253,6 +4401,26 @@ class RelaySession:
     conn: Optional['RelaySession'] = field(default=None, repr=False)
     _joining: Optional['RelaySession'] = field(default=None, repr=False)
     _shifts: dict = field(default_factory=dict, repr=False)
+    # Pause and rewind (dev/docs/DESIGN-own-player.md 16), on a play. `rewind_app`: its TV's
+    # app can do it. `rewind_on`: it may right now (the switch for everyone and its login's
+    # own), with the sentence when it may not, the length kept and the folder, as they stood
+    # when last looked at (offer_rewind(), rewind_refresh()). `_behind` is its place in what
+    # its connection keeps (a rewind.Follower) while it is behind live, None at live.
+    # `paused`: its TV said it paused, so reading nothing is not an idle player. `rewind_note`
+    # is a sentence for the TV when ChannelBin put it back at live, and `rewind_turns` counts
+    # those. All guarded by _lock; `_behind` and `paused` are set under its connection's ring
+    # lock as well.
+    rewind_app: bool = False
+    rewind_on: bool = False
+    rewind_why: str = ''
+    rewind_keep: float = 0.0
+    rewind_root: str = ''
+    _behind: Optional[object] = field(default=None, repr=False)
+    paused: bool = False
+    rewind_note: str = ''
+    # More of the same sentence, for a login that is told whole reasons: it can name the folder.
+    rewind_detail: str = ''
+    rewind_turns: int = 0
     # On a shared connection: the ids of the plays asking to join it (guarded by _lock).
     _pending: set = field(default_factory=set, repr=False)
     # On a shared connection: the plays whose time on it is running, {play id: (play, since)},
@@ -4551,6 +4719,231 @@ def device_plays(device_id: int, play_id: Optional[str] = None) -> list:
         found = [s for s in _sessions.values() if s.device_id == device_id
                  and (play_id is None or s.play_id == play_id)]
     return sorted(found, key=lambda s: s.started_mono)
+
+
+# ── Pause and rewind of live TV (dev/docs/DESIGN-own-player.md 16, dev/changelog/2453) ──────
+
+REWIND_OFF = 'Pause and rewind of live TV is switched off.'
+REWIND_LOGIN_OFF = 'This login cannot pause or rewind live TV.'
+REWIND_NOT_HERE = 'There is no channel playing to pause.'
+REWIND_NOTHING_KEPT = 'Nothing is kept to go back to yet.'
+REWIND_PAST = 'Back to live: the pause ran past what is kept.'
+REWIND_SWITCHED = 'Back to live: the channel was switched.'
+REWIND_CHANGED = 'Back to live: its settings were changed.'
+REWIND_STOPPED = 'Pause and rewind stopped: ChannelBin could not keep the channel.'
+REWIND_MINUTES_DEFAULT = 5
+_rewind_swept = False
+
+
+def rewind_settings(fcfg: dict) -> tuple:
+    """(on for everyone, seconds kept, the folder) from the IPTV output's settings."""
+    try:
+        minutes = float(fcfg.get('rewind_minutes') or 0)
+    except (TypeError, ValueError):
+        minutes = 0.0
+    if minutes <= 0:
+        minutes = REWIND_MINUTES_DEFAULT
+    return bool(fcfg.get('rewind')), minutes * 60.0, str(fcfg.get('rewind_dir') or '')
+
+
+def sweep_rewind(cfg=None) -> None:
+    """Remove what a ChannelBin that crashed left in the folder, once, at the start. Whether or
+    not the feature is on now: it may have been on when ChannelBin went down."""
+    global _rewind_swept
+    _on, _keep, root = rewind_settings(feed_config(cfg))
+    if _rewind_swept:
+        return
+    _rewind_swept = True
+    removed = rewind.sweep(root)
+    if removed:
+        log.info('Pause and rewind: removed %s left in %s by a ChannelBin that is gone',
+                 counted(removed, 'folder'), rewind.root_folder(root))
+
+
+def _rewind_fan_locked(session: RelaySession) -> Optional['_FanRing']:
+    conn = session.conn
+    return conn.fan if conn is not None and conn.live and not conn._finishing else None
+
+
+def _set_rewind_locked(session: RelaySession, fcfg: dict, allowed: bool) -> None:
+    on, keep, root = rewind_settings(fcfg)
+    session.rewind_on = on and allowed
+    session.rewind_why = '' if session.rewind_on else REWIND_LOGIN_OFF if on else REWIND_OFF
+    session.rewind_keep, session.rewind_root = keep, root
+
+
+def offer_rewind(session: RelaySession, cfg, allowed: bool) -> None:
+    """The play's TV can pause and rewind live TV (`rewind=1` on its stream request), and
+    `allowed` is its login's own switch. From here its connection keeps the stream for it."""
+    with _lock:
+        session.rewind_app = True
+        _set_rewind_locked(session, feed_config(cfg), allowed)
+        fan = _rewind_fan_locked(session)
+        if fan is not None and session.rewind_on:
+            with fan._cv:
+                if any(v is session for v, _s in fan._viewers):
+                    fan._keep_for_locked(session)
+
+
+def _rewind_refusal_locked(session: RelaySession) -> tuple:
+    """(the connection's ring, '') when the play can pause or skip now, else (None, why)."""
+    if not session.live or session._finishing:
+        return None, 'That play has already ended.'
+    if not session.rewind_on:
+        return None, session.rewind_why or REWIND_OFF
+    fan = _rewind_fan_locked(session)
+    if fan is None:
+        return None, REWIND_NOT_HERE
+    return fan, ''
+
+
+def _rewind_stopped_text(stretch, whole: bool) -> str:
+    """Why a stretch that failed did, for a TV. What failed names the folder and its room, so
+    it is for a login that is told whole reasons (the player API's `whole`)."""
+    return f'{REWIND_STOPPED} {stretch.failed}' if whole else REWIND_STOPPED
+
+
+def rewind_pause(session: RelaySession, whole: bool = False) -> str:
+    """The play's TV paused. '' when ChannelBin holds its place from here; else why not, in a
+    sentence. A press of the remote, so "Are you still watching?" waits again."""
+    with _lock:
+        fan, why = _rewind_refusal_locked(session)
+        if fan is None:
+            return why
+        if not fan.go_behind(session):
+            stretch = fan.stretch
+            return (_rewind_stopped_text(stretch, whole) if stretch is not None and stretch.failed
+                    else REWIND_NOT_HERE)
+        session.paused = True
+        session.rewind_note = session.rewind_detail = ''
+    still_watching(session)
+    return ''
+
+
+def rewind_play(session: RelaySession, pressed: bool = True) -> bool:
+    """The play's TV plays again after a pause. False once the play has ended. `pressed` is
+    False when it played on by itself at the end of what is kept: nobody is known to be
+    there, so "Are you still watching?" does not wait again."""
+    with _lock:
+        if not session.live or session._finishing:
+            return False
+        session.paused = False
+        session.ring.touch()
+    if pressed:
+        still_watching(session)
+    return True
+
+
+def rewind_seek(session: RelaySession, behind: Optional[float], whole: bool = False) -> dict:
+    """Start the play again `behind` seconds behind live, None for live. {'reopen': whether its
+    TV opens the play's stream again, 'behind': where it landed} or {'error': a sentence}."""
+    now = time.monotonic()
+    with _lock:
+        fan, why = _rewind_refusal_locked(session)
+        if fan is None:
+            return {'error': why}
+        if behind is None or behind < rewind.LIVE_WITHIN_SECONDS:
+            reopen = session._behind is not None and fan.to_live(session, reopen=True)
+            landed = 0.0
+        else:
+            with fan._cv:
+                fan._keep_for_locked(session)
+            stretch = fan.stretch
+            if stretch is not None and stretch.failed:
+                return {'error': _rewind_stopped_text(stretch, whole)}
+            landed = fan.seek(session, behind, now)
+            if landed is None:
+                return {'error': REWIND_NOTHING_KEPT}
+            reopen = True
+        session.paused = False
+        session.rewind_note = session.rewind_detail = ''
+        session.ring.touch()
+    still_watching(session)
+    return {'reopen': reopen, 'behind': round(landed, 1)}
+
+
+def rewind_view(session: RelaySession, now: Optional[float] = None, whole: bool = False) -> Optional[dict]:
+    """What a TV is told about pausing its play; None for a play whose app cannot. `whole` is
+    the player API's: only then does a sentence name what failed in the folder."""
+    if not session.rewind_app:
+        return None
+    now = time.monotonic() if now is None else now
+    with _lock:
+        on, why = session.rewind_on and session.live, session.rewind_why
+        fan = _rewind_fan_locked(session)
+        stretch = fan.stretch if fan is not None else None
+        if on and fan is None:
+            on, why = False, REWIND_NOT_HERE
+        elif on and stretch is not None and stretch.failed:
+            on, why = False, _rewind_stopped_text(stretch, whole)
+        follower = session._behind
+        note = session.rewind_note
+        if whole and note and session.rewind_detail:
+            note = f'{note} {session.rewind_detail}'
+        return {'on': on, 'why': why, 'kept': int(session.rewind_keep),
+                'back': int(stretch.back_seconds(now)) if on and stretch is not None else 0,
+                'live': follower is None,
+                'behind': round(follower.behind(now), 1) if follower is not None else 0.0,
+                'paused': session.paused, 'note': note, 'turn': session.rewind_turns}
+
+
+def _rewind_lost(viewer: RelaySession, follower) -> None:
+    """`viewer`'s place in what is kept is gone: the pause outlasted it, the channel was
+    switched, or the folder failed. It plays on from live in the response it has, and is told
+    why. Called by the follower's own thread with nothing held."""
+    with _lock:
+        fan = _rewind_fan_locked(viewer)
+        if viewer._behind is not follower or fan is None or not viewer.live or viewer._finishing:
+            return
+        stretch = fan.stretch
+        detail = ''
+        if stretch is not None and stretch.failed:
+            note, detail = REWIND_STOPPED, stretch.failed
+        elif stretch is None or follower.source_no != stretch.source_no:
+            note = REWIND_SWITCHED
+        else:
+            note = REWIND_PAST
+        if fan.to_live(viewer, reopen=False):
+            viewer.rewind_note, viewer.rewind_detail = note, detail
+            viewer.rewind_turns += 1
+
+
+def rewind_refresh(cfg=None) -> None:
+    """The switch, the length, the folder or a login's own switch may have changed: every
+    play is handed what holds now. What was kept under other settings is let go, and a play
+    that was behind is at live again. Needs an app context (it reads the logins)."""
+    from .database import OutputFeedLogin
+    fcfg = feed_config(cfg)
+    on, keep, root = rewind_settings(fcfg)
+    with _lock:
+        login_ids = {s.feed_login_id for s in _sessions.values() if s.live and s.rewind_app}
+    allowed = {}
+    if login_ids:
+        allowed = {row.id: bool(row.can_rewind)
+                   for row in OutputFeedLogin.query.filter(OutputFeedLogin.id.in_(login_ids))}
+    with _lock:
+        plays = [s for s in _sessions.values() if s.live and s.rewind_app]
+        for session in plays:
+            _set_rewind_locked(session, fcfg, allowed.get(session.feed_login_id, False))
+        for conn in list(_connections.values()):
+            fan = conn.fan
+            if fan is None:
+                continue
+            with fan._cv:
+                stretch = fan.stretch
+                stale = stretch is not None and (
+                    not on or stretch.failed or stretch.keep != keep
+                    or stretch.root != rewind.root_folder(root))
+                turned = fan.drop_stretch() if stale else []
+                for viewer in fan.viewers():
+                    if viewer._behind is not None and not viewer.rewind_on:
+                        fan.to_live(viewer, reopen=False)
+                        turned.append(viewer)
+                    fan._keep_for_locked(viewer)
+                fan._end_unused_stretch_locked()
+            for viewer in turned:
+                viewer.rewind_note, viewer.rewind_detail = REWIND_CHANGED, ''
+                viewer.rewind_turns += 1
 
 
 def stop_device(device_id: int, reason: str = REASON_STOPPED, detail: str = '') -> int:
@@ -9420,7 +9813,9 @@ def _check(session: RelaySession) -> None:
     # the IPTV player could have taken and has not. A provider that stopped sending leaves nothing
     # releasable and is the stall branch's business below, never this one.
     untaken = session.ring.untaken_age(now)
-    if untaken > session.idle_timeout:
+    # A TV that said it paused is not an idle player. Its place in what is kept running out
+    # is what ends the pause (_rewind_lost), and from then this counts again.
+    if untaken > session.idle_timeout and not session.paused:
         _finish(session, REASON_IDLE, detail=f'nothing read for {untaken:.0f}s')
         return
     if now - session.started_mono > session.max_seconds:
@@ -12454,6 +12849,7 @@ def bundle_facts(cfg=None) -> dict:
 def reset_for_tests():
     """Stop everything and forget every session. tests/support/app.py only."""
     global _last_prune_mono, _writer_app, _samples_folder_swept, _duplicating, _duplicates_looked
+    global _rewind_swept
     stop_all(REASON_SHUTDOWN)   # which deletes every sample, so _samples is empty after it
     with _own_lock:
         _own_starting.clear()
@@ -12480,6 +12876,7 @@ def reset_for_tests():
         _writer_app = None
     _last_prune_mono = None
     _samples_folder_swept = 0.0
+    _rewind_swept = False
     login_failures.reset()
     forget_answers()
     with _answers_lock:

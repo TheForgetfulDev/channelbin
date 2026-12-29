@@ -353,6 +353,8 @@ def stream(feed_id):
         idle = request.args.get('idle') or ''
         output_feed.watch_over(session, device.login.ask_after_minutes,
                                idle=int(idle) if idle.isdecimal() and len(idle) <= _ID_DIGITS else 0)
+    if request.args.get('rewind') == '1':
+        output_feed.offer_rewind(session, now, device.login.can_rewind)
     # The body runs after this request has ended, outside any request or app context, as an
     # IPTV player's does: everything it needs is on the session.
     return Response(output_feed.stream(session), mimetype='video/mp2t',
@@ -486,6 +488,51 @@ def play_stream(play_id):
                         'That play has not moved, so there is nothing to open again.'}), 409
     return Response(output_feed.stream(session, reader=reader), mimetype='video/mp2t',
                     headers={'Cache-Control': 'no-cache'}, direct_passthrough=True)
+
+
+@player_api_bp.route('/plays/<play_id>/pause', methods=['POST'])
+def play_pause(play_id):
+    """The TV paused its live play: ChannelBin holds its place, and Play carries on from there
+    on the response it has (dev/docs/DESIGN-own-player.md 16). 409 with the sentence when this
+    play cannot be paused; the app then has nothing to hold the picture for."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    why = output_feed.rewind_pause(session, g.player_whole)
+    if why:
+        return jsonify({'error': why}), 409
+    return jsonify(_play_view(session))
+
+
+@player_api_bp.route('/plays/<play_id>/play', methods=['POST'])
+def play_play(play_id):
+    """The TV plays again after a pause. `auto` says it played on by itself, at the end of
+    what is kept."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    if not output_feed.rewind_play(session, pressed=_body().get('auto') is not True):
+        return jsonify({'error': 'That play has already ended.'}), 409
+    return jsonify(_play_view(session))
+
+
+@player_api_bp.route('/plays/<play_id>/seek', methods=['POST'])
+def play_seek(play_id):
+    """Start the live play again `behind` seconds behind live, or at `"live"`. The answer says
+    where it landed (a skip lands on a keyframe) and, with `reopen`, that the TV opens
+    `/plays/<play>/stream.ts` for it."""
+    session = _play(play_id)
+    if session is None:
+        return jsonify({'error': _NO_PLAY}), 404
+    behind = _body().get('behind')
+    if behind == 'live':
+        behind = None
+    elif isinstance(behind, bool) or not isinstance(behind, (int, float)) or not 0 <= behind <= 7 * 86400:
+        return jsonify({'error': 'Send "behind": how many seconds behind live, or "live".'}), 400
+    done = output_feed.rewind_seek(session, behind, g.player_whole)
+    if 'error' in done:
+        return jsonify(done), 409
+    return jsonify({**_play_view(session), 'reopen': done['reopen'], 'behind': done['behind']})
 
 
 @player_api_bp.route('/plays/<play_id>/still-watching', methods=['POST'])

@@ -158,6 +158,7 @@ When ChannelBin moves the play to another channel (its feed died, a recording ne
 | `play-showing` | a play | It is showing an Up next picture |
 | `play-ending` | a play, with `ending` | "Are you still watching?" is up. Show it with a countdown |
 | `play-kept` | a play | The question is gone: it was answered, or the owner changed the wait. Take it down |
+| `play-live` | a play, with `rewind` | A play that was paused or behind is at live again, and `rewind.note` says why |
 | `play-ended` | a play, with `reason` and `text` | It ended. Show `text` in place of a dead picture |
 | `catalog-changed` | `{"version"}` | Fetch `/catalog` again |
 | `guide-changed` | `{"version"}` | Fetch again whatever guide is on screen |
@@ -178,6 +179,20 @@ A TV left on holds a connection. Each login has a wait, 4 hours unless its owner
 Starting a play, the answer and a `move` this TV asks for each start the wait again. A play started with `idle` carries on the wait instead; a server that does not know `idle` starts it again. Nothing ChannelBin does by itself does: not a move to another channel, a waiting screen, or a new event stream. ChannelBin keeps the time, so show the countdown from `seconds` and wait for `play-ended`. After a reconnect, `GET /plays/<play>` says whether the question is up.
 
 An app that did not send `asks=1` is never asked and never stopped for this. `still_watching` in `hello`'s `capabilities` says a server has it. Playing a recording is not covered.
+
+## Pause and rewind of live TV
+
+ChannelBin can keep the last few minutes of a channel while a TV watches it, so the TV can pause, skip back and go back to live. Its owner switches it on, for everyone and for each login. An app says it can do this with `rewind=1` on the stream request, and `rewind` in `hello`'s `capabilities` says a server has it.
+
+The play's state then carries `rewind`: `{"on", "why", "kept", "back", "live", "behind", "paused", "note", "turn"}`. `on` is whether this play can be paused now, and `why` is the sentence when it cannot. `kept` is the seconds ChannelBin keeps and `back` how many of them it has so far, which grows by itself up to `kept`. `live` is false while the play is behind live.
+
+- **Pause:** `POST /plays/<play>/pause`, then stop the player. Nothing else changes: the response stays open and ChannelBin holds the place. `409` with a sentence when this play cannot be paused. To play again, `POST /plays/<play>/play` and start the player; send `{"auto": true}` when it played on by itself. A paused play is not cut for reading nothing.
+- **A long pause:** when the pause has lasted `kept` seconds, play on by yourself and show a countdown to that moment while paused. ChannelBin keeps a little more than `kept`. A play still paused after that is put back at live, and is then a player that reads nothing like any other.
+- **Skip:** `POST /plays/<play>/seek` with `{"behind": 90}`, the seconds behind live to start from, or `{"behind": "live"}`. The answer is the play's state with `behind`, where it landed (a skip lands on a keyframe: at least as far back as asked, or the oldest one kept when more was asked than there is), and `reopen`. With `reopen: true`, drop the stream and ask for `GET /plays/<play>/stream.ts`, as after a `move`. Less than 5 seconds behind is live. `409` with a sentence when nothing is kept to go back to yet.
+- **How far behind the picture is** is the app's to keep: where the last skip landed, plus the time it has spent paused or waiting since. `behind` in the state is where ChannelBin is sending from, which is ahead of the picture by what the player has loaded.
+- **`play-live`:** ChannelBin put a play that was behind back at live, in the response it has: the channel was switched, the pause ran past what is kept, the settings changed, or its folder failed. `rewind.note` is the sentence to show, and `rewind.turn` counts these.
+
+Pause, play and a skip are presses of the remote, so each starts the "Are you still watching?" wait again. Changing channel is a new play and lets go of the old one's place.
 
 ## Messages
 
@@ -240,6 +255,9 @@ ChannelBin can hold one build of ChannelBin TV for its TVs to update from. A per
 | `POST /plays/<play>/move` | Move it. Body: `keep` (`play` for just this play, or `game`, `league`, `sport`, `all`, `last`, `hide`), `reach` (`stream` or `one`), `reason`, `note`, and optionally `channel_id`, the channel the panel was opened on, so a play that has moved by itself since is not moved again, and `reopen` (above). Answers `moved`, `moved_to`, `message`. The same answers the website's dialog gives and keeps. Several players on one channel share one connection to the provider: a `move` from a login that is not a guest's also moves the others on it who have another channel to go to, and `message` does not say that anyone else was watching. A guest's moves only its own play. On a guest's login ChannelBin holds the TV to what the owner allowed: `403` when it may not move a play, and with `keep_fixed` the owner's answer is used whatever `keep` and `reach` say |
 | `GET /plays/<play>/stream.ts` | The play again on a new response, once, after a `move` whose answer (a refusal's too) said `reopen: true`. Same body as `/stream`. `409` when there is nothing to open again |
 | `POST /plays/<play>/still-watching` | The answer to "Are you still watching?". Answers the play's state, or `409` when it came too late |
+| `POST /plays/<play>/pause` | The TV paused its live play (above). Answers the play's state, or `409` with why it cannot be paused |
+| `POST /plays/<play>/play` | The TV plays again after a pause. Answers the play's state |
+| `POST /plays/<play>/seek` | Start the play again `behind` seconds behind live, or at `"live"`. Answers the play's state with `behind` and `reopen` |
 | `POST /plays/<play>/stopped` | The viewer left. Body `{"why": "changed_channel" \| "closed" \| "gave_up" \| "back"}`. Send it before starting the next play, so the connection is free at once. Answers the play's state |
 
 A TV reads and moves only its own plays: another TV's play id answers `404`.

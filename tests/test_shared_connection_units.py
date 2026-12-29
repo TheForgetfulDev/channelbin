@@ -140,7 +140,8 @@ class StreamBytesTests(unittest.TestCase):
         if resume:
             clock.start_at(resume - 0.5)
         ring = feed.Ring(8 * 1024 * 1024, 0.0)
-        return SimpleNamespace(ring=ring, clock=clock, _shifts={})
+        # As a RelaySession at live whose TV cannot pause (dev/changelog/2453).
+        return SimpleNamespace(ring=ring, clock=clock, _shifts={}, _behind=None, paused=False, rewind_on=False)
 
     def _taken(self, viewer):
         out = []
@@ -265,7 +266,7 @@ class StreamBytesTests(unittest.TestCase):
         size = max(whole, feed.READ_CHUNK * 2)
         fan = feed._FanRing(size, 1.0)
         fan.mark()
-        viewer = SimpleNamespace(ring=feed.Ring(size, 1.0), clock=OutputClock(), _shifts={})
+        viewer = SimpleNamespace(ring=feed.Ring(size, 1.0), clock=OutputClock(), _shifts={}, _behind=None, paused=False, rewind_on=False)
         viewer.clock.new_source(fan)
         fan.join(viewer, 0.0)
         got, step = b'', TS_PACKET * 100

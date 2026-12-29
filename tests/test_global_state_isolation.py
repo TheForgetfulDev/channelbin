@@ -89,7 +89,7 @@ RESET = {
                            '_lineup_changes', '_lineup_now', '_accounts_changes', '_accounts_now',
                            '_play_queue', '_log_writer', '_last_prune_mono', '_shutdown_lines', '_writer_app',
                            '_answers', '_answer_builds', '_answers_generation', '_samples',
-                           '_samples_folder_swept', '_duplicating', '_duplicates_looked'},
+                           '_samples_folder_swept', '_duplicating', '_duplicates_looked', '_rewind_swept'},
     'app/postprocessor.py': {'_analysis_progress'},
     'app/public_listener.py': {'_server', '_thread'},
     'app/preview.py': {'_sessions', '_file_start_locks'},

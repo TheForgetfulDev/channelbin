@@ -944,7 +944,7 @@ def _login_fields(data: dict, login_id=None) -> tuple:
         if problem:
             return None, problem
         out['max_streams'] = int(data.get('max_streams'))
-    for key in ('enabled', 'provider_direct', 'full_refusals', 'can_record', 'can_watch_recordings'):
+    for key in ('enabled', 'provider_direct', 'full_refusals', 'can_record', 'can_watch_recordings', 'can_rewind'):
         if key in data:
             if not isinstance(data.get(key), bool):
                 return None, 'The switch takes true or false.'
@@ -1099,6 +1099,8 @@ def edit_login(login_id):
         player_api.rights_changed(login_id)
     if 'ask_after_minutes' in fields:
         output_feed.set_login_ask_after(login_id, fields['ask_after_minutes'])
+    if 'can_rewind' in fields:
+        output_feed.rewind_refresh()
     log.info('IPTV output: login %d changed (%s)%s', login_id, ', '.join(sorted(fields)),
              f', {counted(ended, "play")} ended' if ended else '')
     return jsonify({'success': True, 'ended': ended})

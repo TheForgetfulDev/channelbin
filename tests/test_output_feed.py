@@ -7015,5 +7015,65 @@ class FanRingRestartTests(unittest.TestCase):
         self.assertGreater(viewer.clock.end, 5.0)
 
 
+class PauseAndRewindTests(_Relay):
+    """dev/docs/DESIGN-own-player.md 16, on a real connection: a TV that pauses is sent the
+    channel whole when it plays again, and a skip back is a stream a player can start on."""
+
+    def _video(self, data):
+        path = os.path.join(self.t._tmpdir, f'got-{time.monotonic_ns()}.ts')
+        with open(path, 'wb') as fh:
+            fh.write(data)
+        out = subprocess.run(['ffprobe', '-v', 'error', '-of', 'json', '-select_streams', 'v',
+                              '-show_entries', 'packet=pts_time,flags', path],
+                             capture_output=True, text=True, timeout=60, check=True)
+        return [(float(p['pts_time']), p['flags'].startswith('K')) for p in json.loads(out.stdout)['packets']]
+
+    def _read_for(self, it, seconds):
+        got, end = [], time.monotonic() + seconds
+        while time.monotonic() < end:
+            got.append(next(it))
+        return b''.join(got)
+
+    def test_a_pause_and_a_skip_back_on_a_channel_that_is_playing(self):
+        root = os.path.join(self.t._tmpdir, 'kept')
+        os.mkdir(root)
+        cfg = {'integrations': {'output_feed': {'rewind': True, 'rewind_minutes': 1, 'rewind_dir': root}}}
+        ch = self._clip_channel('Paused')
+        ch.in_guide = True
+        db.session.commit()
+        resp = self._play(feed.feed_id_of(ch))
+        it = iter(resp.response)
+        first = next(it)
+        s = self._session()
+        feed.offer_rewind(s, cfg, True)
+        self.assertIsNotNone(receiver(s).ring.stretch)
+        got = first + self._read_for(it, 1.5)
+        s.idle_timeout = 0.5
+        self.assertEqual(feed.rewind_pause(s), '')
+        time.sleep(2.5)         # the TV takes nothing, for longer than an idle player is given
+        self.assertTrue(s.live, s.reason)
+        self.assertTrue(feed.rewind_play(s))
+        got += self._read_for(it, 2.5)
+        packets = sorted(pts for pts, _key in self._video(got))
+        self.assertGreater(packets[-1] - packets[0], 3.0, 'it was sent what arrived while it was paused')
+        self.assertLess(max(b - a for a, b in zip(packets, packets[1:])), 0.1,
+                        'with no frame missing across the pause')
+        self.assertEqual(len(packets), len(set(packets)), 'and none twice')
+        self.assertEqual((s.ring.dropped, s.ring.dropped_unripe), (0, 0))
+
+        done = feed.rewind_seek(s, 5.0)
+        self.assertEqual(done.get('reopen'), True, done)
+        self.assertGreaterEqual(done['behind'], 5.0)
+        again = feed.stream(s, reader=s.ring.take_up())
+        back = self._read_for(again, 1.0)
+        video = self._video(back)
+        self.assertTrue(video[0][1], 'the new response starts on a keyframe')
+        self.assertGreater(video[0][0], packets[-1], 'its timestamps carry on from what the TV was sent')
+        self.assertTrue(s.live)
+        again.close()
+        self.assertFalse(s.live)
+        self.assertTrue(_wait(lambda: not os.listdir(root), 5), 'the folder is empty once the play has ended')
+
+
 if __name__ == '__main__':
     unittest.main()
