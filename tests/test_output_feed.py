@@ -7049,7 +7049,7 @@ class PauseAndRewindTests(_Relay):
         self.assertIsNotNone(receiver(s).ring.stretch)
         got = first + self._read_for(it, 1.5)
         s.idle_timeout = 0.5
-        self.assertEqual(feed.rewind_pause(s), '')
+        self.assertEqual(feed.rewind_pause(s)[0], '')
         time.sleep(2.5)         # the TV takes nothing, for longer than an idle player is given
         self.assertTrue(s.live, s.reason)
         self.assertTrue(feed.rewind_play(s))
@@ -7060,6 +7060,22 @@ class PauseAndRewindTests(_Relay):
                         'with no frame missing across the pause')
         self.assertEqual(len(packets), len(set(packets)), 'and none twice')
         self.assertEqual((s.ring.dropped, s.ring.dropped_unripe), (0, 0))
+
+        # Two seconds back from the picture, which is as far into the response as its last frame.
+        # (This stand-in has loaded nothing ahead, so its picture is at live, and two seconds
+        # from live would count as live.)
+        from app import rewind
+        with mock.patch.object(rewind, 'LIVE_WITHIN_SECONDS', 0.5):
+            done = feed.rewind_seek(s, None, position=packets[-1] - packets[0], by=-2.0)
+        self.assertEqual(done.get('reopen'), True, done)
+        self.assertGreaterEqual(done['behind'], 1.9)
+        earlier = feed.stream(s, reader=s.ring.take_up())
+        video = self._video(self._read_for(earlier, 1.0))
+        # The same stream's clock for both: the new response's timestamps were moved on.
+        went_back = packets[-1] - (video[0][0] - s._shifts.get(s.ring.source, 0.0))
+        self.assertGreaterEqual(went_back, 1.9, 'back from the picture, never forward')
+        self.assertLess(went_back, 3.3, 'to the keyframe before, and these come every second')
+        packets = sorted(packets + [pts for pts, _key in video])
 
         done = feed.rewind_seek(s, 5.0)
         self.assertEqual(done.get('reopen'), True, done)

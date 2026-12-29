@@ -92,7 +92,6 @@ class StretchTests(_Folder):
         self.assertIs(s.read(0, 0, {}), rewind.Stretch.GONE)
         self.assertFalse(s.held(0, 0))
         self.assertTrue(s.held(60, 0))
-        self.assertLessEqual(s.back_seconds(now + 60), 5.0)
 
     def test_a_new_source_keeps_nothing_of_the_one_before(self):
         s = self.stretch()
@@ -172,18 +171,21 @@ class StretchTests(_Folder):
         now = 1000.0
         # A chunk a second; a table at 0 and a keyframe at 188 in every fifth one.
         for n in range(30):
-            s.append(b'x' * 376, now + n, at=float(n), points=((0,), (188,)) if n % 5 == 0 else ((), ()))
-        seq, offset, at, landed = s.start_point(12.0, now + 29)
-        self.assertEqual((seq, offset), (15, 0), 'the newest keyframe at least 12 s old arrived at 15')
-        self.assertEqual(at, 14.0, 'the stream\'s timestamp just before it')
-        self.assertEqual(landed, 14.0)
-        self.assertEqual(s.start_point(500.0, now + 29)[0], 0, 'further back than is kept: the oldest keyframe')
-        self.assertEqual(s.start_point(0.0, now + 29)[0], 25)
+            s.append(b'x' * 376, now, at=float(n), points=((0,), (188,)) if n % 5 == 0 else ((), ()))
+        # Every chunk arrived at once, as a provider's opening burst does: places go by the
+        # stream's own timestamps, where chunk n covers n - 1 to n.
+        self.assertEqual(s.newest_at(), 29.0)
+        self.assertEqual(s.back_seconds(), 29.0)
+        self.assertEqual(s.start_point(17.0), (15, 0, 14.0), 'the newest keyframe at or before 17 starts at 14')
+        self.assertEqual(s.start_point(14.0)[0], 15)
+        self.assertEqual(s.start_point(13.9)[0], 10)
+        self.assertEqual(s.start_point(-500.0)[0], 0, 'further back than is kept: the oldest keyframe')
+        self.assertEqual(s.start_point(500.0)[0], 25)
 
     def test_with_no_keyframe_kept_there_is_nowhere_to_start(self):
         s = self.stretch()
         s.append(b'x' * 188, 1000.0, at=None, points=((), ()))
-        self.assertIsNone(s.start_point(1.0, 1010.0))
+        self.assertIsNone(s.start_point(1.0))
 
 
 class SweepTests(_Folder):
@@ -324,13 +326,14 @@ class FanTests(_Folder):
     def test_a_skip_back_is_a_new_response_from_a_keyframe_with_its_timestamps_carried_on(self):
         fan, clock = self.fan()
         tv = self.viewer(fan)
-        end = self.push(fan, clock, 0, len(self.data), step=0.1)
+        self.push(fan, clock, 0, len(self.data), step=0.1)
         first = self.taken(tv)
         self.assertEqual(first, self.data)
         stood = tv.clock.end
-        landed = fan.seek(tv, 5.0, end)
+        self.assertAlmostEqual(fan.newest_at(), clock.end, places=3)
+        landed = clock.end - fan.seek(tv, clock.end - 5.0)
         self.assertGreaterEqual(landed, 5.0)
-        self.assertLess(landed, 8.0, 'a keyframe a second, so it lands close')
+        self.assertLess(landed, 6.5, 'a keyframe a second, so it lands close')
         self.assertTrue(tv.ring.holding, 'the TV opens the play again for it')
         with self.assertRaises(feed.ReaderGone):
             tv.ring.take(0.0, reader=0)
@@ -352,9 +355,9 @@ class FanTests(_Folder):
     def test_back_to_live_is_a_late_join_and_the_follower_stops(self):
         fan, clock = self.fan()
         tv = self.viewer(fan)
-        end = self.push(fan, clock, 0, self.half, step=0.1)
+        self.push(fan, clock, 0, self.half, step=0.1)
         self.taken(tv)
-        fan.seek(tv, 3.0, end)
+        fan.seek(tv, clock.end - 3.0)
         follower = tv._behind
         self.assertTrue(fan.to_live(tv, reopen=True))
         self.assertIsNone(tv._behind)
@@ -496,6 +499,35 @@ class PlayTests(PlayerCase, _Folder):
         self.assertEqual(first[:1], bytes([30 - round(got['behind'])]), 'from the chunk that arrived then')
         again.close()
 
+    def test_a_skip_counts_from_the_picture_on_the_tv_not_from_what_arrived_last(self):
+        """A provider opens with many seconds at once and a player loads most of a minute ahead,
+        so the picture is far behind the newest bytes. Counted from those, "10 seconds back"
+        jumped the picture forward on the onn (walked 2026-12-29)."""
+        s, conn = self.on_connection()
+        self.feed_keyframes(conn)                 # chunk n covers the stream's second n to n + 1
+        body = feed.stream(s)       # kept: a response that is let go of ends its play
+        self.assertEqual(next(body), bytes([0]) * 376)
+        self.assertEqual(s.ring.response_at, 1.0, 'its response began at the first chunk it was handed')
+        # The picture is 6 seconds into the response: the stream's second 7, with 30 arrived.
+        got = self.send('/plays/play-1/pause', {'position': 6}).get_json()
+        self.assertEqual(got['behind'], 23.0, 'behind live by the stream\'s own clock')
+        got = self.send('/plays/play-1/seek', {'position': 6, 'by': -4}).get_json()
+        self.assertEqual((got['reopen'], got['behind']), (True, 27.0), 'four seconds further back, not forward')
+        again = self.api('/plays/play-1/stream.ts')
+        self.assertEqual(next(iter(again.response))[:1], bytes([3]), 'from the stream\'s second 3')
+        self.assertNotEqual(s.ring.response_at, 1.0, 'a new response counts from its own start')
+        again.close()
+        del body
+
+    def test_a_skip_forward_to_within_a_few_seconds_of_live_is_live(self):
+        s, conn = self.on_connection()
+        self.feed_keyframes(conn)
+        body = feed.stream(s)
+        next(body)
+        got = self.send('/plays/play-1/seek', {'position': 20, 'by': 8}).get_json()
+        self.assertEqual((got['reopen'], got['behind'], got['rewind']['live']), (True, 0.0, True))
+        del body
+
     def test_live_from_behind_reopens_and_live_from_live_changes_nothing(self):
         s, conn = self.on_connection()
         self.feed_keyframes(conn)
@@ -513,7 +545,8 @@ class PlayTests(PlayerCase, _Folder):
         s, conn = self.on_connection()
         r = self.send('/plays/play-1/seek', {'behind': 30})
         self.assertEqual((r.status_code, r.get_json()['error']), (409, feed.REWIND_NOTHING_KEPT))
-        for bad in ({}, {'behind': 'yesterday'}, {'behind': -1}, {'behind': True}):
+        for bad in ({}, {'behind': 'yesterday'}, {'behind': -1}, {'behind': True}, {'by': -10},
+                    {'by': 'lots', 'position': 3}, {'by': -10, 'position': -1}):
             self.assertEqual(self.send('/plays/play-1/seek', bad).status_code, 400, bad)
 
     def test_a_place_that_is_gone_puts_the_play_at_live_and_the_tv_is_told_why(self):

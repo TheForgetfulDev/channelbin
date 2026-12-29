@@ -3587,6 +3587,9 @@ class Ring:
         self.held_from = float('-inf')
         # When a hold last ended: what it held was the player's to take only from then.
         self._let_go_at = float('-inf')
+        # The stream's timestamp of the first bytes the response reading now was handed: a
+        # player counts its place in a response from there (rewind_pause(), rewind_seek()).
+        self.response_at: Optional[float] = None
         # When the player last took anything, or took its play up again (untaken_age()).
         self._took_at = float('-inf')
         self._taken: tuple = (0, None)
@@ -3636,6 +3639,8 @@ class Ring:
                             self.released_early += len(data)
                         if data is not SOURCE_MARK:
                             self._taken = (source, at)
+                            if self.response_at is None:
+                                self.response_at = at
                         return data
                     # A held chunk waits for hold_source(False), drop_held() or clear(), which
                     # notify, or for the next mark(), whose append does.
@@ -3746,6 +3751,7 @@ class Ring:
                 self.size -= len(self._chunks.popleft()[1])
             self.holding = False
             self.reader += 1
+            self.response_at = None
             self._took_at = time.monotonic()
             self._cv.notify_all()
             return self.reader
@@ -3997,17 +4003,29 @@ class _FanRing(Ring):
             self._follow_locked(viewer, self.stretch.next_seq, 0, shift)
             return True
 
-    def seek(self, viewer: 'RelaySession', behind: float, now: float) -> Optional[float]:
-        """Start `viewer` again `behind` seconds behind live, on a keyframe, for a new response
-        (Ring.hold_for_reader()), its timestamps carried on. How far behind it landed, or None
-        when nothing is kept to start from. The caller holds _lock."""
+    def newest_at(self) -> Optional[float]:
+        """The connection's latest timestamp handed on: where live is."""
+        with self._cv:
+            return self._taken[1]
+
+    def shift_of(self, viewer: 'RelaySession') -> Optional[float]:
+        """The seconds added to `viewer`'s timestamps now; None when it is not on here."""
+        with self._cv:
+            return next((s for v, s in self._viewers if v is viewer), None)
+
+    def seek(self, viewer: 'RelaySession', target_at: float) -> Optional[float]:
+        """Start `viewer` again at the connection's timestamp `target_at`, on the keyframe at
+        or before it, for a new response (Ring.hold_for_reader()), its own timestamps carried
+        on. The connection's timestamp where it landed, or None when nothing is kept to start
+        from. The caller holds _lock."""
         with self._cv:
             if self.stretch is None or not any(v is viewer for v, _s in self._viewers):
                 return None
-            point = self.stretch.start_point(behind, now)
+            point = self.stretch.start_point(target_at)
             if point is None:
                 return None
-            seq, offset, at, landed = point
+            seq, offset, at = point
+            landed = at
             paused = viewer.paused
             self._unfollow_locked(viewer)
             viewer.paused = paused
@@ -4803,21 +4821,42 @@ def _rewind_stopped_text(stretch, whole: bool) -> str:
     return f'{REWIND_STOPPED} {stretch.failed}' if whole else REWIND_STOPPED
 
 
-def rewind_pause(session: RelaySession, whole: bool = False) -> str:
-    """The play's TV paused. '' when ChannelBin holds its place from here; else why not, in a
-    sentence. A press of the remote, so "Are you still watching?" waits again."""
+def _picture_at_locked(session: RelaySession, fan: '_FanRing', position: Optional[float]) -> Optional[float]:
+    """The connection's timestamp of the picture on the play's TV, which says it is `position`
+    seconds into the response it is reading. None when that cannot be told: the app did not
+    say, or the response has been handed nothing with a timestamp yet.
+
+    This is what "behind live" is measured from, never the time anything arrived: a provider
+    opens with up to half a minute of the channel at once and a player loads most of a minute
+    ahead, so the picture is that much older than the newest bytes for as long as it plays."""
+    started, shift = session.ring.response_at, fan.shift_of(session)
+    if position is None or started is None or shift is None:
+        return None
+    return started + position - shift
+
+
+def _behind_locked(fan: '_FanRing', at: Optional[float]) -> float:
+    newest = fan.newest_at()
+    return max(0.0, newest - at) if newest is not None and at is not None else 0.0
+
+
+def rewind_pause(session: RelaySession, whole: bool = False, position: Optional[float] = None) -> tuple:
+    """The play's TV paused, `position` seconds into the response it is reading. ('', how far
+    behind live its picture is) when ChannelBin holds its place from here; else (why not, in a
+    sentence, 0.0). A press of the remote, so "Are you still watching?" waits again."""
     with _lock:
         fan, why = _rewind_refusal_locked(session)
         if fan is None:
-            return why
+            return why, 0.0
         if not fan.go_behind(session):
             stretch = fan.stretch
             return (_rewind_stopped_text(stretch, whole) if stretch is not None and stretch.failed
-                    else REWIND_NOT_HERE)
+                    else REWIND_NOT_HERE), 0.0
         session.paused = True
         session.rewind_note = session.rewind_detail = ''
+        behind = _behind_locked(fan, _picture_at_locked(session, fan, position))
     still_watching(session)
-    return ''
+    return '', round(behind, 1)
 
 
 def rewind_play(session: RelaySession, pressed: bool = True) -> bool:
@@ -4834,16 +4873,28 @@ def rewind_play(session: RelaySession, pressed: bool = True) -> bool:
     return True
 
 
-def rewind_seek(session: RelaySession, behind: Optional[float], whole: bool = False) -> dict:
-    """Start the play again `behind` seconds behind live, None for live. {'reopen': whether its
-    TV opens the play's stream again, 'behind': where it landed} or {'error': a sentence}."""
-    now = time.monotonic()
+def rewind_seek(session: RelaySession, behind: Optional[float], whole: bool = False,
+                position: Optional[float] = None, by: Optional[float] = None) -> dict:
+    """Start the play again somewhere else in what is kept: `by` seconds from the picture on
+    its TV, which is `position` seconds into the response it is reading (back is negative), or
+    `behind` seconds behind live, or at live with neither. {'reopen': whether its TV opens the
+    play's stream again, 'behind': how far behind live it landed} or {'error': a sentence}."""
     with _lock:
         fan, why = _rewind_refusal_locked(session)
         if fan is None:
             return {'error': why}
-        if behind is None or behind < rewind.LIVE_WITHIN_SECONDS:
-            reopen = session._behind is not None and fan.to_live(session, reopen=True)
+        newest = fan.newest_at()
+        target = None
+        if newest is None and (by is not None or behind is not None):
+            return {'error': REWIND_NOTHING_KEPT}
+        if by is not None:
+            # With no place to count from, from live: the picture is at most a player's load behind it.
+            picture = _picture_at_locked(session, fan, position)
+            target = (picture if picture is not None else newest) + by
+        elif behind is not None and newest is not None:
+            target = newest - behind
+        if target is None or newest is None or newest - target < rewind.LIVE_WITHIN_SECONDS:
+            reopen = (session._behind is not None or by is not None) and fan.to_live(session, reopen=True)
             landed = 0.0
         else:
             with fan._cv:
@@ -4851,9 +4902,10 @@ def rewind_seek(session: RelaySession, behind: Optional[float], whole: bool = Fa
             stretch = fan.stretch
             if stretch is not None and stretch.failed:
                 return {'error': _rewind_stopped_text(stretch, whole)}
-            landed = fan.seek(session, behind, now)
-            if landed is None:
+            landed_at = fan.seek(session, target)
+            if landed_at is None:
                 return {'error': REWIND_NOTHING_KEPT}
+            landed = _behind_locked(fan, landed_at)
             reopen = True
         session.paused = False
         session.rewind_note = session.rewind_detail = ''
@@ -4867,7 +4919,6 @@ def rewind_view(session: RelaySession, now: Optional[float] = None, whole: bool 
     the player API's: only then does a sentence name what failed in the folder."""
     if not session.rewind_app:
         return None
-    now = time.monotonic() if now is None else now
     with _lock:
         on, why = session.rewind_on and session.live, session.rewind_why
         fan = _rewind_fan_locked(session)
@@ -4881,9 +4932,11 @@ def rewind_view(session: RelaySession, now: Optional[float] = None, whole: bool 
         if whole and note and session.rewind_detail:
             note = f'{note} {session.rewind_detail}'
         return {'on': on, 'why': why, 'kept': int(session.rewind_keep),
-                'back': int(stretch.back_seconds(now)) if on and stretch is not None else 0,
+                'back': int(stretch.back_seconds()) if on and stretch is not None else 0,
                 'live': follower is None,
-                'behind': round(follower.behind(now), 1) if follower is not None else 0.0,
+                # Where ChannelBin is sending from, which is ahead of the picture by what the
+                # player has loaded.
+                'behind': round(_behind_locked(fan, follower.at()), 1) if follower is not None else 0.0,
                 'paused': session.paused, 'note': note, 'turn': session.rewind_turns}
 
 

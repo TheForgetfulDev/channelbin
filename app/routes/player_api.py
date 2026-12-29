@@ -498,10 +498,10 @@ def play_pause(play_id):
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    why = output_feed.rewind_pause(session, g.player_whole)
+    why, behind = output_feed.rewind_pause(session, g.player_whole, _seconds(_body().get('position')))
     if why:
         return jsonify({'error': why}), 409
-    return jsonify(_play_view(session))
+    return jsonify({**_play_view(session), 'behind': behind})
 
 
 @player_api_bp.route('/plays/<play_id>/play', methods=['POST'])
@@ -518,18 +518,25 @@ def play_play(play_id):
 
 @player_api_bp.route('/plays/<play_id>/seek', methods=['POST'])
 def play_seek(play_id):
-    """Start the live play again `behind` seconds behind live, or at `"live"`. The answer says
-    where it landed (a skip lands on a keyframe) and, with `reopen`, that the TV opens
-    `/plays/<play>/stream.ts` for it."""
+    """Start the live play again somewhere else: `by` seconds from the picture, with `position`
+    (how many seconds into the response it is reading the picture is), or `behind` seconds
+    behind live, or at `"live"`. The answer says how far behind live it landed (a skip lands
+    on a keyframe) and, with `reopen`, that the TV opens `/plays/<play>/stream.ts` for it."""
     session = _play(play_id)
     if session is None:
         return jsonify({'error': _NO_PLAY}), 404
-    behind = _body().get('behind')
-    if behind == 'live':
+    body = _body()
+    behind, by, position = body.get('behind'), _seconds(body.get('by'), signed=True), _seconds(body.get('position'))
+    if by is not None and position is not None:
         behind = None
-    elif isinstance(behind, bool) or not isinstance(behind, (int, float)) or not 0 <= behind <= 7 * 86400:
-        return jsonify({'error': 'Send "behind": how many seconds behind live, or "live".'}), 400
-    done = output_feed.rewind_seek(session, behind, g.player_whole)
+    elif behind == 'live':
+        behind = by = None
+    else:
+        behind, by = _seconds(behind), None
+        if behind is None:
+            return jsonify({'error': 'Send "by" and "position" in seconds, or "behind": how many seconds '
+                                     'behind live, or "live".'}), 400
+    done = output_feed.rewind_seek(session, behind, g.player_whole, position=position, by=by)
     if 'error' in done:
         return jsonify(done), 409
     return jsonify({**_play_view(session), 'reopen': done['reopen'], 'behind': done['behind']})
@@ -583,6 +590,15 @@ def _body() -> dict:
 
 #: The longest run of digits read as an id from a query string: more is no id of anything.
 _ID_DIGITS = 12
+
+
+def _seconds(value, signed: bool = False):
+    """A number of seconds a TV sent, or None for anything else: up to a week, and not
+    negative unless `signed`."""
+    week = 7 * 86400
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    return float(value) if (-week if signed else 0) <= value <= week else None
 
 
 def _feed_id_arg():
