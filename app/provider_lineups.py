@@ -1663,6 +1663,42 @@ def _record_failure(lineup_id: int, error: str) -> Optional[RefreshResult]:
     return result
 
 
+def _stamp_refreshing(lineup_id: int, on: bool) -> None:
+    """Note on the row that its refresh runs, or has ended, so startup can tell one a restart cut
+    off (take_cut_off()). Never moves `updated_at`: nothing about the lineup changed."""
+    @retry_on_locked()
+    def _stamp_and_commit():
+        values = {'refresh_started_at': datetime.utcnow() if on else None,
+                  'updated_at': ProviderLineup.updated_at}
+        if not on:
+            values['cut_off_in_row'] = 0
+        ProviderLineup.query.filter_by(id=lineup_id).update(values, synchronize_session=False)
+        db.session.commit()
+
+    _stamp_and_commit()
+
+
+def take_cut_off() -> list:
+    """Startup's: the ids of the lineups whose refresh a restart cut off and that are to be
+    refreshed again early (app/restart_resume.py). Clears their stamp. Commits."""
+    from .restart_resume import MAX_CUT_OFF
+
+    @retry_on_locked()
+    def _take_and_commit():
+        running = refreshing_ids()   # one whose missed job fired as the scheduler started
+        found = [lu for lu in ProviderLineup.query.filter(ProviderLineup.refresh_started_at.isnot(None))
+                 if lu.id not in running]
+        for lineup in found:
+            lineup.refresh_started_at = None
+            lineup.cut_off_in_row += 1
+        again = [lu.id for lu in found if lu.enabled and lu.cut_off_in_row < MAX_CUT_OFF]
+        if found:
+            db.session.commit()
+        return again
+
+    return _take_and_commit()
+
+
 def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
     """One lineup's refresh on its own: its interval job, Refresh now, or a deferred retry.
     Returns the admission Refusal when it could not start (the caller decides where that
@@ -1684,6 +1720,7 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
     result = None
     try:
         with app.app_context():
+            _stamp_refreshing(lineup_id, True)
             try:
                 result = refresh(lineup_id, force=force)
             except Exception as exc:
@@ -1694,6 +1731,8 @@ def refresh_standalone(app, lineup_id: int, ticket=None, force: bool = False):
                 db.session.rollback()
                 _record_failure(lineup_id, 'ChannelBin could not store what the file held '
                                            f'({type(exc).__name__}). The log has the detail.')
+            finally:
+                _stamp_refreshing(lineup_id, False)
     finally:
         with _refreshing_lock:
             _refreshing.discard(lineup_id)

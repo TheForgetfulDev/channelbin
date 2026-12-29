@@ -148,6 +148,16 @@ def _get_sync_lock(account_id: int) -> threading.Lock:
         return _sync_locks[account_id]
 
 
+def syncing_here(account_id: int) -> bool:
+    """Whether this process is syncing the account, whatever its stored status says."""
+    return _get_sync_lock(account_id).locked()
+
+
+def refreshing_here(source_id: int) -> bool:
+    """Whether this process is refreshing the EPG source, whatever its stored stamp says."""
+    return _get_source_lock(source_id).locked()
+
+
 def _set_sync_progress(account_id: int, phase: str, done: int, total: int | None) -> None:
     with _sync_locks_mutex:
         _sync_progress[account_id] = {'phase': phase, 'done': done, 'total': total}
@@ -3274,6 +3284,8 @@ def _set_refreshing(source_id: int, on: bool) -> None:
         src = db.session.get(EpgSource, source_id)
         if src is not None:
             src.refresh_started_at = datetime.utcnow() if on else None
+            if not on:
+                src.cut_off_in_row = 0
             db.session.commit()
 
     _stamp_and_commit()

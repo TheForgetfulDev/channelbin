@@ -2679,6 +2679,10 @@ class ProviderLineup(db.Model):
     last_refresh_at   = db.Column(db.DateTime)   # naive UTC, moved forward only
     last_success_at   = db.Column(db.DateTime)
     last_status       = db.Column(db.String(16))  # LINEUP_REFRESH_*, NULL = never refreshed
+    # The two an EPG source has, for the same reason (EpgSource.refresh_started_at).
+    refresh_started_at = db.Column(db.DateTime)
+    cut_off_in_row    = db.Column(db.Integer, nullable=False, default=0,
+                                  server_default=db.text('0'))
     last_error        = db.Column(db.Text)        # masked
     entry_count       = db.Column(db.Integer, nullable=False, default=0,
                                   server_default=db.text('0'))
@@ -4130,6 +4134,10 @@ class OnDemandTestJob(db.Model):
     # What the last run left out and why (channel_tester.skip_note()), None when it tested
     # everything it was asked to. Cleared when a run starts.
     last_run_note       = db.Column(db.Text)
+    # What the run going now set out to test and when it began, as JSON, so a restart carries on
+    # with the channels it had left (app/restart_resume.py, the only writer besides
+    # scheduler.finalize_on_demand_job_status(), which clears it). NULL while nothing runs.
+    run_state           = db.Column(db.Text)
     # Groups unification 3/4: the job's channel list IS its group's membership
     # (channel_group_members, ordered by position). NULL on the TV Guide's own check and on
     # a channel collection's. Exactly ONE job per
@@ -4318,6 +4326,10 @@ class EpgSource(db.Model):
     # epg_sources.expiry_state(); nothing stops using a source when it passes
     # (dev/changelog/1724).
     expires_on = db.Column(db.Date)
+    # Refreshes in a row a restart cut off; 0 once one ends. Past restart_resume.MAX_CUT_OFF the
+    # source waits for its regular time instead of being tried again early.
+    cut_off_in_row   = db.Column(db.Integer, nullable=False, default=0,
+                                 server_default=db.text('0'))
 
     owner = db.relationship('Account', foreign_keys=[owner_account_id], lazy='joined')
     owner_provider = db.relationship('Provider', foreign_keys=[owner_provider_id], lazy='joined')
@@ -6091,6 +6103,9 @@ class CheckLineEntry(db.Model):
     event_id  = db.Column(db.Integer, unique=True)
     request   = db.Column(db.Text, nullable=False, default='{}')
     queued_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    # Naive UTC; it does not start before this. Set on a check a restart cut off, so there is
+    # time to cancel it. NULL = as soon as the tester is free.
+    not_before = db.Column(db.DateTime)
 
 
 class RecordingSports(db.Model):

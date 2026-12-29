@@ -1335,6 +1335,8 @@ def stop_on_demand_job(job_id):
         return jsonify({'error': 'This job is not currently running'}), 409
 
     request_stop()
+    from ..restart_resume import forget
+    forget(job_id)
     return jsonify({'success': True})
 
 

@@ -6857,6 +6857,22 @@ def _m224_login_can_rewind(conn, cur):
     conn.commit()
 
 
+def _m225_restart_resume(conn, cur):
+    """What carries work on after a restart (app/restart_resume.py, dev/changelog/2459):
+    on_demand_test_jobs.run_state, check_line.not_before, provider_lineups.refresh_started_at, and
+    cut_off_in_row on EPG sources and lineups. No backfill: what an upgrade itself cut off was not
+    written down. Re-runnable from the top: each ADD COLUMN asks PRAGMA table_info first."""
+    for table, col, kind in (('on_demand_test_jobs', 'run_state', 'TEXT'),
+                             ('check_line', 'not_before', 'DATETIME'),
+                             ('epg_sources', 'cut_off_in_row', 'INTEGER NOT NULL DEFAULT 0'),
+                             ('provider_lineups', 'refresh_started_at', 'DATETIME'),
+                             ('provider_lineups', 'cut_off_in_row', 'INTEGER NOT NULL DEFAULT 0')):
+        have = {r[1] for r in cur.execute(f'PRAGMA table_info({table})').fetchall()}
+        if have and col not in have:
+            cur.execute(f'ALTER TABLE {table} ADD COLUMN {col} {kind}')
+    conn.commit()
+
+
 def _m206_guest_logins(conn, cur):
     """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
     a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
@@ -7900,6 +7916,8 @@ SCHEMA_MIGRATIONS = [
     (223, "sports_matches of a team's own channel: one per game and channel", _m223_team_channel_matches),
     (224, 'output_feed_logins.can_rewind: whether a ChannelBin TV on the login may pause and rewind '
           'live TV', _m224_login_can_rewind),
+    (225, 'on_demand_test_jobs.run_state, check_line.not_before, and what an EPG source and a '
+          'lineup need to be refreshed again after a restart', _m225_restart_resume),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

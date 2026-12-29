@@ -187,6 +187,7 @@ class MigrationTests(unittest.TestCase):
         # The later steps that add to the table bring it to the model's columns, in a fresh
         # build's order (each ALTER appends, and the model declares each one last).
         M._m150_epg_source_expiry(self.conn, self.cur)
+        M._m225_restart_resume(self.conn, self.cur)
         migrated = [r[1] for r in self.cur.execute('PRAGMA table_info(epg_sources)')]
         fresh = sqlite3.connect(':memory:')
         fresh.execute(self._fresh_epg_sources_sql())

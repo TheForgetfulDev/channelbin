@@ -105,7 +105,8 @@
     if (j.cancel_url) {
       if (items.length) items.push('<div class="sep"></div>');
       items.push(`<button type="button" class="menu-item danger" data-act="cancel" data-url="${escHtml(j.cancel_url)}" data-name="${escHtml(j.display_name)}"${
-        j.cancel_waiting ? ' data-waiting="1">Cancel waiting run' : '>Cancel scheduled run'}</button>`);
+        j.cancel_waiting ? ' data-waiting="1">Cancel waiting run'
+          : j.cancel_retry ? ' data-retry="1">Cancel this retry' : '>Cancel scheduled run'}</button>`);
     }
     if (!items.length) return '';
     return `<span class="menu-wrap"><button type="button" class="btn btn-sm btn-icon" data-menu aria-label="More for ${
@@ -377,20 +378,23 @@
       cancelCheckWait(btn.dataset.url, () => refreshAfter('The waiting run was cancelled.'));
       return;
     }
+    const retry = !!btn.dataset.retry;
     buildModal({
-      title: 'Cancel this scheduled run',
-      body: `<p>The scheduled run of <strong>${escHtml(btn.dataset.name)}</strong> is removed. ` +
+      title: retry ? 'Cancel this retry' : 'Cancel this scheduled run',
+      body: retry
+        ? `<p><strong>${escHtml(btn.dataset.name)}</strong> is removed. The next regular run goes on as planned.</p>`
+        : `<p>The scheduled run of <strong>${escHtml(btn.dataset.name)}</strong> is removed. ` +
             'The health check itself is kept as it is - only this run goes away.</p>',
       footer: [
         { label: 'Keep it', class: 'btn' },
         {
-          label: 'Cancel the run',
+          label: retry ? 'Cancel the retry' : 'Cancel the run',
           class: 'btn btn-danger',
           onClick: (c) => {
             c();
             jsonFetch(btn.dataset.url, { method: 'POST' })
-              .then(() => refreshAfter('The scheduled run was cancelled.'))
-              .catch((e) => showToast(`Could not cancel that run: ${e.message}`, { type: 'error' }));
+              .then(() => refreshAfter(retry ? 'The retry was cancelled.' : 'The scheduled run was cancelled.'))
+              .catch((e) => showToast(`Could not cancel that ${retry ? 'retry' : 'run'}: ${e.message}`, { type: 'error' }));
           },
         },
       ],

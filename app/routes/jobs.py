@@ -477,11 +477,26 @@ def _check_guard(ct_cfg: dict, od) -> dict:
                                             and check_owner.kind(od) == check_owner.OWNER_GUIDE))
 
 
+def _retry_why(job, otherwise: str) -> str:
+    """Why a sync's or a refresh's one-shot retry is armed: a restart cut the last one off
+    (scheduler.retry_cut_off_refreshes()), or it was deferred."""
+    return ('ChannelBin stopped while it was running, so it runs again'
+            if (job.kwargs or {}).get('owed_since') else otherwise)
+
+
+#: The one-shot retries a person can cancel: the regular schedule each stands in for goes on.
+_CANCELLABLE_RETRY_RE = re.compile(r'^(?:account_sync|epg_source_refresh|provider_lineup_refresh)_retry_\d+$')
+
+
+def _retry_cancel_url(job_id: str) -> str:
+    return f'/api/jobs/{job_id}/cancel-retry'
+
+
 def _waiting_rows() -> list:
     """One row per health check waiting for the tester (app/check_line.py, dev/changelog/1900),
     first in line first: what waits, what it waits for, and its Cancel. A fixed number of
-    queries whatever the line holds. No next run time, so the Dashboard's timeline leaves them
-    out: they have no time of their own until the tester is free."""
+    queries whatever the line holds. No `next_run_utc`, so the Dashboard's timeline leaves them
+    out: only a check a restart cut off has a time, and it may still wait for the tester then."""
     from flask import url_for
     from .. import check_line
     from ..channel_tester import running_words
@@ -512,14 +527,16 @@ def _waiting_rows() -> list:
             log.warning('check line entry %d has an unknown kind %r', entry.id, entry.kind)
             name, edit_url = f'Waiting run #{entry.id} (unknown kind {entry.kind})', None
         part = check_line.what_words(entry)
+        at = check_line.starts_at(entry)
         rows.append({
             'id': f'check_line_{entry.id}',
             'display_name': name,
-            'what': (f'{part[0].upper()}{part[1:]}. ' if part else '') + check_line.when_words(ahead, running),
+            'what': (f'{part[0].upper()}{part[1:]}. ' if part else '') + check_line.start_words(entry, ahead, running),
             'type': 'waiting',
             'next_run_utc': None,
-            'next_run_et': 'When the tester is free',
-            'next_run_relative': 'next in line' if ahead == 0 else f'{ahead} ahead of it',
+            'next_run_et': 'When the tester is free' if at is None else _fmt_et(at),
+            'next_run_relative': (_relative(at) if at is not None else
+                                  'next in line' if ahead == 0 else f'{ahead} ahead of it'),
             'stop_run_et': None,
             'schedule_description': f'In line since {_fmt_et(entry.queued_at)}',
             'edit_url': edit_url,
@@ -548,7 +565,7 @@ def _build_job_list():
         return _waiting_rows()
 
     from ..config import load_config
-    from ..scheduler import CHECK_LINE_RETRY_JOB_ID
+    from ..scheduler import CHECK_LINE_RESUME_JOB_ID, CHECK_LINE_RETRY_JOB_ID
 
     raw_jobs = scheduler.get_jobs()
     now = datetime.utcnow()
@@ -580,7 +597,7 @@ def _build_job_list():
         if m:
             stop_ids[int(m.group(1))] = job
             continue
-        if job.id == CHECK_LINE_RETRY_JOB_ID:
+        if job.id in (CHECK_LINE_RETRY_JOB_ID, CHECK_LINE_RESUME_JOB_ID):
             # The line asking itself again: the waiting rows below say what waits, and for what.
             continue
         other_jobs.append(job)
@@ -910,9 +927,12 @@ def _build_job_list():
                 'next_run_et': _fmt_et(next_run_utc),
                 'next_run_relative': _relative(next_run_utc),
                 'stop_run_et': None,
-                'schedule_description': ('deferred behind an account sync or a channel test run'
+                'schedule_description': (_retry_why(job, 'deferred behind an account sync or a '
+                                                         'channel test run')
                                          if is_retry else
                                          f'every {hours} {plural(hours, "hour")}'),
+                'cancel_url': _retry_cancel_url(job.id) if is_retry else None,
+                'cancel_retry': is_retry,
                 'edit_url': ((f'/accounts/{src.owner_account_id}' if src.owner_account_id
                               else f'/accounts#provider-{src.owner_provider_id}')
                              if src else None),
@@ -950,9 +970,12 @@ def _build_job_list():
                 'next_run_et': _fmt_et(next_run_utc),
                 'next_run_relative': _relative(next_run_utc),
                 'stop_run_et': None,
-                'schedule_description': ('deferred behind an account sync or a channel test run'
+                'schedule_description': (_retry_why(job, 'deferred behind an account sync or a '
+                                                         'channel test run')
                                          if is_retry else
                                          f'every {hours} {plural(hours, "hour")}'),
+                'cancel_url': _retry_cancel_url(job.id) if is_retry else None,
+                'cancel_retry': is_retry,
                 # Its lineup's page (dev/changelog/2051), while the lineup is there.
                 'edit_url': f'/accounts/lineups/{lineup_id}' if lineup is not None else None,
                 'edit_label': 'Open the lineup',
@@ -987,8 +1010,10 @@ def _build_job_list():
                 'next_run_et': _fmt_et(next_run_utc),
                 'next_run_relative': _relative(next_run_utc),
                 'stop_run_et': None,
-                'schedule_description': 'deferred past a recording, a channel test run '
-                                        'or another sync',
+                'schedule_description': _retry_why(job, 'deferred past a recording, a channel test '
+                                                        'run or another sync'),
+                'cancel_url': _retry_cancel_url(job.id),
+                'cancel_retry': True,
                 'edit_url': f'/accounts/{account_id}/edit',
                 'run_url': None,
                 'skip_url': None,
@@ -1221,6 +1246,18 @@ def skip_next(job_id):
         'next_run_et': _fmt_et(new_next_utc),
         'next_run_relative': _relative(new_next_utc),
     })
+
+
+@jobs_bp.route('/api/jobs/<job_id>/cancel-retry', methods=['POST'])
+def cancel_retry(job_id):
+    """Take a sync's or a refresh's one-shot retry away. Its regular schedule is untouched."""
+    from ..scheduler import remove_job_if_exists
+    if not _CANCELLABLE_RETRY_RE.match(job_id):
+        return jsonify({'error': 'That job is not a retry that can be cancelled.'}), 400
+    if not remove_job_if_exists(job_id):
+        return jsonify({'error': 'That retry is not waiting any more: it has started, or was '
+                                 'cancelled already.'}), 404
+    return jsonify({'success': True})
 
 
 @jobs_bp.route('/api/jobs/<job_id>/run-now', methods=['POST'])

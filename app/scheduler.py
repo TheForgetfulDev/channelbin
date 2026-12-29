@@ -12,6 +12,7 @@ import os
 import re
 import threading
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
@@ -352,12 +353,13 @@ def init_scheduler(app):
         from .alerts import SCHEDULER_STOPPED, dismiss_open_alerts
         dismiss_open_alerts(SCHEDULER_STOPPED, 'scheduler')
 
-    resume_in_progress_recordings(app)
+    cut_off = resume_in_progress_recordings(app)
     from .stream_check import recover_at_startup as recover_stream_checks
     recover_stream_checks(app)
     schedule_all_account_syncs(app)
     schedule_all_epg_source_refreshes(app)
     schedule_all_provider_lineup_refreshes(app)
+    retry_cut_off_refreshes(cut_off)
     schedule_config_backup(app)
     schedule_recording_retention(app)
     schedule_db_maintenance(app)
@@ -792,7 +794,8 @@ def resume_in_progress_recordings(app):
                                close_open_segment_after_unclean_stop, OPEN_SEG_REFUSED,
                                close_segments_left_open_on_ended_recordings)
         from .concatenator import do_concatenation, run_postprocess_claimed
-        from .accounts import finalize_sync_state
+        from .accounts import finalize_sync_state, refreshing_here, syncing_here
+        from .restart_resume import MAX_CUT_OFF, recover_checks
         import threading
 
         @retry_on_locked()
@@ -807,7 +810,10 @@ def resume_in_progress_recordings(app):
             # meaning"). last_sync_at is set only on a genuine successful sync
             # (app/accounts.py::_mark_success_and_commit), so it is a recorded
             # fact, not an inference.
-            stuck_accounts = Account.query.filter_by(status=ACCOUNT_STATUS_SYNCING).all()
+            # One whose missed job fired as the scheduler started is syncing right now. The rows
+            # are read before the locks, so a sync that began in between is seen by its lock.
+            stuck_accounts = [acc for acc in Account.query.filter_by(status=ACCOUNT_STATUS_SYNCING).all()
+                              if not syncing_here(acc.id)]
             for acc in stuck_accounts:
                 resumed_status = (ACCOUNT_STATUS_ERROR if acc.last_sync_at is not None
                                   else ACCOUNT_STATUS_UNSYNCED)
@@ -816,12 +822,16 @@ def resume_in_progress_recordings(app):
                 finalize_sync_state(
                     acc.id, resumed_status, SYNC_LOG_CANCELLED,
                     account_message='Sync interrupted by service restart',
-                    log_message='Interrupted by service restart',
+                    log_message=_SYNC_CUT_OFF,
                 )
+            found = [(acc.id, acc.sync_enabled) for acc in stuck_accounts]
             if stuck_accounts:
                 db.session.commit()
+            return found
 
-        _reset_stuck_accounts()
+        stuck = _reset_stuck_accounts()
+        accounts_cut_off = {aid for aid, _on in stuck}
+        accounts_owed = [aid for aid, on in stuck if on and not _syncs_keep_being_cut_off(aid)]
         # A safety net for rows nothing else would close; failing it must not stop the
         # crashed captures below from being resumed.
         try:
@@ -832,18 +842,21 @@ def resume_in_progress_recordings(app):
         @retry_on_locked()
         def _clear_stale_source_refreshes():
             # Same reasoning as the stuck accounts above: no refresh thread survives a
-            # restart, so every stamp present now is orphaned, and one left set would make
-            # the restart guard refuse forever (tools/check_busy.py).
+            # restart, so every stamp this process did not set is orphaned, and one left set
+            # would make the restart guard refuse forever (tools/check_busy.py).
             from .database import EpgSource
-            stale = [sid for (sid,) in db.session.query(EpgSource.id).filter(
-                EpgSource.refresh_started_at.isnot(None))]
+            stale = [s for s in EpgSource.query.filter(EpgSource.refresh_started_at.isnot(None)).all()
+                     if not refreshing_here(s.id)]
+            for source in stale:
+                source.refresh_started_at = None
+                source.cut_off_in_row += 1
             if stale:
-                EpgSource.query.filter(EpgSource.id.in_(stale)).update(
-                    {'refresh_started_at': None}, synchronize_session=False)
                 log.warning('Cleared %d EPG source refresh(es) interrupted by the restart',
                             len(stale))
+            found = [(s.id, s.enabled and s.cut_off_in_row < MAX_CUT_OFF, s.owner_account_id)
+                     for s in stale]
             db.session.commit()
-            return stale
+            return found
 
         # Each interrupted source then gets the outcome the refresh never wrote: its import
         # may have deleted its window and stopped partway through the inserts, and with
@@ -851,8 +864,14 @@ def resume_in_progress_recordings(app):
         # that stops partway through the window (dev/docs/BUGS.md 2026-10-26). Outside the
         # closure above: it raises an alert, and every commit of its own.
         from .accounts import report_refresh_interrupted
-        for source_id in _clear_stale_source_refreshes():
+        cut_off_sources = _clear_stale_source_refreshes()
+        for source_id, _again, _owner in cut_off_sources:
             report_refresh_interrupted(source_id)
+        # A source refreshed inside its account's sync comes back with that sync.
+        cut_off = CutOffRefreshes(
+            accounts=accounts_owed,
+            sources=[sid for sid, again, owner in cut_off_sources
+                     if again and owner not in accounts_cut_off])
 
         @retry_on_locked()
         def _clear_stale_postprocess_waits():
@@ -1183,10 +1202,12 @@ def resume_in_progress_recordings(app):
         # On-demand jobs: handle any that were RUNNING (mark CANCELLED, or auto-heal back to
         # SCHEDULED for a recurring job) or SCHEDULED
         from .database import (OnDemandTestJob, ChannelTest, TEST_STATUS_CANCELLED,
-                               OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED)
+                               OD_JOB_STATUS_SCHEDULED)
         from .channel_tester import run_on_demand_test_job
         from .config import load_config
         ct_cfg = load_config().get('channel_testing', {})
+
+        from .channel_tester import live_job_id
 
         @retry_on_locked()
         def _close_orphaned_channel_tests():
@@ -1201,7 +1222,11 @@ def resume_in_progress_recordings(app):
             # cancelled test, so an interrupted probe must not apply the fail floor to a
             # channel nothing is wrong with - the same call the preempted-test path already
             # makes (dev/docs/BUGS.md 2026-07-20).
-            orphaned = ChannelTest.query.filter(ChannelTest.test_ended_at.is_(None)).all()
+            # A check whose missed trigger fired as the scheduler started is running already.
+            # The rows are read before the tester is asked, so one it opened since is seen.
+            rows = ChannelTest.query.filter(ChannelTest.test_ended_at.is_(None)).all()
+            live = live_job_id()
+            orphaned = [t for t in rows if live is None or t.job_id != live]
             for test in orphaned:
                 log.warning('ChannelTest %d (channel %d) was still running at restart - '
                             'closing as CANCELLED; its probe died with the previous process',
@@ -1214,22 +1239,10 @@ def resume_in_progress_recordings(app):
 
         _close_orphaned_channel_tests()
 
-        @retry_on_locked()
-        def _cancel_running_ondemand():
-            for job in OnDemandTestJob.query.filter_by(status=OD_JOB_STATUS_RUNNING).all():
-                # completed=False: a job caught RUNNING at startup was interrupted by the
-                # restart, never actually finished, so it can only land on SCHEDULED (recurring
-                # or a kept one-off) or CANCELLED - never COMPLETED.
-                kind = finalize_on_demand_job_status(job, False, ct_cfg)
-                if kind == 'recurring':
-                    log.info('OnDemandTestJob %d was RUNNING at restart - recurring, reverting to SCHEDULED', job.id)
-                elif kind == 'kept':
-                    log.info('OnDemandTestJob %d was RUNNING at restart - one-off schedule was kept, reverting to SCHEDULED', job.id)
-                else:
-                    log.info('OnDemandTestJob %d was RUNNING at restart - marking CANCELLED', job.id)
-            db.session.commit()
-
-        _cancel_running_ondemand()
+        # A check caught RUNNING at startup was cut off by the restart, so it goes back to
+        # SCHEDULED (recurring, or a kept one-off) or CANCELLED, and carries on in a while with
+        # the channels it had left.
+        recover_checks(ct_cfg)
 
         _unset = object()
 
@@ -1312,7 +1325,61 @@ def resume_in_progress_recordings(app):
 
         # Health checks that were waiting for the tester when ChannelBin stopped wait on: the
         # line is stored, and the tester is free at startup unless a missed run above took it.
+        # The dispatch also arms the time of the first one waiting for its own.
         kick_check_line()
+        return cut_off
+
+
+class CutOffRefreshes(NamedTuple):
+    """The syncs and guide refreshes startup found cut off that are to be tried again early."""
+    accounts: list
+    sources: list
+
+
+#: What a sync's history says of one a restart cut off.
+_SYNC_CUT_OFF = 'Interrupted by service restart'
+
+
+def _syncs_keep_being_cut_off(account_id: int) -> bool:
+    """Whether a restart cut off each of the account's last MAX_CUT_OFF syncs: the sync may be what
+    brings ChannelBin down, so it waits for its regular time. A sync that was put off never ran,
+    so it does not count either way."""
+    from .database import AccountSyncLog, SYNC_LOG_CANCELLED, SYNC_LOG_SKIPPED
+    from .restart_resume import MAX_CUT_OFF
+    last = (AccountSyncLog.query.filter_by(account_id=account_id)
+            .filter(AccountSyncLog.status != SYNC_LOG_SKIPPED)
+            .order_by(AccountSyncLog.started_at.desc(), AccountSyncLog.id.desc()).limit(MAX_CUT_OFF).all())
+    return len(last) == MAX_CUT_OFF and all(
+        r.status == SYNC_LOG_CANCELLED and r.error_message == _SYNC_CUT_OFF for r in last)
+
+
+def retry_cut_off_refreshes(owed: CutOffRefreshes) -> None:
+    """Arm the one-shot retry of every sync and refresh a restart cut off, RESUME_DELAY from now
+    (app/restart_resume.py). Their interval jobs had already moved to the next interval when they
+    started, so each would otherwise wait a whole one. After the interval jobs are registered,
+    since registering one takes a pending retry away. One whose regular run comes sooner is left
+    to it."""
+    from .provider_lineups import take_cut_off
+    from .restart_resume import RESUME_DELAY
+    now = datetime.utcnow()
+    when = now + RESUME_DELAY
+    with _app.app_context():
+        lineups = take_cut_off()
+    for func, key, ids, regular_id, retry_id in (
+            (_account_sync_job, 'account_id', owed.accounts,
+             lambda i: f'account_sync_{i}', sync_retry_job_id),
+            (_epg_source_refresh_job, 'source_id', owed.sources, epg_source_job_id,
+             epg_source_retry_job_id),
+            (_provider_lineup_refresh_job, 'lineup_id', lineups, provider_lineup_job_id,
+             provider_lineup_retry_job_id)):
+        for i in ids:
+            regular = _scheduler.get_job(regular_id(i))
+            if (regular is not None and regular.next_run_time is not None
+                    and to_naive_utc(regular.next_run_time) <= when):
+                continue
+            _add_job(func=func, trigger='date', run_date=when, id=retry_id(i), replace_existing=True,
+                     kwargs={key: i, 'retry': True, 'owed_since': now})
+            log.warning('%s was cut off by the restart and runs again at %s', regular_id(i), when)
 
 
 # A start or stop job that raises is tried again on this interval. The raise is ChannelBin's
@@ -1779,6 +1846,7 @@ def finalize_on_demand_job_status(job, completed, ct_cfg=None):
     from .database import (OD_JOB_STATUS_SCHEDULED, OD_JOB_STATUS_COMPLETED,
                            OD_JOB_STATUS_CANCELLED)
 
+    job.run_state = None
     job.completed_at = datetime.utcnow()
     if job.recurring:
         if completed:
@@ -1826,6 +1894,9 @@ def _on_demand_job_trigger(job_id, channel_id_subset=None, asked_for=None):
 #: The one-shot that asks the health check line again (app/check_line.py). Not a row of its own
 #: on /jobs: the waiting runs are, and say what they wait for.
 CHECK_LINE_RETRY_JOB_ID = 'check_line_retry'
+#: The one-shot that asks it when a check a restart cut off may carry on. Its own id, so a game's
+#: retry never takes its place.
+CHECK_LINE_RESUME_JOB_ID = 'check_line_resume'
 
 
 def kick_check_line() -> bool:
@@ -1846,6 +1917,19 @@ def schedule_check_line_retry(seconds: int) -> bool:
     _add_job(func=_check_line_job, trigger='date',
              run_date=datetime.utcnow() + timedelta(seconds=seconds),
              id=CHECK_LINE_RETRY_JOB_ID, replace_existing=True)
+    return True
+
+
+def schedule_check_line_resume(when: datetime) -> bool:
+    """Ask the health check line again at `when`, the `not_before` of the entry that is first to
+    get there. False with no scheduler."""
+    if _scheduler is None:
+        return False
+    # Never in the past: an entry whose time was set before a restart is not ready until startup
+    # has moved it, and a job due at once would ask for it over and over until then.
+    _add_job(func=_check_line_job, trigger='date',
+             run_date=max(when + timedelta(seconds=1), datetime.utcnow() + timedelta(seconds=5)),
+             id=CHECK_LINE_RESUME_JOB_ID, replace_existing=True)
     return True
 
 
@@ -2082,8 +2166,9 @@ def _interval_refresh_next_run(job_id: str, interval: int, last_refresh_at,
 
 
 def schedule_epg_source_refresh(app, source_id: int, *, force_reschedule: bool = False,
-                                first_run: datetime | None = None):
-    """Register, move or remove a source's interval job to match the row.
+                                first_run: datetime | None = None, at_startup: bool = False):
+    """Register, move or remove a source's interval job to match the row. `at_startup` keeps a
+    retry that is waiting for a source with no interval of its own: nothing else would run it.
 
     The next run is one interval after the source's last refresh attempt, or `first_run`
     when the caller has just started a refresh itself (a new or re-pointed source), so the
@@ -2100,7 +2185,10 @@ def schedule_epg_source_refresh(app, source_id: int, *, force_reschedule: bool =
         source = db.session.get(EpgSource, source_id)
         if (source is None or source.kind != EPG_SOURCE_URL or not source.enabled
                 or not source.refresh_interval_hours):
-            remove_epg_source_jobs(source_id)
+            if at_startup and source is not None and source.enabled:
+                remove_job_if_exists(job_id)
+            else:
+                remove_epg_source_jobs(source_id)
             return
         interval = source.refresh_interval_hours
         candidate = _interval_refresh_next_run(job_id, interval, source.last_refresh_at,
@@ -2125,10 +2213,10 @@ def schedule_all_epg_source_refreshes(app):
         if m and int(m.group(1)) not in ids:
             remove_job_if_exists(job.id)
     for sid in ids:
-        schedule_epg_source_refresh(app, sid)
+        schedule_epg_source_refresh(app, sid, at_startup=True)
 
 
-def _epg_source_refresh_job(source_id: int, retry: bool = False):
+def _epg_source_refresh_job(source_id: int, retry: bool = False, owed_since: datetime = None):
     """A source's scheduled refresh, or the retry a refused one queued. A retry that runs
     re-anchors the interval on itself, for the reason _reanchor_account_sync does
     (dev/changelog/1103): otherwise it collides with the same account sync every time."""
@@ -2138,6 +2226,10 @@ def _epg_source_refresh_job(source_id: int, retry: bool = False):
         from .database import EpgSource
         source = db.session.get(EpgSource, source_id)
         if source is None or not source.enabled:
+            return
+        if owed_since is not None and source.last_success_at and source.last_success_at >= owed_since:
+            log.info('EPG source %d was refreshed since the restart - its retry has nothing to do',
+                     source_id)
             return
     try:
         outcome = refresh_source_standalone(_app, source_id)
@@ -2234,7 +2326,7 @@ def schedule_all_provider_lineup_refreshes(app):
         schedule_provider_lineup_refresh(app, lid)
 
 
-def _provider_lineup_refresh_job(lineup_id: int, retry: bool = False):
+def _provider_lineup_refresh_job(lineup_id: int, retry: bool = False, owed_since: datetime = None):
     """A lineup's scheduled refresh, or the retry a refused one queued. A retry that runs
     re-anchors the interval on itself, as an EPG source's does (dev/changelog/1103)."""
     from .provider_lineups import refresh_standalone
@@ -2243,6 +2335,9 @@ def _provider_lineup_refresh_job(lineup_id: int, retry: bool = False):
         from .database import ProviderLineup
         lineup = db.session.get(ProviderLineup, lineup_id)
         if lineup is None or not lineup.enabled:
+            return
+        if owed_since is not None and lineup.last_success_at and lineup.last_success_at >= owed_since:
+            log.info('Lineup %d was refreshed since the restart - its retry has nothing to do', lineup_id)
             return
     try:
         outcome = refresh_standalone(_app, lineup_id)
@@ -2483,9 +2578,10 @@ def _reserved_sync_windows(exclude_account_id: int) -> list:
     return reserved
 
 
-def _account_sync_job(account_id: int, retry: bool = False):
+def _account_sync_job(account_id: int, retry: bool = False, owed_since: datetime = None):
     """`retry` is True on the one-shot a deferral queued. When that run actually happens,
-    the account's regular schedule is re-anchored on it (_reanchor_account_sync)."""
+    the account's regular schedule is re-anchored on it (_reanchor_account_sync). `owed_since` is
+    set on the one a restart armed for a sync it cut off: a sync that succeeded since has done it."""
     with _app.app_context():
         from . import db
         from .config import load_config
@@ -2494,6 +2590,9 @@ def _account_sync_job(account_id: int, retry: bool = False):
 
         account = db.session.get(Account, account_id)
         if account is None or not account.sync_enabled:
+            return
+        if owed_since is not None and account.last_sync_at and account.last_sync_at >= owed_since:
+            log.info('Account %d has synced since the restart - its retry has nothing to do', account_id)
             return
 
         cfg = load_config()
@@ -2756,6 +2855,17 @@ def _merged_retry(job_id: int, channel_id_subset, asked_for=None) -> tuple:
     return list(dict.fromkeys(list(owed) + list(channel_id_subset))), []
 
 
+def health_check_slot(job_id: int, ct_cfg: dict):
+    """The first time from now a whole run of this check fits between recordings, or None when
+    none does inside the horizon."""
+    from .database import get_job_duration_estimate
+    needed = occurrence_seconds(get_job_duration_estimate(f'od_job_{job_id}')[0])
+    return first_free_slot(needed, recording_windows(
+        include_active=ct_cfg.get('skip_if_recording_active', True),
+        lead_minutes=ct_cfg.get('skip_if_recording_within_minutes', 10),
+    ))
+
+
 def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
                                       channel_id_subset=None, asked_for=None):
     """A recording blocks this scheduled health-check run: queue one retry at the first gap
@@ -2774,8 +2884,6 @@ def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
     come back as the whole check (dev/changelog/1934); None is the whole check. `asked_for` is
     run_on_demand_test_job()'s, carried the same way.
     """
-    from .database import get_job_duration_estimate
-
     if _scheduler is None:
         # Nowhere to queue the retry - a test app or an early-startup path. The caller's own
         # run-log line is then the only record, which is what the None return tells it.
@@ -2783,12 +2891,7 @@ def defer_health_check_past_recording(job_id: int, ct_cfg: dict, reason: str,
                     job_id, reason)
         return None
 
-    needed = occurrence_seconds(get_job_duration_estimate(f'od_job_{job_id}')[0])
-    windows = recording_windows(
-        include_active=ct_cfg.get('skip_if_recording_active', True),
-        lead_minutes=ct_cfg.get('skip_if_recording_within_minutes', 10),
-    )
-    run_date = first_free_slot(needed, windows)
+    run_date = health_check_slot(job_id, ct_cfg)
 
     if run_date is None:
         remove_job_if_exists(health_check_retry_job_id(job_id))
@@ -3326,7 +3429,7 @@ def _wanted_before_auto_check() -> bool:
         from .config import load_config
         from .game_check import due_events, on_events
         cfg, now = load_config(), datetime.utcnow()
-        return bool(check_line.entries()) or bool(due_events(cfg, now)) or bool(on_events(cfg, now))
+        return check_line.anything_ready() or bool(due_events(cfg, now)) or bool(on_events(cfg, now))
 
 
 def _auto_check_yield(g):

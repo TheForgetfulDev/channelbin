@@ -200,13 +200,16 @@ def _job_rows(cfg: dict, status: dict, line: dict, running_words, when) -> list:
     return rows
 
 
-def _wait(row: Row, ahead, running_words) -> None:
-    """Say on `row` that a run of it waits for the tester, `ahead` entries behind the front."""
-    if ahead is None or row.now == NOW_RUNNING:
+def _wait(row: Row, waiting, running_words) -> None:
+    """Say on `row` that a run of it waits: `waiting` is its entry in the health check line and how
+    many are ahead of it, or None."""
+    if waiting is None or row.now == NOW_RUNNING:
         return
+    entry, ahead = waiting
+    at = check_line.starts_at(entry)
     row.now = NOW_WAITING
-    row.when = 'Waiting in line'
-    row.tip = check_line.when_words(ahead, running_words)
+    row.when = 'Waiting in line' if at is None else f'Carries on at {check_line.at_words(at)}'
+    row.tip = check_line.start_words(entry, ahead, running_words)
 
 
 def _running_event_id(status: dict):
@@ -366,9 +369,9 @@ def page_context(cfg: dict) -> dict:
     line = {}
     for ahead, entry in enumerate(check_line.entries()):
         if entry.kind == CHECK_LINE_JOB:
-            line[(entry.kind, entry.job_id)] = ahead
+            line[(entry.kind, entry.job_id)] = (entry, ahead)
         elif entry.kind == CHECK_LINE_GAME:
-            line[(entry.kind, entry.event_id)] = ahead
+            line[(entry.kind, entry.event_id)] = (entry, ahead)
         else:
             log.warning('check line entry %d has an unknown kind %r', entry.id, entry.kind)
     jobs = _job_rows(cfg, status, line, held, when)

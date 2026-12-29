@@ -1352,6 +1352,12 @@ def monitored_channel_ids(system_targets=None):
     return monitored
 
 
+def live_job_id() -> Optional[int]:
+    """The check this process is running, or None. Its row is RUNNING for a reason."""
+    with _lock:
+        return _state.current_job_id if _state.is_running else None
+
+
 def imminent_recording_conflict() -> Optional[str]:
     """A recording starting soon that argues against starting a health-check run right now.
 
@@ -1406,7 +1412,8 @@ def _after_unplaced_run(job) -> str:
 def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
                               channel_id_subset: Optional[List[int]] = None,
                               after: str = AFTER_SCHEDULE,
-                              asked_for: Optional[List[int]] = None) -> Optional[datetime]:
+                              asked_for: Optional[List[int]] = None,
+                              resumed: Optional[dict] = None) -> Optional[datetime]:
     """A recording blocks this scheduled run: queue one retry at the first gap long enough to
     finish it, and say so on the run log and the last-skip reason every other skip path here
     already writes to.
@@ -1425,6 +1432,8 @@ def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
     deferral, so the retry carries its channels. `after` is _after_unplaced_run()'s answer,
     which words the line for a run that could not be placed: only a check with a schedule
     still ahead of it is told it runs at its next scheduled time (dev/changelog/1934).
+    `resumed`: a run a restart cut off goes back in line for that time instead
+    (restart_resume.wait_again()), where it can be seen and cancelled and stays one run.
 
     Called with _lock released, like every other skip path in this file - `_append_log` and
     the state write take _lock themselves, briefly.
@@ -1432,9 +1441,13 @@ def _defer_run_past_recording(job_id: int, ct_cfg: dict, reason: str,
     from .scheduler import defer_health_check_past_recording
     from .tz_utils import format_local
 
-    retry_at = defer_health_check_past_recording(job_id, ct_cfg, reason,
-                                                 channel_id_subset=channel_id_subset,
-                                                 asked_for=asked_for)
+    if resumed:
+        from .restart_resume import wait_again
+        retry_at = wait_again(job_id, resumed, channel_id_subset, ct_cfg)
+    else:
+        retry_at = defer_health_check_past_recording(job_id, ct_cfg, reason,
+                                                     channel_id_subset=channel_id_subset,
+                                                     asked_for=asked_for)
     partial = channel_id_subset is not None
     what = (f'this run of {counted(len(channel_id_subset), "channel")}' if partial
             else 'this run')
@@ -1652,7 +1665,7 @@ def _revert_job_status_after_busy_skip(app, job_id: int, deferred_until: Optiona
 
 def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[int]] = None,
                             force: bool = False, claimed: bool = False,
-                            asked_for: Optional[List[int]] = None):
+                            asked_for: Optional[List[int]] = None, resumed: Optional[dict] = None):
     """Test the channels of the job's owner (check_owner.run_channels: a group's stored
     membership in position order, the live in-guide+test_enabled set for the system 'TV Guide
     health check' group, which also honors channel_testing.skip_if_recording_active, or what a
@@ -1664,6 +1677,9 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     asked_for: channels a person picked that this run of the whole list also answers for (the
     ones a new check was made with, or a Test selected it was merged with): tested whatever
     the check's profile skips.
+    resumed: the run_state of the run a restart cut off and this one carries on
+    (app/restart_resume.py); channel_id_subset is then what that run had left, and the two
+    together are one run of the check.
     claimed: the caller already holds the tester for this job (claim_for_job()) - every manual
     route and the check line do, so what they told a person is what happens. Unclaimed callers
     (a schedule's trigger, a deferral's retry, the window, startup) claim here, and one that
@@ -1705,6 +1721,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
     skipped = False
     deferred_until = None
     loop_started = None
+    whole = channel_id_subset is None or bool(resumed and resumed['whole'])
 
     try:
         if channel_id_subset is None:
@@ -1743,7 +1760,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                 log.info('Deferring TV Guide health check run - %s', msg)
                 deferred_until = _defer_run_past_recording(
                     job_id, ct_cfg, msg, channel_id_subset=channel_id_subset,
-                    after=_after_unplaced_run(job), asked_for=asked_for)
+                    after=_after_unplaced_run(job), asked_for=asked_for, resumed=resumed)
                 skipped = True
                 return
 
@@ -1753,7 +1770,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
                     log.info('Deferring on-demand job %d - %s', job_id, conflict_reason)
                     deferred_until = _defer_run_past_recording(
                         job_id, ct_cfg, conflict_reason, channel_id_subset=channel_id_subset,
-                        after=_after_unplaced_run(job), asked_for=asked_for)
+                        after=_after_unplaced_run(job), asked_for=asked_for, resumed=resumed)
                     skipped = True
                     return
 
@@ -1800,6 +1817,10 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         if note:
             log.info('Health check job %d: %s', job_id, note)
             _append_log('INFO', note)
+        if resumed:
+            note = resumed.get('note')
+            _append_log('INFO', f'Carrying on where ChannelBin stopped: {len(channels)} of '
+                                f'{counted(len(resumed["channel_ids"]), "channel")} left to test')
         if not channels and note:
             completed = True    # every channel was left out on purpose: a finished run, not a failure
         elif not channels:
@@ -1812,6 +1833,10 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
             # ── Phase 2: run tests - no outer app context ──────────────────────
             # run_channel_test() opens its own short-lived context per channel,
             # so there are no nested/concurrent sessions to cause lock conflicts.
+            with app.app_context():
+                from .restart_resume import note_start
+                note_start(job_id, ct_cfg, [ch.id for ch in channels], whole, asked_for=asked_for,
+                           note=note, resumed=resumed)
             loop_started = datetime.utcnow()
             completed = _run_channel_loop(app, streams, wait_sec, job_id=job_id,
                                           test_duration_sec=test_duration_sec,
@@ -1823,7 +1848,7 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         # status to record - just clear the module state.
         try:
             if not skipped:
-                _save_job_final_status(app, job_id, completed, note, whole=channel_id_subset is None)
+                _save_job_final_status(app, job_id, completed, note, whole=whole)
             else:
                 # A manual start marks the row RUNNING before its thread runs; a run that then
                 # stepped aside (a recording running or about to start) never reaches the save
@@ -1836,7 +1861,8 @@ def run_on_demand_test_job(app, job_id: int, channel_id_subset: Optional[List[in
         # settles its groups from whatever it did measure, rather than leaving them on the
         # half-updated state the run created.
         if not skipped and channels:
-            _settle_group_formats(app, [ch.id for ch in channels])
+            _settle_group_formats(app, sorted({*(ch.id for ch in channels),
+                                               *(resumed['channel_ids'] if resumed else ())}))
         if loop_started is not None and channel_id_subset is None:
             _record_check_run(app, job_id, loop_started, completed)
         _end_run()
