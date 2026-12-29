@@ -54,7 +54,8 @@ from functools import lru_cache
 from typing import Iterable, Optional, Tuple
 
 from . import db
-from .database import (Account, Channel, ChannelHealthExclusion, ChannelTest, SCOPE_STREAM, SCOPE_UNCONFIRMED, SportsEvent, SportsMatch,
+from .database import (Account, Channel, ChannelHealthExclusion, ChannelTest, SCOPE_STREAM, SCOPE_UNCONFIRMED,
+                       SPORTS_MATCH_KIND_TEAM_CHANNEL, SportsEvent, SportsMatch,
                        TEST_NOT_COUNTED_OUTSIDE_GAME, TEST_STATUS_COMPLETED,
                        TEST_STATUS_FAILED)
 from .db_utils import chunked, retry_on_locked
@@ -270,6 +271,18 @@ def left_off_words(n: int, one: str) -> str:
             'Sports page).')
 
 
+#: A broadcast network in a channel's name, never one of its cable channels (`CBS Sports Network`,
+#: `FOX News`, `FOX Sports 1`), which are on in every market alike.
+_STATION = re.compile(r'\b(abc|cbs|fox|nbc)\b(?!\s*(?:sports?|news|business|deportes|soccer|weather)\b)', re.IGNORECASE)
+
+
+def station_network(name: Optional[str]) -> Optional[str]:
+    """The broadcast network whose local station a channel's name says it is (`NFL TEAMS| CBS BEARS
+    CHICAGO IL`: `CBS`), or None. Pure."""
+    found = _STATION.search(name or '')
+    return found.group(1).upper() if found else None
+
+
 def outside_game(started_at, games: Iterable[Tuple[int, object, object]]) -> Optional[int]:
     """The id of the game a test at `started_at` was outside of, from (event id, start, gone_since)
     tuples: the next one within GAME_REACH, else the last one within it. None when the test ran
@@ -292,15 +305,17 @@ def outside_game(started_at, games: Iterable[Tuple[int, object, object]]) -> Opt
 
 def _games_q(provider_channel_ids, event_ids):
     """(provider channel id, event id, start, gone_since) for the games listed on these streams,
-    and (None, event id, start, None) for the games named by id. Two queries at most."""
+    and (None, event id, start, None) for the games named by id. A local station named for a team
+    has no game time: it is on all day, so its checks count whenever they run. Two queries at most."""
     rows = []
     pcs = sorted({p for p in provider_channel_ids if p is not None})
     for chunk in chunked(pcs, 500):
-        rows += db.session.query(SportsMatch.provider_channel_id, SportsEvent.id,
-                                 SportsEvent.start_at, SportsMatch.gone_since).join(
+        rows += [(pc, eid, start, gone) for pc, eid, start, gone, kind, name in db.session.query(
+            SportsMatch.provider_channel_id, SportsEvent.id, SportsEvent.start_at, SportsMatch.gone_since,
+            SportsMatch.kind, SportsMatch.program_title).join(
             SportsEvent, SportsEvent.id == SportsMatch.event_id).filter(
-            SportsMatch.provider_channel_id.in_(chunk),
-            SportsMatch.rejected_at.is_(None)).all()
+            SportsMatch.provider_channel_id.in_(chunk), SportsMatch.rejected_at.is_(None))
+            if kind != SPORTS_MATCH_KIND_TEAM_CHANNEL or station_network(name) is None]
     ids = sorted({e for e in event_ids if e is not None})
     for chunk in chunked(ids, 500):
         rows += [(None, eid, start, None) for eid, start in db.session.query(

@@ -2578,7 +2578,7 @@ class ProviderStreamCountTests(MatchCase):
                                    reason='Read from the channel\'s name: matched.'))
         db.session.commit()
         self.assertEqual(sports_match.name_counts([self.event.id])[self.event.id],
-                         {'channels': 1, 'live': 1, 'wrong': 0})
+                         {'channels': 1, 'live': 1, 'wrong': 0, 'teams': 0, 'teams_wrong': 0})
         rows = sports_match.name_rows(self.event.id)
         self.assertEqual(len(rows), 1)
         self.assertEqual(len(rows[0]['copies']), 3)

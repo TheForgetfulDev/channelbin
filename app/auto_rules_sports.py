@@ -29,6 +29,7 @@ from . import db, sports_words
 from .channel_groups import RANKED_BY_SCORE
 from .database import (
     SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_KIND_CHANNEL_NAME,
+    SPORTS_MATCH_KIND_TEAM_CHANNEL,
     SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, Channel, ChannelGroup, RecordingSports, SportsEvent, SportsLeague,
     SportsMatch, SportsTeam,
 )
@@ -251,7 +252,8 @@ class GameIndex:
         dropped = db.false() if event_channels.used_for_sports() else left_off()
         def read(*cols):
             return on_lead(db.session.query(*cols, dropped.label('dropped'))).filter(
-                SportsMatch.event_id.in_(ids), SportsMatch.rejected_at.is_(None), _offered())
+                SportsMatch.event_id.in_(ids), SportsMatch.rejected_at.is_(None),
+                SportsMatch.kind != SPORTS_MATCH_KIND_TEAM_CHANNEL, _offered())
         q = read(
             SportsMatch.event_id, SportsMatch.provider_channel_id, Channel.id.label('channel_id'), SportsMatch.kind, SportsMatch.program_start_time,
             SportsMatch.program_stop_time, SportsMatch.title_key, SportsMatch.episode_key, SportsMatch.airing, SportsMatch.strength,

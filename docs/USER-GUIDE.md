@@ -444,7 +444,9 @@ under **Settings**, decides whether games are taken from them. With it off, Reco
 rules for a league, the sports channels on your IPTV output and health checks of a game all skip
 them, and a recording never moves to one. Recordings already scheduled, channels you pick yourself
 and merged channels you built still use them. A game that is only on these channels says so on its
-row. It starts off on a new install, and stays on if you were using ChannelBin before the setting
+row. A channel named only for a team, with nothing in its guide, is listed on that team's games under
+**Team channels** for you to try, since it may not have the game: nothing records or plays from one
+by itself. The setting starts off on a new install, and stays on if you were using ChannelBin before the setting
 existed.
 
 The table under that setting lists the categories these channels are in. ChannelBin goes by a

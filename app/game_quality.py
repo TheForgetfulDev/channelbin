@@ -226,11 +226,11 @@ def measured_formats(league_ids, now, days: int = FORMATS_DAYS) -> list:
     from datetime import timedelta
     from . import db
     from .channel_groups import format_key
-    from .database import ChannelTest, SportsEvent, SportsMatch
+    from .database import SPORTS_MATCH_KIND_TEAM_CHANNEL, ChannelTest, SportsEvent, SportsMatch
     from .test_lookup import latest_tests_by_channel
     # The row each matched provider channel shows as: copies of one stream read the same test.
     q = (db.session.query(SportsMatch.channel_id).join(SportsEvent, SportsEvent.id == SportsMatch.event_id)
-         .filter(SportsMatch.channel_id.isnot(None))
+         .filter(SportsMatch.channel_id.isnot(None), SportsMatch.kind != SPORTS_MATCH_KIND_TEAM_CHANNEL)
          .filter(SportsEvent.start_at >= now - timedelta(days=days)).distinct())
     if league_ids is not None:
         if not league_ids:

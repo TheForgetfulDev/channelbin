@@ -6805,6 +6805,14 @@ def _m222_event_categories(conn, cur):
     conn.commit()
 
 
+def _m223_team_channel_matches(conn, cur):
+    """The unique index for sports_matches of kind team_channel: one per game and provider channel
+    (app/sports_match.py). No row of that kind exists before it."""
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_sports_matches_team ON sports_matches "
+                "(event_id, provider_channel_id) WHERE kind = 'team_channel'")
+    conn.commit()
+
+
 def _m208_player_messages(conn, cur):
     """player_messages and player_message_tvs: what the owner sent to ChannelBin TVs and which have
     read it (app/player_messages.py, dev/changelog/2325). Both start empty. CREATE ... IF NOT
@@ -7879,6 +7887,7 @@ SCHEMA_MIGRATIONS = [
      _m221_game_channel_marks),
     (222, "event_categories: a person's answer on which categories are PPV, event or team channels, and "
           'the ones found by their guide', _m222_event_categories),
+    (223, "sports_matches of a team's own channel: one per game and channel", _m223_team_channel_matches),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

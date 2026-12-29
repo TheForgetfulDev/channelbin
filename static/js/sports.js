@@ -624,15 +624,27 @@
 
   /* Event channels (design 6.8): no listing at the game's time, only a name that names it. The
      reason comes without its "Read from the channel's name" clause, which the intro says once. */
+  function nameRowHtml(n, ni) {
+    const act = `<button class="btn btn-sm" data-remove="name" data-name-row="${ni}">Remove&hellip;</button>`;
+    const badge = n.badge ? ` <span class="badge ${n.badge[0]}">${escHtml(n.badge[1])}</span>` : '';
+    return `<div class="sp-chan sp-ename"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
+  }
+
   function namesHtml(names, one) {
-    if (!names.length) return '';
-    const rows = names.map((n, ni) => {
-      const act = `<button class="btn btn-sm" data-remove="name" data-name-row="${ni}">Remove&hellip;</button>`;
-      const badge = n.badge ? ` <span class="badge ${n.badge[0]}">${escHtml(n.badge[1])}</span>` : '';
-      return `<div class="sp-chan sp-ename"><span class="sp-cname">${channelHtml(n)}${badge}<span class="sp-cat">${escHtml(n.category)}</span><span class="sp-why">${escHtml(n.why)}</span></span><span class="sp-cact">${previewButton({ channelId: n.channel_id, name: n.name })}${act}</span></div>`;
-    }).join('');
-    return `<section class="sp-kind"><h3 class="sp-h3">Event channels <span class="cnt">${nf(names.length)}</span></h3>
+    const rows = names.map((n, ni) => (n.team ? '' : nameRowHtml(n, ni))).join('');
+    if (!rows) return '';
+    return `<section class="sp-kind"><h3 class="sp-h3">Event channels <span class="cnt">${nf(names.filter((n) => !n.team).length)}</span></h3>
       <p class="sp-intro sp-faint">Matched by channel name only: no listing at the ${escHtml(one)}'s time names it, but each channel's name does. They are almost always live, but ChannelBin cannot see exactly when it starts on them. Providers rename these channels as the day goes on, so the names are read again after every sync, and a channel whose name moves on to another ${escHtml(one)} drops off this list.</p>
+      <div class="sp-enames">${rows}</div></section>`;
+  }
+
+  /* The channels named for one of the game's teams and no game (sports_match._match_team_channels()):
+     `names` is every row of namesHtml()'s list, since a row's button finds it by its place there. */
+  function teamChannelsHtml(names, one) {
+    const rows = names.map((n, ni) => (n.team ? nameRowHtml(n, ni) : '')).join('');
+    if (!rows) return '';
+    return `<section class="sp-kind"><h3 class="sp-h3">Team channels <span class="cnt">${nf(names.filter((n) => n.team).length)}</span></h3>
+      <p class="sp-intro sp-faint">Each of these is named for one of the teams and has no guide listings, so it may not have this ${escHtml(one)}. ChannelBin never records from one or plays one for a ${escHtml(one)} by itself. Preview one to see what is on it.</p>
       <div class="sp-enames">${rows}</div></section>`;
   }
 
@@ -699,7 +711,8 @@
       } else if (!data.names.length && !removedRows().length) {
         parts.push('<p class="sp-intro">Nothing in your guide matches it now.</p>');
       }
-      parts.push(namesHtml(data.names.filter((n) => !n.wrong), data.one));
+      const names = data.names.filter((n) => !n.wrong);
+      parts.push(namesHtml(names, data.one), teamChannelsHtml(names, data.one));
       parts.push(removedHtml(removedRows(), data.one));
       parts.push(skippedListingsHtml(data, skippedOpen), foot);
       body.innerHTML = parts.join('');

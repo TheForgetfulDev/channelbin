@@ -34,7 +34,7 @@ from . import admission, channel_avoids, db, event_channels, event_names, sports
 from .duplicate_streams import own_key
 from .database import (
     Account, Channel, EPGEntry, ProviderChannel, SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN,
-    SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
+    SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_KIND_TEAM_CHANNEL, SPORTS_MATCH_STRONG, SPORTS_MATCH_WEAK, SportsEvent, SportsLeague,
     SportsLeagueCategory, SportsMatch, SportsState, SportsTeam,
 )
 from .db_utils import chunked, in_ids, retry_on_locked
@@ -2061,6 +2061,119 @@ def _match_name_races(lt: LeagueText, events: list, channels: list) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Team channels: a channel named for one of a game's teams and no game (6.3's team-channel row)
+# ---------------------------------------------------------------------------
+
+#: What a name of a game holds and a team's own channel never does: a word between two teams, or a
+#: clock (`Bears 7:30pm`), which event_names reads as no time when no date stands beside it. Or it
+#: says its games are replays.
+_NOT_TEAM_ALONE = re.compile(r"(?<![\w'])(?:vs?\.?|versus|at|x|replays?)(?![\w'])|@|\d\s*[ap]\.?m\b|\b\d{1,2}:\d\d\b")
+#: How many of a network's other channels have to list a game before a local station of that network
+#: named for a team counts as maybe having it. Measured on 78 games of 37 stations, Dec 19-28 2026
+#: (dev/changelog/2450): 39 of the 39 it carried pass at two, and 14 of the 39 it did not.
+STATION_MIN_CHANNELS = 2
+
+
+def _teams_alone(lt: LeagueText, ch: NamedChannel) -> list:
+    """The ids of the league's teams a channel is named for, when its name says only that: a tied
+    category that is not a replays one, teams by name and never by city, no date, clock or status,
+    and nothing facing two teams off. A local station names several (`CBS BILLS GIANTS JETS`)."""
+    if lt.categories.get(ch.category, True) or lt.evidence(ch.text, ch.category) is None:
+        return []
+    if ch.read.clock.level != event_names.LEVEL_NONE or ch.read.status is not None:
+        return []
+    if lt.skips.says(sports_skips.KIND_GAME, ch.text):
+        return []
+    named = [tid for tid, team in lt.teams.items() if _team_in(ch.text, team, lt) == 'name']
+    if not named:
+        return []
+    folded = _fold(ch.name)
+    if _NOT_TEAM_ALONE.search(folded) or any(
+            _faces_off(folded, lt.teams[tid], other, lt)
+            for tid in named for oid, other in lt.teams.items() if oid != tid):
+        return []
+    return named
+
+
+def _streams_with_guide(streams, now: datetime) -> set:
+    """The provider channels whose guide has any listing not yet over that says more than the
+    channel's name. Two accounts can name one stream differently, and its guide repeats either name,
+    so a listing is filler when it repeats any of them. A query per 500."""
+    filler = (db.session.query(Channel.id)
+              .filter(Channel.provider_channel_id == EPGEntry.provider_channel_id, _filler())
+              .correlate(EPGEntry).exists())
+    out = set()
+    for chunk in chunked(sorted(streams), 500):
+        out |= {pc for (pc,) in db.session.query(EPGEntry.provider_channel_id)
+                .filter(EPGEntry.provider_channel_id.in_(chunk), EPGEntry.stop_time > now, ~filler).distinct()}
+    return out
+
+
+def _network_counts(results: dict, event_ids: set) -> dict:
+    """{(event id, network): provider channels} over the strong listings of these games that are no
+    replay, by the broadcast network their channel's name says it is a station of."""
+    rows = {}
+    for event_id in event_ids:
+        for f in results.get(event_id, ((),))[0]:
+            if f.strength == SPORTS_MATCH_STRONG and f.airing != SPORTS_AIRING_REPLAY and not f.rejected:
+                rows.setdefault(f.row.channel_id, []).append((event_id, f.row.voter))
+    on = defaultdict(set)
+    for chunk in chunked(sorted(rows), 500):
+        for cid, name in db.session.query(Channel.id, Channel.name).filter(Channel.id.in_(chunk)):
+            network = event_channels.station_network(name)
+            if network is not None:
+                for event_id, voter in rows[cid]:
+                    on[(event_id, network)].add(voter)
+    return {key: len(voters) for key, voters in on.items()}
+
+
+def _match_team_channels(lt: LeagueText, events: list, channels: list, results: dict, named: dict,
+                         now: datetime) -> dict:
+    """{event id: [NameFound]} for the channels named for one of a game's teams and no game: every
+    game of that team not yet over (event_channels.GAME_LENGTH) and in reach, always weak, since
+    nothing on the channel says which it has.
+
+    A channel with a guide of its own is read by its guide alone: it lists the game or it says there
+    is none, so the name adds nothing. A local station has its team's game only when its network
+    does (39 of 78 games, measured), so one counts only for a game STATION_MIN_CHANNELS of the
+    network's other channels list. `results` and `named` are this run's guide and name matches: a
+    stream that already matches the game either way is not found a second time."""
+    of_team = defaultdict(list)
+    for e in events:
+        if _anchor(e) + event_channels.GAME_LENGTH <= now:
+            continue
+        for tid in {e.home_team_id, e.away_team_id} - {0, None}:
+            of_team[tid].append(e)
+    alone = [(ch, tids) for ch in channels for tids in (_teams_alone(lt, ch),) if tids]
+    guided = _streams_with_guide({ch.stream for ch, _t in alone if ch.stream is not None}, now)
+    alone = [(ch, tids, event_channels.station_network(ch.name)) for ch, tids in alone if ch.stream not in guided]
+    stations = {e.id for _ch, tids, network in alone if network for tid in tids for e in of_team[tid]}
+    on_network = _network_counts(results, stations)
+    out = defaultdict(list)
+    for ch, tids, network in alone:
+        seen = set()
+        for tid in tids:
+            for e in of_team[tid]:
+                if e.id in seen:
+                    continue
+                seen.add(e.id)
+                if (any(f.channel.voter == ch.voter for f in named.get(e.id, ()))
+                        or any(f.row.voter == ch.voter for f in results.get(e.id, ((),))[0])):
+                    continue
+                team = e.home_name if tid == e.home_team_id else e.away_name
+                if network is None:
+                    reason = f'Named for the {team}. It has no guide listings, so it may not have this one.'
+                else:
+                    listing = on_network.get((e.id, network), 0)
+                    if listing < STATION_MIN_CHANNELS:
+                        continue
+                    reason = (f'A local {network} station named for the {team}. It has no guide listings, but '
+                              f'{listing} other {network} channels list this one.')
+                out[e.id].append(NameFound(ch, SPORTS_MATCH_WEAK, reason))
+    return out
+
+
 def _event_spans(event) -> list:
     """From TheSportsDB's start (or the middle of its day) and from the guide's own start, when one is
     stored, for the event's minimum length: a listing far from TheSportsDB's time is still matched as
@@ -2205,20 +2318,21 @@ def _store_event(event_id: int, found: list, guide_start, guide_channels: int, n
 
 
 @retry_on_locked(retry_stale=True)
-def _store_names(event_ids: list, found: dict, now: datetime, covered: dict = None) -> tuple:
-    """A league's channel-name matches in one commit, for the events a name could still name: found
-    rows updated or added by (event, provider channel), so a rename moves the same row and a
-    rejection survives it, and a match a standing answer covers is rejected by it; a row no longer
-    found is marked gone while its game is still to come, and simply left once the game is over and
-    the name has moved on. `found` holds one match per provider channel (_one_per_stream()).
-    Returns (added, gone). The anchor is UNIQUE by the partial index on the table, so keying the
-    existing rows on it is safe."""
+def _store_names(event_ids: list, found: dict, now: datetime, covered: dict = None,
+                 kind: str = SPORTS_MATCH_KIND_CHANNEL_NAME) -> tuple:
+    """A league's channel-name matches in one commit, or its team channels' with `kind`, for the
+    events a name could still name: found rows updated or added by (event, provider channel), so a
+    rename moves the same row and a rejection survives it, and a match a standing answer covers is
+    rejected by it; a row no longer found is marked gone while its game is still to come, and simply
+    left once the game is over and the name has moved on. `found` holds one match per provider
+    channel (_one_per_stream()). Returns (added, gone). The anchor is UNIQUE by the partial index
+    each kind has on the table, so keying the existing rows on it is safe."""
     if not event_ids:
         db.session.rollback()
         return 0, 0
     events = {e.id: e for e in SportsEvent.query.filter(SportsEvent.id.in_(event_ids)).all()}
     existing = {(m.event_id, m.provider_channel_id): m for m in SportsMatch.query.filter(
-        SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME).all()}
+        SportsMatch.event_id.in_(event_ids), SportsMatch.kind == kind).all()}
     alive = _offered_streams(f.channel.voter for items in found.values() for f in items)
     seen, added = set(), 0
     for event_id, items in found.items():
@@ -2233,7 +2347,7 @@ def _store_names(event_ids: list, found: dict, now: datetime, covered: dict = No
             if match is None:
                 # provider-channel-write-ok: a match's pointer, not a channel row's
                 match = SportsMatch(event_id=event_id, provider_channel_id=f.channel.voter,
-                                    kind=SPORTS_MATCH_KIND_CHANNEL_NAME, first_seen=now)
+                                    kind=kind, first_seen=now)
                 db.session.add(match)
                 added += 1
             match.program_start_time = f.channel.read.clock.at
@@ -2363,8 +2477,8 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
     first run to see the move, not every run. `pairs` is the run's one PairListings, shared by every
     league; a league matched alone reads its own."""
     clock = clock or _clock()
-    empty = {'events': 0, 'matched': 0, 'rows': 0, 'named': 0, 'channels': 0, 'lookups': 0, 'behind': 0,
-             'kept': 0}
+    empty = {'events': 0, 'matched': 0, 'rows': 0, 'named': 0, 'channels': 0, 'team_channels': 0, 'lookups': 0,
+             'behind': 0, 'kept': 0}
     league = db.session.get(SportsLeague, league_id)
     if league is None:
         return empty
@@ -2432,16 +2546,18 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
         unstored = _unstored_games(lt, rows, hits, capped, now)
     # A name is judged against the guide start already stored, so an event whose time disagrees is
     # at worst one run behind.
-    named = {}
+    named, teams = {}, {}
     if name_events:
-        channels = _candidate_names(lt, now)
+        channels = own = _candidate_names(lt, now)
         seen = {(c.channel_id, c.name, c.source) for c in channels}
-        channels += [c for c in pairs.channels() if (c.channel_id, c.name, c.source) not in seen]
+        channels = own + [c for c in pairs.channels() if (c.channel_id, c.name, c.source) not in seen]
         named = _match_name_matchups(lt, [e for e in name_judged if e.home_team_id or e.away_team_id],
                                      channels, trusted, now, clock)
         named.update(_match_name_races(lt, [e for e in name_judged if not (e.home_team_id or e.away_team_id)],
                                        channels))
         named = _one_per_stream(_drop_listed(named, {e.id: e for e in name_judged}))
+        teams = _one_per_stream(_match_team_channels(
+            lt, [e for e in name_judged if e.home_team_id or e.away_team_id], own, results, named, now))
     db.session.rollback()   # no read transaction held across the writes and pauses below
 
     matched = rows_matched = 0
@@ -2454,12 +2570,14 @@ def match_league(league_id: int, now: datetime, pause: float = PAUSE_SECONDS, cl
         if pause:
             time_mod.sleep(pause)
     _store_names([e.id for e in name_events], named, now, covered)
+    _store_names([e.id for e in name_events], teams, now, covered, SPORTS_MATCH_KIND_TEAM_CHANNEL)
     _store_trust(league_id, now)
     from .sports_data import queue_guide_lookups
     lookups = queue_guide_lookups(league_id, unstored, now) if unstored else 0
     return {'events': len(events), 'matched': matched, 'rows': rows_matched,
             'named': sum(1 for items in named.values() if items),
             'channels': len({f.channel.voter for items in named.values() for f in items}),
+            'team_channels': len({f.channel.voter for items in teams.values() for f in items}),
             'lookups': lookups, 'behind': behind, 'kept': kept, 'retired': retired, 'off': len(off)}
 
 
@@ -2536,6 +2654,9 @@ def run(now: datetime = None, pause: float = PAUSE_SECONDS) -> str:
         if totals['channels']:
             note += (f' {counted(totals["named"], "event")} named by {counted(totals["channels"], "event channel")}, '
                      f'read from their names.')
+        if totals['team_channels']:
+            note += (f' {counted(totals["team_channels"], "team channel")} with no guide listings may have '
+                     f'{"its" if totals["team_channels"] == 1 else "their"} team\'s games.')
         if totals['behind']:
             note += (f' {counted(totals["behind"], "game")} TheSportsDB has moved still listed at the old time, '
                      f"going by TheSportsDB's.")
@@ -2821,7 +2942,7 @@ def left_off():
               .filter(ChannelGroupMember.provider_channel_id == SportsMatch.provider_channel_id,
                       ChannelGroupMember.recording_enabled.is_(True))
               .correlate(SportsMatch).exists())
-    return and_(event, or_(SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME, ~merged))
+    return and_(event, or_(SportsMatch.kind != SPORTS_MATCH_KIND_GUIDE, ~merged))
 
 
 def left_off_channel_ids(channel_ids) -> set:
@@ -3262,7 +3383,8 @@ NAME_AIRING_BADGES = {SPORTS_AIRING_FIRST: ('b-done', 'Live'), SPORTS_AIRING_REP
 
 
 def name_counts(event_ids: list) -> dict:
-    """{event id: {channels, live, wrong}} for the event channels naming each event, in one grouped
+    """{event id: {channels, live, wrong, teams, teams_wrong}} for the event channels naming each event,
+    and apart from them the team channels that may have it (_match_team_channels()), in one grouped
     query, counted in provider streams as game_counts() counts (dev/changelog/1879). `channels`
     leaves out a stream whose every copy is marked a wrong match and `wrong` counts those; `live`
     is those of `channels` with a copy whose name does not say replay: a channel set up for one
@@ -3274,16 +3396,24 @@ def name_counts(event_ids: list) -> dict:
     ok = SportsMatch.rejected_at.is_(None)
     per_stream = (db.session.query(
         SportsMatch.event_id.label('event_id'), db.func.max(db.case((ok, 1), else_=0)).label('kept'),
-        db.func.max(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)).label('live')))
+        db.func.max(db.case((ok & (SportsMatch.airing != SPORTS_AIRING_REPLAY), 1), else_=0)).label('live'),
+        SportsMatch.kind.label('kind')))
     per_stream = (on_lead(per_stream)
-        .filter(SportsMatch.event_id.in_(event_ids), SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
+        .filter(SportsMatch.event_id.in_(event_ids),
+                SportsMatch.kind.in_((SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_TEAM_CHANNEL)),
                 SportsMatch.gone_since.is_(None), _offered(), not_left_off())
-        .group_by(SportsMatch.event_id, SportsMatch.provider_channel_id).subquery())
-    rows = (db.session.query(per_stream.c.event_id, db.func.sum(per_stream.c.kept), db.func.sum(per_stream.c.live),
-                             db.func.sum(1 - per_stream.c.kept))
-            .group_by(per_stream.c.event_id).all())
-    return {event_id: {'channels': int(kept or 0), 'live': int(live or 0), 'wrong': int(wrong or 0)}
-            for event_id, kept, live, wrong in rows}
+        .group_by(SportsMatch.event_id, SportsMatch.provider_channel_id, SportsMatch.kind).subquery())
+    rows = (db.session.query(per_stream.c.event_id, per_stream.c.kind, db.func.sum(per_stream.c.kept),
+                             db.func.sum(per_stream.c.live), db.func.sum(1 - per_stream.c.kept))
+            .group_by(per_stream.c.event_id, per_stream.c.kind).all())
+    out = {}
+    for event_id, kind, kept, live, wrong in rows:
+        n = out.setdefault(event_id, {'channels': 0, 'live': 0, 'wrong': 0, 'teams': 0, 'teams_wrong': 0})
+        if kind == SPORTS_MATCH_KIND_TEAM_CHANNEL:
+            n.update(teams=int(kept or 0), teams_wrong=int(wrong or 0))
+        else:
+            n.update(channels=int(kept or 0), live=int(live or 0), wrong=int(wrong or 0))
+    return out
 
 
 #: provider_counts()'s line for the matches read from a channel's name, which have no guide listing.
@@ -3310,7 +3440,7 @@ def provider_counts(event_ids: list) -> list:
     ix_epg_entries_provider_channel_stop: the start is compared as text joined to nothing, so the planner
     can never take ix_epg_entries_start_stop instead, which holds every channel's listing of the
     slot and read them all for each match (12.7 s against 4 ms on 480,000 listings). The
-    matches counted are game_counts()' and name_counts()' together: not gone, not marked wrong, on
+    matches counted are game_counts()' and name_counts()' event channels together, no team channel: not gone, not marked wrong, on
     a channel not hidden, counted for every account that carries the match's stream. Channels are
     provider channels, so one stream on four accounts of a provider is one channel; a stream counts on each line it was found on, so the
     lines can add up to more than their provider. Providers by name, then each one's sources by
@@ -3463,7 +3593,8 @@ def _stream_row(copies: list, lead_match=None) -> dict:
 
 
 def name_rows(event_id: int) -> list:
-    """The event channels naming one event, as the listings dialog lists them: still named, on a channel
+    """The event channels naming one event, and the team channels that may have it (`team`), as the
+    listings dialog lists them: still named, on a channel
     not hidden, strong before weak, then by name, then the removed ones flagged `wrong`, newest
     first. One row per provider stream (dev/changelog/1879), with every account carrying it, and a
     removed one per answer that took it off (_removed_rows, dev/changelog/1889): a row a one-copy
@@ -3472,7 +3603,8 @@ def name_rows(event_id: int) -> list:
     rows = (on_carriers(db.session.query(SportsMatch, Channel.name, Channel.category_name, *_ACCOUNT_COLS,
                                          *_STREAM_COLS, channel_avoids.one_copy_answer()), kept_off=True)
             .join(Account, Account.id == Channel.account_id)
-            .filter(SportsMatch.event_id == event_id, SportsMatch.kind == SPORTS_MATCH_KIND_CHANNEL_NAME,
+            .filter(SportsMatch.event_id == event_id,
+                    SportsMatch.kind.in_((SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_TEAM_CHANNEL)),
                     SportsMatch.gone_since.is_(None), _offered(), not_left_off())
             .order_by(db.case((SportsMatch.strength == SPORTS_MATCH_WEAK, 1), else_=0), Channel.name).all())
     by_stream, marked = {}, []
@@ -3487,10 +3619,11 @@ def name_rows(event_id: int) -> list:
     for copies in by_stream.values():
         row = _stream_row(copies)
         lead = next(c.match for c in copies if c.match.id == row['id'])
-        row.update({'why': _name_why(lead.reason), 'badge': NAME_AIRING_BADGES[lead.airing], 'wrong': False})
+        row.update({'why': _name_why(lead.reason), 'badge': NAME_AIRING_BADGES[lead.airing], 'wrong': False,
+                    'team': lead.kind == SPORTS_MATCH_KIND_TEAM_CHANNEL})
         out.append(row)
     for row in _removed_rows(marked, get_display_tz(), is_24h()):
-        row.update({'why': '', 'badge': None, 'wrong': True})
+        row.update({'why': '', 'badge': None, 'wrong': True, 'team': False})
         out.append(row)
     return out
 
@@ -3958,7 +4091,7 @@ def _fold_into(keep, other) -> None:
 def _match_key(m) -> tuple:
     if m.kind == SPORTS_MATCH_KIND_GUIDE:
         return m.kind, m.event_id, m.program_start_time, m.title_key
-    if m.kind == SPORTS_MATCH_KIND_CHANNEL_NAME:
+    if m.kind in (SPORTS_MATCH_KIND_CHANNEL_NAME, SPORTS_MATCH_KIND_TEAM_CHANNEL):
         return m.kind, m.event_id
     raise ValueError(f'Unknown sports match kind "{m.kind}"')
 

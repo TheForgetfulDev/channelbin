@@ -781,7 +781,11 @@ def _rule_cell(game, rows, games, where, unrecordable, search_url, scope, rule_i
         return {'badge': ('b-abort', 'Waiting'),
                 'subs': ['Only an event channel names it so far, and this rule does not record from event '
                          'channels. Once the guide lists it, this rule\'s search decides.']}
-    if where['state'] in ('later', 'unchecked', 'names', 'names_wrong'):
+    if where['state'] == 'teams':
+        return {'badge': ('b-abort', 'Waiting'),
+                'subs': ['Only channels named for one of its teams may have it, and a rule never records from '
+                         'those. Once the guide lists it, this rule\'s search decides.']}
+    if where['state'] in ('later', 'unchecked', 'names', 'names_wrong', 'teams_wrong'):
         return {'badge': ('b-abort', 'Waiting'),
                 'subs': ['The guide does not list it yet. Once it does, this rule\'s search decides.']}
     if where['state'] == 'missing':
