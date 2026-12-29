@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 
 from flask import url_for
 
-from . import check_line, check_owner, db, game_auto_check, game_check
+from . import check_line, check_owner, db, event_channels, game_auto_check, game_check
 from .database import (CHECK_LINE_GAME, CHECK_LINE_JOB, TEST_STATUS_COMPLETED, OnDemandTestJob, RecordingSports,
                        SportsEvent, SportsLeague)
 from .fmt_utils import counted, length_words
@@ -283,6 +283,10 @@ def _game_rows(cfg: dict, status: dict, line: dict, running_words, when, now: da
     soon = SportsEvent.query.filter(db.or_(
         SportsEvent.guide_start.between(now, until + lead),
         SportsEvent.guide_start.is_(None) & SportsEvent.start_at.between(now, until + lead))).all()
+    # The ones that just started may still have their PPV, event and team channels to check.
+    started = SportsEvent.query.filter(SportsEvent.start_at.between(now - event_channels.CHECK_UNTIL, now)).all()
+    on_ahead = {i: at for i, at in game_check.on_checks_ahead(
+        {e.id: e for e in [*started, *soon]}.values(), cfg, now).items() if at <= until}
     leagues = {lg.id: lg for lg in SportsLeague.query.all()}
     # {event id: (when its check runs, whether a recording of it is what runs it)}
     planned = {}
@@ -299,9 +303,9 @@ def _game_rows(cfg: dict, status: dict, line: dict, running_words, when, now: da
             answer = game_auto_check.resolve(e, rules.of(leagues[e.league_id].tsdb_id))[0]
             if game_auto_check.is_on(answer):
                 auto[e.id] = answer
-    others = ({running} if running is not None else set()) | waiting | set(planned) | set(checked)
+    others = ({running} if running is not None else set()) | waiting | set(planned) | set(on_ahead) | set(checked)
     wanted = others | set(auto)
-    events = {e.id: e for e in soon if e.id in wanted}
+    events = {e.id: e for e in [*started, *soon] if e.id in wanted}
     missing = wanted - set(events)
     if missing:
         events.update((e.id, e) for e in SportsEvent.query.filter(SportsEvent.id.in_(missing)))
@@ -325,7 +329,7 @@ def _game_rows(cfg: dict, status: dict, line: dict, running_words, when, now: da
                   last_at=None if not_run else done['ended_at'],
                   last='' if not_run else when(done['ended_at']))
         last, ran = _last_words(done, when)
-        if event.id in planned or event.id in listed:
+        if event.id in planned or event.id in on_ahead or event.id in listed:
             row.sched = SCHED_AUTO
         if event.id == running:
             row.now, row.when, row.tip = NOW_RUNNING, _tested(status), 'Its channels are being tested now.'
@@ -335,6 +339,11 @@ def _game_rows(cfg: dict, status: dict, line: dict, running_words, when, now: da
             row.when = f'Next {when(at)}' if at > now else 'Due now'
             row.tip = (f'ChannelBin tests its channels {length_words(lead)} before '
                        f'{"your recording of it" if by_recording else f"the {one}"} starts. {ran}')
+        elif event.id in on_ahead:
+            row.next_at = at = on_ahead[event.id]
+            row.when = f'Next {when(at)}' if at > now else 'Due now'
+            row.tip = (f'ChannelBin tests its PPV, event and team channels once the {one} is on, when a check of '
+                       f'them counts. {ran}')
         elif event.id in listed:
             row.when = 'As channels are listed'
             row.tip = f'Its automatic health check tests its channels as your guide lists the {one} on them. {ran}'

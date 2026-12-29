@@ -32,6 +32,12 @@ A channel of one of these categories with no score of its own ranks by its categ
 provider, every account of it together. Worked out from the checks on record, never stored, and
 read in one place, channel_groups.effective_score(), with record_ranks() for the same answer in
 SQL.
+
+They are checked while their game is on, the one time a check of them counts (app/game_check.py,
+DESIGN-sports-data.md 20.3): the check hours before a game leaves them out (a person's check takes what they ask for, and so does
+a league's or team's automatic health check, app/game_auto_check.py). A recording looks at them
+once more just before it starts, and a pass then puts the channel ahead in that recording's own
+order (passed_before_start()) and changes nothing else.
 """
 from __future__ import annotations
 
@@ -61,6 +67,11 @@ GAME_REACH = timedelta(days=7)
 #: runs under 3 hours, an NFL game about 3.5. It starts at the start and not a while before it:
 #: in the 15 minutes before, two of three checks still failed (dev/changelog/2372).
 GAME_LENGTH = timedelta(hours=4)
+
+#: When a game's PPV, event and team channels are checked: from this long after its start, no check
+#: beginning later than the second (DESIGN-sports-data.md 20.3).
+CHECK_AFTER_START = timedelta(minutes=5)
+CHECK_UNTIL = timedelta(minutes=30)
 
 #: Categories that read as pay-per-view, event or team channels. Narrower than
 #: stream_check._UNLIKELY, which also names radio, replays and VOD lists - channels that are
@@ -298,6 +309,33 @@ def game_outside(test, channel, outcome: str) -> Optional[int]:
         return None
     rows = _games_q([channel.provider_channel_id], [test.game_check_event_id])
     return _game_for(test, channel.provider_channel_id, rows)
+
+
+def before_game(event, now: datetime) -> bool:
+    """Whether a check of a PPV, event or team channel now runs before `event` starts, so it cannot
+    count. By the start outside_game() reads; a game with none is not waited for."""
+    return event is not None and event.start_at is not None and now < event.start_at
+
+
+def passed_before_start(rec) -> frozenset:
+    """The streams (duplicate_streams.row_key()) of the PPV, event and team channels that passed
+    `rec`'s own check in its last pass before its start, outside the game's time. It puts them
+    ahead in the order this recording starts on and moves along, and nothing else reads it: the
+    check is not in the score (dev/changelog/2445: 90% of such passes held once the game was on).
+    One query, and a second when there is one."""
+    from .duplicate_streams import row_key
+    from .game_check import last_pass_from
+    from .test_lookup import no_picture
+    if rec is None or rec.id is None or rec.start_time is None:
+        return frozenset()
+    tests = ChannelTest.query.filter(
+        ChannelTest.pre_check_recording_id == rec.id, ChannelTest.status == TEST_STATUS_COMPLETED,
+        ChannelTest.not_counted == TEST_NOT_COUNTED_OUTSIDE_GAME,
+        ChannelTest.test_started_at >= last_pass_from(rec.start_time)).all()
+    ids = {t.channel_id for t in tests if not no_picture(t)}
+    if not ids:
+        return frozenset()
+    return frozenset(row_key(c) for c in Channel.query.filter(Channel.id.in_(ids)))
 
 
 def leave_out(test, event_id: int) -> None:

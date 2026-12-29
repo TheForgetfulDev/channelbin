@@ -36,7 +36,7 @@ from .database import (
     FAILURE_LAUNCH_FAILED, FAILURE_ACCOUNT_BLOCKED, FAILURE_NOT_CARRIED, FAILURE_SWITCHED_OFF,
     CANCEL_DURING_CAPTURE,
 )
-from . import audio_language
+from . import audio_language, event_channels
 from .channel_groups import (effective_score, score_words, gives_way, is_last_resort, is_member, is_streaking, pick_best_member,
                              recording_members,
                              format_eligible_members, format_key, format_label, format_override_words,
@@ -1049,6 +1049,10 @@ def _kept_off_note(rows) -> str:
                         for ch in rows))
 
 
+#: Why a channel no health score put first was taken (event_channels.passed_before_start()).
+NOTE_PASSED_BEFORE_START = 'it goes first because it passed the health check just before this recording started'
+
+
 @dataclass
 class GroupStartPick:
     """_pick_group_start()'s answer: the row a group recording would start on (`best`, None
@@ -1198,7 +1202,8 @@ def _group_start_pick(rec, recording_id: int, cfg: dict, at=None,
     streams = stream_candidates(rec.group, [] if all_blocked else members, latest_by_channel,
                                 cfg, streak_threshold,
                                 lend=(members + lend_pool) if all_blocked else lend_pool,
-                                blocked=blocked_all, exclude_ids=frozenset(kept_off))
+                                blocked=blocked_all, exclude_ids=frozenset(kept_off),
+                                ahead=event_channels.passed_before_start(rec))
     # A member whose measured format differs from the lock is skipped HERE, where the
     # member is chosen - never by unticking its Recording switch, which is user intent and
     # is written by a human alone (DESIGN-channel-groups-model.md 4.1, 5). A copy is judged
@@ -1380,6 +1385,9 @@ def start_recording(app, recording_id: int):
                     busy_note += (f' - every channel is on a blocked account, so the start '
                                   f'waits for the block on "{best.account.name}" to end')
                 busy_note += pick.copy_note()
+                from .duplicate_streams import row_key
+                if row_key(best) in pick.streams.ahead:
+                    busy_note += f' - {NOTE_PASSED_BEFORE_START}'
                 busy_note += _kept_off_note(pick.kept_off_rows)
                 if pick.kept_off_last_resort:
                     busy_note += f' - {NOTE_KEPT_OFF_LAST_RESORT}'
@@ -3203,6 +3211,9 @@ class GameChannels:
     why: dict = field(default_factory=dict)
     #: The ones like a channel a person marked for the game (app/channel_likeness.py).
     like: frozenset = frozenset()
+    #: The ones that passed the recording's own check just before its start
+    #: (event_channels.passed_before_start()), ahead of the others for this recording alone.
+    ahead: frozenset = frozenset()
 
 
 def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> GameChannels:
@@ -3218,24 +3229,27 @@ def game_failover_channels(rec, exclude_ids=frozenset(), now=None, cfg=None) -> 
     recording 88 sat on the one channel of its listing while 95 others carried the race on a
     wider one. A listing must still be on and start no later than GAME_LISTING_LOOK_AHEAD past
     the recording's program start or now, whichever is later: one starting later shows
-    something else first. `exclude_ids` are left out. One search plus a few queries."""
+    something else first. `exclude_ids` are left out. A PPV, event or team channel that passed the
+    recording's own check just before its start goes first. One search plus a few queries."""
     from .sports_match import recording_live_game
     event = recording_live_game(rec)
     if event is None:
         return GameChannels()
     return event_failover_channels(event, rec.program_start_time or rec.start_time, rec.stop_time,
-                                   exclude_ids, now, cfg)
+                                   exclude_ids, now, cfg, ahead=event_channels.passed_before_start(rec))
 
 
 def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(), now=None,
-                            cfg=None, ended=False) -> GameChannels:
+                            cfg=None, ended=False, ahead=frozenset()) -> GameChannels:
     """game_failover_channels()' answer for a game, with or without a recording of it: `start` is
     when the recording's program starts (None: the game's channels as of now), `stop` when the
     recording stops (None: no end). The game's channel list and the check of a game nobody records
     read this, so a list, a check and a recording's failover walk one order (dev/changelog/1806).
     With no `start`, the game's own start stands in for it (the guide's, else TheSportsDB's), or
     the start of the listing game_sources() picks when that is later, so the pick is never cut.
-    `ended` reads the listings as of a `now` in the past (game_sources()' `ended`).
+    `ended` reads the listings as of a `now` in the past (game_sources()' `ended`). `ahead` are the
+    streams (row_key()) that go before the rest: not before one near the start when their own listing is
+    not, and one to try last, in another language or like a marked one keeps its place.
 
     A group's channels come in its own order: the ones its format setting keeps first, by whether
     their guide shows the game and then health, as the group picks them, then the ones it passes over
@@ -3248,7 +3262,8 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     from .channel_groups import format_eligible_members, member_eager_options
     from .channel_likeness import like_for
     from .database import ChannelGroup
-    from .seat_moves import PLACE_LANGUAGE, PLACE_LAST, PLACE_USUAL
+    from .duplicate_streams import row_key
+    from .seat_moves import PLACE_FAILED, PLACE_LANGUAGE, PLACE_LAST, PLACE_USUAL
     from .test_lookup import latest_tests_by_channel
     from .sports_data import event_game_name
     game = event_game_name(event)
@@ -3303,16 +3318,27 @@ def event_failover_channels(event, start=None, stop=None, exclude_ids=frozenset(
     # A channel to try last, or in another language, that a merged channel brings goes after the
     # game's other channels too, over the listings near its start, as game_sources() places a single one.
     near = [ch for ch in out if near_start(event, shown_by[ch.id].start)]
-    if len(near) and found.pick.kind == PICK_LIVE:
+    far, other, live = [], frozenset(), bool(near) and found.pick.kind == PICK_LIVE
+    if live:
         far = [ch for ch in out if not near_start(event, shown_by[ch.id].start)]
+    else:
+        near = out
+    if live or ahead:
         other = audio_language.other_ids([ch.id for ch in near], cfg=cfg)
-        out = sorted(near, key=lambda ch: max(shown_by[ch.id].place, PLACE_LAST if tried_last(ch) or ch.id in like
-                                              else PLACE_LANGUAGE if ch.id in other else PLACE_USUAL)) + far
-    why = _why_listed(out, shown_by, found.pick, groups, group_passed, like)
-    return GameChannels(event, game, out, frozenset(from_group), group_passed, why, like)
+
+    def place(ch):
+        return max(shown_by[ch.id].place, PLACE_LAST if tried_last(ch) or ch.id in like
+                   else PLACE_LANGUAGE if ch.id in other else PLACE_USUAL)
+    if live:
+        near = sorted(near, key=place)
+    # One the recording's own last check found working goes first, whatever an earlier check found.
+    first = frozenset(ch.id for ch in near if row_key(ch) in ahead and place(ch) in (PLACE_USUAL, PLACE_FAILED))
+    out = sorted(near, key=lambda ch: ch.id not in first) + far
+    why = _why_listed(out, shown_by, found.pick, groups, group_passed, like, first)
+    return GameChannels(event, game, out, frozenset(from_group), group_passed, why, like, first)
 
 
-def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()) -> dict:
+def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset(), ahead=frozenset()) -> dict:
     """{channel id: why it is on a game's list and in its place} (dev/changelog/2187): the route
     that brought it in (its own guide's listing, the one Record picks or another, its name, or a
     channel group and whether its own guide lists the game or only says nothing against it), then
@@ -3323,15 +3349,14 @@ def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()
     from .channel_groups import effective_score, format_label
     from .channel_avoids import tried_last
     from .seat_moves import (PLACE_FAILED, TIER_FAILED, TIER_LANGUAGE, TIER_NO_PICTURE, TIER_PASSED, TIER_UNTESTED,
-                             health_tier)
+                             health_tiers)
     from .test_lookup import latest_tests_by_channel
-    both = {TIER_PASSED: 'the latest health check of each passed', TIER_UNTESTED: 'neither has been health checked',
+    both = {TIER_PASSED: 'the latest health check of each passed', TIER_UNTESTED: 'neither has a health check that counts yet',
             TIER_LANGUAGE: 'the latest health check of each passed',
             TIER_FAILED: 'the latest health check of each failed',
             TIER_NO_PICTURE: 'the latest health check of each found no picture'}
-    latest = latest_tests_by_channel([ch.id for ch in channels]) if channels else {}
-    want = audio_language.wanted()
-    tiers = {ch.id: health_tier(latest.get(ch.id), want) for ch in channels}
+    latest = latest_tests_by_channel([ch.id for ch in channels], counted_only=True) if channels else {}
+    tiers = health_tiers(ch.id for ch in channels)
     a_picture = any(t != TIER_NO_PICTURE for t in tiers.values())
     program = getattr(pick, 'program', None)
     picked = {id(s) for s in program.showings} if program is not None else set()
@@ -3358,7 +3383,7 @@ def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()
             if ch.id in passed:
                 words += (f" It measured another format than {program.quality}, the league's recording quality, "
                           'so it comes after the channels in that format.')
-            if s.place == PLACE_FAILED:
+            if s.place == PLACE_FAILED and ch.id not in ahead:
                 words += ' Its latest health check failed, so it comes after the channels that did not fail theirs.'
             nxt = channels[i + 1] if i + 1 < len(channels) else None
             if (nxt is not None and shown_by[nxt.id].group_id is None and id(shown_by[nxt.id]) in picked
@@ -3368,10 +3393,13 @@ def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()
                 same = 'has the same health score' if ch.health_score is not None and nxt.health_score is not None else 'ranks the same'
                 words += (f' It {same} ({round(effective_score(ch))}) as the channel after it, '
                           f'and {both[tiers[ch.id]]}, so the one your guide listed first goes first.')
+        if ch.id in ahead:
+            words += ' It passed the health check just before this recording\'s start, so it goes first.'
         if tiers[ch.id] == TIER_LANGUAGE:
-            heard = audio_language.canonical(latest[ch.id].audio_language)
+            t = latest.get(ch.id) or latest_tests_by_channel([ch.id])[ch.id]
+            heard = audio_language.canonical(t.audio_language)
             words += (f' Its latest health check measured {audio_language.name_of(heard)} audio, not '
-                      f'{audio_language.name_of(want)}, the language chosen in Settings, so it comes after the working '
+                      f'{audio_language.name_of(audio_language.wanted())}, the language chosen in Settings, so it comes after the working '
                       'channels that did not.')
         if tiers[ch.id] == TIER_NO_PICTURE:
             words += (' Its latest health check found no picture, only sound, so it is not used while another '
@@ -3512,7 +3540,8 @@ def _select_group_move(rec, state, recording_id: int, pool, lend, latest_by_chan
     found = stream_candidates(
         rec.group, pool, latest_by_channel, cfg, streak_threshold, lend=lend,
         blocked=blocked_all, skip_accounts=skip_accounts, dead_keys=state.dead_stream_keys,
-        exclude_ids=frozenset(state.failed_member_ids) | frozenset(kept_off))
+        exclude_ids=frozenset(state.failed_member_ids) | frozenset(kept_off),
+        ahead=event_channels.passed_before_start(rec))
     # Same filter as record start, so a failover cannot land on a format the group would
     # have refused to start on. When the lock leaves nothing, it hands back the unfiltered
     # list rather than an empty one - a live capture is never abandoned to a format rule
@@ -4679,11 +4708,12 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
         # Only one that goes ahead of what the merged channel has left.
         found.channels = [ch for ch in found.channels if not tried_last(ch) and ch.id not in like]
         if before_last == BEFORE_LANGUAGE:
-            from .seat_moves import TIER_FAILED, health_tier
+            from .seat_moves import TIER_FAILED, health_tiers
             checks = latest_tests_by_channel([ch.id for ch in found.channels])
             other = audio_language.other_ids(checks, checks, cfg)
+            tiers = health_tiers(checks)
             found.channels = [ch for ch in found.channels if ch.id not in other and not is_streaking(ch, streak)
-                              and health_tier(checks.get(ch.id)) < TIER_FAILED]
+                              and (ch.id in found.ahead or tiers.get(ch.id, 0) < TIER_FAILED)]
     # Nor one that sends sound and no picture, unless the one it leaves is one too.
     without = no_picture_ids([ch.id for ch in found.channels] + [rec.channel_id])
     no_picture = [ch for ch in found.channels if ch.id in without]
@@ -4724,7 +4754,9 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     # else is left, after one in another language. One a person set to be tried last goes after even
     # those. The recording's own account keeps its seat, so it costs nobody anything.
     other_language = audio_language.other_ids(latest, latest, cfg)
-    from .seat_moves import TIER_FAILED, health_tier
+    from .seat_moves import TIER_FAILED, health_tiers
+    failed = ({cid for cid, tier in health_tiers([ch.id for ch in members]).items() if tier >= TIER_FAILED} - found.ahead
+              if other_language else frozenset())
     seat_rank = {connlim.SEAT_FREE: 0, connlim.SEAT_BY_PAUSING_PICTURE: 1,
                  connlim.SEAT_BY_CUTTING_VIEWER: 2}
 
@@ -4733,8 +4765,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
                 else seat_rank.get(standing.get(ch.account_id), len(seat_rank)))
         # Only with one in another language to place do the ones whose latest check failed need a
         # place of their own after it; otherwise a free connection still counts for more.
-        turn = (0 if not other_language else 1 if ch.id in other_language
-                else 2 if health_tier(latest.get(ch.id)) >= TIER_FAILED else 0)
+        turn = 1 if ch.id in other_language else 2 if ch.id in failed else 0
         return (tried_last(ch) or ch.id in like, is_streaking(ch, streak), turn, seat)
 
     order = sorted(members, key=_rank)
@@ -4776,6 +4807,8 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
     if best.id in other_language:
         detail += (' - its latest health check measured another language than the one chosen in Settings, and no '
                    'working channel in it could be used')
+    if best.id in found.ahead:
+        detail += f' - {NOTE_PASSED_BEFORE_START}'
     if took_streaking:
         detail += (' - it is failing its health checks, but no other channel carrying the game '
                    'is left')

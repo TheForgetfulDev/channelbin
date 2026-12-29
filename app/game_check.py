@@ -9,6 +9,11 @@ have passed on different accounts or the checks run out. Each check is a normal 
 it feeds the health score every later choice reads, and a recording whose own channel failed
 moves before it starts to the first that passed.
 
+A PPV, event or team channel (app/event_channels.py) is checked while the game is on, the one time a
+check of it counts (DESIGN-sports-data.md 20.3): on_events() names the games and on_candidates()
+their channels, recorded or not. The check before a game leaves them out, except a recording's last
+pass, which looks at them for that recording's own order.
+
 This module decides what to check and words the outcome. The run itself, which holds the
 tester and takes connections, is channel_tester.run_game_check(); its job is the scheduler's
 gamecheck_<id>.
@@ -26,7 +31,8 @@ from .json_numbers import is_whole
 #: A pass this recent says the same thing a new check would, so it is counted, not repeated.
 RECENT_PASS = timedelta(hours=2)
 #: When a first pass found too few working channels, how long before the start the check runs
-#: once more: an event channel can be dark hours before its event and come up near it.
+#: once more. It runs for any recording whose game a PPV, event or team channel carries, since the
+#: first pass leaves those out.
 LAST_PASS_LEAD = timedelta(minutes=20)
 #: A pass that fires this close to LAST_PASS_LEAD or later is the last one.
 _LAST_PASS_SLACK = timedelta(minutes=5)
@@ -98,6 +104,11 @@ class Candidate:
     #: Whether its own row may be checked: False while its account is blocked or switched off
     #: and another account checks it instead.
     own: bool = True
+    #: A PPV, event or team channel (event_channels.is_event_category()).
+    event: bool = False
+    #: One of those before its game has started: its check cannot count, a failure says nothing, and
+    #: a pass is read for one recording's order alone (DESIGN-sports-data.md 20.3).
+    early: bool = False
 
     @property
     def row(self) -> Copy:
@@ -143,6 +154,8 @@ class Pass:
     turns: List[Turn] = field(default_factory=list)
     stop: str = STOP_END
     quality: object = None
+    #: Whether it ran just before the start (is_last_pass()).
+    last: bool = False
 
     def passed_over(self, t: Turn) -> bool:
         return self.quality is not None and self.quality.passes(t.candidate.channel_id)
@@ -576,7 +589,12 @@ def plan_for(event, cfg: dict, rules=None) -> Plan:
 
 def is_last_pass(start: datetime, now: datetime) -> bool:
     """True when a pass firing at `now` for a recording starting at `start` gets no second."""
-    return start - now <= LAST_PASS_LEAD + _LAST_PASS_SLACK
+    return now >= last_pass_from(start)
+
+
+def last_pass_from(start: datetime) -> datetime:
+    """The earliest a last pass for a recording starting at `start` can run."""
+    return start - LAST_PASS_LEAD - _LAST_PASS_SLACK
 
 
 def candidates(rec, first_id: Optional[int], cfg: dict, now: datetime) -> List[Candidate]:
@@ -697,8 +715,7 @@ def skip_checked(cands, skip, now: datetime) -> tuple:
     """(the CandidateList of `cands` left once every channel `skip` leaves out is taken out
     (app/check_skip.py), how many were taken out). The order and the judge are kept."""
     gone = check_skip.skipped_ids([c.channel_id for c in cands], skip, now)
-    out = CandidateList(c for c in cands if c.channel_id not in gone)
-    out.judge = getattr(cands, 'judge', None)
+    out = only(cands, lambda c: c.channel_id not in gone)
     return out, len(cands) - len(out)
 
 
@@ -780,6 +797,13 @@ def quality_counts_words(choice, league_name: str) -> str:
         return (f'{whose} recording quality is {choice.label}, so only a channel in the best format the '
                 f'check has measured so far counts.')
     raise ValueError(f'a recording quality quality_counts_words() does not name: {choice.quality!r}')
+
+
+def only(cands, keep) -> 'CandidateList':
+    """The CandidateList of `cands` that `keep(candidate)` keeps, with their order and judge."""
+    out = CandidateList(c for c in cands if keep(c))
+    out.judge = getattr(cands, 'judge', None)
+    return out
 
 
 class CandidateList(list):
@@ -949,19 +973,24 @@ def _screen(channels, at: datetime, now: datetime, cfg: dict, found, alone: Opti
     seen_on = {r.id: r for rows in others.values() for r in rows}
     seen_on.update((c.id, c) for c in channels)
     out = []
+    before = event_channels.before_game(found.event, now)
     for c in channels:
         t = latest.get(c.id)
+        of_event = event_channels.is_event_category(c.category_name)
         # A pass counts on the account it was seen on, when that one can be used, and for a
-        # channel checked on its own account only (`alone`) when it was seen there.
+        # channel checked on its own account only (`alone`) when it was seen there. One outside its
+        # game (ChannelTest.not_counted) is no answer to count.
         where = seen_on.get(t.channel_id) if t is not None else None
         recent = (where is not None and where.account_id not in why_account
                   and (c.id != alone or where.id == c.id) and t.status == TEST_STATUS_COMPLETED and not no_picture(t)
+                  and t.not_counted is None
                   and (t.test_ended_at or t.test_started_at) >= now - RECENT_PASS)
         copies = tuple(copy_of(r) for r in others.get(c.id, ()) if r.account_id not in why_account)
         cand = Candidate(c.id, c.name, c.account_id, names.get(c.account_id) or f'account {c.account_id}', recent,
                          stream_key=streams.get(c.id, own_key(c.id)), tried_last=tried_last(c) or c.id in like,
                          language=c.id in other, copies=copies, own=c.account_id not in why_account,
-                         recent_on=copy_of(where) if recent and where.id != c.id else None)
+                         recent_on=copy_of(where) if recent and where.id != c.id else None,
+                         event=of_event, early=of_event and before)
         if not c.test_enabled:
             why = 'Health checks are off for this channel.'
         elif c.account_id in why_account and not copies:
@@ -1043,9 +1072,10 @@ def _fmt(key) -> str:
     return format_label(key) if key else 'another format'
 
 
-def _stop_words(p: Pass, plan: Plan, resumes: bool = False) -> str:
+def _stop_words(p: Pass, plan: Plan, resumes: bool = False, on: bool = False) -> str:
     """Why the pass ended short, or '' when it found what it looked for. Every stop is named.
-    `resumes`: a later pass picks up where this one stopped (a game's automatic health check)."""
+    `resumes`: a later pass picks up where this one stopped (a game's automatic health check).
+    `on`: the pass ran while the game was on."""
     if p.stop in (STOP_ENOUGH, STOP_COUNT):
         return ''
     if p.stop == STOP_MAX_CHECKS:
@@ -1056,10 +1086,16 @@ def _stop_words(p: Pass, plan: Plan, resumes: bool = False) -> str:
     if p.stop == STOP_TIME:
         if resumes:
             return 'It stopped as the game was about to start.'
+        if on:
+            minutes = int(event_channels.CHECK_UNTIL.total_seconds() // 60)
+            return f'It stopped {minutes} minutes into the game, when this check ends.'
         return 'It stopped to leave the connection free before the recording starts.'
     if p.stop == STOP_STOPPED:
         return "It stopped when Stop was pressed on the game's health check page."
     if p.stop == STOP_YIELD:
+        if on:
+            return ('It stopped to leave the tester free for a recording\'s check or a scheduled health check due to '
+                    'start soon.')
         if resumes:
             return ('It stopped to leave the tester free for another check that wanted it, or because its '
                     'setting changed. Its next pass checks the rest.')
@@ -1075,10 +1111,12 @@ def _stop_words(p: Pass, plan: Plan, resumes: bool = False) -> str:
 
 
 def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
-            tail: str = '', when: str = 'before the recording', setup: str = '', resumes: bool = False) -> str:
+            tail: str = '', when: str = 'before the recording', setup: str = '', resumes: bool = False,
+            on: bool = False) -> str:
     """The event detail for a pass: each channel's turn, what it means for the recording, why it
     ended, and when it checks again. `when` says which check it was ("before the recording",
-    "when asked", "before it starts"); `setup` is the choices it ran on (Plan.setup_words())."""
+    "when asked", "before it starts"); `setup` is the choices it ran on (Plan.setup_words()); `on`
+    is _stop_words()'."""
     if p.turns:
         parts = [f'Checked the channels carrying {game} {when}: '
                  + '; '.join(_turn_words(t, p) for t in p.turns) + '.']
@@ -1096,9 +1134,9 @@ def summary(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
     elif p.stop == STOP_END:
         parts = [skip_words(p)] + ([setup] if setup else [])
     else:
-        parts = [f'No channel carrying {game} was checked {when}.', _stop_words(p, plan, resumes)] + (
+        parts = [f'No channel carrying {game} was checked {when}.', _stop_words(p, plan, resumes, on)] + (
             [setup] if setup else [])
-    for extra in (tail, _stop_words(p, plan, resumes) if p.turns else ''):
+    for extra in (tail, _stop_words(p, plan, resumes, on) if p.turns else ''):
         if extra:
             parts.append(extra)
     if next_pass_at:
@@ -1114,28 +1152,47 @@ def skip_words(p: Pass) -> str:
             'or the guide no longer lists the game.')
 
 
+EARLY_FAILED_WORDS = ('A PPV, event or team channel that fails before its game is not held against it, since many '
+                      'come up only as the game starts.')
+
+
+def early_words(cands, at: str) -> str:
+    """What a first pass says of the channels it leaves for the last one, '' when it leaves none."""
+    n = sum(1 for c in cands if c.early)
+    if not n:
+        return ''
+    return (f'{counted(n, "PPV, event or team channel")} carrying it {"is" if n == 1 else "are"} checked {at}, '
+            f'since a check of one hours before its game says little.')
+
+
 def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
                start_id: Optional[int], moves: bool, when: str = 'before the recording',
-               setup: str = '') -> tuple:
+               setup: str = '', later: str = '') -> tuple:
     """(event type, detail) for a pass. PASSED says the recording will start on a channel that
     worked, or on one nothing found wrong while others worked; FAILED that its channel failed with
     nowhere to move it, or that every channel checked failed; SKIPPED that nothing was learned
     about any channel - every turn cut off or refused, or Stop pressed before anything worked.
     `start_id` is the channel the recording would start on, `moves` whether it is a single-channel
     recording a failed start channel moves (move_target()); `setup` is Plan.setup_words(), or ''
-    for the default numbers on the global settings."""
+    for the default numbers on the global settings; `later` is early_words(). A PPV, event or team
+    channel that failed before its game is no failure of anything (Candidate.early): a recording
+    that stays on one is SKIPPED, since nothing was learned of the channel it starts on."""
     from .database import PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED
     start_outcome = p.outcome_of(start_id) if start_id is not None else None
     remedied = moves and start_id is not None and move_target(p, start_id) is not None
-    failed_any = any(t.outcome == OUTCOME_FAILED for t in p.turns)
+    failed_any = any(t.outcome == OUTCOME_FAILED and not t.candidate.early for t in p.turns)
+    start_early = any(t.candidate.early for t in p.turns if t.candidate.channel_id == start_id)
     tail = ''
     start_off = (moves and start_id is not None and start_outcome in (OUTCOME_PASSED, OUTCOME_RECENT)
                  and p.quality is not None and p.quality.passes(start_id))
-    if start_outcome == OUTCOME_FAILED and not remedied:
+    if start_outcome == OUTCOME_FAILED and not remedied and not start_early:
         event_type = PRE_CHECK_FAILED
         tail = ('The recording is in a merged channel, which picks the channel it starts on by '
                 'health score when it starts.' if not moves else
                 'No other channel carrying the game worked, so the recording stays on it.')
+    elif start_outcome == OUTCOME_FAILED and not remedied:
+        event_type = PRE_CHECK_SKIPPED
+        tail = 'The recording stays on its own channel.' if moves else ''
     elif start_off and not remedied:
         event_type = PRE_CHECK_PASSED
         tail = (f'No channel in {p.quality.format_words()} worked, so the recording stays on its own '
@@ -1146,7 +1203,9 @@ def pass_event(p: Pass, game: str, plan: Plan, next_pass_at: Optional[str],
         event_type = PRE_CHECK_FAILED
     else:
         event_type = PRE_CHECK_SKIPPED
-    return event_type, summary(p, game, plan, next_pass_at, tail, when, setup=setup)
+    if any(t.outcome == OUTCOME_FAILED and t.candidate.early for t in p.turns):
+        tail = f'{tail} {EARLY_FAILED_WORDS}'.strip()
+    return event_type, summary(p, game, plan, next_pass_at, f'{tail} {later}'.strip(), when, setup=setup)
 
 
 def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: Pass = None) -> bool:
@@ -1169,8 +1228,15 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
         return False
     new_url = normalize_url(ch.stream_url, ch.account, cfg)
     old_label = f'"{old.name}" ({old.account.name if old.account else f"account {old.account_id}"})'
-    off = p is not None and p.outcome_of(own_id) != OUTCOME_FAILED and p.quality is not None
-    if off:
+    outcome = p.outcome_of(own_id) if p is not None else OUTCOME_FAILED
+    early = p is not None and outcome not in (OUTCOME_PASSED, OUTCOME_RECENT) and any(
+        t.candidate.early for t in p.turns if t.candidate.channel_id == own_id)
+    off = not early and outcome != OUTCOME_FAILED and p.quality is not None
+    if early:
+        said = 'failed it' if outcome == OUTCOME_FAILED else 'could not be checked'
+        detail = (f'Moved from {old_label} to {_label(row)} before the recording started: {_label(row)}, '
+                  f'which carries the same game, passed the check just before it, and {old_label} {said}.')
+    elif off:
         got = p.quality.measured_of.get(target.candidate.channel_id)
         where = (f'worked in {p.quality.format_words()}' if got == p.quality.key
                  else 'worked, in a format its check did not measure')
@@ -1201,7 +1267,7 @@ def move_recording(recording_id: int, own_id: int, target: Turn, cfg: dict, p: P
                             extra={'from_channel_id': own_id, 'from_account_id': old.account_id,
                                    'to_channel_id': ch.id, 'to_account_id': ch.account_id,
                                    'test_id': target.test_id,
-                                   'reason': 'quality' if off else 'failed',
+                                   'reason': 'quality' if off else 'passed_before_start' if early else 'failed',
                                    'quality': p.quality.extra() if off else None})
         db.session.commit()
         return True
@@ -1237,9 +1303,20 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
 
     A channel a person set to be tried last is taken only when its own channel failed and no other
     worked, in any format (dev/changelog/2388). One in another language than the wanted one is taken
-    only when its own channel failed, after the ones that are not."""
+    only when its own channel failed, after the ones that are not.
+
+    A PPV, event or team channel before its game (Candidate.early) is moved off only for another one
+    that passed: the pass puts that one first, and its own failure moves nothing
+    (DESIGN-sports-data.md 20.3). That is for a pass just before the start (Pass.last), the one a
+    recording trusts such a check from, and also when its own channel could not be checked then."""
     _hear_again(p)
     outcome = p.outcome_of(own_id)
+    if outcome not in (None, OUTCOME_PASSED, OUTCOME_RECENT) and any(
+            t.candidate.early for t in p.turns if t.candidate.channel_id == own_id):
+        if not p.last:
+            return None
+        return next((t for t in p.working() if t.candidate.early and t.candidate.channel_id != own_id
+                     and not _last_resort(t) and not t.candidate.language), None)
     off = outcome in (OUTCOME_PASSED, OUTCOME_RECENT) and p.quality is not None and p.quality.passes(own_id)
     if outcome != OUTCOME_FAILED and not off:
         return None
@@ -1271,6 +1348,8 @@ def move_target(p: Pass, own_id: int) -> Optional[Turn]:
 #                 as cut off while its words are being written
 #   ran           False for a check that could not run at all (no turns)
 #   error         the error a pass ended on, when it did not end on its own terms
+#   on_at         when the check of its PPV, event and team channels while it was on was done with,
+#                 whether or not it had any (on_events() asks once a game)
 #   started_at / ended_at, plan (how far it goes, in words), total (the most it would check),
 #   stop (STOP_*), turns ([{channel_id, account_id, outcome, test_id, covered}], in the order
 #   they were taken)
@@ -1349,10 +1428,17 @@ def note_pass_end(event_id: int, p: Pass, error: Optional[str] = None):
     _write_record(event_id, change)
 
 
-def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manual: bool, p: Pass = None):
+def note_on_done(event_id: int):
+    """The game has no more to check while it is on: nothing it could check was found."""
+    _write_record(event_id, lambda record: record.update({'on_at': iso_or_none(datetime.utcnow())}))
+
+
+def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manual: bool, p: Pass = None,
+                    on: bool = False):
     """Keep the last check of a game's channels on its SportsEvent: when it ended and what it
     found, for the game's channel list and its check page, and for the automatic check, which
-    checks a game once. `p` is the pass, whose turns and stop are kept with it.
+    checks a game once. `p` is the pass, whose turns and stop are kept with it. `on` says it was the
+    check while the game was on, now done with.
 
     With no `p` the check could not run, and `words` say why: it has no turns of its own. The one
     exception is a pass that ended on an error the walk already kept (note_pass_end()) and that
@@ -1362,6 +1448,8 @@ def note_event_pass(event_id: int, words: str, recording_id: Optional[int], manu
                        and record.get('summary_of') != record.get('started_at'))
         record.update({'summary': words, 'recording_id': recording_id, 'manual': bool(manual),
                        'auto': False, 'running': False})
+        if on:
+            record['on_at'] = iso_or_none(datetime.utcnow())
         if p is not None:
             record.update({'stop': p.stop, 'turns': [turn_record(t) for t in p.turns], 'ran': True})
             record['ended_at'] = record.get('ended_at') or iso_or_none(datetime.utcnow())
@@ -1819,6 +1907,58 @@ def due_events(cfg: dict, now: datetime) -> list:
     return sorted(out, key=game_start)
 
 
+def on_candidates(event, cfg: dict, now: datetime, judged: bool = False) -> CandidateList:
+    """The channels the check while `event` is on takes: the PPV, event and team channels among the
+    game's, in its order (event_candidates()), less one a recording is on now."""
+    from . import db
+    from .database import REC_STATUS_IN_PROGRESS, Recording
+    recording = {cid for (cid,) in db.session.query(Recording.channel_id).filter(
+        Recording.status == REC_STATUS_IN_PROGRESS, Recording.channel_id.isnot(None))}
+    return only(event_candidates(event, cfg, now, exclude_ids=frozenset(recording), judged=judged), lambda c: c.event)
+
+
+def _on_done(event) -> bool:
+    """Whether the check while the game is on is done with, for the start it has now."""
+    at = _parse_iso(_check_record(event).get('on_at'))
+    return at is not None and at >= event.start_at
+
+
+def on_events(cfg: dict, now: datetime) -> list:
+    """The games whose PPV, event and team channels are to be checked now, soonest started first
+    (DESIGN-sports-data.md 20.3): started between event_channels.CHECK_AFTER_START and CHECK_UNTIL
+    ago, recorded or not, among the ones the check before a game takes (planned_checks()), once
+    each. By the start a check is counted by (event_channels.outside_game()). Empty when games are
+    not taken from these channels. A fixed handful of queries."""
+    from .database import SportsEvent
+    if not settings(cfg)['enabled'] or not event_channels.used_for_sports(cfg):
+        return []
+    events = SportsEvent.query.filter(
+        SportsEvent.start_at > now - event_channels.CHECK_UNTIL,
+        SportsEvent.start_at <= now - event_channels.CHECK_AFTER_START).all()
+    out = [e for e, _recorded in planned_checks([e for e in events if not _on_done(e)], cfg)]
+    return sorted(out, key=lambda e: e.start_at)
+
+
+def on_checks_ahead(events, cfg: dict, now: datetime) -> dict:
+    """{event id: when its PPV, event and team channels are checked} for those of `events` whose
+    check while they are on is still to come, for a page: planned, not done with, and carried by such
+    a channel. A fixed handful of queries."""
+    from . import db
+    from .database import Channel, SportsMatch
+    from .db_utils import chunked
+    events = [e for e in events if e.start_at is not None and now < e.start_at + event_channels.CHECK_UNTIL
+              and not _on_done(e)]
+    if not events or not event_channels.used_for_sports(cfg):
+        return {}
+    planned, carried = [e for e, _recorded in planned_checks(events, cfg)], set()
+    for chunk in chunked(sorted(e.id for e in planned), 500):
+        carried.update(i for (i,) in db.session.query(SportsMatch.event_id).join(
+            Channel, Channel.provider_channel_id == SportsMatch.provider_channel_id).filter(
+            SportsMatch.event_id.in_(chunk), SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None),
+            db.func.is_event_category(Channel.category_name)).distinct())
+    return {e.id: e.start_at + event_channels.CHECK_AFTER_START for e in planned if e.id in carried}
+
+
 # ---------------------------------------------------------------------------
 # What the channel list says above the rows (dev/changelog/1806)
 # ---------------------------------------------------------------------------
@@ -1873,8 +2013,11 @@ def plan_words(event, one: str, cfg: dict, tz=None, many: str = None) -> str:
     lead = timedelta(minutes=int(opts['lead_minutes']))
     start = game_start(event)
     at = f', at {format_local(start - lead, "weekday_time", tz=tz)}' if start is not None else ''
+    on = (f' A PPV, event or team channel among them is checked once the {one} is on instead, when a check of it counts'
+          f'{", and just before a recording of it starts" if recorded else ""}.'
+          if event_channels.used_for_sports(cfg) else '')
     return (f'ChannelBin checks these channels on its own {length_words(lead)} before the {one} '
-            f'starts{at}: its league {check_phrase(rule, one, many)}{why}.')
+            f'starts{at}: its league {check_phrase(rule, one, many)}{why}.{on}')
 
 
 def running_pass(event_id: int, recording_ids) -> Optional[dict]:

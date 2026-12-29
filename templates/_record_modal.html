@@ -121,7 +121,7 @@
             <option value="1">Move to another channel with this program</option>
             <option value="0">Wait for a connection on this channel</option>
           </select>
-          <span class="form-hint">Another channel is tried only when its account has a connection free. Channels whose latest health check passed go first, then channels never checked, then ones whose latest check failed.</span>
+          <span class="form-hint">Another channel is tried only when its account has a connection free. Channels whose latest health check passed go first, then channels with no health check that counts yet, then ones whose latest check failed.</span>
           <input type="hidden" name="move_when_full_loaded" id="modal-move-loaded" value="">
         </details>
         {# Which accounts to keep ChannelBin off while this recording can still open a stream

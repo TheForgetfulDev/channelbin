@@ -106,8 +106,8 @@ RECURRING_META = {
                       'Keeps the schedules of the leagues you follow up to date, one call at a '
                       'time. Only here while something is followed.'),
     'game_check_sweep': ('Game Channel Check', '/sports',
-                         "Checks the channels of games nobody records, when the game's league "
-                         'checks them before they start. Only here while something is followed.'),
+                         "Checks the channels of games nobody records before they start, and every game's PPV, "
+                         "event and team channels once it is on, when the game's league checks it. Only here while something is followed."),
     'group_delete_sweep': ('Merged channel Delete Dates', '/channel-groups',
                            'Deletes a merged channel and its health check when its delete date comes, '
                            'once nothing running or scheduled needs it. Only here while a merged channel has one.'),
