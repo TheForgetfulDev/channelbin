@@ -382,12 +382,6 @@ class StartingScoreTests(_Case):
         self.assertEqual([c.name for c in rank_members([shaky, new, good])], ['Good', 'New', 'Shaky'])
         self.assertEqual(effective_score(new), 80)
 
-    def test_the_browser_holds_the_same_number(self):
-        from app.channel_groups import UNSCORED_NEUTRAL
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, 'static/js/create-group-modal.js'), encoding='utf-8') as f:
-            self.assertIn(f'const UNSCORED_NEUTRAL = {UNSCORED_NEUTRAL};', f.read())
-
 
 if __name__ == '__main__':
     unittest.main()

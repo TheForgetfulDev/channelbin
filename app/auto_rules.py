@@ -50,6 +50,7 @@ from .database import (
     add_recording_event,
     detach_recording_references,
 )
+from .channel_groups import RANKED_BY_SCORE
 from .db_utils import chunked, in_ids, retry_on_locked
 from .epg_sources import filling_source_ids, filling_sources, latest_listing_start
 from .fmt_utils import counted, iso_seconds_or_none, plural
@@ -405,6 +406,8 @@ class _Showing:
     start: datetime
     stop: datetime
     score: int
+    # What `score` goes by (channel_groups.ranked_by()).
+    ranked_by: str = RANKED_BY_SCORE
     # A group's showing of one game (game_sources()): the members that may carry it, those of
     # them whose guide shows it, and how many were left out because their own guide shows
     # something else then (sports_match.members_for_game(), dev/changelog/1690). None on every
@@ -1250,7 +1253,7 @@ def _showings(entries, wins) -> list:
     """The search's entries as _Showings: each on its channel, or on the group the search
     collapsed it into, with the channel's effective score. Two queries."""
     from .channel_avoids import tried_last
-    from .channel_groups import effective_score, member_eager_options
+    from .channel_groups import effective_score, member_eager_options, ranked_by
     from .audio_language import other_ids
     from .channel_groups import recording_members
     from .channel_search_rows import label_group_id
@@ -1260,7 +1263,8 @@ def _showings(entries, wins) -> list:
     group_names = {gid: g.name for gid, g in groups.items()}
     group_last = {gid: _group_last(g) for gid, g in groups.items()}
     channel_rows = {c.id: c for c in db.session.query(
-        Channel.id, Channel.name, Channel.health_score, Channel.manual_health_adjustment
+        Channel.id, Channel.name, Channel.account_id, Channel.category_name, Channel.health_score,
+        Channel.manual_health_adjustment
     ).filter(in_ids(Channel.id, {e.channel_id for e in entries}))} if entries else {}
     could = {gid: [c.id for c in recording_members(g.memberships)] for gid, g in groups.items()}
     other = other_ids(set(channel_rows).union(*could.values()))
@@ -1275,7 +1279,7 @@ def _showings(entries, wins) -> list:
             entry_id=e.id, channel_id=e.channel_id, channel_name=ch.name, group_id=gid,
             group_name=group_names.get(gid), title=e.title, sub_title=e.sub_title,
             title_key=title_key(e.title), episode_raw=title_key(e.sub_title),
-            start=e.start, stop=e.stop, score=effective_score(ch),
+            start=e.start, stop=e.stop, score=effective_score(ch), ranked_by=ranked_by(ch),
             last=group_last.get(gid, False) if gid is not None else tried_last(ch),
             language=gid in group_other if gid is not None else ch.id in other))
     return showings
@@ -2188,7 +2192,7 @@ def _event_showing(pick, named):
     return _Showing(entry_id=0, channel_id=named.channel_id, channel_name=named.channel_name,
                     group_id=None, group_name=None, title=pick.game.title, sub_title='',
                     title_key=title_key(pick.game.title), episode_raw='', start=pick.start, stop=pick.stop,
-                    score=named.score, last=named.last, language=named.language, like=named.like,
+                    score=named.score, ranked_by=named.ranked_by, last=named.last, language=named.language, like=named.like,
                     place=place_of(named.last, tier))
 
 
@@ -2450,14 +2454,14 @@ def _stand_off_kept_rows(showings) -> None:
     group's showing is its group's to pick from (recorder._pick_group_start()). One read of
     the answers for all of them."""
     from .channel_avoids import stand_ins, tried_last
-    from .channel_groups import effective_score
+    from .channel_groups import effective_score, ranked_by
     singles = [(s, event_id) for s, event_id in showings if s.group_id is None]
     swaps = stand_ins((event_id, s.channel_id) for s, event_id in singles) if singles else {}
     for s, event_id in singles:
         row = swaps.get((event_id, s.channel_id))
         if row is not None:
             s.channel_id, s.channel_name, s.score = row.id, row.name, effective_score(row)
-            s.stand_in, s.last = True, tried_last(row)
+            s.stand_in, s.last, s.ranked_by = True, tried_last(row), ranked_by(row)
 
 
 def _mark_game_members(showings, event_id, members):
@@ -2579,11 +2583,23 @@ def listing_reason(game, program, same) -> tuple:
     raise ValueError('a picked listing that is neither the widest nor at the start')
 
 
+def _unscored_words(used, level=()) -> str:
+    """Where the number `used` was picked on comes from, when it is not a health score of its own,
+    or when it ties with one that is not. `level` is every showing tied with it, itself included."""
+    from .channel_groups import RANKED_BY_NEUTRAL, RANKED_BY_RECORD, UNSCORED_NEUTRAL
+    if used.ranked_by == RANKED_BY_RECORD:
+        return (' It has no health score of its own yet, so that number comes from how health checks of its '
+                'category went on this provider.')
+    if len(level) > 1 and used.score == UNSCORED_NEUTRAL and any(s.ranked_by == RANKED_BY_NEUTRAL for s in level):
+        return (f' {UNSCORED_NEUTRAL} is what a channel with no health score yet counts as, so a health check would '
+                'tell them apart.')
+    return ''
+
+
 def channel_reason(program, used) -> tuple:
     """(CHANNEL_*, sentence, score, tied) for `used`, the showing of `program` a recording is made
     from. The lead's reason is _programs()' order, inside the place _place_showings() gave it: a
     group, then health, then the first read."""
-    from .channel_groups import UNSCORED_NEUTRAL
     n = len(program.showings)
     if n == 1:
         return CHANNEL_ONLY, 'It is the only channel with that listing.', None, 0
@@ -2627,15 +2643,14 @@ def channel_reason(program, used) -> tuple:
         quality = (f" {counted(k, 'other channel')} measured another format and "
                    f"{'goes' if k == 1 else 'go'} after it.")
     quality += set_back
-    tied = sum(1 for s in level
-               if s.group_id is None and s.score == used.score and s.channel_id not in passed)
+    even = [s for s in level if s.group_id is None and s.score == used.score and s.channel_id not in passed]
+    tied = len(even)
     if tied == 1:
-        return CHANNEL_HEALTH, (f'{among}, this one has the best health score ({used.score}).{quality}'
+        return CHANNEL_HEALTH, (f'{among}, this one has the best health score ({used.score}).'
+                                f'{_unscored_words(used)}{quality}'
                                 ), used.score, 1
-    untested = (f' {UNSCORED_NEUTRAL} is what a channel with no health score yet counts as, so a health check would '
-                'tell them apart.' if used.score == UNSCORED_NEUTRAL else '')
     return CHANNEL_TIE, (f'{among}, {tied} share the best health score ({used.score}) and nothing else tells them '
-                         f'apart, so this is the first of them ChannelBin read.{untested}{quality}'
+                         f'apart, so this is the first of them ChannelBin read.{_unscored_words(used, even)}{quality}'
                          ), used.score, tied
 
 
@@ -2680,7 +2695,7 @@ def name_reason(named: list) -> PickReason:
             last += (f" {counted(silent, 'channel')} sent no picture at the latest health check and "
                      f"{'is' if silent == 1 else 'are'} not used.")
         text = (f'Of the {n} channels whose names mention it, this one is first: {zone}the best health score '
-                f'({best.score}).{last}')
+                f'({best.score}).{_unscored_words(best)}{last}')
     return PickReason(channel_text=text, channel=CHANNEL_NAME, game_channels=n, score=best.score)
 
 

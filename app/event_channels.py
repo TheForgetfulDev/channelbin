@@ -26,17 +26,26 @@ The same category test decides which channels "Use PPV, event and team channels"
 (`sports_data.use_event_channels`, used_for_sports()): off, a game is never taken from one, by
 Record, a rule for a league, a sports channel on the IPTV output, a recording moving off a dead
 channel or a game's health check. sports_match.not_left_off() is where that is applied.
+
+A channel of one of these categories with no score of its own ranks by its category's record
+(record_of(), dev/changelog/2447): how many of the category's counted checks passed on that
+provider, every account of it together. Worked out from the checks on record, never stored, and
+read in one place, channel_groups.effective_score(), with record_ranks() for the same answer in
+SQL.
 """
 from __future__ import annotations
 
 import logging
 import re
-from datetime import timedelta
+import time
+import weakref
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Iterable, Optional, Tuple
 
 from . import db
-from .database import (Channel, ChannelTest, SportsEvent, SportsMatch,
+from .database import (Account, Channel, ChannelHealthExclusion, ChannelTest, SCOPE_STREAM, SCOPE_UNCONFIRMED, SportsEvent, SportsMatch,
                        TEST_NOT_COUNTED_OUTSIDE_GAME, TEST_STATUS_COMPLETED,
                        TEST_STATUS_FAILED)
 from .db_utils import chunked, retry_on_locked
@@ -66,6 +75,112 @@ def is_event_category(category: Optional[str]) -> bool:
     """Also a SQL function of this name on every connection (db_utils), so a query and Python
     can never answer it two ways."""
     return bool(category) and EVENT_CATEGORY.search(category) is not None
+
+
+#: How far back a category's record reads, so a category a provider fixes or lets die moves
+#: within a month.
+RECORD_DAYS = 30
+#: How many counted checks a category needs on a provider before its record ranks anything.
+RECORD_MIN_CHECKS = 8
+#: The best a record can rank a channel: under one with a score of its own in the 90s.
+RECORD_CAP = 90
+#: How long a read of the records is used again. One page or pick ranks hundreds of channels.
+RECORD_KEEP_SECONDS = 60
+
+
+@dataclass(frozen=True)
+class CategoryRecord:
+    """How a category's counted checks went on one provider in the last RECORD_DAYS."""
+    passed: int
+    checks: int
+
+    @property
+    def rank(self) -> int:
+        """The share that passed, 0 to RECORD_CAP."""
+        return min(RECORD_CAP, int(round(100 * self.passed / self.checks)))
+
+
+#: {engine: (when read, {(account id, category name): CategoryRecord})}. By engine, so two apps
+#: in one process never read each other's.
+_records_kept = weakref.WeakKeyDictionary()
+
+
+def forget_records() -> None:
+    """Read the records again at the next ask."""
+    _records_kept.clear()
+
+
+def _read_records() -> dict:
+    """{(account id, category name): CategoryRecord} for every category with enough checks, each
+    account of a provider carrying the provider's. An account with no provider is its own.
+
+    A check about the account (SCOPE_ACCOUNT: a refused login, a refused connection) says nothing
+    about the category and is not read. One that could be either's (SCOPE_UNCONFIRMED: an HTTP
+    error, a timeout, no data) is: it is how a dead category usually fails. All 59 checks of
+    prod's `US | NFL Teams` are one (dev/changelog/2447). Two queries."""
+    from .health_recompute import SOURCE_TEST
+    since = datetime.utcnow() - timedelta(days=RECORD_DAYS)
+    # By the check alone: a replaced channel's check is rolled back under its successor's id
+    # (health_recompute.excluded_keys()).
+    rolled_back = db.session.query(ChannelHealthExclusion.id).filter(
+        ChannelHealthExclusion.source_kind == SOURCE_TEST,
+        ChannelHealthExclusion.source_id == ChannelTest.id).exists()
+    with db.session.no_autoflush:
+        provider_of = {aid: ('provider', pid) if pid is not None else ('account', aid)
+                       for aid, pid in db.session.query(Account.id, Account.provider_id)}
+        rows = db.session.query(Channel.account_id, Channel.category_name, ChannelTest.status,
+                                db.func.count(ChannelTest.id)).join(
+            Channel, Channel.id == ChannelTest.channel_id).filter(
+            ChannelTest.test_started_at >= since,
+            ChannelTest.status.in_((TEST_STATUS_COMPLETED, TEST_STATUS_FAILED)),
+            ChannelTest.not_counted.is_(None),
+            db.or_(ChannelTest.scope.is_(None), ChannelTest.scope.in_((SCOPE_STREAM, SCOPE_UNCONFIRMED))),
+            db.func.is_event_category(Channel.category_name), ~rolled_back).group_by(
+            Channel.account_id, Channel.category_name, ChannelTest.status).all()
+    counts = {}
+    for account_id, category, status, n in rows:
+        tally = counts.setdefault((provider_of.get(account_id), category), [0, 0])
+        tally[0] += n if status == TEST_STATUS_COMPLETED else 0
+        tally[1] += n
+    out = {}
+    for (provider, category), (passed, checks) in counts.items():
+        if checks >= RECORD_MIN_CHECKS:
+            for account_id, its in provider_of.items():
+                if its == provider:
+                    out[(account_id, category)] = CategoryRecord(passed, checks)
+    return out
+
+
+def _records() -> dict:
+    """_read_records(), read again once it is RECORD_KEEP_SECONDS old."""
+    engine = db.engine
+    kept = _records_kept.get(engine)
+    now = time.monotonic()
+    if kept is None or now - kept[0] >= RECORD_KEEP_SECONDS:
+        kept = (now, _read_records())
+        _records_kept[engine] = kept
+    return kept[1]
+
+
+def record_of(account_id, category: Optional[str]) -> Optional[CategoryRecord]:
+    """The record a channel of `category` on `account_id` ranks by while it has no score of its
+    own, or None: another kind of category, or too few checks. Asks nothing of the database for
+    another kind of category."""
+    return _records().get((account_id, category)) if is_event_category(category) else None
+
+
+def record_ranks() -> dict:
+    """{"<account id> <category name>": rank} for every category with a record: record_of() for a
+    query that ranks channels in SQL."""
+    return {f'{account_id} {category}': record.rank
+            for (account_id, category), record in _records().items()}
+
+
+def record_words(record: CategoryRecord) -> str:
+    """What a record is, for every page and message that names it."""
+    from .fmt_utils import counted
+    return (f'{record.passed} of the last {counted(record.checks, "health check")} that counted for this '
+            'category on this provider passed')
 
 
 #: config.yaml's key for the switch, and its name on the Sports page.

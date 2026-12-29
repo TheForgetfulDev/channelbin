@@ -38,6 +38,7 @@ from tests.support.iocount import IOCounter, all_engines  # noqa: E402
 from tests.support import seed  # noqa: E402
 from tests.support.search import only_hiding, shown_on_id  # noqa: E402
 from app import db  # noqa: E402
+from app.event_channels import record_ranks  # noqa: E402
 from app.database import EPGEntry, Tag, TagPattern  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
@@ -658,6 +659,9 @@ class ChannelsMatchedTests(_AiringTestCase):
 
         One statement, whichever branch runs - with standing options active and without.
         """
+        # A minute's read of the category records (event_channels._records()), kept across
+        # requests: read before the count, as on all but one request a minute.
+        record_ranks()
         ctx = self.context()
         for label, st in (('with standing options', self.state()), ('with none', self.bare())):
             with self.subTest(label):
@@ -1369,6 +1373,9 @@ class QueryPlanTests(_AiringTestCase):
         is hidden, so the count does not move with the data. A Group facet adds its memberships
         (dev/changelog/1448). Other's `unlisted` value reads the accounts' last sync bounds once
         per request, one more statement (dev/changelog/1798)."""
+        # A minute's read of the category records (event_channels._records()), kept across
+        # requests: read before the count, as on all but one request a minute.
+        record_ranks()
         folding = default_standing_for(GRAIN_AIRINGS)
         without = len(self._statements(standing=folding, facets=()))
         with_four = len(self._statements(standing=folding,
@@ -1390,6 +1397,9 @@ class QueryPlanTests(_AiringTestCase):
         (dev/changelog/598), which pays its own fixed watermark-check cost that a filtered
         search never does. Isolating the facet-only cost means holding that variable equal on
         both sides, not comparing a cached-path baseline to an uncached one."""
+        # A minute's read of the category records (event_channels._records()), kept across
+        # requests: read before the count, as on all but one request a minute.
+        record_ranks()
         folding = default_standing_for(GRAIN_AIRINGS)
         state = dict(standing=folding, facets=('acct', 'cat', 'health', 'other'))
         cat_filter = (DimensionFilter('cat', ('Sports',), ()),)

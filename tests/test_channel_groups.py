@@ -54,6 +54,7 @@ class FakeChannel:
         self.name = name or f'ch{id}'
         self.epg_channel_id = epg
         self.consecutive_test_failures = streak
+        self.account_id, self.category_name = 1, None
         # The row's copy of "some subscription lists this stream" (dev/changelog/2047).
         self.stream_carried = True
 

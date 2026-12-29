@@ -147,7 +147,7 @@
       let ok;
       if (r.to && !r.held) {
         ok = true;
-        text = `This recording is on "${r.current.name}" (${r.current.account}). Blocking the account moves it to "${r.to.name}" (${r.to.account}, score ${r.to.score}) as soon as you save. Nothing is scored against "${r.current.name}".`;
+        text = `This recording is on "${r.current.name}" (${r.current.account}). Blocking the account moves it to "${r.to.name}" (${r.to.account}, ${r.to.score}) as soon as you save. Nothing is scored against "${r.current.name}".`;
       } else if (r.to && r.held) {
         ok = false;
         text = `This recording is on "${r.current.name}" (${r.current.account}) and no other channel can take over right now: "${r.to.name}" is next, but "${r.to.account}" is at its connection limit. The recording stays on "${r.current.name}" until the block ends or a slot frees, and says so on this page. Block anyway?`;

@@ -338,6 +338,8 @@ def _member_ctx(ch, latest_by_channel, disabled_tooltip, is_best):
         'account_name': ch.account.name,
         'account_color': ch.account.color,
         'score': effective_score(ch) if ch.health_score is not None else None,
+        # What it ranks as, scored or not. Never shown as its score.
+        'rank_score': effective_score(ch),
         'resolution': t.resolution if t else None,
         'fps': round(t.fps) if t and t.fps else None,
         'bitrate_kbps': round(t.bitrate_kbps, 1) if t and t.bitrate_kbps else None,

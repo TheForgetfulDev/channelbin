@@ -24,7 +24,8 @@ log = logging.getLogger(__name__)
 # prod's scores, not the middle of the scale (dev/changelog/2372): a pass scores about 100 and
 # a failure about 10, so 86% of scored ordinary channels sit at 90 or more, and 90% of them
 # passed their first check. Unscored ranks above one that keeps failing now and then, and below
-# one known to work. static/js/create-group-modal.js holds the same number.
+# one known to work. A PPV, event or team channel ranks by its category's record instead once
+# there is one (event_channels.record_of(), dev/changelog/2447).
 UNSCORED_NEUTRAL = 80
 
 # Ranking-only fallback for the consecutive-FAILED-test streak that demotes a member
@@ -75,11 +76,41 @@ def read_row_page_size():
     return value if value in ROW_PAGE_SIZES else DEFAULT_ROW_PAGE_SIZE
 
 
+#: What effective_score() goes by for a channel (ranked_by()).
+RANKED_BY_SCORE = 'score'          # its own lifetime health score
+RANKED_BY_RECORD = 'record'        # none of its own: its category's record on its provider
+RANKED_BY_NEUTRAL = 'neutral'      # none of its own and no record: UNSCORED_NEUTRAL
+
+
+def _unscored_record(channel):
+    from .event_channels import record_of
+    return record_of(channel.account_id, channel.category_name)
+
+
+def ranked_by(channel) -> str:
+    """Which RANKED_BY_* number effective_score() starts from, for words that name it."""
+    if channel.health_score is not None:
+        return RANKED_BY_SCORE
+    return RANKED_BY_NEUTRAL if _unscored_record(channel) is None else RANKED_BY_RECORD
+
+
 def effective_score(channel) -> int:
-    """0-100 ranking score: lifetime health score (UNSCORED_NEUTRAL if never observed)
-    plus the manual adjustment, clamped."""
-    base = channel.health_score if channel.health_score is not None else UNSCORED_NEUTRAL
+    """0-100 ranking score: lifetime health score plus the manual adjustment, clamped. A channel
+    never observed starts from its category's record where that ranks it (a PPV, event or team
+    category, event_channels.record_of()), else from UNSCORED_NEUTRAL. A row read by columns
+    needs account_id and category_name beside the two score columns."""
+    base = channel.health_score
+    if base is None:
+        record = _unscored_record(channel)
+        base = UNSCORED_NEUTRAL if record is None else record.rank
     return int(round(max(0, min(100, base + (channel.manual_health_adjustment or 0)))))
+
+
+def score_words(channel) -> str:
+    """effective_score() as a message names it, never calling it a score of its own when the
+    channel has none."""
+    number = effective_score(channel)
+    return f'score {number}' if channel.health_score is not None else f'no health score yet, ranks as {number}'
 
 
 def is_streaking(channel, streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD) -> bool:

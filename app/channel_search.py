@@ -62,6 +62,7 @@ recorded in dev/changelog/395 - do not re-derive them:
   FTS table raises "database disk image is malformed" once any matching row's channel has
   been deleted; wildcards therefore run against the base tables (`search_index.glob_to_like`)
 """
+import json
 import logging
 import sqlite3
 import threading
@@ -3178,6 +3179,23 @@ def _later_showings(row_preds=()):
             .having(func.min(ranked.c.rn) > 1))
 
 
+def _unscored_rank():
+    """What a channel with no health score ranks as, in SQL: channel_groups.effective_score()'s
+    answer, its category's record or UNSCORED_NEUTRAL. The records go in as one JSON value."""
+    from .event_channels import record_ranks
+    ranks = record_ranks()
+    if not ranks:
+        return UNSCORED_NEUTRAL
+    each = func.json_each(json.dumps(ranks)).table_valued('key', 'value')
+    key = db.cast(Channel.account_id, db.String) + ' ' + Channel.category_name
+    # Asked only of a PPV, event or team category: reading the JSON for every unscored row of a
+    # group took this window from 32 to 142 ms on a prod snapshot (dev/changelog/2447).
+    return db.case(
+        (func.is_event_category(Channel.category_name), func.coalesce(
+            select(each.c.value).where(each.c.key == key).correlate(Channel).scalar_subquery(), UNSCORED_NEUTRAL)),
+        else_=UNSCORED_NEUTRAL)
+
+
 def _group_ranked_entries(row_preds=(), extra=(), groups=None):
     """One row per (entry, group it is in), carrying that group's rank `rn`.
 
@@ -3204,7 +3222,7 @@ def _group_ranked_entries(row_preds=(), extra=(), groups=None):
                    order_by=[
                        db.case((ChannelGroupMember.recording_enabled.is_(True), 0), else_=1),
                        func.min(100, func.max(
-                           0, func.coalesce(Channel.health_score, UNSCORED_NEUTRAL)
+                           0, func.coalesce(Channel.health_score, _unscored_rank())
                            + func.coalesce(Channel.manual_health_adjustment, 0))).desc(),
                        Channel.id.asc(),
                    ]).label('rn'))
@@ -3225,7 +3243,7 @@ def _group_collapse_losers(row_preds=(), groups=None):
     Members of a group carry near-identical EPG, so without this one program
     becomes one row per member. The surviving row is the one on the group's best member, by
     the SAME rule record resolution and failover use (`channel_groups.effective_score`:
-    a never-tested channel ranks as 50 and the sum is clamped to 0-100) - deliberately NOT
+    a never-tested channel ranks as `_unscored_rank()` says and the sum is clamped to 0-100) - deliberately NOT
     `effective_health()`, which is unclamped and treats never-tested as NULL. A collapse that
     kept a different member than the recorder would pick is a row that records the wrong feed.
 

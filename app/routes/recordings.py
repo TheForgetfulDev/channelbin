@@ -28,7 +28,7 @@ from ..database import (
     FAILURE_ALL_SEGMENTS_PLACEHOLDER,
     CANCEL_DURING_ANALYSIS, CANCEL_DURING_CONVERSION,
 )
-from ..channel_groups import (recording_formats, format_label, effective_score,
+from ..channel_groups import (recording_formats, score_words, format_label, effective_score,
                               DEFAULT_FAILING_STREAK_THRESHOLD)
 from ..health_score import dismiss_recording_failing_alerts
 from ..metadata_sidecar import globally_enabled
@@ -3207,7 +3207,7 @@ def recording_block_preview(recording_id):
     return jsonify({
         'success': True, 'affects': True,
         'current': {'name': rec.channel.name, 'account': rec.channel.account.name},
-        'to': ({'name': to.name, 'account': to.account.name, 'score': effective_score(to)}
+        'to': ({'name': to.name, 'account': to.account.name, 'score': score_words(to)}
                if to is not None else None),
         'held': preview['held'],
     })

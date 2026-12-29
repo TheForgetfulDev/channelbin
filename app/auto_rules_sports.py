@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_
 
 from . import db, sports_words
+from .channel_groups import RANKED_BY_SCORE
 from .database import (
     SPORTS_AIRING_FIRST, SPORTS_AIRING_REPLAY, SPORTS_AIRING_UNKNOWN, SPORTS_MATCH_KIND_CHANNEL_NAME,
     SPORTS_MATCH_KIND_GUIDE, SPORTS_MATCH_STRONG, Channel, ChannelGroup, RecordingSports, SportsEvent, SportsLeague,
@@ -129,6 +130,8 @@ class Named:
     start: datetime | None
     score: int
     reason: str
+    # What `score` goes by (channel_groups.ranked_by()).
+    ranked_by: str = RANKED_BY_SCORE
     # The name that was read, when it is another account's row of this channel's stream and not
     # this row's own (design 6.8, dev/changelog/1579, 2044). '' when the name read is this
     # channel's own.
@@ -290,13 +293,13 @@ class GameIndex:
                 # (dev/changelog/1579). `source_name` is the name that was read, when it differs.
                 if m.strength == SPORTS_MATCH_STRONG:
                     from .channel_avoids import tried_last
-                    from .channel_groups import effective_score
+                    from .channel_groups import effective_score, ranked_by
                     from .program_titles import strip_marks
                     read = m.program_title or ''
                     out.named_by.setdefault(m.event_id, []).append(Named(
                         channel_id=m.channel_id, account_id=m.account_id, channel_name=m.channel_name,
                         category=m.category_name or '', start=m.program_start_time,
-                        score=effective_score(m), reason=m.reason, last=tried_last(m),
+                        score=effective_score(m), ranked_by=ranked_by(m), reason=m.reason, last=tried_last(m),
                         source_name=read if read and read != strip_marks(m.channel_name)[:512] else ''))
                 continue
             if m.kind != SPORTS_MATCH_KIND_GUIDE or m.program_start_time is None:
@@ -347,7 +350,7 @@ class GameIndex:
         if not self.named_by:
             return
         from .channel_avoids import stand_ins, tried_last
-        from .channel_groups import effective_score
+        from .channel_groups import effective_score, ranked_by
         swaps = stand_ins((eid, n.channel_id) for eid, names in self.named_by.items() for n in names)
         for eid, names in self.named_by.items():
             for n in names:
@@ -358,7 +361,7 @@ class GameIndex:
                     n.source_name = n.channel_name
                 n.stands_in_for, n.channel_id, n.account_id = n.channel_id, row.id, row.account_id
                 n.channel_name, n.category, n.score = row.name, row.category_name or '', effective_score(row)
-                n.last = tried_last(row)
+                n.last, n.ranked_by = tried_last(row), ranked_by(row)
 
     def _mark_no_picture(self):
         """Mark the names whose channel sends sound and no picture, and the ones measured in another

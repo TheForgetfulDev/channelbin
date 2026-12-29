@@ -681,7 +681,7 @@ async function openMakeCollection(eventId) {
     })
     + fieldRow({
       full: true, label: `Channels to add (${n})`,
-      meta: `<p class="cg-picked-why">Every channel carrying it live, healthiest first.</p>${cgPickedHtml(o.channels, () => null, false)}`,
+      meta: `<p class="cg-picked-why">Every channel carrying it live, healthiest first. One with no health score yet sits where it would rank.</p>${cgPickedHtml(o.channels, () => null, false)}`,
     })
     + '</fieldset><div id="mc-notice"></div>';
   const $ = (sel) => body.querySelector(sel);

@@ -204,6 +204,14 @@ class _FeedPreview(unittest.TestCase):
         self.assertTrue(ok, self.status(sid))
         return self.status(sid)
 
+    def wait_picture(self, sid):
+        """wait_ready() for ChannelBin's own picture, once its moving clip is on. It starts on a
+        still, and the clip taking over is a round of its own when the still had sent anything
+        first, so how many rounds it took is up to the machine (dev/changelog/2447)."""
+        self.assertTrue(_wait(lambda: self.only_play().screen_still is False), 'the moving clip never took over')
+        self.assertTrue(_wait(lambda: self.status(sid)['state'] == preview.STATE_READY), self.status(sid))
+        return self.status(sid)
+
     def only_play(self):
         live = feed.live_sessions()
         self.assertEqual(len(live), 1, live)
@@ -437,7 +445,8 @@ class SportsPreviewTests(_FeedPreview):
 
     def test_the_waiting_screen_takes_no_seat_and_the_game_is_a_new_round(self):
         sid = self.start(self.feed_id)['session_id']
-        st = self.wait_ready(sid, 1)
+        st = self.wait_picture(sid)
+        screen_round = st['round']
         self.assertEqual(st['now_playing'], feed.SCREEN_NAME)
         play = self.only_play()
         self.assertEqual(play.state, feed.STATE_WAITING)
@@ -450,7 +459,7 @@ class SportsPreviewTests(_FeedPreview):
         make_guide_match(self.event, ch, start, title='g', reason='r')
         db.session.commit()
         feed.recheck_waiting()
-        st = self.wait_ready(sid, 2)
+        st = self.wait_ready(sid, screen_round + 1)
         self.assertTrue(play.live, 'a preview relays the game in redirect mode, in place')
         self.assertEqual(play.channel_id, ch.id)
         self.assertEqual(st['now_playing'], '"Local game"')
@@ -469,7 +478,7 @@ class UpNextPreviewTests(_FeedPreview):
         db.session.commit()
         fid = feed.feed_id_for_up_next(0)
         self.assertIsNone(feed.resolve_play(fid), 'switched off, a player is not offered it')
-        st = self.wait_ready(self.start(fid)['session_id'], 1)
+        st = self.wait_picture(self.start(fid)['session_id'])
         self.assertEqual(st['now_playing'], feed.PICTURE_NAME)
         play = self.only_play()
         self.assertEqual(play.state, feed.STATE_SHOWING)

@@ -25,8 +25,9 @@
    opts:
      srcId        - source group id (the health check's group)
      srcName      - source name, used in the title and the default group name
-     channels     - [{id, name, account_name, account_color, score, resolution, fps, disabled}]
-                    `score` is effective_score or null; `fps` must already be rounded to an
+     channels     - [{id, name, account_name, account_color, score, rank_score, resolution,
+                    fps, disabled}] - `score` is effective_score or null for a channel with none,
+                    `rank_score` is effective_score always, what it ranks as; `fps` must already be rounded to an
                     integer, because that is what format_key() compares on the server
      existingNames- lower-cased names already taken, for the client-side conflict check
      resolutionOptions / fpsOptions - the Manual format mode's dropdown contents
@@ -67,10 +68,9 @@ function openCreateGroupModal(opts) {
     .then((resp) => { planData = resp; planLoading = false; render(); })
     .catch((err) => { planError = err.message || 'failed to load'; planLoading = false; render(); });
 
-  const UNSCORED_NEUTRAL = 80;   // app/channel_groups.py::effective_score
   const fmtKey = (c) => (c.resolution && c.fps ? `${c.resolution}@${c.fps}` : null);
   const fmtLabel = (k) => (k ? k.replace('@', ' @ ') : 'unknown');
-  const score = (c) => (c.score == null ? UNSCORED_NEUTRAL : c.score);
+  const score = (c) => c.rank_score;
 
   // group_reference_key(): highest effective score among candidates with a known format,
   // id ascending as the tie-break, manually-disabled members skipped. Recomputed on every
