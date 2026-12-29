@@ -408,10 +408,11 @@ class Verdict:
     misses: dict = field(default_factory=dict)
 
 
-def judge(bar: Bar, test_enabled: bool, score: int, last, last_pass) -> Verdict:
+def judge(bar: Bar, test_enabled: bool, score: int, last, last_pass, own_score: bool = True) -> Verdict:
     """Judge one matching channel (17.7). `last` is its latest check that measured something,
     whichever check ran it, and `last_pass` its latest that passed (test_lookup.
-    latest_finished_tests_by_channel()); `score` is channel_groups.effective_score(). A reason
+    latest_finished_tests_by_channel()); `score` is channel_groups.effective_score(),
+    and `own_score` False when the channel has no health score for it to be. A reason
     is stored, so it names no time: the page shows when the check was, in the display timezone
     of the day it is read. A channel that cannot be judged waits and is never under the bar:
     one never measured, one whose health checks are switched off (no check will measure it
@@ -426,7 +427,8 @@ def judge(bar: Bar, test_enabled: bool, score: int, last, last_pass) -> Verdict:
     if bar.alive and last.status != TEST_STATUS_COMPLETED:
         misses[PART_ALIVE] = REASON_FAILED_CHECK
     if bar.min_score is not None and score < bar.min_score:
-        misses[PART_SCORE] = f'Score {score}, the bar is {bar.min_score}'
+        misses[PART_SCORE] = (f'Score {score}, the bar is {bar.min_score}' if own_score else
+                              f'No health score yet, so it counts as {score}, the bar is {bar.min_score}')
     unmeasured = False
     if bar.min_height is not None:
         height = picture_height(last_pass.resolution) if last_pass is not None else None
@@ -464,7 +466,8 @@ def judge_group(bar: Bar, serving, last, last_pass, checks_on: bool = True) -> V
         return Verdict(DYNAMIC_IN)
     if serving is None:
         return Verdict(DYNAMIC_WAITING, REASON_GROUP_NOTHING)
-    return judge(bar, bool(serving.test_enabled) and checks_on, effective_score(serving), last, last_pass)
+    return judge(bar, bool(serving.test_enabled) and checks_on, effective_score(serving), last, last_pass,
+                 own_score=serving.health_score is not None)
 
 
 def check_time_words(tz=None, h24=None):
@@ -526,10 +529,11 @@ def verdicts(bar: Bar, listed: dict) -> dict:
     last, last_pass = judging_inputs(list(listed), bar)
     out = {}
     for chunk in _chunks(listed):
-        for ch in db.session.query(Channel.id, Channel.test_enabled, Channel.health_score,
+        for ch in db.session.query(Channel.id, Channel.account_id, Channel.category_name,
+                                   Channel.test_enabled, Channel.health_score,
                                    Channel.manual_health_adjustment).filter(Channel.id.in_(chunk)):
             out[ch.id] = judge(bar, bool(ch.test_enabled), effective_score(ch), last.get(ch.id),
-                               last_pass.get(ch.id))
+                               last_pass.get(ch.id), own_score=ch.health_score is not None)
     for cid in listed:
         # A channel deleted between the search and this read: it waits, and its teardown takes
         # the row.

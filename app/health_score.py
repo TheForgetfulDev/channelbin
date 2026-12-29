@@ -1229,6 +1229,14 @@ def channel_failing_reason(test, channel, cfg) -> Optional[str]:
     if threshold is None:
         return None
     score = effective_score(channel)
+    if score < threshold and channel.health_score is None:
+        # Not a score: what a channel never observed ranks as, which its category's record can
+        # put under the bar (dev/changelog/2447).
+        from .event_channels import record_of, record_words
+        record = record_of(channel.account_id, channel.category_name)
+        if record is not None and record.rank < threshold:
+            return (f'it has no health score of its own yet, and {record_words(record)} '
+                    f'({channel.category_name})')
     if score < threshold:
         band = band_by_key(bands, band_for(score, bands))
         band_label = band.label if band is not None else 'unbanded'

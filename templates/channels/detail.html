@@ -545,7 +545,13 @@ tr.cd-elsewhere, tr.cd-elsewhere > td { background: var(--bg2); }
       No health score yet - {{ checks_left_out }} health check{{ 's' if checks_left_out != 1 else '' }} of this channel ran
       outside its game's time and {{ 'do' if checks_left_out != 1 else 'does' }} not count, whether {{ 'they' if checks_left_out != 1 else 'it' }} passed or
       failed: an event or team channel usually shows its game only while the game is on. A health check during a game, or a
-      recording, gives it a score. Until then it ranks below channels known to work and above ones that often fail.
+      recording, gives it a score.{% if not ranks_by %} Until then it ranks below channels known to work and above ones that often fail.{% endif %}
+    </p>
+    {% endif %}
+    {% if ranks_by %}
+    {#- Its category's record on this provider stands in for a score (app/event_channels.py). -#}
+    <p class="card-note cd-first">
+      {% if latest_test is not none and not checks_left_out and not health_rollback.excluded_count %}No health score of its own yet. {% endif %}{{ ranks_by.words }}, so {% if ranks_by.adjusted %}with your adjustment {% endif %}it ranks as {{ ranks_by.rank }} until it has a score of its own.
     </p>
     {% endif %}
 

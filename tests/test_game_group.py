@@ -3,7 +3,7 @@
 
 GET /api/sports/events/<id>/collection is what Make a channel collection opens on: the channels
 carrying the game (sports_match.carrying_channel_ids(), the count the league page leads with), one
-row per provider stream, healthiest first, a name, the explainer in the sport's word and when the
+row per provider stream, best ranked first, a name, the explainer in the sport's word and when the
 game ends. Making one (POST /api/channel-collections) and adding to one (its /channels) carry the
 game for the collection's history, and making one a delete date. ChannelGroup.delete_at is written
 only by channel_groups.set_delete_at(); channel_groups.delete_due_groups() deletes a group whose date
@@ -83,7 +83,7 @@ class CollectionOfferTests(Case):
     """GET /api/sports/events/<id>/collection: the channels carrying the game, by health, and what
     the dialog starts on."""
 
-    def test_offers_the_carrying_channels_healthiest_first(self):
+    def test_offers_the_carrying_channels_best_ranked_first(self):
         lg = self.league()
         ev = self.game(lg)
         low, high, none = self.channel(40), self.channel(90), self.channel(None)
@@ -96,9 +96,9 @@ class CollectionOfferTests(Case):
         r = self.client.get(f'/api/sports/events/{ev.id}/collection')
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         d = r.get_json()
-        self.assertEqual([c['channel_id'] for c in d['channels']], [high.id, low.id, none.id],
-                         'only the carrying channels, the healthiest first and an unscored one last')
-        self.assertEqual([c['health'] for c in d['channels']], [90, 40, None])
+        self.assertEqual([c['channel_id'] for c in d['channels']], [high.id, none.id, low.id],
+                         'only the carrying channels, best ranked first, an unscored one where it ranks')
+        self.assertEqual([c['health'] for c in d['channels']], [90, None, 40])
         self.assertEqual(d['end'], (self.kickoff + timedelta(hours=3.5)).isoformat(),
                          'the delete date starts at the latest end among the carrying listings')
         self.assertTrue(d['name'].startswith('Harborview Gulls at Ironvale Bears - '), d['name'])

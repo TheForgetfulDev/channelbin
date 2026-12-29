@@ -37,7 +37,7 @@ from .database import (
     CANCEL_DURING_CAPTURE,
 )
 from . import audio_language
-from .channel_groups import (effective_score, gives_way, is_last_resort, is_member, is_streaking, pick_best_member,
+from .channel_groups import (effective_score, score_words, gives_way, is_last_resort, is_member, is_streaking, pick_best_member,
                              recording_members,
                              format_eligible_members, format_key, format_label, format_override_words,
                              segment_pin_format_key, DEFAULT_FAILING_STREAK_THRESHOLD)
@@ -1410,7 +1410,7 @@ def start_recording(app, recording_id: int):
                                    'rather than not at all.')
 
                 selected_detail = (f'Merged channel "{rec.group.name}": recording from "{best.name}" '
-                                   f'({best.account.name}, score {effective_score(best)})'
+                                   f'({best.account.name}, {score_words(best)})'
                                    f'{busy_note}')
                 # A start that is waiting re-enters here on every retry. The member it names
                 # is re-decided each time and written to the row, but the event is written
@@ -3365,7 +3365,8 @@ def _why_listed(channels, shown_by, pick, groups, group_passed, like=frozenset()
                     and id(s) in picked and tried_last(ch) == tried_last(nxt) and (ch.id in passed) == (nxt.id in passed)
                     and tiers.get(ch.id) == tiers.get(nxt.id)
                     and round(effective_score(ch)) == round(effective_score(nxt))):
-                words += (f' It has the same health score ({round(effective_score(ch))}) as the channel after it, '
+                same = 'has the same health score' if ch.health_score is not None and nxt.health_score is not None else 'ranks the same'
+                words += (f' It {same} ({round(effective_score(ch))}) as the channel after it, '
                           f'and {both[tiers[ch.id]]}, so the one your guide listed first goes first.')
         if tiers[ch.id] == TIER_LANGUAGE:
             heard = audio_language.canonical(latest[ch.id].audio_language)
@@ -4150,8 +4151,8 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
             override_note += (' - every other channel has already been moved off during '
                               'this recording, so this is the best of them')
         if passed_near is not None:
-            override_note += (f' - "{passed_near.name}" ({passed_near.account.name}, score '
-                              f'{effective_score(passed_near)}) ranks higher but shares '
+            override_note += (f' - "{passed_near.name}" ({passed_near.account.name}, '
+                              f'{score_words(passed_near)}) ranks higher but shares '
                               f'{passed_shares} with the feed that died, so a channel that '
                               f'does not was tried first')
         if skipped_blocked and not block_move and not manual:
@@ -4184,12 +4185,12 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
                 override_note += (f' - "{best.name}" has never been tested, so its format is '
                                   f'unknown until this segment is probed')
             detail = (f'Merged channel "{rec.group.name}": you asked to move from "{old_name}" to '
-                      f'"{best.name}" ({best.account.name}, score {effective_score(best)}). '
+                      f'"{best.name}" ({best.account.name}, {score_words(best)}). '
                       f'Nothing was wrong with "{old_name}"; it is not scored for the move'
                       f'{busy_note}{override_note}')
         elif block_move:
             detail = (f'Merged channel "{rec.group.name}": {reason} - moving from "{old_name}" to '
-                      f'"{best.name}" ({best.account.name}, score {effective_score(best)}). '
+                      f'"{best.name}" ({best.account.name}, {score_words(best)}). '
                       f'Nothing was wrong with "{old_name}"; it is not scored for the move'
                       f'{busy_note}{override_note}')
         elif demote:
@@ -4197,14 +4198,14 @@ def _fail_over(app, recording_id: int, reason: str, *, demote: bool, score_depar
             # path: the feed is still delivering, it is just costing too much to keep.
             detail = (f'Merged channel "{rec.group.name}": feed "{old_name}" kept stalling '
                       f'({reason}) - moving to "{best.name}" ({best.account.name}, '
-                      f'score {effective_score(best)}). "{old_name}" is demoted for the '
+                      f'{score_words(best)}). "{old_name}" is demoted for the '
                       f'rest of this recording, not dropped - it is still selectable if '
                       f'the alternatives turn out worse'
                       f'{busy_note}{override_note}')
         else:
             detail = (f'Merged channel "{rec.group.name}": feed "{old_name}" died ({reason}) - '
                       f'failing over to "{best.name}" ({best.account.name}, '
-                      f'score {effective_score(best)}){busy_note}{override_note}')
+                      f'{score_words(best)}){busy_note}{override_note}')
         log.warning('Recording %d: %s', recording_id, detail)
 
         @retry_on_locked()
@@ -4527,7 +4528,7 @@ def _move_live_to_stream_copy(app, rec, state, reason: str, old_channel, cfg, sc
         return False
     new_account = best.account.name if best.account else f'account {best.account_id}'
     where = (f'recording the same stream through account "{new_account}" ("{best.name}", '
-             f'score {effective_score(best)})')
+             f'{score_words(best)})')
     to_member = group is not None and is_member(group, best)
     if group is not None and not to_member:
         where += ', which is not in the merged channel but is the same provider stream'
@@ -4770,7 +4771,7 @@ def _fail_over_to_game_channel(app, rec, state, reason: str, old_channel, cfg,
             f'Merged channel "{rec.group.name}" has no channel left to move to. ' if rec.group is not None
             else '')
     detail = (f'{head}Feed "{old_name}" died ({reason}) - moving to "{best.name}" '
-              f'({best.account.name}, score {effective_score(best)}), another channel carrying '
+              f'({best.account.name}, {score_words(best)}), another channel carrying '
               f'{found.game}')
     if best.id in other_language:
         detail += (' - its latest health check measured another language than the one chosen in Settings, and no '

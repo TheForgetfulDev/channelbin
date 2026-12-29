@@ -1617,7 +1617,8 @@ def channel_detail(channel_id):
     # How many step-backs are available and what the next one would leave the score at -
     # both promised in the confirm dialogs, so both come from the same replay that will run
     # (app/health_recompute.py). A fixed handful of queries, none of them per row.
-    from ..event_channels import checks_left_out, game_words
+    from ..channel_groups import RANKED_BY_RECORD, effective_score, ranked_by
+    from ..event_channels import checks_left_out, game_words, record_of, record_words
     from ..health_recompute import excluded_keys, rollback_preview, SOURCE_TEST
     health_rollback = rollback_preview(channel, cfg)
     # Test History marks a rolled-back test the way the Activity Timeline does, or a test
@@ -1636,6 +1637,12 @@ def channel_detail(channel_id):
     hide = channel_hiding.hide_state(
         channel, in_group=bool(channel_kind_groups),
         epg_gap=(not channel.hidden and guide_source['keyed'] and total_epg_count == 0))
+
+    # What it ranks by with no score of its own: its category's record, in words, or None.
+    ranks_by = None
+    if ranked_by(channel) == RANKED_BY_RECORD:
+        ranks_by = {'words': record_words(record_of(channel.account_id, channel.category_name)),
+                    'rank': effective_score(channel), 'adjusted': bool(channel.manual_health_adjustment)}
 
     carriers = _carriers_view(channel, cfg)
     tab = request.args.get('tab')
@@ -1700,6 +1707,7 @@ def channel_detail(channel_id):
         health_rollback=health_rollback,
         excluded_test_ids=excluded_test_ids,
         outside_game_words=game_words(test_history),
+        ranks_by=ranks_by,
         checks_left_out=checks_left_out(channel.id) if final_health_score is None else 0,
         pace_realtime_default=bool(cfg.get('ffmpeg', {}).get('pace_realtime', False)),
         recording_observations=recording_observations,

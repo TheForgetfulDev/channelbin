@@ -922,7 +922,7 @@ def event_check_setup(event_id):
 @sports_bp.route('/api/sports/events/<int:event_id>/collection')
 def event_collection_offer(event_id):
     """What Make a channel collection opens on (dev/changelog/1839, 2266, mockup 73): the channels
-    carrying the game, healthiest first, a provider stream once as a collection holds it and the
+    carrying the game, best ranked first (channel_groups.effective_score()), a provider stream once as a collection holds it and the
     league page counts it (dev/changelog/1879); the name the collection starts with; the explainer
     in the sport's word; and when the game ends (the latest end among those listings, read once,
     where a delete date starts). 409 when nothing carries the game. Reads only."""
@@ -943,7 +943,7 @@ def event_collection_offer(event_id):
                                  'in a channel collection.'}), 409
     channels = Channel.query.filter(Channel.id.in_(sorted(ends))).all()
     accounts = {a.id: a for a in Account.query.filter(Account.id.in_({c.account_id for c in channels}))}
-    channels.sort(key=lambda c: (c.health_score is None, -effective_score(c), c.name.lower(), c.id))
+    channels.sort(key=lambda c: (-effective_score(c), c.name.lower(), c.id))
     stream_of = stream_keys(ends)
     rows, seen = [], set()
     for c in channels:
