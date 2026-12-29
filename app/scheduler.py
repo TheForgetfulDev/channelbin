@@ -3452,6 +3452,34 @@ def _epg_check_job(reason: str = None):
         run_check()
 
 
+EVENT_CATEGORIES_JOB_ID = 'event_categories'
+
+
+def queue_event_categories(delay_seconds: int = 90, reason: str = '') -> bool:
+    """Arm the one-shot that counts which categories' guides carry event markers and marks the
+    checks of any category whose answer changed (app/event_categories.py::run). A fixed id, so the
+    imports of one sync become one run, and an armed run is only ever brought forward, as
+    queue_sports_match(). False, and nothing queued, when no scheduler is running."""
+    if not scheduler_is_live():
+        return False
+    run_date = datetime.utcnow() + timedelta(seconds=delay_seconds)
+    job = _scheduler.get_job(EVENT_CATEGORIES_JOB_ID)
+    armed = to_naive_utc(job.next_run_time) if job is not None and job.next_run_time else None
+    if armed is not None and armed <= run_date:
+        return True
+    _add_job(func=_event_categories_job, trigger='date', run_date=run_date, id=EVENT_CATEGORIES_JOB_ID,
+             replace_existing=True, max_instances=2, kwargs={'reason': reason or None})
+    log.info('Event categories check queued for %s%s', run_date, f' ({reason})' if reason else '')
+    return True
+
+
+def _event_categories_job(reason: str = None):
+    """The queued check. `reason` only names why it was queued, for /jobs."""
+    with _app.app_context():
+        from .event_categories import run
+        run()
+
+
 def _sports_match_job(reason: str = None):
     """The queued match. `reason` only names why it was queued, for /jobs."""
     with _app.app_context():

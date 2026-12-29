@@ -1881,6 +1881,9 @@ def _do_sync(account_id: int, stop_event: threading.Event, use_dump: bool = Fals
         if run_needed():
             from .scheduler import queue_sports_match
             queue_sports_match(reason=f'account #{account_id} synced its channels')
+        # Which categories are event channels by their guide is a share of each one's channels.
+        from .scheduler import queue_event_categories
+        queue_event_categories(reason=f'account #{account_id} synced its channels')
 
         # "Removed this sync" = the immediate per-sync diff (channels the previous sync
         # touched that this one didn't) - not _raise_channel_lifecycle_alerts's delayed
@@ -4286,6 +4289,9 @@ def import_source(source: EpgSource, xml_bytes: bytes, epg_days: int,
         # And the scorecard's agreement of the sources is compared again (dev/changelog/1717).
         from .scheduler import queue_epg_check
         queue_epg_check(reason=f'EPG source #{source_id} imported')
+        # And which categories are event channels by their guide (DESIGN-sports-data.md 20.2).
+        from .scheduler import queue_event_categories
+        queue_event_categories(reason=f'EPG source #{source_id} imported')
     return result.synced, result.reason
 
 

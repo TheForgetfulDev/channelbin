@@ -447,6 +447,14 @@ and merged channels you built still use them. A game that is only on these chann
 row. It starts off on a new install, and stays on if you were using ChannelBin before the setting
 existed.
 
+The table under that setting lists the categories these channels are in. ChannelBin goes by a
+category's name, and also counts a category when more than half its channels list things like
+"Next Game" or "No event" in your guide. **Add categories** adds one it missed, and **Remove** takes
+out one that is wrong. Your answer always comes first, it covers every account with a category of
+that name, and the health checks already on record are counted again to match. A category you
+removed is under **Removed**, where **Put back** undoes it: the category's name and guide decide
+again.
+
 **Sports channels in an IPTV player.** With the [IPTV output](#watching-your-channels-in-an-iptv-player)
 on, a followed team or league can have a channel of its own that plays the game from the same
 channel Record or an auto-record rule would record it from, once your guide lists the game (a game

@@ -246,7 +246,8 @@ def _add_sql_functions(dbapi_conn):
     """The app's own SQL functions, which SQLite keeps per connection, so they are added in both
     halves below exactly as a pragma is. A query using one fails on a connection without it."""
     from .event_channels import is_event_category
-    dbapi_conn.create_function('is_event_category', 1, is_event_category, deterministic=True)
+    # Not `deterministic`: a person's answer about a category changes what it says.
+    dbapi_conn.create_function('is_event_category', 1, is_event_category)
 
 
 def register_sqlite_pragmas(engine, cache_size_mb=DEFAULT_CACHE_SIZE_MB,

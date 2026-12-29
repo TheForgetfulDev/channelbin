@@ -108,7 +108,8 @@ class RecordingSideJobTests(unittest.TestCase):
         for job_id, item in self._items().items():
             if job_id in date_ids:
                 self.assertNotEqual(item['type'], 'recurring', job_id)
-                self.assertNotIn('skip_url', item, job_id)
+                # A queued one-shot carries the key as None, which the page reads as no Skip.
+                self.assertIsNone(item.get('skip_url'), job_id)
 
 
 class SystemJobRunNowTests(unittest.TestCase):

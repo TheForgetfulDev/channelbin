@@ -42,7 +42,8 @@
       with this channel? on a play, newest first, with why and how far, and the channels that dialog set to be tried last
       or hid. Undo takes one back.</li>
       <li><strong>Settings</strong>: which time an event goes by, which channels are checked before it, and
-      the quality it is recorded and played at, for every league that does not choose its own.</li>
+      the quality it is recorded and played at, for every league that does not choose its own. It also lists
+      the categories that count as PPV, event or team channels, where you can add or remove one.</li>
     </ul>
     <p>Once you follow a league or team, an <a href="{{ url_for('auto_rules.rules_page') }}">auto-record
     rule</a> can use it to record that league's or team's events automatically. You can also include
@@ -251,11 +252,18 @@
     <div class="band"><span class="band-name">Channels a game is taken from</span></div>
     <div class="card-settings">
       <div class="frow" data-tier="basic"><div class="fl"><div class="fl-label"><span class="fl-name">Use PPV, event and team channels</span></div>
-        <div class="fl-desc">These are the channels a provider sets up for one event or one team, ESPN+ and League Pass among them. They get less testing than other channels because they usually don't work until the game starts, but the picture is often good. When this is off, Record, auto-record rules for a league, the sports channels on your IPTV output, a recording that has to move to another channel, and health checks of a game all skip them. Recordings already scheduled, channels you pick yourself, and merged channels you built still use them.</div></div>
+        <div class="fl-desc">These are the channels a provider sets up for one event or one team, ESPN+ and League Pass among them. They get less testing than other channels because they usually don't work until the game starts, but the picture is often good. When this is off, Record, auto-record rules for a league, the sports channels on your IPTV output, a recording that has to move to another channel, and health checks of a game all skip them. Which categories they are in is listed below. Recordings already scheduled, channels you pick yourself, and merged channels you built still use them.</div></div>
         <div class="fr-side"><div class="fr-ctl"><label class="switch"><input type="checkbox" data-act="event-channels" aria-label="Use PPV, event and team channels"{{ ' checked' if event_channels_on else '' }}><span class="knob"></span></label></div></div></div>
     </div>
   </div>
   <div class="card-foot"><span>Schedule data from TheSportsDB</span><a class="card-foot-link" href="https://www.thesportsdb.com/" target="_blank" rel="noopener">TheSportsDB {{ icon('forward') }}</a></div>
+</section>
+{#- What the switch above is about (app/event_categories.py). sports.js draws the table from
+    /api/sports/event-categories when this tab is shown, so the other tabs never pay for it. -#}
+<section class="card" id="sp-event-cats">
+  <div class="card-head"><h2>{{ icon_tile('category', 'violet') }}PPV, event and team categories</h2><button type="button" class="btn btn-sm" data-act="event-cats-add">{{ icon('add') }} Add categories</button></div>
+  <p class="card-note side-note">The channels in these categories are the ones Use PPV, event and team channels is about. When your guide lists a game on one, only health checks made while a game is on count, so a check made hours before doesn't lower its score. ChannelBin finds them by the category's name, or by a guide full of "Next Game" and "No event" listings. Remove one that is wrong, or add one it missed.</p>
+  <div class="sp-event-table"><p class="card-note">Loading&hellip;</p></div>
 </section>
 </div>
 </div>
@@ -293,5 +301,6 @@ const GUIDE_CONFIG = {
 <script src="{{ url_for('static', filename='js/avoid-channel.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/filter-bar.js') }}"></script>
+<script src="{{ url_for('static', filename='js/plain-table.js') }}"></script>
 <script src="{{ url_for('static', filename='js/sports.js') }}"></script>
 {% endblock %}

@@ -121,6 +121,11 @@ RECURRING_META = {
     'epg_check': ('EPG Source Check', '/accounts',
                   'Compares the EPG sources each account reads, channel by channel, for '
                   'their scorecard.'),
+    # The one-shot a guide import, a sync, a start or a person's answer queues
+    # (app/scheduler.py::queue_event_categories).
+    'event_categories': ('PPV, event and team categories', '/sports?tab=settings',
+                         'Finds the categories whose guides say they hold event channels, and counts '
+                         'the health checks of a category again when its answer changed.'),
     'account_sync_queue': ('Account Sync Queue', '/readiness',
                            'Syncs the accounts you asked for, one at a time.'),
     # The one-shot a guide import (or a refused run) queues: one evaluation of every
@@ -1045,7 +1050,7 @@ def _build_job_list():
 
         display_name, edit_url, what = RECURRING_META.get(job.id, (job.id, None, None))
         if job.id in ('auto_rules_evaluate', 'account_sync_queue', 'sports_match', 'epg_check',
-                      'output_categories_refresh'):
+                      'output_categories_refresh', 'event_categories'):
             if job.id == 'account_sync_queue':
                 left = len((job.kwargs or {}).get('pending') or [])
                 reason = f'{counted(left, "account")} left to sync, one at a time'

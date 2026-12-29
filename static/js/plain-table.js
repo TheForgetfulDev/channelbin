@@ -30,6 +30,7 @@
      onAct,
      empty,     // HTML for no rows at all; a search that finds none says so itself
      noun,      // what the foot counts ('channel')
+     many,      // its plural when that is not noun + s ('categories')
      per,       // rows drawn before Show more (100)
      tableClass,
      rowCls,    // (row) -> a class for its <tr> ('row-dim' for an inactive one)
@@ -105,8 +106,8 @@ function createPlainTable(o) {
       b.setAttribute('aria-pressed', String(st.on.has(t.k)));
       b.querySelector('.chip-n').textContent = nf(rows.filter(t.count).length + (t.held ? t.held() : 0));
     });
-    $('[data-pt-count]').textContent = list.length === total ? counted(total, noun)
-      : `${nf(list.length)} of ${counted(total, noun)} shown`;
+    $('[data-pt-count]').textContent = list.length === total ? counted(total, noun, o.many)
+      : `${nf(list.length)} of ${counted(total, noun, o.many)} shown`;
     const more = $('[data-pt-more]');
     more.hidden = list.length <= drawn.length;
     more.textContent = `Show ${nf(Math.min(per, list.length - drawn.length))} more`;

@@ -384,6 +384,7 @@ def reset_module_globals():
     import app.account_links as account_links
     import app.event_channels as event_channels
     event_channels.forget_records()
+    event_channels.set_answers({})
     import app.player_app as player_app
     import app.provider_stalls as provider_stalls
     import app.logo_cache as logo_cache

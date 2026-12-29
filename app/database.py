@@ -1109,7 +1109,8 @@ SCOPE_UNCONFIRMED = 'unconfirmed'
 SCOPE_STATUSES = (SCOPE_STREAM, SCOPE_ACCOUNT, SCOPE_UNCONFIRMED)
 
 # ChannelTest.not_counted: why a finished test was kept out of the health score from the start,
-# decided when it finished and stored, never re-derived (dev/changelog/2203). NULL is a test
+# decided when it finished and stored, and decided again only when its category starts or stops
+# being an event one (app/event_categories.py). NULL is a test
 # that counts as any other. OUTSIDE_GAME is a check of an event or team channel, passed or
 # failed, outside the time its listed game is on (app/event_channels.py, dev/changelog/2372;
 # stored as 'before_game' until migration 211). A different thing from a person's rollback, which is
@@ -3858,7 +3859,9 @@ class ChannelTest(db.Model):
     # A TEST_NOT_COUNTED_* reason when the test was kept out of the score, and for
     # OUTSIDE_GAME the game it was outside of (a sports_events id, no foreign key: the game is
     # pruned before the test). Read by health_recompute's ledger and streak, so a replay keeps
-    # it out too (dev/changelog/2203, 2372).
+    # it out too (dev/changelog/2203, 2372). The game stays on a test that counts again because its
+    # category stopped being an event one (event_channels.count_again()), so ask not_counted, never
+    # this, whether a test counts.
     not_counted          = db.Column(db.String(16))
     not_counted_event_id = db.Column(db.Integer)
     quality_score        = db.Column(db.Integer)  # this test's own 0-100 health-score contribution, frozen at computation time
@@ -6008,6 +6011,30 @@ class ChannelAvoid(db.Model):
     note       = db.Column(db.Text)
     source     = db.Column(db.String(8), nullable=False)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class EventCategory(db.Model):
+    """A category whose PPV, event and team answer is not only its name's (app/event_categories.py,
+    its one writer, DESIGN-sports-data.md 20.2). By name, not per account, the way the name test reads
+    one, and kept while no account has the category, since the same name often comes back. Read
+    through event_channels.is_event_category(), never from here."""
+    __tablename__ = 'event_categories'
+    __table_args__ = (db.UniqueConstraint('category_name', name='uq_event_category'),)
+    id            = db.Column(db.Integer, primary_key=True)
+    category_name = db.Column(db.String(255), nullable=False)
+    # What a person said, either way. NULL is nobody has: the name decides, then the guide. Only a
+    # person's own Add, Remove or Put back writes it.
+    answer        = db.Column(db.Boolean)
+    # More than half its channels' guides carried an event marker when last counted. Only ever set for
+    # a category the name test misses.
+    by_guide      = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    # How many times the answer in force has changed, and that count as it was when the checks on
+    # record last followed it. Where the two differ the re-marking is owed, and a restart finds that
+    # here. A count and not the answer itself, so an answer given and taken back is owed too: a check
+    # that finished in between was marked by it.
+    changes         = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    settled_changes = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    created_at    = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
 
 class GameChannelMark(db.Model):
