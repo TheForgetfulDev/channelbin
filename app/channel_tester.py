@@ -61,6 +61,8 @@ _ASK_AGAIN_WAITS = (10.0, 20.0)     # seconds before the second ask, and before 
 _ASK_AGAIN_CONNECT_SECONDS = 20.0   # a starting channel took up to 15s to send its first byte
 _SILENT_ASKS = 2                    # asks in all for a channel that has sent nothing yet
 _CLIP_KEEP_SECONDS = 5.0                # how much of a clip is worth capturing: its picture
+#: The widest 480p picture: 854 rounded up to a multiple of 16, as some encoders do.
+_SD_MAX_WIDTH = 864
 
 
 @dataclass
@@ -3859,9 +3861,6 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
         connect_retries = settings['connect_retries']
         connect_timeout = settings['connect_timeout_seconds']
         retry_delay = settings['connect_retry_delay_seconds']
-        bitrate_fail_720p  = ct_cfg.get('bitrate_fail_720p_kbps', 1000)
-        bitrate_fail_1080p = ct_cfg.get('bitrate_fail_1080p_kbps', 2000)
-        bitrate_fail_4k    = ct_cfg.get('bitrate_fail_4k_kbps', 3000)
         placeholder_check_enabled = ct_cfg.get('placeholder_source_check', True)
         ffmpeg_path = resolve_ffmpeg_path(cfg['ffmpeg']['path'])
         stall_threshold = 15
@@ -4268,20 +4267,7 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
                 _append_log('ERROR', error_detail)
 
             if connected and bitrate_kbps is not None and resolution:
-                try:
-                    h = int(resolution.split('x')[1])
-                    if h <= 720:
-                        br_threshold = bitrate_fail_720p
-                        tier_label = '≤720p'
-                    elif h <= 1080:
-                        br_threshold = bitrate_fail_1080p
-                        tier_label = '≤1080p'
-                    else:
-                        br_threshold = bitrate_fail_4k
-                        tier_label = '>1080p'
-                except (ValueError, AttributeError, IndexError):
-                    br_threshold = bitrate_fail_720p
-                    tier_label = 'unknown'
+                br_threshold, tier_label = bitrate_limit(resolution, ct_cfg)
                 if bitrate_kbps <= br_threshold:
                     fail_msg = f'Low bitrate: {bitrate_kbps:.0f} kbps for {resolution} ({tier_label} threshold: {br_threshold} kbps)'
                     error_detail = (error_detail + '; ' + fail_msg) if error_detail else fail_msg
@@ -4570,6 +4556,22 @@ def _is_preempted(test: ActiveTest) -> bool:
     test's CANCELLED result."""
     with _lock:
         return test.preempted
+
+
+def bitrate_limit(resolution: str, ct_cfg: dict) -> tuple:
+    """(kbps, the tier's name) a picture of `resolution` ("1280x720") must beat to pass. Standard
+    definition is judged by width as well as height: a 720p film cropped to 1280x464 is not it."""
+    try:
+        width, height = (int(n) for n in resolution.split('x'))
+    except (ValueError, AttributeError):
+        return ct_cfg.get('bitrate_fail_720p_kbps', 1000), 'unknown'
+    if height <= 480 and width <= _SD_MAX_WIDTH:
+        return ct_cfg.get('bitrate_fail_480p_kbps', 300), '≤480p'
+    if height <= 720:
+        return ct_cfg.get('bitrate_fail_720p_kbps', 1000), '≤720p'
+    if height <= 1080:
+        return ct_cfg.get('bitrate_fail_1080p_kbps', 2000), '≤1080p'
+    return ct_cfg.get('bitrate_fail_4k_kbps', 3000), '>1080p'
 
 
 def _may_be_starting(signals: TestSignals) -> bool:

@@ -29,7 +29,7 @@ REED, FERN = ('reeduser', 'reedpass1'), ('fernuser', 'fernpass1')
 
 #: Health check settings short enough for the tiny test loop: three seconds, no retry, no
 #: wait, and a bitrate floor a 320x180 loop at a few hundred kbps clears.
-CHECK_SETTINGS = {'bitrate_fail_720p_kbps': 50, 'test_duration_seconds': 3,
+CHECK_SETTINGS = {'bitrate_fail_480p_kbps': 50, 'bitrate_fail_720p_kbps': 50, 'test_duration_seconds': 3,
                   'connect_retries': 0, 'wait_between_channels_seconds': 0}
 
 
