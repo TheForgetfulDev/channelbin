@@ -4892,8 +4892,10 @@ class SharedConnectionTests(_Relay):
         a_id, b_id = a.id, b.id
         self.assertEqual(old.channel_id, a_id)
         old.proc.kill()
+        # A move is written down after the play is on its next channel: wait for the whole move.
         self.assertTrue(_wait(lambda: first.channel_id == b_id and second.channel_id == b_id
-                              and first.conn is not None and second.conn is not None, 15))
+                              and first.conn is not None and second.conn is not None
+                              and not (first._failing_over or second._failing_over), 15))
         self.assertIs(receiver(first), receiver(second))
         self.assertFalse(old.live)
         self.assertEqual(self._viewer_seats(self.account), [])
@@ -6980,7 +6982,9 @@ class HandOverTests(_Riding):
         self.assertTrue(connlim.try_acquire(a.account_id, 'recording', 987654))
         self.addCleanup(connlim.release, a.account_id, 'recording', 987654)
         self._finish_recording(rec, state, a)
-        self.assertTrue(_wait(lambda: play.channel_id == b_id, 10), play.to_dict())
+        # The next channel is named before it is opened, and the one left is passed over until
+        # the move is done (dev/docs/BUGS.md 2026-12-29 @ 12:14:16 PM).
+        self.assertTrue(_wait(lambda: play.channel_id == b_id and not play._failing_over, 10), play.to_dict())
         self.assertTrue(play.live)
         self.assertNotIn(a_id, play.failed_ids, 'the channel was fine: only the seat was missing')
 
