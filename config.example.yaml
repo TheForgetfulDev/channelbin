@@ -558,6 +558,9 @@ channel_testing:
   # The id of the health check profile every check that names none runs on; the numbers above fill
   # in what it leaves blank. null = just the numbers. Chosen in Settings, under Health checks.
   default_profile_id: null
+  # A channel at or under its picture size's number fails as low bitrate. 480p covers every
+  # smaller picture too.
+  bitrate_fail_480p_kbps: 300
   bitrate_fail_720p_kbps: 1000
   bitrate_fail_1080p_kbps: 2000
   bitrate_fail_4k_kbps: 3000

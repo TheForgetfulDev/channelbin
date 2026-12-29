@@ -602,8 +602,10 @@
            'Which band (and every band below it) means a channel is failing. This is what raises the warning on a scheduled recording whose channel has gone bad. "Nothing" leaves only hard test failures and failure streaks.', ct.get('failing_band', 'poor'),
            [('poor', 'Poor'), ('fair', 'Fair or below'), ('good', 'Good or below'),
             ('great', 'Great or below (everything)'), ('none', 'Nothing')], tier='advanced') }}
+        {{ field_number('channel_testing.bitrate_fail_480p_kbps', 'Bitrate fail threshold - 480p and smaller (kbps)',
+           'Mark test as failed if the video is 480p or smaller and measured bitrate is below this value.', ct.get('bitrate_fail_480p_kbps', 300), tier='advanced') }}
         {{ field_number('channel_testing.bitrate_fail_720p_kbps', 'Bitrate fail threshold - 720p (kbps)',
-           'Mark test as failed if video height is ≤720 and measured bitrate is below this value.', ct.get('bitrate_fail_720p_kbps', 1000), tier='advanced') }}
+           'Mark test as failed if video is larger than 480p, up to 720 high, and measured bitrate is below this value.', ct.get('bitrate_fail_720p_kbps', 1000), tier='advanced') }}
         {{ field_number('channel_testing.bitrate_fail_1080p_kbps', 'Bitrate fail threshold - 1080p (kbps)',
            'Mark test as failed if video height is 720-1080 and measured bitrate is below this value.', ct.get('bitrate_fail_1080p_kbps', 2000), tier='advanced') }}
         {{ field_number('channel_testing.bitrate_fail_4k_kbps', 'Bitrate fail threshold - 4K (kbps)',

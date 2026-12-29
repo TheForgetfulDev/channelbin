@@ -957,7 +957,8 @@ _DEFAULTS = {
         'connect_retry_delay_seconds': 10,      # seconds to wait between retry attempts
         # The health check profile every check that names none runs on; None = the numbers above.
         'default_profile_id': None,
-        'bitrate_fail_720p_kbps': 1000,         # fail if height ≤720 and bitrate ≤ this (kbps)
+        'bitrate_fail_480p_kbps': 300,          # fail if 480p or smaller and bitrate ≤ this (kbps)
+        'bitrate_fail_720p_kbps': 1000,         # fail if larger than 480p, height ≤720 and bitrate ≤ this (kbps)
         'bitrate_fail_1080p_kbps': 2000,        # fail if 720 < height ≤1080 and bitrate ≤ this (kbps)
         'bitrate_fail_4k_kbps': 3000,           # fail if height >1080 and bitrate ≤ this (kbps)
         # Fail a channel whose capture had a finite length: a live stream has no end, so a

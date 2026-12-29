@@ -116,7 +116,7 @@ class AskedAgainTests(OneStreamTwoHostsRig):
 
     def test_the_scratch_files_are_gone_afterwards(self):
         scratch = os.path.join(self.t._tmpdir, 'scratch')
-        self.t.sandbox_config({'channel_testing': {'bitrate_fail_720p_kbps': 50,
+        self.t.sandbox_config({'channel_testing': {'bitrate_fail_480p_kbps': 50, 'bitrate_fail_720p_kbps': 50,
                                                    'capture_scratch_dir': scratch}})
         self.clip()
         self.run_test(self.a)
