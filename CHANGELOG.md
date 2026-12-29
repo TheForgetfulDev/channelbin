@@ -5,6 +5,51 @@ Notable changes to ChannelBin, newest first. This project follows
 release is tagged `v<version>` in git, and the version the app is running is shown in the
 page footer.
 
+## 0.69.0 - 2026-12-29
+
+Health checks now test on every IPTV account at once, so a long check is split between all the accounts that carry its channels and ends much sooner. There is also more say in which channel is tried first: you can set the language you want to hear, marking a bad channel during a game skips the ones like it, and you can correct which categories count as PPV, event and team channels.
+
+ChannelBin TV, the app for watching ChannelBin on a TV, is still in testing and has not been released yet. This release has more of the groundwork for it.
+
+**Added**
+
+- Health checks test on every account that carries their channels at the same time, one channel per account, and each account rests between its own tests. With three accounts a check takes about a third of the time. This covers every health check, including the ones before a game or a recording. An account that is blocked or switched off is left alone.
+- A running health check shows a line for each account: the channel it is testing, its time, data, drops and screenshot, or why it is not testing. Home has a short version, and the activity log can be narrowed to one account.
+- A channel collection's page shows its running health check at the top and marks the channels being tested, as a merged channel's page does.
+- Test selected on a channel collection tests only the channels you tick. Select all takes every channel your search and filters leave.
+- Language, in Settings under Choosing channels, is the language you want to hear. A channel whose health check measured another one is tried after the working channels, and is never left out. It starts on Any language, which changes nothing.
+- Skip channels like one you mark, in the same place: when you say something is wrong with a channel during a game, the same channel in another quality or from another feed is tried after that game's other channels. It is on to start, and the dialog has a switch for one time.
+- The Sports page's Settings tab lists the categories that count as PPV, event and team channels and says why each does. You can add one it missed or remove one that is wrong. A category also counts by itself when more than half its channels list things like "Next Game" or "No event" in the guide.
+- A channel named only for a team, with nothing in its guide, is listed on that team's games under Team channels, as one that may have the game. Nothing records or plays from one by itself.
+- Groundwork for ChannelBin TV: pausing a live channel, skipping back a few minutes and going back to live. It is off to start, with a switch for each login on the IPTV Output page.
+
+**Changed**
+
+- When games may use PPV, event and team channels, those channels are checked in the first half hour of the game, not two hours before it when most are dark. A recording also looks at them 20 minutes before it starts, and one that works goes first for that recording. A league's or team's automatic check still tests them before the game.
+- A PPV, event or team channel with no health score of its own ranks by how its category's checks went on that IPTV provider in the last 30 days. A scheduled recording on one in a category that nearly always fails now gets a warning.
+- A play or a recording that lands on a channel with sound and no picture moves on to another channel, when there was a picture before or when it is for a game. A radio channel you pick still plays.
+- An auto-record rule uses a channel you kept off a game only when nothing else it found has the game, and the recording says so.
+- A health check's time estimate counts every account it will test on.
+- Deleting an account, and other dialogs that start a long job, show their progress in the dialog, and a refusal stays there to be read.
+
+**Fixed**
+
+- An auto-record rule that matched more than 1,000 upcoming showings was marked broken and recorded nothing. It now runs, up to 50,000 showings, and its page says so when there are more.
+- Cancel and delete, pressed just as a recording ended, could delete the pieces it was being joined from.
+- When a channel recorded for less than about a minute before the provider's "channel offline" clip, that minute was thrown away with the clip. Cutting the clip off could also take up to 5 seconds of the channel.
+- A channel set to be tried last in a merged channel could still be tried before one that was failing its health checks.
+- A scheduled recording of a merged channel could name a channel you had kept off that game.
+- With "Use PPV, event and team channels" off, Record, a rule or a recording leaving a full account could still pick one.
+- An event channel left over from an old game could be matched to the same two teams' next game.
+- A PPV channel renamed for its next game was not matched to it while its guide still said the last game had ended.
+- A game's copies on general channels such as ESPN+ could be missed when a lineup's guide gave them the same event as the league's own channel.
+- Pressing "Problem with this channel?" just as the channel died could move the play twice, or leave a connection to the provider open with nobody watching.
+- A viewer already moving to another account was cut off when a recording took their old connection.
+- A play that had moved a few times in a couple of minutes could be cut off for being idle while the TV was still reading.
+- A play that went on after the recording it was watching finished said no connection was free. It now says the recording finished.
+- A sync or a playlist refresh could start on an account in the moment its delete began.
+- A league's automatic check set to find channels on several accounts could stop after trying one.
+
 ## 0.68.0 - 2026-12-27
 
 Everyone watching the same channel on the IPTV output now shares one connection to the IPTV provider, and a channel that is being recorded is watched from the recording, with no connection of its own. The provider's "channel offline" clip is kept off the TV, the Up next channels are redrawn, and a new switch decides whether games are taken from PPV, event and team channels.
