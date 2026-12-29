@@ -461,9 +461,10 @@ class RecordingTakesOneAccountTests(_Case):
         db.session.remove()     # this test's own session must not be the one counted
         with mock.patch.object(channel_tester.subprocess, 'Popen', lambda *a, **kw: FakeTestFfmpeg()), \
                 mock.patch.object(channel_tester, '_drain_stderr', lambda *a, **kw: None), \
+                mock.patch.object(channel_tester, '_ASK_AGAIN_WAITS', (0, 0)), \
                 mock.patch.object(channel_tester, 'wait_for_file_data', no_data):
             self.run_loop([[_Row(self.a_ids[0], 'A1')], [_Row(self.b_ids[0], 'B1')]])
-        self.assertEqual(held, [0])
+        self.assertEqual(held, [0, 0])      # a silent channel is asked twice
 
     def test_an_account_that_cannot_test_leaves_a_shared_stream_to_the_one_that_can(self):
         """A recording has A's connection from the start, and B is busy with its own channel

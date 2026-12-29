@@ -365,7 +365,7 @@ def test_settings(ct_cfg: dict) -> dict:
     settings = dict(resolve_health_check_settings(ct_cfg, None))
     settings.update(test_duration_seconds=TEST_SECONDS, connect_retries=CONNECT_RETRIES,
                     connect_retry_delay_seconds=RETRY_DELAY_SECONDS,
-                    wait_between_channels_seconds=WAIT_SECONDS)
+                    wait_between_channels_seconds=WAIT_SECONDS, ask_again=False)
     return settings
 
 

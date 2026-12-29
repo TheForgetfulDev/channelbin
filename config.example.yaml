@@ -562,7 +562,8 @@ channel_testing:
   bitrate_fail_1080p_kbps: 2000
   bitrate_fail_4k_kbps: 3000
   # Fail a channel whose URL serves a finite file instead of a live stream - the provider's
-  # "channel offline" clip. One extra short ffprobe per connected test.
+  # "channel offline" clip. A clip is asked for again (after 10 s, then 20 s) before the channel
+  # fails, since many 24/7 channels answer with it while the provider starts them.
   placeholder_source_check: true
   health_score_half_life_samples: 5
   # Observation length that counts as one full-weight data point, tracking
