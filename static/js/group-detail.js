@@ -857,8 +857,7 @@
       return '<span class="gd-shot-none tip-plain" data-tip="Pruned.&#10;The screenshot was deleted by the retention policy. Change how many are kept in Settings &rsaquo; Health checks.">Pruned</span>';
     }
     const src = `/channel-tests/screenshots/${encodeURIComponent(t.screenshot_filename)}`;
-    return `<img src="${escHtml(src)}" class="gd-shot" loading="lazy" alt="Screenshot"
-              data-shot="${escHtml(src)}" onerror="this.outerHTML='<span class=&quot;gd-shot-none&quot;>Missing</span>'">`;
+    return shotThumb(src);
   }
 
   // A channel's logo on its light tile (design/standard.md 4.22), its initials when it has none.

@@ -224,6 +224,16 @@ def latest_finished_tests_by_channel(channel_ids, passed_only: bool = False,
                                  ChannelTest.test_ended_at.isnot(None)], own_only, columns)
 
 
+def latest_screenshots_by_channel(channel_ids) -> dict:
+    """channel_id -> (screenshot path, when its check started, the check's id) of the newest
+    screenshot still kept, which can be from an earlier check than the latest: one that never
+    connected took none. Stream-aware like every lookup here, a fixed number of queries per 900
+    ids."""
+    found = _latest(channel_ids, [ChannelTest.screenshot_path.isnot(None), ChannelTest.screenshot_pruned.is_(False)],
+                    own_only=False, columns=(ChannelTest.screenshot_path, ChannelTest.test_started_at))
+    return {cid: (t.screenshot_path, t.test_started_at, t.id) for cid, t in found.items()}
+
+
 def one_per_stream(tests_by_channel, stream_keys, channel_ids=None) -> list:
     """The tests in a lookup's answer, one for each provider stream: the latest among the
     rows of a stream, so a check's counts say how many channels it has an answer for with

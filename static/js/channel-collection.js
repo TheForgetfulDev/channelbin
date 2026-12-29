@@ -27,13 +27,14 @@
     },
   });
 
-  const COLS = { status: 'Status', hc: 'Health check', score: 'Score', format: 'Format', checked: 'Last checked', account: 'Account', since: 'Since' };
+  const COLS = { status: 'Status', hc: 'Health check', score: 'Score', format: 'Format', checked: 'Last checked', reason: 'Failure reason', shot: 'Screenshot', account: 'Account', since: 'Since' };
   const COL_TIPS = {
     status: 'Whether the channel is in the collection, and if not, why. Point at a badge for the reason.',
     hc: 'Whether this channel collection\'s health check tests the channel. Turned off, the channel stays in the collection and the check skips it.',
     score: 'Its health score, 0-100, from every check and recording of it. A merged channel shows the score of the channel it would play from.',
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
     checked: 'When a health check last measured it, whichever check that was, and whether it passed.',
+    reason: 'What was wrong in its latest check, in a few words. Point at one for the whole message. Empty when that check found nothing wrong.',
     account: 'The account whose copy of the channel is shown. A channel several accounts carry is one channel here.',
     since: 'When it came to be as its Status says: when it joined, left, or was left out.',
   };
@@ -46,6 +47,7 @@
     { k: 'score', label: 'Score', start: -1, up: 'lowest first', down: 'highest first' },
     { k: 'format', label: 'Format', start: -1, up: 'lowest first', down: 'highest first' },
     { k: 'checked', label: 'Last checked', start: -1, up: 'oldest first', down: 'newest first' },
+    { k: 'reason', label: 'Failure reason', ...AZ },
     { k: 'account', label: 'Account', ...AZ },
     { k: 'since', label: 'Since', start: 1, up: 'oldest first', down: 'newest first' },
   ];
@@ -61,12 +63,14 @@
     stored: B.columns, prefKey: B.columns_pref, onChange: () => fill(),
   }) : null;
   const kinds = () => channelTable.kinds(B.items);
+  const reasons = () => [...new Set(B.items.map((r) => r.reason).filter(Boolean))].sort().map((v) => ({ v, label: v }));
   const CHECKED = [{ v: 'pass', label: 'Passed' }, { v: 'fail', label: 'Failed' }, { v: 'never', label: 'Never checked' }];
   const checkedOf = (r) => (!r.checked ? 'never' : r.checked_ok ? 'pass' : 'fail');
   const DIMS = [
     { k: 'status', label: 'Status', values: () => Object.entries(B.status_words).map(([v, w]) => ({ v, label: w[1] })),
       match: (r, v) => r.status === v },
     { k: 'checked', label: 'Last check', values: () => CHECKED, match: (r, v) => checkedOf(r) === v },
+    { k: 'reason', label: 'Failure reason', values: reasons, match: (r, v) => r.reason === v, available: () => reasons().length > 0 },
     { k: 'hc', label: 'Health check', values: () => [{ v: 'on', label: 'On' }, { v: 'off', label: 'Off' }],
       match: (r, v) => (r.check_on ? 'on' : 'off') === v },
     { k: 'how', label: 'How it got here', values: () => [{ v: 'hand', label: 'Added by hand' }, { v: 'search', label: 'Found by the search' }],
@@ -125,6 +129,19 @@
   const TESTING = '<span class="badge b-running"><span class="pulse"></span>Testing</span>';
   const checkedHtml = (r) => (isTesting(r) ? TESTING
     : channelTable.checkedHtml(r, { whose: "This channel collection's", ranBy: true }));
+  // Red when the check failed; amber when it passed with a fault worth seeing, a black screen.
+  function reasonHtml(r) {
+    if (!r.reason) return '<span class="text-muted">-</span>';
+    const tip = `${r.reason}.\n${r.checked_ok ? 'The check passed, but noted this. ' : ''}${r.reason_detail}`;
+    return `<span class="tip-plain ${r.checked_ok ? 'val-warn' : 'text-danger'}" data-tip="${escHtml(tip)}">${escHtml(r.reason)}</span>`;
+  }
+  function shotHtml(r) {
+    if (!r.shot) return '<span class="gd-shot-none tip-plain" data-tip="No screenshot.&#10;No health check has taken one that is still kept.">No shot</span>';
+    const how = r.shot.by_hand ? 'Captured by hand' : 'Taken by a health check';
+    return shotThumb(r.shot.url, `${how} ${r.shot.when}.\n${r.shot.earlier ? 'Its latest check took no screenshot, so this one is older. ' : ''}Click to enlarge.`);
+  }
+  // A picture from before the latest check says when it is from.
+  const shotAge = (r) => (r.shot && r.shot.earlier ? `<div class="gd-sub">${escHtml(r.shot.when)}</div>` : '');
   function accountHtml(r) {
     const bits = [];
     if (r.via) bits.push(`<a class="ch-pill" href="${escHtml(r.via.url)}">${escHtml(r.via.name)}</a>`);
@@ -157,6 +174,7 @@
     if (r.is_group) line.push('Merged channel');
     if (r.score != null) line.push(scoreHtml(r));
     if (r.format) line.push(formatHtml(r));
+    if (r.reason && !isTesting(r)) line.push(reasonHtml(r));
     if (!isTesting(r)) line.push(checkedHtml(r));    // the card's chips say Testing
     if (r.account) line.push(escHtml(r.account.name));
     return `<div class="row-sub pc-only">${line.join(' &middot; ')}</div>`;
@@ -180,15 +198,18 @@
         if (r.status !== 'in') chips.push(statusBadge(r));
         if (r.status === 'in' && !r.check_on) chips.push(badge('b-neutral', 'Health check off', 'This channel collection\'s check skips it. Its menu turns it back on.'));
         if (r.by_hand) chips.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
+        if (r.shot) chips.push(shotHtml(r) + shotAge(r));
         return `<td class="pc-chips pc-only">${chips.join('')}</td>`;
       }
       case 'status': return `<td>${statusBadge(r)}</td>`;
       case 'hc': return `<td class="ct-sw">${hcHtml(r)}</td>`;
       case 'score': return `<td>${scoreHtml(r)}</td>`;
       case 'format': return `<td>${formatHtml(r)}</td>`;
-      case 'checked': return `<td data-cell="checked">${checkedHtml(r)}</td>`;
+      case 'checked': return `<td class="ct-wrap" data-cell="checked">${checkedHtml(r)}</td>`;
+      case 'reason': return `<td class="ct-wrap">${reasonHtml(r)}</td>`;
+      case 'shot': return `<td class="ct-wrap">${shotHtml(r)}${shotAge(r)}</td>`;
       case 'account': return `<td class="ct-plays">${accountHtml(r)}</td>`;
-      case 'since': return `<td class="text-muted">${escHtml(r.since || '-')}</td>`;
+      case 'since': return `<td class="text-muted ct-wrap">${escHtml((r.since || '-').replace(' ', '\u00a0'))}</td>`;
       case 'acts': return `<td class="row-menu pc-menu">${menuHtml(r)}</td>`;
       default: throw new Error(`a column the page does not know: ${k}`);
     }
@@ -203,6 +224,7 @@
       case 'score': return r.score;
       case 'format': return r.format_sort;
       case 'checked': return r.checked_sort;
+      case 'reason': return r.reason ? r.reason.toLowerCase() : null;
       case 'account': return r.account ? r.account.name.toLowerCase() : null;
       case 'since': return r.since_sort;
       default: throw new Error(`a sort the page does not know: ${k}`);
@@ -211,8 +233,10 @@
   // Ties keep the order the page arrived in (in it first, then by name).
   const visible = () => channelTable.sorted(B.items, { q: st.q, bar, value: (r) => sortValue(r, st.sort), dir: st.dir });
   const PICK_HEAD = '<input type="checkbox" autocomplete="off" id="cl-pick-head" data-act="pick-head" aria-label="Select every channel the search and filters leave">';
+  // `html` is read for the Screenshot column alone, the one that does not sort: its short heading
+  // is what lets every column fit at 1280.
   const columns = () => [{ k: 'pick', label: '', html: PICK_HEAD }, { k: 'name', label: 'Channel' }]
-    .concat(picker.shown().map((k) => ({ k, label: COLS[k] }))).concat([{ k: 'acts', label: '' }]);
+    .concat(picker.shown().map((k) => ({ k, label: COLS[k], html: 'Shot' }))).concat([{ k: 'acts', label: '' }]);
 
   // One drawing for a desktop and a phone alike: the table's own rows are the phone's cards.
   function fill() {
@@ -220,7 +244,7 @@
     const rows = visible();
     const cut = rows.slice(0, st.more);
     const cols = columns();
-    byId('cl-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS, { plain: { pick: 'pt-sel', acts: 'row-menu' } });
+    byId('cl-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS, { plain: { pick: 'pt-sel', shot: '', acts: 'row-menu' } });
     // A channel that is not in it is dimmed, never hidden (design/standard.md 4.9).
     byId('cl-tbody').innerHTML = cut.length
       ? cut.map((r) => `<tr${r.status === 'in' ? '' : ' class="row-off"'} data-row="${r.member}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')

@@ -59,6 +59,21 @@ out.heads = Array.from(d.querySelectorAll('#cl-thead th')).map((th) => th.textCo
 out.names = names();
 out.statuses = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody tr')).map((r) =>
   [r.querySelector('.gd-c-name a').textContent.trim(), r.querySelector('td:nth-child(3) .badge').textContent.trim()]));
+// The Failure reason and Shot cells, found by their column's place in the heading.
+{
+  const at = (label) => out.heads.indexOf(label);
+  out.facts = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody tr')).map((r) => {
+    const why = r.children[at('Failure reason')];
+    const pic = r.children[at('Shot')];
+    const img = pic.querySelector('img');
+    return [r.querySelector('.gd-c-name a').textContent.trim(), {
+      reason: why.textContent.trim(), reason_tip: (why.querySelector('[data-tip]') || { dataset: {} }).dataset.tip || '',
+      shot: img ? img.dataset.shot : null, shot_age: (pic.querySelector('.gd-sub') || { textContent: 'No age' }).textContent }];
+  }));
+  await click(tr('News').children[at('Shot')].querySelector('img'));
+  out.shot_opened = d.querySelector('#app-lightbox.show img').getAttribute('src');
+  await click(d.getElementById('app-lightbox'));
+}
 out.dimmed = Array.from(d.querySelectorAll('#cl-tbody tr.row-off .gd-c-name a')).map((a) => a.textContent.trim());
 out.switches = Object.fromEntries(Array.from(d.querySelectorAll('#cl-tbody [data-act="member-hc"]')).map((b) =>
   [b.closest('tr').querySelector('.gd-c-name a').textContent.trim(), `${b.checked ? 'on' : 'off'}${b.disabled ? ', locked' : ''}`]));
@@ -103,6 +118,8 @@ await click(d.querySelector('#cl-thead th[data-k="name"]'));
 out.by_name = names();
 await click(d.querySelector('#cl-thead th[data-k="name"]'));
 out.by_name_reversed = names();
+await click(d.querySelector('#cl-thead th[data-k="reason"]'));
+out.by_reason = names();
 
 // Tick channels, then Test selected (dev/changelog/2444). Its own page, so nothing above sees it.
 {

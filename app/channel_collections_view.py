@@ -8,6 +8,8 @@ built on the collection reads too, so the two pages cannot say different things 
 
 Must be called inside a request: the addresses are url_for()'s."""
 
+import os
+
 from flask import url_for
 
 from . import channel_collections, db, test_sources
@@ -136,15 +138,34 @@ def list_context(cfg: dict) -> dict:
     }
 
 
+def _shot(ch, last, shots: dict, ctx: dict):
+    """The newest screenshot of a channel: a health check's, or one captured by hand since. None
+    when there is none. `earlier` says the latest check took none, so the picture is older than
+    what the row's other cells say. The file is never looked at here."""
+    from .storage_dirs import manual_screenshot_path
+    path, at, test_id = shots.get(ch.id, (None, None, None))
+    by_hand = ch.screenshot_captured_at is not None and (at is None or ch.screenshot_captured_at >= at)
+    if by_hand:
+        path, at = manual_screenshot_path(ctx['cfg'], ch.id), ch.screenshot_captured_at
+    if path is None:
+        return None
+    earlier = last is not None and (at < last.test_started_at if by_hand else test_id != last.id)
+    url = url_for('channel_tests.serve_screenshot', filename=os.path.basename(path),
+                  # A hand capture keeps one file name, so its time is what makes a new one load.
+                  **({'v': int(at.timestamp())} if by_hand else {}))
+    return {'url': url, 'when': ctx['dyn_when'](at), 'by_hand': by_hand, 'earlier': earlier}
+
+
 def _member_items(coll, ctx: dict) -> list:
     """Every channel and channel group a collection holds or has held, the ones in it first,
-    then by name. One query for the channels, two per 900 of them for their latest checks, and
-    a fixed number more when it holds a group."""
+    then by name. One query for the channels, a few per 900 of them for their latest checks
+    and screenshots, and a fixed number more when it holds a group."""
     from .channel_collections import serving_channels, unchecked_in_groups
     from .duplicate_streams import row_key
     from .dynamic_categories import Bar, category_of, check_time_words
     from .output_arrangement_view import _account, _measured, checked_on_accounts
-    from .test_lookup import latest_finished_tests_by_channel
+    from .stream_outcome import short_reason
+    from .test_lookup import latest_finished_tests_by_channel, latest_screenshots_by_channel
     owner = of_collection(coll.id)
     on_output = category_of(coll.id) is not None
     found = (db.session.query(OutputDynamicMember, Channel)
@@ -164,6 +185,7 @@ def _member_items(coll, ctx: dict) -> list:
     ctx.update(dyn_bar=Bar(), dyn_when=check_time_words(ctx['tz'], ctx['h24']),
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
+    shots = latest_screenshots_by_channel(ids)
     # A channel whose latest check ran on another account's copy of its stream says which.
     ctx['dyn_checked_on'] = checked_on_accounts(ctx['dyn_last'])
     # And one another check ran names that check; this one's own goes without saying.
@@ -182,6 +204,7 @@ def _member_items(coll, ctx: dict) -> list:
     def item(member, name, url, ch, is_group, checks_off=False):
         status, why = _status(member, on_output)
         when = member.left_out_at or member.state_since
+        last = ctx['dyn_last'].get(ch.id) if ch is not None else None
         return {
             'member': member.id, 'name': name, 'url': url, 'is_group': is_group,
             'kind_label': 'Merged channel' if is_group else 'Channel',
@@ -193,6 +216,9 @@ def _member_items(coll, ctx: dict) -> list:
             'stream': row_key(ch) if ch is not None else None,
             **_measured(member, ch, ctx, checks_off=checks_off),
             'ran_by': ran_by.get(ch.id) if ch is not None else None,
+            # What was wrong in its latest check: a few words, and the check's own text in full.
+            'reason': short_reason(last), 'reason_detail': (last.error_detail or '') if last is not None else '',
+            'shot': _shot(ch, last, shots, ctx) if ch is not None else None,
             'check_on': member.check_off_at is None, 'by_hand': member.added_at is not None,
             'since': format_local(when, 'date', none_value='', tz=ctx['tz'], h24=False),
             'since_sort': when.isoformat() if when is not None else None,
@@ -264,7 +290,7 @@ def detail_context(collection_id: int, cfg: dict):
     if coll is None:
         return None
     owner = of_collection(coll.id)
-    ctx = {'tz': get_display_tz(), 'h24': is_24h(), 'channel_url': channel_url_maker()}
+    ctx = {'cfg': cfg, 'tz': get_display_tz(), 'h24': is_24h(), 'channel_url': channel_url_maker()}
     items = _member_items(coll, ctx)
     check = check_view(channel_collections.check_job(owner), cfg, ctx)
     held = [it for it in items if it['status'] == STATUS_IN]

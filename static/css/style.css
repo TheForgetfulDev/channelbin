@@ -4577,6 +4577,8 @@ th.gd-c-part { text-align: center; }
    pushed its table 39px past the card at 1280. The pill's own width is the floor (it never wraps). */
 .gd-table td.ct-plays { white-space: normal; min-width: 100px; }
 .gd-table td.ct-sw { width: 1%; }
+/* A channel collection's dates and failure reason: on one line where there is room, on two at 1280. */
+.gd-table td.ct-wrap { white-space: normal; }
 .ct-rowacts { display: inline-flex; align-items: center; gap: 5px; }
 .ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .ct-plays .ch-pill:first-child { margin-left: 0; }

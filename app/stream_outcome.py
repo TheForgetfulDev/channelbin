@@ -18,7 +18,7 @@ import re
 from typing import NamedTuple, Optional
 
 from .account_links import is_credential_refusal, is_resolution_failure
-from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED, TEST_STATUS_CANCELLED
+from .database import SCOPE_ACCOUNT, SCOPE_STREAM, SCOPE_UNCONFIRMED, TEST_STATUS_CANCELLED, TEST_STATUS_FAILED
 
 OUT_NOT_RUN = 'not_run'             # the test never ran (no free seat, channel gone)
 OUT_INTERRUPTED = 'interrupted'     # a recording took the seat, or Stop was pressed
@@ -120,6 +120,45 @@ def stored_outcome(test) -> str:
     from .channel_tester import PLACEHOLDER_DETAIL, TestSignals
     detail = (test.error_detail or '') if test is not None else ''
     return classify(test, TestSignals(stderr=detail, placeholder=PLACEHOLDER_DETAIL in detail))
+
+
+#: (what a test's error text holds, the words for it), the first that matches winning. What the
+#: screen showed comes before a low bitrate, which a black screen usually has too.
+_SHORT_REASONS = (
+    (re.compile(r'Provider placeholder clip'), 'Channel offline clip'),
+    (re.compile(r'nearly all black'), 'Black screen'),
+    (re.compile(r'nearly all white'), 'White screen'),
+    (re.compile(r'solid color'), 'Single-color screen'),
+    (re.compile(r'Low bitrate'), 'Low bitrate'),
+    (re.compile(r'Stream ended early|Short recording'), 'Ended early'),
+    (re.compile(r'No picture:'), 'Sound only'),
+    (re.compile(r'connection refused', re.IGNORECASE), 'Connection refused'),
+    (re.compile(r'timed out', re.IGNORECASE), 'Timeout'),
+    (re.compile(r'Invalid data found'), 'Invalid data'),
+    (re.compile(r'Input/output error'), 'Connection error'),
+    (re.compile(r'Failed to launch ffmpeg'), 'ffmpeg did not start'),
+    (re.compile(r'No data received'), 'No data'),
+)
+_HTTP_CODE = re.compile(r'(?:server returned|http error) (\d{3}|[45]XX)\b', re.IGNORECASE)
+
+
+def short_reason(test) -> str:
+    """What was wrong in a finished test, in two or three words for a table's cell: "HTTP 404",
+    "Timeout", "Black screen". '' when nothing was, or when the test was cancelled. A test that
+    passed with a fault worth seeing (a black screen) has one too. Read from the row's own error
+    text, which says the rest. Pure."""
+    if test is None or test.status == TEST_STATUS_CANCELLED:
+        return ''
+    detail = test.error_detail or ''
+    code = _HTTP_CODE.search(detail)
+    if code:
+        return f'HTTP {code.group(1).lower()}'
+    if is_resolution_failure(detail):
+        return 'Server not found'
+    for pattern, words in _SHORT_REASONS:
+        if pattern.search(detail):
+            return words
+    return 'Failed' if test.status == TEST_STATUS_FAILED else ''
 
 
 def scope_of(outcome: str) -> Optional[str]:

@@ -82,6 +82,13 @@ class ExtractStderrErrorMaskingTests(unittest.TestCase):
         result = channel_tester._extract_stderr_error(lines)
         self.assertEqual(result, 'some other error with no url in it')
 
+    def test_an_unusual_http_code_is_named_not_only_its_class(self):
+        # ffmpeg 7.1's own lines for a 458.
+        end = 'Error opening input files: Server returned 4XX Client Error, but not one of 40{0,1,3,4}'
+        self.assertEqual(channel_tester._extract_stderr_error(['[http @ 0x5db2a23c3e40] HTTP error 458 Nope', end]),
+                         'HTTP error 458 Nope')
+        self.assertEqual(channel_tester._extract_stderr_error([end]), end)
+
     def test_empty_input_returns_empty_string(self):
         self.assertEqual(channel_tester._extract_stderr_error([]), '')
 

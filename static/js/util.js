@@ -2602,6 +2602,13 @@ function sortChildren(parent, selector, keyFn, dir = 'asc') {
 }
 
 // Screenshot lightbox (DESIGN.md 3.9): dimmed overlay, click anywhere closes.
+// A screenshot's thumbnail in a table row. The page's own click handler opens `data-shot` with
+// openLightbox(). `tip` is optional.
+function shotThumb(src, tip = '') {
+  return `<img src="${escHtml(src)}" class="gd-shot${tip ? ' tip-plain' : ''}" loading="lazy" alt="Screenshot"${tip ? ` data-tip="${escHtml(tip)}"` : ''}
+              data-shot="${escHtml(src)}" onerror="this.outerHTML='<span class=&quot;gd-shot-none&quot;>Missing</span>'">`;
+}
+
 function openLightbox(src, alt = 'Screenshot') {
   let lb = document.getElementById('app-lightbox');
   if (!lb) {
