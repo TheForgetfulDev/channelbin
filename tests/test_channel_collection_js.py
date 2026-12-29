@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -20,12 +21,29 @@ from tests.support.app import make_test_app  # noqa: E402
 from tests.support.seed import make_account, make_channel  # noqa: E402
 
 from app import channel_collections as cc, db, output_arrangement  # noqa: E402
-from app.database import DYNAMIC_TRIGGER_SYNC, Channel, OutputDynamicMember  # noqa: E402
+from app.database import (DYNAMIC_TRIGGER_SYNC, TEST_STATUS_COMPLETED, TEST_STATUS_FAILED, Channel,  # noqa: E402
+                          ChannelTest, OutputDynamicMember)
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS = os.path.join(REPO, 'tests', 'support', 'channel_collection_page.mjs')
 JSDOM = os.path.join(REPO, 'node_modules', 'jsdom')
 _OBSERVED = {}
+
+
+def _seed_checks(ids):
+    """Cinema: a picture, then a check that got an HTTP 404 and took none. News: passed on a black
+    screen. Drama: captured by hand after its check. Action: never checked."""
+    at = datetime(2026, 12, 1, 12, 0)
+    for name, day, status, detail, shot in (
+            ('Cinema', 0, TEST_STATUS_COMPLETED, None, '/x/cinema.jpg'),
+            ('Cinema', 1, TEST_STATUS_FAILED, 'No data received after 3 connection attempts: Connection failed - ffmpeg exited '
+             'with error: Error opening input files: Server returned 404 Not Found (exit code 8)', None),
+            ('News', 0, TEST_STATUS_COMPLETED, 'Screenshot nearly all black - stream may not be showing content', '/x/news.jpg'),
+            ('Drama', 0, TEST_STATUS_COMPLETED, None, '/x/drama.jpg')):
+        start = at + timedelta(days=day)
+        db.session.add(ChannelTest(channel_id=ids[name], test_started_at=start, test_ended_at=start + timedelta(seconds=30),
+                                   status=status, error_detail=detail, screenshot_path=shot))
+    db.session.get(Channel, ids['Drama']).screenshot_captured_at = at + timedelta(days=2)
 
 
 @unittest.skipIf(shutil.which('node') is None or not os.path.isdir(JSDOM), 'node or jsdom not installed')
@@ -42,6 +60,7 @@ class CollectionScriptTests(unittest.TestCase):
             account = make_account('Acct')
             ids = {name: make_channel(account, name=name, category_name=cat).id
                    for name, cat in (('Cinema', 'Movies'), ('Action', 'Movies'), ('Drama', 'Movies'), ('News', 'News'))}
+            _seed_checks(ids)
             db.session.commit()
             output_arrangement.reconcile()
             coll_id = cc.make_collection('Films', 'f.cat=Movies', [ids['News']])['id']
@@ -99,7 +118,26 @@ class CollectionScriptTests(unittest.TestCase):
 
     def test_the_table_has_a_column_per_fact_with_health_check_among_them(self):
         self.assertEqual(self.obs['heads'], ['', 'Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',
-                                             'Account', 'Since', ''])
+                                             'Failure reason', 'Shot', 'Account', 'Since', ''])
+
+    def test_what_was_wrong_is_a_few_words_with_the_whole_message_in_the_tip(self):
+        rows = self.obs['facts']
+        self.assertEqual({n: r['reason'] for n, r in rows.items()},
+                         {'Cinema': 'HTTP 404', 'News': 'Black screen', 'Drama': '-', 'Action': '-'})
+        self.assertIn('Server returned 404 Not Found', rows['Cinema']['reason_tip'])
+        self.assertIn('The check passed, but noted this.', rows['News']['reason_tip'])
+        self.assertEqual(self.obs['by_reason'][:2], ['News', 'Cinema'], 'a row with none sorts last')
+
+    def test_the_newest_screenshot_shows_and_one_older_than_the_latest_check_says_when(self):
+        rows = self.obs['facts']
+        self.assertTrue(rows['Cinema']['shot'].endswith('/cinema.jpg'), 'the failed check took none')
+        self.assertIn('12/1/26', rows['Cinema']['shot_age'])
+        self.assertTrue(rows['News']['shot'].endswith('/news.jpg'))
+        self.assertEqual(rows['News']['shot_age'], 'No age')
+        self.assertIn(f"/manual-ch{self.obs['ids']['Drama']}.jpg?v=", rows['Drama']['shot'], 'captured by hand since')
+        self.assertEqual(rows['Drama']['shot_age'], 'No age')
+        self.assertIsNone(rows['Action']['shot'])
+        self.assertEqual(self.obs['shot_opened'], rows['News']['shot'])
 
     def test_the_channels_in_it_come_first_and_the_rest_are_dimmed_never_hidden(self):
         self.assertEqual(self.obs['names'], ['Cinema', 'News', 'Action', 'Drama'])

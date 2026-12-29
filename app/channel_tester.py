@@ -18,6 +18,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -4579,6 +4580,10 @@ def _drain_stderr(pipe, buf: collections.deque):
             pass  # best-effort: the read end of a dead child's pipe
 
 
+_HTTP_CLASS_ONLY = re.compile(r'Server returned [45]XX')
+_HTTP_CODE_LINE = re.compile(r'HTTP error \d{3}\b.*')
+
+
 def _extract_stderr_error(lines: list) -> str:
     """Return the most relevant error line from ffmpeg stderr, or empty string.
 
@@ -4599,6 +4604,11 @@ def _extract_stderr_error(lines: list) -> str:
             if line.strip():
                 best = line.strip()
                 break
+    if best and _HTTP_CLASS_ONLY.search(best):
+        # ffmpeg's last line names only the class of an unusual code ("4XX Client Error"); its
+        # http protocol logged the code itself earlier.
+        coded = [m.group(0) for m in map(_HTTP_CODE_LINE.search, lines) if m]
+        best = coded[-1].strip() if coded else best
     best = mask_creds_in_text(best) if best else best
     return (best[:200] + '…') if best and len(best) > 200 else (best or '')
 
