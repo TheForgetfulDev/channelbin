@@ -114,7 +114,7 @@ class StartMoveTests(_StartCase):
         self.assertIn(('recording', rid), connlim._holders.get(self.free.id, []))
         ev = self.moved_event(rid)
         self.assertIn('Moved from "Mine HD" (Full) to "There" (Free)', ev.detail)
-        self.assertIn('it has not been health checked', ev.detail)
+        self.assertIn('it has no health check that counts yet', ev.detail)
         self.assertIn('the global setting is to move', ev.detail)
         extra = json.loads(ev.extra_data)
         self.assertEqual((extra['from_channel_id'], extra['to_channel_id']),
@@ -324,7 +324,7 @@ class RuleSeatChoiceTests(unittest.TestCase):
         untested = self.channel(self.two, 'Sports One Untested')
         rec, row = self.run_rule()
         self.assertEqual(rec.channel_id, untested.id)
-        self.assertIn('Chosen because it has not been health checked.', row.detail)
+        self.assertIn('Chosen because it has no health check that counts yet.', row.detail)
 
     def test_a_profile_set_to_wait_keeps_the_first_choice_and_says_why(self):
         self.channel(self.two, 'Sports One Free', tested='COMPLETED')

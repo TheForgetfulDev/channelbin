@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import List, NamedTuple, Optional
 
-from . import admission, check_skip
+from . import admission, check_skip, event_channels
 from .account_links import (is_credential_refusal, is_resolution_failure,
                             note_refusal_for_holder, render_held_login,
                             roll_host_for_channel)
@@ -2307,6 +2307,11 @@ def run_game_check(app, recording_id: int):
     pass that found too few working channels - or found the recording not yet of a game - arms
     one more pass game_check.LAST_PASS_LEAD before the start.
 
+    A PPV, event or team channel is left out of the first pass and arms the last one, which then
+    checks only those when the first found enough, and those first when it did not
+    (DESIGN-sports-data.md 20.3). What that pass
+    learns of them is for this recording's order alone (event_channels.passed_before_start()).
+
     A run of the tester like a pre-check (run kind 'pre_check', the same guards and margin), so
     it never runs beside another tester run and never takes a connection a recording or an IPTV
     viewer holds (run_channel_test). Called on a thread of its own from scheduler.py's
@@ -2324,6 +2329,7 @@ def run_game_check(app, recording_id: int):
         from .config import load_config
         from .sports_data import event_game_name
         from .sports_match import recording_live_game
+        from .tz_utils import format_local
 
         rec = db.session.get(Recording, recording_id)
         if rec is None or rec.status != REC_STATUS_SCHEDULED:
@@ -2365,7 +2371,9 @@ def run_game_check(app, recording_id: int):
         walk_settings = test_settings if plan.profile_id is not None else None
         worst_case, min_margin, retry_minutes = _pre_check_budget(ct_cfg, test_settings)
         wait_seconds = float(test_settings['wait_between_channels_seconds'])
-        base_extra = {'kind': 'game', 'event_id': event_id, 'last_pass': last}
+        base_extra = {'kind': 'game', 'event_id': event_id, 'last_pass': last, 'start': start.isoformat()}
+        early, second = [], start - gc.LAST_PASS_LEAD
+        enough = last and _first_pass_found_enough(recording_id, start)
         start_id = None
 
         margin = (start - now).total_seconds()
@@ -2403,6 +2411,22 @@ def run_game_check(app, recording_id: int):
                                   'channels', recording_id)
                     cands = []
                     skip_reason = f'Could not work out which channels carry {game}.'
+                if last and enough and skip_reason is None:
+                    cands = gc.only(cands, lambda c: c.early)
+                    if not cands:
+                        log.info('run_game_check: recording %d - no PPV, event or team channel left to '
+                                 'check, and its first pass found enough', recording_id)
+                        _end_run()
+                        return
+                elif last:
+                    # It always looks at those, so they go before the others, after its own channel.
+                    cands.sort(key=lambda c: (c.channel_id != start_id, not c.early))
+                else:
+                    early = [c for c in cands if c.early]
+                    cands = gc.only(cands, lambda c: not c.early)
+                    if early and not cands:
+                        skip_reason = gc.early_words(early, f'at {format_local(second, "day_datetime")}')
+                        base_extra['reached'] = False
                 if not cands and skip_reason is None:
                     skip_reason = gc.skip_words(gc.Pass())
                 if skip_reason is not None:
@@ -2413,6 +2437,9 @@ def run_game_check(app, recording_id: int):
 
     if skip_reason is not None:
         _pre_check_skip(app, recording_id, rec_name, skip_reason, extra=base_extra)
+        if early:
+            from .scheduler import reschedule_game_check
+            reschedule_game_check(recording_id, second)
         return
 
     # ── Phase 2: the checks - no outer app context ──────────────────────────────
@@ -2441,17 +2468,18 @@ def run_game_check(app, recording_id: int):
             gc.note_event_pass(event_id, gc.summary(p, game, plan, None), recording_id, manual=False, p=p)
             return
         unchanged = now_rec.status == REC_STATUS_SCHEDULED and now_rec.start_time == start
-        next_at = None
-        if unchanged and p.stop != gc.STOP_STOPPED and not plan.reached(p) and not last:
-            second = start - gc.LAST_PASS_LEAD
+        next_at, later, reached = None, '', plan.reached(p)
+        if unchanged and p.stop != gc.STOP_STOPPED and (early or not reached) and not last:
             if second > datetime.utcnow():
                 from .scheduler import reschedule_game_check
                 reschedule_game_check(recording_id, second)
-                next_at = f'at {format_local(second, "day_datetime")}'
+                at = f'at {format_local(second, "day_datetime")}'
+                next_at, later = None if reached else at, gc.early_words(early, at)
         moves = group_id is None and own_id is not None
+        p.last = last
         event_type, detail = gc.pass_event(p, game, plan, next_at, start_id, moves,
-                                           setup='' if plan.plain else plan.setup_words())
-        extra = {**base_extra, 'stop': p.stop,
+                                           setup='' if plan.plain else plan.setup_words(), later=later)
+        extra = {**base_extra, 'stop': p.stop, 'reached': reached,
                  'turns': [{'channel_id': t.candidate.channel_id,
                             'account_id': t.tested.account_id,
                             'outcome': t.outcome, 'test_id': t.test_id} for t in p.turns]}
@@ -2468,6 +2496,24 @@ def run_game_check(app, recording_id: int):
             target = gc.move_target(p, own_id)
             if target is not None:
                 gc.move_recording(recording_id, own_id, target, cfg, p)
+
+
+def _first_pass_found_enough(recording_id: int, start: datetime) -> bool:
+    """Whether the recording's first pass, for the start it has now, found what it looks for: its
+    last pass is then for the PPV, event and team channels the first left out. Read from the
+    pass's own event, so a restart between the two changes nothing."""
+    from .database import PRE_CHECK_FAILED, PRE_CHECK_PASSED, PRE_CHECK_SKIPPED, RecordingEvent
+    for event in (RecordingEvent.query.filter(
+            RecordingEvent.recording_id == recording_id,
+            RecordingEvent.event_type.in_((PRE_CHECK_PASSED, PRE_CHECK_FAILED, PRE_CHECK_SKIPPED)))
+            .order_by(RecordingEvent.id.desc())):
+        try:
+            extra = json.loads(event.extra_data or '{}')
+        except ValueError:
+            continue
+        if extra.get('kind') == 'game' and 'reached' in extra and extra.get('start') == start.isoformat():
+            return bool(extra['reached'])
+    return False
 
 
 def _yield_for(plan, recording_id: Optional[int], protects_start: bool = False, last: bool = False):
@@ -3062,7 +3108,8 @@ class GameCheckRefusal(NamedTuple):
 
 def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                      manual: bool = True, wait: bool = False,
-                     plan=None, channel_ids=None, left_out=None, auto=None) -> Optional['GameCheckRefusal']:
+                     plan=None, channel_ids=None, left_out=None, auto=None,
+                     on: bool = False) -> Optional['GameCheckRefusal']:
     """Check a game's channels now (dev/changelog/1806): a person's health check of a game
     (`manual`), or the automatic check of a game nobody records that its league checks. With
     `recording_id` the order is that recording's (its own channel first; a running recording's
@@ -3090,6 +3137,11 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
     the game's walk less what it already has (AutoGame.narrow()), it gives the tester up whenever
     `auto.yield_to()` says anything else wants it, and its words never move the time the check
     before the game reads (game_check.note_auto_pass()). The pass is left on `auto.result`.
+
+    `on` (never with anything above) is the check of a game's PPV, event and team channels while it is
+    on (game_check.on_events(), DESIGN-sports-data.md 20.3), recorded or not: those channels only, none
+    begun later than event_channels.CHECK_UNTIL into it. The automatic check before a game leaves
+    those same channels out; a person's takes what they ask for.
 
     Returns a GameCheckRefusal saying why nothing started, or None once the pass is under way - on a thread of its own unless `wait`, since a pass holds the tester for
     minutes. The same walk, stops and seats as a recording's own check (_game_check_walk()); a
@@ -3136,7 +3188,9 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             from .database import HealthCheckProfile
             if db.session.get(HealthCheckProfile, plan.profile_id) is None:
                 return GameCheckRefusal('That health check profile no longer exists.')
-        if not own_plan and auto is None and rec is None and plan.rule == gc.RULE_CHECKS and plan.profile_id is not None:
+        if on and (own_plan or recording_id is not None or manual or auto is not None):
+            raise ValueError('the check while a game is on is nobody\'s but the sweep\'s')
+        if not on and not own_plan and auto is None and rec is None and plan.rule == gc.RULE_CHECKS and plan.profile_id is not None:
             # Its league's plan is a list of channels to check, so it skips what its profile does.
             # A plan that stops at enough working channels never skips one that works, and a check
             # before a recording is about the channels it may use.
@@ -3164,11 +3218,23 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
                 f"the channels carrying {game} were not checked. Try again when it finishes.", busy=True)
         out_of_time = None
         start_id = None
+        early = 0
         try:
             moves = rec is not None and rec.status == REC_STATUS_SCHEDULED and rec.group_id is None
             own_id = rec.channel_id if rec is not None else None
-            if rec is None:
+            if on:
+                cands = gc.on_candidates(event, cfg, now, judged=plan.own)
+                ends = event.start_at + event_channels.CHECK_UNTIL
+
+                def _over():
+                    return datetime.utcnow() >= ends
+                out_of_time = _over
+            elif rec is None:
                 cands = gc.event_candidates(event, cfg, now, judged=plan.own)
+                if not manual and auto is None:
+                    early = len(cands)
+                    cands = gc.only(cands, lambda c: not c.early)
+                    early -= len(cands)
                 if auto is not None:
                     cands, plan = auto.narrow(cands, now)
                     out_of_time = auto.out_of_time
@@ -3214,6 +3280,12 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             _end_run()
             if auto is not None:
                 return GameCheckRefusal(f'Nothing is left for the automatic health check of {game} to check now.')
+            if on:
+                return GameCheckRefusal(f'No PPV, event or team channel carrying {game} can be checked now.')
+            if early and not plan.skipped:
+                return GameCheckRefusal(
+                    f'Every channel carrying {game} that can be checked is a PPV, event or team channel, which is '
+                    f'checked once the game is on, when a check of it counts.')
             if picked is not None:
                 return GameCheckRefusal(
                     'None of the channels you picked can be checked: each is switched off for health '
@@ -3228,7 +3300,7 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
         if auto is not None:
             when, setup, yield_to = auto.when, auto.setup_words(plan), auto.yield_to
         else:
-            when = 'when asked' if manual else 'before it starts'
+            when = 'when asked' if manual else 'while it was on' if on else 'before it starts'
             setup = '' if plan.plain else plan.setup_words()
             # A run on own numbers gives the tester up between its checks when a recording's check
             # or a health check is due (dev/changelog/1835, 1840). The automatic sweep also asks
@@ -3249,7 +3321,7 @@ def start_game_check(app, event_id: int, recording_id: Optional[int] = None,
             auto.result = p
         with app.app_context():
             _finish_game_check(app, event_id, recording_id, game, p, plan, when,
-                               own_id, start_id, moves, manual, cfg, setup=setup, auto=auto is not None)
+                               own_id, start_id, moves, manual, cfg, setup=setup, auto=auto is not None, on=on)
 
     if wait:
         _work()
@@ -3273,7 +3345,7 @@ def _run_logged(fn, what: str):
 
 
 def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
-                       start_id, moves, manual, cfg, setup: str = '', auto: bool = False):
+                       start_id, moves, manual, cfg, setup: str = '', auto: bool = False, on: bool = False):
     """A started check's last step: its words on the game and, for a recording, a PRE_CHECK_*
     event and the move a failed own channel gets (as run_game_check's Phase 3). Reads the
     recording again: an edit, a start or a cancel during the pass wins."""
@@ -3282,11 +3354,12 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
     from .database import REC_STATUS_SCHEDULED, Recording, add_recording_event
     from .db_utils import retry_on_locked
     if recording_id is None:
-        detail = gc.summary(p, game, plan, None, when=when, setup=setup, resumes=auto)
+        detail = gc.summary(p, game, plan, None, when=when, setup=setup, resumes=auto, on=on)
         if auto:
             gc.note_auto_pass(event_id, detail, p)
         else:
-            gc.note_event_pass(event_id, detail, None, manual, p=p)
+            # One that gave the tester up is looked at again while there is time.
+            gc.note_event_pass(event_id, detail, None, manual, p=p, on=on and p.stop != gc.STOP_YIELD)
         log.info('Game check of %s (event %d): %s', game, event_id, detail)
         return
     rec = db.session.get(Recording, recording_id, populate_existing=True)
@@ -3294,6 +3367,7 @@ def _finish_game_check(app, event_id, recording_id, game, p, plan, when, own_id,
         gc.note_event_pass(event_id, gc.summary(p, game, plan, None, when=when, setup=setup), None, manual, p=p)
         return
     still = moves and rec.status == REC_STATUS_SCHEDULED and rec.channel_id == own_id
+    p.last = gc.is_last_pass(rec.start_time, datetime.utcnow())
     event_type, detail = gc.pass_event(p, game, plan, None, start_id, still, when=when, setup=setup)
     extra = {'kind': 'game', 'event_id': event_id, 'manual': bool(manual), 'stop': p.stop,
              'turns': [{'channel_id': t.candidate.channel_id, 'account_id': t.tested.account_id,

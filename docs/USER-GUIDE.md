@@ -478,6 +478,11 @@ and the games on your IPTV output, the games on your IPTV output, or none. Chann
 chosen games' channels a while before they start (how long is in Settings, under Health checks),
 using only connections nothing else is using.
 
+PPV, event and team channels are often dark until their game starts, so a check hours before says
+little about them. If you let games use these channels, ChannelBin checks them in the first half
+hour of the game instead. A recording also looks at them 20 minutes before it starts: one that
+works goes first for that recording, and one that does not is not held against it.
+
 **If a sport is not matching, please tell me.** Matching depends on how each provider's guide
 words each sport, and I can only see my own providers. A league whose wording ChannelBin does
 not know can go unmatched for a long time without anyone noticing. If games you follow are not

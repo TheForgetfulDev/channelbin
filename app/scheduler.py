@@ -3229,8 +3229,44 @@ def tester_wanted_soon(exclude_recording: int = None, health_checks: bool = True
             RecordingSports.recording_id.in_(games), RecordingSports.removed_at.is_(None)).first() is not None
 
 
+def _on_check_sweep(tried: set) -> bool:
+    """The PPV, event and team channels of every game that is on and due its check
+    (game_check.on_events(), DESIGN-sports-data.md 20.3), soonest started first. Each game is asked
+    once a sweep (`tried`): one that gave the tester up is still due at the next. False when the
+    tester is busy or wanted, which ends the sweep."""
+    from . import game_check as gc
+    from .channel_tester import start_game_check
+    while True:
+        with _app.app_context():
+            from .config import load_config
+            due = [e.id for e in gc.on_events(load_config(), datetime.utcnow()) if e.id not in tried]
+        if not due:
+            return True
+        event_id = due[0]
+        if tester_wanted_soon():
+            log.info('Game check sweep: a recording\'s check or a health check is due soon, so '
+                     'the games that are on wait for the next sweep')
+            return False
+        tried.add(event_id)
+        try:
+            refusal = start_game_check(_app, event_id, manual=False, wait=True, on=True)
+        except Exception:
+            log.exception('Game check sweep: event %d raised while it was on', event_id)
+            with _app.app_context():
+                gc.note_on_done(event_id)
+            continue
+        if refusal is None:
+            continue
+        log.info('Game check sweep: event %d - %s', event_id, refusal.words)
+        if refusal.busy:
+            return False
+        with _app.app_context():
+            gc.note_on_done(event_id)
+
+
 def _game_check_sweep_work():
-    """The sweep's thread: each due game checked and its result kept on it (a game none of whose
+    """The sweep's thread: the games that are on first (_on_check_sweep()), which have the shortest
+    time left, and again between the others; then each due game checked and its result kept on it (a game none of whose
     channels can be checked is noted too, so it is not asked again). The tester being busy ends
     the sweep; the next one tries again while the game is still inside its lead. With every check
     before a game done, the automatic health checks of leagues and teams get the tester
@@ -3242,8 +3278,12 @@ def _game_check_sweep_work():
         with _app.app_context():
             from .config import load_config
             due = [(e.id, gc.game_start(e)) for e in gc.due_events(load_config(), datetime.utcnow())]
-        finished = True
-        for event_id, _start in due:
+        tried = set()
+        finished = _on_check_sweep(tried)
+        for event_id, _start in due if finished else ():
+            if not _on_check_sweep(tried):
+                finished = False
+                break
             if tester_wanted_soon():
                 log.info('Game check sweep: a recording\'s check or a health check is due soon, so '
                          'the rest wait for the next sweep')
@@ -3278,14 +3318,15 @@ def _wanted_before_auto_check() -> bool:
     """Whether anything else wants the tester, so a game's automatic health check gives it up
     (app/game_auto_check.py): it is the tester's lowest priority. A recording's check or a health
     check due soon (tester_wanted_soon()), a check waiting in line (app/check_line.py) or a check
-    before a game that is due (game_check.due_events())."""
+    before a game (game_check.due_events()) or while one is on (on_events()) that is due."""
     if tester_wanted_soon():
         return True
     with _app.app_context():
         from . import check_line
         from .config import load_config
-        from .game_check import due_events
-        return bool(check_line.entries()) or bool(due_events(load_config(), datetime.utcnow()))
+        from .game_check import due_events, on_events
+        cfg, now = load_config(), datetime.utcnow()
+        return bool(check_line.entries()) or bool(due_events(cfg, now)) or bool(on_events(cfg, now))
 
 
 def _auto_check_yield(g):

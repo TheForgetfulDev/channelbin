@@ -843,7 +843,7 @@
         {% if blocked_accounts %}{{ stat_row('Blocks account use', blocked_accounts | join(', '),
              tip='Blocks account use.&#10;While this recording can still record, nothing in ChannelBin opens a stream on these accounts - so a TV can watch live on them. Change it from Edit (scheduled) or the in-progress controls.') }}{% endif %}
         {% if move_when_full %}{{ stat_row('If the account is full', move_when_full,
-             tip='What this recording does if its account has no connection free when it starts.&#10;Moving takes another channel showing the same program, on an account with a connection free - channels whose latest health check passed first, then channels never checked. Set per recording from Edit, per profile on the Profiles page, or for everything in Settings - the narrowest answer wins.') }}{% endif %}
+             tip='What this recording does if its account has no connection free when it starts.&#10;Moving takes another channel showing the same program, on an account with a connection free - channels whose latest health check passed first, then channels with no health check that counts yet. Set per recording from Edit, per profile on the Profiles page, or for everything in Settings - the narrowest answer wins.') }}{% endif %}
         {% if rec.program_duration_seconds is not none and rec.program_duration_seconds != rec.scheduled_duration_seconds %}
         {{ stat_row('Program length', rec.program_duration_seconds | int | duration) }}
         {% endif %}

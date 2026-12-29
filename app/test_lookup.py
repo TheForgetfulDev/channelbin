@@ -138,7 +138,8 @@ def tests_of(channel_id):
                                ChannelTest.scope == SCOPE_STREAM)), others
 
 
-def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = False, columns=None):
+def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = False, columns=None,
+                            counted_only: bool = False):
     """Return dict of channel_id → ChannelTest (latest per channel, stream-aware: the module
     docstring says what that reads and what `own_only` turns off).
 
@@ -158,8 +159,14 @@ def latest_tests_by_channel(channel_ids, for_job_id=ANY_JOB, own_only: bool = Fa
     ChannelTest objects, for a page that reads thousands of tests: a whole row is some 45
     columns, several of them long text, and building them was a fifth of the Sports page
     (dev/changelog/2391). Reading a column left out raises AttributeError.
+
+    `counted_only` passes over a check kept out of the health score from the start
+    (ChannelTest.not_counted, app/event_channels.py): the latest check that says how good the
+    channel is, for whatever orders channels by it (seat_moves.health_tiers()).
     """
     filters = [] if for_job_id is ANY_JOB else [ChannelTest.job_id == for_job_id]
+    if counted_only:
+        filters.append(ChannelTest.not_counted.is_(None))
     return _latest(channel_ids, filters, own_only, columns)
 
 

@@ -17,7 +17,8 @@ The order is the health tiers below, then health score, with a channel a person 
 last (`channel_avoids.tried_last()`) after every other whatever its check said, and one whose
 latest check found no picture never for a game while another has one. A channel nobody has tested is tried
 after one whose latest check passed and before one whose latest check failed: a recording on
-an unknown feed beats no recording at all. With a language wanted, one that works in another
+an unknown feed beats no recording at all. A check that does not count (a PPV, event or team channel
+outside its game, app/event_channels.py) is no check here. With a language wanted, one that works in another
 language goes between those two (app/audio_language.py). A channel on a failing streak is never taken.
 """
 import logging
@@ -64,7 +65,7 @@ def place_of(last: bool, tier: int) -> int:
 
 TIER_WORDS = {
     TIER_PASSED: 'its latest health check passed',
-    TIER_UNTESTED: 'it has not been health checked',
+    TIER_UNTESTED: 'it has no health check that counts yet',
     TIER_LANGUAGE: 'its latest health check passed, though in another language than the one you chose in '
                    'Settings, and no channel with a better check was free',
     TIER_FAILED: 'its latest health check failed, and no channel with a better one was free',
@@ -149,12 +150,18 @@ def health_tier(latest_test, want='') -> int:
 
 
 def health_tiers(channel_ids) -> dict:
-    """{channel_id: tier} in one query."""
-    from .audio_language import wanted
+    """{channel_id: tier} by each one's latest check that counts, a fixed number of queries. A
+    check of a PPV, event or team channel outside its game says nothing about how good it is, so
+    it moves the channel nowhere (DESIGN-sports-data.md 20.3) - but the language it measured is a
+    fact about the channel at any hour, so that one is still set back for it."""
+    from .audio_language import other_ids, wanted
     from .test_lookup import latest_tests_by_channel
     ids = [c for c in channel_ids if c is not None]
-    latest, want = latest_tests_by_channel(ids), wanted()
-    return {c: health_tier(latest.get(c), want) for c in ids}
+    latest, want = latest_tests_by_channel(ids, counted_only=True), wanted()
+    tiers = {c: health_tier(latest.get(c), want) for c in ids}
+    other = other_ids(c for c, tier in tiers.items() if tier == TIER_UNTESTED) if want else ()
+    tiers.update(dict.fromkeys(other, TIER_LANGUAGE))
+    return tiers
 
 
 def _same_episode(a: str, b: str) -> bool:
@@ -201,12 +208,16 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     team channels" leaves out nor one whose latest check found no picture. A channel a person kept
     off the game comes after every other, as TIER_KEPT_OFF; one kept off on that account's copy
     alone gives way to another account's (channel_avoids.stand_ins()). Advisory, like every seat
-    read outside connection_limits' lock: the caller still has to take the seat."""
+    read outside connection_limits' lock: the caller still has to take the seat. One that passed
+    the recording's own check just before its start goes ahead of the ones not set back
+    (event_channels.passed_before_start())."""
     from . import connection_limits as connlim
     from .account_links import login_siblings
     from .channel_avoids import kept_off_listings, stand_ins, tried_last
     from .channel_groups import DEFAULT_FAILING_STREAK_THRESHOLD, effective_score, is_streaking
     from .database import Channel, Recording, REC_STATUS_IN_PROGRESS
+    from .duplicate_streams import row_key
+    from .event_channels import passed_before_start
     from .recording_copies import kept_off_for, like_marked_for
     from .sports_match import left_off_channel_ids, recording_event
     from .test_lookup import no_picture_ids
@@ -247,5 +258,9 @@ def start_candidates(rec, full_account_id: int, cfg: dict) -> list:
     tiers.update({ch.id: TIER_KEPT_OFF for ch in channels if ch.id in copy_kept
                   or (ch.provider_channel_id, rec.program_start_time) in listings})
     like = like_marked_for(rec, channels, cfg) if game else frozenset()
-    channels.sort(key=lambda ch: (tiers[ch.id] == TIER_KEPT_OFF, tried_last(ch) or ch.id in like, tiers[ch.id], -effective_score(ch), ch.id))
+    ahead = passed_before_start(rec) if game else frozenset()
+    ahead = {ch.id for ch in channels if row_key(ch) in ahead and tiers[ch.id] not in (TIER_KEPT_OFF, TIER_LANGUAGE)}
+    tiers.update(dict.fromkeys(ahead, TIER_PASSED))
+    channels.sort(key=lambda ch: (tiers[ch.id] == TIER_KEPT_OFF, tried_last(ch) or ch.id in like,
+                                  ch.id not in ahead, tiers[ch.id], -effective_score(ch), ch.id))
     return [(ch, tiers[ch.id]) for ch in channels]

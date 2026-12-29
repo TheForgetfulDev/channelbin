@@ -275,7 +275,9 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     A row on a failing streak, in another language, or set to be tried last, never rides its stream's place: it
     stays in its own tier. `streams` (stream_candidates()) adds the copies a group brings in from other
     accounts, which follow their stream's member rows, and the place of a stream whose
-    best row is not in `members` at all.
+    best row is not in `members` at all. Its `ahead` streams go first inside their tier: PPV, event and
+    team channels that passed this recording's check just before it starts, which no score holds
+    (DESIGN-sports-data.md 20.3).
 
     `latest_by_channel` is an optional channel_id -> ChannelTest map (e.g. from
     latest_tests_by_channel) supplying those tie-breaks; omit it (or pass None) to fall
@@ -285,6 +287,7 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
     want = wanted() if latest_by_channel else ''
     brought = streams.brought if streams is not None else {}
     lead = dict(streams.lead_keys) if streams is not None else {}
+    ahead = streams.ahead if streams is not None else frozenset()
     own = {}
     for ch in members:
         own[ch.id] = key = _own_rank_key(ch, latest_by_channel, streak_threshold, want)
@@ -296,10 +299,11 @@ def rank_members(members, latest_by_channel=None, exclude_ids=frozenset(),
 
     def _key(ch):
         mine = own[ch.id]
-        place = lead.get(member_stream_key(ch), mine)
+        stream = member_stream_key(ch)
+        place, later = lead.get(stream, mine), stream not in ahead
         if ch.id in brought:
-            return (mine[0], place, 1, (brought[ch.id][0],))
-        return (mine[0], place, 0, mine)
+            return (mine[0], later, place, 1, (brought[ch.id][0],))
+        return (mine[0], later, place, 0, mine)
 
     return sorted((ch for ch in members if ch.id not in exclude_ids), key=_key)
 
@@ -314,14 +318,16 @@ def pick_best_member(members, latest_by_channel=None, exclude_ids=frozenset(),
 # A group's candidates with the copies its members bring in (stream_candidates()).
 # `channels` is the members handed in followed by the copies; `brought` maps each copy's id
 # to (its order among the copies, the member row it stands in for); `lead_keys` is the
-# place of each stream by its best-placed row, rows that only lend their place included.
-StreamCandidates = collections.namedtuple('StreamCandidates', 'channels brought lead_keys')
+# place of each stream by its best-placed row, rows that only lend their place included; `ahead`
+# is the streams a recording's own last check found working (event_channels.passed_before_start()).
+StreamCandidates = collections.namedtuple('StreamCandidates', 'channels brought lead_keys ahead',
+                                          defaults=(frozenset(),))
 
 
 def stream_candidates(group, members, latest_by_channel, cfg,
                       streak_threshold=DEFAULT_FAILING_STREAK_THRESHOLD, lend=(), blocked=None,
                       allowed=None, skip_accounts=frozenset(), dead_keys=frozenset(),
-                      exclude_ids=frozenset()) -> StreamCandidates:
+                      exclude_ids=frozenset(), ahead=frozenset()) -> StreamCandidates:
     """`members` (the ones `group` may record from right now, before its format lock) with
     the copies they bring: for each member's provider stream, its row on every other account
     that could be used now (DESIGN-provider-streams.md 8.1). The ONE place a group's copies
@@ -343,7 +349,7 @@ def stream_candidates(group, members, latest_by_channel, cfg,
 
     `lend` are member rows that are not candidates now but whose trouble is their
     account's (a block): they still bring their copies, and their stream keeps the place
-    they earned it.
+    they earned it. `ahead` is handed on to the ranking (rank_members()).
 
     One query for the streams' rows and narrow_copies()' fixed handful; none for members
     in no cluster."""
@@ -388,7 +394,7 @@ def stream_candidates(group, members, latest_by_channel, cfg,
         brought[row.id] = (order, member)
         if latest_by_channel.get(member.id) is not None:
             latest_by_channel.setdefault(row.id, latest_by_channel[member.id])
-    return StreamCandidates(members + copies, brought, lead_keys)
+    return StreamCandidates(members + copies, brought, lead_keys, frozenset(ahead))
 
 
 def stands_in_for(streams, channel):
