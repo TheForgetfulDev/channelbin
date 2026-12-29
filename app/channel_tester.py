@@ -52,6 +52,16 @@ _lock = threading.Lock()
 #: stream_check.stored_outcome() reads a stored test's kind of failure from it.
 PLACEHOLDER_DETAIL = 'Provider placeholder clip'
 
+# A provider starts some channels (most 24/7 ones) only when somebody tunes in. Until one is up it
+# answers with nothing, with a 5xx or with its "channel offline" clip, so none of those says the
+# channel is down the first time: a test asks again, patiently, before it fails the channel
+# (dev/changelog/2461). Measured on three providers: a starting channel plays on the second or
+# third ask, and a dead one gives the clip every time.
+_ASK_AGAIN_WAITS = (10.0, 20.0)     # seconds before the second ask, and before the third
+_ASK_AGAIN_CONNECT_SECONDS = 20.0   # a starting channel took up to 15s to send its first byte
+_SILENT_ASKS = 2                    # asks in all for a channel that has sent nothing yet
+_CLIP_KEEP_SECONDS = 5.0                # how much of a clip is worth capturing: its picture
+
 
 @dataclass
 class TestSignals:
@@ -2050,7 +2060,8 @@ def _plan_test_settings(plan, ct_cfg: dict) -> dict:
         from . import db
         from .database import HealthCheckProfile
         profile = db.session.get(HealthCheckProfile, plan.profile_id)
-    return resolve_health_check_settings(ct_cfg, profile)
+    # A game's check needs a working channel soon out of many that are dark: one ask each.
+    return dict(resolve_health_check_settings(ct_cfg, profile), ask_again=False)
 
 
 def _pre_check_budget(ct_cfg: dict, test: Optional[dict] = None) -> tuple:
@@ -2069,6 +2080,10 @@ def _pre_check_budget(ct_cfg: dict, test: Optional[dict] = None) -> tuple:
     worst_case = ((1 + connect_retries) * connect_timeout
                   + connect_retries * retry_delay
                   + test_duration + _PRE_CHECK_OVERHEAD_SECONDS)
+    if src.get('ask_again', True):
+        # A channel that may still be starting is asked again before it fails.
+        worst_case += sum(_ASK_AGAIN_WAITS) + len(_ASK_AGAIN_WAITS) * (
+            max(connect_timeout, _ASK_AGAIN_CONNECT_SECONDS) + _CLIP_KEEP_SECONDS)
     return worst_case, pc_cfg.get('min_margin_seconds', 60), pc_cfg.get('retry_minutes', 5)
 
 
@@ -3677,7 +3692,8 @@ def run_channel_test(app, channel_id: int, job_id: Optional[int] = None,
 
     `settings` replaces the resolved health check settings for this one test (a dict shaped
     like resolve_health_check_settings()' answer) - an account's stream check runs short
-    tests that are not any job's (app/stream_check.py).
+    tests that are not any job's (app/stream_check.py). `ask_again` False in it fails a channel
+    on its first answer, for a run that needs many answers quickly (_ASK_AGAIN_WAITS).
 
     `on_test_held` is for a run that tests on several accounts at once: when the account's
     connection is refused and nothing but another test holds it (two accounts on one login
@@ -3898,6 +3914,7 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
         tmp_fd, tmp_path = tempfile.mkstemp(suffix='.ts', prefix=f'ch_test_{channel_id}_',
                                             dir=scratch_dir)
         os.close(tmp_fd)
+        clip_path = f'{tmp_path}.clip'      # an offline clip kept while the channel is asked again
 
         proc = None
         connected = False
@@ -3945,158 +3962,196 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
             launch_mono = None
             stderr_thread = None
 
-            for attempt in range(max_attempts):
-                if _is_stop_requested():
-                    break
-                if _is_preempted(test):
-                    break
+            clip_seconds = None     # how long the offline clip said it was, when one was served
 
-                connect_attempts_used = attempt + 1
-                with _lock:
-                    test.connect_attempt = connect_attempts_used
+            def is_clip(head) -> bool:
+                return placeholder_check_enabled and declared_input_seconds(head) is not None
 
-                if max_attempts > 1:
-                    _append_log('INFO', f'Connection attempt {connect_attempts_used}/{max_attempts}')
-                else:
-                    _append_log('INFO', 'Connecting to stream…')
+            asks = 1 + len(_ASK_AGAIN_WAITS) if settings.get('ask_again', True) else 1
+            for ask in range(asks):
+                ask_connect_timeout = (max(connect_timeout, _ASK_AGAIN_CONNECT_SECONDS)
+                                       if ask else connect_timeout)
+                connected, error_detail, stderr_thread, stderr_head = False, None, None, []
+                drop_count = 0          # what stalled in a clip says nothing about the channel
+                attempts = 1 if ask else max_attempts
+                for attempt in range(attempts):
+                    if _is_stop_requested():
+                        break
+                    if _is_preempted(test):
+                        break
 
-                # Clear temp file for a fresh attempt
-                try:
-                    open(tmp_path, 'wb').close()
-                except OSError:
-                    pass
-
-                preempted_after_register = False
-                try:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,  # drained by _drain_stderr thread below
-                        text=True,
-                    )
-                    stderr_buf: collections.deque = collections.deque(maxlen=50)
-                    stderr_thread = threading.Thread(
-                        target=_drain_stderr,
-                        args=(proc.stderr, stderr_buf),
-                        daemon=True,
-                    )
-                    stderr_thread.start()
+                    connect_attempts_used += 1
                     with _lock:
-                        test.proc = proc
-                        # Re-read the flag in the SAME locked block that registers the
-                        # proc. This is what makes the race airtight: a preempting
-                        # recording either sees the registered proc and kills it, or set
-                        # the flag before registration and we kill our own proc one
-                        # instruction later. Never split this read into its own lock.
-                        preempted_after_register = test.preempted
-                except Exception as exc:
-                    error_detail = f'Failed to launch ffmpeg: {mask_creds_in_text(str(exc))}'
-                    log.error('Channel %d: %s', channel_id, error_detail)
-                    _append_log('ERROR', error_detail)
-                    _append_log('ERROR', f'Stream URL: {mask_creds(stream_url)}')
-                    break
+                        test.connect_attempt = attempt + 1
 
-                if preempted_after_register:
-                    terminate_or_kill(proc)
+                    if attempts > 1:
+                        _append_log('INFO', f'Connection attempt {attempt + 1}/{attempts}')
+                    else:
+                        _append_log('INFO', 'Connecting to stream…')
+
+                    # Clear temp file for a fresh attempt
+                    try:
+                        open(tmp_path, 'wb').close()
+                    except OSError:
+                        pass
+
+                    preempted_after_register = False
+                    try:
+                        proc = subprocess.Popen(
+                            cmd,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,  # drained by _drain_stderr thread below
+                            text=True,
+                        )
+                        stderr_buf: collections.deque = collections.deque(maxlen=50)
+                        stderr_head: list = []
+                        stderr_thread = threading.Thread(
+                            target=_drain_stderr,
+                            args=(proc.stderr, stderr_buf, stderr_head),
+                            daemon=True,
+                        )
+                        stderr_thread.start()
+                        with _lock:
+                            test.proc = proc
+                            # Re-read the flag in the SAME locked block that registers the
+                            # proc. This is what makes the race airtight: a preempting
+                            # recording either sees the registered proc and kills it, or set
+                            # the flag before registration and we kill our own proc one
+                            # instruction later. Never split this read into its own lock.
+                            preempted_after_register = test.preempted
+                    except Exception as exc:
+                        error_detail = f'Failed to launch ffmpeg: {mask_creds_in_text(str(exc))}'
+                        log.error('Channel %d: %s', channel_id, error_detail)
+                        _append_log('ERROR', error_detail)
+                        _append_log('ERROR', f'Stream URL: {mask_creds(stream_url)}')
+                        break
+
+                    if preempted_after_register:
+                        terminate_or_kill(proc)
+                        proc = None
+                        with _lock:
+                            test.proc = None
+                        break
+
+                    launch_mono = time.monotonic()
+                    got_byte = wait_for_file_data(lambda: tmp_path, ask_connect_timeout,
+                                                  stop_check=_is_stop_requested, proc=proc)
+
+                    if got_byte:
+                        _append_log('INFO', 'Stream connected' + (f' on attempt {attempt + 1}' if attempt else ''))
+                        connected = True
+                        break
+
+                    # No data - classify failure, kill, and maybe retry
+                    exit_code_before_kill = proc.poll()
+                    if exit_code_before_kill is None:
+                        # ffmpeg still running: server never sent data (hung connection)
+                        terminate_or_kill(proc, hard=True)
+                        fail_class = 'Connection timed out - server did not respond (hung connection)'
+                    else:
+                        fail_class = None  # filled below after stderr drain
+
+                    stderr_thread.join(timeout=2.0)
+                    stderr_snippet = _extract_stderr_error(list(stderr_buf))
+                    with _lock:
+                        test.signals = TestSignals(
+                            stderr='\n'.join(stderr_buf), hung=exit_code_before_kill is None)
+
+                    # ffmpeg exited because the stream host did not resolve: the one failure
+                    # that rolls the account's host list (app/account_links.py). Rate-limited
+                    # there, so asking on every attempt costs nothing; this test still fails on
+                    # the host it opened, and the next one opens on the rolled URL.
+                    if exit_code_before_kill is not None and is_resolution_failure('\n'.join(stderr_buf)):
+                        roll_host_for_channel(channel_id, trigger=f'Health check of channel {channel_id}',
+                                              host_login_id=test_host_login_id)
+                    # Likewise a refusal of the login this test's seat is on: stamped so the
+                    # next capture on the account takes a seat on another login.
+                    if exit_code_before_kill is not None and is_credential_refusal('\n'.join(stderr_buf)):
+                        note_refusal_for_holder('test', channel_id,
+                                                trigger=f'Health check of channel {channel_id}',
+                                                stderr_tail='\n'.join(stderr_buf))
+
+                    if exit_code_before_kill is not None:
+                        code_str = f' (exit code {exit_code_before_kill})'
+                        if stderr_snippet:
+                            fail_class = f'Connection failed - ffmpeg exited with error: {stderr_snippet}{code_str}'
+                        else:
+                            fail_class = f'Connection failed - ffmpeg exited immediately{code_str}'
+
                     proc = None
                     with _lock:
                         test.proc = None
-                    break
 
-                launch_mono = time.monotonic()
-                got_byte = wait_for_file_data(lambda: tmp_path, connect_timeout,
-                                              stop_check=_is_stop_requested, proc=proc)
-
-                if got_byte:
-                    _append_log('INFO', 'Stream connected' + (f' on attempt {connect_attempts_used}' if connect_attempts_used > 1 else ''))
-                    connected = True
-                    break
-
-                # No data - classify failure, kill, and maybe retry
-                exit_code_before_kill = proc.poll()
-                if exit_code_before_kill is None:
-                    # ffmpeg still running: server never sent data (hung connection)
-                    terminate_or_kill(proc, hard=True)
-                    fail_class = 'Connection timed out - server did not respond (hung connection)'
-                else:
-                    fail_class = None  # filled below after stderr drain
-
-                stderr_thread.join(timeout=2.0)
-                stderr_snippet = _extract_stderr_error(list(stderr_buf))
-                with _lock:
-                    test.signals = TestSignals(
-                        stderr='\n'.join(stderr_buf), hung=exit_code_before_kill is None)
-
-                # ffmpeg exited because the stream host did not resolve: the one failure
-                # that rolls the account's host list (app/account_links.py). Rate-limited
-                # there, so asking on every attempt costs nothing; this test still fails on
-                # the host it opened, and the next one opens on the rolled URL.
-                if exit_code_before_kill is not None and is_resolution_failure('\n'.join(stderr_buf)):
-                    roll_host_for_channel(channel_id, trigger=f'Health check of channel {channel_id}',
-                                          host_login_id=test_host_login_id)
-                # Likewise a refusal of the login this test's seat is on: stamped so the
-                # next capture on the account takes a seat on another login.
-                if exit_code_before_kill is not None and is_credential_refusal('\n'.join(stderr_buf)):
-                    note_refusal_for_holder('test', channel_id,
-                                            trigger=f'Health check of channel {channel_id}',
-                                            stderr_tail='\n'.join(stderr_buf))
-
-                if exit_code_before_kill is not None:
-                    code_str = f' (exit code {exit_code_before_kill})'
-                    if stderr_snippet:
-                        fail_class = f'Connection failed - ffmpeg exited with error: {stderr_snippet}{code_str}'
+                    if attempt < attempts - 1:
+                        _append_log('WARN', f'Attempt {attempt + 1}/{attempts}: {fail_class} - waiting {retry_delay}s before retry')
+                        _interruptible_sleep(retry_delay)
+                        # proc is None across the sleep, so a preemption landing here is
+                        # exactly the G2 window - re-check before looping into another Popen.
+                        if _is_preempted(test):
+                            break
                     else:
-                        fail_class = f'Connection failed - ffmpeg exited immediately{code_str}'
+                        error_detail = f'No data received after {connect_attempts_used} connection {plural(connect_attempts_used, "attempt")}: {fail_class}'
+                        _append_log('ERROR', error_detail)
+                        _append_log('ERROR', f'URL: {mask_creds(stream_url)}')
 
-                proc = None
-                with _lock:
-                    test.proc = None
+                if connected and proc:
+                    # Stall-poll for remaining duration. The floor keeps a slow-connecting
+                    # test polling for a useful window, but never past the length the test
+                    # asked for - a 5s profile that sat here for a 10s minimum would spend
+                    # more time watching a finished capture than making one.
+                    elapsed = time.monotonic() - launch_mono if launch_mono else 0
+                    remaining = max(min(10.0, duration), duration - elapsed)
+                    drop_count = _poll_for_stalls(
+                        tmp_path,
+                        duration=remaining,
+                        stall_threshold=stall_threshold,
+                        proc=proc,
+                        stop_check=lambda: _is_stop_requested() or (
+                            time.monotonic() - launch_mono >= _CLIP_KEEP_SECONDS
+                            and is_clip(stderr_head)),
+                        test=test,
+                    )
 
-                if attempt < max_attempts - 1:
-                    _append_log('WARN', f'Attempt {connect_attempts_used}/{max_attempts}: {fail_class} - waiting {retry_delay}s before retry')
-                    _interruptible_sleep(retry_delay)
-                    # proc is None across the sleep, so a preemption landing here is
-                    # exactly the G2 window - re-check before looping into another Popen.
-                    if _is_preempted(test):
-                        break
-                else:
-                    error_detail = f'No data received after {connect_attempts_used} connection {plural(connect_attempts_used, "attempt")}: {fail_class}'
-                    _append_log('ERROR', error_detail)
-                    _append_log('ERROR', f'URL: {mask_creds(stream_url)}')
+                if os.path.exists(tmp_path):
+                    try:
+                        bytes_received = os.path.getsize(tmp_path)
+                    except OSError:
+                        bytes_received = 0
 
-            if connected and proc:
-                # Stall-poll for remaining duration. The floor keeps a slow-connecting
-                # test polling for a useful window, but never past the length the test
-                # asked for - a 5s profile that sat here for a 10s minimum would spend
-                # more time watching a finished capture than making one.
-                elapsed = time.monotonic() - launch_mono if launch_mono else 0
-                remaining = max(min(10.0, duration), duration - elapsed)
-                drop_count = _poll_for_stalls(
-                    tmp_path,
-                    duration=remaining,
-                    stall_threshold=stall_threshold,
-                    proc=proc,
-                    stop_check=_is_stop_requested,
-                    test=test,
-                )
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        terminate_or_kill(proc, hard=True)
+                    proc = None
+                    with _lock:
+                        test.proc = None
 
-            if os.path.exists(tmp_path):
-                try:
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=2.0)
+
+                if connected:
+                    clip_seconds = (declared_input_seconds(stderr_head)
+                                    if placeholder_check_enabled else None)
+                elif clip_seconds is not None:
+                    # Asked again and nothing came: the clip is still all this channel has
+                    # shown, and its picture is still there to look at.
+                    os.replace(clip_path, tmp_path)
                     bytes_received = os.path.getsize(tmp_path)
-                except OSError:
-                    bytes_received = 0
-
-            if proc is not None:
-                try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    terminate_or_kill(proc, hard=True)
-                proc = None
-                with _lock:
-                    test.proc = None
-
-            if stderr_thread is not None:
-                stderr_thread.join(timeout=2.0)
+                    connected, error_detail = True, None
+                if clip_seconds is not None:
+                    why = f'The provider answered with a {clip_seconds:.0f}s clip instead of the channel'
+                elif not connected and ask + 1 < _SILENT_ASKS and _may_be_starting(test.signals):
+                    why = 'Nothing came from the channel'
+                else:
+                    break
+                if ask + 1 >= asks or _is_stop_requested() or _is_preempted(test):
+                    break
+                wait = _ASK_AGAIN_WAITS[ask]
+                _append_log('WARN', f'{why}. It may still be starting, so asking again in {wait:.0f}s')
+                if clip_seconds is not None:
+                    os.replace(tmp_path, clip_path)
+                _interruptible_sleep(wait)
 
             if connected:
                 _append_log('INFO', f'Recording complete - {bytes_received:,} bytes received')
@@ -4192,40 +4247,25 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
                 except Exception as exc:
                     _append_log('WARN', f'ffprobe failed: {exc}')
 
-            # Is the provider serving a FILE rather than a feed? Checked before the bitrate
-            # rule below so a placeholder is named as one instead of being reported as a
-            # channel with a bad picture - deliberate, see dev/changelog/957.
-            #
-            # The recorder detects this by ratio - ten minutes of content in five seconds -
-            # but the tester reads at 1x under -re, so that signal does not exist here and a
-            # different one is needed. This is it, and it is stronger than the bitrate
-            # heuristic it precedes: a live stream has no end, so its container declares no
-            # duration, while a served file declares one. Measured on this box 2026-09-14
-            # against the live accounts - three channels serving the clip all reported
-            # duration=600.046444 size=14472616, and two genuinely live channels reported
-            # duration=None size=None (dev/changelog/957).
-            #
-            # One extra probe per connected test, sequential with the capture (which has
-            # already closed), 1.6-2.8s measured. Fail-open: a probe that errors or times out
-            # leaves the verdict exactly as it would have been.
-            if connected and placeholder_check_enabled:
-                # The same normalized URL the capture used, never the raw column: probing a
-                # different spelling than the one under test would answer about a different
-                # endpoint.
-                source_duration = _probe_source_container_duration(stream_url, _append_log)
-                if source_duration is not None:
-                    with _lock:
-                        test.signals.placeholder = True
-                    connected = False
-                    status = TEST_STATUS_FAILED
-                    placeholder_msg = (
-                        f'{PLACEHOLDER_DETAIL}: this URL serves a finite '
-                        f'{source_duration:.0f}s file, not a live stream - the provider is '
-                        f'answering with its "channel offline" clip')
-                    error_detail = ((error_detail + '; ' + placeholder_msg)
-                                    if error_detail else placeholder_msg)
-                    quality_fail_msg = placeholder_msg
-                    _append_log('ERROR', placeholder_msg)
+            # Whatever is judged below, a channel that sent a picture gets a screenshot of it: a
+            # verdict can be wrong, and the clip a provider sends can say why.
+            got_picture = connected and bytes_received > 0
+
+            # Is the provider serving a FILE rather than a feed? Read from the capture's own
+            # connection (declared_input_seconds()) and before the bitrate rule below, so a
+            # clip is named as one instead of being reported as a channel with a bad picture
+            # (dev/changelog/957, 2461).
+            if connected and clip_seconds is not None:
+                with _lock:
+                    test.signals.placeholder = True
+                connected = False
+                status = TEST_STATUS_FAILED
+                asked = f', asked {ask + 1} times' if ask else ''
+                quality_fail_msg = error_detail = (
+                    f'{PLACEHOLDER_DETAIL}: this URL serves a finite {clip_seconds:.0f}s file, '
+                    f'not a live stream{asked} - the provider is answering with its "channel '
+                    f'offline" clip')
+                _append_log('ERROR', error_detail)
 
             if connected and bitrate_kbps is not None and resolution:
                 try:
@@ -4259,7 +4299,7 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
                     error_detail = verdict_msg
                     _append_log('WARN', verdict_msg)
 
-            if screenshots_enabled and connected and bytes_received > 0:
+            if screenshots_enabled and got_picture:
                 shot_name = f'ch_{channel_id}_{test_started.strftime("%Y%m%d_%H%M%S")}.jpg'
                 shot_path = os.path.join(screenshot_dir, shot_name)
                 # images_dir can change in Settings without a restart, so the folder the
@@ -4278,7 +4318,9 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
                         note = ' - recaptured from later in the clip, still blank' if recaptured else ''
                         full_warn = color_warn + note
                         _append_log('WARN', full_warn)
-                        error_detail = (error_detail + '; ' + full_warn) if error_detail else full_warn
+                        # A failed test already says why; a black clip is not a second reason.
+                        if connected:
+                            error_detail = (error_detail + '; ' + full_warn) if error_detail else full_warn
                     elif recaptured:
                         _append_log('WARN', 'First screenshot was blank/uniform - recaptured from later in the clip and found real content')
                     else:
@@ -4370,11 +4412,12 @@ def _run_channel_test_inner(app, channel_id: int, test: ActiveTest,
             _append_log('ERROR', f'Unexpected error: {error_detail}')
 
         finally:
-            try:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-            except OSError:
-                pass  # best-effort temp-file cleanup
+            for path in (tmp_path, clip_path):
+                try:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                except OSError:
+                    pass  # best-effort temp-file cleanup
 
         from .routes.channel_tests import _test_status_label
         result = _test_status_label(SimpleNamespace(status=status, error_detail=error_detail))
@@ -4529,40 +4572,51 @@ def _is_preempted(test: ActiveTest) -> bool:
         return test.preempted
 
 
-def _probe_source_container_duration(url: str, append_log, timeout: int = 20):
-    """The finite container duration this stream URL declares, or None for a live feed.
-
-    The one test for "the provider is serving a file, not a channel". A live MPEG-TS has no
-    end and ffprobe reports no format duration for one; a served file has both a duration and
-    a size. Returns a float only when the answer is unambiguous, so every other outcome -
-    a probe that failed, timed out, or reported nothing - comes back None and changes no
-    verdict.
-
-    Deliberately not the bitrate or the black-screenshot signals that catch this today by
-    side effect: both are properties of the picture, so a provider whose placeholder is
-    encoded above the 1080p bitrate floor passes them, and neither can say what is actually
-    wrong. See app/proc_utils.py::classify_placeholder_segment for the recorder's own test,
-    which measures a different signal for the same fact (dev/changelog/957).
-    """
-    from .probe import parse_ffprobe
-    try:
-        info = parse_ffprobe(url, count_packets=False, timeout=timeout)
-    except Exception as exc:
-        append_log('WARN', f'Could not check whether the source is a live stream or a '
-                           f'fixed clip: {mask_creds_in_text(str(exc))}')
-        return None
-    duration = info.get('duration')
-    if duration is None:
-        return None
-    try:
-        duration = float(duration)
-    except (TypeError, ValueError):
-        return None
-    return duration if duration > 0 else None
+def _may_be_starting(signals: TestSignals) -> bool:
+    """Whether a read that got nothing looks like a channel its provider is still starting: held
+    open with nothing sent, closed again with nothing sent, or a 5xx. Not a refusal (4xx, a
+    login, no server), and not an answer that is no stream at all, which a dead channel gives at
+    once and every time. Pure."""
+    from .stream_outcome import OUT_HTTP_ERROR, OUT_NO_ANSWER, OUT_NO_DATA, failure_outcome
+    if not signals.stderr and not signals.hung:
+        return False        # ffmpeg never ran
+    outcome = failure_outcome(signals.stderr, hung=signals.hung)
+    if outcome == OUT_HTTP_ERROR:
+        return bool(_HTTP_5XX.search(signals.stderr))
+    return outcome == OUT_NO_ANSWER or (
+        outcome == OUT_NO_DATA and 'Invalid data found' not in signals.stderr)
 
 
-def _drain_stderr(pipe, buf: collections.deque):
+_HTTP_5XX = re.compile(r'(?:HTTP error|Server returned) 5', re.IGNORECASE)
+_INPUT_DURATION = re.compile(r'^\s*Duration: (?:(\d+):(\d\d):(\d\d(?:\.\d+)?)|N/A)')
+
+
+def declared_input_seconds(stderr_head) -> Optional[float]:
+    """The length ffmpeg gave its input as it opened it, or None for a live feed. Pure.
+
+    The one test for "the provider is serving a file, not a channel": a live MPEG-TS has no
+    end, so ffmpeg prints `Duration: N/A`, while a served file has a length. Not the bitrate or
+    the black picture: a clip encoded well passes both, and neither says what is wrong. Read
+    from the capture's own stderr and never by a second connection: a provider that is starting
+    a channel answers one with the clip and the next with the channel, so a second one judges
+    something the test did not capture (dev/changelog/957, 2461). The recorder's own test for
+    the same clip is proc_utils.classify_placeholder_segment()."""
+    for line in list(stderr_head):
+        m = _INPUT_DURATION.match(line)
+        if m:
+            if m.group(1) is None:
+                return None
+            seconds = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+            return seconds if seconds > 0 else None
+    return None
+
+
+_STDERR_HEAD_LINES = 200    # far past where ffmpeg describes its input
+
+
+def _drain_stderr(pipe, buf: collections.deque, head: Optional[list] = None):
     """Read stderr lines into buf until EOF, then close the pipe. Runs in a background thread.
+    `head` keeps the first lines, which `buf` drops once ffmpeg has printed enough progress.
 
     The close belongs here: this thread is the pipe's only reader and the one place that
     knows it has reached EOF, on every way a test ends (finished, failed to connect, stopped,
@@ -4571,6 +4625,8 @@ def _drain_stderr(pipe, buf: collections.deque):
     try:
         for line in pipe:
             buf.append(line.rstrip('\n'))
+            if head is not None and len(head) < _STDERR_HEAD_LINES:
+                head.append(line.rstrip('\n'))
     except (OSError, ValueError):
         pass  # pipe closed when the ffmpeg process exits - nothing left to drain
     finally:

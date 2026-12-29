@@ -960,11 +960,10 @@ _DEFAULTS = {
         'bitrate_fail_720p_kbps': 1000,         # fail if height ≤720 and bitrate ≤ this (kbps)
         'bitrate_fail_1080p_kbps': 2000,        # fail if 720 < height ≤1080 and bitrate ≤ this (kbps)
         'bitrate_fail_4k_kbps': 3000,           # fail if height >1080 and bitrate ≤ this (kbps)
-        # After the capture closes, ffprobe the stream URL once and fail the channel when it
-        # declares a finite container duration - a live stream has no end, so a duration at
-        # all means the provider answered with a fixed clip rather than the channel. Costs
-        # one short extra probe per connected test (1.6-2.8s measured) and names a failure
-        # the bitrate rule below only ever caught by side effect.
+        # Fail a channel whose capture had a finite length: a live stream has no end, so a
+        # length at all means the provider answered with its "channel offline" clip. Read from
+        # the capture's own ffmpeg, and asked again twice before the channel fails, because a
+        # provider answers with the same clip while it starts a channel (dev/changelog/2461).
         'placeholder_source_check': True,
         # Lifetime channel health score (app/health_score.py) - undertuned defaults,
         # expect to retune once more real test/recording data accumulates.
