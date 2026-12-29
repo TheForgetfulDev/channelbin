@@ -454,11 +454,12 @@ def newest_matches(event_ids) -> dict:
     absent when it has none."""
     from sqlalchemy import func
     from . import db
-    from .database import SportsMatch
+    from .database import SPORTS_MATCH_KIND_TEAM_CHANNEL, SportsMatch
     from .sports_match import not_left_off
     return dict(db.session.query(SportsMatch.event_id, func.max(SportsMatch.first_seen)).filter(
         SportsMatch.event_id.in_(list(event_ids)), SportsMatch.gone_since.is_(None),
-        SportsMatch.rejected_at.is_(None), not_left_off()).group_by(SportsMatch.event_id).all())
+        SportsMatch.rejected_at.is_(None), SportsMatch.kind != SPORTS_MATCH_KIND_TEAM_CHANNEL,
+        not_left_off()).group_by(SportsMatch.event_id).all())
 
 
 def due(cfg: dict, now: datetime) -> list:

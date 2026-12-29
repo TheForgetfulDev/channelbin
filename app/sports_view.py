@@ -1568,14 +1568,24 @@ NAMES_TIP = ("No listing at its time names it, but each of these channels' names
              'starts on them. Open the list to see each one.')
 
 
+#: The tooltip on "Only team channels".
+TEAMS_TIP = ("These channels are named for one of the teams, but nothing says which game each one has. "
+             'ChannelBin never records from one or plays one for a game by itself. Open the list to try them.')
+
+
 def _guide_cell(event, c, n, checked_at, guide_end, now, tz, left_off=0) -> dict:
     """What the Where it's on column says for one event: its guide listings, else the event channels
-    naming it (design 6.8), else why there are none. Every state is named, so an empty cell is never the
+    naming it, else the channels named for one of its teams that may have it (design 6.8), else why
+    there are none. Every state is named, so an empty cell is never the
     rendering of "not checked". `names_only` picks the dialog's title and the row menu's wording.
     "Live" leads a count whose channels carry the game now, so it is never missed at the end, and a
     count that is not live never says it (dev/changelog/1845). `left_off` is how many channels the
     switch for PPV, event and team channels leaves out (sports_match.left_off_counts())."""
     kept, wrong_names = (n['channels'], n['wrong']) if n else (0, 0)
+    teams, teams_wrong = (n.get('teams', 0), n.get('teams_wrong', 0)) if n else (0, 0)
+    start = event.start_at or datetime.combine(event.local_date, datetime.min.time())
+    if start + event_channels.GAME_LENGTH <= now:
+        teams = teams_wrong = 0     # over: there is nothing left on one to try
     also = f'Also named by {counted(kept, "event channel")}' if kept else ''
     if c and c['channels']:
         # The count leads with the channels Record and a health check take the game from, and names
@@ -1612,9 +1622,10 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz, left_off=0) -> dict
                 # read only as yes or no. Every other state has none to offer.
                 'carrying': carrying}
     if c and c['wrong']:
+        if teams and not also:
+            also = f'{counted(teams, "team channel")} may have it'
         return {'state': 'all_wrong', 'text': 'On 0 channels', 'open': True, 'also': also, 'names_only': False,
                 'sub': f'All {counted(c["wrong"], "listing")} removed from it. Open to undo.', 'sub_tip': ''}
-    start = event.start_at or datetime.combine(event.local_date, datetime.min.time())
     past_guide = guide_end is None or start > guide_end
     if kept:
         # An event channel is found in the guide by its name, not by a listing, and is almost always
@@ -1627,9 +1638,16 @@ def _guide_cell(event, c, n, checked_at, guide_end, now, tz, left_off=0) -> dict
     if left_off:
         return {'state': 'left_off', 'text': f'On {counted(left_off, "PPV, event or team channel")}', 'open': False,
                 'sub': 'Not used: these channels are switched off under Settings on the Sports page.'}
+    if teams:
+        how = f'{counted(teams, "channel")} named for a team that may have it'
+        return {'state': 'teams', 'text': 'Only team channels', 'also': '', 'open': True, 'names_only': False,
+                'sub': f"{how}. Your guide's listings don't reach it yet" if past_guide else how, 'sub_tip': TEAMS_TIP}
     if wrong_names:
         return {'state': 'names_wrong', 'text': 'On 0 event channels', 'also': '', 'open': True, 'names_only': True,
                 'sub': f'All {counted(wrong_names, "event channel")} removed from it. Open to undo.'}
+    if teams_wrong:
+        return {'state': 'teams_wrong', 'text': 'On 0 channels', 'also': '', 'open': True, 'names_only': False,
+                'sub': f'All {counted(teams_wrong, "team channel")} removed from it. Open to undo.'}
     if checked_at is None or (event.first_seen is not None and event.first_seen > checked_at):
         return {'state': 'unchecked', 'text': 'Not checked yet', 'open': False,
                 'sub': 'ChannelBin looks for it in your guide after the next guide update.'}

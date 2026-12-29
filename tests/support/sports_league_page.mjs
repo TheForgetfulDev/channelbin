@@ -135,7 +135,11 @@ await click(groups()[0].querySelector('.sp-gact [data-remove]'));
 await wait(30);
 out.removes = w.REMOVES.slice();
 out.still_open_after_reload = groups()[0].classList.contains('open');
-const enames = () => Array.from(d.querySelectorAll('.modal:not([id]) .sp-ename'));
+// Event channels and team channels are the same rows in a section each (dev/changelog/2450).
+const inSection = (title) => Array.from(d.querySelectorAll('.modal:not([id]) section.sp-kind'))
+  .filter((s) => s.querySelector('.sp-h3').textContent.startsWith(title))
+  .flatMap((s) => Array.from(s.querySelectorAll('.sp-ename')));
+const enames = () => inSection('Event channels');
 out.names = enames().map((r) => ({ text: r.querySelector('.sp-cname').firstChild.textContent.trim(),
   why: r.querySelector('.sp-why').textContent, badge: (r.querySelector('.badge') || {}).textContent || null,
   button: r.querySelector('button[data-remove]').textContent.trim(),
@@ -146,6 +150,14 @@ const beforeName = w.REMOVES.length;
 await click(enames()[0].querySelector('[data-remove]'));
 await wait(30);
 out.name_removes = w.REMOVES.slice(beforeName);
+const teamRows = () => inSection('Team channels');
+out.teams = teamRows().map((r) => ({ why: r.querySelector('.sp-why').textContent, badge: (r.querySelector('.badge') || {}).textContent || null,
+  preview: (r.querySelector('[data-act="preview"]') || { dataset: {} }).dataset.channel || null, ...linked(r) }));
+out.teams_intro = teamRows().length ? teamRows()[0].closest('section').querySelector('.sp-intro').textContent : null;
+const beforeTeam = w.REMOVES.length;
+await click(teamRows()[0].querySelector('[data-remove]'));
+await wait(30);
+out.team_removes = w.REMOVES.slice(beforeTeam);
 await click(d.querySelector('.modal:not([id]) .modal-close'));
 await wait(30);
 out.swaps_after_close = w.SWAPS;

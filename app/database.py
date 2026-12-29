@@ -5904,6 +5904,9 @@ SPORTS_MATCH_STRONG = 'strong'
 SPORTS_MATCH_WEAK = 'weak'
 SPORTS_MATCH_KIND_GUIDE = 'guide'
 SPORTS_MATCH_KIND_CHANNEL_NAME = 'channel_name'
+# A channel named for one of a game's teams, which says nothing about which game it has: always
+# weak, and a kind of its own so that nothing that takes a game from a channel's name reads it.
+SPORTS_MATCH_KIND_TEAM_CHANNEL = 'team_channel'
 SPORTS_AIRING_FIRST = 'first'
 SPORTS_AIRING_REPLAY = 'replay'
 # Doubt. Never skipped by anything (6.5).
@@ -5925,7 +5928,8 @@ class SportsMatch(db.Model):
     Never anchored on an EPGEntry id, since an import deletes and rewrites listings: a guide match is
     the event, the provider channel, the program's start and its title_key; a channel-name match is
     the event and the provider channel, since a name changes on every sync, read from whichever of
-    the stream's rows names the game best. Both are partial unique indexes (migration 183). A row
+    the stream's rows names the game best, and a team channel's is the same pair. Each is a partial
+    unique index (migrations 183 and 223). A row
     the matcher stops finding is marked gone, not deleted; a person's rejection stays until the
     event is pruned."""
     __tablename__ = 'sports_matches'
@@ -5934,6 +5938,8 @@ class SportsMatch(db.Model):
                  unique=True, sqlite_where=db.text("kind = 'guide'")),
         db.Index('uq_sports_matches_channel', 'event_id', 'provider_channel_id',
                  unique=True, sqlite_where=db.text("kind = 'channel_name'")),
+        db.Index('uq_sports_matches_team', 'event_id', 'provider_channel_id',
+                 unique=True, sqlite_where=db.text("kind = 'team_channel'")),
         db.Index('ix_sports_matches_provider_channel', 'provider_channel_id'),
         db.Index('ix_sports_matches_avoid', 'avoid_id', sqlite_where=db.text('avoid_id IS NOT NULL')),
     )

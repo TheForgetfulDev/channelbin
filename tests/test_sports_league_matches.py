@@ -288,7 +288,8 @@ class EventChannelTests(LeaguePageCase):
         event_id = soon_ev.id
         text = self.page(league.id)
         self.assertIn('Live on 1 event channel', text)
-        self.assertEqual(sports_match.name_counts([event_id]), {event_id: {'channels': 1, 'live': 1, 'wrong': 1}})
+        self.assertEqual(sports_match.name_counts([event_id]), {event_id: {'channels': 1, 'live': 1, 'wrong': 1, 'teams': 0,
+                                                                         'teams_wrong': 0}})
 
     def test_event_channels_whose_names_all_say_replay_are_not_called_live(self):
         """dev/changelog/1845: an event channel counts as live unless its name says replay."""
@@ -646,6 +647,13 @@ class LeaguePageScriptTests(unittest.TestCase):
             slot = make_channel(make_account(name='Slots'), name='NEXT | PFL: GULLS @ BEARS | US: PPV 2', category_name='US| PPV')
             db.session.flush()
             add_name(soon_ev, slot)
+            # Before the slot by name, so a row found by its place in its own section would be the wrong one.
+            own = make_channel(make_account(name='Team logins'), name='A PFL | GULLS', category_name='US| PFL Teams')
+            db.session.flush()
+            db.session.add(SportsMatch(
+                event_id=soon_ev.id, provider_channel_id=_pc_of(own), kind='team_channel', title_key='a pfl | gulls',
+                episode_key='', program_title=own.name, strength='weak', airing='unknown',
+                reason='Named for the Harborview Gulls. It has no guide listings, so it may not have this one.'))
             db.session.add(SportsLeagueCategory(league_id=league.id, category_name='PFL Package'))
             from app.database import SportsTeam
             db.session.add(SportsTeam(tsdb_id=2, full_name='Harborview Gulls', names=json.dumps(['Harborview Gulls', 'Gulls'])))
@@ -671,6 +679,7 @@ class LeaguePageScriptTests(unittest.TestCase):
             cls.name_id = SportsMatch.query.filter_by(kind='channel_name').one().id
             cls.league_id = league.id
             cls.linked = ([(c.id, c.name, c.account_id) for c in ch[:3]], (slot.id, slot.name, slot.account_id))
+            cls.own = (own.id, own.name)
         finally:
             t.cleanup()
         with tempfile.TemporaryDirectory() as tmp:
@@ -716,7 +725,8 @@ class LeaguePageScriptTests(unittest.TestCase):
     def test_the_sections_lead_with_the_carrying_channels_and_their_summary(self):
         """dev/changelog/1845: the first section is the cell's count, with the summary line under the
         count and a way to the game's channel list; an empty kind is left out."""
-        self.assertEqual(self.obs['sections'], ['Carrying it live 4', 'Event channels 1', 'Skipped 2'])
+        self.assertEqual(self.obs['sections'], ['Carrying it live 4', 'Event channels 1', 'Team channels 1',
+                                                'Skipped 2'])
         self.assertEqual(self.obs['kinds'], ['carrying'])
         self.assertEqual(self.obs['carrying_summary'], 'None of the 4 checked yet')
         self.assertEqual(len(self.obs['channel_lists']), 1)
@@ -755,6 +765,16 @@ class LeaguePageScriptTests(unittest.TestCase):
                                               'badge': 'Live', 'button': 'Remove…',
                                               'preview': str(slot_id)}])
         self.assertEqual([r['channelIds'] for r in self.obs['name_removes']], [[slot_id]])
+
+    def test_team_channels_have_a_section_of_their_own_after_the_event_channels(self):
+        """dev/changelog/2450: a channel named only for a team may not have the game, and says so; its
+        Preview and Remove are that channel's, though the two sections share one list of rows."""
+        (row,) = self.obs['teams']
+        cid, name = self.own
+        self.assertEqual((row['name'], row['preview'], row['badge']), (name, str(cid), None))
+        self.assertEqual(row['why'], 'Named for the Harborview Gulls. It has no guide listings, so it may not have this one.')
+        self.assertIn('ChannelBin never records from one', self.obs['teams_intro'])
+        self.assertEqual([r['channelIds'] for r in self.obs['team_removes']], [[cid]])
 
     def test_every_channel_links_its_page_and_names_its_account_linked(self):
         """dev/changelog/1638: a listing's channel and an event channel each link to the channel page,

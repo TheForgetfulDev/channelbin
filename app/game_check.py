@@ -1944,7 +1944,7 @@ def on_checks_ahead(events, cfg: dict, now: datetime) -> dict:
     check while they are on is still to come, for a page: planned, not done with, and carried by such
     a channel. A fixed handful of queries."""
     from . import db
-    from .database import Channel, SportsMatch
+    from .database import SPORTS_MATCH_KIND_TEAM_CHANNEL, Channel, SportsMatch
     from .db_utils import chunked
     events = [e for e in events if e.start_at is not None and now < e.start_at + event_channels.CHECK_UNTIL
               and not _on_done(e)]
@@ -1955,6 +1955,7 @@ def on_checks_ahead(events, cfg: dict, now: datetime) -> dict:
         carried.update(i for (i,) in db.session.query(SportsMatch.event_id).join(
             Channel, Channel.provider_channel_id == SportsMatch.provider_channel_id).filter(
             SportsMatch.event_id.in_(chunk), SportsMatch.gone_since.is_(None), SportsMatch.rejected_at.is_(None),
+            SportsMatch.kind != SPORTS_MATCH_KIND_TEAM_CHANNEL,
             db.func.is_event_category(Channel.category_name)).distinct())
     return {e.id: e.start_at + event_channels.CHECK_AFTER_START for e in planned if e.id in carried}
 
