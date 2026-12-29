@@ -2187,6 +2187,13 @@ def _event_spans(event) -> list:
 _ALL_DAY = timedelta(hours=12)
 
 
+def _says_over():
+    """A listing that says the channel's last game is over: `Game Has Ended`, or a score card
+    opening `FINAL:`. Not any title with the word in it, since `Snooker: Final` is a program."""
+    title = db.func.lower(db.func.trim(EPGEntry.title))
+    return or_(title == 'game has ended', title.like('final:%'))
+
+
 def _drop_listed(named: dict, events: dict) -> dict:
     """The name matches whose channel's guide has nothing real at the event's time: a channel with a
     listing then is read by its listing (6.3), never by its name as well. Asked per event rather than
@@ -2199,7 +2206,10 @@ def _drop_listed(named: dict, events: dict) -> dict:
     this sense: a curator's guide fills an event channel with 24-hour "No Game Today" blocks, and
     the stream's guide is every account's row's (dev/changelog/2039), so reading those as listings
     took the name away from every copy of the channel (20 event channels of one evening's NHL
-    games on a copy of prod)."""
+    games on a copy of prod).
+
+    Nor is a listing that says the last game is over (_says_over()): a curated guide repeats it in
+    6-hour blocks after the channel has been renamed for its next game (dev/changelog/2039)."""
     ids = sorted({f.channel.channel_id for items in named.values() for f in items})
     if not ids:
         return named
@@ -2212,7 +2222,7 @@ def _drop_listed(named: dict, events: dict) -> dict:
                 db.session.query(Channel.id, EPGEntry.start_time, EPGEntry.stop_time)
                 .join(EPGEntry, EPGEntry.provider_channel_id == Channel.provider_channel_id)
                 .filter(Channel.id.in_(chunk), EPGEntry.start_time < hi, EPGEntry.stop_time > lo,
-                        ~_filler()).all()):
+                        ~_filler(), ~_says_over()).all()):
             if stop - start < _ALL_DAY:
                 listed[channel_id].append((start, stop))
     return {eid: [f for f in items

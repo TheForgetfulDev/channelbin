@@ -259,6 +259,27 @@ class ReadingTests(NameCase):
         (m,) = self.named(event)
         self.assertEqual(m.channel_id, ch.id)
 
+    def test_a_channel_whose_guide_says_the_last_game_is_over_is_read_by_its_name(self):
+        """A curated guide repeats yesterday's ending in 6-hour blocks after the channel has been
+        renamed for its next game (dev/changelog/2039)."""
+        event = self.game(11, 12)
+        channels = []
+        for slot, title in (('06', 'Game Has Ended'), ('07', ' FINAL: Gulls 3 - Bears 2')):
+            ch = self.channel(f'PHL  | {slot} - 1pm Blackhawks at Lightning')
+            make_epg_entry(ch, title=title, start_time=FACEOFF - timedelta(hours=2), duration_minutes=6 * 60)
+            channels.append(ch.id)
+        db.session.commit()
+        self.run_match()
+        self.assertEqual(sorted(m.channel_id for m in self.named(event)), sorted(channels))
+
+    def test_a_program_that_is_a_final_still_stops_the_name_being_read(self):
+        event = self.game(11, 12)
+        ch = self.channel('PHL  | 06 - 1pm Blackhawks at Lightning')
+        make_epg_entry(ch, title='Snooker: Final', start_time=FACEOFF - timedelta(hours=2), duration_minutes=6 * 60)
+        db.session.commit()
+        self.run_match()
+        self.assertEqual(self.named(event), [])
+
     def test_filler_is_never_a_guide_match(self):
         """dev/docs/BUGS.md 2026-11-08 10:07: the block at the start read as the live airing and the
         blocks after it, during and after the game, as its replays."""
