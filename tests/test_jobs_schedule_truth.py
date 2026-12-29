@@ -107,6 +107,9 @@ SAMPLE_IDS = {
     ('schedule_account_stats_fold', "'account_stats_fold'"): ['account_stats_fold'],
     ('schedule_stream_check', 'stream_check_job_id(check_id)'): ['stream_check_{chk}'],
     ('schedule_check_line_retry', 'CHECK_LINE_RETRY_JOB_ID'): ['check_line_retry'],
+    ('schedule_check_line_resume', 'CHECK_LINE_RESUME_JOB_ID'): ['check_line_resume'],
+    ('retry_cut_off_refreshes', 'retry_id(i)'):
+        ['account_sync_retry_{acc}', 'epg_source_refresh_retry_{src}', 'provider_lineup_refresh_retry_{lineup}'],
 }
 
 
@@ -183,7 +186,7 @@ class EveryScheduledJobIsNamedTests(unittest.TestCase):
                              f'stop_{live.id}', f'resume_{live.id}'}
         # The health check line asking itself again is no row: the waiting runs are, and each
         # says what it waits for (app/check_line.py, dev/changelog/1900).
-        on_recording_rows.add('check_line_retry')
+        on_recording_rows |= {'check_line_retry', 'check_line_resume'}
         self.assertIn(f'active_{live.id}', row_ids)
         for job_id in sorted(ids - on_recording_rows):
             self.assertIn(job_id, row_ids, f'{job_id} has no row on /jobs')

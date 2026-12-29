@@ -19,6 +19,10 @@ two after a game check that was refused only because the tester is wanted soon. 
 cannot start for good (its game is gone, its choices stopped being usable, nothing carries the
 game any more) leaves the line with its reason on the tester's run log and in the app log.
 
+A check a restart cut off waits here too (add_resume(), app/restart_resume.py): its entry has a
+`not_before`, stands behind every entry that could start now, and carries on with the channels it
+had left once that time comes.
+
 Not OnDemandTestJob.status QUEUED, which means "no schedule" and is never a place in this line.
 """
 import json
@@ -35,6 +39,10 @@ from .database import (CHECK_LINE_GAME, CHECK_LINE_JOB, CheckLineEntry, OnDemand
 from .db_utils import retry_on_locked
 
 log = logging.getLogger(__name__)
+
+#: A `not_before` older than this was set by a process that is gone. Startup gives such an entry
+#: its whole delay again (restart_resume.recover_checks()); until it has, the entry does not start.
+_PROCESS_BEGAN = datetime.utcnow()
 
 #: How long a game check refused only because the tester is wanted soon waits before the line
 #: is asked again. The run that wanted it ends with a kick of its own; this covers one that
@@ -57,8 +65,22 @@ def _request(entry: CheckLineEntry) -> dict:
 
 
 def entries() -> List[CheckLineEntry]:
-    """Every waiting entry, first in line first."""
-    return CheckLineEntry.query.order_by(CheckLineEntry.queued_at, CheckLineEntry.id).all()
+    """Every waiting entry, first in line first: the ones that could start now in the order they
+    joined, then the ones waiting for their time, soonest first."""
+    now = datetime.utcnow()
+    line = CheckLineEntry.query.order_by(CheckLineEntry.queued_at, CheckLineEntry.id).all()
+    held = sorted((e for e in line if not _may_start(e, now)), key=lambda e: e.not_before)
+    return [e for e in line if _may_start(e, now)] + held
+
+
+def _may_start(entry: CheckLineEntry, now: datetime) -> bool:
+    return entry.not_before is None or _PROCESS_BEGAN <= entry.not_before <= now
+
+
+def anything_ready() -> bool:
+    """Whether an entry waits only for the tester, and not for a time of its own."""
+    now = datetime.utcnow()
+    return any(_may_start(e, now) for e in entries())
 
 
 def for_job(job_id: int) -> Optional[CheckLineEntry]:
@@ -78,8 +100,11 @@ def _merge_channels(old, new):
 
 def _picked(request: dict) -> set:
     """The channels a person picked in a waiting request: tested whatever the check's profile
-    skips, also once it is merged into a run of the whole list."""
-    return {*(request.get('channel_ids') or ()), *(request.get('asked_for') or ())}
+    skips, also once it is merged into a run of the whole list. What a cut-off run of the whole
+    list had left was picked by nobody."""
+    resume = request.get('resume')
+    named = () if resume and resume['whole'] else request.get('channel_ids') or ()
+    return {*named, *(request.get('asked_for') or ())}
 
 
 def add_job(job_id: int, channel_ids=None, keep_schedule: bool = False, asked_for=None) -> int:
@@ -105,6 +130,7 @@ def add_job(job_id: int, channel_ids=None, keep_schedule: bool = False, asked_fo
                 'keep_schedule': bool(old.get('keep_schedule')) or bool(keep_schedule),
                 'asked_for': sorted(_picked(old) | _picked(asked)),
             })
+            entry.not_before = None     # asked for now, so it no longer waits for a time
         db.session.commit()
         return entry.id
 
@@ -116,6 +142,38 @@ def add_job(job_id: int, channel_ids=None, keep_schedule: bool = False, asked_fo
         entry_id = _add_and_commit()
     _kick()
     return entry_id
+
+
+def add_resume(job_id: int, state: dict, left: List[int], when: datetime) -> None:
+    """Put a check a restart cut off in line, to carry on with `left` no earlier than `when`.
+    `state` is its run_state (app/restart_resume.py). A run of it that was waiting already takes
+    these channels in. restart_resume's; inside the caller's unit, does not commit."""
+    asked = {'channel_ids': left, 'keep_schedule': True, 'resume': state,
+             'asked_for': sorted(set(state.get('asked_for') or ()) & set(left))}
+    entry = for_job(job_id)
+    if entry is None:
+        db.session.add(CheckLineEntry(kind=CHECK_LINE_JOB, job_id=job_id, queued_at=datetime.utcnow(),
+                                      not_before=when, request=json.dumps(asked)))
+        return
+    old = _request(entry)
+    entry.not_before = when
+    if old.get('resume'):
+        # An earlier run of it was already waiting to carry on, and this one was a part a person
+        # started meanwhile. It stays that run, unless that would leave out a channel picked again.
+        from .restart_resume import channels_left
+        earlier = old['resume']
+        both = {**earlier, 'channel_ids': list(dict.fromkeys([*earlier['channel_ids'], *left])),
+                'asked_for': sorted(_picked(old) | _picked(asked))}
+        still = channels_left(job_id, both)
+        if set(left) <= set(still):
+            entry.request = json.dumps({'channel_ids': still, 'keep_schedule': True, 'resume': both,
+                                        'asked_for': sorted(set(both['asked_for']) & set(still))})
+            return
+    entry.request = json.dumps({
+        'channel_ids': _merge_channels(old.get('channel_ids'), left),
+        'keep_schedule': True,
+        'asked_for': sorted(_picked(old) | _picked(asked)),
+    })
 
 
 def add_game(event_id: int, data: dict) -> int:
@@ -225,7 +283,8 @@ def _take(entry_id: int) -> bool:
     return _take_and_commit()
 
 
-def _put_back(kind: str, job_id, event_id, request: str, queued_at: datetime) -> None:
+def _put_back(kind: str, job_id, event_id, request: str, queued_at: datetime,
+              not_before: Optional[datetime]) -> None:
     """Return an entry taken out to start, in its own place, when it did not start after all. A
     newer request for the same check or game put in line meanwhile stands instead."""
     @retry_on_locked()
@@ -234,13 +293,18 @@ def _put_back(kind: str, job_id, event_id, request: str, queued_at: datetime) ->
                 (event_id is not None and for_event(event_id) is not None):
             return
         db.session.add(CheckLineEntry(kind=kind, job_id=job_id, event_id=event_id, request=request,
-                                      queued_at=queued_at))
+                                      queued_at=queued_at, not_before=not_before))
         db.session.commit()
 
     try:
         _put_back_and_commit()
     except IntegrityError:
         db.session.rollback()
+
+
+def _place(entry: CheckLineEntry) -> tuple:
+    """What _put_back() needs to return an entry to its place, read before it is taken out."""
+    return (entry.kind, entry.job_id, entry.event_id, entry.request, entry.queued_at, entry.not_before)
 
 
 def _said_dropped(name: str, why: str) -> str:
@@ -264,7 +328,17 @@ def _start_job(app, entry: CheckLineEntry) -> str:
         return _drop(entry, f'Health check job {entry.job_id}', 'the health check no longer exists.')
     name = f'Health check "{job.name}"'
     request = _request(entry)
-    kept = (entry.kind, entry.job_id, entry.event_id, entry.request, entry.queued_at)
+    channel_ids, resume = request.get('channel_ids'), request.get('resume')
+    if resume:
+        from .restart_resume import channels_left, window_over
+        if window_over(resume, datetime.utcnow()):
+            return _drop(entry, name, 'the maintenance window it was running in has closed. It runs '
+                                      'again in its next window.')
+        # Asked again now: some of them may have been tested by hand while it waited.
+        channel_ids = channels_left(job.id, resume)
+        if not channel_ids:
+            return _drop(entry, name, 'every channel it had left has been tested since.')
+    kept = _place(entry)
     if channel_tester.claim_for_job(job.id) is not None:
         return HELD
     # Every give-back below is kick=False: this dispatch carries on itself, and a failed start
@@ -291,8 +365,8 @@ def _start_job(app, entry: CheckLineEntry) -> str:
         threading.Thread(
             target=channel_tester.run_on_demand_test_job,
             args=(app, job.id),
-            kwargs={'channel_id_subset': request.get('channel_ids'), 'claimed': True,
-                    'asked_for': request.get('asked_for')},
+            kwargs={'channel_id_subset': channel_ids, 'claimed': True,
+                    'asked_for': request.get('asked_for'), **({'resumed': resume} if resume else {})},
             daemon=True,
             name=f'od-line-job-{job.id}',
         ).start()
@@ -321,7 +395,7 @@ def _start_game(app, entry: CheckLineEntry) -> str:
         return _drop(entry, name, why)
     # Out of the line before it starts: a refusal after the check claimed the tester ends that run,
     # which kicks the line, and a second dispatch must not find this same entry first.
-    kept = (entry.kind, entry.job_id, entry.event_id, entry.request, entry.queued_at)
+    kept = _place(entry)
     if not _take(entry.id):
         return DROPPED
     try:
@@ -359,6 +433,10 @@ def dispatch(app) -> Optional[str]:
             if not line:
                 return outcome
             entry = line[0]
+            if not _may_start(entry, datetime.utcnow()):
+                from .scheduler import schedule_check_line_resume
+                schedule_check_line_resume(entry.not_before)
+                return outcome
             if entry.kind == CHECK_LINE_JOB:
                 outcome = _start_job(app, entry)
             elif entry.kind == CHECK_LINE_GAME:
@@ -387,11 +465,36 @@ def when_words(ahead: int, running: Optional[str]) -> str:
     return 'It starts in a moment.'
 
 
+def starts_at(entry: CheckLineEntry) -> Optional[datetime]:
+    """The time an entry waits for, or None when it waits only for the tester."""
+    return None if _may_start(entry, datetime.utcnow()) else entry.not_before
+
+
+def at_words(at: datetime) -> str:
+    """The time a waiting run starts: the clock alone for later today, with its date otherwise."""
+    from .tz_utils import format_local, to_local
+    today = to_local(at).date() == to_local(datetime.utcnow()).date()
+    return format_local(at, 'clock' if today else 'short_datetime')
+
+
+def start_words(entry: CheckLineEntry, ahead: int, running: Optional[str]) -> str:
+    """When this waiting run starts, as a sentence: at its own time, or when_words()."""
+    from .fmt_utils import lower_first
+    at = starts_at(entry)
+    if at is None:
+        return when_words(ahead, running)
+    later = f', or when {lower_first(running)} finishes if that is later' if running else ''
+    return f'It starts by itself at {at_words(at)}{later}.'
+
+
 def what_words(entry: CheckLineEntry) -> Optional[str]:
     """What a waiting run tests when it is a part of its check ("a test of 3 channels"), or None
     for the whole check."""
     from .fmt_utils import counted
-    picked = _request(entry).get('channel_ids')
+    request = _request(entry)
+    picked = request.get('channel_ids')
+    if request.get('resume'):
+        return f'the {counted(len(picked), "channel")} it had left when ChannelBin stopped'
     return f'a test of {counted(len(picked), "channel")}' if isinstance(picked, list) else None
 
 
@@ -401,17 +504,15 @@ def cancel_url(entry_id: int) -> str:
 
 def page_view(entry: Optional[CheckLineEntry]) -> Optional[dict]:
     """What a check's own page says about its waiting run (the check_waiting macro), or None when
-    it has none. One count and one in-memory read; a page calls it once."""
+    it has none. One read of the line and one in-memory read; a page calls it once."""
     if entry is None:
         return None
     from .channel_tester import running_words
-    ahead = CheckLineEntry.query.filter(
-        (CheckLineEntry.queued_at < entry.queued_at)
-        | ((CheckLineEntry.queued_at == entry.queued_at) & (CheckLineEntry.id < entry.id))).count()
+    ahead = next((n for n, e in enumerate(entries()) if e.id == entry.id), 0)
     return {
         'id': entry.id,
         'queued_at': entry.queued_at,
         'what': what_words(entry),
-        'when': when_words(ahead, running_words()),
+        'when': start_words(entry, ahead, running_words()),
         'cancel_url': cancel_url(entry.id),
     }

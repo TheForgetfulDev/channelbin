@@ -517,6 +517,11 @@ ALERT_TYPES = {
     'HEALTH_CHECK_SCHEDULE_INVALID': {
         'label': 'Health check has no time set', 'severity': 'WARN',
         'desc': 'A repeating health check has no time set, so it never runs.'},
+    # Raised once per check that kept being cut off (app/restart_resume.py).
+    'HEALTH_CHECK_NOT_RESUMED': {
+        'label': 'Health check not carried on', 'severity': 'WARN',
+        'desc': 'ChannelBin kept stopping soon after it carried on with a health check, so it '
+                'stopped trying.'},
     'HEALTH_CHECK_WINDOW': {
         'label': 'Maintenance window closed with work left over', 'severity': 'WARN',
         'self_clearing': True,
