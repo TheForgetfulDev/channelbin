@@ -965,6 +965,30 @@ def linked_text(text: str, channels: list) -> list:
     return [p for p in parts if p['text']]
 
 
+def rewind_card(fcfg: dict) -> dict:
+    """Pause and rewind's rows on the Settings tab: the switch, and the two sentences that put
+    a size beside the length and the free space beside the folder (dev/changelog/2453)."""
+    from . import rewind
+    on, keep, root = output_feed.rewind_settings(fcfg)
+    minutes = int(keep // 60)
+    each = rewind.estimate_bytes(minutes)
+    viewers = int(fcfg.get('max_viewers') or 1)
+    size = (f'At {counted(minutes, "minute")} that is about {fmt_bytes(each)} for each channel a ChannelBin TV '
+            f'is watching, at {rewind.ESTIMATE_BITS_PER_SECOND / 1e6:g} Mbps')
+    if viewers > 1:
+        size += f', so up to {fmt_bytes(each * viewers)} with {viewers} players allowed at once'
+    free = rewind.free_bytes(root)
+    where = rewind.root_folder(root)
+    if free is None:
+        room = f'ChannelBin cannot read how much room {where} has.'
+    elif free < each + rewind.FREE_FLOOR_BYTES:
+        room = (f'{where} has {fmt_bytes(free)} free, which is too little for the length set: a channel '
+                'plays without pause and rewind, and the TV says why.')
+    else:
+        room = f'{where} has {fmt_bytes(free)} free.'
+    return {'on': on, 'minutes': minutes, 'dir': root, 'size': size + '.', 'room': room}
+
+
 def _recent(args, mode: str, by_feed: dict, accounts: dict, now, tz, h24) -> dict:
     """One page of Recent plays and the chips' counts: two queries, and one more for the stretches
     of every line shown (dev/changelog/2017). A line that names the channel it played links it and
@@ -1323,6 +1347,7 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
                 'is_guest': bool(row.is_guest), 'guest_move': row.guest_move,
                 'guest_move_keep': row.guest_move_keep,
                 'ask_after_minutes': row.ask_after_minutes,
+                'can_rewind': bool(row.can_rewind),
                 'guest_text': _guest_text(row) if row.is_guest else '',
                 # Anything of its own on Channels on the IPTV output (dev/changelog/1804).
                 'own_arrangement': row.id in arranged or row.category_order is not None}
@@ -1768,6 +1793,7 @@ def page_context(cfg: dict, host_url: str, args, proxy: str = '') -> dict:
         'feedcfg': fcfg,
         'sports_logos': output_feed.sports_logos_on(fcfg),
         'up_next_results': fcfg.get('up_next_results') is True,
+        'rewind': rewind_card(fcfg),
         'modes': MODE_LABELS,
         'mode_help': (MODE_HELP[mode] + (LOGIN_MODE_NOTE if output_feed.redirects_some(fcfg) else '')
                       + (PUBLIC_MODE_NOTE if public_relays else '')),

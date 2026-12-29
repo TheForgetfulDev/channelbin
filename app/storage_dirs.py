@@ -61,6 +61,10 @@ PREVIEW_ROLE = StorageRole(
     'Live preview directory',
     'Channel previews cannot write their rolling segment window, so Preview fails to start.')
 
+REWIND_ROLE = StorageRole(
+    'Pause and rewind folder',
+    'A ChannelBin TV cannot pause or rewind live TV, since the channel cannot be kept there. Channels still play.')
+
 LOGO_CACHE_ROLE = StorageRole(
     'Logo cache directory',
     'Channel logos cannot be cached, so they keep loading from the provider.')
@@ -167,7 +171,7 @@ def configured_write_dirs(cfg: dict, capture_log_dir: str = None) -> list:
     `capture_log_dir` is the caller's resolved app.config['CAPTURE_LOG_DIR'] - the one
     value here create_app() resolves rather than a config read - and is skipped when None.
     """
-    from .config import db_backup_dir
+    from .config import db_backup_dir, resolve_app_path
     from .config_backup import get_backup_dir
 
     rec = cfg.get('recording', {})
@@ -188,6 +192,9 @@ def configured_write_dirs(cfg: dict, capture_log_dir: str = None) -> list:
         candidates.append((ct['capture_scratch_dir'], SCRATCH_ROLE))
     if (cfg.get('preview', {}) or {}).get('dir'):
         candidates.append((cfg['preview']['dir'], PREVIEW_ROLE))
+    feed = (cfg.get('integrations', {}) or {}).get('output_feed', {}) or {}
+    if feed.get('enabled') and feed.get('rewind') and feed.get('rewind_dir'):
+        candidates.append((resolve_app_path(str(feed['rewind_dir'])), REWIND_ROLE))
     if capture_log_dir:
         candidates.append((capture_log_dir, CAPTURE_LOG_ROLE))
     if (rec.get('logo_cache', {}) or {}).get('enabled'):

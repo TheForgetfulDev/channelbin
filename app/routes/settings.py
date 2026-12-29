@@ -18,7 +18,7 @@ from flask import (Blueprint, render_template, request, redirect, url_for, flash
 
 from ..json_numbers import is_whole, whole_number
 from .. import audio_language, db, health_bands, nav, output_feed, public_listener, themes
-from ..config import (load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
+from ..config import (resolve_app_path, load_config, save_config, config_default, is_restart_needed, public_url, public_url_problem,
                       RESTART_REQUIRED_KEYS, set_nested, mask_config, redact_sensitive_diff_lines, _is_sensitive_path,
                       _load_config_file, config_write_lock, load_for_edit, changed_from_default,
                       check_config_text)
@@ -187,7 +187,11 @@ def _apply_sync_interval_change() -> str:
 
 def _after_switched_off(path: str, value) -> None:
     """What a switch going off ends, for every way a setting changes while the app runs (the
-    field route, the raw editor and a restored backup): a play or an event stream left running would outlive the switch."""
+    field route, the raw editor and a restored backup): a play or an event stream left running would outlive the switch.
+    Pause and rewind's settings reach the plays that are running whichever way they changed."""
+    if path.startswith('integrations.output_feed.rewind'):
+        from .. import output_feed
+        output_feed.rewind_refresh()
     if value:
         return
     # Turning the feed off ends every IPTV player watching through it, by name: a relay left
@@ -750,6 +754,21 @@ def api_settings_field():
                     return jsonify({'error': 'Value must be a whole number'}), 400
                 low, high = output_feed.SETTING_BOUNDS[leaf]
                 value = min(high, max(low, value))
+            if leaf == 'rewind' and not isinstance(value, bool):
+                return jsonify({'error': 'The switch takes true or false.'}), 400
+            if leaf == 'rewind_minutes':
+                # A length a person picks: a default and an estimate, no ceiling.
+                try:
+                    value = int(value)
+                except (TypeError, ValueError):
+                    value = 0
+                if value < 1:
+                    return jsonify({'error': 'Enter how many minutes to keep, 1 or more.'}), 400
+            if leaf == 'rewind_dir':
+                value = str(value or '').strip()
+                if value and not os.path.isdir(resolve_app_path(value)):
+                    return jsonify({'error': f'ChannelBin cannot see a folder at {value}. In Docker it has '
+                                             'to be a folder inside the container.'}), 400
             if leaf in ('buffer_mb', 'reserve_seconds'):
                 trial = dict(feed_cfg, **{leaf: value})
                 if not output_feed.reserve_fits(trial):

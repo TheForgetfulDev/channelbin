@@ -323,6 +323,12 @@ integrations:
                             # game you have not watched
     public: false           # true = it answers on the public port too (public.port below); every
                             # play there goes through ChannelBin whatever `mode` says
+    rewind: false           # true = a ChannelBin TV can pause and rewind live TV; each login has a
+                            # switch of its own on the IPTV Output page
+    rewind_minutes: 5       # how much of a channel is kept while a ChannelBin TV watches it: about
+                            # 335 MB for each channel being watched, at 8.5 Mbps
+    rewind_dir: ''          # where it is kept; '' = the system temp dir. A memory-mounted folder keeps
+                            # it in memory (in Docker, /dev/shm is 64 MB unless --shm-size says more)
 
   # The player API: what a ChannelBin TV app talks to. It plays through the IPTV output, so it
   # answers only while that is on too. TVs are paired on the IPTV Output page and kept in the

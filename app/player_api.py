@@ -53,7 +53,7 @@ API_VERSION = 1
 CAPABILITIES = ('pairing', 'catalog', 'guide', 'stream', 'events', 'readings', 'move', 'stopped',
                 'app_update', 'facts', 'record', 'recordings', 'still_watching',
                 'messages', 'reopen', 'channel_events', 'coming', 'hides', 'event_sort', 'game_rows',
-                'settings', 'instance')
+                'settings', 'instance', 'rewind')
 
 PAIR_CODE_SECONDS = 600
 PAIR_CODE_LENGTH = 6
@@ -898,6 +898,9 @@ def play_view(session, whole: bool, recordings: bool = False, may_move: bool = T
             # The channel it moved to waits to be opened (output_feed.Ring.hold_for_reader()), for
             # an app that never heard the answer to its `move`.
             'reopen': session.live and session.ring.holding}
+    rewind = output_feed.rewind_view(session, whole=whole)
+    if rewind is not None:
+        view['rewind'] = rewind
     left = output_feed.seconds_to_answer(session)
     if left is not None:
         view['ending'] = {'why': output_feed.REASON_NOT_WATCHING, 'seconds': left,
@@ -933,7 +936,8 @@ class _PlayWatch:
     def __init__(self, device_id: int, whole: bool, recordings: bool = False, may_move: bool = True):
         self.device_id, self.whole, self.recordings = device_id, whole, recordings
         self.may_move = may_move
-        # play id -> (state, how many moves it had made, whether "Are you still watching?" is up)
+        # play id -> (state, how many moves it had made, whether "Are you still watching?" is up,
+        # how many times ChannelBin put it back at live)
         self.seen: dict = {}
         self.look(first=True)
 
@@ -947,11 +951,15 @@ class _PlayWatch:
             state = view['state'].upper()
             asked = view['ending'] is not None
             moves = list(session.failovers)
+            turns = session.rewind_turns
             before = self.seen.get(session.play_id)
-            self.seen[session.play_id] = (state, len(moves), asked)
-            if first or before == (state, len(moves), asked):
+            self.seen[session.play_id] = (state, len(moves), asked, turns)
+            if first or before == (state, len(moves), asked, turns):
                 continue
-            was_state, was_moves, was_asked = before if before is not None else (None, 0, False)
+            was_state, was_moves, was_asked, was_turns = before if before is not None else (None, 0, False, 0)
+            if turns != was_turns and state != output_feed.STATE_STOPPED:
+                # ChannelBin put a play that was behind back at live: the TV says why.
+                events.append(('play-live', view))
             for move in moves[was_moves:]:
                 from_name, to_name, reason = move[:3]
                 events.append(('play-moved', {**view, 'from': from_name, 'to': to_name, 'reason': reason,

@@ -170,7 +170,8 @@ class SettingsPageConformanceTests(unittest.TestCase):
         linked = set(also)
         feed = {f'integrations.output_feed.{k}' for k in (
             'enabled', 'mode', 'max_viewers', 'xmltv_days', 'sports_before_minutes', 'sports_after_minutes',
-            'sports_logos', 'up_next_results', 'reserve_seconds', 'idle_seconds', 'max_session_hours', 'buffer_mb')}
+            'sports_logos', 'up_next_results', 'reserve_seconds', 'idle_seconds', 'max_session_hours', 'buffer_mb',
+            'rewind', 'rewind_minutes', 'rewind_dir')}
         self.assertEqual(linked, feed | {'flask.public_url'})
         self.assertEqual(also['integrations.output_feed.mode'], '/iptv-output?tab=settings')
         self.assertEqual(also['flask.public_url'], '/settings/notifications')
@@ -756,6 +757,10 @@ class GatingAndOverrideTests(unittest.TestCase):
         f'{OF}.sports_after_minutes': [f'{OF}.enabled'],
         f'{OF}.sports_logos': [f'{OF}.enabled'],
         f'{OF}.up_next_results': [f'{OF}.enabled'],
+        # A ChannelBin TV's play is relayed in every mode (dev/changelog/2453).
+        f'{OF}.rewind': [f'{OF}.enabled'],
+        f'{OF}.rewind_minutes': [f'{OF}.enabled', f'{OF}.rewind'],
+        f'{OF}.rewind_dir': [f'{OF}.enabled', f'{OF}.rewind'],
     }
 
     # Each is read with its apparent gate off, so dimming it would be a false claim.
