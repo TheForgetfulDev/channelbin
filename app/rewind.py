@@ -198,19 +198,31 @@ class Stretch:
             self._drop_all_locked()
             self._cv.notify_all()
 
-    def back_seconds(self, now: float) -> float:
-        """How far back a play can go now, at most the length asked for."""
+    def newest_at(self) -> Optional[float]:
+        """The stream's latest timestamp among what is kept, None when none of it has one."""
         with self._cv:
-            if not self._index or self.failed or self._closed:
-                return 0.0
-            return max(0.0, min(self.keep, now - self._index[0].arrived))
+            return next((e.at for e in reversed(self._index) if e.at is not None), None)
 
-    def start_point(self, behind: float, now: float) -> Optional[tuple]:
-        """Where a play that asked for `behind` seconds behind live starts: (chunk number, the
-        offset in it, the stream's timestamp there or None, how far behind that really is).
-        On the program table before the newest keyframe at least that old, as a play joining
-        late starts (pip_engine.PictureBuffer.joiner_chunks()); when nothing is that old, on
-        the oldest keyframe held. None with no keyframe held."""
+    def back_seconds(self) -> float:
+        """How much of the stream is kept, by its own timestamps: how far back from its
+        newest a play can go."""
+        with self._cv:
+            if self.failed or self._closed:
+                return 0.0
+            newest = next((e.at for e in reversed(self._index) if e.at is not None), None)
+            oldest = next((e.at for e in self._index if e.at is not None), None)
+            return max(0.0, newest - oldest) if newest is not None else 0.0
+
+    def start_point(self, target_at: float) -> Optional[tuple]:
+        """Where a play that asked for the stream's timestamp `target_at` starts: (chunk number,
+        the offset in it, the stream's timestamp there). On the program table before the newest
+        keyframe at or before it, as a play joining late starts
+        (pip_engine.PictureBuffer.joiner_chunks()); when it asks for further back than is kept,
+        on the oldest keyframe held. None with no keyframe held.
+
+        Places go by the stream's timestamps and never by when a chunk arrived: a provider
+        opens with up to half a minute of the channel at once, so the picture on a TV is that
+        much older than what arrived last, for as long as it plays."""
         with self._cv:
             if self.failed or self._closed:
                 return None
@@ -220,13 +232,17 @@ class Stretch:
                 points = cur[i].points
                 if not points or not points[1]:
                     continue
+                starts = cur[i - 1].at if i else cur[i].at
+                if starts is None:
+                    continue
                 found = i
-                if cur[i].arrived <= now - behind:
+                if starts <= target_at:
                     break
             if found is None:
                 return None
             i = found
-            key = cur[i].points[1][-1] if cur[i].arrived <= now - behind else cur[i].points[1][0]
+            starts = cur[i - 1].at if i else cur[i].at
+            key = cur[i].points[1][-1] if starts <= target_at else cur[i].points[1][0]
             tables = [t for t in cur[i].points[0] if t <= key]
             j, table = i, (tables[-1] if tables else None)
             while table is None and j > 0 and cur[j - 1].points is not None:
@@ -236,7 +252,7 @@ class Stretch:
                 j, table = i, key
             entry = cur[j]
             at = cur[j - 1].at if j else entry.at
-            return entry.seq, table, at, max(0.0, now - entry.arrived)
+            return entry.seq, table, at if at is not None else starts
 
     # ── What a follower asks ────────────────────────────────────────────────────────────────
 
@@ -247,12 +263,13 @@ class Stretch:
                 return False
             return not self._index or seq >= self._index[0].seq
 
-    def age_of(self, seq: int, now: float) -> float:
-        """How long ago chunk `seq` arrived; 0 for one that has not arrived or is gone."""
+    def at_of(self, seq: int) -> Optional[float]:
+        """The stream's timestamp chunk `seq` ends at; None for one that has not arrived, is
+        gone or has none."""
         with self._cv:
             if not self._index or seq >= self._next_seq or seq < self._index[0].seq:
-                return 0.0
-            return max(0.0, now - self._index[seq - self._index[0].seq].arrived)
+                return None
+            return self._index[seq - self._index[0].seq].at
 
     GONE = object()
 
@@ -443,9 +460,9 @@ class Follower:
         with self._gate:
             self._stop.set()
 
-    def behind(self, now: float) -> float:
-        """How far behind the newest bytes the next chunk this hands on is."""
-        return self.stretch.age_of(self.seq, now)
+    def at(self) -> Optional[float]:
+        """The stream's timestamp of the next chunk this hands on; None at the newest."""
+        return self.stretch.at_of(self.seq)
 
     def _run(self) -> None:
         files: dict = {}
