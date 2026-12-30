@@ -351,6 +351,24 @@ READINGS_RECENT_SECONDS = 30.0
 ASK_ANSWER_SECONDS = 300.0
 #: A paired TV's own readings kept per play: one every 10 seconds, so the same ten minutes.
 PLAYER_READINGS_KEPT = 60
+#: What one kept reading of a stretch is, in order (PlayStretch.tv_rows, written as
+#: PlayerStretchReadings.readings): seconds into the stretch; the TV's own numbers and state
+#: (player_api.READING_NUMBERS); whether its TV had said it paused and whether it was behind
+#: live; then the relay's side at that moment - how old its newest look at the channel was, that
+#: look's seconds of program, video frames and bytes in, the bytes sent to this TV, and whether
+#: the channel's last check found sound and no picture. None for what was not known.
+TV_READING_KEYS = ('t', 'fps', 'dropped_frames', 'buffered_seconds', 'stalls', 'stall_seconds',
+                   'speed', 'position_seconds', 'state', 'paused', 'behind',
+                   'relay_look_age', 'relay_program', 'relay_frames', 'relay_bytes_in',
+                   'bytes_sent', 'relay_no_picture')
+_TV_READING_FROM_TV = TV_READING_KEYS[1:9]
+#: What a reading says of the whole stretch: the newest value of each is kept, once.
+TV_READING_FACTS = ('decoder', 'audio_decoder', 'video', 'audio', 'width', 'height',
+                    'first_picture_seconds')
+#: The most readings kept of one stretch: 24 hours of one every 10 seconds, so an app sending
+#: them in a loop cannot fill memory. The ones past it are counted (facts['left_out']).
+TV_READINGS_PER_STRETCH = 8640
+_TV_KEY = 'tv'
 
 
 PLAY_ID_REUSED = 'That play id was already used. Make a new one for each play.'
@@ -2840,6 +2858,11 @@ class PlayStretch:
     # The recording whose file the stretch was read from (a rider, _Ride): it used no provider
     # connection, so it is time watched and no time on the account. None for any other.
     rode_recording_id: Optional[int] = None
+    # What the play's paired TV said it was drawing while on the stretch, each a row in
+    # TV_READING_KEYS order, and what it said of the whole stretch (note_player_reading()).
+    tv_rows: list = field(default_factory=list, repr=False)
+    tv_facts: dict = field(default_factory=dict, repr=False)
+    tv_device_id: Optional[int] = None
 
     def entry(self) -> dict:
         """The stretch as the play log's line carries it: plain JSON, so a line filed at shutdown
@@ -2856,7 +2879,9 @@ class PlayStretch:
                 'left_reason': self.left_reason, 'program': self.program or None,
                 'program_start': iso(self.program_start), 'program_stop': iso(self.program_stop),
                 'event_id': self.event_id, 'skipped': list(self.skipped) or None,
-                'rode_recording_id': self.rode_recording_id}
+                'rode_recording_id': self.rode_recording_id,
+                _TV_KEY: ({'device_id': self.tv_device_id, 'facts': dict(self.tv_facts),
+                           'rows': list(self.tv_rows)} if self.tv_rows else None)}
 
 
 @dataclass
@@ -4494,7 +4519,8 @@ class RelaySession:
     device_name: str = ''
     play_id: str = ''
     # What the TV said it is drawing, newest last: (monotonic it arrived, the reading as the TV
-    # sent it, checked by player_api.clean_reading()). Shown, and nothing acts on one.
+    # sent it, checked by player_api.clean_reading()). Shown, and nothing acts on one; each is
+    # also kept on its stretch to be measured (note_player_reading()).
     player_readings: deque = field(default_factory=lambda: deque(maxlen=PLAYER_READINGS_KEPT), repr=False)
     # "Are you still watching?" (watch_over(), dev/changelog/2323). `asks` is whether the TV's app
     # said it can put the question: one that cannot is never asked, and never stopped for not
@@ -5196,9 +5222,35 @@ def _check_watching(session: RelaySession, now: float) -> bool:
 
 
 def note_player_reading(session: RelaySession, reading: dict) -> None:
-    """Keep one reading a paired TV sent about its play (RelaySession.player_readings)."""
+    """Keep one reading a paired TV sent about its play: among the newest few the pages show
+    (RelaySession.player_readings), and on the stretch it is on with the relay's own numbers of
+    that moment, for the play's line to write (PlayerStretchReadings, dev/changelog/2468). One
+    that arrives between channels belongs to no stretch and is only shown."""
+    now = time.monotonic()
     with _lock:
-        session.player_readings.append((time.monotonic(), reading))
+        session.player_readings.append((now, reading))
+        leg = session._leg
+        if leg is None:
+            return
+        leg.tv_device_id = session.device_id
+        if session.device_name:
+            leg.tv_facts['device'] = session.device_name
+        for key in TV_READING_FACTS:
+            if reading.get(key) is not None:
+                leg.tv_facts[key] = reading[key]
+        if len(leg.tv_rows) >= TV_READINGS_PER_STRETCH:
+            leg.tv_facts['left_out'] = leg.tv_facts.get('left_out', 0) + 1
+            return
+        # The channel's ffmpeg and the looks at it are its shared connection's.
+        source = session.conn if session.conn is not None else session
+        look = next((x for x in reversed(source.readings) if x[1] == source.launched_mono), None)
+        leg.tv_rows.append([
+            round(max(0.0, now - leg.started_mono), 1) if leg.started_mono else None,
+            *(reading.get(key) for key in _TV_READING_FROM_TV),
+            int(session.paused), int(session._behind is not None),
+            round(now - look[0], 1) if look else None,
+            *(look[2:5] if look else (None, None, None)),
+            session.bytes_sent, int(bool(source.no_picture))])
 
 
 def seat_sessions(holder_ids) -> dict:
@@ -9033,6 +9085,8 @@ def _write_plays(batch: list) -> None:
             db.session.flush()
             for position, leg in enumerate(entry.get(_STRETCHES_KEY) or ()):
                 db.session.add(_stretch_row(play.id, position, leg))
+                if leg.get(_TV_KEY):
+                    db.session.add(_stretch_readings_row(play.id, position, leg[_TV_KEY]))
             db.session.flush()
         db.session.commit()
 
@@ -9094,6 +9148,15 @@ def _stretch_row(play_id: int, position: int, leg: dict):
         skipped=json.dumps(leg['skipped']) if leg.get('skipped') else None)
 
 
+def _stretch_readings_row(play_id: int, position: int, tv: dict):
+    """The PlayerStretchReadings for what a TV said during one stretch (PlayStretch.entry())."""
+    from .database import PlayerStretchReadings
+    return PlayerStretchReadings(
+        play_id=play_id, position=position, device_id=tv.get('device_id'),
+        facts=json.dumps(tv.get('facts') or {}, sort_keys=True),
+        readings=json.dumps({'keys': TV_READING_KEYS, 'rows': tv['rows']}, separators=(',', ':')))
+
+
 def _settle_scopes(holders: list, scope: str, cfg: Optional[dict] = None, tries: int = 0) -> None:
     """Raise the play observations in `holders` (each filled by the play log with one
     ChannelEvent id, or left empty when that write was lost) from unconfirmed to `scope`, in
@@ -9151,7 +9214,7 @@ def _prune_plays() -> None:
     write, so an output nobody uses runs nothing."""
     global _last_prune_mono
     from . import db
-    from .database import OutputFeedPlay, OutputFeedPlayStretch
+    from .database import OutputFeedPlay, OutputFeedPlayStretch, PlayerStretchReadings
     from .db_utils import retry_on_locked
     now = time.monotonic()
     if _last_prune_mono is not None and now - _last_prune_mono < _PRUNE_EVERY_SECONDS:
@@ -9166,9 +9229,10 @@ def _prune_plays() -> None:
         newest = db.session.query(db.func.max(OutputFeedPlay.id)).scalar_subquery()
         old = (OutputFeedPlay.at < datetime.utcnow() - timedelta(days=PLAY_LOG_DAYS),
                OutputFeedPlay.id < newest)
-        # A play's stretches go with it, in the same commit.
-        OutputFeedPlayStretch.query.filter(OutputFeedPlayStretch.play_id.in_(
-            db.session.query(OutputFeedPlay.id).filter(*old))).delete(synchronize_session=False)
+        # A play's stretches go with it, in the same commit, and what its TV said during them.
+        for model in (OutputFeedPlayStretch, PlayerStretchReadings):
+            model.query.filter(model.play_id.in_(
+                db.session.query(OutputFeedPlay.id).filter(*old))).delete(synchronize_session=False)
         gone = OutputFeedPlay.query.filter(*old).delete(synchronize_session=False)
         db.session.commit()
         return gone

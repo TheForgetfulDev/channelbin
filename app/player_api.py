@@ -19,7 +19,8 @@ Three things live here and nowhere else:
   wait on a TV, and a new way for a play to change cannot be left out. A change of the channel
   list reaches the thread through its queue (catalog_may_have_changed(), a put_nowait).
 * **Readings.** What the TV says it is drawing, checked by clean_reading() and kept on the play
-  (output_feed.note_player_reading()). They are shown; nothing acts on one.
+  (output_feed.note_player_reading()). They are shown and nothing acts on one; every one is
+  written with the play's line to be measured (PlayerStretchReadings, dev/changelog/2468).
 
 Every answer is a bare JSON object with an `error` string on a failure, not the web UI's
 `{'success': True}` envelope: the reader is an outside program, as the Home Assistant API's is.

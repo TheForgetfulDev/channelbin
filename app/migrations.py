@@ -6847,6 +6847,24 @@ def _m207_still_watching(conn, cur):
     conn.commit()
 
 
+def _m228_player_stretch_readings(conn, cur):
+    """player_stretch_readings: what a ChannelBin TV said it was drawing during each stretch of a
+    play, kept to be measured (dev/changelog/2468). Starts empty. CREATE ... IF NOT EXISTS, so
+    the step re-runs from the top."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS player_stretch_readings (
+            id INTEGER NOT NULL PRIMARY KEY,
+            play_id INTEGER NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            device_id INTEGER,
+            facts TEXT NOT NULL DEFAULT '{}',
+            readings TEXT NOT NULL
+        )""")
+    cur.execute('CREATE INDEX IF NOT EXISTS ix_player_stretch_readings_play '
+                'ON player_stretch_readings (play_id)')
+    conn.commit()
+
+
 def _m224_login_can_rewind(conn, cur):
     """output_feed_logins.can_rewind: whether a ChannelBin TV on the login may pause and rewind
     live TV, yes for every login there is (dev/changelog/2453). Re-runnable from the top: the ADD
@@ -7981,6 +7999,8 @@ SCHEMA_MIGRATIONS = [
           'IPTV output, and the feed id of each channel there', _m226_own_categories),
     (227, "output_category_bars and output_listings.held_*: the bar of a category of the owner's own, and "
           'which channels it holds back', _m227_own_category_bars),
+    (228, 'player_stretch_readings: what a ChannelBin TV said it was drawing during each stretch of '
+          'a play', _m228_player_stretch_readings),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
