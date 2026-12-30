@@ -489,6 +489,12 @@ def _outcat_redirect():
     return f'{request.path}?{urlencode(rest)}' if rest else request.path
 
 
+def _cat_name_max() -> int:
+    """The longest name + Category takes for a new category of the owner's own."""
+    from ..output_arrangement import NAME_MAX
+    return NAME_MAX
+
+
 def _coll_name_max() -> int:
     from ..channel_collections import NAME_MAX
     return NAME_MAX
@@ -665,6 +671,7 @@ def _channel_search_page_context():
         'rule_ctx': _rule_context(),
         'coll_ctx': _coll_context(),
         'coll_name_max': _coll_name_max(),
+        'cat_name_max': _cat_name_max(),
         'catchange_labels': _catchange_labels(),
         'event_labels': _event_labels(),
         # "Create rule from this search..." (static/js/auto-rule-modal.js): the cap a rule

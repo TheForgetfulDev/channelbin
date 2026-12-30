@@ -82,8 +82,15 @@ class CollectionScriptTests(unittest.TestCase):
                 # Late films (dev/changelog/2262).
                 from app import dynamic_categories
                 dynamic_categories.put_on_output(coll_id, 'Late films')
+                # And in a category of the owner's own as well, then in that one alone.
+                from app import output_listings
+                output_listings.add(output_arrangement.make_category('Weekend')['id'], collection_ids=[coll_id])
                 db.session.remove()
                 with open(os.path.join(tmp, 'on.html'), 'w', encoding='utf-8') as fh:
+                    fh.write(t.client.get(f'{url}?tab=settings').get_data(as_text=True))
+                dynamic_categories.take_off_output(coll_id)
+                db.session.remove()
+                with open(os.path.join(tmp, 'inside.html'), 'w', encoding='utf-8') as fh:
                     fh.write(t.client.get(f'{url}?tab=settings').get_data(as_text=True))
                 proc = subprocess.run([shutil.which('node'), HARNESS, tmp, REPO], capture_output=True,
                                       text=True, timeout=120)
@@ -115,6 +122,19 @@ class CollectionScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['off_output'], [{'method': 'POST', 'path': f'{api}/output', 'body': {'on': False}}])
         self.assertIn('Late films', self.obs['on_delete_text'])
         self.assertEqual(self.obs['on_deleted'], [{'method': 'DELETE', 'path': api, 'body': {'off_output': True}}])
+
+    def test_the_owners_own_categories_it_is_in_are_named_before_anything_goes(self):
+        """dev/docs/BUGS.md 2026-12-30 @ 04:45:21 AM: Delete on one only in the owner's own category sent no word
+        that the person was told, so the server refused it every time."""
+        said = 'You put it in Weekend on the IPTV output, and what it brings there goes with it.'
+        self.assertIn('It stays in Weekend.', self.obs['off_output_text'])
+        self.assertIn('IPTV players lose that category', self.obs['off_output_text'])
+        self.assertIn(said, self.obs['on_delete_text'])
+        self.assertNotIn('Weekend', self.obs['delete_text'])
+        self.assertIn(said, self.obs['inside_delete_text'])
+        self.assertIn('IPTV players lose its channels', self.obs['inside_delete_text'])
+        self.assertEqual(self.obs['inside_deleted'], [{
+            'method': 'DELETE', 'path': f"/api/channel-collections/{self.obs['coll_id']}", 'body': {'off_output': True}}])
 
     def test_the_table_has_a_column_per_fact_with_health_check_among_them(self):
         self.assertEqual(self.obs['heads'], ['', 'Channel', 'Status', 'Health check', 'Score', 'Format', 'Last checked',

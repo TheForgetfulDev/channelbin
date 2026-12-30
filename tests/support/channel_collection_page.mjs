@@ -244,6 +244,17 @@ if (fs.existsSync(`${DIR}/on.html`)) {
   out.on_deleted = sent(k);
 }
 
+// The same collection off the output again and in a category of the owner's own.
+if (fs.existsSync(`${DIR}/inside.html`)) {
+  const page = open(fs.readFileSync(`${DIR}/inside.html`, 'utf8'));
+  const tap = async (el) => { el.dispatchEvent(new page.w.MouseEvent('click', { bubbles: true })); await wait(40); };
+  await tap(page.d.querySelector('#cl-head [data-act="delete"]'));
+  out.inside_delete_text = page.d.querySelector('.modal').textContent.replace(/\s+/g, ' ').trim();
+  const k = page.requests.length;
+  await tap(Array.from(page.d.querySelectorAll('.modal .modal-foot .btn')).find((b) => b.textContent.trim() === 'Delete'));
+  out.inside_deleted = page.requests.slice(k).filter((r) => r.method !== 'GET').map((r) => ({ method: r.method, path: r.path, body: r.body }));
+}
+
 // A run of its check starts under the open page, tests on two accounts, and ends
 // (static/js/check-live.js, dev/changelog/2442). The page asks at once after Test now.
 {

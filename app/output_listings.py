@@ -29,7 +29,8 @@ from .database import (DYNAMIC_IN, OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_DYNA
                        OutputCategory, OutputCategoryBar, OutputDynamicMember, OutputEntry, OutputItem, OutputListing,
                        ProviderChannel)
 from .db_utils import chunked, retry_on_locked
-from .output_arrangement import Refused, category_name, forget_entry_items, nobody_sends
+from .output_arrangement import (PLACE_BOTTOM, Refused, category_name, forget_entry_items, make_category, nobody_sends,
+                                 sent_names_now)
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +85,18 @@ def takes(cat) -> bool:
     if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
         return False
     raise ValueError(f'unknown output category origin {cat.origin!r}')
+
+
+def takers() -> list:
+    """[(category id, name, hidden)] of every category things can be put in, by name with the hidden
+    ones last: takes() asked of all of them at once, for Search's + Category. Four queries whatever there is."""
+    cats = OutputCategory.query.filter(OutputCategory.origin.in_((OUTPUT_CATEGORY_MADE, OUTPUT_CATEGORY_ARRIVED))).all()
+    holding = {cid for (cid,) in db.session.query(OutputEntry.category_id).distinct()}
+    provider, leagues = sent_names_now()
+    out = [(c.id, category_name(c), bool(c.hidden)) for c in cats
+           if c.origin == OUTPUT_CATEGORY_MADE or c.id in holding
+           or (c.builtin is None and c.source_key not in provider and c.source_key not in leagues)]
+    return sorted(out, key=lambda c: (c[2], c[1].lower(), c[0]))
 
 
 def holds_things(category_id: int) -> bool:
@@ -144,10 +157,21 @@ def places_of(rows) -> dict:
 
 
 def categories_of_collection(collection_id: int) -> list:
-    """[(category id, name)] of the owner's own categories a collection is in. One query."""
-    return [(cat.id, category_name(cat)) for cat in OutputCategory.query.join(
-        OutputEntry, OutputEntry.category_id == OutputCategory.id).filter(
-        OutputEntry.collection_id == collection_id).order_by(OutputCategory.id)]
+    """[(category id, name, hidden)] of the owner's own categories a collection is in. One query."""
+    return own_categories_by_collection([collection_id]).get(collection_id, [])
+
+
+def own_categories_by_collection(collection_ids=None) -> dict:
+    """{collection id: [(category id, name, hidden)]} for the collections put in categories of the
+    owner's own, all of them or those in `collection_ids`. One query."""
+    q = db.session.query(OutputEntry.collection_id, OutputCategory).join(
+        OutputCategory, OutputEntry.category_id == OutputCategory.id)
+    q = q.filter(OutputEntry.collection_id.isnot(None) if collection_ids is None
+                 else OutputEntry.collection_id.in_(sorted(set(collection_ids))))
+    out = {}
+    for coll_id, cat in q.order_by(OutputCategory.id):
+        out.setdefault(coll_id, []).append((cat.id, category_name(cat), bool(cat.hidden)))
+    return out
 
 
 # ── Working out what each category lists ───────────────────────────────────────────────────
@@ -286,64 +310,104 @@ def _moved_in(category_id: int) -> set:
     return out
 
 
+def _picks(channel_ids, group_ids, collection_ids) -> tuple:
+    """What a person picked as three sorted lists of ids. Raises Refused when that is nothing."""
+    picked = tuple(sorted({int(i) for i in ids}) for ids in (channel_ids, group_ids, collection_ids))
+    if not any(picked):
+        raise Refused('Tick what to add first.')
+    return picked
+
+
+def _put_in(cat, channel_ids: list, group_ids: list, collection_ids: list, now: datetime) -> dict:
+    """add()'s and make_with()'s work on a category that is there: an entry and its place for each
+    thing not in it yet, then its listings. Mutates without committing, inside the caller's unit.
+    A refusal rolls that unit back."""
+    pcs, skipped, found = set(), 0, 0
+    for chunk in chunked(channel_ids, _CHUNK):
+        for (pc,) in db.session.query(Channel.provider_channel_id).filter(Channel.id.in_(chunk)):
+            found += 1
+            if pc is None:
+                skipped += 1
+            else:
+                pcs.add(pc)
+    groups, colls = set(), set()
+    for chunk in chunked(group_ids, _CHUNK):
+        groups |= {i for (i,) in db.session.query(ChannelGroup.id).filter(ChannelGroup.id.in_(chunk))}
+    for chunk in chunked(collection_ids, _CHUNK):
+        colls |= {i for (i,) in db.session.query(ChannelCollection.id).filter(ChannelCollection.id.in_(chunk))}
+    if (found, len(groups), len(colls)) != (len(channel_ids), len(group_ids), len(collection_ids)):
+        db.session.rollback()
+        raise Refused('Something you picked no longer exists. Pick again.', 409)
+    have = {(e.provider_channel_id, e.group_id, e.collection_id)
+            for e in OutputEntry.query.filter_by(category_id=cat.id)}
+    have |= {(*target, None) for target in _moved_in(cat.id)}
+    picked = ([(pc, None, None) for pc in sorted(pcs)] + [(None, g, None) for g in sorted(groups)]
+              + [(None, None, c) for c in sorted(colls)])
+    new = [p for p in picked if p not in have]
+    end = db.session.query(db.func.max(OutputItem.position)).filter(OutputItem.category_id == cat.id).scalar()
+    end = -1 if end is None else end
+    entry_ids = []
+    for n, (pc, group_id, collection_id) in enumerate(new, start=1):
+        # provider-channel-write-ok: an entry's pointer, not a channel row's
+        entry = OutputEntry(category_id=cat.id, provider_channel_id=pc, group_id=group_id,
+                            collection_id=collection_id, added_at=now)
+        db.session.add(entry)
+        db.session.flush()
+        entry_ids.append(entry.id)
+        db.session.add(OutputItem(item_kind=OUTPUT_ITEM_ENTRY, item_id=entry.id, category_id=cat.id,
+                                  home_category_id=cat.id, position=end + n, created_at=now))
+    if new:
+        cat.changed_at = now
+        sync([cat.id], now)
+        db.session.flush()
+    # One that was in it before comes back with the switch it had.
+    off = sum(OutputListing.query.filter(OutputListing.entry_id.in_(chunk), listed_filter(),
+                                         OutputListing.off_at.isnot(None)).count()
+              for chunk in chunked(entry_ids, _CHUNK))
+    return {'category': category_name(cat), 'added': len(new), 'already': len(picked) - len(new),
+            'skipped': skipped, 'off': off}
+
+
 def add(category_id: int, channel_ids=(), group_ids=(), collection_ids=()) -> dict:
     """Put channels (given as channel row ids, each added as its provider channel), merged
     channels and channel collections in a category of the owner's own, at its end. Nothing is
     moved from anywhere else (D24). What is already in it is counted and left as it is, and so is
-    a channel row the fold has not given a provider channel yet (`skipped`). Its own commit. Raises
-    Refused."""
-    channel_ids, group_ids, collection_ids = (sorted({int(i) for i in ids})
-                                              for ids in (channel_ids, group_ids, collection_ids))
-    if not (channel_ids or group_ids or collection_ids):
-        raise Refused('Tick what to add first.')
+    a channel row the fold has not given a provider channel yet (`skipped`). `off`: how many of the
+    channels now listed for what was added were turned off there before, and still are. Its own
+    commit. Raises Refused."""
+    picked = _picks(channel_ids, group_ids, collection_ids)
 
     @retry_on_locked()
     def _add_and_commit():
-        cat = _category(category_id)
-        pcs, skipped, found = set(), 0, 0
-        for chunk in chunked(channel_ids, _CHUNK):
-            for (pc,) in db.session.query(Channel.provider_channel_id).filter(Channel.id.in_(chunk)):
-                found += 1
-                if pc is None:
-                    skipped += 1
-                else:
-                    pcs.add(pc)
-        groups, colls = set(), set()
-        for chunk in chunked(group_ids, _CHUNK):
-            groups |= {i for (i,) in db.session.query(ChannelGroup.id).filter(ChannelGroup.id.in_(chunk))}
-        for chunk in chunked(collection_ids, _CHUNK):
-            colls |= {i for (i,) in db.session.query(ChannelCollection.id).filter(ChannelCollection.id.in_(chunk))}
-        if (found, len(groups), len(colls)) != (len(channel_ids), len(group_ids), len(collection_ids)):
-            raise Refused('Something you picked no longer exists. Pick again.', 409)
-        have = {(e.provider_channel_id, e.group_id, e.collection_id)
-                for e in OutputEntry.query.filter_by(category_id=cat.id)}
-        have |= {(*target, None) for target in _moved_in(cat.id)}
-        picked = ([(pc, None, None) for pc in sorted(pcs)] + [(None, g, None) for g in sorted(groups)]
-                  + [(None, None, c) for c in sorted(colls)])
-        new = [p for p in picked if p not in have]
-        now = datetime.utcnow()
-        end = db.session.query(db.func.max(OutputItem.position)).filter(OutputItem.category_id == cat.id).scalar()
-        end = -1 if end is None else end
-        for n, (pc, group_id, collection_id) in enumerate(new, start=1):
-            # provider-channel-write-ok: an entry's pointer, not a channel row's
-            entry = OutputEntry(category_id=cat.id, provider_channel_id=pc, group_id=group_id,
-                                collection_id=collection_id, added_at=now)
-            db.session.add(entry)
-            db.session.flush()
-            db.session.add(OutputItem(item_kind=OUTPUT_ITEM_ENTRY, item_id=entry.id, category_id=cat.id,
-                                      home_category_id=cat.id, position=end + n, created_at=now))
-        if new:
-            cat.changed_at = now
-            sync([cat.id], now)
+        done = _put_in(_category(category_id), *picked, datetime.utcnow())
+        if done['added']:
             db.session.commit()
         else:
             db.session.rollback()
-        return {'category': category_name(cat), 'added': len(new), 'already': len(picked) - len(new),
-                'skipped': skipped}
+        return done
 
     done = _add_and_commit()
     _forget_answers()
     return done
+
+
+def make_with(name, channel_ids=(), group_ids=(), collection_ids=(), place: str = PLACE_BOTTOM, after=None) -> dict:
+    """Make a category of the owner's own with things in it already, in one commit: when nothing
+    can go in, no empty category is left behind. make_category()'s answer with add()'s in it.
+    Raises Refused."""
+    picked = _picks(channel_ids, group_ids, collection_ids)
+    done = {}
+
+    def _fill(cat):
+        done.update(_put_in(cat, *picked, datetime.utcnow()))
+        if not done['added']:
+            db.session.rollback()
+            raise Refused('ChannelBin has not finished reading those channels in, so nothing was made. '
+                          "Try again after the account's next sync.", 409)
+
+    made = make_category(name, place, after, also=_fill)
+    _forget_answers()
+    return {**done, **made}
 
 
 def take_out(entry_id: int) -> dict:
@@ -623,8 +687,8 @@ def forget_collection(collection_id: int) -> list:
     entries = OutputEntry.query.filter(OutputEntry.collection_id == collection_id)
     forget_entry_items([i for (i,) in entries.with_entities(OutputEntry.id)])
     entries.delete(synchronize_session=False)
-    sync(cat_id for cat_id, _name in used)
-    return [name for _id, name in used]
+    sync(cat_id for cat_id, _name, _hidden in used)
+    return [name for _id, name, _hidden in used]
 
 
 def forget_category(category_id: int) -> int:

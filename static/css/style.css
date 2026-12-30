@@ -4536,6 +4536,9 @@ th.gd-c-part { text-align: center; }
 }
 /* A category's line wraps rather than losing its counts to "...". */
 .oa-catrow > .band-row .row-sub, .oa-catrow > .band-row .row-sub > span { white-space: normal; }
+/* A channel collection's line under its name ends in links (the categories on the IPTV output it
+   is in), which an ellipsis would hide. */
+#coll-list .band-row .row-sub { white-space: normal; }
 .band + .oa-catrow > .band-row { border-top: none; }
 /* Set in by the lead and its gap, so with a cell's own 18px the numbers line up under the name. */
 .oa-hits { padding: 2px 0 14px 52px; }
@@ -5306,9 +5309,6 @@ a.al-t:hover { color: var(--accent-hover); }
   .band-row.al-row .row-name, .band-row.ig-row .row-name { display: block; -webkit-line-clamp: unset; }
   .band-row .row-name.of-msg-text { display: block; -webkit-line-clamp: unset; }
   .band-row.al-row .row-sub { white-space: normal; }
-  /* A channel collection's line under its name ends in a link (its category on the IPTV
-     output), which an ellipsis would hide. */
-  #coll-list .band-row .row-sub { white-space: normal; }
   /* A big number's links run under its icon on a phone, one to a line, each tall enough to
      tap without covering the other. */
   .mtile:has(a.h-mlink) > .icon-tile { grid-row: span 2; }

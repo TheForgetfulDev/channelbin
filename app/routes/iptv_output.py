@@ -190,6 +190,15 @@ def _where(data):
     return place, after if place == PLACE_AFTER else None, None
 
 
+def _picked(data):
+    """What a body puts in a category: its `channels`, `merged` and `collections`, each a list of
+    ids and empty when absent. Anything else is a 400 the caller answers with."""
+    picked = [data.get(key, []) for key in ('channels', 'merged', 'collections')]
+    if any(not isinstance(ids, list) or not all(is_whole(i) for i in ids) for ids in picked):
+        return None, (jsonify({'error': 'Send channels, merged and collections as lists of ids'}), 400)
+    return picked, None
+
+
 def _arranged(fn, *args, what=''):
     """Run one of output_arrangement's moves and answer in the envelope: a Refused is the
     route's answer with its status. The after-request hook drops the kept answers."""
@@ -203,13 +212,27 @@ def _arranged(fn, *args, what=''):
     return jsonify({'success': True, **done})
 
 
+@iptv_output_bp.route('/api/iptv-output/arrange/categories')
+def arrange_category_takers():
+    """Every category things can be put in, by name, for Search's + Category
+    (output_listings.takers()): the ones a POST to `<id>/add` takes."""
+    from flask import url_for
+    from .. import output_listings
+    return jsonify({'success': True, 'categories': [
+        {'id': cat_id, 'name': name, 'hidden': hidden,
+         'url': url_for('iptv_output.arrange_category_page', category_id=cat_id)}
+        for cat_id, name, hidden in output_listings.takers()]})
+
+
 @iptv_output_bp.route('/api/iptv-output/arrange/categories', methods=['POST'])
 def arrange_category_make():
     """New category (DESIGN-collections.md D23, D24): an empty one of the owner's own, by name and
-    place, answered with its page (`url`). What goes in it is arrange_category_add()'s. A channel
+    place, answered with its page (`url`). With any of arrange_category_add()'s three lists it is
+    made with those in it, in one write (output_listings.make_with()). A channel
     collection becomes a category by itself on the collection's own page
     (routes/channel_collections.py)."""
     from flask import url_for
+    from .. import output_listings
     from ..output_arrangement import Refused, make_category
     data = request.get_json(silent=True) or {}
     name, bad = _typed_name(data)
@@ -218,8 +241,12 @@ def arrange_category_make():
     place, after, bad = _where(data)
     if bad:
         return bad
+    picked, bad = _picked(data)
+    if bad:
+        return bad
     try:
-        done = make_category(name, place, after)
+        done = (output_listings.make_with(name, *picked, place, after) if any(picked)
+                else make_category(name, place, after))
     except Refused as exc:
         return jsonify({'error': exc.message}), exc.status
     log.info('IPTV output: made the category "%s"', done['name'])
@@ -256,9 +283,9 @@ def arrange_category_add(category_id):
     bad = _everyone_only(data)
     if bad:
         return bad
-    picked = [data.get(key, []) for key in ('channels', 'merged', 'collections')]
-    if any(not isinstance(ids, list) or not all(is_whole(i) for i in ids) for ids in picked):
-        return jsonify({'error': 'Send channels, merged and collections as lists of ids'}), 400
+    picked, bad = _picked(data)
+    if bad:
+        return bad
     return _arranged(output_listings.add, category_id, *picked,
                      what='{added} thing(s) added to the category "{category}"')
 

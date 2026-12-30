@@ -361,6 +361,125 @@ class WriteTests(_PageCase):
         self.assertEqual(self.post('/listings/999/on-output', on='yes').status_code, 400)
 
 
+class FromSearchTests(_PageCase):
+    """What Search's + Category reads and posts (dev/changelog/2467)."""
+
+    def listed(self):
+        res = self.client.get(f'{API}/categories').get_json()['categories']
+        db.session.remove()
+        return {c['name']: c for c in res}
+
+    def test_only_categories_that_take_things_are_offered(self):
+        dc.put_on_output(self.films, 'Film nights')
+        before = self.listed()
+        self.assertIn('Sports', before)
+        self.assertEqual(before['Sports']['url'], f'/iptv-output/arrange/{self.cat_id}')
+        self.assertFalse(before['Sports']['hidden'])
+        cats = OutputCategory.query.all()
+        self.assertGreater(len(cats), len(before), 'the providers\' own and the built-on one are left out')
+        self.assertEqual(set(before), {oa.category_name(c) for c in cats if ol.takes(c)})
+
+    def test_one_nobody_sends_any_more_and_one_sent_again_that_holds_things_are_offered(self):
+        arrived = OutputCategory(origin='arrived', source_key=oa.source_key('Movies'), source_name='Movies', position=50,
+                                 created_at=datetime.utcnow())
+        db.session.add(arrived)
+        db.session.commit()
+        arrived_id = arrived.id
+        moved = [ch.id for ch in Channel.query.filter_by(category_name='Movies')]
+        self.assertNotIn('Movies', self.listed())
+        Channel.query.filter(Channel.id.in_(moved)).update({'category_name': 'Series'}, synchronize_session=False)
+        db.session.commit()
+        self.assertIn('Movies', self.listed())
+        self.add('Cinema', to=arrived_id)
+        Channel.query.filter(Channel.id.in_(moved)).update({'category_name': 'Movies'}, synchronize_session=False)
+        db.session.commit()
+        self.assertIn('Movies', self.listed())
+
+    def test_a_hidden_one_says_so(self):
+        oa.make_category('Weekend')
+        oa.set_hidden(self.cat_id, True)
+        db.session.remove()
+        self.assertTrue(self.listed()['Sports']['hidden'])
+        self.assertEqual(list(self.listed())[-2:], ['Weekend', 'Sports'], 'the first is what the dialog starts on')
+
+    def test_a_new_one_is_made_with_the_channels_in_it(self):
+        done = self.post('/categories', name='Picks', place='bottom', channels=[self.ids['Cinema'], self.ids['News']]).get_json()
+        self.assertEqual((done['name'], done['category'], done['added'], done['url']),
+                         ('Picks', 'Picks', 2, f"/iptv-output/arrange/{done['id']}"))
+        self.assertEqual(sorted(self.sent(done['id'])), ['Cinema', 'News'])
+        self.assertEqual(self.sent(), [], 'the other category is as it was')
+
+    def test_one_turned_off_there_before_comes_back_off_and_is_counted(self):
+        self.add('Cinema')
+        ol.set_off(self.listing('Cinema').id, True)
+        ol.take_out(self.entry('Cinema').id)
+        done = self.post(f'/categories/{self.cat_id}/add', channels=[self.ids['Cinema'], self.ids['News']]).get_json()
+        self.assertEqual((done['added'], done['off']), (2, 1))
+        self.assertEqual(self.sent(), ['News'])
+
+    def test_what_is_refused_makes_no_category(self):
+        n = OutputCategory.query.count()
+        gone = self.post('/categories', name='Picks', place='bottom', channels=[self.ids['Cinema'], 999999])
+        self.assertEqual(gone.status_code, 409)
+        self.assertEqual(self.post('/categories', name='Picks', place='bottom', channels='1').status_code, 400)
+        self.assertEqual(self.post('/categories', name='Sports', place='bottom', channels=[self.ids['Cinema']]).status_code,
+                         self.post('/categories', name='Sports', place='bottom').status_code)
+        Channel.query.filter_by(id=self.ids['Cinema']).update({'provider_channel_id': None})
+        db.session.commit()
+        early = self.post('/categories', name='Picks', place='bottom', channels=[self.ids['Cinema']])
+        self.assertEqual(early.status_code, 409)
+        self.assertIn('nothing was made', early.get_json()['error'])
+        with self.assertRaises(oa.Refused):
+            ol.make_with('Picks', [self.ids['Cinema'], 999999])
+        db.session.commit()    # nothing of a refused one is left for a later commit
+        self.assertEqual(OutputCategory.query.count(), n)
+
+
+class WhereItIsUsedTests(_PageCase):
+    """A collection's pages name the owner's own categories it is in (dev/changelog/2467)."""
+
+    def card(self):
+        html = self.client.get(f'/channel-collections/{self.films}?tab=settings').get_data(as_text=True)
+        db.session.remove()
+        card = html[html.index('id="cl-used"'):]
+        return card[:card.index('</section>')]
+
+    def listed(self):
+        html = self.client.get('/channel-collections').get_data(as_text=True)
+        db.session.remove()
+        return html
+
+    def test_in_none_then_one_then_two(self):
+        self.assertIn('Nothing but its own health check uses it', self.card())
+        self.assertIn('data-own=""', self.listed())
+        self.add(collections=[self.films])
+        card = self.card()
+        self.assertNotIn('Nothing but its own health check uses it', card)
+        self.assertIn(f'href="/iptv-output/arrange/{self.cat_id}">Sports</a>', card)
+        self.assertIn('It is not a category by itself', card)
+        self.assertIn('data-act="on-output"', card)
+        news = oa.make_category('Late')['id']
+        self.add(collections=[self.films], to=news)
+        oa.set_hidden(news, True)
+        db.session.remove()
+        card = self.card()
+        self.assertIn('Late</a> (hidden from players)', card)
+        self.assertIn('those categories', card)
+        listed = self.listed()
+        self.assertIn('data-own="Sports and Late"', listed)
+        self.assertRegex(listed, rf'<a class="tip-plain" href="/iptv-output/arrange/{news}"[^>]*>Late</a>')
+
+    def test_a_category_by_itself_and_in_one_as_well(self):
+        self.add(collections=[self.films])
+        on = dc.put_on_output(self.films, 'Film nights')['id']
+        db.session.remove()
+        card = self.card()
+        for cat_id in (on, self.cat_id):
+            self.assertIn(f'href="/iptv-output/arrange/{cat_id}"', card)
+        self.assertNotIn('It is not a category by itself', card)
+        self.assertIn('data-act="off-output"', card)
+
+
 class AddListTests(_PageCase):
     def ask(self, **params):
         res = self.client.get(f'{API}/categories/{self.cat_id}/addable', query_string=params)

@@ -105,6 +105,10 @@ class ListPageTests(_Case):
         cc.make_collection('Films', 'f.cat=Movies')
         picks = cc.make_collection('Picks', None, self.ids[:1])
         dynamic_categories.put_on_output(picks['id'])
+        from app import output_arrangement, output_listings
+        inside = cc.make_collection('Inside', None, self.ids[:1])
+        for name in ('Sports', 'Late'):
+            output_listings.add(output_arrangement.make_category(name)['id'], collection_ids=[inside['id']])
         if shutil.which('node') is None or not os.path.isdir(os.path.join(REPO, 'node_modules', 'jsdom')):
             self.skipTest('node or jsdom not installed')
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,7 +122,7 @@ class ListPageTests(_Case):
         self.assertEqual(seen['quick'], {
             'out': {'rows': ['Picks'], 'count': '1', 'pressed': ['out']},
             'search': {'rows': ['Films'], 'count': '1', 'pressed': ['search']},
-            'all': {'rows': ['Films', 'Picks'], 'count': '2', 'pressed': ['all']}})
+            'all': {'rows': ['Films', 'Inside', 'Picks'], 'count': '3', 'pressed': ['all']}})
         films, picks = seen['acts']['Films'], seen['acts']['Picks']
         self.assertEqual((films['offered'], picks['offered']), (['on-output'], ['off-output']))
         # Nothing is sent before the person answers.
@@ -139,6 +143,13 @@ class ListPageTests(_Case):
         self.assertIn('It is on the IPTV output as the category Picks, which is taken off the output with it.',
                       picks['delete']['text'])
         self.assertEqual(picks['delete']['sent'],
+                         [{'url': '/api/channel-collections/ID', 'method': 'DELETE', 'body': {'off_output': True}}])
+        # One that is only in the owner's own categories: the server refuses a delete that does
+        # not say the person was told (dev/docs/BUGS.md 2026-12-30 @ 04:45:21 AM), so the question names them.
+        inside = seen['acts']['Inside']['delete']
+        self.assertIn('You put it in Sports and Late on the IPTV output, and what it brings there goes with it.', inside['text'])
+        self.assertIn('IPTV players lose its channels', inside['text'])
+        self.assertEqual(inside['sent'],
                          [{'url': '/api/channel-collections/ID', 'method': 'DELETE', 'body': {'off_output': True}}])
 
     def test_the_thing_is_called_a_channel_collection_everywhere_a_person_reads_it(self):

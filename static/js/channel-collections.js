@@ -114,17 +114,18 @@
   }
 
   // Deleting one that is on the IPTV output takes its category off too, so the question
-  // names the category first (DESIGN-collections.md 6).
+  // names the category first (DESIGN-collections.md 6), and so do the owner's own ones it is in.
   async function del(row) {
     const out = row.dataset.out === '1';
+    const own = row.dataset.own;
     const yes = await confirmModal({
       title: `Delete ${row.dataset.label}`,
-      message: `${row.dataset.label}, its search, its health check and its history are deleted.${out ? ` It is on the IPTV output as the category ${row.dataset.category}, which is taken off the output with it.` : ''}`,
-      consequence: `${out ? 'IPTV players lose its channels the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
+      message: `${row.dataset.label}, its search, its health check and its history are deleted.${out ? ` It is on the IPTV output as the category ${row.dataset.category}, which is taken off the output with it.` : ''}${own ? ` You put it in ${own} on the IPTV output, and what it brings there goes with it.` : ''}`,
+      consequence: `${out || own ? 'IPTV players lose its channels there the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
       confirmLabel: 'Delete', danger: true,
     });
     if (!yes) return;
-    post(apiOf(row), { off_output: out }, 'DELETE').then((done) => {
+    post(apiOf(row), { off_output: !!(out || own) }, 'DELETE').then((done) => {
       showToastAfterLoad(`${done.name} was deleted.`);
       location.reload();
     }).catch(fail);
@@ -145,15 +146,17 @@
     }).catch(fail);
   }
   async function offOutput(row) {
+    const own = row.dataset.own;
     const yes = await confirmModal({
       title: `Take ${row.dataset.label} off the IPTV output`,
-      message: `The category ${row.dataset.category} is removed. ${row.dataset.label}, its channels and its health check stay as they are.`,
-      consequence: 'IPTV players lose its channels the next time they refresh their channel list.',
+      message: `The category ${row.dataset.category} is removed. ${row.dataset.label}, its channels and its health check stay as they are.${own ? ` It stays in ${own}.` : ''}`,
+      consequence: own ? 'IPTV players lose that category the next time they refresh their channel list.'
+        : 'IPTV players lose its channels the next time they refresh their channel list.',
       confirmLabel: 'Take it off', danger: true,
     });
     if (!yes) return;
     post(`${apiOf(row)}/output`, { on: false }).then((done) => {
-      showToastAfterLoad(`${row.dataset.label} is off the IPTV output. The category ${done.category} is gone, and the collection is as it was.`);
+      showToastAfterLoad(`${row.dataset.label} is no longer a category by itself. The category ${done.category} is gone, and the collection is as it was.`);
       location.reload();
     }).catch(fail);
   }
