@@ -533,7 +533,7 @@
 .arow-head .num { justify-self: end; text-align: right; }
 .a-name { font-weight: 500; color: inherit; }
 .a-name:hover { color: var(--accent); text-decoration: none; }
-.a-name mark, .a-ptitle mark, .a-psub mark, .ac-title mark, .cc-name mark, .cc-rows .cr-v mark {
+.a-name mark, .cs-also mark, .a-ptitle mark, .a-psub mark, .ac-title mark, .cc-name mark, .cc-rows .cr-v mark {
   /* Square: a rounded highlight on a short match ("FS1") drew a circle round it (dev/changelog/2004). */
   background: rgba(var(--warn-rgb),.32); color: inherit; border-radius: 0; padding: 0 1px; }
 /* The floor the old minmax() track used to provide: a frozen/fit-content track
@@ -804,6 +804,12 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: help;
 }
 .gvia .gvia-k { color: var(--text-faint); }
+/* A row found under another of its names: the name and its marks on one line, "Also listed as"
+   under them. A column, not a wrap: a wrapping line drops the marks below a long name instead
+   of letting the name give way, and measures as wide as both lines together. */
+.acell.has-also { flex-direction: column; align-items: stretch; gap: 1px; }
+.has-also .cs-idline { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+.has-also .cs-also { flex: none; }
 /* Two offset squares inside the existing 26px .a-logo footprint: a group is more than
    one channel, said as shape. The offset square uses --bg3 (the deepest surface) rather
    than --bg1 and clears the tile by 4px - at --bg1 on a tinted row it was only visible
@@ -1042,6 +1048,8 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .cc-body { grid-column: 3; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .cc-name { font-size: var(--fs-base); font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
   .cc-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  /* Whole on a card, like the name above it: it wraps and is never cut. */
+  .ccard .cs-also { display: block; white-space: normal; overflow-wrap: anywhere; }
   /* A finger's mark: a size up from the desktop's, its tooltip opened by a tap. On the badge
      line and in a card row (a Programs card's Channel) alike. */
   .ccard .cs-marks { flex-wrap: wrap; gap: 5px; }

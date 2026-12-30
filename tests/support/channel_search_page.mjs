@@ -961,7 +961,7 @@ async function restyleScenario() {
   const pc = pcard.$(`#ch-list .ccard[data-id="${r0.id}"]`);
   obs.card_account_pills = pc ? Array.from(pc.querySelectorAll('a[href*="/accounts/"]'))
     .map((el) => el.textContent.trim()) : null;
-  // Found under another account's name: the mark says which. A page of its own, so the
+  // Found under another account's name: a line under the name says which. A page of its own, so the
   // Category column it turns on is not on the page the Sort menu is read from below.
   const hit = JSON.parse(JSON.stringify(base));
   const h0 = hit.rows.filter((r) => r.kind === 'channel')[0];
@@ -987,9 +987,9 @@ async function restyleScenario() {
     ? Array.from(plainRow.querySelectorAll('.acell')).some((el) => el.textContent.trim() === 'Solo') : null;
   obs.matched_as_marks = hitRow ? Array.from(hitRow.querySelectorAll('.a-namecell .cs-mark:not(.cs-mark-more)'))
     .map((el) => el.getAttribute('aria-label')) : null;
-  const hitMark = hitRow ? Array.from(hitRow.querySelectorAll('.cs-mark'))
-    .find((el) => (el.getAttribute('aria-label') || '').startsWith('Also listed as')) : null;
-  obs.matched_as_tip = hitMark ? hitMark.getAttribute('data-tip') : '';
+  const hitLine = hitRow ? hitRow.querySelector('.a-namecell.has-also > .cs-also') : null;
+  obs.matched_as_line = hitLine ? hitLine.textContent.trim() : '';
+  obs.matched_as_tip = hitLine ? hitLine.getAttribute('data-tip') : '';
   obs.restyle_extra_errors = m.errors;
   const logo = a ? a.querySelector('.a-logo .logo-tile img') : null;
   obs.logo_src = logo ? logo.getAttribute('src') : '';
@@ -1106,6 +1106,66 @@ async function phoneMarksScenario() {
   obs.chan_row_marks = a1card ? Array.from(a1card.querySelectorAll('.cc-rows .cs-mark'))
     .map((m) => m.getAttribute('aria-label')) : null;
   obs.errors = obs.errors.concat(a.errors);
+  return obs;
+}
+
+/* ── 3a3. What a search marks, and the other name it matched (dev/changelog/2470) ──
+   The typed text is marked only in the fields being searched, and a row found under another
+   of its names says that name on a line of its own with the text marked there. */
+async function searchedMarksScenario() {
+  const obs = { errors: [] };
+  const marksIn = (el) => (el ? Array.from(el.querySelectorAll('mark')).map((m) => m.textContent) : null);
+  const base = JSON.parse(JSON.stringify(ROWS));
+  const r0 = base.rows.filter((r) => r.kind === 'channel')[0];
+  const other = { name: 'NBC <Philadelphia>', account: null, lineup: 'Curated' };
+  Object.assign(r0, { name: 'ALABAMA', category: 'NBC Network', epg_channel_id: 'nbc.us', why: null,
+    stream: { carried: true, matched_as: other, also: [other], categories: ['NBC Network', 'FOX Network'],
+              lineup_categories: { 'NBC Network': 'Curated', 'FOX Network': 'Curated' }, carriers: [] } });
+  const view = async (query, width) => {
+    const c = boot({ rows: base, width, url: `http://localhost:5000/channels?${query}` });
+    await c.settle();
+    if (width > 960) {
+      const box = c.$('#cols-list input[data-col="category"]');
+      if (box && !box.checked) { c.click(box); await c.settle(); }
+    } else {
+      c.click(c.$('#cols-btn'));
+      await c.wait(20);
+      const field = c.$('.cs-sheet [data-cardfield="category"]');
+      if (field && !field.checked) { field.checked = true; c.change(field); }
+    }
+    const el = c.$(`#ch-list ${width > 960 ? '.arow' : '.ccard'}[data-id="${r0.id}"]`);
+    const line = el ? el.querySelector('.cs-also') : null;
+    const cats = el ? Array.from(el.querySelectorAll('.badge.b-neutral')).filter((b) => b.textContent.includes('Network')) : [];
+    obs.errors = obs.errors.concat(c.errors);
+    return { line: line ? line.textContent.trim() : '', line_marks: marksIn(line),
+             cats: cats.length, cat_marks: cats.flatMap(marksIn),
+             also_icons: el ? Array.from(el.querySelectorAll('.cs-mark'))
+               .filter((m) => (m.getAttribute('aria-label') || '').startsWith('Also listed')).length : -1 };
+  };
+  obs.desktop = await view('q=nbc', 1280);
+  obs.phone = await view('q=nbc', 375);
+  obs.with_category = await view('q=nbc&in=name&in=cat', 1280);
+  obs.category_only = await view('q=nbc&in=cat', 1280);
+
+  // A showing: the line is in the Channel row, and the badge line keeps the mark only on a
+  // card without that row.
+  const air = JSON.parse(JSON.stringify(ROWS_AIRINGS));
+  const a1 = air.rows.find((r) => !r.group);
+  a1.title = 'NBC Nightly News';
+  Object.assign(a1.channel, { name: 'ALABAMA', stream: r0.stream });
+  const showing = async (query, width) => {
+    const c = boot({ airings: air, width, url: `http://localhost:5000/channels?grain=airings&${query}` });
+    await c.settle();
+    const el = c.$(`#ch-list ${width > 960 ? '.arow' : '.acard'}[data-air="${a1.id}"]`);
+    obs.errors = obs.errors.concat(c.errors);
+    return { lines: el ? Array.from(el.querySelectorAll('.cs-also')).map((l) => l.textContent.trim()) : null,
+             title_marks: marksIn(el && el.querySelector(width > 960 ? '.a-ptitle' : '.ac-title')),
+             badge_icons: el ? Array.from(el.querySelectorAll('.cc-badges .cs-mark'))
+               .filter((m) => (m.getAttribute('aria-label') || '').startsWith('Also listed')).length : -1 };
+  };
+  obs.air_desktop = await showing('q=nbc', 1280);
+  obs.air_phone = await showing('q=nbc', 375);
+  obs.air_name_only = await showing('q=nbc&in=name', 1280);
   return obs;
 }
 
@@ -3156,6 +3216,7 @@ const run = async () => {
     ['table', tableScenario],
     ['restyle', restyleScenario],
     ['phone_marks', phoneMarksScenario],
+    ['searched_marks', searchedMarksScenario],
     ['name_col', nameColScenario],
     ['saved', savedScenario],
     ['page_size', pageSizeScenario],
