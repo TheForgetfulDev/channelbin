@@ -10,26 +10,36 @@ goes through scrubber() on its way out, even where the stored text was masked wh
 written.
 """
 import json
-from dataclasses import dataclass
+import logging
 from typing import Callable
 
 from .database import WINDOW_OPEN_STATUSES, status_vocabularies
 from .fmt_utils import rec_status_label
 from .json_numbers import MAX_MAGNITUDE, is_whole
+from .mcp_tool_base import (Tool, ToolArgumentError, ToolUnavailable, account_named, bool_arg,
+                            int_arg, str_arg)
 from .tz_utils import get_display_tz, get_display_tz_name, parse_local_to_utc, to_local
 from .url_utils import mask_account_urls_in_text
 
-#: What a key may do. Carried from the first key so write tools need no re-issued keys.
+log = logging.getLogger(__name__)
+
+#: What the key may do, and the one switch for changes: "AI apps may make changes" on the AI MCP
+#: page writes it (app/routes/ai_mcp_page.py). One key per install, so there is no second flag.
 SCOPE_READ = 'read'
 SCOPE_READ_WRITE = 'read_write'
 SCOPES = (SCOPE_READ, SCOPE_READ_WRITE)
 
-#: Handed to the AI app when it connects. The last paragraph is the cheap half of the prompt
-#: injection defense in DESIGN-ai-mcp.md 5.4; read-only is the other half.
-INSTRUCTIONS = (
+#: Handed to the AI app when it connects, through instructions(). The last paragraph is the cheap
+#: half of the prompt injection defense in DESIGN-ai-mcp.md 5.4; the write switch is the other.
+_READS_ONLY = 'These tools read the user\'s own ChannelBin and cannot change anything.\n\n'
+_MAY_WRITE = (
+    'These tools read the user\'s own ChannelBin, and some of them change it. Change only what '
+    'the user asked for. Before saving a search, try it with preview_channel_search and read '
+    'both lists it gives; after a change, tell the user what was changed. If a change was '
+    'refused, say why rather than trying another way around it.\n\n')
+_INSTRUCTIONS = (
     'ChannelBin is a DVR for IPTV: it records live TV from the user\'s IPTV providers, keeps '
-    'a TV guide, and records why everything it did happened. These tools read the user\'s own '
-    'ChannelBin and cannot change anything.\n\n'
+    'a TV guide, and records why everything it did happened. {may}'
     'Times are in the user\'s timezone, named in each answer as "timezone". Every tool but '
     'alerts and support_summary gives them as ISO 8601 with the offset, the form since and '
     'until take back; support_summary says the clock each of its sections uses.\n\n'
@@ -38,47 +48,43 @@ INSTRUCTIONS = (
 )
 
 
-class ToolArgumentError(ValueError):
-    """An argument the tool cannot use; its message goes back to the AI app as the tool's
-    error, so it says which argument and what was wrong."""
+def instructions(tools) -> str:
+    """The connect-time text for a key that may call `tools`."""
+    return _INSTRUCTIONS.format(may=_READS_ONLY if all(t.read_only for t in tools) else _MAY_WRITE)
 
 
-class ToolUnavailable(Exception):
-    """A tool that could not answer right now for a reason that is not the arguments (a search
-    that timed out or found the box busy); its message goes back to the AI app as the tool's
-    error, saying why and whether trying again later helps."""
-
-
-@dataclass(frozen=True)
-class Tool:
-    name: str
-    title: str
-    #: One line for a person, on the AI MCP page's list of what an AI app can read.
-    summary: str
-    #: Written for a model choosing between tools: what it answers, not how it works.
-    description: str
-    #: JSON Schema for the arguments.
-    input_schema: dict
-    read_only: bool
-    #: (arguments) -> a JSON-serializable dict. Runs inside the MCP request, so the app and
-    #: request contexts are present.
-    run: Callable[[dict], dict]
-
-
-def allowed(tool: Tool, scope: str) -> bool:
+def allowed(tool: Tool, scope: str, tools_off=()) -> bool:
     """Whether a key of `scope` may see and call `tool`, decided here and never from the AI
-    app's reading of the annotations (the spec tells clients to treat those as untrusted)."""
+    app's reading of the annotations (the spec tells clients to treat those as untrusted).
+    `tools_off` names the changes the user switched off one by one; it never stops a read."""
     if scope not in SCOPES:
         return False
     if tool.read_only:
         return True
-    # A write tool also needs the write switch of DESIGN-ai-mcp.md 3.2, which is not built,
-    # so no scope admits one yet.
-    return False
+    return scope == SCOPE_READ_WRITE and tool.name not in tools_off
 
 
-def tools_for(scope: str) -> list:
-    return [t for t in TOOLS.values() if allowed(t, scope)]
+def tools_for(scope: str, tools_off=()) -> list:
+    return [t for t in TOOLS.values() if allowed(t, scope, tools_off)]
+
+
+def write_tools() -> list:
+    """Every tool that changes something, whether or not the key may call it now."""
+    return [t for t in TOOLS.values() if not t.read_only]
+
+
+def tools_off(mcp_cfg: dict) -> frozenset:
+    """The changes switched off one by one (integrations.mcp.tools_off). A value in config.yaml
+    that is not a list turns every change off: it was meant to switch something off, and which
+    is not known."""
+    value = mcp_cfg.get('tools_off')
+    if value is None:
+        return frozenset()
+    if not isinstance(value, list):
+        log.error('MCP: integrations.mcp.tools_off is not a list of tool names; AI apps can make '
+                  'no changes until it is one')
+        return frozenset(t.name for t in write_tools())
+    return frozenset(str(v) for v in value)
 
 
 def scrubber() -> Callable:
@@ -97,22 +103,6 @@ def scrubber() -> Callable:
     def scrub(text):
         return mask_account_urls_in_text(text, *urls)
     return scrub
-
-
-def bool_arg(arguments: dict, name: str, default: bool = False) -> bool:
-    value = arguments.get(name, default)
-    if not isinstance(value, bool):
-        raise ToolArgumentError(f'{name} must be true or false')
-    return value
-
-
-def int_arg(arguments: dict, name: str, default: int, low: int, high: int) -> int:
-    value = arguments.get(name, default)
-    if not is_whole(value):
-        raise ToolArgumentError(f'{name} must be a whole number')
-    if not low <= value <= high:
-        raise ToolArgumentError(f'{name} must be from {low} to {high}')
-    return value
 
 
 def _alerts(arguments: dict) -> dict:
@@ -567,29 +557,6 @@ _HEALTH_HELP = (
     'its quality; interrupted means a recording or the user stopped the check.')
 
 
-def _account_named(arguments: dict, name: str = 'account'):
-    """The Account an argument names, matched ignoring case, or None when absent."""
-    from .database import Account
-    value = arguments.get(name)
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        raise ToolArgumentError(f'{name} must be an IPTV provider account\'s name')
-    accounts = Account.query.order_by(Account.id).all()
-    for acc in accounts:
-        if (acc.name or '').strip().lower() == value.strip().lower():
-            return acc
-    names = ', '.join(repr(a.name) for a in accounts) or 'none'
-    raise ToolArgumentError(f'no account is named {value!r}; the accounts are: {names}')
-
-
-def _str_arg(arguments: dict, name: str, default: str = '') -> str:
-    value = arguments.get(name, default)
-    if not isinstance(value, str):
-        raise ToolArgumentError(f'{name} must be text')
-    return value.strip()
-
-
 def _utc_iso(dt) -> str:
     """A naive-UTC time as ISO 8601 with its offset, the spelling the search reads exactly."""
     return dt.isoformat() + '+00:00'
@@ -701,7 +668,7 @@ def _group_row(row) -> dict:
 
 def _search_guide(arguments: dict) -> dict:
     from .channel_search_rows import CHANNEL_ROW, GROUP_ROW
-    looking_for = _str_arg(arguments, 'looking_for', 'programs') or 'programs'
+    looking_for = str_arg(arguments, 'looking_for', 'programs') or 'programs'
     if looking_for not in _LOOKING_FOR:
         raise ToolArgumentError(f'looking_for must be one of: {", ".join(_LOOKING_FOR)}')
     programs = looking_for == 'programs'
@@ -720,11 +687,11 @@ def _search_guide(arguments: dict) -> dict:
     if not programs and (when or since or until or include_ended):
         raise ToolArgumentError('when, since, until and include_ended apply to programs only; '
                                 'a channel has no air time')
-    account = _account_named(arguments)
+    account = account_named(arguments)
     limit = int_arg(arguments, 'limit', SEARCH_DEFAULT, 1, SEARCH_MAX)
     page = int_arg(arguments, 'page', 1, 1, 100_000)
 
-    params = {'grain': _LOOKING_FOR[looking_for], 'q': _str_arg(arguments, 'query'),
+    params = {'grain': _LOOKING_FOR[looking_for], 'q': str_arg(arguments, 'query'),
               'per_page': str(limit), 'page': str(page), 'facets': ['']}
     windows = [_WHEN[w] for w in when]
     if since or until:
@@ -837,10 +804,10 @@ def _channel_health(arguments: dict) -> dict:
     from .health_bands import BAND_NAMES, UNTESTED_LABEL
     from .health_score import channel_failing_reason
     from .test_lookup import latest_tests_by_channel
-    query = _str_arg(arguments, 'channel')
+    query = str_arg(arguments, 'channel')
     if not query:
         raise ToolArgumentError('channel must name the channel to look for, such as ESPN')
-    account = _account_named(arguments)
+    account = account_named(arguments)
     limit = int_arg(arguments, 'limit', SEARCH_DEFAULT, 1, SEARCH_MAX)
     page = int_arg(arguments, 'page', 1, 1, 100_000)
     params = {'grain': 'channels', 'q': query, 'in': ['name'], 'per_page': str(limit),
@@ -937,7 +904,7 @@ def _account_status(arguments: dict) -> dict:
     from .config import load_config
     from .health_bands import BAND_NAMES
     from .routes.ha import _account_status_summary
-    only = _account_named(arguments)
+    only = account_named(arguments)
     only_id = only.id if only is not None else None
     cfg = load_config()
     fmt, scrub = _formatter(), scrubber()
@@ -1076,7 +1043,7 @@ def _epg_findings(arguments: dict) -> dict:
     from .config import load_config
     from .database import Account, Channel, EpgSource
     from .epg_scorecard import finding_text, stored_findings
-    account = _account_named(arguments)
+    account = account_named(arguments)
     channel_id = arguments.get('channel_id')
     if channel_id is not None and not is_whole(channel_id):
         raise ToolArgumentError('channel_id must be a whole number')
@@ -1166,7 +1133,7 @@ def _recent_log(arguments: dict) -> dict:
     import logging
     from datetime import timezone
     from .support_bundle import log_records
-    min_level = _str_arg(arguments, 'min_level', 'DEBUG').upper() or 'DEBUG'
+    min_level = str_arg(arguments, 'min_level', 'DEBUG').upper() or 'DEBUG'
     if min_level not in LOG_LEVELS:
         raise ToolArgumentError(f'min_level must be one of: {", ".join(LOG_LEVELS)}')
     floor = logging.getLevelName(min_level)
@@ -1175,7 +1142,7 @@ def _recent_log(arguments: dict) -> dict:
         raise ToolArgumentError('since must be before until')
     since = since.replace(tzinfo=timezone.utc) if since else None
     until = until.replace(tzinfo=timezone.utc) if until else None
-    source = _str_arg(arguments, 'source')
+    source = str_arg(arguments, 'source')
     limit = int_arg(arguments, 'limit', LOG_RECORDS_DEFAULT, 1, LOG_RECORDS_MAX)
 
     def keep(record):
@@ -1190,7 +1157,7 @@ def _recent_log(arguments: dict) -> dict:
                 return False
         return True
 
-    found = log_records(limit, keep=keep, contains=_str_arg(arguments, 'contains'))
+    found = log_records(limit, keep=keep, contains=str_arg(arguments, 'contains'))
     tz = get_display_tz()
 
     def local(ts):
@@ -1296,9 +1263,11 @@ def _iptv_output_plays_tool() -> Tool:
 
 
 def _build_registry() -> dict:
+    from .mcp_collections import collection_tools
     tools = [_alerts_tool(), *_recording_tools(), _support_summary_tool(), _search_guide_tool(),
              _channel_health_tool(), _account_status_tool(), _epg_findings_tool(),
-             _recent_log_tool(), _iptv_output_plays_tool()]
+             _recent_log_tool(), _iptv_output_plays_tool(),
+             *collection_tools()]
     registry = {}
     for tool in tools:
         if tool.name in registry:

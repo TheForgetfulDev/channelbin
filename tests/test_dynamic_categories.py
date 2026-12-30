@@ -472,7 +472,7 @@ class PlayTests(_Case):
         db.session.remove()
         with self.assertRaises(feed.FeedRefused) as refused:
             feed.start_session(fid, '127.0.0.1', login=self.login)
-        self.assertIn('left out by you', refused.exception.message)
+        self.assertIn('left out by hand', refused.exception.message)
         self.assertIn('Reload the channel list', refused.exception.message)
 
     def test_one_left_out_and_then_dropped_by_the_search_stopped_at_the_leave_out(self):
@@ -1061,7 +1061,7 @@ class LineupTests(_Case):
         self.assertTrue(login.offers(fid))
         with self.assertRaises(feed.FeedRefused) as refused:
             feed.start_session(fid, '127.0.0.1', login=login)
-        self.assertIn('left out by you', refused.exception.message)
+        self.assertIn('left out by hand', refused.exception.message)
 
     def test_a_save_checks_the_category_is_there_and_a_delete_takes_the_pick(self):
         self.assertEqual(feed.lineup_problem([self.pick]), ([self.pick], ''))

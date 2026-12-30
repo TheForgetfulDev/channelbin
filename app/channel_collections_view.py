@@ -27,7 +27,7 @@ STATUS_LEFT_OUT = 'leftout'
 STATUS_NO_MATCH = 'nomatch'
 STATUS_WORDS = {
     STATUS_IN: ('b-done', 'In it', 'It is in the channel collection.'),
-    STATUS_LEFT_OUT: ('b-neutral', 'Left out', 'Left out by you. It stays out until you put it back.'),
+    STATUS_LEFT_OUT: ('b-neutral', 'Left out', 'Left out by hand. It stays out until it is put back.'),
     STATUS_NO_MATCH: ('b-neutral', 'No longer matches', 'The search no longer finds it.'),
 }
 
@@ -45,7 +45,7 @@ def _status(member, on_output: bool = True) -> tuple:
     if member.state == DYNAMIC_NO_MATCH:
         return STATUS_NO_MATCH, f'{member.reason or "The search no longer finds it"}. It keeps its place here.'
     if member.state == DYNAMIC_IN:
-        return STATUS_IN, ('You added it by hand, so it stays whatever the search finds.' if member.added_at is not None
+        return STATUS_IN, ('Added by hand, so it stays whatever the search finds.' if member.added_at is not None
                            else STATUS_WORDS[STATUS_IN][2])
     if member.state in (DYNAMIC_UNDER_BAR, DYNAMIC_WAITING):
         if not on_output:

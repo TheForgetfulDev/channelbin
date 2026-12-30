@@ -1,6 +1,6 @@
 """The AI MCP page under Setup (templates/ai_mcp.html, mockup 70, dev/changelog/1815): turn the
-MCP server on and off, generate its key, the details each AI app needs, the History, and what an
-AI app can read.
+MCP server on and off, generate its key, choose what AI apps may change, the details each AI app
+needs, the History, and what an AI app can do.
 
 An ordinary page on the browser session, CSRF-protected like every other one, and never part of
 the self-gated route the AI apps use (app/routes/ai_mcp.py). The switch and the key are checked
@@ -156,7 +156,8 @@ def page():
         history_more_url=_url(hist, shown + page_size), keep_days=mcp_history.KEEP_DAYS,
         history_unreached=max(0, mcp_history.total() - mcp_history.MAX_ROWS),
         history_max=mcp_history.MAX_ROWS,
-        tools=mcp_tools.tools_for(scope if scope in mcp_tools.SCOPES else mcp_tools.SCOPE_READ))
+        reads=[t for t in mcp_tools.TOOLS.values() if t.read_only], writes=mcp_tools.write_tools(),
+        may_change=scope == mcp_tools.SCOPE_READ_WRITE, tools_off=mcp_tools.tools_off(mcp_cfg))
 
 
 def _last_words(row) -> str:
@@ -164,7 +165,10 @@ def _last_words(row) -> str:
     if row is None:
         return ''
     if row.kind == dbm.MCP_READ:
-        return f'it read {mcp_history.describe(row)["what"][len("Read "):]}.'
+        what = mcp_history.describe(row)['what']
+        return f'it {what[0].lower()}{what[1:]}.' if what.startswith('Read ') else f'{what}.'
+    if row.kind == dbm.MCP_CHANGED:
+        return f'it made a change. {row.detail}'
     if row.kind == dbm.MCP_CONNECTED:
         return 'it connected.'
     if row.kind == dbm.MCP_TOOL_FAILED:
@@ -208,8 +212,8 @@ def generate_key():
 
 @ai_mcp_page_bp.route('/api/ai-mcp/key', methods=['DELETE'])
 def delete_key():
-    """Delete the key and turn the server off in the same save: with no key nothing could get
-    in anyway, and a later key must not find it already on."""
+    """Delete the key, turn the server off and take back leave to make changes in the same save:
+    with no key nothing could get in anyway, and a later key must not find either already on."""
     with config_write_lock:
         cfg, file_cfg = load_for_edit()
         before = dict(mcp_config(cfg))
@@ -217,10 +221,13 @@ def delete_key():
             return jsonify({'error': 'There is no key to delete.'}), 409
         set_nested(file_cfg, 'integrations.mcp.api_key_hash', '')
         set_nested(file_cfg, 'integrations.mcp.enabled', False)
+        set_nested(file_cfg, 'integrations.mcp.api_key_scope', mcp_tools.SCOPE_READ)
         save_config(file_cfg)
     log.info('AI MCP: the key was deleted and the server turned off')
     if before.get('enabled'):
         mcp_history.record(dbm.MCP_TURNED_OFF, address=request.remote_addr)
+    if before.get('api_key_scope') == mcp_tools.SCOPE_READ_WRITE:
+        mcp_history.record(dbm.MCP_CHANGES_OFF, address=request.remote_addr)
     mcp_history.record(dbm.MCP_KEY_DELETED, address=request.remote_addr)
     return jsonify({'success': True})
 
@@ -240,4 +247,39 @@ def power():
         log.info('AI MCP: turned %s', 'on' if on else 'off')
         mcp_history.record(dbm.MCP_TURNED_ON if on else dbm.MCP_TURNED_OFF,
                            address=request.remote_addr)
+    return jsonify({'success': True, 'on': on})
+
+
+@ai_mcp_page_bp.route('/api/ai-mcp/changes', methods=['POST'])
+def changes():
+    """Whether AI apps may make changes (`on`), or with `tool` whether they may make that one.
+    The first is the key's scope: one key per install, so the switch and the scope are one fact.
+    Which changes are switched off is kept while the first is off."""
+    data = request.get_json(silent=True) or {}
+    on, name = data.get('on'), data.get('tool')
+    if not isinstance(on, bool):
+        return jsonify({'error': 'Send on as true or false'}), 400
+    names = [t.name for t in mcp_tools.write_tools()]
+    if name is not None and name not in names:
+        return jsonify({'error': 'AI apps have no change of that name'}), 404
+    with config_write_lock:
+        cfg, file_cfg = load_for_edit()
+        before = dict(mcp_config(cfg))
+        if name is None:
+            scope = mcp_tools.SCOPE_READ_WRITE if on else mcp_tools.SCOPE_READ
+            moved = before.get('api_key_scope') != scope
+            set_nested(file_cfg, 'integrations.mcp.api_key_scope', scope)
+        else:
+            off = mcp_tools.tools_off(before)
+            moved = (name in off) == on
+            set_nested(file_cfg, 'integrations.mcp.tools_off', sorted(off - {name} if on else off | {name}))
+        if moved:
+            save_config(file_cfg)
+    if moved:
+        if name is None:
+            log.info('AI MCP: AI apps may %s make changes', 'now' if on else 'no longer')
+            mcp_history.record(dbm.MCP_CHANGES_ON if on else dbm.MCP_CHANGES_OFF, address=request.remote_addr)
+        else:
+            log.info('AI MCP: the change %s was switched %s', name, 'on' if on else 'off')
+            mcp_history.record(dbm.MCP_TOOL_ON if on else dbm.MCP_TOOL_OFF, address=request.remote_addr, tool=name)
     return jsonify({'success': True, 'on': on})

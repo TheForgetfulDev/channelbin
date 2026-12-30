@@ -28,7 +28,7 @@ history tables:
 - `make_collection()`, `rename_collection()`, `set_collection_search()` and `set_delete_at()`
   are a collection's settings, each its own commit; `delete_collection()` takes it down with
   its members, history and health check.
-- `set_left_out()`, `add_channels()`, `add_group()` / `remove_group()` and `set_check_off()`
+- `set_left_out()`, `leave_out_channels()`, `add_channels()`, `add_group()` / `remove_group()` and `set_check_off()`
   write the owner's answers on a member (`left_out_at`, `added_at`, `check_off_at`). The
   refresh never writes any of them (the participation-switch rule,
   .claude/rules/channel-groups.md).
@@ -148,6 +148,11 @@ def _stamp_changed(owners, now: datetime) -> None:
 #: channel (channel_search.lists_provider_channels(), dev/changelog/2030).
 FORCED_OFF = ('showhidden',)
 
+#: Who asked for a change, for the set's history (`by` on the writes below). An AI app's changes
+#: come through the MCP server's tools (app/mcp_collections.py).
+BY_YOU = 'you'
+BY_AI_APP = 'an AI app'
+
 #: How long a refused refresh waits before it asks again.
 RETRY_SECONDS = 300
 
@@ -156,7 +161,7 @@ _CHUNK = 900
 
 REASON_UNLISTED = 'Your IPTV provider no longer lists it'
 REASON_NO_MATCH = 'The search no longer finds it'
-REASON_LEFT_OUT = 'Left out by you'
+REASON_LEFT_OUT = 'Left out by hand'
 REASON_DELETED = 'Deleted from ChannelBin'
 REASON_REPLACED = 'Replaced by a channel that is already here'
 REASON_MERGED = 'It is the same stream as a channel that is already here'
@@ -268,6 +273,50 @@ def set_left_out(member_id: int, left_out: bool, kind: str = None) -> dict:
     return out
 
 
+def leave_out_channels(owner: Owner, channel_ids, left_out: bool, by: str = BY_YOU) -> dict:
+    """set_left_out() for several channels at once, given as channel row ids of any account's
+    row of each stream: one commit and one refresh. `moved` counts the channels whose answer
+    changed, and `not_in_it` lists the ids that name no channel this set holds or has held.
+    Raises Refused."""
+    ids = sorted({int(i) for i in channel_ids})
+    if not ids:
+        raise Refused('Name the channels first.')
+
+    @retry_on_locked()
+    def _set_and_commit():
+        if _settings_of(owner) is None:
+            raise Refused(f'That {owner.noun} no longer exists.', 404)
+        pc_of = {}
+        for chunk in _chunks(ids):
+            pc_of.update(db.session.query(Channel.id, Channel.provider_channel_id).filter(Channel.id.in_(chunk)).all())
+        have = {}
+        for chunk in _chunks({pc for pc in pc_of.values() if pc is not None}):
+            for member in OutputDynamicMember.query.filter(owner.owns(OutputDynamicMember),
+                                                           OutputDynamicMember.provider_channel_id.in_(chunk)):
+                have[member.provider_channel_id] = member
+        now = datetime.utcnow()
+        moved = 0
+        for member in have.values():
+            if (member.left_out_at is not None) == left_out:
+                continue
+            member.left_out_at = now if left_out else None
+            if not left_out and member.added_at is not None:
+                member.added_at = now    # as set_left_out(): putting it back is adding it again
+            moved += 1
+        if moved:
+            collection_changed(owner.id)
+            db.session.commit()
+        else:
+            db.session.rollback()
+        return moved, [i for i in ids if pc_of.get(i) not in have]
+
+    moved, unknown = _set_and_commit()
+    out = {'name': owner_name(owner), 'moved': moved, 'not_in_it': unknown}
+    if moved:
+        out['refresh'] = refresh_now(owner, f'{counted(moved, "channel")} {"left out" if left_out else "put back"} by {by}')
+    return out
+
+
 def set_check_off(member_id: int, off: bool) -> dict:
     """Switch one member's health check off in its collection, or back on
     (DESIGN-collections.md D11): the owner's answer, which the refresh never writes. Off, the
@@ -335,14 +384,14 @@ def add_group(owner: Owner, group_id: int) -> dict:
     return {'name': name, 'group': group_name, 'refresh': refresh_now(owner, f'you added "{group_name}"')}
 
 
-def add_channels(owner: Owner, channel_ids, carrying: str = '') -> dict:
+def add_channels(owner: Owner, channel_ids, carrying: str = '', by: str = BY_YOU) -> dict:
     """Put channels in a set by hand, given as channel row ids: each is added as its provider
     channel, so every account's row of one stream is one member, and it stays whatever the
     search says until the owner leaves it out. One already there by the search keeps its row
     and becomes the owner's too; one that was left out is put back, since adding it is the
     newer answer. A row the fold has not given a provider channel yet is skipped and counted.
-    `carrying` names the game the channels were picked for. Its own commit, then a refresh,
-    which writes the history line. Raises Refused."""
+    `carrying` names the game the channels were picked for, and `by` who asked, for the
+    history. Its own commit, then a refresh, which writes the history line. Raises Refused."""
     ids = sorted({int(i) for i in channel_ids})
     if not ids:
         raise Refused('Tick the channels to add first.')
@@ -384,7 +433,7 @@ def add_channels(owner: Owner, channel_ids, carrying: str = '') -> dict:
     out = {'name': owner_name(owner), 'added': added, 'already': already, 'skipped': unstamped}
     if added:
         picked = counted(added, 'channel') + (f' carrying {carrying}' if carrying else '')
-        out['refresh'] = refresh_now(owner, f'you added {picked}')
+        out['refresh'] = refresh_now(owner, f'{by} added {picked}')
     return out
 
 
@@ -748,12 +797,13 @@ def queue_refresh_guarded(trigger: str, label: str = '') -> None:
 
 def refresh_now(owner: Owner, label: str) -> dict:
     """The owner's path: refresh one set in the request. When admission refuses, the set says
-    what it waits behind and a run is queued."""
+    what it waits behind and a run is queued. `failed` is a run that stopped on a database error
+    (logged there): the change itself is saved, and the hourly run tries again."""
     outcome = refresh([owner], DYNAMIC_TRIGGER_EDIT, label)
     if isinstance(outcome, admission.Refusal):
         return {'queued': True, 'waiting_for': waiting_phrase(outcome)}
     done = outcome.get(owner)
-    return {'queued': False, **(done.payload() if done is not None else {})}
+    return {'queued': False, 'failed': done is None, **(done.payload() if done is not None else {})}
 
 
 def all_owners() -> list:
@@ -1399,7 +1449,7 @@ def get_collection(collection_id: int):
 
 
 def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: datetime = None,
-                    carrying: str = '', profile_id: int = None, daily: bool = True) -> dict:
+                    carrying: str = '', profile_id: int = None, daily: bool = True, by: str = BY_YOU) -> dict:
     """Make a channel collection and its one health check: filled by the search `raw_params`,
     by the channel rows `channel_ids` added by hand, both, or neither (an empty one a person
     fills from Search next, DESIGN-collections.md D18). `carrying` names the game the channels
@@ -1444,9 +1494,9 @@ def make_collection(name, raw_params: str = None, channel_ids=None, delete_at: d
     owner = of_collection(collection_id)
     made = {'id': collection_id, 'name': cleaned, 'job_id': job_id}
     if ids:
-        made['added'] = add_channels(owner, ids, carrying)
+        made['added'] = add_channels(owner, ids, carrying, by)
     if params or not ids:
-        made['refresh'] = refresh_now(owner, 'made')
+        made['refresh'] = refresh_now(owner, 'made' if by == BY_YOU else f'made by {by}')
     else:
         made['refresh'] = made['added'].get('refresh', {'queued': False})
     return made
@@ -1496,7 +1546,7 @@ def rename_collection(collection_id: int, name) -> dict:
     return {'id': collection_id, 'name': _rename_and_commit()}
 
 
-def set_collection_search(collection_id: int, raw_params) -> dict:
+def set_collection_search(collection_id: int, raw_params, by: str = BY_YOU) -> dict:
     """Give a collection a saved search, replace the one it has, or take it away (nothing sent):
     with none it holds only what its owner added by hand. Its own commit, then a refresh.
     Raises Refused."""
@@ -1514,6 +1564,8 @@ def set_collection_search(collection_id: int, raw_params) -> dict:
 
     name = _store_and_commit()
     label = 'its search was changed' if params else 'its search was taken away'
+    if by != BY_YOU:
+        label += f' by {by}'
     return {'name': name, 'refresh': refresh_now(of_collection(collection_id), label)}
 
 

@@ -57,8 +57,9 @@ from ..channel_search import (DEFAULT_FIELDS, DEFAULT_PAGE_SIZE, DEFAULT_SORT,
                               SearchContext, SearchState, SearchStateError,
                               default_fields_for, default_standing_for,
                               dimensions_for, field_examples, full_scan_reason,
+                              matching_channels, matching_group_rows,
                               probe_degraded_reason, search, search_counts,
-                              search_facets, standing_options_for, uncounted_facets)
+                              search_facets, standing_counts, standing_options_for, uncounted_facets)
 from ..channel_search_rows import build_rows
 from ..config import load_config
 from ..fmt_utils import plural
@@ -556,7 +557,13 @@ def channel_search_facets_api():
         state = SearchState.from_params(request.args)
     except SearchStateError as exc:
         return jsonify({'error': str(exc)}), 400
+    body, status = facets_search(state)
+    return jsonify(body), status
 
+
+def facets_search(state):
+    """The rail behind `GET /api/channels/search/facets`, as `(body, status)`. The MCP server's
+    channel_categories tool calls it too."""
     def run(state, ctx):
         facets = search_facets(state, ctx)
         return {'facets': facets, 'facets_counted': sorted(facets),
@@ -565,6 +572,43 @@ def channel_search_facets_api():
     return _optional_aggregate(
         'facets', state, run, {'facets': {}, 'facets_counted': [], 'uncounted': {}},
         LANE_FACETS)
+
+
+def whole_search(state, wider=None):
+    """Everything a Channels search finds, unpaged, as `(body, status)`: what a channel collection
+    filled by it would hold (`rows` and `groups`, read as its refresh reads them), what the
+    standing options leave out (`hidden`), how many more it leaves out because their account's
+    last sync no longer had them (`unlisted`), and the rows of a second search beside it (`wider`).
+    In the page's own slot and time budget, with its failure sentences. For the MCP server's
+    preview_channel_search (app/mcp_collections.py)."""
+    from ..accounts import channel_unlisted, last_sync_bounds
+    cfg = load_config()
+    degraded = probe_degraded_reason(state)
+    bounds = last_sync_bounds()
+
+    def listed(rows):
+        return [r for r in rows if r.provider_channel_id is not None and not channel_unlisted(r, bounds)]
+    # As row_search(): never queue while holding a pooled connection.
+    db.session.rollback()
+    budget = cfg['search']['degraded_timeout_seconds' if degraded else 'timeout_seconds']
+    timing = {}
+    try:
+        with _search_slot(cfg, degraded, budget, state, report=timing) as ctx:
+            # As channel_collections.refresh(): only a merged channel that records stands in for
+            # its channels.
+            ctx = ctx.for_recording()
+            groups = [] if 'showmembers' in state.standing else matching_group_rows(state, ctx)
+            found = matching_channels(state, ctx)
+            rows = listed(found)
+            return {'rows': rows, 'groups': groups, 'unlisted': len(found) - len(rows),
+                    'hidden': standing_counts(state, ctx)[0],
+                    'wider': listed(matching_channels(wider, ctx)) if wider is not None else []}, 200
+    except SearchStateError as exc:
+        return {'error': str(exc)}, 400
+    except ConcurrencyGateTimeout as exc:
+        return _too_busy(state, degraded, exc, budget)
+    except QueryDeadlineExceeded as exc:
+        return _timed_out(state, degraded, exc, budget, timing.get('waited', 0.0))
 
 
 def _superseded(state, reason, lane):

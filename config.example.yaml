@@ -289,7 +289,8 @@ integrations:
     # A hash of the key, never the key itself. The AI MCP page under Setup generates the key,
     # shows it once and saves this; it turns the server on and off there too.
     api_key_hash: ''
-    api_key_scope: read     # read (only read tools exist so far) or read_write
+    api_key_scope: read     # read, or read_write = AI apps may make changes (a switch on the AI MCP page)
+    tools_off: []           # changes switched off one by one on that page, by tool name
     public: false           # true = it answers on the public port too (public.port below), where an
                             # address that keeps sending wrong keys is locked out for a while
   # The output feed: ChannelBin as an Xtream Codes source an IPTV player (TiviMate and the like)

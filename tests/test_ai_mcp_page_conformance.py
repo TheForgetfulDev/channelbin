@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.mcp_tools import write_tools  # noqa: E402
 from tests.support.app import make_test_app  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,7 +82,8 @@ class AiMcpPageConformanceTests(unittest.TestCase):
 
     def test_the_key_and_the_switch_are_settings_rows(self):
         settings = self.body[self.body.index('id="ai-settings"'):]
-        self.assertEqual(len(re.findall(r'class="frow', settings)), 2)
+        self.assertEqual(len(re.findall(r'class="frow', settings)), 3 + len(write_tools()))
+        self.assertIn('data-act="changes"', settings)
         self.assertIn('data-act="power"', settings)
         self.assertIn('data-act="key-generate"', settings)
 
@@ -100,10 +102,11 @@ class AiMcpPageConformanceTests(unittest.TestCase):
         self.assertIn('data-hist="changes"', body)
         self.assertNotIn('data-tab-panel="history" hidden', body)
 
-    def test_the_reads_table_is_a_card_list_on_a_phone(self):
+    def test_the_reads_and_changes_tables_are_card_lists_on_a_phone(self):
         tables = re.findall(r'<table class="([^"]+)"', self.body)
-        self.assertEqual(len(tables), 1)
-        self.assertIn('pcard', tables[0].split())
+        self.assertEqual(len(tables), 2)
+        for table in tables:
+            self.assertIn('pcard', table.split())
         self.assertNotIn('tbl-cards', self.body)
         self.assertIn('<td class="pc-main', self.body)
 

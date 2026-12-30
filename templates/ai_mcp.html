@@ -5,18 +5,19 @@
 {% block title %}AI MCP - ChannelBin{% endblock %}
 
 {#  The MCP server's own page under Setup (mockup 70, dev/changelog/1815; in tabs from mockup
-    100, design/standard.md): Connect an app, History, What it can read and Settings, each its
+    100, design/standard.md): Connect an app, History, What it can do and Settings, each its
     own address (?tab=). Every value comes from routes/ai_mcp_page.py::page(); static/js/ai-mcp.js
-    swaps #ai-chip, #ai-state, #ai-settings and #ai-history for the server's render after an
+    swaps #ai-chip, #ai-state, #ai-settings, #ai-reads and #ai-history for the server's render after an
     action, so this template stays the one renderer. No key is ever in this page's source: a
     new key reaches the page only in the answer that generated it. #}
 
 {% block content %}
 {% set head_extra %}{{ beta_mark('AI MCP') }} <span id="ai-chip">{% if on %}<a class="badge b-done tip-plain" href="{{ url_for('ai_mcp_page.page', tab='settings') }}" data-tab-go="settings" data-tip="AI MCP is on.&#10;Turn it off on the Settings tab.">On</a>{% else %}<span class="badge b-neutral">Off</span>{% endif %}</span>{% endset %}
-{% call page_head('AI MCP', extra=head_extra, lede='Let an AI app on your computer read what ChannelBin knows, and change nothing.') %}
+{% call page_head('AI MCP', extra=head_extra, lede='Let an AI app on your computer read what ChannelBin knows and, if you allow it, make changes for you.') %}
   {% call page_about('AI MCP') %}
     <p>Connect an AI app you already use, like Claude or LM Studio, and ask it about your ChannelBin in plain words: "why did last night's recording fail?", "is ESPN working on any of my accounts?", "when is the Rangers game on?" The AI app asks, and ChannelBin answers from its own records. ChannelBin has no AI of its own and sends nothing anywhere by itself.</p>
-    <p>The AI app can only read. It cannot schedule, cancel or change anything, and it never sees your IPTV provider logins, passwords or stream addresses.</p>
+    <p>An AI app can only read until you turn on "AI apps may make changes" on the Settings tab. Then it can also make and change channel collections: "make a collection of my local NBC stations, and leave out the cable channels NBC owns". You can turn each kind of change off by itself, and the History lists every change made. It cannot schedule, cancel or delete a recording.</p>
+    <p>It never sees your IPTV provider logins, passwords or stream addresses.</p>
     <p>This works through MCP, the standard way AI apps connect to other programs. It is off until you turn it on, and nothing of it is loaded until then.</p>
   {% endcall %}
 {% endcall %}
@@ -45,7 +46,7 @@
 </div>
 
 <nav class="tabs" id="ai-tabs" role="tablist">
-  {%- for key, label, count in (('connect', 'Connect an app', none), ('history', 'History', history_all), ('reads', 'What it can read', tools | length), ('settings', 'Settings', none)) %}
+  {%- for key, label, count in (('connect', 'Connect an app', none), ('history', 'History', history_all), ('reads', 'What it can do', (reads | length) + (writes | length)), ('settings', 'Settings', none)) %}
   <button type="button" class="tab{{ ' active' if tab == key }}" data-tab="{{ key }}" role="tab" aria-selected="{{ 'true' if tab == key else 'false' }}">{{ label }}{% if count %} <span class="count">{{ count }}</span>{% endif %}</button>
   {%- endfor %}
 </nav>
@@ -133,16 +134,24 @@
   </div>
 </div>
 
-{#- ---- What it can read ------------------------------------------------------------------- -#}
+{#- ---- What it can do --------------------------------------------------------------------- -#}
 <div data-tab-panel="reads"{{ ' hidden' if tab != 'reads' }}>
   <div class="card band-list" id="ai-reads">
     <div class="card-head"><h2>{{ icon_tile('reveal', 'blue') }}What your AI app can read</h2>
-      <p class="card-note">Only what is on ChannelBin's own pages already, and nothing else. It cannot change anything: no recordings, rules, channels or settings.</p>
+      <p class="card-note">Only what is on ChannelBin's own pages already, and nothing else.</p>
     </div>
     <div class="table-scroll"><table class="tbl pcard rl-tbl">
       <thead><tr><th>It can read</th><th>What that is</th></tr></thead>
       <tbody>
-        {% for t in tools %}<tr><td class="pc-main rl-prog"><span class="t">{{ t.title }}</span><span class="s pc-only">{{ t.summary }}</span></td><td>{{ t.summary }}</td></tr>{% endfor %}
+        {% for t in reads %}<tr><td class="pc-main rl-prog"><span class="t">{{ t.title }}</span><span class="s pc-only">{{ t.summary }}</span></td><td>{{ t.summary }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    <div class="card-head"><h2>{{ icon_tile('nav-settings', 'amber') }}What your AI app can change</h2>
+      <p class="card-note">{% if may_change %}Changes are on. Each one is turned on and off on the Settings tab.{% else %}None of these yet: AI apps may only read until you turn changes on, on the Settings tab.{% endif %} Nothing else can be changed: no recordings, rules or settings.</p>
+    </div>
+    <div class="table-scroll"><table class="tbl pcard rl-tbl">
+      <thead><tr><th>It can change</th><th>What that does</th><th>Now</th></tr></thead>
+      <tbody>
+        {% for t in writes %}{% set allowed = may_change and t.name not in tools_off %}<tr><td class="pc-main rl-prog"><span class="t">{{ t.title }}</span><span class="s pc-only">{{ t.summary }}</span></td><td>{{ t.summary }}</td><td class="pc-chips"><span class="badge {{ 'b-done' if allowed else 'b-neutral' }}">{{ 'Allowed' if allowed else 'Off' }}</span></td></tr>{% endfor %}
       </tbody></table></div>
     <p class="card-note side-note of-conn-foot">It never gets your IPTV provider logins or passwords, stream addresses, ChannelBin's own password, or this key.</p>
     <p class="card-note side-note">If your AI app uses a model in the cloud, like Claude or Gemini, what it reads here goes to that company with your question, like anything else you type into it. A model running on your own computer, in LM Studio for example, keeps it there.</p>
@@ -162,9 +171,18 @@
     <div class="set-block">
       <div class="band"><span class="band-name">Your key</span><span class="band-note">The password an AI app sends with every request</span></div>
       <div class="card-settings">
-        {% call field_shell('', 'Key', ('A key is set. ChannelBin keeps only a scrambled copy that can check it, so it cannot show it again. If you have lost it, generate a new one; the old one stops working at once. With this key an AI app can read, and change nothing.' if has_key else 'None yet. Your AI app sends the key with every request, and ChannelBin answers nothing without it. Generate one, then paste it into your AI app with the details on Connect an app.'), tier='basic') %}
+        {% call field_shell('', 'Key', ('A key is set. ChannelBin keeps only a scrambled copy that can check it, so it cannot show it again. If you have lost it, generate a new one; the old one stops working at once. With this key an AI app can ' ~ ('read, and make the changes allowed below.' if may_change else 'read, and change nothing.') if has_key else 'None yet. Your AI app sends the key with every request, and ChannelBin answers nothing without it. Generate one, then paste it into your AI app with the details on Connect an app.'), tier='basic') %}
         {% if has_key %}<button class="btn btn-sm" data-act="key-generate">Generate a new key</button> <button class="btn btn-sm btn-danger-outline" data-act="key-delete">Delete key</button>{% else %}<button class="btn btn-sm btn-primary" data-act="key-generate">Generate a key</button>{% endif %}
         {% endcall %}
+      </div>
+    </div>
+    <div class="set-block">
+      <div class="band"><span class="band-name">Changes</span><span class="band-note">What an AI app may do besides read</span></div>
+      <div class="card-settings">
+        {% call field_shell('', 'AI apps may make changes', 'When it is off, an AI app can only read.' ~ (' The MCP server also answers on the public port, so this is for AI apps outside your home network too.' if outside.say not in (outside.states.off, outside.states.no_port) else '') ~ ' Most AI apps ask you before each change; ChannelBin itself does not.', tier='basic') %}<label class="switch"><input type="checkbox" data-act="changes" data-to="{{ 'off' if may_change else 'on' }}" aria-label="AI apps may make changes"{{ ' checked' if may_change else '' }}><span class="knob"></span></label>{% endcall %}
+        {% for t in writes %}
+        {% call field_shell('', t.title, t.summary, tier='basic') %}<label class="switch{{ ' tip-plain' if not may_change else '' }}"{% if not may_change %} data-tip="Turn on AI apps may make changes first."{% endif %}><input type="checkbox" data-act="change" data-tool="{{ t.name }}" data-to="{{ 'on' if t.name in tools_off else 'off' }}" aria-label="{{ t.title }}"{{ ' checked' if t.name not in tools_off else '' }}{{ ' disabled' if not may_change else '' }}><span class="knob"></span></label>{% endcall %}
+        {% endfor %}
       </div>
     </div>
   </section>

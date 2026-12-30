@@ -274,7 +274,7 @@ class CollectionScriptTests(unittest.TestCase):
         api = f"/api/channel-collections/{self.obs['coll_id']}"
         self.assertIn('Its health check is renamed with it', self.obs['rename_dialog'])
         self.assertEqual(self.obs['renamed'], [{'method': 'POST', 'path': api, 'body': {'name': 'Movies'}}])
-        self.assertIn('keeps the channels you added by hand', self.obs['clear_text'])
+        self.assertIn('keeps the channels added by hand', self.obs['clear_text'])
         self.assertEqual(self.obs['clear_cancelled'], [])
         self.assertIn('its search, its health check and its history are deleted', self.obs['delete_text'])
         self.assertEqual(self.obs['deleted'], [{'method': 'DELETE', 'path': api, 'body': {'off_output': False}}])

@@ -4938,6 +4938,7 @@ class SportsUpNextChannel(db.Model):
 # What one row of the AI MCP page's History is (McpEvent.kind). Requests an AI app made:
 MCP_CONNECTED      = 'connected'       # an AI app opened a connection; `client` is the name it gave
 MCP_READ           = 'read'            # a tool answered; `tool` names it, `detail` what was asked
+MCP_CHANGED        = 'changed'         # a tool changed something; `detail` says what, `client` is its User-Agent
 MCP_TOOL_FAILED    = 'tool_failed'     # a tool could not answer; `detail` is what the AI app was told
 MCP_LOADED         = 'loaded'          # the first request after the switch went on loaded the mcp package
 MCP_LOAD_FAILED    = 'load_failed'     # ... and could not; `detail` says why
@@ -4949,9 +4950,14 @@ MCP_TURNED_OFF     = 'turned_off'
 MCP_KEY_GENERATED  = 'key_generated'   # the first key, or one after the last was deleted
 MCP_KEY_REPLACED   = 'key_replaced'    # a new key in place of one that worked until then
 MCP_KEY_DELETED    = 'key_deleted'
-MCP_EVENT_KINDS = (MCP_CONNECTED, MCP_READ, MCP_TOOL_FAILED, MCP_LOADED, MCP_LOAD_FAILED,
+MCP_CHANGES_ON     = 'changes_on'      # AI apps may make changes, switched on the page
+MCP_CHANGES_OFF    = 'changes_off'
+MCP_TOOL_ON        = 'tool_on'         # one change allowed again; `tool` names it
+MCP_TOOL_OFF       = 'tool_off'
+MCP_EVENT_KINDS = (MCP_CONNECTED, MCP_READ, MCP_CHANGED, MCP_TOOL_FAILED, MCP_LOADED, MCP_LOAD_FAILED,
                    MCP_REFUSED_KEY, MCP_REFUSED_ORIGIN, MCP_TURNED_ON, MCP_TURNED_OFF,
-                   MCP_KEY_GENERATED, MCP_KEY_REPLACED, MCP_KEY_DELETED)
+                   MCP_KEY_GENERATED, MCP_KEY_REPLACED, MCP_KEY_DELETED, MCP_CHANGES_ON,
+                   MCP_CHANGES_OFF, MCP_TOOL_ON, MCP_TOOL_OFF)
 
 
 class McpEvent(db.Model):
