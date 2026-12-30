@@ -574,12 +574,14 @@ Otherwise, block both.
 
 ## Hiding channels and tagging programs
 
-**Hide Rules** take channels out of your way without deleting them, by provider category or by
-channel name, on top of hiding one channel at a time from its own page. A hidden channel drops
+**Hide Rules** take channels out of your way without deleting them, by provider category, by
+channel name or by the headings a lineup repeats, on top of hiding one channel at a time from its own page. A hidden channel drops
 out of search, the pickers and the counts, keeps its own page, and stops having listings imported
 for it. A channel in your TV Guide or a merged channel stays visible whatever a rule says.
 ChannelBin starts with five rules that hide the divider rows some providers list between
-sections; edit or delete them like any other. An account's "hidden" count links here.
+sections, and one for lineups that list a single stream under a long run of names to make headings
+such as "ALABAMA": it hides those lines and leaves the one with the channel's own name. Edit or
+delete them like any other. An account's "hidden" count links here.
 
 **Tags** find the little markers providers put in program titles, such as a tiny ᴸᶦᵛᵉ or ᴺᵉʷ. A
 tag highlights the programs that carry its marker in the TV Guide and in program searches, and

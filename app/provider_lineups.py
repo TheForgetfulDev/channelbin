@@ -48,14 +48,14 @@ from urllib.parse import urlsplit
 from sqlalchemy import (DateTime, Text, and_, bindparam, case, cast, delete, func, insert, literal,
                         null, or_, select, text, update)
 
-from . import admission, db
-from .database import (Account, Channel, EpgSource, LineupConversion, Provider,
+from . import admission, db, lineup_headings
+from .database import (Account, Channel, EpgSource, HIDE_TARGET_LINEUP_REPEAT, LineupConversion, Provider,
                        ProviderChannel, ProviderLineup,
                        ProviderLineupEntry, ProviderLineupEvent, ProviderListingOrder,
                        LINEUP_REFRESH_FAILED, LINEUP_REFRESH_OK, LINEUP_REFRESH_REFUSED,
                        LINEUP_PLACE_HIDDEN, LINEUP_PLACE_NAMED, LINEUP_PLACE_NONE,
                        LISTING_ORDER_LINEUP, LISTING_ORDER_OWN_LISTS)
-from .db_utils import chunked, retry_on_locked
+from .db_utils import chunked, in_ids, retry_on_locked
 from .fmt_utils import counted, join_labels, plural
 from .url_utils import fetch_failure_sentence, mask_account_urls_in_text, mask_url_path
 
@@ -76,10 +76,11 @@ EVENT_ENTRY_OVERRIDE = 'entry_override'
 EVENT_HANDED_OVER = 'handed_over'
 EVENT_GUIDE_IDS = 'guide_ids_changed'
 EVENT_CONVERTED = 'converted'
+EVENT_NO_LINE_LEFT = 'no_line_left'
 EVENT_KINDS = (EVENT_ADDED, EVENT_EDITED, EVENT_ENABLED, EVENT_DISABLED, EVENT_MOVED,
                EVENT_SWITCH, EVENT_REFRESHED, EVENT_REFRESH_FAILED, EVENT_CAME_BACK, EVENT_LEFT,
                EVENT_OVERRIDE_LOST, EVENT_ENTRY_OVERRIDE, EVENT_HANDED_OVER,
-               EVENT_GUIDE_IDS, EVENT_CONVERTED)
+               EVENT_GUIDE_IDS, EVENT_CONVERTED, EVENT_NO_LINE_LEFT)
 
 SWITCH_SHOW_OUTSIDE = 'show_outside_lineups'
 SWITCH_SHOW_UNCARRIED = 'show_uncarried'
@@ -866,13 +867,35 @@ def apply_hide_rules(account_id=None) -> int:
     rules = load_rules()
     moved, owners = 0, set()
     for lineup in db.session.execute(q).scalars():
+        before = lineup_headings.left_with_no_line(lineup)
         n = _hide_entries(lineup, rules)
         if n:
+            _say_no_line_left(lineup, before)
             moved += n
             owners.add(owner_of(lineup))
     for owner in owners:
         place(owner)
     return moved
+
+
+def _say_no_line_left(lineup: ProviderLineup, before: set) -> None:
+    """Say in the lineup's activity which channels the headings rule has just left with no line
+    that is shown, so a real channel that went with its headings can be found and set to always
+    show. `before` is lineup_headings.left_with_no_line() from before the pass."""
+    gone = lineup_headings.left_with_no_line(lineup) - before
+    if not gone:
+        return
+    names = lineup_headings.names_of(lineup, gone)
+    more = len(names) - _NAMED_IN_EVENT
+    shown = join_labels([f'"{n}"' for n in names[:_NAMED_IN_EVENT]]) if more <= 0 else (
+        ', '.join(f'"{n}"' for n in names[:_NAMED_IN_EVENT]) + f' and {more:,} more')
+    add_event(owner_of(lineup), EVENT_NO_LINE_LEFT,
+              f'{counted(len(gone), "channel")} in "{lineup.name}" {plural(len(gone), "has", "have")} '
+              f'no line left to be shown under: {shown}. The rule for repeated headings hid '
+              'the lines, and no lineup shows one with the name your accounts use, so '
+              f'{plural(len(gone), "it is", "they are")} hidden from search. To bring one back, '
+              'set one of its lines to always show.',
+              lineup_id=lineup.id, extra={'streams': sorted(gone)})
 
 
 def _entry_term(target: str, pattern: str):
@@ -918,13 +941,20 @@ def _hide_entries(lineup: ProviderLineup, rules=None, as_owner=None) -> int:
     """One lineup's entries against the enabled hide rules (`rules`, read here when the
     caller has not). `as_owner` reads them as that account's own list would."""
     from .channel_hiding import (HIDE_REASON_CATEGORY_EXACT, HIDE_REASON_CATEGORY_GLOB,
-                                 HIDE_REASON_MANUAL, HIDE_REASON_NAME_GLOB, load_rules)
+                                 HIDE_REASON_LINEUP_REPEAT, HIDE_REASON_MANUAL,
+                                 HIDE_REASON_NAME_GLOB, load_rules)
     if rules is None:
         rules = load_rules()
     entry = ProviderLineupEntry
     terms = {HIDE_REASON_NAME_GLOB: [], HIDE_REASON_CATEGORY_GLOB: [],
-             HIDE_REASON_CATEGORY_EXACT: []}
+             HIDE_REASON_CATEGORY_EXACT: [], HIDE_REASON_LINEUP_REPEAT: []}
     for rule in rules:
+        if rule.target == HIDE_TARGET_LINEUP_REPEAT:
+            # Last of the reasons, so a line a pattern hides too keeps the pattern's.
+            ids = lineup_headings.heading_ids(lineup, int(rule.pattern))
+            if ids:
+                terms[HIDE_REASON_LINEUP_REPEAT].append(in_ids(entry.id, ids))
+            continue
         if rule.account_id is not None and rule.account_id != (as_owner or lineup.owner_account_id):
             continue
         term = _entry_term(rule.target, rule.pattern)
@@ -1214,8 +1244,9 @@ def fold_changed() -> None:
     """The duplicate fold was recomputed: channels were made, merged or removed, rows came
     and went, accounts joined or left providers. Called at the end of
     duplicate_streams.recompute(), inside its transaction. Hands an account's lineup to the
-    provider the account is now on, then places every owner that has a lineup. One query
-    when nobody has one. Does not commit."""
+    provider the account is now on, hides the repeated headings again where what the accounts
+    call a stream moved (lineup_headings.py), then places every owner that has a lineup. One
+    query when nobody has one. Does not commit."""
     if db.session.execute(select(ProviderLineup.id).limit(1)).first() is None:
         return
     joined = db.session.execute(
@@ -1224,8 +1255,25 @@ def fold_changed() -> None:
         .where(Account.provider_id.isnot(None))).all()
     for lineup, provider_id, account_name in joined:
         _hand_to_provider(lineup, provider_id, account_name)
+    _recheck_headings()
     for owner in owners_with_lineups():
         place(owner, in_fold=True)
+
+
+def _recheck_headings() -> None:
+    """Hide the repeated headings again in each lineup whose answer is old. The fold is what a
+    sync, an account delete and an account that joins or leaves a provider all end in, and each
+    can change the names a line is kept by. Places nothing and does not commit."""
+    from .channel_hiding import load_rules
+    rules = load_rules()
+    limits = [int(r.pattern) for r in rules if r.target == HIDE_TARGET_LINEUP_REPEAT]
+    if not limits:
+        return
+    for lineup in db.session.execute(select(ProviderLineup)).scalars().all():
+        if lineup_headings.is_stale(lineup, limits[0]):
+            before = lineup_headings.left_with_no_line(lineup)
+            _hide_entries(lineup, rules)
+            _say_no_line_left(lineup, before)
 
 
 def _hand_to_provider(lineup: ProviderLineup, provider_id: int, account_name: str) -> None:
@@ -1421,6 +1469,7 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
                   f'{message}', lineup_id=lineup.id)
         return RefreshResult(LINEUP_REFRESH_REFUSED, len(lines), message=message)
 
+    no_line_before = lineup_headings.left_with_no_line(lineup)
     entry = ProviderLineupEntry
     existing = db.session.execute(
         select(entry.id, entry.position, entry.hidden_override, entry.from_channel_id,
@@ -1482,6 +1531,7 @@ def store_lines(lineup: ProviderLineup, lines: list, force: bool = False) -> Ref
     lineup.last_status, lineup.last_error, lineup.last_success_at = LINEUP_REFRESH_OK, None, now
     db.session.flush()
     _hide_entries(lineup)
+    _say_no_line_left(lineup, no_line_before)
     place(owner)
     db.session.flush()
     guide_waiting = 0

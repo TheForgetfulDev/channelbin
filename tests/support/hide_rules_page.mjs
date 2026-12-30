@@ -300,5 +300,47 @@ async function savedWhileThePreviewAnswers() {
 }
 out.saving = await savedWhileThePreviewAnswers();
 
+// The rule for a lineup's repeated headings: its row, then the wizard's third choice, which opens
+// the saved rule since there is one, and the form's preview (dev/changelog/2471).
+async function headings() {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method, body: JSON.parse(init.body || '{}') });
+    return { ok: true, status: 200, statusText: '', headers: { get: () => null },
+             json: async () => ({ success: true, matched: 0, deferred: 0, hides_everything: false, sample: [],
+                                  headings: { lines: 5, lineups: ['Curated'], streams: [
+                                    { name: 'NBC', names: 4, lines: 3, hides: ['OHIO', '<b>UTAH</b>'], keeps: ['NBC HD'] },
+                                    { name: 'NCAAF 85:', names: 4, lines: 2, hides: ['GOLF'], keeps: [], left_out: true },
+                                    { name: 'ELSEWHERE', names: 4, lines: 0, hides: [], keeps: [], left_out: false }] } }) };
+  };
+  const ctx = boot(false, { page: fs.readFileSync(`${DIR}/headings.html`, 'utf8'), fetch });
+  const doc = ctx.w.document;
+  const row = Array.from(doc.querySelectorAll('#rules-section tbody tr[data-key]'))
+    .find((tr) => text(tr).includes('Repeated headings'));
+  const seen = { row: Array.from(row.children).slice(0, 4).map(text), tip: row.querySelector('td.num > span').getAttribute('data-tip') };
+  click(ctx, doc.getElementById('hr-add-btn'));
+  const radio = doc.querySelector('.modal input[value="headings"]');
+  radio.checked = true;
+  radio.dispatchEvent(new ctx.w.Event('change', { bubbles: true }));
+  click(ctx, doc.querySelector('.modal .modal-foot .btn-primary'));
+  await new Promise((r) => setTimeout(r, 20));
+  const modal = Array.from(doc.querySelectorAll('.modal')).pop();
+  const form = { title: text(modal.querySelector('.modal-head h2')), number: modal.querySelector('#rf-pattern').value,
+    account: !!modal.querySelector('#rf-account'), headline: text(modal.querySelector('.preview-headline')),
+    warn: text(modal.querySelector('.warn-box')),
+    rows: Array.from(modal.querySelectorAll('.hr-headings tbody tr')).map((tr) => Array.from(tr.children).map(text)),
+    save_disabled: modal.querySelector('.modal-foot .btn-primary').disabled, calls: calls.slice() };
+  const saveOff = {};
+  for (const v of ['abc', '0', '', '15']) {
+    const box = modal.querySelector('#rf-pattern');
+    box.value = v;
+    box.dispatchEvent(new ctx.w.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 350));   // past the preview's own wait
+    saveOff[v] = modal.querySelector('.modal-foot .btn-primary').disabled;
+  }
+  return { ...seen, ...form, save_off: saveOff, errors: ctx.errors };
+}
+out.headings = await headings();
+
 out.ids = IDS;
 process.stdout.write(JSON.stringify(out));

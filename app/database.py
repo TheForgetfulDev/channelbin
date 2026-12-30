@@ -4014,8 +4014,13 @@ class ChannelReplacement(db.Model):
 HIDE_TARGET_CATEGORY_GLOB  = 'category_glob'
 HIDE_TARGET_CATEGORY_EXACT = 'category_exact'
 HIDE_TARGET_NAME_GLOB      = 'name_glob'
+#: Not a pattern over a channel: `pattern` is a whole number, and the rule hides the lines of a
+#: lineup whose stream that lineup lists under more different names than that
+#: (app/lineup_headings.py). There is at most one, and it is for every lineup.
+HIDE_TARGET_LINEUP_REPEAT  = 'lineup_repeat'
 
-HIDE_TARGETS = (HIDE_TARGET_CATEGORY_GLOB, HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_NAME_GLOB)
+HIDE_TARGETS = (HIDE_TARGET_CATEGORY_GLOB, HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_NAME_GLOB,
+                HIDE_TARGET_LINEUP_REPEAT)
 
 
 class ChannelHideRule(db.Model):
@@ -4040,6 +4045,10 @@ class ChannelHideRule(db.Model):
     `channel_hiding.refresh_rule_stats()`, never the authority for what is hidden - that is
     `Channel.hidden`, and only `channel_hiding.recompute()` writes it. A NULL `counted_at`
     means the rule has never been counted, which is different from a count of zero.
+
+    A `HIDE_TARGET_LINEUP_REPEAT` rule is none of those three sources: its `pattern` is a whole
+    number, it hides lines of a lineup (`ProviderLineupEntry.hidden`) and never a channel, and
+    the counts here stay NULL for it (app/lineup_headings.py, dev/changelog/2471).
 
     `account_counts` is the same cache split by account, as JSON text
     `{"<account id>": [matched, deferred]}` with an account it matches nothing on left out,

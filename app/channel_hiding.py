@@ -26,6 +26,10 @@ one** - the four sources OR together, so the only thing order changes is which n
 string tests where a name GLOB is 136,940 per pattern. `resolve_rules()` does that first
 half; the single UPDATE in `recompute()` does the second.
 
+A fifth kind of rule (`HIDE_TARGET_LINEUP_REPEAT`) hides lines of a lineup and never a channel
+row, so nothing here but the save, the preview and the materialize's call into
+`provider_lineups.apply_hide_rules()` reads it (app/lineup_headings.py, dev/changelog/2471).
+
 Patterns are SQLite `GLOB` - `*`, `?` and `[...]`, natively case-sensitive, matched against
 the WHOLE string. So `A?` is an `A` and exactly one more character, `A*` is anything starting
 with `A`, `*A*` is an `A` anywhere, `*A` ends in one, and `A*Z` starts with `A` and ends with
@@ -65,7 +69,7 @@ from sqlalchemy.orm import aliased
 from . import admission, db, duplicate_streams
 from .database import (Account, Channel, ChannelEvent, ChannelGroupMember, ChannelHideRule,
                        EPGEntry, EpgAlternateEntry, EpgChannelStretch, CHANNEL_HIDE_OVERRIDE_CHANGED, HIDE_TARGETS,
-                       ProviderChannel,
+                       ProviderChannel, HIDE_TARGET_LINEUP_REPEAT,
                        HIDE_TARGET_CATEGORY_EXACT, HIDE_TARGET_CATEGORY_GLOB,
                        HIDE_TARGET_NAME_GLOB)
 from .db_utils import in_ids, retry_on_locked
@@ -80,6 +84,8 @@ HIDE_REASON_MANUAL         = 'manual'
 HIDE_REASON_CATEGORY_GLOB  = HIDE_TARGET_CATEGORY_GLOB
 HIDE_REASON_CATEGORY_EXACT = HIDE_TARGET_CATEGORY_EXACT
 HIDE_REASON_NAME_GLOB      = HIDE_TARGET_NAME_GLOB
+#: A lineup's line only (`ProviderLineupEntry.hidden_reason`), never a channel's.
+HIDE_REASON_LINEUP_REPEAT  = HIDE_TARGET_LINEUP_REPEAT
 
 HIDE_REASON_LABELS = {
     HIDE_REASON_MANUAL: 'you hid it',
@@ -575,6 +581,27 @@ def apply_default_rules() -> None:
              'by a name rule. Delete the rules on Hide Channels to list those rows again.', hidden)
 
 
+def apply_lineup_heading_rule() -> None:
+    """Discharge migration 229's obligation: hide the headings the default rule it wrote finds in
+    the lineups already here, which would otherwise wait for each one's next refresh. Run from
+    create_app() before the scheduler starts, with no ticket for the reason
+    `apply_default_rules()` takes none, and stamped in the same commit as the work."""
+    from .migrations import _BF_LINEUP_HEADING_RULE, finish_obligation, obligation_pending
+    if not obligation_pending(_BF_LINEUP_HEADING_RULE):
+        return
+    from . import provider_lineups
+
+    @retry_on_locked()
+    def _apply_and_commit():
+        n = provider_lineups.apply_hide_rules()
+        finish_obligation(_BF_LINEUP_HEADING_RULE)
+        db.session.commit()
+        return n
+
+    log.info("Default hide rule for repeated headings applied: %d line(s) of the lineups changed. "
+             'Turn the rule off on Hide channels to list them again.', _apply_and_commit())
+
+
 # ---------------------------------------------------------------------------
 # What each rule matches, for the preview and for the per-rule stats
 # ---------------------------------------------------------------------------
@@ -620,6 +647,12 @@ def validate_pattern(target: str, pattern) -> str:
         raise ValueError('pattern cannot be empty')
     if len(pattern) > MAX_PATTERN_LENGTH:
         raise ValueError(f'pattern cannot be longer than {MAX_PATTERN_LENGTH} characters')
+    if target == HIDE_TARGET_LINEUP_REPEAT:
+        # isdecimal, and ASCII: int() would also read a superscript or another script's digits.
+        text = pattern.strip()
+        if not (text.isascii() and text.isdecimal() and len(text) <= 9 and int(text) >= 1):
+            raise ValueError('The number of names must be a whole number, 1 or more.')
+        return str(int(text))
     return pattern
 
 
@@ -634,7 +667,11 @@ def preview(target: str, pattern: str, account_id=None, sample_limit=20) -> dict
     `hides_everything` is measured, not inferred: the rule matches every channel in its own
     scope. The save path refuses that without an explicit confirmation.
     """
-    validate_pattern(target, pattern)
+    pattern = validate_pattern(target, pattern)
+    if target == HIDE_TARGET_LINEUP_REPEAT:
+        from . import lineup_headings
+        return {'matched': 0, 'deferred': 0, 'hides_everything': False, 'sample': [],
+                'headings': lineup_headings.preview(int(pattern))}
     matched = match_predicate(target, pattern, account_id)
     protected = protection_expr()
 
