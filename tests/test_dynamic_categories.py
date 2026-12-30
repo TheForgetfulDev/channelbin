@@ -689,26 +689,14 @@ class PageTests(_Case):
         found = re.search(r'<script type="application/json" id="ct-boot">(.*?)</script>', html, re.S)
         return json.loads(found.group(1)), html
 
-    def test_the_make_route_makes_fills_and_answers_with_the_page(self):
-        """dev/changelog/2262: New category picks a channel collection; with no name the
-        category takes the collection's and follows it."""
-        collection_id = cc.make_collection('Films', MOVIES)['id']
-        res = self.post('/categories', collection_id=collection_id)
-        self.assertEqual(res.status_code, 200, res.get_json())
-        body = res.get_json()
-        self.assertEqual((body['name'], body['follows'], body['collection_id']), ('Films', True, collection_id))
-        self.assertEqual(body['url'], f"/iptv-output/arrange/{body['id']}")
-        self.assertEqual(sorted(self.names()), ['Action', 'Cinema', 'Drama', 'News'])
-        again = self.post('/categories', collection_id=collection_id)
-        self.assertEqual(again.status_code, 409)
-        self.assertIn('already on the IPTV output', again.get_json()['error'])
-        self.assertEqual(self.post('/categories', collection_id=999999).status_code, 404)
-        self.assertEqual(self.post('/categories', collection_id='1').status_code, 400)
-        other = cc.make_collection('Other', MOVIES)['id']
-        clash = self.post('/categories', collection_id=other, name='Films')
-        self.assertEqual(clash.status_code, 409)
-        own = self.post('/categories', collection_id=other, name='Second films')
-        self.assertEqual((own.get_json()['name'], own.get_json()['follows']), ('Second films', False))
+    def test_the_make_route_makes_one_of_the_owners_own_and_answers_with_its_page(self):
+        """dev/changelog/2466: New category makes an empty category to fill; a collection becomes a
+        category by itself on its own page."""
+        body = self.post('/categories', name='Kids', place='top').get_json()
+        self.assertEqual((body['name'], body['url']), ('Kids', f"/iptv-output/arrange/{body['id']}"))
+        self.assertEqual(db.session.get(OutputCategory, body['id']).origin, 'made')
+        self.assertEqual(self.post('/categories', name='Kids', place='top').status_code, 409)
+        self.assertEqual(self.post('/categories', name=None, place='top').status_code, 400)
 
     def test_the_list_page_draws_it_as_a_row_with_what_it_sends(self):
         cat_id = self.make()

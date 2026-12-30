@@ -44,7 +44,7 @@ from .channel_collections import (REASON_LEFT_OUT, REASON_MERGED, REASON_NO_MATC
 from .database import (DYNAMIC_IN, DYNAMIC_SORTS, DYNAMIC_TRIGGER_CHECK, DYNAMIC_TRIGGER_EDIT,
                        DYNAMIC_CHANGE_LEFT, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING, OUTPUT_CATEGORY_DYNAMIC,
                        OUTPUT_SORT_ADDED, OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE, TEST_STATUS_COMPLETED, Channel,
-                       ChannelCollection, OutputCategory, OutputDynamicCategory, OutputDynamicMember)
+                       ChannelCollection, OutputCategory, OutputCategoryBar, OutputDynamicCategory, OutputDynamicMember)
 from .db_utils import retry_on_locked
 from .output_arrangement import Refused
 from .json_numbers import is_whole
@@ -485,15 +485,20 @@ def check_time_words(tz=None, h24=None):
     return lambda dt: format_local(dt, 'short_datetime', none_value='at an unknown time', tz=tz, h24=h24)
 
 
-def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
-    """Store a category's bar and judge its collection's channels against it. `min_score` is 0
-    to 100 or None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh of
-    the collection, which is what moves channels and writes the history line. Raises Refused."""
+def check_bar(min_score, min_height) -> None:
+    """Raises Refused for a bar's score or picture that is not one it can ask for."""
     if min_score is not None and not (is_whole(min_score)
                                       and 0 <= min_score <= 100):
         raise Refused('A score for the bar is a whole number from 0 to 100, or none.')
     if min_height is not None and min_height not in BAR_HEIGHTS:
         raise Refused(f'A picture for the bar is one of {", ".join(f"{h}p" for h in BAR_HEIGHTS)}, or none.')
+
+
+def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
+    """Store a category's bar and judge its collection's channels against it. `min_score` is 0
+    to 100 or None, `min_height` one of BAR_HEIGHTS or None. Its own commit, then a refresh of
+    the collection, which is what moves channels and writes the history line. Raises Refused."""
+    check_bar(min_score, min_height)
 
     @retry_on_locked()
     def _store_and_commit():
@@ -517,11 +522,12 @@ def check_job(category_id: int):
 
 def check_ended() -> bool:
     """A health check run of any kind ended: ask for a refresh, since any check can move a
-    channel across a bar (17.6). Does nothing when no category has a bar."""
-    barred = db.session.query(OutputDynamicCategory.id).filter(db.or_(
-        OutputDynamicCategory.bar_alive.is_(True), OutputDynamicCategory.bar_min_score.isnot(None),
-        OutputDynamicCategory.bar_min_height.isnot(None))).first()
-    if barred is None:
+    channel across a bar (17.6). Does nothing when no category has a bar, whether it is built on a
+    collection or the owner's own."""
+    if not any(db.session.query(model.category_id).filter(db.or_(
+            model.bar_alive.is_(True), model.bar_min_score.isnot(None),
+            model.bar_min_height.isnot(None))).first() is not None
+            for model in (OutputDynamicCategory, OutputCategoryBar)):
         return False
     from .scheduler import queue_output_categories_refresh
     return queue_output_categories_refresh(DYNAMIC_TRIGGER_CHECK, '')

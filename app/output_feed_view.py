@@ -377,7 +377,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
             view['how'] = 'Straight from your IPTV provider'
             view['how_tip'] = ('The IPTV player is sent to the channel\'s own stream, so ChannelBin '
                                'sees it tune in and never sees it stop.')
-    if row.left_out:
+    if row.left_out or row.held_state:
         view['state'] = 'left_out'
     elif not row.on_output:
         view['state'] = 'hidden'
@@ -404,7 +404,7 @@ def _row_view(row, accounts: dict, blocked, allowed, sports: dict, watching: dic
         # A plain channel is a provider channel: any account that carries it can play it.
         usable = sorted(a for a in row.accounts
                         if a not in blocked and (allowed is None or a in allowed))
-        if row.left_out:
+        if row.left_out and row.left_out != output_feed.LEFT_OUT_TWICE:
             view['problem'] = ('Not on the output: every account that carries it is switched off '
                                'under Accounts it plays from, on the IPTV Output page\'s Overview.')
             view['switchable'] = False
@@ -1265,7 +1265,7 @@ def _accounts(rows, sessions, accounts: dict, cfg: dict, fcfg: dict) -> list:
         if redirects else {})
     included = {a: 0 for a in accounts}
     for row in rows:
-        if not row.on_output:
+        if not row.on_output or row.held_state:
             continue
         if row.kind in output_feed.SINGLE_KINDS:
             on = set(row.accounts)      # every account that carries the channel can play it
@@ -1371,7 +1371,7 @@ def _logins(sessions, rows, accounts: dict, now: datetime, tz, h24: bool) -> lis
             listed, by_accounts = set(), set()
             for r in rows:
                 why = (output_feed.left_out_for_login(r, own)
-                       if r.on_output and not r.category_hidden else None)
+                       if r.on_output and not r.category_hidden and not r.held_state else None)
                 if why == '':
                     listed.add(output_feed.lineup_key(r.feed_id))
                 elif why in output_feed.LOGIN_LEFT_OUT:

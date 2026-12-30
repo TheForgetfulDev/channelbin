@@ -17,15 +17,16 @@ function of the stored rows and can be run again at any time.
 
 The duties are split (DESIGN-collections.md): a collection says what it holds, this module says
 which categories list it, and app/output_arrangement.py says where. The bar of a category built on
-a collection is that category's and is never read here."""
+a collection is that category's and is never read here. The bar of one of the owner's own is set
+here and judges only what a collection brings (D25): sync() stores the answer on each listing."""
 
 import logging
 from datetime import datetime
 
 from . import db
-from .database import (OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_DYNAMIC, OUTPUT_CATEGORY_MADE,
+from .database import (DYNAMIC_IN, OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_DYNAMIC, OUTPUT_CATEGORY_MADE,
                        OUTPUT_ITEM_ENTRY, OUTPUT_ITEM_FEED, Channel, ChannelCollection, ChannelGroup,
-                       OutputCategory, OutputDynamicMember, OutputEntry, OutputItem, OutputListing,
+                       OutputCategory, OutputCategoryBar, OutputDynamicMember, OutputEntry, OutputItem, OutputListing,
                        ProviderChannel)
 from .db_utils import chunked, retry_on_locked
 from .output_arrangement import Refused, category_name, forget_entry_items, nobody_sends
@@ -36,6 +37,9 @@ REASON_TAKEN_OUT = 'You took it out'
 REASON_NOT_HELD = 'Its channel collection no longer has it'
 #: What a tune-in is told for a channel whose On the output switch is off in this category.
 REASON_OFF = 'It is turned off for players in this category'
+
+#: What one the category's bar holds back is told when nothing said why.
+REASON_HELD = "It is under this category's bar"
 
 _NOT_HERE = 'That category is not on the IPTV output any more.'
 _NOT_IN_IT = 'That is not in the category any more.'
@@ -60,7 +64,7 @@ def listed_filter():
 def sent_filter():
     """The predicate for a channel a player is sent from a category of the owner's own, before
     the category's own Hide is asked."""
-    return db.and_(listed_filter(), OutputListing.off_at.is_(None))
+    return db.and_(listed_filter(), OutputListing.off_at.is_(None), OutputListing.held_state.is_(None))
 
 
 def feed_id_of(listing_id: int, group_id) -> int:
@@ -70,15 +74,21 @@ def feed_id_of(listing_id: int, group_id) -> int:
 
 def takes(cat) -> bool:
     """Whether things can be put in `cat`: one the owner made, or one that arrived and nobody
-    sends any more, which is the owner's from then on. A provider's, a league's, ChannelBin's own
-    and one built on a channel collection stay as they are (D23)."""
+    sends any more, which is the owner's from then on. One that is sent again while it holds what
+    was put in it still takes things, so a person can go on managing them. Any other provider's or
+    league's, ChannelBin's own and one built on a channel collection stay as they are (D23)."""
     if cat.origin == OUTPUT_CATEGORY_MADE:
         return True
     if cat.origin == OUTPUT_CATEGORY_ARRIVED:
-        return nobody_sends(cat)
+        return nobody_sends(cat) or holds_things(cat.id)
     if cat.origin == OUTPUT_CATEGORY_DYNAMIC:
         return False
     raise ValueError(f'unknown output category origin {cat.origin!r}')
+
+
+def holds_things(category_id: int) -> bool:
+    """Whether anything a person put in is in the category. One small query."""
+    return db.session.query(OutputEntry.id).filter_by(category_id=category_id).first() is not None
 
 
 def _category(category_id: int):
@@ -90,6 +100,47 @@ def _category(category_id: int):
         raise Refused(f'"{category_name(cat)}" is not a category you made, so nothing is added to it '
                       'here. Make a category of your own and add to that.')
     return cat
+
+
+def in_category(category_id: int) -> dict:
+    """{(provider channel id, group id): '' when it was put in by hand or moved in, else the name of the
+    collection that brings it} for everything a category of the owner's own has now, and
+    {('collection', id): ''} for its collections: what Add channels marks as already there. Raises
+    Refused as add() does."""
+    cat = _category(category_id)
+    names = dict(db.session.query(OutputEntry.id, ChannelCollection.name).join(
+        ChannelCollection, ChannelCollection.id == OutputEntry.collection_id).filter(OutputEntry.category_id == cat.id))
+    out = {_target(row): names.get(row.entry_id) or '' for row in
+           OutputListing.query.filter(OutputListing.category_id == cat.id, listed_filter())}
+    out.update({target: '' for target in _moved_in(cat.id)})
+    out.update({('collection', cid): '' for (cid,) in db.session.query(OutputEntry.collection_id).filter(
+        OutputEntry.category_id == cat.id, OutputEntry.collection_id.isnot(None))})
+    return out
+
+
+def target_of(row):
+    """What a feed row plays, as an entry names it: (provider channel id, None) or (None, group id).
+    None for one of ChannelBin's own channels."""
+    from . import output_feed as of
+    if row.kind in of.SINGLE_KINDS:
+        return row.row.provider_channel_id, None
+    if row.kind in of.MERGED_KINDS:
+        return None, row.row.id
+    if row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
+        return None
+    raise ValueError(f'unknown feed row kind {row.kind!r}')
+
+
+def places_of(rows) -> dict:
+    """{target_of(row): {category id: the name a player is sent}} over the rows of a catalog() build
+    that are sent: every category a player finds a channel in, for the Also in column and Add
+    channels. No query."""
+    out = {}
+    for row in rows:
+        target = target_of(row) if row.offered else None
+        if target is not None:
+            out.setdefault(target, {})[row.category_id] = row.category
+    return out
 
 
 def categories_of_collection(collection_id: int) -> list:
@@ -155,6 +206,45 @@ def sync(category_ids, now: datetime = None) -> int:
         OutputCategory.query.filter(OutputCategory.id.in_(sorted(moved))).update(
             {OutputCategory.changed_at: now}, synchronize_session=False)
         db.session.flush()
+    return wrote + _judge(ids, {e.id for e in entries if e.collection_id is not None}, now)
+
+
+def _judge(category_ids: list, by_collection: set, now: datetime) -> int:
+    """Hold back, in each of `category_ids`, what a collection brings (its entry is in
+    `by_collection`) and the category's bar does not pass, and let go what it does (D25). A channel
+    put in by hand is never held. One that left keeps what it was held with: that is since when a
+    player has not had it (why_not_sent()). Judged as a category built on a collection is
+    (dynamic_categories.verdicts()). One query with no bar and nothing held. How many it wrote."""
+    from .dynamic_categories import bar_of, group_verdicts, verdicts
+    bars = {row.category_id: bar_of(row) for row in
+            OutputCategoryBar.query.filter(OutputCategoryBar.category_id.in_(category_ids))}
+    wrote = 0
+    for category_id in category_ids:
+        bar = bars.get(category_id)
+        rows = OutputListing.query.filter(OutputListing.category_id == category_id, listed_filter())
+        if bar is None or not bar.set:
+            judged, rows = {}, rows.filter(OutputListing.held_state.isnot(None)).all()
+        else:
+            rows = rows.all()
+            brought = [row for row in rows if row.entry_id in by_collection]
+            leads = {}
+            for chunk in chunked(sorted({r.provider_channel_id for r in brought if r.provider_channel_id}), _CHUNK):
+                leads.update({pc: lead for pc, lead in db.session.query(
+                    ProviderChannel.id, ProviderChannel.lead_channel_id).filter(ProviderChannel.id.in_(chunk)) if lead})
+            channels = verdicts(bar, {lead: None for lead in leads.values()})
+            groups = group_verdicts(bar, [r.group_id for r in brought if r.group_id is not None])
+            judged = {row.id: groups[row.group_id] if row.group_id is not None
+                      else channels.get(leads.get(row.provider_channel_id)) for row in brought}
+        for row in rows:
+            verdict = judged.get(row.id)
+            held = verdict is not None and verdict.state != DYNAMIC_IN
+            state, reason = (verdict.state, verdict.reason) if held else (None, None)
+            if (row.held_state, row.held_reason) == (state, reason):
+                continue
+            if (row.held_state is None) != (state is None):
+                row.held_since = now if held else None
+            row.held_state, row.held_reason = state, reason
+            wrote += 1
     return wrote
 
 
@@ -265,12 +355,16 @@ def take_out(entry_id: int) -> dict:
         entry = db.session.get(OutputEntry, entry_id)
         if entry is None:
             raise Refused(_NOT_IN_IT, 404)
-        category_id = entry.category_id
+        category_id, target = entry.category_id, _target(entry)
         forget_entry_items([entry.id])
         db.session.delete(entry)
         sync([category_id])
+        # Still listed when a collection there holds it: its place in that collection's block.
+        kept = OutputListing.query.filter(OutputListing.category_id == category_id, listed_filter(),
+                                          OutputListing.provider_channel_id == target[0],
+                                          OutputListing.group_id == target[1]).first() is not None
         db.session.commit()
-        return {'category_id': category_id}
+        return {'category_id': category_id, 'kept': kept}
 
     done = _take_and_commit()
     _forget_answers()
@@ -294,6 +388,37 @@ def set_off(listing_id: int, off: bool) -> dict:
                 'moved': moved}
 
     done = _set_and_commit()
+    _forget_answers()
+    return done
+
+
+def set_bar(category_id: int, alive: bool, min_score, min_height) -> dict:
+    """The bar of a category of the owner's own, and every channel its collections bring judged against
+    it now (D25). `min_score` is 0 to 100 or None, `min_height` one of
+    dynamic_categories.BAR_HEIGHTS or None; with nothing asked for the row goes. Its own commit.
+    Raises Refused."""
+    from .dynamic_categories import check_bar
+    check_bar(min_score, min_height)
+
+    @retry_on_locked()
+    def _store_and_commit():
+        cat = _category(category_id)
+        row = db.session.get(OutputCategoryBar, cat.id)
+        if not alive and min_score is None and min_height is None:
+            if row is not None:
+                db.session.delete(row)
+        else:
+            if row is None:
+                row = OutputCategoryBar(category_id=cat.id)
+                db.session.add(row)
+            row.bar_alive, row.bar_min_score, row.bar_min_height = bool(alive), min_score, min_height
+        sync([cat.id])
+        db.session.commit()
+        held = OutputListing.query.filter(OutputListing.category_id == cat.id, listed_filter(),
+                                          OutputListing.held_state.isnot(None)).count()
+        return {'name': category_name(cat), 'held': held}
+
+    done = _store_and_commit()
     _forget_answers()
     return done
 
@@ -446,16 +571,20 @@ def why_not_sent(listing_id: int, fetched_at) -> str:
     row = db.session.get(OutputListing, listing_id)
     if row is None:
         return ''
-    if row.entry_id is not None and row.off_at is None:
+    if row.entry_id is not None and row.off_at is None and row.held_state is None:
         return ''
     cat = db.session.get(OutputCategory, row.category_id)
     name = (category_name(cat) if cat is not None else '') or 'its category'
-    if row.entry_id is not None:
+    if row.entry_id is not None and row.off_at is not None:
         return f'it is not in "{name}" right now: {REASON_OFF[:1].lower()}{REASON_OFF[1:]}'
-    off_already = row.off_at is not None and row.off_at <= row.left_at
-    if not off_already and fetched_at is not None and row.left_at > fetched_at:
+    # It stopped being sent at the first of the two: a player that already has a list without it
+    # must not tune in because it then left as well.
+    since = min(t for t in (row.held_since, row.left_at) if t is not None)
+    # Turned off while it was still in it: refused at once then, and leaving since changes nothing.
+    off_already = row.off_at is not None and row.left_at is not None and row.off_at <= row.left_at
+    if not off_already and fetched_at is not None and since > fetched_at:
         return ''
-    reason = row.reason or REASON_NOT_HELD
+    reason = (row.reason or REASON_NOT_HELD) if row.entry_id is None else row.held_reason or REASON_HELD
     text = f'it is not in "{name}" right now: {reason[:1].lower()}{reason[1:]}'
     if fetched_at is None:
         text += '. Reload the channel list in the IPTV player to see what is in it now'
@@ -508,6 +637,7 @@ def forget_category(category_id: int) -> int:
     if listings.delete(synchronize_session=False):
         forget_lineup_ids([category_pick(category_id)])
     OutputEntry.query.filter(OutputEntry.category_id == category_id).delete(synchronize_session=False)
+    OutputCategoryBar.query.filter(OutputCategoryBar.category_id == category_id).delete(synchronize_session=False)
     return listed
 
 

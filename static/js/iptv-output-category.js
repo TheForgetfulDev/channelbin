@@ -13,7 +13,12 @@
 
    A category built on a channel collection (B.category.dynamic, DESIGN-collections.md D5) is drawn by the
    same table: its rows have no arranged item (`id` 0), so they carry no arrows, rename or move,
-   and a row's switch turns the channel off for IPTV players or back on (`member`, D20). */
+   and a row's switch turns the channel off for IPTV players or back on (`member`, D20).
+
+   A category of the owner's own (B.blocks, D23 to D25) is the same table again. In the order players
+   get it, each channel collection is a block: a head of its own (blockHtml()) over the channels it
+   brings, which have no arranged item either. B.things is the order the arrows step through, a
+   block being one thing in it. Sorted, searched or filtered, the rows are a plain list. */
 (() => {
   let B = readBootJson('ct-boot', null);
   if (!B) return;
@@ -33,14 +38,19 @@
   const PAGE = 100;
 
   const DYNAMIC = !!B.category.dynamic;
-  const COLS = DYNAMIC ? { status: 'Status', output: 'On the output', score: 'Score', format: 'Format', checked: 'Last checked', plays: 'Account', since: 'Since' }
+  const OWN = !!B.blocks;
+  const COLS = OWN ? { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', from: 'Added as', also: 'Also in', output: 'On the output' }
+    : DYNAMIC ? { status: 'Status', output: 'On the output', score: 'Score', format: 'Format', checked: 'Last checked', plays: 'Account', since: 'Since' }
     : { status: 'Status', score: 'Score', plays: 'Plays from', kind: 'What it is', output: 'On the output' };
   const COL_TIPS = {
     num: 'The channel number an IPTV player shows for it.',
     status: 'Whether IPTV players get it, and if not, why. Point at a badge for the reason.',
     plays: 'What a play would come from if an IPTV player tuned in right now. It can be a different channel the next time.',
     output: DYNAMIC ? 'Whether IPTV players get the channel from this category. Turned off, it stays in the channel collection and the collection\'s health check still tests it.'
-      : 'Off keeps it from IPTV players while it stays in your TV Guide.',
+      : OWN ? 'Off keeps this category from sending it. Another category that has it has its own switch.'
+        : 'Off keeps it from IPTV players while it stays in your TV Guide.',
+    from: 'By hand, or through a channel collection that keeps itself up to date.',
+    also: 'The other categories that send it now. Players find it in each of them.',
     score: 'Its health score, 0-100, from every check and recording of it. A merged channel shows its best channel\'s.',
     since: 'When it came to be as its Status says: when it joined, went under the bar or came back.',
     format: 'The picture its latest health check that passed measured: its height and frames a second.',
@@ -64,6 +74,7 @@
   ] : [
     { k: 'plays', label: 'Plays from', ...AZ },
     { k: 'kind', label: 'What it is', ...AZ },
+    ...(OWN ? [{ k: 'from', label: 'Added as', ...AZ }, { k: 'also', label: 'Also in', ...AZ }] : []),
     { k: 'output', label: 'On the output', start: 1, up: 'on first', down: 'off first' },
   ]);
 
@@ -75,13 +86,14 @@
     },
   });
 
-  const st = { sort: 'num', dir: 1, q: '', more: PAGE };
+  // `folds` are the blocks closed on this page, by entry.
+  const st = { sort: 'num', dir: 1, q: '', more: PAGE, folds: new Set() };
   const sortMenu = createSortMenu({
     btnEl: byId('ct-sort-btn'), menuEl: byId('ct-sort-menu'), keys: SORT_KEYS, state: { k: 'num', dir: 1 },
     onChange: (s) => { st.sort = s.k; st.dir = s.dir; st.more = PAGE; fill(); },
   });
   const picker = createColumnPicker({
-    menuEl: byId('ct-colmenu'), columns: Object.keys(COLS), labels: COLS, off: [],
+    menuEl: byId('ct-colmenu'), columns: Object.keys(COLS), labels: COLS, off: OWN ? ['kind', 'from'] : [],
     stored: B.columns, prefKey: B.columns_pref, onChange: () => fill(),
   });
   const kinds = () => channelTable.kinds(B.items);
@@ -89,6 +101,7 @@
     { k: 'status', label: 'Status', values: () => Object.entries(B.status_words).map(([v, w]) => ({ v, label: w[1] })),
       match: (r, v) => r.status === v },
     { k: 'kind', label: 'What it is', values: kinds, match: (r, v) => r.kind_label === v, available: () => kinds().length > 1 },
+    ...(OWN ? [{ k: 'from', label: 'Added as', values: () => [...new Set(B.items.map((r) => r.from))].sort().map((v) => ({ v, label: v })), match: (r, v) => r.from === v }] : []),
   ];
   const bar = byId('ct-chips') ? createFilterBar({
     chipsEl: byId('ct-chips'), menuEl: byId('ct-fmenu'), dims: DIMS, rows: () => B.items,
@@ -99,7 +112,11 @@
   // The arrows move a channel only while the table is in the order a player gets it: sorted by
   // #, with nothing searched or filtered.
   const canMove = () => st.sort === 'num' && st.dir === 1 && !norm(st.q) && !(bar && bar.count());
-  const recorded = () => B.items.filter((r) => r.id);
+  // What the arrows move, in the order players get it: the rows, and in a category of the owner's
+  // own each collection's block among them.
+  const blockOf = (id) => (B.blocks || []).find((b) => String(b.id) === String(id));
+  const thingOf = (id) => blockOf(id) || B.items.find((r) => String(r.id) === String(id));
+  const recorded = () => (OWN ? B.things.map(thingOf) : B.items.filter((r) => r.id));
 
   /* ---- Cells ------------------------------------------------------------------------------- */
   const statusBadge = (r) => channelTable.statusBadge(B.status_words, r);
@@ -151,7 +168,20 @@
     const tip = p.why ? `Preview.\n${p.why}` : 'Preview.\nPlays it here, from where an IPTV player would get it now.';
     return `<button class="btn btn-sm btn-icon tip-plain${p.why ? ' disabled' : ''}" ${previewAttrs(p)} data-tip="${escHtml(tip)}" aria-label="Preview ${escHtml(r.name)}">${icon('preview')}</button>`;
   }
-  const menuBtn = (act, label, r, o = {}) => `<button class="menu-item${o.danger ? ' danger' : ''}" data-act="${act}" data-id="${r.id}"${o.disabled ? ' disabled' : ''}${o.why ? ` aria-disabled="true" data-why="${escHtml(o.why)}"` : ''}>${escHtml(label)}</button>`;
+  // A row with no item of its own is found by its feed id.
+  const rowRef = (r) => `data-id="${r.id}"${r.id ? '' : ` data-feed="${r.feed_id}"`}`;
+  const menuBtn = (act, label, r, o = {}) => `<button class="menu-item${o.danger ? ' danger' : ''}" data-act="${act}" ${rowRef(r)}${o.disabled ? ' disabled' : ''}${o.why ? ` aria-disabled="true" data-why="${escHtml(o.why)}"` : ''}>${escHtml(label)}</button>`;
+  const EVERYONE_WHY = 'What is in a category is the same for every login. Pick Everyone in Arranging for to change it.';
+  const moveItems = (r, stay) => [menuBtn('item-up', 'Move up', r, { disabled: r.first || stay }),
+    menuBtn('item-down', 'Move down', r, { disabled: r.last || stay }),
+    menuBtn('item-top', `Move to the top of ${cat().name}`, r, { disabled: r.first || stay }),
+    menuBtn('item-bottom', `Move to the bottom of ${cat().name}`, r, { disabled: r.last || stay })];
+  const outItem = (r) => menuBtn('item-out', `Take out of ${cat().name}`, r, { danger: true, why: loginId() ? EVERYONE_WHY : '' });
+  // What was put in a category is somewhere else for everyone or for nobody; a TV Guide row may
+  // have a category of its own for one login.
+  const elsewhereItem = (r) => menuBtn('item-move', 'Move to another category...', r, { why: r.entry && loginId() ? EVERYONE_WHY : '' });
+  const kebab = (r, items) => `<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for ${escHtml(r.name)}">${icon('more')}</button>
+      <div class="menu pop-left">${items.join('')}</div></span>`;
   function menuHtml(r) {
     const stay = !canMove();
     const m = [];
@@ -162,34 +192,58 @@
       m.push('<div class="sep"></div>');
       m.push(r.renamable ? menuBtn('item-rename', 'Rename', r)
         : menuBtn('item-rename', 'Rename (ChannelBin names this one)', r, { why: 'ChannelBin names its own channels, so this one keeps its name. Its category can be renamed.' }));
-      m.push(menuBtn('item-move', 'Move to another category...', r));
-      m.push('<div class="sep"></div>');
-      m.push(menuBtn('item-up', 'Move up', r, { disabled: r.first || stay }));
-      m.push(menuBtn('item-down', 'Move down', r, { disabled: r.last || stay }));
-      m.push(menuBtn('item-top', `Move to the top of ${cat().name}`, r, { disabled: r.first || stay }));
-      m.push(menuBtn('item-bottom', `Move to the bottom of ${cat().name}`, r, { disabled: r.last || stay }));
+      m.push(elsewhereItem(r));
+      m.push('<div class="sep"></div>', ...moveItems(r, stay));
       const backs = [];
       if (r.own_name) backs.push(menuBtn('item-clear', "Use Everyone's name", r));
       else if (!loginId() && r.renamed_all) backs.push(menuBtn('item-clear', 'Use the real name', r));
       if (r.own_cat) backs.push(menuBtn('item-back-cat', "Put back in Everyone's category", r));
       else if (!loginId() && r.home_id) backs.push(menuBtn('item-home', `Put back in ${r.home_name}`, r));
       if (backs.length) m.push('<div class="sep"></div>', ...backs);
+      if (r.entry) m.push('<div class="sep"></div>', outItem(r));
+    } else if (r.block) {
+      const block = B.blocks.find((b) => b.entry === r.block);
+      m.push('<div class="sep"></div>', menuBtn('item-rename', 'Rename', r, { why: r.renamable ? '' : `A channel that ${r.from} brings has one name here for every login. Pick Everyone in Arranging for to change it.` }));
+      if (!loginId() && r.renamed_all) m.push(menuBtn('item-clear', 'Use the real name', r));
+      if (block) m.push(`<a class="menu-item" href="${escHtml(block.url)}">Leave it out of ${escHtml(block.name)} ${icon('forward')}</a>`);
     }
-    return `<span class="menu-wrap"><button class="btn btn-sm btn-icon" data-menu aria-label="More actions for ${escHtml(r.name)}">${icon('more')}</button>
-      <div class="menu pop-left">${m.join('')}</div></span>`;
+    return kebab(r, m);
   }
   // The phone card's one line under the name (.pc-only): its number, score and what it is, and
   // for a category a search fills its picture and last check, then the account a play comes from.
+  // Under its collection's block the card does not say again where it comes from.
   function phoneLine(r, subs) {
     const line = [escHtml(r.num ? `#${r.num}` : 'Not sent')];
     if (r.score != null) line.push(scoreHtml(r));
     line.push(...[r.kind_text].concat(subs).map(escHtml));
+    if (r.block && !canMove()) line.push(`from ${escHtml(r.from)}`);
+    if (OWN && r.also.length) line.push(`also in ${escHtml(joinLabels(r.also))}`);
     if (DYNAMIC) {
       if (r.format) line.push(formatHtml(r));
       line.push(checkedHtml(r));
     }
     if (r.plays.account && r.status !== 'problem') line.push(escHtml(r.plays.account.name));
     return `<div class="row-sub pc-only">${line.join(' &middot; ')}</div>`;
+  }
+  function arrowsHtml(r) {
+    const stay = !canMove();
+    const why = stay ? ' data-tip="Sort by # and clear the search and filters to move channels."' : '';
+    const one = (act, way, dead) => `<button class="btn btn-sm btn-icon${stay ? ' tip-plain' : ''}" data-act="${act}" data-id="${r.id}" aria-label="Move ${escHtml(r.name)} ${way}"${dead || stay ? ' disabled' : ''}${why}>${icon(`move-${way}`)}</button>`;
+    return one('item-up', 'up', r.first) + one('item-down', 'down', r.last);
+  }
+  // A channel collection's own row over the channels it brings (D24): what it is, how many of
+  // them players get and as which numbers, and the arrows that move them all.
+  function blockHtml(b, cols) {
+    const open = !st.folds.has(b.entry);
+    const count = !b.n ? 'holds nothing right now' : b.sent === b.n ? counted(b.n, 'channel') : `${b.sent} of ${counted(b.n, 'channel')} sent`;
+    const span = b.range.length ? ` · #${b.range[0]}${b.range[1] === b.range[0] ? '' : ` to #${b.range[1]}`}` : '';
+    const own = b.own_id ? ` · also a category of its own, <a href="/iptv-output/arrange/${b.own_id}">${escHtml(b.own_name)}</a>` : '';
+    const menu = [`<a class="menu-item" href="${escHtml(b.url)}">Open the channel collection</a>`, '<div class="sep"></div>',
+      elsewhereItem(b), ...moveItems(b, !canMove()), '<div class="sep"></div>', outItem(b)];
+    return `<tr class="oc-block" data-block="${b.id}"><td class="row-lead pc-lead" colspan="2">${iconTile('collection', 'violet')}</td>`
+      + `<td class="gd-c-name row-main pc-main" colspan="${cols.length - 3}"><div class="oc-block-name"><a class="gd-name-link" href="${escHtml(b.url)}">${escHtml(b.name)}</a>${b.n ? `<button type="button" class="btn btn-sm btn-icon oc-fold" data-act="fold" data-id="${b.entry}" aria-expanded="${open}" aria-label="${open ? 'Close' : 'Open'} ${escHtml(b.name)}">${icon('dropdown')}</button>` : ''}</div>`
+      + `<div class="row-sub">Channel collection, ${b.by_search ? 'filled by a search' : 'added by hand'} · ${count}${span}${own}</div></td>`
+      + `<td class="row-menu pc-menu"><span class="ct-rowacts"><span class="pc-desk">${arrowsHtml(b)}</span>${kebab(b, menu)}</span></td></tr>`;
   }
   function cell(r, k) {
     switch (k) {
@@ -218,14 +272,13 @@
       case 'score': return `<td>${scoreHtml(r)}</td>`;
       case 'plays': return `<td class="ct-plays">${playsHtml(r)}</td>`;
       case 'output': return `<td class="ct-sw">${switchHtml(r)}</td>`;
+      case 'from': return `<td class="ct-wrap text-muted">${escHtml(r.from)}</td>`;
+      case 'also': return `<td class="ct-wrap text-muted">${escHtml(joinLabels(r.also) || '-')}</td>`;
       case 'since': return `<td class="text-muted">${escHtml(r.since || '-')}</td>`;
       case 'format': return `<td>${formatHtml(r)}</td>`;
-      case 'checked': return `<td>${checkedHtml(r)}</td>`;
+      case 'checked': return `<td class="ct-wrap">${checkedHtml(r)}</td>`;
       case 'acts': {
-        const stay = !canMove();
-        const why = stay ? ' data-tip="Sort by # and clear the search and filters to move channels."' : '';
-        const arrows = r.id ? `<button class="btn btn-sm btn-icon${stay ? ' tip-plain' : ''}" data-act="item-up" data-id="${r.id}" aria-label="Move ${escHtml(r.name)} up"${r.first || stay ? ' disabled' : ''}${why}>${icon('move-up')}</button>
-          <button class="btn btn-sm btn-icon${stay ? ' tip-plain' : ''}" data-act="item-down" data-id="${r.id}" aria-label="Move ${escHtml(r.name)} down"${r.last || stay ? ' disabled' : ''}${why}>${icon('move-down')}</button>` : '';
+        const arrows = r.id ? arrowsHtml(r) : '';
         // On a phone the card keeps its menu alone: the switch, Preview and the moves are in it.
         return `<td class="row-menu pc-menu"><span class="ct-rowacts"><span class="pc-desk">${previewBtn(r)}${arrows}</span>${menuHtml(r)}</span></td>`;
       }
@@ -243,6 +296,8 @@
       case 'kind': return r.kind_label.toLowerCase();
       case 'status': return STATUS_RANK[r.status];
       case 'score': return r.score;
+      case 'from': return r.from.toLowerCase();
+      case 'also': return joinLabels(r.also).toLowerCase() || null;
       case 'plays': return (r.plays.channel ? r.plays.channel.name : r.plays.text || '').toLowerCase();
       case 'output': return r.switch.on ? 0 : 1;
       case 'since': return r.since_sort;
@@ -261,15 +316,43 @@
   function fill() {
     if (!byId('ct-card')) return;
     const rows = visible();
-    const cut = rows.slice(0, st.more);
     const cols = columns();
+    // A channel players are not sent is dimmed, never hidden (design/standard.md 4.9).
+    const rowHtml = (r, inBlock) => `<tr class="${r.sent ? '' : 'row-off '}${inBlock ? 'oc-under' : ''}" data-row="${r.feed_id}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`;
+    let html = '';
+    let drawn = Math.min(rows.length, st.more);
+    if (OWN && canMove()) ({ html, drawn } = grouped(rows, cols, rowHtml));
+    else html = rows.slice(0, st.more).map((r) => rowHtml(r, false)).join('');
     byId('ct-thead').innerHTML = channelTable.headHtml(cols, st, COL_TIPS,
       { plain: { acts: 'row-menu', lead: 'row-lead' }, cls: { num: 'ct-num' } });
-    // A channel players are not sent is dimmed, never hidden (design/standard.md 4.9).
-    byId('ct-tbody').innerHTML = cut.length
-      ? cut.map((r) => `<tr${r.sent ? '' : ' class="row-off"'} data-row="${r.feed_id}">${cols.map((c) => cell(r, c.k)).join('')}${cell(r, 'chips')}</tr>`).join('')
-      : channelTable.emptyRow(cols);
-    channelTable.drawFoot('ct', { total: B.items.length, found: rows.length, drawn: cut.length, page: PAGE });
+    byId('ct-tbody').innerHTML = html || channelTable.emptyRow(cols);
+    channelTable.drawFoot('ct', { total: B.items.length, found: rows.length, drawn, page: PAGE });
+  }
+  // The rows of a category of the owner's own in the order players get them, each collection's
+  // under its block. A closed block's channels count as drawn: its head says how many there are.
+  function grouped(rows, cols, rowHtml) {
+    let html = '';
+    let left = st.more;
+    let drawn = 0;
+    const take = (list, inBlock) => {
+      const cut = list.slice(0, left);
+      html += cut.map((r) => rowHtml(r, inBlock)).join('');
+      left -= cut.length;
+      drawn += cut.length;
+    };
+    for (const id of B.things) {
+      // Every channel is drawn: what is left are collections that hold nothing, each still a row.
+      if (left <= 0 && drawn < rows.length) break;
+      const b = blockOf(id);
+      if (!b) { take(rows.filter((r) => r.id === id), false); continue; }
+      const mine = rows.filter((r) => r.block === b.entry);
+      html += blockHtml(b, cols);
+      if (st.folds.has(b.entry)) drawn += mine.length; else take(mine, true);
+    }
+    // One with no place recorded yet goes last, as it is sent.
+    const placed = new Set(B.blocks.map((b) => b.entry));
+    take(rows.filter((r) => !r.id && !placed.has(r.block)), false);
+    return { html, drawn };
   }
 
   // "Players get them by" (design/standard.md 4.15): a setting of the order players get, drawn
@@ -317,7 +400,8 @@
     const next = readBootJson('ct-boot', null, doc);
     // The card itself exists only while the category holds something: a change that empties it
     // or fills an empty one is a fresh page.
-    if (!next || !next.items.length !== !B.items.length) { window.location.reload(); return; }
+    const holds = (b) => b.items.length + (b.blocks || []).length > 0;
+    if (!next || holds(next) !== holds(B)) { window.location.reload(); return; }
     B = { ...next, columns: B.columns, columns_pref: B.columns_pref };
     fill();
     if (at && document.activeElement === document.body) document.getElementById(at)?.focus({ preventScroll: true });
@@ -353,7 +437,9 @@
     });
   }
 
-  const itemOf = (t) => B.items.find((r) => String(r.id) === t.dataset.id);
+  const itemOf = (t) => (t.dataset.feed ? B.items.find((r) => String(r.feed_id) === t.dataset.feed) : thingOf(t.dataset.id));
+  // Where a channel's name is kept: its item, or for one a collection brings its place here.
+  const nameUrl = (r) => (r.block ? `/api/iptv-output/arrange/listings/${r.listing}/name` : `/api/iptv-output/arrange/items/${r.id}/name`);
   const catUrl = (tail) => `/api/iptv-output/arrange/categories/${cat().id}/${tail}`;
 
   function namedToast(done, isCat) {
@@ -380,11 +466,12 @@
     if (isCat && c.dynamic && !loginId()) { askNameHow(); return; }
     const current = isCat ? c.name : r.name;
     const real = isCat ? c.source : r.real;
-    const url = isCat ? catUrl('name') : `/api/iptv-output/arrange/items/${r.id}/name`;
+    const url = isCat ? catUrl('name') : nameUrl(r);
     const lead = loginId()
       ? `The name ${escHtml(loginName())}'s IPTV player shows for ${isCat ? 'this category' : 'it'}. Everyone else keeps "${escHtml(isCat ? c.everyone_name : r.everyone)}".`
       : (isCat ? 'The name every IPTV player shows for this category.'
-        : "The name every IPTV player shows for it. ChannelBin's own pages keep the real name.");
+        : r.entry ? `The name every IPTV player shows for it in ${escHtml(c.name)}. Anywhere else it is keeps its own name.`
+          : "The name every IPTV player shows for it. ChannelBin's own pages keep the real name.");
     const body = `<p class="card-note">${lead}</p>
 ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <strong>${escHtml(real)}</strong></p>` : ''}
 <input class="form-control" id="ct-name-in" maxlength="${B.name_max}" value="${escHtml(current)}" aria-label="${isCat ? 'Category name' : 'Name'} on the IPTV output">`;
@@ -424,7 +511,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   // One press of an arrow moves a channel exactly one place, sent or not.
   function stepItem(r, dir) {
     const list = recorded();
-    const i = list.indexOf(r);
+    const i = list.findIndex((x) => x.id === r.id);
     const j = i + dir;
     if (i < 0 || j < 0 || j >= list.length) return null;
     if (dir > 0) return moveItem(r, { place: 'after', after: list[j].id });
@@ -435,9 +522,12 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     const here = cat().id;
     // A category built on a channel collection takes a channel by adding it to the collection
     // by hand: it then stays where it arrived as well (dev/changelog/2262).
-    const cats = B.categories.map((c) => `<option value="${c.id}"${c.id === here ? ' selected' : ''}>${escHtml(c.name)}${c.dynamic ? ' (adds it to its channel collection)' : ''}</option>`).join('');
+    // What was put in a category of the owner's own goes only to another of theirs, for everyone; a
+    // single channel can also be added to a collection.
+    const open = (c) => !r.entry || c.id === here || (!loginId() && (c.made || (c.dynamic && !blockOf(r.id))));
+    const cats = B.categories.filter(open).map((c) => `<option value="${c.id}"${c.id === here ? ' selected' : ''}>${escHtml(c.name)}${c.dynamic ? ' (adds it to its channel collection)' : ''}</option>`).join('');
     const places = (cid) => ['<option value="bottom">At the bottom</option>', '<option value="top">At the top</option>']
-      .concat(cid === here ? recorded().filter((x) => x !== r).map((x) => `<option value="after:${x.id}">After ${escHtml(x.name)}</option>`) : []).join('');
+      .concat(cid === here ? recorded().filter((x) => x.id !== r.id).map((x) => `<option value="after:${x.id}">After ${escHtml(x.name)}</option>`) : []).join('');
     const body = `<p class="card-note">${loginId() ? `Where ${escHtml(loginName())}'s IPTV player lists it. Everyone else is unchanged.`
       : 'Where every IPTV player lists it. In a category whose channels are sorted, it goes where the sort puts it.'}</p>
 <p class="card-note"><label for="ct-move-cat">Category</label></p>
@@ -469,28 +559,35 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
   // it asks first while anyone watches it.
   // A channel of a category built on a channel collection (D20): the category's own answer
   // about players. Off, it stays in the collection and the collection's check still tests it.
-  async function setMemberOn(r, on, input) {
+  // One in a category of the owner's own (D24) is that place's own answer: anywhere else it is
+  // keeps its switch.
+  async function setHereOn(r, on, input) {
+    const where = r.also && r.also.length ? ` It is still sent from ${joinLabels(r.also)}, ${r.also.length === 1 ? 'which has its own switch' : 'which have their own switches'}.` : '';
+    const stays = r.member ? ' It stays in the channel collection.' : where;
+    const kept = r.member ? ' It stays in the channel collection, and its health check still tests it.' : where;
+    const url = r.member ? `/api/iptv-output/arrange/members/${r.member}/on-output` : `/api/iptv-output/arrange/listings/${r.listing}/on-output`;
+    const from = r.member ? '' : ` from ${cat().name}`;
     const watchers = r.watching || 0;
     if (!on && watchers) {
       const ok = await confirmModal({
         title: `Turn off ${r.name}?`,
-        message: `IPTV players stop getting ${r.name} from ${cat().name}. It stays in the channel collection.`,
+        message: `IPTV players stop getting ${r.name} from ${cat().name}.${stays}`,
         consequence: `${players(watchers)} watching it right now ${watchers === 1 ? 'is' : 'are'} cut.`,
         confirmLabel: 'Turn off',
       });
       if (!ok) { if (input) input.checked = true; return; }
     }
-    const ok = await saved(`/api/iptv-output/arrange/members/${r.member}/on-output`, { on }, (d) => {
+    const ok = await saved(url, { on }, (d) => {
       const cut = d.cut ? ` ${players(d.cut)} watching it ${d.cut === 1 ? 'was' : 'were'} cut.` : '';
-      return on ? `${r.name} is sent to IPTV players again, the next time they refresh their channel list.`
-        : `${r.name} is no longer sent to IPTV players, who drop it the next time they refresh their channel list. It stays in the channel collection, and its health check still tests it.${cut}`;
+      return on ? `${r.name} is sent to IPTV players${from} again, the next time they refresh their channel list.`
+        : `${r.name} is no longer sent to IPTV players${from}, who drop it the next time they refresh their channel list.${kept}${cut}`;
     });
     if (!ok && input) input.checked = !on;
   }
 
   async function setOn(feed, on, input) {
     const r = B.items.find((x) => x.feed_id === feed);
-    if (r.member) { await setMemberOn(r, on, input); return; }
+    if (r.member || r.listing) { await setHereOn(r, on, input); return; }
     const watchers = r.watching || 0;
     // A channel or a group is in the TV Guide too; ChannelBin's own channels are not.
     const inGuide = r.kind === 'channel' || r.kind === 'group';
@@ -565,6 +662,50 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     }
   }
 
+  /* ---- A category of the owner's own: adding and taking out (D23, D24) ---------------------- */
+  const holdsNothing = () => !B.items.length && !B.blocks.length;
+  function askAdd() {
+    outputAdd.open({ categoryId: cat().id, name: cat().name, searchUrl: B.search_url, save: async (body, picked) => {
+      try {
+        const done = await post(catUrl('add'), body);
+        // Named only when the answer is about every one of them.
+        const all = done.added === picked.length;
+        const what = all && picked.length <= 3 ? joinLabels(picked.map((r) => r.name)) : counted(done.added, 'thing');
+        const text = done.added ? `${what} ${done.added === 1 ? 'is' : 'are'} in ${done.category}. IPTV players get ${done.added === 1 ? 'it' : 'them'} the next time they refresh their channel list.`
+          : done.skipped ? 'Nothing was added.' : `Nothing was added: ${done.category} has ${picked.length === 1 ? 'it' : 'them'} already.`;
+        const skipped = done.skipped ? ` ${counted(done.skipped, 'channel')} could not be added yet. Try again after the account's next sync.` : '';
+        // The table exists only once something is in it: the first add is a fresh page.
+        if (holdsNothing() && done.added) { showToastAfterLoad(text + skipped, { durationMs: 8000 }); window.location.reload(); return true; }
+        showToast(text + skipped, { durationMs: 8000 });
+        await refresh();
+        return true;
+      } catch (err) {
+        fail(err);
+        return false;
+      }
+    } });
+  }
+
+  async function takeOut(r) {
+    const c = cat();
+    const block = blockOf(r.id);
+    let after;
+    if (block) after = `The channel collection itself stays as it is${block.own_id ? `, and so does its own category, ${block.own_name}` : ''}.`;
+    else if (r.through) after = `The channel collection ${r.through} is in ${c.name} and has it too, so it stays, with the others from there.`;
+    else if (r.also.length) after = `It stays in ${joinLabels(r.also)}.`;
+    else after = 'No other category sends it now, so IPTV players stop getting it.';
+    const yes = await confirmModal({
+      title: `Take ${r.name} out of ${c.name}?`,
+      message: r.through ? `${r.name} loses its own place in ${c.name}.` : `IPTV players stop finding ${block ? 'its channels' : r.name} in ${c.name}.`,
+      consequence: after,
+      confirmLabel: 'Take it out',
+      danger: true,
+    });
+    if (!yes) return;
+    await saved(`/api/iptv-output/arrange/entries/${r.entry}/take-out`, {}, (done) => (done.kept
+      ? `${r.name} is still in ${c.name}, through a channel collection that has it.` : `${r.name} is out of ${c.name}. ${after}`));
+  }
+
   /* ---- The bar (DESIGN-output-feed.md 17.7) ------------------------------------------------- */
   function editBar(t) {
     if (blocked(t)) return;
@@ -583,7 +724,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
       meta: 'The height its latest passing check measured.',
       control: `<select class="form-control" id="ct-bar-height" aria-label="Picture"><option value="">Any picture</option>${heights}</select>`,
     })}</div>
-<p class="card-note">A channel under the bar stays in its channel collection and is still checked; players are not sent it until it clears the bar. One that has never been checked waits until a check measures it. A channel someone is watching when it goes under keeps playing.</p>`;
+<p class="card-note">A channel under the bar stays in its channel collection and is still checked; players are not sent it until it clears the bar. One that has never been checked waits until a check measures it. A channel someone is watching when it goes under keeps playing.${OWN ? ' It judges the channels a collection brings. One you added by hand is always sent.' : ''}</p>`;
     const modal = buildModal({ title: `The bar for ${cat().name}`, body, footer: [
       { label: 'Cancel', class: 'btn' },
       { label: 'Save', class: 'btn btn-primary', onClick: (close) => {
@@ -596,6 +737,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
         const height = modal.querySelector('#ct-bar-height').value;
         saved(catUrl('bar'), { alive: modal.querySelector('#ct-bar-alive').checked, min_score: score,
           min_height: height ? Number(height) : null }, (done) => {
+          if (OWN) return `The bar is saved. ${done.held ? `It holds back ${counted(done.held, 'channel')} right now.` : 'It holds nothing back right now.'}`;
           const r = done.refresh || {};
           if (r.queued) return `The bar is saved. Waiting to judge the channels against it: ${r.waiting_for} is running.`;
           return `The bar is saved: ${(r.joined || 0) + (r.unheld || 0)} now sent, ${(r.left || 0) + (r.held || 0)} no longer sent.`;
@@ -611,7 +753,8 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
     const held = c.held;
     const others = B.categories.filter((x) => x.id !== c.id && !x.dynamic).map((x) => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
     const one = held === 1;
-    const body = `<p>${held ? `${escHtml(c.name)} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?` : `${escHtml(c.name)} has nothing in it.`}</p>
+    const body = `${c.put_in ? '<p>What you added to it goes with it. Its channel collections stay as they are, and so does every other category. A channel no other category sends leaves the IPTV output.</p>' : ''}
+${held ? `<p>${escHtml(c.name)} has ${held} channel${one ? '' : 's'} moved in from another category. Where should ${one ? 'it' : 'they'} go?</p>` : c.put_in ? '' : `<p>${escHtml(c.name)} has nothing in it.</p>`}
 ${held ? `<select class="form-control" id="ct-del-to" aria-label="Where what is in it goes">${c.kept ? `${others}<option value="home">Back to the category each one arrived in, or Uncategorized</option>` : `<option value="home">Back to the category each one arrived in</option>${others}`}</select>` : ''}
 ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held === 1 ? '' : 's'} moved here for a login go${c.login_held === 1 ? 'es' : ''} back to where everyone else has ${c.login_held === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;
@@ -651,7 +794,7 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
       return setOn(r.feed_id, !r.switch.on, null);
     },
     'item-rename': (t) => { if (!blocked(t)) askName(itemOf(t)); },
-    'item-clear': (t) => saved(`/api/iptv-output/arrange/items/${t.dataset.id}/name`, { name: null }, (done) => namedToast(done, false)),
+    'item-clear': (t) => saved(nameUrl(itemOf(t)), { name: null }, (done) => namedToast(done, false)),
     'item-move': (t) => askMove(itemOf(t)),
     'item-up': (t) => stepItem(itemOf(t), -1),
     'item-down': (t) => stepItem(itemOf(t), 1),
@@ -670,6 +813,14 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     'cat-back-order': () => putBack('category-order', cat().id, `${loginName()} follows Everyone's order in ${cat().name} again.`),
     'cat-delete': (t) => { if (!blocked(t)) askDelete(); },
     'bar-edit': (t) => editBar(t),
+    'cat-add': (t) => { if (!blocked(t)) askAdd(); },
+    'item-out': (t) => { if (!blocked(t)) takeOut(itemOf(t)); },
+    fold: (t) => {
+      const entry = Number(t.dataset.id);
+      if (!st.folds.delete(entry)) st.folds.add(entry);
+      fill();
+      $(`[data-act="fold"][data-id="${entry}"]`)?.focus({ preventScroll: true });
+    },
   };
 
   document.addEventListener('click', (e) => {
@@ -713,7 +864,8 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
     e.stopPropagation();
     closeMenus();
     const tr = btn.closest('tr[data-row]');
-    const r = tr ? B.items.find((x) => String(x.feed_id) === tr.dataset.row) : null;
+    const head = btn.closest('tr[data-block]');
+    const r = tr ? B.items.find((x) => String(x.feed_id) === tr.dataset.row) : head ? blockOf(head.dataset.block) : null;
     openMenuSheet(btn.parentElement.querySelector('.menu'), {
       title: r ? r.name : cat().name,
       onAct: (act, copy, original) => {
@@ -728,4 +880,11 @@ ${c.login_held ? `<p class="card-note">${c.login_held} channel${c.login_held ===
   if (bar) bar.render();
   initItemSort();
   fill();
+  // New category opens the page it made with Add channels up; a reload does not ask again.
+  const at = new URL(location.href);
+  if (at.searchParams.has('add')) {
+    at.searchParams.delete('add');
+    history.replaceState(null, '', at);
+    if (OWN && !loginId()) askAdd();
+  }
 })();

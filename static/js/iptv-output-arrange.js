@@ -273,65 +273,36 @@ ${real ? `<p class="card-note">It arrives as: <strong>${escHtml(real)}</strong><
     return moveCatTo(row, j === 0 ? { place: 'top' } : { place: 'after', after: Number(list[j - 1].dataset.cat) });
   }
 
-  // New category (DESIGN-collections.md D5, D12, dev/changelog/2262): a channel collection put
-  // on the output, named after it or with a name of its own. The smaller second choice is an
-  // empty category to arrange by hand, which is where a row a collection cannot hold goes (a
-  // league's channels, a picture-in-picture channel).
-  async function askNewCat() {
-    const list = document.getElementById('oa-list');
-    let colls = [];
-    try {
-      colls = (await jsonFetch(list.dataset.collectionsUrl)).collections || [];
-    } catch (err) {
-      fail(err);
-      return;
-    }
-    const free = colls.filter((c) => !c.category);
-    const used = colls.filter((c) => c.category);
+  // New category (DESIGN-collections.md D23, dev/changelog/2466): one of the owner's own, by name and
+  // place. The page it makes opens with Add channels up.
+  function askNewCat() {
     const cats = recordedCats().map((c) => `<option value="after:${c.dataset.cat}">After ${escHtml(c.dataset.name)}</option>`).join('');
-    const label = (c) => `${c.name} (${c.channels} channel${c.channels === 1 ? '' : 's'}, ${c.by_search ? 'filled by a search' : 'added by hand'})`;
-    const forLogin = loginId() ? ' It is made for everyone.' : '';
-    const body = `<p class="card-note">A category gets its channels from a channel collection. The collection keeps the search, what you added and left out, and the health check; the category keeps its name, its place, its sort and its bar.${forLogin}</p>
-<p class="card-note"><label for="oa-new-coll">Channel collection</label></p>
-<select class="form-control" id="oa-new-coll">${free.map((c) => `<option value="${c.id}">${escHtml(label(c))}</option>`).join('')}<option value="">None: an empty category to arrange by hand</option></select>
-${used.length ? `<p class="card-note">Already on the output: ${used.map((c) => `${escHtml(c.name)} as ${escHtml(c.category)}`).join(', ')}.</p>` : ''}
-<p class="card-note" id="oa-new-empty" hidden>An empty category holds what you move into it with Move to another category. It is where a league's channels or a picture-in-picture channel can go, which a channel collection cannot hold.</p>
-<p class="card-note"><label for="oa-new-n-mode">Category name</label></p>
-${outputCategoryName.field({ id: 'oa-new-n', name: '', follows: free.length > 0, collection: free.length ? free[0].name : '', max: nameMax() })}
+    const body = `<p class="card-note"><label for="oa-new-n">Name</label></p>
+<input class="form-control" id="oa-new-n" maxlength="${nameMax()}" placeholder="Sports">
 <p class="card-note"><label for="oa-new-at">Where in the list</label></p>
-<select class="form-control" id="oa-new-at"><option value="top">At the top</option><option value="bottom" selected>At the bottom</option>${cats}</select>
-<p class="card-note">No channel collection for it yet? Search for the channels you want, then use Make a channel collection there and tick Also put it on the IPTV output. <a href="${escHtml(list.dataset.searchUrl)}">Search Channels ${icon('forward')}</a></p>`;
-    const modal = buildModal({ title: 'New category', body, footer: [
+<select class="form-control" id="oa-new-at"><option value="bottom">At the bottom</option><option value="top">At the top</option>${cats}</select>
+<p class="card-note">A category is a folder in an IPTV player. This one is yours: put in any mix of merged channels, single channels and channel collections. Next, you pick what goes in it.${loginId() ? ' It is made for everyone.' : ''}</p>
+<p class="card-note">To make one channel collection a category by itself, use Put on the IPTV output on the collection's own page.</p>`;
+    const modal = buildModal({ title: 'New category', body, tile: ['category', 'blue'], footer: [
       { label: 'Cancel', class: 'btn' },
-      { label: 'Make it', class: 'btn btn-primary', onClick: (close) => {
+      { label: 'Make it', class: 'btn btn-primary', onClick: (close, btn) => {
+        const name = modal.querySelector('#oa-new-n').value.trim();
         const at = modal.querySelector('#oa-new-at').value;
-        const where = at.startsWith('after:') ? { place: 'after', after: Number(at.slice(6)) } : { place: at };
-        const collId = modal.querySelector('#oa-new-coll').value;
-        const named = naming.read();
-        if (!named.follows && !named.name) { fail({ message: 'Type a name.' }); return false; }
-        if (!collId) {
-          saved('/api/iptv-output/arrange/categories', { name: named.name, ...where },
-            (done) => `${done.name} was made. Open a category and use Move to another category in a channel's menu to fill it.`)
-            .then((ok) => { if (ok) close(); });
-          return false;
-        }
-        postFor('/api/iptv-output/arrange/categories', { collection_id: Number(collId), name: named.follows ? null : named.name, ...where })
-          .then((done) => {
-            showToastAfterLoad(`${done.name} is on the IPTV output. Its channels come from its channel collection.`, { durationMs: 8000 });
-            location.href = done.url;  // nav-ok: the new category's own page
-          }).catch(fail);
+        if (!name) { fail({ message: 'Type a name.' }); return false; }
+        btn.disabled = true;
+        post('/api/iptv-output/arrange/categories', { name, ...(at.startsWith('after:') ? { place: 'after', after: Number(at.slice(6)) } : { place: at }) })
+          .then((done) => followHref(null, `${done.url}?add=1`))
+          .catch((err) => { btn.disabled = false; fail(err); });
         return false;
       } },
     ] });
-    const naming = outputCategoryName.wire(modal, 'oa-new-n');
-    const pick = modal.querySelector('#oa-new-coll');
-    const sync = () => {
-      const c = free.find((x) => String(x.id) === pick.value);
-      modal.querySelector('#oa-new-empty').hidden = !!c;
-      if (c) { naming.free(); naming.setCollection(c.name); } else naming.only('own');
-    };
-    pick.addEventListener('change', sync);
-    sync();
+    const input = modal.querySelector('#oa-new-n');
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      modal.querySelector('.modal-foot .btn-primary').click();
+    });
+    input.focus();
   }
 
   // A category built on a channel collection holds nothing that was put there by hand, so
@@ -360,9 +331,9 @@ ${outputCategoryName.field({ id: 'oa-new-n', name: '', follows: free.length > 0,
       .map((c) => `<option value="${c.dataset.cat}">${escHtml(c.dataset.name)}</option>`).join('');
     const one = held === 1;
     const name = row.dataset.name;
-    const body = `<p>${held
-      ? `${escHtml(name)} has ${held} channel${one ? '' : 's'} in it. Where should ${one ? 'it' : 'they'} go?`
-      : `${escHtml(name)} has nothing in it.`}</p>
+    const putIn = Number(row.dataset.putIn) || 0;
+    const body = `${putIn ? '<p>What you added to it goes with it. Its channel collections stay as they are, and so does every other category. A channel no other category sends leaves the IPTV output.</p>' : ''}
+${held ? `<p>${escHtml(name)} has ${held} channel${one ? '' : 's'} moved in from another category. Where should ${one ? 'it' : 'they'} go?</p>` : putIn ? '' : `<p>${escHtml(name)} has nothing in it.</p>`}
 ${held ? `<select class="form-control" id="oa-del-to" aria-label="Where what is in it goes">${row.dataset.kept === '1' ? `${others}<option value="home">Back to the category each one arrived in, or Uncategorized</option>` : `<option value="home">Back to the category each one arrived in</option>${others}`}</select>` : ''}
 ${loginHeld ? `<p class="card-note">${loginHeld} channel${loginHeld === 1 ? '' : 's'} moved here for a login go${loginHeld === 1 ? 'es' : ''} back to where everyone else has ${loginHeld === 1 ? 'it' : 'them'}.</p>` : ''}
 <p class="card-note">An IPTV player that had this category stops showing it the next time it refreshes its channel list.</p>`;

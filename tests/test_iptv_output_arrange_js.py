@@ -184,19 +184,13 @@ class ArrangeScriptTests(unittest.TestCase):
         self.assertEqual(self.obs['cat_clear'], [self.post(f"/categories/{self.obs['ids']['news']}/name", {'name': None})])
 
     def test_a_new_category(self):
-        """dev/changelog/2262: New category picks a channel collection that is not on the
-        output yet, or None for an empty category to arrange by hand."""
-        self.assertEqual(self.obs['new_collections'], ['Films (3 channels, filled by a search)',
-                                                       'None: an empty category to arrange by hand'])
-        self.assertEqual(self.obs['new_used'], 'Already on the output: Old shows as Oldies.')
-        self.assertEqual(self.obs['new_name_starts'], ['match', 'Films', True, False])
-        self.assertEqual(self.obs['new_name_by_hand'][0], 'own')
-        self.assertEqual(self.obs['new_name_by_hand'][2:], [False, True])
-        self.assertTrue(self.obs['new_empty_note'])
+        """dev/changelog/2466: New category asks for a name and a place, then opens the category
+        with Add channels up."""
+        self.assertEqual(self.obs['new_places'], ['At the bottom', 'At the top'])
+        self.assertFalse(self.obs['new_has_collection'])
         self.assertEqual(self.obs['new_blank'], [])
         self.assertEqual(self.obs['new_posts'], [self.post('/categories', {'name': 'Kids', 'place': 'after', 'after': self.obs['ids']['sports']})])
-        self.assertEqual(self.obs['new_from_collection'],
-                         [self.post('/categories', {'collection_id': 7, 'name': None, 'place': 'bottom'})])
+        self.assertEqual(self.obs['new_opens'], '/iptv-output/arrange/9?add=1')
 
     def test_deleting_an_empty_category_you_made(self):
         self.assertFalse(self.obs['delete_has_select'])

@@ -15,7 +15,10 @@
     A category built on a channel collection (DESIGN-collections.md D5) is this page too:
     `source` names the collection, `bar` is what keeps it to channels that work, and its table
     lists every channel the collection holds, sent or not, each with its On the output switch.
-    The search, the history and the health check are on the collection's own page. #}
+    The search, the history and the health check are on the collection's own page.
+
+    A category of the owner's own (D23 to D25) has `own`: Add channels in its head, each collection
+    in it as a block of the table, and a bar for what those bring. #}
 
 {% macro badge(cls, label, tip) -%}
 <span class="badge {{ cls }} tip-plain" data-tip="{{ label }}.&#10;{{ tip }}">{{ label }}</span>
@@ -28,6 +31,7 @@
 {% set lock = ('Set for Everyone: pick Everyone in Arranging for to change it. The arrows here give ' ~ who ~ ' an order of its own.') if login else '' %}
 {% set tab = 'settings' if request.args.get('tab') == 'settings' else 'channels' %}
 {% set everyone_why = 'The same for every login. Pick Everyone in Arranging for to change it.' %}
+{% set own_why = 'What is in a category is the same for every login. Pick Everyone in Arranging for to change it.' %}
 {% set mark %}{{ m.icon_tile(c.icon, 'violet' if c.dynamic else 'amber' if c.icon == 'nav-sports' else 'blue') }}{% endset %}
 {% set marks %}
   {%- if c.made %}{{ badge('b-neutral', 'Yours' if c.kept else 'Made by you', c.origin_text) }}{% endif %}
@@ -44,6 +48,7 @@
     {% for lg in logins %}<option value="{{ lg.id }}"{{ ' selected' if lg.picked else '' }}>{{ lg.name }}{{ ' (has its own)' if lg.own else '' }}</option>{% endfor %}
   </select></label>
   {% endif %}
+  {% if own %}<button class="btn btn-primary{{ ' disabled' if login else '' }}" id="ct-add" data-act="cat-add"{% if login %} aria-disabled="true" data-why="{{ own_why }}"{% endif %}>{{ icon('add') }} Add channels</button>{% endif %}
   <button class="btn" data-act="cat-rename">Rename</button>
   <span class="menu-wrap"><button class="btn btn-icon" data-menu aria-label="More actions for {{ c.name }}">{{ icon('more') }}</button>
     <div class="menu pop-left">
@@ -63,6 +68,13 @@
     <li>Whether IPTV players get a channel is this category's to say. Turn a row's On the output switch off and players stop getting that channel; it stays in the channel collection, and its health check still tests it.</li>
     <li>The bar keeps the category to channels that work. A channel is judged on its latest check that measured something, whichever health check ran it, and is sent again by itself on the next check it passes. A cell in amber is the part of the bar a channel misses.</li>
     <li>Taking the category off the IPTV output removes it from players and leaves the channel collection as it is.</li>
+  </ul>
+  {% elif own %}
+  <ul>
+    <li>This category is yours. Add channels puts in any mix of merged channels, single channels and channel collections. Nothing is moved: what you add stays in every category it is already in, and players find it in each.</li>
+    <li>Each place has its own On the output switch, name, order and channel number. Also in names the other categories that send a channel now.</li>
+    <li>A channel collection sits in the list as one block, and its arrows move the whole block. It stays live: a channel that joins or leaves the collection joins or leaves here. A channel you added by hand that a collection has too is listed once, where you put it.</li>
+    <li>The bar judges the channels a collection brings. One you added by hand is always sent.</li>
   </ul>
   {% else %}
   <p>The Channels tab lists its channels in the order a player gets them. A channel's switch turns it off for every player while it stays in your TV Guide, Preview plays it here, and its menu renames it or puts it in another category. The arrows move a channel one place, and Players get them by can keep them in order by name, date or health score instead.</p>
@@ -112,9 +124,9 @@
 {#- Channels: the table alone, at the full width (design/standard.md 3.4). A category built on a
     channel collection has eight fact columns and needs about 1,050px of column; at 1280 its
     table ran 71px past its box in the browser suite, so it takes its cards under 1,100px, as a
-    channel's Test history does. One made by hand fits in 900. #}
+    channel's Test history does, and so does one of the owner's own. Any other fits in 900. #}
 <div data-tab-panel="channels"{{ ' hidden' if tab != 'channels' }}>
-  {% if c['items'] %}
+  {% if c['items'] or (own and own.blocks) %}
   <section class="card band-list" data-section="channels" id="ct-card">
     <div class="card-head">
       <h2>{{ m.icon_tile('channel', 'blue') }}Channels <span class="cnt" id="ct-count">{{ c['items'] | length }}</span></h2>
@@ -123,11 +135,11 @@
           <button class="btn btn-sm" data-menu>{{ icon('layout') }} Columns</button>
           <div class="menu" id="ct-colmenu">
             <div class="pop-title">Columns - drag {{ icon('drag') }} to reorder</div>
-            <div class="pop-note">Saved to the server - follows you across browsers. The same for every category{{ ' built on a channel collection' if c.dynamic else '' }}.</div>
+            <div class="pop-note">Saved to the server - follows you across browsers. The same for every category{{ ' built on a channel collection' if c.dynamic else ' you made' if own else '' }}.</div>
           </div>
         </span>
       </div>
-      <p class="card-note" id="ct-note">{% if c.dynamic %}Every channel in its collection, in the order players get them. One that is not sent keeps its place and has no number.{% else %}In the order a player gets them{{ sort_note }}.{% endif %}</p>
+      <p class="card-note" id="ct-note">{% if c.dynamic %}Every channel in its collection, in the order players get them. One that is not sent keeps its place and has no number.{% else %}In the order a player gets them{{ sort_note }}.{% if own and own.blocks %} A collection's channels stay together, and move together.{% endif %}{% endif %}</p>
     </div>
     <div class="toolbar list-bar">
       <input class="search" id="ct-q" type="search" placeholder="Find a channel" aria-label="Find a channel">
@@ -145,7 +157,7 @@
       </div>
     </div>
     <div class="table-scroll">
-      <table class="tbl pcard cards-under-{{ 1100 if c.dynamic else 900 }} gd-table" id="ct-table"><thead id="ct-thead"></thead><tbody id="ct-tbody"></tbody></table>
+      <table class="tbl pcard cards-under-{{ 1100 if c.dynamic or own else 900 }} gd-table" id="ct-table"><thead id="ct-thead"></thead><tbody id="ct-tbody"></tbody></table>
     </div>
     <div id="ct-more"></div>
     <div class="card-foot" id="ct-foot" hidden><span id="ct-shown"></span></div>
@@ -153,8 +165,9 @@
   {% else %}
   <section class="card" data-section="channels">
     <div class="card-head"><h2>{{ m.icon_tile('channel', 'blue') }}Channels</h2></div>
-    <div class="empty-state">{{ m.icon_tile('category', 'blue') }}<strong>Nothing is in it{{ ' for ' ~ who if login else '' }}</strong>
-      <span>{% if c.dynamic %}Its channel collection holds no channel yet. <a href="{{ source.url }}">Open {{ source.name }}</a> to add channels or give it a search.{% else %}Put a channel here from its menu, with Move to another category, on the page of the category it is in now.{% endif %}</span></div>
+    <div class="empty-state">{{ m.icon_tile('category', 'blue') }}<strong>Nothing is in it{{ ' for ' ~ who if login else ' yet' if own else '' }}</strong>
+      <span>{% if c.dynamic %}Its channel collection holds no channel yet. <a href="{{ source.url }}">Open {{ source.name }}</a> to add channels or give it a search.{% elif own %}Add merged channels, single channels and channel collections, in any mix.{% else %}Put a channel here from its menu, with Move to another category, on the page of the category it is in now.{% endif %}</span>
+      {% if own and not login %}<button class="btn btn-primary" data-act="cat-add">{{ icon('add') }} Add channels</button>{% endif %}</div>
   </section>
   {% endif %}
 
@@ -198,10 +211,26 @@
         <div class="srow"><span class="sk">History</span><span class="sv"><a href="{{ source.history_url }}">On the collection's page</a></span></div>
       </div>
       <p class="card-note">Which channels are in it, its search, what was added or left out by hand, its health check and its history are the collection's. This page keeps the place, the sort, Hidden and the bar, how the category is named, and each channel's On the output switch.</p>
+      {% elif own %}
+      <div class="statlist rl-search-lines">
+        <div class="srow"><span class="sk">Added by hand</span><span class="sv">{% if own.hand %}{{ own.hand | length }}{% if own.hand | length <= 6 %}: {{ own.hand | join(', ') }}{% endif %}{% else %}None{% endif %}</span></div>
+        {% if own.moved %}<div class="srow"><span class="sk">Moved in</span><span class="sv">{{ own.moved | length }}{% if own.moved | length <= 6 %}: {{ own.moved | join(', ') }}{% endif %}</span></div>{% endif %}
+        {% for b in own.blocks %}
+        <div class="srow"><span class="sk">Channel collection</span><span class="sv"><a href="{{ b.url }}">{{ b.name }}</a>, {{ b.n }} channel{{ '' if b.n == 1 else 's' }} here, {{ 'filled by a search' if b.by_search else 'added by hand' }}</span></div>
+        {% else %}
+        <div class="srow"><span class="sk">Channel collections</span><span class="sv">None</span></div>
+        {% endfor %}
+      </div>
+      {% if c.kept %}<p class="card-note">{{ c.origin_text }}</p>{% endif %}
       {% else %}
       <p class="card-note">{{ c.origin_text }}</p>
       {% endif %}
     </div>
+    {% if own %}
+    <div class="card-foot">
+      <button class="btn btn-sm{{ ' disabled' if login else '' }}" data-act="cat-add"{% if login %} aria-disabled="true" data-why="{{ own_why }}"{% endif %}>Add channels</button>
+    </div>
+    {% endif %}
     {% if source %}
     <div class="card-foot">
       <a class="card-foot-link" href="{{ source.url }}">Open the channel collection {{ icon('forward') }}</a>
@@ -212,7 +241,7 @@
   {% if bar %}
   <section class="card oc-small" data-section="bar" id="ct-barcard">
     <div class="card-head"><h2>{{ m.icon_tile('health-score', 'amber') }}The bar</h2>
-      <p class="card-note">{% if bar.set %}A channel of the collection is sent to players only while it clears every line.{% else %}No bar: every channel of the collection is sent, working or not.{% endif %}</p></div>
+      <p class="card-note">{% if own %}{% if bar.set %}Players get a channel only while it clears every line.{% else %}No bar: every channel is sent, working or not.{% endif %} It judges the channels a collection brings. One you added by hand is always sent.{% elif bar.set %}A channel of the collection is sent to players only while it clears every line.{% else %}No bar: every channel of the collection is sent, working or not.{% endif %}</p></div>
     <div class="card-body">
       {% if bar.set %}
       <div class="statlist rl-search-lines">
@@ -266,5 +295,6 @@
 <script src="{{ url_for('static', filename='js/sort-menu.js') }}"></script>
 <script src="{{ url_for('static', filename='js/channel-table.js') }}"></script>
 <script src="{{ url_for('static', filename='js/iptv-output-name.js') }}"></script>
-<script src="{{ url_for('static', filename='js/iptv-output-category.js') }}"></script>
+{% if own %}<script src="{{ url_for('static', filename='js/output-add.js') }}"></script>
+{% endif %}<script src="{{ url_for('static', filename='js/iptv-output-category.js') }}"></script>
 {% endblock %}

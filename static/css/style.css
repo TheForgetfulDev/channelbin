@@ -1770,7 +1770,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   color: var(--text-faint); padding: 9px 12px 7px; border-bottom: 1px solid var(--border-soft); white-space: nowrap;
 }
 .tbl td { padding: 8px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
-.tbl tr:last-child td { border-bottom: none; }
+.tbl tr:last-child td { border-bottom: 0; }
 .tbl tbody tr:hover td { background: var(--bg2); }
 .tbl .num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tbl th.num { text-align: right; }
@@ -2130,6 +2130,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-md); }
   .page-head.ph-detail .ph-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-top: 4px; }
   .page-head.ph-detail .ph-chips > * { flex: none; }
   .page-head.ph-detail .page-lede { margin-top: 2px; font-size: var(--fs-sm); white-space: nowrap; overflow-x: auto; text-overflow: ellipsis; scrollbar-width: none; }
+  /* An output category's line is a sentence that says why channels are missing: it wraps. */
+  #ct-head .page-lede { white-space: normal; overflow-x: visible; }
   .notice-banner .banner-parts { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: none; }
   /* A detail page's banner is one short line there: the title, then its facts scrolling beside
      it, so the tabs and the top of the first card clear the tab bar (dev/changelog/2095). */
@@ -4532,6 +4534,8 @@ th.gd-c-part { text-align: center; }
   .oa-catrow > .band-row { grid-template-columns: 36px minmax(0, 1fr) 180px auto; }
   .oa-catrow > .band-row > .row-chips { grid-column: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; }
 }
+/* A category's line wraps rather than losing its counts to "...". */
+.oa-catrow > .band-row .row-sub, .oa-catrow > .band-row .row-sub > span { white-space: normal; }
 .band + .oa-catrow > .band-row { border-top: none; }
 /* Set in by the lead and its gap, so with a cell's own 18px the numbers line up under the name. */
 .oa-hits { padding: 2px 0 14px 52px; }
@@ -4579,6 +4583,36 @@ th.gd-c-part { text-align: center; }
 .gd-table td.ct-sw { width: 1%; }
 /* A channel collection's dates and failure reason: on one line where there is room, on two at 1280. */
 .gd-table td.ct-wrap { white-space: normal; }
+/* A category of the owner's own: each channel collection in it is a shaded row over its channels,
+   which stand in from a violet edge, in the table and in its cards alike (dev/changelog/2466). */
+.gd-table tr.oc-block { background: var(--bg2); }
+.gd-table tr.oc-under { border-left: 3px solid var(--purple); }
+.gd-table tr.oc-under > td.row-main { padding-left: 26px; }
+.gd-table tr.oc-block > td.row-menu { padding-right: 8px; }
+.gd-table tr.oc-block .row-sub { white-space: normal; }
+.oc-block-name { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+/* What a merged channel plays from is a name and an account: room for each on a line. */
+#ct-table:has(.oc-block) td.ct-plays { min-width: 150px; }
+.oc-fold .icon { transition: transform .15s; }
+.oc-fold[aria-expanded="false"] .icon { transform: rotate(-90deg); }
+/* The Add channels dialog: the search and the kinds stay, the list scrolls. */
+.oa-add-q { width: 100%; }
+.oa-add-kinds { margin-top: 10px; }
+.oa-add-list { height: min(34vh, 400px); overflow-y: auto; border: 1px solid var(--border-soft); border-radius: var(--radius-sm); margin-top: 12px; }
+.oa-add-row { display: grid; grid-template-columns: 18px 36px minmax(0, 1fr) 52px; gap: 12px; align-items: center; padding: 9px 14px; border-bottom: 1px solid var(--border-soft); cursor: pointer; }
+.oa-add-row:hover { background: var(--bg2); }
+.oa-add-row.is-in { cursor: default; background: none; color: var(--text-muted); }
+.oa-add-row .row-name, .oa-add-row .row-sub { display: block; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.oa-add-band { padding: 7px 14px; background: var(--bg2); color: var(--text-muted); font-size: var(--fs-sm); font-weight: 600; position: sticky; top: 0; z-index: 1; }
+.oa-add-note { padding: 14px; color: var(--text-muted); }
+/* Room for a few chips and the sentence under them, so the first tick does not move the dialog. */
+.oa-add-chosen { min-height: 116px; margin-top: 12px; }
+/* A phone held sideways: the dialog scrolls as one, what is picked after the list. */
+@media (max-width: 960px) and (max-height: 500px) {
+  .oa-add-list { height: auto; overflow: visible; }
+  .oa-add-band { position: static; }
+  .oa-add-chosen { min-height: 0; }
+}
 .ct-rowacts { display: inline-flex; align-items: center; gap: 5px; }
 .ct-plays .ch-pill { margin-left: 6px; vertical-align: baseline; }
 .ct-plays .ch-pill:first-child { margin-left: 0; }
@@ -4705,8 +4739,6 @@ th.gd-c-part { text-align: center; }
   .of-conn { flex-wrap: wrap; gap: 4px 10px; }
   .of-conn .k { flex-basis: 100%; }
   .of-num, .of-sw { width: auto; }
-  /* A category's line on a phone wraps rather than losing its counts to "...". */
-  .oa-catrow .row-sub, .oa-catrow .row-sub > span { white-space: normal; }
   .oa-for { white-space: nowrap; }
   /* A category's found channels on a phone: the cards take the card's width. */
   .oa-hits { padding: 0 0 10px; }
@@ -5236,7 +5268,7 @@ a.al-t:hover { color: var(--accent-hover); }
   .ptable .pt-sort { display: flex; }
   .ptable .list-bar.pt-sort-only { display: flex; }
   .bulk-bar .bulk-acts { margin-left: 0; }
-  table.pcard td { display: none; padding: 0; border: none; }
+  table.pcard td { display: none; padding: 0; border: 0; }
   table.pcard td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
   table.pcard td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
@@ -5328,7 +5360,7 @@ a.al-t:hover { color: var(--accent-hover); }
     grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
   }
   table.pcard.cards-under-900 tr.band-head + tr { border-top: none; }
-  table.pcard.cards-under-900 td { display: none; padding: 0; border: none; }
+  table.pcard.cards-under-900 td { display: none; padding: 0; border: 0; }
   table.pcard.cards-under-900 td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard.cards-under-900 td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
   table.pcard.cards-under-900 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }
@@ -5357,7 +5389,7 @@ a.al-t:hover { color: var(--accent-hover); }
     grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main menu" "chips menu";
   }
   table.pcard.cards-under-1100 tr.band-head + tr { border-top: none; }
-  table.pcard.cards-under-1100 td { display: none; padding: 0; border: none; }
+  table.pcard.cards-under-1100 td { display: none; padding: 0; border: 0; }
   table.pcard.cards-under-1100 td.pc-lead { display: block; grid-area: lead; align-self: start; width: auto; padding: 0; }
   table.pcard.cards-under-1100 td.pc-main { display: block; grid-area: main; width: auto; max-width: none; padding: 0; }
   table.pcard.cards-under-1100 td.pc-chips { display: flex; grid-area: chips; flex-wrap: wrap; align-items: center; gap: 6px; width: auto; padding: 0; }

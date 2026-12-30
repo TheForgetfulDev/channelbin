@@ -524,10 +524,10 @@ class PageTests(_BarCase):
         self.assertNotIn('check', self.boot(cat_id))
         self.assertIsNotNone(dc.check_job(cat_id))
 
-    def test_a_plain_category_has_neither_card(self):
+    def test_a_category_of_your_own_has_a_bar_and_no_check(self):
         made = output_arrangement.make_category('Mine')
         html = self.page(made['id'])
-        self.assertNotIn('id="ct-barcard"', html)
+        self.assertIn('id="ct-barcard"', html)
         self.assertNotIn('id="ct-check"', html)
 
     def test_the_bar_route_is_everyones_and_validates(self):
@@ -537,7 +537,7 @@ class PageTests(_BarCase):
         self.assertEqual(self.client.post(url, json={'min_score': 5}).status_code, 400)
         self.assertEqual(self.client.post(url, json={'alive': True, 'min_score': '60'}).status_code, 400)
         self.assertEqual(self.client.post(url, json={'alive': True, 'min_height': 500}).status_code, 400)
-        plain = output_arrangement.make_category('Mine')['id']
+        plain = OutputCategory.query.filter_by(origin='arrived').first().id
         self.assertEqual(self.client.post(f'/api/iptv-output/arrange/categories/{plain}/bar',
                                           json={'alive': True}).status_code, 400)
 
