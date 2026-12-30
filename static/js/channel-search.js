@@ -1453,8 +1453,10 @@
   // They survive esc() because they are not HTML, which is what lets a match be
   // marked BEFORE the text is escaped without letting a real < > & reach a tag.
   const MARK_OPEN = '\u0002', MARK_CLOSE = '\u0003';
-  function highlight(text) {
-    const terms = parseQuery(state.q).inc;
+  /* `field` is the Search in field the text is a value of: a mark says "your search looked
+     here", so a field that is not being searched is drawn plain however well it matches. */
+  function highlight(text, field) {
+    const terms = state.fields.includes(field) ? parseQuery(state.q).inc : [];
     if (!terms.length) return esc(String(text ?? ''));
     let out = String(text ?? '');
     for (const t of terms) {
@@ -1514,8 +1516,8 @@
     return [...new Set(names)];
   }
 
-  /* A provider channel's other names. A word when the search found the channel under one of
-     them and not under its own, so the row says why it is here; a quiet mark otherwise. */
+  /* A provider channel's other names, as a mark. When the search found the channel under one
+     of them and not under its own, the row says that in words instead (alsoLine() below). */
   function alsoBadge(row) {
     const st = row.stream;
     if (!st) return null;
@@ -1531,6 +1533,19 @@
              tone: 'cs-mark-quiet', ic: 'also-listed',
              tip: `${all}\n\nOne stream listed under more than one name. Searching any of these names finds this channel.` };
   }
+
+  /* The other name the search matched, as a second line under the name the row shows: the
+     reason the row is here, with the typed text marked in it. '' when the shown name matched.
+     It stands in for the mark (alsoMark()), whose tooltip it carries. */
+  const foundAs = (row) => (row.stream || {}).matched_as || null;
+  const alsoMark = (row) => (foundAs(row) ? null : alsoBadge(row));
+  const alsoLine = (row) => (foundAs(row)
+    ? `<span class="gvia cs-also" data-tip="${tipAttr(alsoBadge(row).tip)}"><span class="gvia-k">Also listed as</span> ${
+      highlight(foundAs(row).name, 'name')}</span>` : '');
+  // A table cell's name and marks, with that line under them when there is one.
+  const nameLines = (row, html) => (foundAs(row)
+    ? `<span class="cs-idline">${html}</span>${alsoLine(row)}` : html);
+  const alsoCls = (row) => (foundAs(row) ? ' has-also' : '');
 
   /* ONE renderer per field, for BOTH surfaces: a table cell wraps it in .acell and
      a card wraps it in a labeled row, and neither re-spells what a field looks
@@ -1551,15 +1566,15 @@
         const filedBy = (c) => (c in fromLineup ? `lineup ${fromLineup[c]}`
           : joinLabels(carrierAccounts(row, (k) => k.category === c)));
         if (cats.length === 1 && (!row.category || cats[0] in fromLineup)) {
-          return { html: highlight(cats[0]),
+          return { html: highlight(cats[0], 'cat'),
                    tip: `${cats[0]}\n${filedBy(cats[0])} ${cats[0] in fromLineup ? 'lists' : 'files'} it here.` };
         }
         if (cats.length > 1) {
           const whose = cats.map((c) => `${c}: ${filedBy(c)}`);
-          return { html: cats.map((c) => `<span class="badge b-neutral">${highlight(c)}</span>`).join(' '),
+          return { html: cats.map((c) => `<span class="badge b-neutral">${highlight(c, 'cat')}</span>`).join(' '),
                    tip: `Listed in ${cats.length} categories.\n${whose.join('\n')}` };
         }
-        return { html: highlight(row.category || '--'), tip: row.category || 'No category' };
+        return { html: highlight(row.category || '--', 'cat'), tip: row.category || 'No category' };
       }
       case 'account': {
         // Opens the account, for the same reason the Groups pill opens its group. The dot
@@ -1592,9 +1607,9 @@
         return { html: `${pills[0]} ${more}` };
       }
       case 'sid':
-        return { html: row.stream_id > 0 ? highlight(String(row.stream_id)) : '--' };
+        return { html: row.stream_id > 0 ? highlight(String(row.stream_id), 'sid') : '--' };
       case 'tvg':
-        return { html: row.epg_channel_id ? highlight(row.epg_channel_id) : '--' };
+        return { html: row.epg_channel_id ? highlight(row.epg_channel_id, 'tvg') : '--' };
       case 'url':
         // The full (masked) URL is in the tooltip; the cell draws the tail,
         // which is the part that differs between two copies of one channel.
@@ -1624,7 +1639,7 @@
       case 'airing': {
         const p = row.airing;
         return { html: p
-          ? `${highlight(p.title)}${p.sub_title ? ` <span class="ai-k">${highlight(p.sub_title)}</span>` : ''}` : '' };
+          ? `${highlight(p.title, 'epg-title')}${p.sub_title ? ` <span class="ai-k">${highlight(p.sub_title, 'epg-sub')}</span>` : ''}` : '' };
       }
       default:
         return { html: '' };
@@ -1756,7 +1771,7 @@
      list - which is what stopped Status drifting between the two while it was a column up
      here and a badge line down there. */
   const channelBadges = (row) => [
-    alsoBadge(row), inGuideBadge(row), guideViaBadge(row),
+    alsoMark(row), inGuideBadge(row), guideViaBadge(row),
     ...statusBadges(row), whyBadge(row), noteBadge(row),
   ].filter(Boolean);
 
@@ -1766,9 +1781,9 @@
       // The logo does not open the channel: it sits beside the tick and took the clicks that
       // missed it. The name does (dev/changelog/2198).
       `<div class="a-logocell"><span class="a-logo">${rowLogo(row)}</span></div>`,
-      `<div class="acell a-namecell">
-         <a href="${CFG.channelUrlBase}${row.id}" class="a-name" data-tip="${tipAttr(row.name)}">${highlight(row.name)}</a>
-         ${badgeMarks(channelBadges(row))}
+      `<div class="acell a-namecell${alsoCls(row)}">${nameLines(row,
+         `<a href="${CFG.channelUrlBase}${row.id}" class="a-name" data-tip="${tipAttr(row.name)}">${highlight(row.name, 'name')}</a>
+         ${badgeMarks(channelBadges(row))}`)}
        </div>`,
     ];
     visibleCols().forEach((c) => cells.push(cellHtml(c, row)));
@@ -1804,7 +1819,8 @@
         aria-label="Select ${esc(row.name)}"></div>
       <div class="cc-logo">${rowLogo(row)}</div>
       <div class="cc-body">
-        <div class="cc-name" data-act="open-channel" data-id="${row.id}">${highlight(row.name)}</div>
+        <div class="cc-name" data-act="open-channel" data-id="${row.id}">${highlight(row.name, 'name')}</div>
+        ${alsoLine(row)}
         ${cardBadges(row)}
         ${rows ? `<div class="cc-rows">${rows}</div>` : ''}
       </div>
@@ -1887,7 +1903,7 @@
         const p = g.airing;
         if (!p) return { html: '' };
         return {
-          html: `${highlight(p.title)}${p.sub_title ? ` <span class="ai-k">${highlight(p.sub_title)}</span>` : ''}`,
+          html: `${highlight(p.title, 'epg-title')}${p.sub_title ? ` <span class="ai-k">${highlight(p.sub_title, 'epg-sub')}</span>` : ''}`,
           tip: g.serving ? `Read from ${g.serving.name}, the channel this merged channel would record from.` : '',
         };
       }
@@ -1913,7 +1929,7 @@
          >${rowLogo(g)}</span></div>`,
       `<div class="acell a-namecell is-groupcell">
          <a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
-            data-tip="${tipAttr(`${g.name}\n\nOpens the merged channel.`)}">${highlight(g.name)}</a>
+            data-tip="${tipAttr(`${g.name}\n\nOpens the merged channel.`)}">${highlight(g.name, 'name')}</a>
          ${badgeMarks(groupBadges(g))}
          ${groupVia(g)}
        </div>`,
@@ -1943,7 +1959,7 @@
         + "same way.\n\nIts own actions are on the merged channel's page.")}">&middot;</div>
       <div class="cc-logo is-grouplogo" data-act="open-group" data-id="${g.id}">${rowLogo(g)}</div>
       <div class="cc-body">
-        <div class="cc-name" data-act="open-group" data-id="${g.id}">${highlight(g.name)}</div>
+        <div class="cc-name" data-act="open-group" data-id="${g.id}">${highlight(g.name, 'name')}</div>
         <div class="cc-badges">${badges}</div>
         <div class="cc-rows">${memberRow}${rows}</div>
       </div>
@@ -1959,7 +1975,7 @@
      and it is not selectable: every action on the selection bar opens or changes an
      account's row. Its name opens its own page. */
   const uncarriedUrl = (c) => `${CFG.providerChannelUrlBase}${c.id}`;
-  const uncarriedBadges = (c) => [alsoBadge(c), ...statusBadges(c), noteBadge(c)].filter(Boolean);
+  const uncarriedBadges = (c) => [alsoMark(c), ...statusBadges(c), noteBadge(c)].filter(Boolean);
   const UNCARRIED_NOSEL = 'Not selectable here. Test, Add to guide, Merge and Hide all act on '
     + 'a stream one of your accounts lists, and none lists this one right now.';
 
@@ -1973,9 +1989,9 @@
     const cells = [
       `<div class="a-nosel" data-tip="${tipAttr(UNCARRIED_NOSEL)}">&middot;</div>`,
       `<div><a class="a-logo" href="${uncarriedUrl(c)}">${rowLogo(c)}</a></div>`,
-      `<div class="acell a-namecell">
-         <a href="${uncarriedUrl(c)}" class="a-name" data-tip="${tipAttr(c.name)}">${highlight(c.name)}</a>
-         ${badgeMarks(uncarriedBadges(c))}
+      `<div class="acell a-namecell${alsoCls(c)}">${nameLines(c,
+         `<a href="${uncarriedUrl(c)}" class="a-name" data-tip="${tipAttr(c.name)}">${highlight(c.name, 'name')}</a>
+         ${badgeMarks(uncarriedBadges(c))}`)}
        </div>`,
     ];
     visibleCols().forEach((col) => {
@@ -1999,7 +2015,8 @@
       <div class="a-nosel" data-tip="${tipAttr(UNCARRIED_NOSEL)}">&middot;</div>
       <a class="cc-logo" href="${uncarriedUrl(c)}">${rowLogo(c)}</a>
       <div class="cc-body">
-        <a class="cc-name" href="${uncarriedUrl(c)}">${highlight(c.name)}</a>
+        <a class="cc-name" href="${uncarriedUrl(c)}">${highlight(c.name, 'name')}</a>
+        ${alsoLine(c)}
         ${marks ? `<div class="cc-badges">${marks}</div>` : ''}
         ${rows ? `<div class="cc-rows">${rows}</div>` : ''}
       </div>
@@ -2182,7 +2199,7 @@
           return {
             html: `<a href="${CFG.groupDetailUrlBase}${g.id}" class="a-name"
                 data-tip="${tipAttr(`${g.name}\nA merged channel of ${counted(g.member_count, 'channel')}.`
-                  + '\n\nOpens the merged channel.')}">${highlight(g.name)}</a>
+                  + '\n\nOpens the merged channel.')}">${highlight(g.name, 'name')}</a>
               ${marks([groupPill(g), groupFormatBadge(g), groupGuideBadge(g)])}
               <span class="gvia" data-tip="${tipAttr(
                 `${ch.name} is the channel this merged channel would record this showing from - the `
@@ -2194,14 +2211,14 @@
         /* The lifecycle badges join the ones already here rather than getting a column of
            their own - the Status column is gone from both grains (dev/changelog/860), and
            this is where this row already says things about its channel. */
-        return { html: `<a href="${CFG.channelUrlBase}${ch.id}" class="a-name"
+        return { html: nameLines(ch, `<a href="${CFG.channelUrlBase}${ch.id}" class="a-name"
             data-tip="${tipAttr(`${ch.name}\n${ch.category || 'no category'}\n\nOpens this channel.`)}"
-            >${highlight(ch.name)}</a> ${marks(
-              [alsoBadge(ch), inGuideBadge(ch), guideViaBadge(ch), ...statusBadges(ch)])}`,
+            >${highlight(ch.name, 'name')}</a> ${marks(
+              [alsoMark(ch), inGuideBadge(ch), guideViaBadge(ch), ...statusBadges(ch)])}`),
                  chcell: true };
       }
       case 'desc':
-        return { html: row.description ? highlight(row.description) : '',
+        return { html: row.description ? highlight(row.description, 'epg-desc') : '',
                  tip: row.description || 'No description' };
       // Everything else is a CHANNEL value and means exactly what it means on the
       // other grain, so it is answered by that grain's own renderer rather than
@@ -2215,7 +2232,7 @@
   function airingCellHtml(col, row) {
     const { html, tip, groupcell, chcell } = airingFieldValue(col.key, row);
     const cls = `acell${col.num ? ' num' : ''}${col.cls ? ` ${col.cls}` : ''}${
-      groupcell ? ' a-namecell is-groupcell' : ''}${chcell ? ' a-chcell' : ''}`;
+      groupcell ? ' a-namecell is-groupcell' : ''}${chcell ? ` a-chcell${alsoCls(row.channel)}` : ''}`;
     return `<div class="${cls}"${tip ? ` data-tip="${tipAttr(tip)}"` : ''}>${html}</div>`;
   }
 
@@ -2252,8 +2269,8 @@
          <a href="${row.group ? `${CFG.groupDetailUrlBase}${row.group.id}` : `${CFG.channelUrlBase}${ch.id}`}"
            class="a-ptitle" data-tip="${tipAttr(row.title + (row.sub_title ? `\n${row.sub_title}` : '')
              + (row.group ? '\n\nOpens the merged channel.' : '\n\nOpens this channel.'))}"
-           >${highlight(row.title)}</a>
-         ${row.sub_title ? `<span class="a-psub">${highlight(row.sub_title)}</span>` : ''}
+           >${highlight(row.title, 'epg-title')}</a>
+         ${row.sub_title ? `<span class="a-psub">${highlight(row.sub_title, 'epg-sub')}</span>` : ''}
          ${badgeMarks([airingWhy(row)].filter(Boolean))}
        </div>`,
     ];
@@ -2278,7 +2295,9 @@
     // rest of the badges describe the member underneath it.
     // The recording state stays a word: it is about the showing, not a fact of the channel's.
     const lead = row.group ? [groupPill(row.group), groupFormatBadge(row.group)] : [];
-    const bits = [recBadge(row), cardMarks([...lead, alsoBadge(ch), inGuideBadge(ch), guideViaBadge(ch),
+    // The card's Channel row says the other name in words, when the card has that row.
+    const also = !row.group && cardFields().has('channel') ? alsoMark(ch) : alsoBadge(ch);
+    const bits = [recBadge(row), cardMarks([...lead, also, inGuideBadge(ch), guideViaBadge(ch),
       ...statusBadges(ch), airingWhy(row), noteBadge(ch)])].filter(Boolean);
     return bits.length ? `<div class="cc-badges">${bits.join('')}</div>` : '';
   }
@@ -2304,8 +2323,8 @@
           : `${ch.name}\nThe channel this showing is on.`)}"
         >${rowLogo(row.group || ch)}</div>
       <div class="cc-body">
-        <div class="cc-name ac-title">${highlight(row.title)}${
-          row.sub_title ? `<span class="ac-sub">${highlight(row.sub_title)}</span>` : ''}</div>
+        <div class="cc-name ac-title">${highlight(row.title, 'epg-title')}${
+          row.sub_title ? `<span class="ac-sub">${highlight(row.sub_title, 'epg-sub')}</span>` : ''}</div>
         ${airingCardBadges(row)}
         ${rows ? `<div class="cc-rows">${rows}</div>` : ''}
       </div>

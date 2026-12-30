@@ -666,6 +666,43 @@ class PhoneMarksTests(_PageJs, unittest.TestCase):
         self.assertEqual(self.obs['pill_words'], ['\U0001f4faSearch Channels', '\U0001f4c5Search Programs (EPG)'])
 
 
+class SearchedMarksTests(_PageJs, unittest.TestCase):
+    """dev/changelog/2470: "Nbc" searched in Channel name marked NBC in every category chip,
+    so a row found under another of its names read as found by its category."""
+
+    SCENARIO = 'searched_marks'
+
+    def test_the_other_name_is_a_line_with_the_typed_text_marked(self):
+        for form in ('desktop', 'phone'):
+            with self.subTest(form=form):
+                self.assertEqual(self.obs[form]['line'], 'Also listed as NBC <Philadelphia>')
+                self.assertEqual(self.obs[form]['line_marks'], ['NBC'])
+                self.assertEqual(self.obs[form]['also_icons'], 0)
+
+    def test_a_category_is_marked_only_while_it_is_searched(self):
+        for form in ('desktop', 'phone'):
+            with self.subTest(form=form):
+                self.assertEqual(self.obs[form]['cats'], 2)
+                self.assertEqual(self.obs[form]['cat_marks'], [])
+        self.assertEqual(self.obs['with_category']['cat_marks'], ['NBC'])
+        self.assertEqual(self.obs['with_category']['line_marks'], ['NBC'])
+        self.assertEqual(self.obs['category_only']['cat_marks'], ['NBC'])
+        self.assertEqual(self.obs['category_only']['line_marks'], [])
+
+    def test_a_showings_channel_says_it_once(self):
+        self.assertEqual(self.obs['air_desktop']['lines'], ['Also listed as NBC <Philadelphia>'])
+        self.assertEqual(self.obs['air_phone']['lines'], ['Also listed as NBC <Philadelphia>'])
+        self.assertEqual(self.obs['air_phone']['badge_icons'], 0)
+
+    def test_a_program_title_is_marked_only_while_it_is_searched(self):
+        self.assertEqual(self.obs['air_desktop']['title_marks'], ['NBC'])
+        self.assertEqual(self.obs['air_phone']['title_marks'], ['NBC'])
+        self.assertEqual(self.obs['air_name_only']['title_marks'], [])
+
+    def test_no_errors(self):
+        self.assertEqual(self.obs['errors'], [])
+
+
 class RestyleTests(_PageJs, unittest.TestCase):
     """Search's restyle (dev/changelog/2003): a desktop row's badges as small marks after the
     name, its lead the channel's logo on its light tile, the filters in a side panel the well's
@@ -693,9 +730,10 @@ class RestyleTests(_PageJs, unittest.TestCase):
         self.assertIn('Other name   (Beta)', self.obs['also_tip'])
 
     def test_a_row_found_under_another_name_leads_with_which(self):
-        """The search matched a name the row does not show, so the mark names it in its
-        words, not only in a tooltip."""
-        self.assertIn('Also listed as Other name', self.obs['matched_as_marks'])
+        """The search matched a name the row does not show, so a line under the shown one
+        says it in words, in place of the mark."""
+        self.assertEqual(self.obs['matched_as_line'], 'Also listed as Other name')
+        self.assertFalse([m for m in self.obs['matched_as_marks'] if m.startswith('Also listed')])
         self.assertIn('Your search matched the name Beta gives this channel',
                       self.obs['matched_as_tip'])
         self.assertEqual(self.obs['restyle_extra_errors'], [])
