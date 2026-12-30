@@ -89,7 +89,7 @@ def _recordings_by_feed(channel_of: dict, cfg, now: datetime) -> dict:
 
 
 def _is_merged(row) -> bool:
-    return row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP)
+    return row.kind in output_feed.MERGED_KINDS
 
 
 def _knows_program(rec) -> bool:
@@ -112,7 +112,7 @@ def _built(cfg, login, whole: bool, now: datetime) -> tuple:
 
     rows = output_feed.catalog(cfg, login=login)
     groups = [r for r in rows if _is_merged(r)]
-    singles = [r for r in rows if r.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC)]
+    singles = [r for r in rows if r.kind in output_feed.SINGLE_KINDS]
     allowed = output_feed.play_accounts(output_feed.feed_config(cfg), login.accounts)
 
     def may(account_id) -> bool:

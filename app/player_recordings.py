@@ -421,8 +421,7 @@ def record_options(cfg, device, feed_id: int, whole: bool, program_id=None, play
         return _offer(login, found, held or (None if found else _held_for_game(game_id, now)), why, whole, play, now)
     if row.kind in (output_feed.KIND_UP_NEXT, output_feed.KIND_PIP):
         raise Refused(NOTHING_TO_RECORD, 409)
-    if row.kind not in (output_feed.KIND_CHANNEL, output_feed.KIND_GROUP, output_feed.KIND_SPORTS,
-                        *output_feed.DYNAMIC_KINDS):
+    if row.kind not in (output_feed.KIND_SPORTS, *output_feed.SINGLE_KINDS, *output_feed.MERGED_KINDS):
         raise ValueError(f'unknown feed row kind {row.kind!r}')
     entry = _entry_for(row, program_id, now)
     if program_id is not None and entry is None:

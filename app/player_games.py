@@ -120,9 +120,9 @@ def _first_of_ours(cfg, login, rows, event, now: datetime):
     fcfg = output_feed.feed_config(cfg)
     groups, streams = {}, {}
     for row in rows:
-        if row.kind in (output_feed.KIND_GROUP, output_feed.KIND_DYNAMIC_GROUP):
+        if row.kind in output_feed.MERGED_KINDS:
             groups.setdefault(row.row.id, row)
-        elif row.kind in (output_feed.KIND_CHANNEL, output_feed.KIND_DYNAMIC):
+        elif row.kind in output_feed.SINGLE_KINDS:
             streams.setdefault(row.row.provider_channel_id, row)
     showings = []
     for s in _showings_now(cfg, event, now, output_feed.sports_window(fcfg)):

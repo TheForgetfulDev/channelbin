@@ -482,6 +482,9 @@ def set_row(feed_id):
     if kind in output_feed.DYNAMIC_KINDS:
         return jsonify({'error': 'Its category\'s channels come from a channel collection. Turn it off on '
                                  'the category\'s page instead'}), 400
+    if kind in output_feed.LISTED_KINDS:
+        return jsonify({'error': 'This place of it is in a category you made, and has its own switch on the '
+                                 'category\'s page'}), 400
     if kind == output_feed.KIND_PIP and output_feed.pip_swapped(feed_id):
         return jsonify({'error': 'A swapped copy follows its channel. Turn it off with Swapped copy, under '
                                  'Picture-in-picture channels'}), 400

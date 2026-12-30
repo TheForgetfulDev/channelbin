@@ -153,7 +153,8 @@ assert [m['k'] for m in _CATEGORY_SORT_MENU] == list(CATEGORY_SORT_WORDS)
 _KIND_LABEL = {output_feed.KIND_CHANNEL: 'Channel', output_feed.KIND_GROUP: 'Merged channel',
                output_feed.KIND_SPORTS: 'Sports channel', output_feed.KIND_UP_NEXT: 'Up next channel',
                output_feed.KIND_PIP: 'Picture in picture', output_feed.KIND_DYNAMIC: 'Channel',
-               output_feed.KIND_DYNAMIC_GROUP: 'Merged channel'}
+               output_feed.KIND_DYNAMIC_GROUP: 'Merged channel', output_feed.KIND_LISTED: 'Channel',
+               output_feed.KIND_LISTED_GROUP: 'Merged channel'}
 _LEAGUE_LABEL = 'Numbered sports channels'
 
 
@@ -256,7 +257,8 @@ def channel_counts(rows: list, facts: dict, failing_below=None) -> dict:
     items = {}
     for row in rows:
         # A search's channels share their category's one item, and each is a row of its own.
-        own_row = not row.item_id or row.kind in output_feed.DYNAMIC_KINDS
+        # So are a collection's in a category of the owner's own.
+        own_row = not row.item_id or row.kind in output_feed.DYNAMIC_KINDS + output_feed.LISTED_KINDS
         items.setdefault(('row', output_feed.lineup_key(row.feed_id)) if own_row else row.item_id, []).append(row)
     statuses = [_status(group, facts[group[0].feed_id])[0] for group in items.values()]
     low_score = sum(1 for st, group in zip(statuses, items.values())
@@ -344,7 +346,10 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
         kind_text = views[0]['sub'] if lead.kind in (output_feed.KIND_SPORTS, output_feed.KIND_UP_NEXT) \
             else KIND_TEXT[lead.kind]
         kind_label = _KIND_LABEL[lead.kind]
-    can = renamable(lead.kind)
+    # A channel collection's block in a category of the owner's own is one item and not one
+    # channel, and it is renamed on its own page (output_listings.name_holder()).
+    can = renamable(lead.kind) and not lead.entry_name
+    real = lead.entry_name or real
     sent = lead.sent_name if can else real
     status, why = _status(rows, views[0])
     home = cats.get(item.home_category_id) if item is not None else None
@@ -358,7 +363,7 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
             and home.source_key is not None and source_key(lead.arrives_in) != home.source_key
             and _origin(home, ctx['provider'], ctx['leagues']) != ORIGIN_NOBODY):
         refiled = lead.arrives_in
-    everyone = (item.name or real) if item is not None and can else real
+    everyone = (item.name or lead.given_name or real) if item is not None and can else real
     own_name = bool(lg is not None and item is not None and can and arr.own_item_name(item))
     own_cat = item.category_id if lg is not None and item is not None and arr.moved_for_login(item) else None
     own_place = bool(item is not None and item.id in moved_here)
@@ -386,7 +391,7 @@ def _item_view(rows: list, item, ctx: dict, moved_here: set) -> dict:
     nums = [r.num for r in offered]
     return {
         'id': lead.item_id, 'feed_id': lead.feed_id, 'name': sent, 'real': real, 'everyone': everyone,
-        'renamed': can and sent != real, 'renamed_all': bool(can and item is not None and item.name),
+        'renamed': can and sent != real, 'renamed_all': bool(can and item is not None and (item.name or lead.given_name)),
         'renamable': can, 'kind': 'league' if numbered else lead.kind, 'kind_label': kind_label,
         'kind_text': kind_text, 'url': views[0].get('url', '') if not lead.kind == output_feed.KIND_PIP else '',
         'num': _span(nums), 'num_sort': nums[0] if nums else None, 'sent': len(nums),
@@ -473,10 +478,11 @@ def _measured(member, ch, ctx: dict, checks_off: bool = False) -> dict:
     }
 
 
-def _member_item(member, ch, row, ctx: dict) -> dict:
+def _member_item(member, ch, row, ctx: dict, name: str) -> dict:
     """One channel of a dynamic category as both pages show it, in the shape _item_view() gives an
     arranged item, so one table draws either. It has no item of its own (`id` 0): it is not
-    renamed or moved, and its On the output switch is its category's own (`member`, D20)."""
+    renamed or moved, and its On the output switch is its category's own (`member`, D20). `name`
+    is the one a player is sent."""
     view = ctx['facts'][row.feed_id] if row is not None else None
     status, why = _member_status(member, row, view)
     # One account view for all its channels: building it per row is a url_for() per row.
@@ -494,17 +500,17 @@ def _member_item(member, ch, row, ctx: dict) -> dict:
                          'date', none_value='', tz=ctx['tz'], h24=False)
     return {
         'id': 0, 'member': member.id, 'feed_id': output_feed.feed_id_for_dynamic(member.id),
-        'name': ch.name, 'real': ch.name, 'everyone': ch.name, 'renamed': False, 'renamed_all': False,
+        'name': name, 'real': name, 'everyone': name, 'renamed': False, 'renamed_all': False,
         'renamable': False, 'kind': output_feed.KIND_DYNAMIC, 'kind_label': 'Channel', 'kind_text': 'Channel',
         'url': ctx['channel_url'](ch.id),
         'num': str(num) if num else '', 'num_sort': num or None, 'sent': 1 if num else 0,
         'status': status, 'why': why, 'plays': plays, **_measured(member, ch, ctx),
         'switch': _member_switch(member, ctx), 'out_off': member.output_off_at is not None,
         'watching': view['watching'] if view is not None else 0,
-        'previews': [{'name': ch.name, 'feed': None, 'channel': ch.id, 'why': ''}],
+        'previews': [{'name': name, 'feed': None, 'channel': ch.id, 'why': ''}],
         'home_id': 0, 'home_name': '', 'refiled': '', 'first': False, 'last': False,
         'own_name': False, 'own_cat': False, 'everyone_cat': '', 'own_place': False, 'differs': False,
-        'tip': '', 'hay': ch.name.lower(),
+        'tip': '', 'hay': (name if name == ch.name else f'{name} {ch.name}').lower(),
         'left_out': member.left_out_at is not None, 'matches': member.state != DYNAMIC_NO_MATCH,
         'since': since, 'since_sort': (member.left_out_at or member.state_since).isoformat(),
         'is_group': False, 'by_hand': False,
@@ -599,7 +605,7 @@ def checked_on_accounts(latest: dict) -> dict:
 
 def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     """Every channel and channel group the category's channel collection holds right now, for
-    the category's page, in the category's own sort (output_feed._dynamic_rows()'s keys): the
+    the category's page, in the category's own sort (dynamic_categories.in_order()): the
     order a player gets the ones it is sent, with one that is not sent at the place it would
     take. So a row's On the output switch, and a bar's verdict, never move it
     (dev/changelog/2265). One the collection left out or no longer finds is not the category's to show:
@@ -607,7 +613,8 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
     latest checks, and a fixed number more when the collection holds a group."""
     from .database import ChannelGroup
     from .channel_collections import _checked_filter, serving_channels, unchecked_in_groups
-    from .dynamic_categories import bar_of, check_time_words
+    from . import provider_lineups
+    from .dynamic_categories import bar_of, check_time_words, in_order
     from .test_lookup import latest_finished_tests_by_channel
     by_feed = {r.feed_id: r for r in rows}
     # A channel member is a provider channel, shown as its lead carrier.
@@ -633,31 +640,20 @@ def _member_items(cat, dyn, rows: list, ctx: dict) -> list:
                dyn_last=latest_finished_tests_by_channel(ids),
                dyn_passed=latest_finished_tests_by_channel(ids, passed_only=True))
     ctx['dyn_checked_on'] = checked_on_accounts(ctx['dyn_last'])
-    items = []
+    names = provider_lineups.named(ch.provider_channel_id for _m, ch in found)
+    held = []
     for member, ch in found:
         feed_id = output_feed.feed_id_for_dynamic(member.id)
-        items.append((member, _member_item(member, ch, by_feed.get(feed_id), ctx)))
+        # The name a lineup gives it is the one a player is sent.
+        held.append((member, ch, _member_item(member, ch, by_feed.get(feed_id), ctx,
+                                              provider_lineups.shown_name(names, ch))))
     for member in group_members:
         group = groups.get(member.group_id)
         if group is None:
             continue    # deleted under this page: its teardown takes the row
         feed_id = output_feed.feed_id_for_dynamic(member.id, group=True)
-        items.append((member, _group_member_item(member, group, serving.get(group.id), by_feed.get(feed_id), ctx)))
-    if dyn.sort == OUTPUT_SORT_ADDED:
-        def key_of(pair):
-            return pair[0].first_matched_at
-    elif dyn.sort == OUTPUT_SORT_SCORE:
-        def key_of(pair):
-            return pair[1]['score']
-    else:
-        def key_of(pair):
-            return (pair[1]['name'] or '').lower()
-    # One with no key (never scored) goes last either way; ties keep name order.
-    items.sort(key=lambda pair: ((pair[1]['name'] or '').lower(), pair[0].id))
-    have = [pair for pair in items if key_of(pair) is not None]
-    none = [pair for pair in items if key_of(pair) is None]
-    have.sort(key=key_of, reverse=dyn.sort_dir < 0)
-    return [item for _member, item in have + none]
+        held.append((member, group, _group_member_item(member, group, serving.get(group.id), by_feed.get(feed_id), ctx)))
+    return [item for _member, _held, item in in_order(held, dyn, lambda one: one[2]['name'])]
 
 
 def _source_view(dyn, check, ctx: dict) -> dict:

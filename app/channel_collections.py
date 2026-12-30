@@ -64,7 +64,7 @@ from .database import (DYNAMIC_CHANGE_HELD, DYNAMIC_CHANGE_JOINED, DYNAMIC_CHANG
                        OD_JOB_STATUS_RUNNING, OD_JOB_STATUS_SCHEDULED, Channel, ChannelCollection,
                        ChannelGroup, ChannelGroupMember, OnDemandTestJob, OutputCategory,
                        OutputCategoryChange, OutputCategoryChangeRow, OutputDynamicCategory,
-                       OutputDynamicMember, ProviderChannel)
+                       OutputDynamicMember, OutputEntry, ProviderChannel)
 from .db_utils import chunked, retry_on_locked
 from .fmt_utils import counted
 from .output_arrangement import Refused
@@ -232,6 +232,13 @@ def _member_of_kind(member_id: int, kind):
     return member
 
 
+def collection_changed(collection_id: int) -> None:
+    """What the collection holds changed: output_listings.collection_changed(), imported when
+    asked, since that module reads this one."""
+    from .output_listings import collection_changed as listed
+    listed(collection_id)
+
+
 def set_left_out(member_id: int, left_out: bool, kind: str = None) -> dict:
     """Leave one channel out of its set, or put it back: the owner's answer, which the
     refresh never writes. Its own commit, then a refresh of the set, which is what writes
@@ -248,6 +255,7 @@ def set_left_out(member_id: int, left_out: bool, kind: str = None) -> dict:
                 # Putting back a channel you added is adding it again: the date is what
                 # _carry_answers() asks which of two answers is the newer.
                 member.added_at = now
+            collection_changed(owner.id)
             db.session.commit()
         else:
             db.session.rollback()
@@ -791,8 +799,8 @@ def refresh(owners=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str = '')
     finally:
         admission.release(ticket)
     changed = sorted(o.id for o, r in done.items() if r.changed)
-    if changed and db.session.query(OutputDynamicCategory.id).filter(
-            OutputDynamicCategory.collection_id.in_(changed)).first() is not None:
+    if changed and any(db.session.query(model.id).filter(model.collection_id.in_(changed)).first() is not None
+                       for model in (OutputDynamicCategory, OutputEntry)):
         # One of them is on the IPTV output: what a player is sent moved.
         from .output_feed import forget_answers
         forget_answers()
@@ -1069,6 +1077,8 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
             _stamp_changed([owner], now)
         dyn.refreshed_at, dyn.refresh_trigger = now, trigger
         dyn.refresh_waiting = dyn.refresh_error = None
+        # The owner's own categories it is in follow, in the same commit (D24).
+        collection_changed(owner.id)
         db.session.commit()
         out.changes = changes
         out.joined = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_JOINED)
@@ -1526,16 +1536,20 @@ def delete_collection(collection_id: int, off_output: bool = False) -> dict:
 
     One that is on the IPTV output is deleted only with `off_output`, the caller's word that
     the person was asked and told which category goes (DESIGN-collections.md 6); without it
-    the refusal names the category. The category is taken off first, in its own commit
+    the refusal names the category. The same goes for the owner's own categories it was put in:
+    it leaves them, and they stay. The category is taken off first, in its own commit
     (dynamic_categories.take_off_output()), after the running check has been asked about, so
     the only half-done state is a collection that is off the output and still there. Then the
     collection's own commit; the check's screenshot files are unlinked once it has landed."""
     from .channel_groups import teardown_test_job
     from .dynamic_categories import category_of, take_off_output
+    from .fmt_utils import join_labels
+    from .output_listings import categories_of_collection, forget_collection as forget_listings
     get_collection(collection_id)
     job = check_job(of_collection(collection_id))
     on = category_of(collection_id)
     category = (on[0].name or '') if on is not None else None
+    inside = [name for _id, name in categories_of_collection(collection_id)]
     running = job is not None and job.status == OD_JOB_STATUS_RUNNING
     db.session.rollback()
     if running:
@@ -1546,6 +1560,9 @@ def delete_collection(collection_id: int, off_output: bool = False) -> dict:
             raise Refused(f'It is on the IPTV output as the category "{category}". Deleting it takes '
                           'that category off the output too.', 409)
         take_off_output(collection_id)
+    elif inside and not off_output:
+        raise Refused(f'It is in {join_labels([chr(34) + n + chr(34) for n in inside])} on the IPTV output. '
+                      'Deleting it takes its channels out of there too.', 409)
 
     @retry_on_locked()
     def _delete_and_commit():
@@ -1561,16 +1578,21 @@ def delete_collection(collection_id: int, off_output: bool = False) -> dict:
                               'delete the channel collection.', 409)
             shots = teardown_test_job(job)
             db.session.delete(job)
+        forget_listings(collection_id)
         held = forget_owner(owner)
         db.session.delete(coll)
         db.session.commit()
         return name, held, shots
 
     name, held, shots = _delete_and_commit()
+    if inside:
+        # The delete sweep has no request behind it to drop the kept channel lists.
+        from .output_feed import forget_answers
+        forget_answers()
     if shots:
         from .recorder import delete_files
         delete_files(shots)
-    return {'id': collection_id, 'name': name, 'channels': held, 'category': category}
+    return {'id': collection_id, 'name': name, 'channels': held, 'category': category, 'inside': inside}
 
 
 def delete_due(now: datetime) -> dict:

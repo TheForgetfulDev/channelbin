@@ -49,7 +49,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from . import db
 from .database import (OUTPUT_BUILTIN_CHANNELBIN, OUTPUT_BUILTIN_UNCATEGORIZED,
                        OUTPUT_CATEGORY_ARRIVED, OUTPUT_CATEGORY_DYNAMIC, OUTPUT_CATEGORY_MADE,
-                       OUTPUT_CATEGORY_SORTS, OUTPUT_ITEM_DYNAMIC, OUTPUT_ITEM_FEED,
+                       OUTPUT_CATEGORY_SORTS, OUTPUT_ITEM_DYNAMIC, OUTPUT_ITEM_ENTRY, OUTPUT_ITEM_FEED,
                        OUTPUT_ITEM_LEAGUE, OUTPUT_ITEM_SORTS, OUTPUT_SORT_ADDED,
                        OUTPUT_SORT_CHANGED, OUTPUT_SORT_MANUAL, OUTPUT_SORT_NAME,
                        OUTPUT_SORT_PROVIDER, OUTPUT_SORT_SCORE, OutputArrangementState,
@@ -87,13 +87,16 @@ def _builtin_of(key: str):
 
 def item_key(row) -> tuple:
     """(item_kind, item_id) of a catalog FeedRow: a league's numbered sports channel is its
-    league's item, a dynamic category's channel its category's (17.3), everything else its own
+    league's item, a dynamic category's channel its category's (17.3), a channel in a category of
+    the owner's own the entry's that brings it (18.2), everything else its own
     feed row's (a picture-in-picture channel's swapped copy its channel's, as in a lineup)."""
     from . import output_feed as of
     if row.kind == of.KIND_SPORTS and not row.row.is_team:
         return OUTPUT_ITEM_LEAGUE, row.row.league.id
     if row.kind in of.DYNAMIC_KINDS:
         return OUTPUT_ITEM_DYNAMIC, row.dynamic_category
+    if row.kind in of.LISTED_KINDS:
+        return OUTPUT_ITEM_ENTRY, row.entry_id
     if row.kind in (of.KIND_CHANNEL, of.KIND_GROUP, of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP):
         return OUTPUT_ITEM_FEED, of.lineup_key(row.feed_id)
     raise ValueError(f'unknown feed row kind {row.kind!r}')
@@ -107,9 +110,11 @@ def category_name(cat) -> str:
 def renamable(kind: str) -> bool:
     """Whether a feed row of this kind can be given an output name: a channel and a group can;
     ChannelBin's own channels keep their generated names (16.7), and a dynamic category's
-    channel has no place of its own to carry one (17.10)."""
+    channel has no place of its own to carry one (17.10). One in a category of the owner's own
+    carries its name on its listing (output_listings.rename()), and a login's own name for it on
+    its item when it was put in by hand."""
     from . import output_feed as of
-    if kind in (of.KIND_CHANNEL, of.KIND_GROUP):
+    if kind in (of.KIND_CHANNEL, of.KIND_GROUP, *of.LISTED_KINDS):
         return True
     if kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
         return False
@@ -189,31 +194,36 @@ def sort_keys(rows, items_by_key: dict) -> dict:
     """{item id: (name, score, provider position)} for every item among catalog()'s `rows`, what
     a category's Name, Health score and In provider's order sorts read (16.10). The name is the
     one everyone is sent; a group's score is its best channel's and its position its earliest
-    channel's. ChannelBin's own channels have neither. One pass over the rows, no query: a group's
-    members came with it."""
+    channel's. ChannelBin's own channels have neither. A collection in a category of the owner's
+    own is one item of many rows: its own name, its best channel's score, its earliest channel's
+    position. One pass over the rows, no query: a group's members came with it."""
     from . import output_feed as of
     out = {}
     for row in rows:
         item = items_by_key.get(item_key(row))
-        if item is None or item.id in out:
+        if item is None or (item.id in out and row.kind not in of.LISTED_KINDS):
             continue
         score = position = None
-        if row.kind == of.KIND_CHANNEL:
+        if row.kind in (of.KIND_CHANNEL, of.KIND_LISTED):
             score, position = row.row.health_score, row.row.provider_position
-            real = row.name
-        elif row.kind == of.KIND_GROUP:
+            real = row.entry_name or row.given_name or row.name
+        elif row.kind in (of.KIND_GROUP, of.KIND_LISTED_GROUP):
             channels = [m.channel for m in row.row.memberships if m.channel is not None]
             scores = [c.health_score for c in channels if c.health_score is not None]
             places = [c.provider_position for c in channels if c.provider_position is not None]
             score = max(scores) if scores else None
             position = min(places) if places else None
-            real = row.name
+            real = row.entry_name or row.given_name or row.name
         elif item.item_kind == OUTPUT_ITEM_LEAGUE:
             real = row.row.league.name
-        elif row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
+        elif row.kind in (of.KIND_SPORTS, of.KIND_UP_NEXT, of.KIND_PIP, *of.DYNAMIC_KINDS):
             real = row.name
         else:
             raise ValueError(f'unknown feed row kind {row.kind!r}')
+        if item.id in out:
+            _name, best, first = out[item.id]
+            score = max((s for s in (best, score) if s is not None), default=None)
+            position = min((p for p in (first, position) if p is not None), default=None)
         out[item.id] = (name_key(item.name or real), score, position)
     return out
 
@@ -223,8 +233,9 @@ def _keys_now(items: dict) -> dict:
     rows before any arrangement, from one catalog build. Only asked when a list it touches is
     sorted by something its rows know."""
     from .config import load_config
-    from .output_feed import unarranged_rows
-    return sort_keys(unarranged_rows(load_config()), {(i.item_kind, i.item_id): i for i in items.values()})
+    from .output_feed import listed_rows, unarranged_rows
+    cfg = load_config()
+    return sort_keys(unarranged_rows(cfg) + listed_rows(cfg), {(i.item_kind, i.item_id): i for i in items.values()})
 
 
 def category_sort() -> tuple:
@@ -495,6 +506,16 @@ def _clean(name):
     return name.strip()
 
 
+def _name_holder(item):
+    """The row that carries the name everyone is sent for an item: the item itself, or for a
+    thing put in a category of the owner's own the channel's listing there. Raises Refused for a
+    collection, which is not one channel."""
+    if item.item_kind == OUTPUT_ITEM_ENTRY:
+        from .output_listings import name_holder
+        return name_holder(item.item_id)
+    return item
+
+
 def _real_name(item) -> str:
     """The name ChannelBin itself uses for a channel's or group's item. Raises Refused for an
     item that cannot be renamed, or whose row is gone."""
@@ -504,6 +525,9 @@ def _real_name(item) -> str:
         raise Refused('A league\'s numbered sports channels keep the names ChannelBin gives them.')
     if item.item_kind == OUTPUT_ITEM_DYNAMIC:
         raise Refused('The channels of a category built on a channel collection keep their own names.')
+    if item.item_kind == OUTPUT_ITEM_ENTRY:
+        from .output_listings import real_name
+        return real_name(_name_holder(item))
     if item.item_kind != OUTPUT_ITEM_FEED:
         raise ValueError(f'unknown output item kind {item.item_kind!r}')
     kind, row_id = of.decode_feed_id(item.item_id)
@@ -578,13 +602,14 @@ def rename_item(item_id: int, name, login_id=None) -> dict:
         if item is None:
             raise Refused('That channel has no place on the IPTV output any more.', 404)
         real = _real_name(item)
+        holder = _name_holder(item)
         if login_id is None:
-            item.name = None if name is None or name == real else name
+            holder.name = None if name is None or name == real else name
             db.session.commit()
-            return {'name': item.name or real, 'real': real, 'renamed': item.name is not None}
+            return {'name': holder.name or real, 'real': real, 'renamed': holder.name is not None}
         _check_login(login_id)
         arr = Arrangement(login_id)
-        everyone = item.name or real
+        everyone = holder.name or real
         _own_item_row(arr, item.id).name = None if name is None or name == everyone else name
         _drop_empty(arr)
         db.session.commit()
@@ -777,7 +802,10 @@ def move_item(item_id: int, category_id: int, place: str, after=None, login_id=N
 
     Into a category built on a channel collection nothing is moved: a channel or a channel
     group is added to that collection by hand and stays where it arrived as well
-    (dynamic_categories.add_item(), dev/changelog/2262), and the answer says so (`added`)."""
+    (dynamic_categories.add_item(), dev/changelog/2262), and the answer says so (`added`).
+
+    A thing in a category of the owner's own moves only to another of theirs, for everyone, and
+    its channels keep their feed ids (output_listings.move_entry())."""
     from .dynamic_categories import add_item
     added = add_item(item_id, category_id, login_id)
     if added is not None:
@@ -800,6 +828,16 @@ def move_item(item_id: int, category_id: int, place: str, after=None, login_id=N
                           'off for players here.')
         if dest.origin == OUTPUT_CATEGORY_DYNAMIC:
             raise Refused(_CHANGED, 409)
+        if dest.id != item.category_id:
+            from .output_listings import move_entry, refuse_twice
+            if item.item_kind == OUTPUT_ITEM_ENTRY:
+                if login_id is not None:
+                    raise Refused('What is in a category you made is the same for every login. Pick '
+                                  'Everyone in Arranging for to move it.')
+                move_entry(item.item_id, dest)
+                item.home_category_id = dest.id
+            elif item.item_kind == OUTPUT_ITEM_FEED:
+                refuse_twice(dest.id, item.item_id)
         if login_id is not None:
             done = _move_item_for_login(item, dest, place, after, login_id)
             db.session.commit()
@@ -832,7 +870,13 @@ def move_item(item_id: int, category_id: int, place: str, after=None, login_id=N
         return {'category': category_name(dest), 'home': item.category_id == item.home_category_id,
                 'manual': manual, 'sorted': sort is not None and not manual}
 
-    return _move_and_commit()
+    try:
+        return _move_and_commit()
+    except Refused:
+        # Refused can come after move_entry() has moved its rows: a later commit on this session
+        # must not save half a move.
+        db.session.rollback()
+        raise
 
 
 def _move_item_for_login(item, dest, place: str, after, login_id: int) -> dict:
@@ -996,7 +1040,9 @@ def put_back(login_id: int, what: str, target_id=None) -> dict:
 def delete_category(category_id: int, to=TO_HOME) -> dict:
     """Delete a category of the owner's. What is in it goes to the end of `to`, a category id,
     or with TO_HOME each item back to the category it arrived in; an item whose home is this
-    one, or is gone, goes to the built-in Uncategorized category. An arrived category can be
+    one, or is gone, goes to the built-in Uncategorized category. What a person put in it is only
+    listed there, so that goes with it and stays everywhere else it is (`listed`, how many
+    channels). An arrived category can be
     deleted once nobody sends its name (nobody_sends()); until then it would come straight
     back. Deleting a category built on a channel collection
     takes the collection off the output and keeps the collection, its channels and its health
@@ -1032,6 +1078,13 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
             target = cats.get(to)
             if target is None or target.id == cat.id or target.origin == OUTPUT_CATEGORY_DYNAMIC:
                 raise Refused(_CHANGED, 409)
+        from .output_listings import forget_category as forget_listings
+        listed = forget_listings(cat.id)
+        put_in = [i for i in placer.items.values() if i.item_kind == OUTPUT_ITEM_ENTRY and i.category_id == cat.id]
+        _forget_items_for_logins(i.id for i in put_in)
+        for item in put_in:
+            del placer.items[(item.item_kind, item.item_id)]
+            db.session.delete(item)
         items = list(placer.items.values())
         held = sorted((i for i in items if i.category_id == cat.id), key=lambda i: (i.position, i.id))
         for item in held:
@@ -1046,7 +1099,7 @@ def delete_category(category_id: int, to=TO_HOME) -> dict:
         logins_moved = _forget_category_for_logins(cat.id)
         db.session.delete(cat)
         db.session.commit()
-        return {'moved': len(held), 'logins_moved': logins_moved}, None
+        return {'moved': len(held), 'logins_moved': logins_moved, 'listed': listed}, None
 
     done, collection_id = _delete_and_commit()
     if collection_id is not None:
@@ -1086,6 +1139,8 @@ def _drop_empty_leftovers(items, now: datetime) -> int:
             continue
         if not nobody_sends(cat):
             continue
+        from .output_listings import forget_category as forget_listings
+        forget_listings(cat.id)     # what left it earlier; one with anything put in it is in `used`
         _rehome(cat.id, items)
         _forget_category_for_logins(cat.id)
         db.session.delete(cat)
@@ -1298,6 +1353,13 @@ def hidden_category_of(feed_id: int, login_id=None) -> str:
     from .database import SportsFeedChannel
     keys = [(OUTPUT_ITEM_FEED, of.lineup_key(feed_id))]
     kind, row_id = of.decode_feed_id(feed_id)
+    if kind in of.LISTED_KINDS:
+        # What is in a category of the owner's own is the same for every login, so its category is
+        # the listing's, whether or not it is still in it.
+        from .database import OutputListing
+        listing = db.session.get(OutputListing, row_id)
+        cat = db.session.get(OutputCategory, listing.category_id) if listing is not None else None
+        return category_name(cat) if cat is not None and cat.hidden else ''
     if kind in of.DYNAMIC_KINDS:
         from .dynamic_categories import category_id_of, output_member
         member = output_member(row_id)
@@ -1359,7 +1421,7 @@ def sender_of_row(row) -> str:
         return SENDER_LEAGUE
     if row.kind == of.KIND_UP_NEXT:
         return SENDER_LEAGUE if row.category != of.UP_NEXT_CATEGORY else SENDER_CHANNELBIN
-    if row.kind in (of.KIND_PIP, of.KIND_DYNAMIC, of.KIND_DYNAMIC_GROUP):
+    if row.kind in (of.KIND_PIP, *of.DYNAMIC_KINDS, *of.LISTED_KINDS):
         return SENDER_CHANNELBIN
     raise ValueError(f'unknown feed row kind {row.kind!r}')
 
@@ -1515,10 +1577,10 @@ def _gone_items(items: dict) -> list:
     the category's id, never a feed id to decode."""
     from sqlalchemy import literal, select, union_all
     from . import output_feed as of
-    from .database import (Channel, ChannelGroup, PipChannel, ProviderChannel, SportsFeedChannel,
+    from .database import (Channel, ChannelGroup, OutputEntry, PipChannel, ProviderChannel, SportsFeedChannel,
                            SportsLeague, SportsUpNextChannel)
     by_table = {ProviderChannel: {}, ChannelGroup: {}, SportsFeedChannel: {}, SportsUpNextChannel: {},
-                PipChannel: {}, SportsLeague: {}, OutputCategory: {}}
+                PipChannel: {}, SportsLeague: {}, OutputCategory: {}, OutputEntry: {}}
     table_of = {of.KIND_CHANNEL: ProviderChannel, of.KIND_GROUP: ChannelGroup, of.KIND_SPORTS: SportsFeedChannel,
                 of.KIND_UP_NEXT: SportsUpNextChannel, of.KIND_PIP: PipChannel}
     for key, item in items.items():
@@ -1527,6 +1589,9 @@ def _gone_items(items: dict) -> list:
             continue
         if key[0] == OUTPUT_ITEM_DYNAMIC:
             by_table[OutputCategory].setdefault(key[1], []).append(item)
+            continue
+        if key[0] == OUTPUT_ITEM_ENTRY:
+            by_table[OutputEntry].setdefault(key[1], []).append(item)
             continue
         if key[0] != OUTPUT_ITEM_FEED:
             raise ValueError(f'unknown output item kind {key[0]!r}')
@@ -1571,7 +1636,8 @@ def reconcile(now: datetime = None) -> int:
         for key, source_name, sender in _arrivals(placer.items):
             placer.item(key, source_name, sender)
         from .channel_collections import sweep_gone
-        written = placer.added + len(gone) + sweep_gone() + _drop_empty_leftovers(
+        from .output_listings import sweep_gone as sweep_listings
+        written = placer.added + len(gone) + sweep_gone() + sweep_listings() + _drop_empty_leftovers(
             list(placer.items.values()), placer.now)
         if written:
             db.session.commit()
@@ -1634,6 +1700,17 @@ def backfill(cfg) -> None:
 
 # ── Deleting ───────────────────────────────────────────────────────────────────────────────
 
+def forget_entry_items(entry_ids) -> None:
+    """Delete the places of things taken out of a category of the owner's own, with every login's
+    own rows for them. Called by app/output_listings.py inside its unit; no commit."""
+    ids = sorted(set(entry_ids))
+    if not ids:
+        return
+    going = OutputItem.query.filter(OutputItem.item_kind == OUTPUT_ITEM_ENTRY, OutputItem.item_id.in_(ids))
+    _forget_items_for_logins(i for (i,) in going.with_entities(OutputItem.id))
+    going.delete(synchronize_session=False)
+
+
 def forget_items(feed_ids=(), league_ids=()) -> None:
     """Delete the items of these feed rows and leagues, and take the feed ids out of every
     login's channel list (output_feed.forget_lineup_ids()). Called inside the unit that deletes
@@ -1641,7 +1718,11 @@ def forget_items(feed_ids=(), league_ids=()) -> None:
     channel: their ids can be handed out again, and an item left behind would give the next row
     with that id this one's place. Mutates without committing; reconcile() deletes any it still
     finds as a second net."""
-    from .output_feed import forget_lineup_ids, league_pick, lineup_key
+    from .output_feed import KIND_CHANNEL, KIND_GROUP, decode_feed_id, forget_lineup_ids, league_pick, lineup_key
+    from .output_listings import forget_targets
+    named = [decode_feed_id(f) for f in feed_ids]
+    # And out of every category of the owner's own that lists them.
+    forget_targets([i for kind, i in named if kind == KIND_CHANNEL], [i for kind, i in named if kind == KIND_GROUP])
     keys = sorted({lineup_key(f) for f in feed_ids})
     leagues = sorted(set(league_ids))
     left = set()
@@ -1820,7 +1901,7 @@ def arrange(rows: list, login_id=None, arrangement: 'Arrangement' = None) -> lis
         row.category_hidden = bool(cats[spot[1]].hidden) if spot[1] in cats else False
         row.category = spot[4]
         row.item_id = spot[3]
-        row.sent_name = spot[5] or row.name
+        row.sent_name = spot[5] or row.given_name or row.name
     if unrecorded:
         answer_not_kept()
         log.warning('IPTV output: %s on the channel list had no place recorded, so a write path '
