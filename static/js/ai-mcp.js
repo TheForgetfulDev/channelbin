@@ -1,10 +1,10 @@
 // The AI MCP page (templates/ai_mcp.html, mockup 70, dev/changelog/1815). The server renders
-// every region; after an action this swaps #ai-chip, #ai-state, #ai-settings and #ai-history for
+// every region; after an action this swaps #ai-chip, #ai-state, #ai-settings, #ai-reads and #ai-history for
 // its new render, so the template stays the one renderer. The one thing only this script holds is a
 // key just generated: it is in the answer to the POST and nowhere else, so it is shown here
 // and written into the connect details until the page is left.
 (() => {
-  const SWAPPED = ['#ai-chip', '#ai-state', '#ai-settings', '#ai-history', '#ai-stats'];
+  const SWAPPED = ['#ai-chip', '#ai-state', '#ai-settings', '#ai-reads', '#ai-history', '#ai-stats'];
   let newKey = null;
 
   const state = () => document.getElementById('ai-state').dataset;
@@ -103,6 +103,27 @@
     showToast(on ? 'AI MCP is on. An AI app with your key can connect now; no restart needed.' : 'AI MCP is off.');
   }
 
+  async function changes(on) {
+    if (on) {
+      const ok = await confirmModal({
+        title: 'Let AI apps make changes',
+        message: 'An AI app with your key can then make, change and delete channel collections.',
+        consequence: 'Most AI apps ask you before each change, but that is up to the AI app. The History lists every change made.',
+        confirmLabel: 'Allow changes',
+      });
+      if (!ok) return;
+    }
+    await jsonFetch('/api/ai-mcp/changes', { method: 'POST', body: JSON.stringify({ on }) });
+    await refresh();
+    showToast(on ? 'AI apps may make changes. One that is already connected may need to reconnect to see them.'
+      : 'AI apps can only read now.');
+  }
+
+  async function change(tool, on) {
+    await jsonFetch('/api/ai-mcp/changes', { method: 'POST', body: JSON.stringify({ tool, on }) });
+    await refresh();
+  }
+
   function pickApp(id) {
     document.querySelectorAll('#ai-connect [data-act="app"]').forEach((t) => {
       const on = t.dataset.app === id;
@@ -134,6 +155,8 @@
       if (act === 'key-generate') await generate();
       else if (act === 'key-delete') await deleteKey();
       else if (act === 'power') await power(el.dataset.to === 'on');
+      else if (act === 'changes') await changes(el.dataset.to === 'on');
+      else if (act === 'change') await change(el.dataset.tool, el.dataset.to === 'on');
       else if (act === 'app') pickApp(el.dataset.app);
       else if (act === 'copy') await copy(el);
     } catch (err) {

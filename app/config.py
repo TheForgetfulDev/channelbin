@@ -572,9 +572,12 @@ _DEFAULTS = {
         'mcp': {
             'enabled': False,
             'api_key_hash': '',           # werkzeug scrypt hash - NEVER the plaintext
-            # What the key may do: 'read' or 'read_write' (app/mcp_tools.py::SCOPES). Carried
-            # from the first key so write tools need no re-issued keys; only read tools exist.
+            # What the key may do: 'read' or 'read_write' (app/mcp_tools.py::SCOPES). The AI MCP
+            # page's "AI apps may make changes" switch, so changes are off until it is on.
             'api_key_scope': 'read',
+            # The changes switched off one by one while it is on: tool names
+            # (app/mcp_tools.py::write_tools()). A tool added later is on.
+            'tools_off': [],
             # True = it answers on the public port too (public.port, app/public_listener.py).
             # Read per request; the route locks an address out there after wrong keys.
             'public': False,

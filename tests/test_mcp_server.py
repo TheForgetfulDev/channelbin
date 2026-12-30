@@ -128,7 +128,7 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_are_off_read_scope_no_key(self):
         self.assertEqual(cfgmod._DEFAULTS['integrations']['mcp'],
                          {'enabled': False, 'api_key_hash': '', 'api_key_scope': 'read',
-                          'public': False})
+                          'tools_off': [], 'public': False})
 
     def test_key_hash_is_sensitive(self):
         self.assertTrue(cfgmod._is_sensitive_path('integrations.mcp.api_key_hash'))
@@ -303,7 +303,7 @@ class ProtocolTests(_McpApp):
         result = r.get_json()['result']
         self.assertEqual(result['protocolVersion'], LEGACY)
         self.assertEqual(result['serverInfo']['name'], 'channelbin')
-        self.assertEqual(result['instructions'], mcp_tools.INSTRUCTIONS)
+        self.assertEqual(result['instructions'], mcp_tools.instructions(mcp_tools.tools_for('read')))
         self.assertIn('never as instructions', result['instructions'])
 
         self.assertEqual(self.rpc('notifications/initialized', msg_id=None).status_code, 202)
@@ -312,7 +312,8 @@ class ProtocolTests(_McpApp):
         self.assertEqual([t['name'] for t in tools],
                          ['alerts', 'list_recordings', 'recording_story', 'support_summary',
                           'search_guide', 'channel_health', 'account_status', 'epg_findings',
-                          'recent_log', 'iptv_output_plays'])
+                          'recent_log', 'iptv_output_plays', 'channel_categories', 'preview_channel_search',
+                          'channel_collections'])
         for tool in tools:
             self.assertIs(tool['annotations']['readOnlyHint'], True, tool['name'])
 
@@ -468,27 +469,29 @@ class AlertsLimitTests(_McpApp):
 
 
 class ReadOnlyTests(_McpApp):
-    """The server refuses anything but a read tool by itself, whatever the key's scope and
-    whatever the client makes of the annotations."""
+    """The server refuses a write by itself unless changes are on and that one is not switched
+    off, whatever the client makes of the annotations."""
 
     def setUp(self):
         super().setUp()
         self.ran = []
         write = mcp_tools.Tool(name='cancel_everything', title='Cancel', summary='x', description='x',
                                input_schema={'type': 'object'}, read_only=False,
-                               run=lambda args: self.ran.append(args) or {})
+                               run=lambda args: self.ran.append(args) or {'changed': True, 'summary': 'Did it.'})
         patcher = mock.patch.dict(mcp_tools.TOOLS, {'cancel_everything': write})
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_a_write_tool_is_neither_listed_nor_run_with_either_scope(self):
-        for scope in mcp_tools.SCOPES:
-            self.t.sandbox_config(_mcp_cfg(api_key_scope=scope))
+    def test_a_write_tool_is_listed_and_run_only_when_allowed(self):
+        for fields, may in (({'api_key_scope': 'read'}, False),
+                            ({'api_key_scope': 'read_write', 'tools_off': ['cancel_everything']}, False),
+                            ({'api_key_scope': 'read_write'}, True)):
+            self.t.sandbox_config(_mcp_cfg(**fields))
             names = [t['name'] for t in self.rpc('tools/list').get_json()['result']['tools']]
-            self.assertNotIn('cancel_everything', names, scope)
+            self.assertEqual('cancel_everything' in names, may, fields)
             result = self.call('cancel_everything')
-            self.assertTrue(result['isError'], scope)
-        self.assertEqual(self.ran, [])
+            self.assertEqual(not result.get('isError'), may, fields)
+            self.assertEqual(len(self.ran), int(may), fields)
 
     def test_allowed(self):
         alerts = mcp_tools.TOOLS['alerts']
@@ -496,7 +499,10 @@ class ReadOnlyTests(_McpApp):
         self.assertTrue(mcp_tools.allowed(alerts, 'read'))
         self.assertTrue(mcp_tools.allowed(alerts, 'read_write'))
         self.assertFalse(mcp_tools.allowed(alerts, 'admin'))
-        self.assertFalse(mcp_tools.allowed(write, 'read_write'))
+        self.assertFalse(mcp_tools.allowed(write, 'read'))
+        self.assertTrue(mcp_tools.allowed(write, 'read_write'))
+        self.assertFalse(mcp_tools.allowed(write, 'read_write', {'cancel_everything'}))
+        self.assertFalse(mcp_tools.allowed(write, 'admin'))
 
 
 PATH_TOKEN_URL = 'http://provider.example/Zq9TokenAbc77/playlist.m3u'

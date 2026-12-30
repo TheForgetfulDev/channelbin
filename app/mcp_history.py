@@ -48,10 +48,12 @@ BUCKETS = {
     dbm.MCP_TOOL_FAILED: PROBLEMS, dbm.MCP_LOAD_FAILED: PROBLEMS,
     dbm.MCP_REFUSED_KEY: PROBLEMS, dbm.MCP_REFUSED_ORIGIN: PROBLEMS,
     dbm.MCP_TURNED_ON: CHANGES, dbm.MCP_TURNED_OFF: CHANGES, dbm.MCP_KEY_GENERATED: CHANGES,
-    dbm.MCP_KEY_REPLACED: CHANGES, dbm.MCP_KEY_DELETED: CHANGES,
+    dbm.MCP_KEY_REPLACED: CHANGES, dbm.MCP_KEY_DELETED: CHANGES, dbm.MCP_CHANGED: CHANGES,
+    dbm.MCP_CHANGES_ON: CHANGES, dbm.MCP_CHANGES_OFF: CHANGES,
+    dbm.MCP_TOOL_ON: CHANGES, dbm.MCP_TOOL_OFF: CHANGES,
 }
 #: What an AI app sent, for the On bar's "last request".
-REQUEST_KINDS = (dbm.MCP_CONNECTED, dbm.MCP_READ, dbm.MCP_TOOL_FAILED, dbm.MCP_REFUSED_KEY,
+REQUEST_KINDS = (dbm.MCP_CONNECTED, dbm.MCP_READ, dbm.MCP_CHANGED, dbm.MCP_TOOL_FAILED, dbm.MCP_REFUSED_KEY,
                  dbm.MCP_REFUSED_ORIGIN, dbm.MCP_LOAD_FAILED)
 #: Counted into one row per run, keyed on the address and `detail`. A refused Origin is keyed on
 #: the address alone, since the sender picks the Origin and could otherwise add a row a request.
@@ -132,6 +134,7 @@ def _times(n: int) -> str:
 def describe(row) -> dict:
     """One History line: its sentence, the line under it, where it came from, and a badge for a
     problem. Every kind is named; an unknown one says so rather than passing for another."""
+    from .mcp_tools import TOOLS
     page_from = f'This page, {row.address}' if row.address else 'This page'
     badge = None
     detail = row.detail
@@ -139,7 +142,13 @@ def describe(row) -> dict:
     if row.kind == dbm.MCP_CONNECTED:
         what = f'{row.client} connected' if row.client else 'An AI app connected'
     elif row.kind == dbm.MCP_READ:
-        what = f'Read {_tool_title(row.tool)}'
+        tool = TOOLS.get(row.tool)
+        # A tool that makes changes, asked in a way that changed nothing (a delete it had yet to confirm).
+        what = (f'Read {_tool_title(row.tool)}' if tool is None or tool.read_only
+                else f'{tool.title}: asked, and nothing was changed')
+    elif row.kind == dbm.MCP_CHANGED:
+        what = _tool_title(row.tool)
+        source = f'{row.client}, {row.address}' if row.client else row.address
     elif row.kind == dbm.MCP_TOOL_FAILED:
         what = f'{_tool_title(row.tool)} did not answer'
         badge = ('Error', 'b-warn')
@@ -173,6 +182,14 @@ def describe(row) -> dict:
         detail = 'The old key stopped working.'
     elif row.kind == dbm.MCP_KEY_DELETED:
         what, source = 'Key deleted', page_from
+    elif row.kind == dbm.MCP_CHANGES_ON:
+        what, source = 'AI apps may make changes', page_from
+    elif row.kind == dbm.MCP_CHANGES_OFF:
+        what, source = 'AI apps may no longer make changes', page_from
+    elif row.kind == dbm.MCP_TOOL_ON:
+        what, source = f'Allowed: {_tool_title(row.tool)}', page_from
+    elif row.kind == dbm.MCP_TOOL_OFF:
+        what, source = f'No longer allowed: {_tool_title(row.tool)}', page_from
     else:
         log.warning('MCP: History line %s has an unknown kind %r', row.id, row.kind)
         what = f'Unknown entry ({row.kind})'
@@ -203,7 +220,7 @@ def summary(now=None) -> dict:
                 .filter(dbm.McpEvent.kind.in_(kinds), dbm.McpEvent.at >= since).scalar())
     made = (db.session.query(db.func.max(dbm.McpEvent.at))
             .filter(dbm.McpEvent.kind.in_((dbm.MCP_KEY_GENERATED, dbm.MCP_KEY_REPLACED))).scalar())
-    return {'requests': _sum((dbm.MCP_CONNECTED, dbm.MCP_READ, dbm.MCP_TOOL_FAILED)),
+    return {'requests': _sum((dbm.MCP_CONNECTED, dbm.MCP_READ, dbm.MCP_CHANGED, dbm.MCP_TOOL_FAILED)),
             'refused': _sum(_COUNTED), 'key_made': made}
 
 

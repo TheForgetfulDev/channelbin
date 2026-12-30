@@ -92,7 +92,7 @@
         </span>
       </div>
       <p class="card-note" id="cl-note">{{ counts.held }} in it
-        {%- if counts.left_out %}, {{ counts.left_out }} left out by you{% endif %}
+        {%- if counts.left_out %}, {{ counts.left_out }} left out by hand{% endif %}
         {%- if counts.no_match %}, {{ counts.no_match }} its search no longer finds{% endif %}.
         {%- if counts.check_off %} {{ counts.check_off }} {{ 'has' if counts.check_off == 1 else 'have' }} the Health check switch off.{% endif %}</p>
     </div>

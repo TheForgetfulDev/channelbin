@@ -33,7 +33,7 @@ from .. import database as dbm
 from .. import mcp_history
 from ..auth import FailureTracker, api_key_ok, lockout_key, lockout_words
 from ..config import load_config
-from ..mcp_tools import SCOPES
+from ..mcp_tools import SCOPES, tools_off
 from ..public_listener import is_public
 
 log = logging.getLogger(__name__)
@@ -118,6 +118,8 @@ def _gate():
                   'request is refused until it is one of them', scope, ', '.join(SCOPES))
         return error_response(403, 'The API key\'s scope is not set correctly in ChannelBin.')
     g.mcp_key_scope = scope
+    g.mcp_tools_off = tools_off(cfg)
+    g.mcp_wrote = False    # app/mcp_handler.py sets it when a tool changes something
     return None
 
 
@@ -175,7 +177,7 @@ def endpoint():
                                    'The details are in its log.')
     if first_load:
         mcp_history.record(dbm.MCP_LOADED, address=request.remote_addr)
-    resp = mcp_handler.respond(g.mcp_key_scope)
+    resp = mcp_handler.respond(g.mcp_key_scope, g.mcp_tools_off)
     _note_connect(resp)
     return resp
 

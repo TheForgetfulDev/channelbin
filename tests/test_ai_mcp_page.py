@@ -385,7 +385,8 @@ class SettingsFieldRouteTests(unittest.TestCase):
         from app.config import load_config
         for path, value in (('integrations.mcp.enabled', True),
                             ('integrations.mcp.api_key_hash', 'x'),
-                            ('integrations.mcp.api_key_scope', 'read_write')):
+                            ('integrations.mcp.api_key_scope', 'read_write'),
+                            ('integrations.mcp.tools_off', [])):
             res = self.client.post('/api/settings/field', json={'path': path, 'value': value})
             self.assertEqual(res.status_code, 400, path)
             self.assertIn('AI MCP page', res.get_json()['error'])

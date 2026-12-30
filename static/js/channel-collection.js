@@ -186,7 +186,7 @@
         : '<td class="pt-sel pc-lead"></td>';
       case 'name': {
         const flags = [];
-        if (r.by_hand) flags.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
+        if (r.by_hand) flags.push(badge('b-neutral', 'Added by hand', 'It stays whatever the search finds.'));
         const subs = r.is_group ? ['Merged channel, checked through the channel it would play from'] : [];
         return `<td class="gd-c-name row-main pc-main"><div class="gd-namecell row-name"><a class="gd-name-link" href="${escHtml(r.url)}">${escHtml(r.name)}</a>${flags.length ? `<span class="gd-flags pc-desk">${flags.join('')}</span>` : ''}</div>`
           + `${subs.map((s) => `<div class="gd-sub pc-desk">${escHtml(s)}</div>`).join('')}${phoneLine(r)}</td>`;
@@ -197,7 +197,7 @@
         const chips = isTesting(r) ? [TESTING] : [];
         if (r.status !== 'in') chips.push(statusBadge(r));
         if (r.status === 'in' && !r.check_on) chips.push(badge('b-neutral', 'Health check off', 'This channel collection\'s check skips it. Its menu turns it back on.'));
-        if (r.by_hand) chips.push(badge('b-neutral', 'Added by hand', 'You added it, so it stays whatever the search finds.'));
+        if (r.by_hand) chips.push(badge('b-neutral', 'Added by hand', 'It stays whatever the search finds.'));
         if (r.shot) chips.push(shotHtml(r) + shotAge(r));
         return `<td class="pc-chips pc-only">${chips.join('')}</td>`;
       }
@@ -373,7 +373,7 @@
   async function clearSearch() {
     const yes = await confirmModal({
       title: 'Stop filling it by a search',
-      message: `${coll().name} keeps the channels you added by hand, and nothing joins it by itself any more.`,
+      message: `${coll().name} keeps the channels added by hand, and nothing joins it by itself any more.`,
       consequence: 'Every channel only its search brought in leaves it. Each keeps its row under "No longer matches", so a search you save later brings it back.',
       confirmLabel: 'Stop filling it', danger: true,
     });

@@ -117,12 +117,13 @@ def _forget_kept_answers(response):
     place first (output_arrangement.reconcile(), DESIGN-output-feed.md 16.4). Every write rather
     than a list of routes, so a new route cannot be missed.
 
-    The MCP server is the one POST that writes nothing (app/routes/ai_mcp.py, read tools only):
-    every tool call an AI app made used to run the reconcile and throw away the IPTV output's
-    kept answers (dev/docs/BUGS.md 2026-11-29 @ 01:21 PM)."""
+    An MCP call is a POST whatever it does, and most of them only read: one counts as a write
+    only when a tool that changes something ran (`g.mcp_wrote`, app/mcp_handler.py). Every read
+    an AI app made used to run the reconcile and throw away the IPTV output's kept answers
+    (dev/docs/BUGS.md 2026-11-29 @ 01:21 PM)."""
     from .ai_mcp import mcp_bp
     from .player_api import WRITES_ANSWERS, player_api_bp
-    if request.blueprint == mcp_bp.name:
+    if request.blueprint == mcp_bp.name and not g.get('mcp_wrote'):
         return response
     # A TV's readings, its "stopped" and its pairing polls arrive every few seconds and change
     # nothing a channel list is built from (dev/changelog/2292).

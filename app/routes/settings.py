@@ -433,7 +433,7 @@ def api_settings_proxy_check():
 # switch goes on, turn the switch off with the last key and write the page's History
 # (dev/changelog/1815). A save here would skip all three.
 MCP_PAGE_LEAVES = ('integrations.mcp.enabled', 'integrations.mcp.api_key_hash',
-                   'integrations.mcp.api_key_scope')
+                   'integrations.mcp.api_key_scope', 'integrations.mcp.tools_off')
 
 
 def _number_setting(path, value):

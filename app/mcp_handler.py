@@ -19,21 +19,21 @@ import asyncio
 import json
 import logging
 
-from flask import Response, request
+from flask import Response, g, request
 
 import mcp.types as types
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
 from . import mcp_history, mcp_tools
-from .database import MCP_READ, MCP_TOOL_FAILED
+from .database import MCP_CHANGED, MCP_READ, MCP_TOOL_FAILED
 from .routes.ai_mcp import error_response
 from .version import __version__
 
 log = logging.getLogger(__name__)
 
-#: The longest one exchange may take before the thread is handed back. Every tool is a read
-#: of the database; this is the backstop against anything in the SDK waiting on a stream that
+#: The longest one exchange may take before the thread is handed back. Every tool is work on the
+#: database alone; this is the backstop against anything in the SDK waiting on a stream that
 #: never comes, which would otherwise hold a Werkzeug thread for good.
 EXCHANGE_TIMEOUT_SECONDS = 60
 
@@ -52,8 +52,10 @@ def _error_result(message: str) -> types.CallToolResult:
                                 is_error=True)
 
 
-def build_server(key_scope: str) -> Server:
-    """A fresh Server for one request, listing and calling only what `key_scope` allows."""
+def build_server(key_scope: str, tools_off=()) -> Server:
+    """A fresh Server for one request, listing and calling only what `key_scope` allows and the
+    user has not switched off (`tools_off`)."""
+    tools = mcp_tools.tools_for(key_scope, tools_off)
 
     async def list_tools(_ctx, _params):
         return types.ListToolsResult(tools=[
@@ -65,17 +67,17 @@ def build_server(key_scope: str) -> Server:
                 annotations=types.ToolAnnotations(
                     title=tool.title,
                     read_only_hint=tool.read_only,
-                    destructive_hint=False if tool.read_only else None,
+                    destructive_hint=tool.destructive,
                     idempotent_hint=True if tool.read_only else None,
                     open_world_hint=False),
             )
-            for tool in mcp_tools.tools_for(key_scope)])
+            for tool in tools])
 
     async def call_tool(_ctx, params):
         tool = mcp_tools.TOOLS.get(params.name)
         # One answer for "no such tool" and "not allowed": the key never learns what it
         # cannot call.
-        if tool is None or not mcp_tools.allowed(tool, key_scope):
+        if tool is None or not mcp_tools.allowed(tool, key_scope, tools_off):
             log.warning('MCP: refused a call to %r with a %s key', params.name, key_scope)
             told = f'No tool named {params.name!r} is available.'
             mcp_history.record(MCP_TOOL_FAILED, address=request.remote_addr,
@@ -83,15 +85,33 @@ def build_server(key_scope: str) -> Server:
             return _error_result(told)
         arguments = dict(params.arguments or {})
         asked = mcp_history.describe_arguments(arguments, mcp_tools.scrubber())
+        if not tool.read_only:
+            # Set before it runs, so a tool that fails or refuses after a commit still counts as a
+            # write. A refusal that wrote nothing costs one spare reconcile
+            # (app/routes/output_feed.py::_forget_kept_answers).
+            g.mcp_wrote = True
         try:
-            result = _text_result(tool.run(arguments))
+            payload = tool.run(arguments)
+            result = _text_result(payload)
         except (mcp_tools.ToolArgumentError, mcp_tools.ToolUnavailable) as exc:
             told = str(exc)
         except Exception as exc:  # noqa: BLE001 - one tool's defect must reach the log and the client, not the transport
             log.exception('MCP: the %s tool failed', tool.name)
             told = (f'ChannelBin could not answer: {type(exc).__name__}: '
                     f'{mcp_tools.scrubber()(str(exc))}. The details are in its log.')
+            if not tool.read_only:
+                told += ' It may have made the change before it failed, so look before trying again.'
         else:
+            if not tool.read_only and payload['changed']:
+                # The protocol names the AI app only when it connects; its User-Agent is what
+                # comes with every request.
+                log.info('MCP: %s', payload['summary'])
+                mcp_history.record(MCP_CHANGED, address=request.remote_addr, tool=tool.name,
+                                   client=request.headers.get('User-Agent', ''),
+                                   detail=mcp_tools.scrubber()(payload['summary']))
+                return result
+            if not tool.read_only:
+                g.mcp_wrote = False
             mcp_history.record(MCP_READ, address=request.remote_addr, tool=tool.name, detail=asked)
             return result
         mcp_history.record(MCP_TOOL_FAILED, address=request.remote_addr, tool=tool.name,
@@ -99,7 +119,7 @@ def build_server(key_scope: str) -> Server:
         return _error_result(told)
 
     return Server('channelbin', version=__version__, title='ChannelBin',
-                  instructions=mcp_tools.INSTRUCTIONS,
+                  instructions=mcp_tools.instructions(tools),
                   on_list_tools=list_tools, on_call_tool=call_tool)
 
 
@@ -139,16 +159,18 @@ async def _exchange(server: Server, scope: dict, body: bytes) -> list:
     return sent
 
 
-def respond(key_scope: str) -> Response:
+def respond(key_scope: str, tools_off=()) -> Response:
     """Answer the current request (a POST that passed the route's checks)."""
     body = request.get_data()
     try:
-        sent = asyncio.run(asyncio.wait_for(_exchange(build_server(key_scope), _asgi_scope(), body),
+        sent = asyncio.run(asyncio.wait_for(_exchange(build_server(key_scope, tools_off), _asgi_scope(), body),
                                             EXCHANGE_TIMEOUT_SECONDS))
     except TimeoutError:
         log.warning('MCP: an exchange took longer than %s s and was dropped', EXCHANGE_TIMEOUT_SECONDS)
+        maybe = (' It may have made the change all the same, so look before trying again.'
+                 if g.get('mcp_wrote') else '')
         return error_response(504, f'ChannelBin did not finish answering within '
-                                   f'{EXCHANGE_TIMEOUT_SECONDS} seconds.')
+                                   f'{EXCHANGE_TIMEOUT_SECONDS} seconds.{maybe}')
     start = next((m for m in sent if m['type'] == 'http.response.start'), None)
     if start is None:
         log.error('MCP: the SDK finished an exchange without starting an answer')
