@@ -5570,7 +5570,25 @@ class OutputListing(db.Model):
     # one), and when it was turned off for players (NULL while it is on). sync() never writes them.
     name                = db.Column(db.String(100))
     off_at              = db.Column(db.DateTime)
+    # Whether the category's bar holds it back, for one a collection brings (D25): DYNAMIC_UNDER_BAR
+    # or DYNAMIC_WAITING, NULL while it does not, with why and since when. Worked out by sync(). Its
+    # own meaning: never the switch above, and never whether the category lists it.
+    held_state          = db.Column(db.String(16))
+    held_reason         = db.Column(db.String(255))
+    held_since          = db.Column(db.DateTime)
     created_at          = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+
+class OutputCategoryBar(db.Model):
+    """The bar of a category of the owner's own (DESIGN-collections.md D25): what a channel one of its
+    collections brings must clear to be sent. No row is no bar. A category built on a collection
+    keeps its bar on its own settings row (OutputDynamicCategory), read by the same
+    dynamic_categories.bar_of(). Written only by app/output_listings.py."""
+    __tablename__ = 'output_category_bars'
+    category_id    = db.Column(db.Integer, db.ForeignKey('output_categories.id'), primary_key=True)
+    bar_alive      = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    bar_min_score  = db.Column(db.Integer)
+    bar_min_height = db.Column(db.Integer)
 
 
 class OutputCategoryChange(db.Model):

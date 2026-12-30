@@ -241,8 +241,17 @@ class ChannelsCardTests(_Case):
         h = self.page(self.made)
         self.assertNotIn('id="ct-card"', h)
         self.assertIn('<div class="empty-state">', h)
-        self.assertIn('<strong>Nothing is in it</strong>', h)
-        self.assertIn('Put a channel here from its menu', h)
+        self.assertIn('<strong>Nothing is in it yet</strong>', h)
+        self.assertIn('Add merged channels, single channels and channel collections, in any mix.', h)
+        self.assertIn('data-act="cat-add"', h, 'the way to fill it is on the page')
+
+    def test_a_phone_cards_cells_have_no_border_width_for_a_dash_to_draw(self):
+        """`border: none` leaves the default medium width, which an unsent row's dashed style then
+        drew as a thick line under every part of its card (dev/docs/BUGS.md 2026-12-29 11:37 PM)."""
+        css = _read('static/css/style.css')
+        for table in ('table.pcard', 'table.pcard.cards-under-900', 'table.pcard.cards-under-1100'):
+            self.assertIn(f'{table} td {{ display: none; padding: 0; border: 0; }}', css, table)
+        self.assertIn('.tbl tr:last-child td { border-bottom: 0; }', css, 'and the last row of a table')
 
     def test_the_old_phone_arrangement_left_the_stylesheet(self):
         """Its rules went with it (design/standard.md 4.13's note, CssDeadClassTests); the group
@@ -295,7 +304,8 @@ class OnACollectionTests(_Case):
         h = self.page(self.made)
         source = self.section(h, '<section class="card oc-small" data-section="source" id="ct-source">')
         self.assertNotIn('channel-collections', source)
-        self.assertNotIn('id="ct-barcard"', h)
+        bar = self.section(h, '<section class="card oc-small" data-section="bar" id="ct-barcard">')
+        self.assertIn('It judges the channels a collection brings. One you added by hand is always sent.', bar)
 
     def test_the_long_explanations_are_in_about(self):
         """design/standard.md 6.1: one line under a heading; what is always true is in About."""

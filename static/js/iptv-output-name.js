@@ -1,7 +1,7 @@
 /* How a category built on a channel collection is named (DESIGN-collections.md D12,
    dev/changelog/2262): the same as its collection, following a rename of it, or a name of its
    own. One field, not two choices: how it is named and the name itself on one line, the name
-   greyed while it follows. New category draws the field from here, and both pages' Rename dialog is ask(). */
+   greyed while it follows. Both pages' Rename dialog is ask(). */
 (function () {
   'use strict';
 
@@ -18,8 +18,7 @@
     </div>`;
   }
 
-  // Wire one drawn field inside `root`: choosing a way greys or frees the name. `setCollection`
-  // on the returned object changes which collection's name the greyed box shows.
+  // Wire one drawn field inside `root`: choosing a way greys or frees the name.
   function wire(root, id) {
     const wrap = root.querySelector(`[data-name-how="${id}"]`);
     const mode = root.querySelector(`#${id}-mode`);
@@ -33,11 +32,8 @@
     };
     mode.addEventListener('change', sync);
     return {
-      setCollection(text) { wrap.dataset.collection = text || ''; if (mode.value === 'match') name.value = text || ''; },
       // { follows: true } or { follows: false, name }.
       read() { return mode.value === 'match' ? { follows: true } : { follows: false, name: name.value.trim() }; },
-      only(way) { mode.value = way; mode.disabled = true; sync(); },
-      free() { mode.disabled = false; },
     };
   }
 
@@ -62,5 +58,5 @@ ${field({ id: o.id, name: o.follows ? '' : o.current, follows: o.follows, collec
     const naming = wire(modal, o.id);
   }
 
-  window.outputCategoryName = { field, wire, ask };
+  window.outputCategoryName = { ask };
 }());

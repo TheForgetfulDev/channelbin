@@ -1785,6 +1785,11 @@ class FeedRow:
     entry_id: int = 0
     entry_name: str = ''
     given_name: str = ''
+    # For LISTED_KINDS: the state and the reason the category's bar holds it back with, '' while
+    # it does not (output_listings.held_state). Its own meaning, never `left_out`, which a login's
+    # own accounts overwrite.
+    held_state: str = ''
+    held_back: str = ''
     # For a plain channel (SINGLE_KINDS): the accounts that carry its stream
     # (carrier_accounts()), which is what an account list is asked about. Empty for every
     # other kind.
@@ -1796,7 +1801,7 @@ class FeedRow:
 
     @property
     def offered(self) -> bool:
-        return self.on_output and not self.left_out and not self.category_hidden
+        return self.on_output and not self.left_out and not self.category_hidden and not self.held_state
 
 
 #: Why a channel whose switch is on is still not offered (FeedRow.left_out).
@@ -2244,7 +2249,8 @@ def listed_rows(cfg=None, accounts: Optional[frozenset] = None, plays: bool = Fa
                        KIND_LISTED_GROUP if is_group else KIND_LISTED, names[one.category_id],
                        dynamic_category=one.category_id, entry_id=one.entry_id,
                        entry_name=brought.get(one.entry_id) or '', given_name=one.name or '',
-                       on_output=one.off_at is None)
+                       on_output=one.off_at is None, held_state=one.held_state or '',
+                       held_back=one.held_reason or '')
         found.append(((one.category_id, one.entry_id, name_key(one.name or row.name), one.id), row))
     found.sort(key=lambda pair: pair[0])
     return [row for _key, row in found]

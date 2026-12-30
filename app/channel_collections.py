@@ -232,11 +232,11 @@ def _member_of_kind(member_id: int, kind):
     return member
 
 
-def collection_changed(collection_id: int) -> None:
+def collection_changed(collection_id: int) -> int:
     """What the collection holds changed: output_listings.collection_changed(), imported when
-    asked, since that module reads this one."""
+    asked, since that module reads this one. How many of the owner's own listings it wrote."""
     from .output_listings import collection_changed as listed
-    listed(collection_id)
+    return listed(collection_id)
 
 
 def set_left_out(member_id: int, left_out: bool, kind: str = None) -> dict:
@@ -700,6 +700,9 @@ class Refreshed:
     unheld: int = 0
     error: str = ''
     changes: list = field(default_factory=list, repr=False)
+    #: How many of its channels' places in categories of the owner's own moved with it: one can
+    #: cross that category's bar while nothing joined or left the collection.
+    listed: int = 0
 
     @property
     def changed(self) -> bool:
@@ -798,7 +801,7 @@ def refresh(owners=None, trigger: str = DYNAMIC_TRIGGER_HOURLY, label: str = '')
                 done[owner] = result
     finally:
         admission.release(ticket)
-    changed = sorted(o.id for o, r in done.items() if r.changed)
+    changed = sorted(o.id for o, r in done.items() if r.changed or r.listed)
     if changed and any(db.session.query(model.id).filter(model.collection_id.in_(changed)).first() is not None
                        for model in (OutputDynamicCategory, OutputEntry)):
         # One of them is on the IPTV output: what a player is sent moved.
@@ -957,6 +960,8 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
             out.error = f'Its saved search cannot be run: {exc}'[:255]
             dyn.refresh_error = out.error
             dyn.refreshed_at, dyn.refresh_trigger, dyn.refresh_waiting = now, trigger, None
+            # What it holds is still judged by the bars of the owner's own categories it is in.
+            out.listed = collection_changed(owner.id)
             db.session.commit()
             return out
         # (owner, provider_channel_id) and (owner, group_id) are each UNIQUE.
@@ -1078,7 +1083,7 @@ def _refresh_one(owner: Owner, trigger: str, label: str, ctx, bounds: dict):
         dyn.refreshed_at, dyn.refresh_trigger = now, trigger
         dyn.refresh_waiting = dyn.refresh_error = None
         # The owner's own categories it is in follow, in the same commit (D24).
-        collection_changed(owner.id)
+        out.listed = collection_changed(owner.id)
         db.session.commit()
         out.changes = changes
         out.joined = sum(1 for c in changes if c[0] == DYNAMIC_CHANGE_JOINED)

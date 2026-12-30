@@ -491,6 +491,30 @@ def _dynamic_category_url():
     return f"/iptv-output/arrange/{OutputCategory.query.filter_by(origin=OUTPUT_CATEGORY_DYNAMIC).one().id}"
 
 
+def _seed_own_category(n):
+    """_seed_dynamic with a category of the owner's own (dev/changelog/2466): that collection, `n`
+    channels put in by hand that are in another category too, and a bar over it."""
+    from app import output_arrangement, output_listings
+    from app.database import ChannelCollection, OutputCategory
+    _seed_dynamic(n)
+    own = output_arrangement.make_category('Mine')['id']
+    account = seed.make_account('By hand')
+    ids = [ch.id for ch in seed.make_channels(account, [f'Hand {i:04d}' for i in range(n)], category_name='Scaling Hand')]
+    db.session.commit()
+    other = output_arrangement.make_category('Mine too')['id']
+    films = ChannelCollection.query.filter_by(name='Films by search').one().id
+    output_listings.add(own, ids, [], [films])
+    output_listings.add(other, ids, [], [])
+    output_listings.set_bar(own, True, None, None)
+    assert OutputCategory.query.filter_by(id=own).count() == 1
+    db.session.remove()
+
+
+def _own_category_url():
+    from app.database import OutputCategory
+    return f"/iptv-output/arrange/{OutputCategory.query.filter_by(name='Mine').one().id}"
+
+
 def _seed_collections(n):
     """n channel collections, half filled by a search and on the IPTV output as a category
     (dev/changelog/2262) and half by hand, each holding two channels (the Channel collections
@@ -2252,6 +2276,17 @@ class PageScalingTests(unittest.TestCase):
         self._assert_row_independent(_seed_dynamic, _dynamic_category_url, configure=_enable_output_feed_wide)
         self._assert_row_independent(_seed_dynamic, lambda: f'{_dynamic_category_url()}?tab=settings',
                                      configure=_enable_output_feed_wide)
+
+    def test_iptv_output_pages_with_a_category_of_your_own(self):
+        """The same two pages and what Add channels asks, over a category of the owner's own: where
+        else each channel is comes from the catalog in hand, never a query a channel
+        (dev/changelog/2466)."""
+        for path in ('/iptv-output/arrange', _own_category_url, lambda: f'{_own_category_url()}?tab=settings'):
+            self._assert_row_independent(_seed_own_category, path, configure=_enable_output_feed_wide)
+        # The list answers 25 rows of a kind, so both sizes have to fill a page.
+        with mock.patch.object(type(self), 'SMALL', self.LARGE // 2):
+            self._assert_row_independent(_seed_own_category, lambda: '/api/iptv-output/arrange/categories/'
+                                         f"{_own_category_url().rsplit('/', 1)[1]}/addable", configure=_enable_output_feed_wide)
 
     def test_output_feed_with_a_dynamic_category(self):
         """The three answers a player gets, with a dynamic category's channels in them: two

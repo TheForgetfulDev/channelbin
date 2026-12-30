@@ -355,7 +355,7 @@ class ThePageTests(_CategoriesCase):
         self.assertEqual(page.count('class="btn btn-sm btn-icon pc-desk" data-act="cat-up"'), 4)
         first = page.split('data-act="cat-up"')[1].split('>')[0]
         self.assertIn('disabled', first, 'the first category cannot go up')
-        self.assertIn('data-tip="A category you made. It holds what you move into it."', page)
+        self.assertIn('data-tip="A category you made. It holds what you put in it."', page)
         locals_row = page.split(f'data-cat="{made}"')[1].split('class="oa-catrow"')[0]
         self.assertIn('data-act="cat-delete"', locals_row)
         self.assertIn('data-held="1"', page.split(f'data-cat="{made}"')[1].split('>')[0])

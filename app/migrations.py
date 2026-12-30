@@ -6912,6 +6912,26 @@ def _m226_own_categories(conn, cur):
     conn.commit()
 
 
+def _m227_own_category_bars(conn, cur):
+    """The bar of a category of the owner's own (output_category_bars), and whether it holds a listed
+    channel back (output_listings.held_state, held_reason, held_since) (DESIGN-collections.md D25,
+    dev/changelog/2466). Both start empty, which is no bar and nothing held, so no category sends
+    anything else after it. Re-runnable from the top: the table is IF NOT EXISTS and each ADD COLUMN
+    asks PRAGMA table_info first."""
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS output_category_bars (
+            category_id INTEGER NOT NULL PRIMARY KEY REFERENCES output_categories (id),
+            bar_alive BOOLEAN NOT NULL DEFAULT 0,
+            bar_min_score INTEGER,
+            bar_min_height INTEGER
+        )""")
+    have = {r[1] for r in cur.execute('PRAGMA table_info(output_listings)').fetchall()}
+    for col, kind in (('held_state', 'VARCHAR(16)'), ('held_reason', 'VARCHAR(255)'), ('held_since', 'DATETIME')):
+        if have and col not in have:
+            cur.execute(f'ALTER TABLE output_listings ADD COLUMN {col} {kind}')
+    conn.commit()
+
+
 def _m206_guest_logins(conn, cur):
     """output_feed_logins.is_guest, off for every login there is, so an upgrade takes nothing from
     a TV already paired; guest_move and guest_move_keep, what a guest's TVs may do about a bad
@@ -7959,6 +7979,8 @@ SCHEMA_MIGRATIONS = [
           'lineup need to be refreshed again after a restart', _m225_restart_resume),
     (226, "output_entries and output_listings: what a person puts in a category of their own on the "
           'IPTV output, and the feed id of each channel there', _m226_own_categories),
+    (227, "output_category_bars and output_listings.held_*: the bar of a category of the owner's own, and "
+          'which channels it holds back', _m227_own_category_bars),
 ]
 
 CURRENT_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]

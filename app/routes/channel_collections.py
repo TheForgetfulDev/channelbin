@@ -72,7 +72,7 @@ def collection_page(collection_id):
 @channel_collections_bp.route('/api/channel-collections', methods=['GET'])
 def collections_list_api():
     """Every collection by name with how many channels it holds and the category it is on the
-    IPTV output as, for Search's Add to a channel collection and the output's New category.
+    IPTV output as, for Search's Add to a channel collection.
     `job_id` is its health check, for a caller that runs it after adding. Four queries."""
     from .. import db
     from ..database import ChannelCollection, OnDemandTestJob, OutputDynamicMember

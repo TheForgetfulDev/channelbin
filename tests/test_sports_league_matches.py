@@ -165,7 +165,7 @@ class GuideColumnTests(LeaguePageCase):
     def test_the_checked_row_gives_this_leagues_figure_and_keeps_the_last_time_while_waiting(self):
         league, (soon_ev, _), ch, soon = seed_league()
         add_match(soon_ev, ch[0], soon)
-        db.session.add(SportsState(id=1, last_match_at=datetime.utcnow() - timedelta(minutes=5),
+        db.session.add(SportsState(id=1, last_match_at=datetime.utcnow(),    # minutes ago is yesterday just after midnight
                                    match_note='Waiting: an account sync is running. Tries again in 5 minutes.'))
         db.session.commit()
         text = self.page(league.id)

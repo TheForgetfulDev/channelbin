@@ -690,8 +690,10 @@ from 1 down the list, ChannelBin's own channels included.
 A category's switch, or **Hide from players** in its menu, hides the whole category: players are
 not sent it and the numbers after it move up, while its channels keep their own switches for when
 it is shown again. Hiding one that someone is watching asks first and names how many players it
-cuts. **New category** makes one of your own; a player is sent it once something in it is on the
-output, and **Delete** in its menu asks where its channels go. A channel or category that appears
+cuts. **New category** makes one of your own and opens **Add channels**, which puts any mix of merged
+channels, single channels and channel collections in it. What you add stays in the categories it is
+already in. A player is sent the category once something in it is on the output. **Delete** in its menu
+asks where to put channels you moved into it; the ones you added are only no longer listed there. A channel or category that appears
 later goes where its list's sort puts it, or to the end. If your IPTV provider stops sending a
 category, its channels stay where they are and the category becomes yours, to rename or delete like
 one you made. An empty one goes by itself after a week, unless you

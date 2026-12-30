@@ -25,7 +25,7 @@ from tests.test_dynamic_category_groups import _GroupCase  # noqa: E402
 import app.output_feed as feed  # noqa: E402
 from app import db, dynamic_categories as dc, migrations, output_arrangement as oa, output_listings as ol  # noqa: E402
 from app.database import (DYNAMIC_TRIGGER_SYNC, OUTPUT_ITEM_ENTRY, OUTPUT_SORT_NAME, OUTPUT_SORT_SCORE,  # noqa: E402
-                          Channel, ChannelGroup, OutputCategory, OutputEntry, OutputFeedLogin,
+                          Channel, ChannelGroup, OutputCategory, OutputCategoryBar, OutputEntry, OutputFeedLogin,
                           OutputItem, OutputListing, OutputLoginItem)
 
 
@@ -590,7 +590,9 @@ class MigrationTests(_OwnCase):
         cur = conn.cursor()
         for _ in range(2):
             migrations._m226_own_categories(conn, cur)
-        for table, model in (('output_entries', OutputEntry), ('output_listings', OutputListing)):
+            migrations._m227_own_category_bars(conn, cur)
+        for table, model in (('output_entries', OutputEntry), ('output_listings', OutputListing),
+                             ('output_category_bars', OutputCategoryBar)):
             self.assertEqual({r[1] for r in cur.execute(f'PRAGMA table_info({table})')},
                              {c.name for c in model.__table__.columns})
         conn.close()
