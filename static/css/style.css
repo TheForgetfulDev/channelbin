@@ -4802,6 +4802,13 @@ th.gd-c-part { text-align: center; }
 /* The row's menu stands apart from the last column, with the card's own gutter at its right
    (design/standard.md 4.11, dev/changelog/1958). */
 .tbl td.row-menu { width: 1%; padding-left: 20px; text-align: right; white-space: nowrap; }
+/* In a wide table the name's column is as wide as its longest name, up to 36rem, and the other
+   columns share the rest, so they are not squeezed beside an empty name column. Only from a
+   1600px table box: at 1512 and under the same rule pushes some tables sideways (design/standard.md 4.11). */
+@container table-scroll (min-width: 1600px) {
+  .tbl td.row-main { width: 1%; max-width: none; }
+  .tbl td.row-main > * { width: max-content; max-width: 36rem; }
+}
 /* A date and time in a table cell stays on one line; the cell beside it with words wraps
    instead (a program's title beside its start and end, dev/changelog/2106). */
 .tbl td.cell-time { white-space: nowrap; }
