@@ -5084,6 +5084,30 @@ class OutputFeedPlayStretch(db.Model):
     rode_recording_id = db.Column(db.Integer)
 
 
+class PlayerStretchReadings(db.Model):
+    """Everything a ChannelBin TV said it was drawing during one stretch of an ended play, beside
+    what the relay measured at the same moments (dev/changelog/2468). Kept to be measured, by
+    dev/tools/tv_readings_report.py; nothing in the app reads a row and nothing acts on one.
+    A row of its own and never a column of the stretch, which pages load whole: a three-hour
+    game is about a thousand readings.
+
+    `play_id` + `position` name the OutputFeedPlayStretch, which has the channel, the account
+    and why the play left. Written with it by the feed's one log writer and pruned with it
+    (output_feed._write_plays(), _prune_plays()). `device_id` is the PlayerDevice as a plain id,
+    kept after the TV is removed. `facts` is JSON of what holds for the whole stretch (decoders,
+    picture size, seconds to the first picture, the TV's name then, readings left out past the cap); `readings` is
+    JSON {"keys": [...], "rows": [[...], ...]}, one row a reading, oldest first
+    (output_feed.TV_READING_KEYS)."""
+    __tablename__ = 'player_stretch_readings'
+    __table_args__ = (db.Index('ix_player_stretch_readings_play', 'play_id'),)
+    id        = db.Column(db.Integer, primary_key=True)
+    play_id   = db.Column(db.Integer, nullable=False)
+    position  = db.Column(db.Integer, nullable=False, default=0, server_default=db.text('0'))
+    device_id = db.Column(db.Integer)
+    facts     = db.Column(db.Text, nullable=False, default='{}', server_default=db.text("'{}'"))
+    readings  = db.Column(db.Text, nullable=False)
+
+
 # What the TVs of a guest's login may do about a channel with something wrong with it
 # (OutputFeedLogin.guest_move, dev/changelog/2322).
 GUEST_MOVE_OFF = 'off'          # not offered, and refused

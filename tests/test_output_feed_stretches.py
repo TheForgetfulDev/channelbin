@@ -31,7 +31,7 @@ import app.output_feed as feed  # noqa: E402
 import app.account_links as links  # noqa: E402
 from app import db  # noqa: E402
 from app.database import (AccountLogin, Login, OutputFeedPlay, OutputFeedPlayStretch,  # noqa: E402
-                          detach_channel_references)
+                          PlayerStretchReadings, detach_channel_references)
 
 FEED_ON = {'integrations': {'output_feed': {'enabled': True, 'reserve_seconds': 0}}}
 
@@ -348,6 +348,146 @@ class LaunchNamesTests(_Case):
         leg = s.stretches[-1]
         self.assertEqual((leg.host, leg.login_name, leg.program), ('cdn.example.test:8080', 'spare', 'Evening news'))
         self.assertNotIn('secret', json.dumps(leg.entry()))
+
+
+class TvReadingsTests(_Case):
+    """What a ChannelBin TV says it is drawing is kept on the stretch it was on, beside the
+    relay's own numbers, and written and pruned with the play's line (dev/changelog/2468)."""
+    _adopt = StretchTests._adopt
+    _leave = StretchTests._leave
+
+    READING = {'fps': 59.9, 'dropped_frames': 3, 'buffered_seconds': 4.2, 'stalls': 1, 'stall_seconds': 2.5,
+               'speed': 1, 'position_seconds': 30.0, 'state': 'playing', 'decoder': 'c2.test.avc',
+               'width': 1920, 'height': 1080, 'first_picture_seconds': 1.4}
+
+    def tv_session(self, channel):
+        return self.session(channel, device_id=7, device_name='Bedroom')
+
+    def test_a_reading_is_kept_on_its_stretch_with_the_relays_numbers(self):
+        s = self.tv_session(self.a)
+        _proc, leg = self._adopt(s, self.a)
+        with feed._lock:
+            s.readings.append((time.monotonic() - 1.0, s.launched_mono, 12.5, 750, 4096))
+            s.readings.append((time.monotonic(), s.launched_mono - 5, 99.0, 9, 9))   # an earlier ffmpeg's
+            s.bytes_sent, s.paused = 2048, True
+        feed.note_player_reading(s, dict(self.READING))
+        row = dict(zip(feed.TV_READING_KEYS, leg.tv_rows[0]))
+        self.assertEqual(len(leg.tv_rows[0]), len(feed.TV_READING_KEYS))
+        self.assertEqual({k: row[k] for k in ('fps', 'dropped_frames', 'buffered_seconds', 'stalls',
+                                              'stall_seconds', 'speed', 'position_seconds', 'state')},
+                         {k: self.READING[k] for k in ('fps', 'dropped_frames', 'buffered_seconds', 'stalls',
+                                                       'stall_seconds', 'speed', 'position_seconds', 'state')})
+        self.assertEqual((row['paused'], row['behind'], row['relay_program'], row['relay_frames'],
+                          row['relay_bytes_in'], row['bytes_sent'], row['relay_no_picture']),
+                         (1, 0, 12.5, 750, 4096, 2048, 0))
+        self.assertGreaterEqual(row['relay_look_age'], 1.0)
+        self.assertGreaterEqual(row['t'], 0.0)
+        self.assertEqual(leg.tv_facts, {'device': 'Bedroom', 'decoder': 'c2.test.avc', 'width': 1920,
+                                        'height': 1080, 'first_picture_seconds': 1.4})
+        self.assertEqual(leg.tv_device_id, 7)
+
+    def test_on_a_shared_connection_the_relays_numbers_are_the_connections(self):
+        s = self.tv_session(self.a)
+        _proc, leg = self._adopt(s, self.a)
+        conn = feed.RelaySession(id='conn-1', feed_id=s.feed_id, label=s.label, client='', group_id=None, channel_id=self.a.id,
+                                 channel_name=self.a.name, account_id=self.account.id,
+                                 ring=feed.Ring(feed.READ_CHUNK * 2, 0), started_mono=time.monotonic(),
+                                 app=self.t.app, launched_mono=123.0, no_picture='sound and no picture')
+        with feed._lock:
+            conn.readings.append((time.monotonic(), 123.0, 44.0, 2640, 8192))
+            s.readings.append((time.monotonic(), s.launched_mono, 1.0, 1, 1))     # never the play's own
+            s.conn = conn
+        try:
+            feed.note_player_reading(s, {'fps': 60})
+        finally:
+            with feed._lock:
+                s.conn = None
+        row = dict(zip(feed.TV_READING_KEYS, leg.tv_rows[0]))
+        self.assertEqual((row['relay_program'], row['relay_frames'], row['relay_bytes_in'], row['relay_no_picture']),
+                         (44.0, 2640, 8192, 1))
+
+    def test_a_reading_between_channels_is_shown_and_belongs_to_no_stretch(self):
+        s = self.tv_session(self.a)
+        _proc, leg = self._adopt(s, self.a)
+        self._leave(s, feed.REASON_FFMPEG_EXITED)
+        self.assertTrue(_wait(lambda: leg.ended_at is not None))
+        feed.note_player_reading(s, {'fps': 0})
+        self.assertEqual(leg.tv_rows, [])
+        self.assertEqual(len(feed.player_readings(s)), 1)
+
+    def test_readings_past_the_cap_are_counted_and_not_kept(self):
+        s = self.tv_session(self.a)
+        _proc, leg = self._adopt(s, self.a)
+        with mock.patch.object(feed, 'TV_READINGS_PER_STRETCH', 2):
+            for _ in range(5):
+                feed.note_player_reading(s, {'fps': 50})
+        self.assertEqual((len(leg.tv_rows), leg.tv_facts['left_out']), (2, 3))
+
+    def test_each_stretchs_readings_are_written_with_the_play_line(self):
+        s = self.tv_session(self.a)
+        self._adopt(s, self.a)
+        feed.note_player_reading(s, dict(self.READING))
+        feed.note_player_reading(s, {**self.READING, 'fps': 0, 'stalls': 2})
+        self._leave(s, feed.REASON_FFMPEG_EXITED)
+        with feed._lock:
+            s.channel_id, s.channel_name, s.account_id = self.b.id, self.b.name, self.other.id
+        self._adopt(s, self.b)        # nothing said while on this one
+        feed._finish(s, feed.REASON_CLIENT_GONE)
+        feed.flush_play_log()
+        play = OutputFeedPlay.query.one()
+        self.assertEqual(OutputFeedPlayStretch.query.filter_by(play_id=play.id).count(), 2)
+        kept = PlayerStretchReadings.query.one()
+        self.assertEqual((kept.play_id, kept.position, kept.device_id), (play.id, 0, 7))
+        self.assertEqual(json.loads(kept.facts)['decoder'], 'c2.test.avc')
+        readings = json.loads(kept.readings)
+        self.assertEqual(readings['keys'], list(feed.TV_READING_KEYS))
+        fps = readings['keys'].index('fps')
+        self.assertEqual([row[fps] for row in readings['rows']], [59.9, 0])
+
+    def test_a_play_on_any_other_player_writes_none(self):
+        s = self.session(self.a)
+        self._adopt(s, self.a)
+        feed._finish(s, feed.REASON_CLIENT_GONE)
+        feed.flush_play_log()
+        self.assertEqual(OutputFeedPlayStretch.query.count(), 1)
+        self.assertEqual(PlayerStretchReadings.query.count(), 0)
+
+    def test_a_play_ended_by_the_shutdown_keeps_its_readings_across_the_restart(self):
+        s = self.tv_session(self.a)
+        self._adopt(s, self.a)
+        feed.note_player_reading(s, dict(self.READING))
+        with mock.patch.object(feed, '_write_plays', side_effect=AssertionError('no database in the handler')):
+            feed.kill_all_viewers()
+        self.assertEqual(feed.recover_shutdown_plays(self.t.app), 1)
+        self.assertEqual(len(json.loads(PlayerStretchReadings.query.one().readings)['rows']), 1)
+
+    def test_pruning_a_play_takes_its_readings(self):
+        old = datetime.utcnow() - timedelta(days=feed.PLAY_LOG_DAYS + 1)
+        for at in (old, datetime.utcnow()):
+            play = OutputFeedPlay(kind='ended', at=at, first_at=at, feed_id=1)
+            db.session.add(play)
+            db.session.flush()
+            db.session.add(PlayerStretchReadings(play_id=play.id, readings='{"keys": [], "rows": []}'))
+        db.session.add(OutputFeedPlay(kind='ended', at=datetime.utcnow(), first_at=datetime.utcnow(), feed_id=2))
+        db.session.commit()
+        with mock.patch.object(feed, '_last_prune_mono', None):
+            feed._prune_plays()
+        kept = PlayerStretchReadings.query.one()
+        self.assertEqual(db.session.get(OutputFeedPlay, kept.play_id).feed_id, 1)
+
+    def test_step_228_makes_the_models_table_and_runs_twice(self):
+        import sqlite3
+        from app.migrations import _m228_player_stretch_readings
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        for _ in range(2):
+            _m228_player_stretch_readings(conn, conn.cursor())
+        info = conn.execute('PRAGMA table_info(player_stretch_readings)').fetchall()
+        self.assertEqual({(r[1], bool(r[3]), bool(r[5])) for r in info},
+                         {(c.name, not c.nullable, c.primary_key)
+                          for c in PlayerStretchReadings.__table__.columns})
+        self.assertEqual([r[1] for r in conn.execute('PRAGMA index_list(player_stretch_readings)')],
+                         ['ix_player_stretch_readings_play'])
 
 
 if __name__ == '__main__':
