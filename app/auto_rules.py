@@ -37,7 +37,7 @@ from . import admission, db, sports_words
 from .database import (
     AutoRule, CANCEL_BEFORE_START, CANCEL_DURING_ANALYSIS, CANCEL_DURING_CAPTURE,
     CANCEL_DURING_CONVERSION, CANCEL_GROUP_CHANGE, Channel, ChannelGroup, EPGEntry,
-    ProviderChannel,
+    ProviderChannel, ProviderLineupEntry,
     REC_STATUS_ABORTED, REC_STATUS_FAILED, REC_STATUS_SCHEDULED, RECORDING_RULE_PROGRAM_MOVED,
     rule_status,
     RECORDING_RULE_GAME_CHANGED, RECORDING_RULE_RELEASED, RECORDING_RULE_RETRACKED,
@@ -56,6 +56,8 @@ from .epg_sources import filling_source_ids, filling_sources, latest_listing_sta
 from .fmt_utils import counted, iso_seconds_or_none, plural
 from .program_titles import title_key
 from .provider_channels import lead_rows, of_rows
+from .provider_lineups import (hidden_listings as _hidden_lineup_listings,
+                               listings as _lineup_listings)
 
 log = logging.getLogger(__name__)
 
@@ -248,6 +250,13 @@ def known_names(states, ctx=None) -> _Known:
     if wanted_cat:
         categories = {c for (c,) in db.session.query(Channel.category_name).filter(
             Channel.category_name.in_(sorted(wanted_cat))).distinct()}
+        # A lineup's own categories are ones the search finds too. A category whose lines are
+        # all hidden is still there, as one whose channels are all hidden is.
+        for source in (_lineup_listings, _hidden_lineup_listings):
+            left = wanted_cat - categories
+            if left:
+                categories |= set(db.session.execute(source(ProviderLineupEntry.category).where(
+                    ProviderLineupEntry.category.in_(sorted(left))).distinct()).scalars())
     groups = {n for (n,) in db.session.query(ChannelGroup.name)}
     if ctx is not None:
         tags, accounts = set(ctx.tags_by_name), set(ctx.accounts_by_id)
