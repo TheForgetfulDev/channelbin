@@ -424,18 +424,19 @@
   }
   const clearDeleteDate = () => saved(B.api, { delete_at: null }, `${coll().name} stays until you delete it.`);
   // Deleting one that is on the IPTV output takes its category off too, so the question
-  // names the category first (DESIGN-collections.md 6).
+  // names the category first (DESIGN-collections.md 6), and so do the owner's own ones it is in.
   async function askDelete() {
     const on = coll().category;
+    const own = coll().own_names;
     const yes = await confirmModal({
       title: `Delete ${coll().name}`,
-      message: `${coll().name}, its search, its health check and its history are deleted.${on ? ` It is on the IPTV output as the category ${on.name}, which is taken off the output with it.` : ''}`,
-      consequence: `${on ? 'IPTV players lose its channels the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
+      message: `${coll().name}, its search, its health check and its history are deleted.${on ? ` It is on the IPTV output as the category ${on.name}, which is taken off the output with it.` : ''}${own ? ` You put it in ${own} on the IPTV output, and what it brings there goes with it.` : ''}`,
+      consequence: `${on || own ? 'IPTV players lose its channels there the next time they refresh their channel list. ' : ''}The channels themselves stay in ChannelBin.`,
       confirmLabel: 'Delete', danger: true,
     });
     if (!yes) return;
     try {
-      const done = await post(B.api, { off_output: !!on }, 'DELETE');
+      const done = await post(B.api, { off_output: !!(on || own) }, 'DELETE');
       showToastAfterLoad(`${done.name} was deleted.`);
       followHref(null, B.list_url);
     } catch (err) {
@@ -462,15 +463,17 @@
   }
   async function offOutput() {
     const on = coll().category;
+    const own = coll().own_names;
     if (!on) return;
     const yes = await confirmModal({
       title: `Take ${coll().name} off the IPTV output`,
-      message: `The category ${on.name} is removed. ${coll().name}, its channels and its health check stay as they are.`,
-      consequence: 'IPTV players lose its channels the next time they refresh their channel list.',
+      message: `The category ${on.name} is removed. ${coll().name}, its channels and its health check stay as they are.${own ? ` It stays in ${own}.` : ''}`,
+      consequence: own ? 'IPTV players lose that category the next time they refresh their channel list.'
+        : 'IPTV players lose its channels the next time they refresh their channel list.',
       confirmLabel: 'Take it off', danger: true,
     });
     if (!yes) return;
-    await saved(B.output_api, { on: false }, `${coll().name} is off the IPTV output. The category ${on.name} is gone, and the collection is as it was.`);
+    await saved(B.output_api, { on: false }, `${coll().name} is no longer a category by itself. The category ${on.name} is gone, and the collection is as it was.`);
   }
 
   /* ---- The health check -------------------------------------------------------------------- */

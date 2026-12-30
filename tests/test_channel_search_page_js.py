@@ -2876,5 +2876,50 @@ class CollectionDialogsTests(_PageJs, unittest.TestCase):
         self.assertIn('It is on the IPTV output as the category Picked.', add['toasts'][0])
 
 
+class CategoryDialogTests(_PageJs, unittest.TestCase):
+    """Search's + Category (dev/changelog/2467): what it offers, posts and says. The routes behind it
+    are tests/test_own_category_pages.py::FromSearchTests."""
+
+    SCENARIO = 'category_dialog'
+    API = '/api/iptv-output/arrange/categories'
+
+    def test_the_button_counts_what_is_ticked_and_leaves_it_ticked(self):
+        self.assertEqual((self.obs['zero'], self.obs['label'], self.obs['still_ticked']),
+                         ('+ Category (0)', '+ Category (1)', '+ Category (1)'))
+
+    def test_it_offers_the_categories_there_are_and_wants_a_name_for_a_new_one(self):
+        seen = self.obs['no_name']
+        self.assertEqual(seen['title'], 'Add 1 channel to a category')
+        self.assertIn('stays in any category it is in already', seen['text'])
+        self.assertEqual(seen['offers'], ['Late (hidden from players)', 'Sports'])
+        self.assertEqual((seen['posts'], seen['toasts']), ([], ['Type a name.']))
+
+    def test_a_new_one_is_made_with_them_in_one_request(self):
+        seen = self.obs['made']
+        self.assertEqual(seen['posts'], [{'url': self.API, 'body': {
+            'name': 'Picks', 'place': 'bottom', 'channels': [self.obs['ticked_id']]}}])
+        self.assertIn('1 channel was added to Picks, a new category at the end of the list.', seen['toasts'][0])
+        self.assertIn('href="/iptv-output/arrange/12"', seen['toasts'][0])
+
+    def test_one_there_already_is_added_to(self):
+        seen = self.obs['added']
+        self.assertEqual(seen['posts'], [{'url': f'{self.API}/7/add', 'body': {'channels': [self.obs['ticked_id']]}}])
+        self.assertIn('IPTV players get it the next time', seen['toasts'][0])
+        self.assertIn('href="/iptv-output/arrange/7"', seen['toasts'][0])
+
+    def test_picking_the_one_already_showing_chooses_it(self):
+        self.assertEqual([p['url'] for p in self.obs['showing']['posts']], [f'{self.API}/3/add'])
+
+    def test_one_turned_off_there_before_is_said_and_not_promised(self):
+        toast = self.obs['was_off']['toasts'][0]
+        self.assertIn('It was turned off there before, and still is.', toast)
+        self.assertNotIn('the next time', toast)
+
+    def test_a_hidden_one_does_not_promise_players_anything(self):
+        toast = self.obs['hidden']['toasts'][0]
+        self.assertIn('The category is hidden from players.', toast)
+        self.assertNotIn('the next time', toast)
+
+
 if __name__ == '__main__':
     unittest.main()

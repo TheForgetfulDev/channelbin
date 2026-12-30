@@ -671,7 +671,7 @@ ${real ? `<p class="card-note">${isCat ? 'It arrives as' : 'In ChannelBin'}: <st
         // Named only when the answer is about every one of them.
         const all = done.added === picked.length;
         const what = all && picked.length <= 3 ? joinLabels(picked.map((r) => r.name)) : counted(done.added, 'thing');
-        const text = done.added ? `${what} ${done.added === 1 ? 'is' : 'are'} in ${done.category}. IPTV players get ${done.added === 1 ? 'it' : 'them'} the next time they refresh their channel list.`
+        const text = done.added ? `${what} ${done.added === 1 ? 'is' : 'are'} in ${done.category}. ${done.off ? `${counted(done.off, 'channel')} ${done.off === 1 ? 'was' : 'were'} turned off here before, and still ${done.off === 1 ? 'is' : 'are'}. ` : ''}IPTV players get ${done.off ? 'what is on' : done.added === 1 ? 'it' : 'them'} the next time they refresh their channel list.`
           : done.skipped ? 'Nothing was added.' : `Nothing was added: ${done.category} has ${picked.length === 1 ? 'it' : 'them'} already.`;
         const skipped = done.skipped ? ` ${counted(done.skipped, 'channel')} could not be added yet. Try again after the account's next sync.` : '';
         // The table exists only once something is in it: the first add is a fresh page.

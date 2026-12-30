@@ -912,7 +912,7 @@ def make_category(name, place: str = PLACE_BOTTOM, after=None, origin: str = OUT
     DESIGN-collections.md 6): it has no sort for an order made by hand, and its one `dynamic`
     item is made with it, since reconcile() makes items only from rows the catalog lists and an
     empty category lists none. `also(category)` adds the caller's own rows to the same unit
-    (dynamic_categories.put_on_output())."""
+    (dynamic_categories.put_on_output(), output_listings.make_with())."""
     name = _clean(name)
     if name is None:
         raise Refused('Type a name.')

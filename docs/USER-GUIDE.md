@@ -271,7 +271,8 @@ reach it. A copy you added and turned **Recording** off for is never used. The a
 
 Only want to test a set of channels, or send them to an IPTV player? Make a **channel
 collection** instead: tick the channels and add them to one, or click **New collection** on the
-**Channel collections** page.
+**Channel collections** page. To put channels in a category IPTV players list, tick them and use
+**+ Category**.
 
 A merged channel's page lists one row per channel, sorted by name, however many of your accounts
 carry it. The **Account** column shows the account a recording would start on, with "+2 more"
@@ -690,23 +691,31 @@ from 1 down the list, ChannelBin's own channels included.
 A category's switch, or **Hide from players** in its menu, hides the whole category: players are
 not sent it and the numbers after it move up, while its channels keep their own switches for when
 it is shown again. Hiding one that someone is watching asks first and names how many players it
-cuts. **New category** makes one of your own and opens **Add channels**, which puts any mix of merged
-channels, single channels and channel collections in it. What you add stays in the categories it is
-already in. A player is sent the category once something in it is on the output. **Delete** in its menu
-asks where to put channels you moved into it; the ones you added are only no longer listed there. A channel or category that appears
+cuts. A channel or category that appears
 later goes where its list's sort puts it, or to the end. If your IPTV provider stops sending a
 category, its channels stay where they are and the category becomes yours, to rename or delete like
 one you made. An empty one goes by itself after a week, unless you
 renamed or hid it. A league's numbered sports channels move as one row.
 
-A category can also get its channels from a channel collection, which is a named set of channels
+**New category** makes a category of your own, "Sports" say, and opens **Add channels**, which puts
+any mix of merged channels, single channels and channel collections in it. From **Search
+Channels**, tick channels and use **+ Category** to put them in one you have or a new one. What you
+add stays in the categories it is already in, so a channel can be in several, and each place has its
+own number, name and **On the output** switch. A channel collection you add is one block that moves as
+a whole, and a channel that joins or leaves the collection joins or leaves the category. A bar in the
+category's settings can hold back channels a collection brings that fail their health check or score
+too low; what you added by hand is always sent. A player is sent the category once something in it is
+on the output. **Take out of ...** in a row's menu removes it from this category only. **Delete** in the category's menu
+asks where to put channels you moved into it; the ones you added are only no longer listed there.
+
+A category can also be built on one channel collection, which is a named set of channels
 with a health check of its own (**Channel collections** in the menu). On **Search Channels**,
 search for the channels you want (the movie channels of one provider category, say), use **Make a
 channel collection** and tick **Also put it on the IPTV output**. ChannelBin runs that search
 again after every account sync and guide import and every hour, so a channel your IPTV provider
-adds joins and one it drops leaves, without any of them needing to be in your TV Guide. **New
-category** on the IPTV output picks a collection you already have, and a collection's own page
-puts it on the output or takes it off.
+adds joins and one it drops leaves, without any of them needing to be in your TV Guide. For a
+collection you already have, use **Put on the IPTV output** on its own page, which takes it off
+again too. That page's **Where it is used** lists every category it is in.
 
 The two pages split the work. The collection's page has the search with **Edit search**, the
 channels you added or left out by hand, the health check and the **History** of what joined and
@@ -714,8 +723,8 @@ left. The category's page has its name, its place, **Players get them by**, the 
 the output** switch for each channel: turn one off and IPTV players stop getting that channel,
 while it stays in the collection and keeps being checked. The category takes the collection's name
 unless you give it one of its own with **Rename**. Taking the category off the IPTV output leaves
-the collection as it is; deleting a collection that is on the output asks first and names the
-category.
+the collection as it is; deleting a collection that is on the output, or in a category of your own,
+asks first and names each category.
 
 Each channel plays as itself. A channel that leaves while someone is watching keeps playing, and
 drops off the IPTV player's list the next time the player refreshes it; one that comes back later

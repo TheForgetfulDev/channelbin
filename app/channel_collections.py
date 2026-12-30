@@ -1554,7 +1554,7 @@ def delete_collection(collection_id: int, off_output: bool = False) -> dict:
     job = check_job(of_collection(collection_id))
     on = category_of(collection_id)
     category = (on[0].name or '') if on is not None else None
-    inside = [name for _id, name in categories_of_collection(collection_id)]
+    inside = [name for _id, name, _hidden in categories_of_collection(collection_id)]
     running = job is not None and job.status == OD_JOB_STATUS_RUNNING
     db.session.rollback()
     if running:

@@ -256,13 +256,25 @@
     <section class="card oc-small" id="cl-used">
       <div class="card-head"><h2>{{ m.icon_tile('nav-iptv-output', 'blue') }}Where it is used</h2></div>
       <div class="card-body">
-        {% if used %}
+        {% if used or own %}
         <div class="statlist rl-search-lines">
+          {% if used %}
           <div class="srow"><span class="sk">IPTV output</span><span class="sv">The category <a href="{{ used.url }}">{{ used.name }}</a>{{ ', hidden from players' if used.hidden else '' }}</span></div>
           <div class="srow"><span class="sk">Category name</span><span class="sv">{{ 'The same as this channel collection' if used.follows else 'A name of its own' }}</span></div>
           <div class="srow"><span class="sk">Players get</span><span class="sv">{{ used.sent }} of its {{ counts.held }} channel{{ '' if counts.held == 1 else 's' }}{% if used.bar %}. The bar: {{ used.bar }}{% endif %}</span></div>
+          {% endif %}
+          {% if own %}
+          <div class="srow"><span class="sk">Your categories</span><span class="sv">{% for c in own.cats %}{{ ', ' if not loop.first else '' }}<a href="{{ c.url }}">{{ c.name }}</a>{{ ' (hidden from players)' if c.hidden else '' }}{% endfor %}</span></div>
+          {% endif %}
         </div>
+        {% endif %}
+        {% if own %}
+        <p class="card-note">You put this collection in {{ 'that category' if own.cats | length == 1 else 'those categories' }} beside other things. A channel that joins or leaves it joins or leaves there too. Take it out on the category's own page.</p>
+        {% endif %}
+        {% if used %}
         <p class="card-note">The category has its own place, sort and bar, and takes this collection's name unless you give it one. Whether IPTV players get a channel is the category's to say, on its page. Hiding it from players, or taking it off the output, leaves this collection as it is.</p>
+        {% elif own %}
+        <p class="card-note">It is not a category by itself. Put it on the IPTV output and players also get its channels as a category that takes its name.</p>
         {% else %}
         <p class="card-note">Nothing but its own health check uses it. Put it on the IPTV output and IPTV players get its channels as a category that takes its name.</p>
         {% endif %}

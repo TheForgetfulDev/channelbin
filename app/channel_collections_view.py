@@ -17,7 +17,7 @@ from .channel_collections import of_collection
 from .database import (DYNAMIC_IN, DYNAMIC_NO_MATCH, DYNAMIC_UNDER_BAR, DYNAMIC_WAITING,
                        OD_JOB_STATUS_SCHEDULED, TEST_STATUS_COMPLETED, Account, Channel, ChannelCollection, ChannelGroup, OnDemandTestJob, OutputDynamicMember,
                        ProviderChannel)
-from .fmt_utils import counted
+from .fmt_utils import counted, join_labels
 from .tz_utils import format_local, get_display_tz, is_24h
 
 #: A member's standing on its collection's page, with its badge and the words under it. Every
@@ -76,10 +76,21 @@ def _schedule_words(job, ct_cfg: dict, tz, h24) -> dict:
     return {'k': 'sched', 'word': f'Next {nxt}' if nxt else 'Scheduled', 'tip': f'{sched["label"]}. {ran}'}
 
 
+def _own_words(found: dict) -> dict:
+    """{collection id: the categories of the owner's own it is in, drawn} from
+    output_listings.own_categories_by_collection(): each with its page, and their names in one
+    phrase for the sentences that ask before a change."""
+    return {coll_id: {'cats': [{'name': name, 'hidden': hidden,
+                                'url': url_for('iptv_output.arrange_category_page', category_id=cat_id)}
+                               for cat_id, name, hidden in cats],
+                      'names': join_labels(name for _id, name, _hidden in cats)}
+            for coll_id, cats in found.items()}
+
+
 def list_context(cfg: dict) -> dict:
     """The Channel collections list: every collection with how many channels it holds, how it
     is filled, how those channels did in their latest check and when its own check runs next.
-    Four queries, and two more per 900 channels held for their latest checks."""
+    Five queries, and two more per 900 channels held for their latest checks."""
     from .test_lookup import latest_finished_tests_by_channel
     tz, h24 = get_display_tz(), is_24h()
     ct_cfg = cfg.get('channel_testing', {})
@@ -104,6 +115,9 @@ def list_context(cfg: dict) -> dict:
     # The category each one is on the IPTV output as, when it is on it (one query).
     from .dynamic_categories import categories_by_collection
     on_output = categories_by_collection()
+    # And the categories of the owner's own each one is in (one query).
+    from .output_listings import own_categories_by_collection
+    own = _own_words(own_categories_by_collection())
     rows = []
     for coll in colls:
         mine = held[coll.id]
@@ -126,6 +140,7 @@ def list_context(cfg: dict) -> dict:
             'category': ({'id': on_output[coll.id][0], 'name': on_output[coll.id][1],
                           'url': url_for('iptv_output.arrange_category_page', category_id=on_output[coll.id][0])}
                          if coll.id in on_output else None),
+            'own': own.get(coll.id),
         })
     return {
         'rows': rows,
@@ -324,9 +339,12 @@ def detail_context(collection_id: int, cfg: dict):
                 'url': url_for('iptv_output.arrange_category_page', category_id=cat.id),
                 'sent': _Member.query.filter(_Member.collection_id == coll.id, sent_filter()).count(),
                 'bar': ', '.join(bar_of(dyn).words())}
+    from .output_listings import own_categories_by_collection
+    own = _own_words(own_categories_by_collection([coll.id])).get(coll.id)
     api = url_for('channel_collections.collection_api', collection_id=coll.id)
     view = {'id': coll.id, 'name': coll.name, 'by_search': fills['by_search'],
             'category': ({'id': used['id'], 'name': used['name']} if used else None),
+            'own_names': own['names'] if own else '',
             'delete_at': format_local(coll.delete_at, 'datetime', none_value='', tz=ctx['tz'], h24=ctx['h24']),
             'delete_at_value': local_input_value(coll.delete_at) if coll.delete_at else '',
             'delete_at_utc': f'{coll.delete_at.isoformat()}Z' if coll.delete_at else ''}
@@ -342,5 +360,6 @@ def detail_context(collection_id: int, cfg: dict):
         'list_url': url_for('channel_collections.collections_page'), 'fill_url': fills['add_url'],
     }
     return {'collection': view, 'lead': lead, 'counts': counts, 'fills': fills, 'check': check, 'used': used,
+            'own': own,
             'history': history_view(owner, ctx), 'window_label': check['window_label'] if check else '',
             'has_items': bool(items), 'boot': boot}

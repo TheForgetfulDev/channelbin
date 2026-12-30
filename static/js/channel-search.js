@@ -1175,7 +1175,15 @@
     document.documentElement.style.setProperty('--cs-stick-lead', `${lead}px`);
   }
 
+  // The room the page keeps under the phone's fixed bar for ticked channels: how many rows its
+  // buttons take depends on the width and the selection, and turning the phone changes one alone.
+  function syncSelBar() {
+    const h = $('#sel-bar').offsetHeight;
+    if (h) document.body.style.setProperty('--selbar-h', `${h}px`);
+  }
+
   if (window.ResizeObserver) {
+    new ResizeObserver(syncSelBar).observe($('#sel-bar'));
     const barEl = $('.cs-bar');
     if (barEl) new ResizeObserver(syncBarOffset).observe(barEl);
     // Its own observer: on a phone .cs-bar is no box (`display: contents`) and never reports.
@@ -2800,6 +2808,7 @@
        what did not fit, not the actions. */
     const short = isMobile();
     $('#sel-group').textContent = short ? `+ Merge (${nf(n)})` : `+ Merge into one channel (${nf(n)})`;
+    $('#sel-cat').textContent = `+ Category (${nf(n)})`;
     $('#sel-coll').textContent = short ? `+ Collection (${nf(n)})` : `Add to a channel collection (${nf(n)})`;
     // Only on the grain whose rows ARE showings, and only once one is ticked: a channel
     // carried over from the other grain names no showing to schedule.
@@ -6500,11 +6509,60 @@ ${ALSO_OUT}`;
       : `Not now: ${ctx ? ctx.name : 'the channel collection'} is left as it is. The search itself is unchanged.`);
   });
 
-  /* "Add to a channel collection" (D3, D18): the ticked channels, added by hand to a new
-     collection or to one there already. On a `coll=` visit the choice starts on that one. The
-     rows stay ticked, as they do after grouping. */
+  /* The dialog both "Add to a channel collection" and "+ Category" open for the ticked channels: a
+     new one by name, or one there already. `id` starts its fields' ids, `have` is what there is
+     ({ id, label }), `startId` the one the choice starts on. `add({ isNew, name, picked, modal })`
+     answers { text, url, name } for the toast. The rows stay ticked, as they do after grouping. */
+  function addTickedTo({ id, title, note, newLabel, nameLabel, nameMax, extra = '', have, startId = null, add, failed }) {
+    const startOld = startId !== null && have.some((h) => h.id === startId);
+    const opts = have.map((h) => `<option value="${h.id}"${startOld && h.id === startId ? ' selected' : ''}>${esc(h.label)}</option>`).join('');
+    const body = `<p class="card-note">${note}</p>
+<div class="form-group"><label><input type="radio" name="${id}-how" value="new"${startOld ? '' : ' checked'}> ${newLabel}</label>
+<input class="form-control" id="${id}-name" maxlength="${nameMax}" placeholder="Name" aria-label="${nameLabel} name">
+${extra}</div>
+${have.length ? `<div class="form-group"><label><input type="radio" name="${id}-how" value="old"${startOld ? ' checked' : ''}> One you have</label>
+<select class="form-control" id="${id}-pick" aria-label="${nameLabel}">${opts}</select></div>` : ''}`;
+    const modal = buildModal({ title, body, footer: [
+      { label: 'Cancel', class: 'btn' },
+      { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
+        const isNew = modal.querySelector(`input[name="${id}-how"]:checked`).value === 'new';
+        const name = modal.querySelector(`#${id}-name`).value.trim();
+        if (isNew && !name) { showToast('Type a name.', { type: 'error' }); return false; }
+        if (collSending) return false;
+        const picked = isNew ? null : modal.querySelector(`#${id}-pick`).value;
+        collSend(add({ isNew, name, picked, modal })).then((done) => {
+          close();
+          collSending = false;
+          showToast(`${esc(done.text)}${done.url ? ` <a href="${esc(done.url)}">Open ${esc(done.name)}</a>` : ''}`, { html: true, durationMs: 9000 });
+        }).catch(failed);
+        return false;
+      } },
+    ] });
+    // Typing a name, or picking one, chooses that way of adding.
+    const pick = (v) => { const el = modal.querySelector(`input[name="${id}-how"][value="${v}"]`); if (el) el.checked = true; };
+    modal.querySelector(`#${id}-name`).addEventListener('input', () => pick('new'));
+    const sel = modal.querySelector(`#${id}-pick`);
+    if (sel) {
+      // Opening the list counts too: choosing the one already showing changes nothing, so it says nothing.
+      ['change', 'click'].forEach((ev) => sel.addEventListener(ev, () => pick('old')));
+      sel.addEventListener('keydown', (e) => { if (['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(e.key)) pick('old'); });
+    }
+    if (!startOld) modal.querySelector(`#${id}-name`).focus();
+  }
+  const tickedIds = () => selectedChannels().map((c) => Number(c.channel_id)).filter((id) => Number.isInteger(id) && id > 0);
+  // What adding `a` ({ added, already, skipped }) to `name` did, `tail` following the name.
+  function addedSaid(a, name, tail = '') {
+    const n = a.added || 0;
+    const bits = [`${nf(n)} channel${n === 1 ? ' was' : 's were'} added to ${name}${tail}.`];
+    if (a.already) bits.push(`${nf(a.already)} ${a.already === 1 ? 'was' : 'were'} in it already.`);
+    if (a.skipped) bits.push(`${nf(a.skipped)} could not be added yet: ChannelBin has not finished reading ${a.skipped === 1 ? 'it' : 'them'} in. Try again after the next account sync.`);
+    return bits;
+  }
+
+  /* "Add to a channel collection" (D3, D18): the ticked channels, added by hand. On a `coll=`
+     visit the choice starts on that one. */
   $('#sel-coll').addEventListener('click', async () => {
-    const ids = selectedChannels().map((c) => Number(c.channel_id)).filter((id) => Number.isInteger(id) && id > 0);
+    const ids = tickedIds();
     if (!ids.length) { showToast('Select some channels first.', { type: 'error' }); return; }
     let list;
     try {
@@ -6515,47 +6573,62 @@ ${ALSO_OUT}`;
     }
     const ctx = collCtx();
     const many = `${nf(ids.length)} channel${ids.length === 1 ? '' : 's'}`;
-    const label = (c) => `${c.name} (${nf(c.channels)} channel${c.channels === 1 ? '' : 's'}${c.by_search ? ', filled by a search' : ''})`;
-    const opts = list.map((c) => `<option value="${c.id}"${ctx && ctx.id === c.id ? ' selected' : ''}>${esc(label(c))}</option>`).join('');
-    const startOld = !!ctx && list.some((c) => c.id === ctx.id);
-    const body = `<p class="card-note">The ${many} you ticked ${ids.length === 1 ? 'is' : 'are'} added by hand. ${ids.length === 1 ? 'It stays' : 'They stay'} in the collection until you leave ${ids.length === 1 ? 'it' : 'them'} out, whatever a search of its own finds.</p>
-<div class="form-group"><label><input type="radio" name="addcoll-how" value="new"${startOld ? '' : ' checked'}> A new channel collection</label>
-<input class="form-control" id="addcoll-name" maxlength="${CFG.coll.nameMax}" placeholder="Name" aria-label="Channel collection name">
-${ALSO_OUT}</div>
-${list.length ? `<div class="form-group"><label><input type="radio" name="addcoll-how" value="old"${startOld ? ' checked' : ''}> One you have</label>
-<select class="form-control" id="addcoll-pick" aria-label="Channel collection">${opts}</select></div>` : ''}`;
-    const modal = buildModal({ title: `Add ${many} to a channel collection`, body, footer: [
-      { label: 'Cancel', class: 'btn' },
-      { label: 'Add', class: 'btn btn-primary', onClick: (close) => {
-        const isNew = modal.querySelector('input[name="addcoll-how"]:checked').value === 'new';
-        const name = modal.querySelector('#addcoll-name').value.trim();
-        if (isNew && !name) { showToast('Type a name.', { type: 'error' }); return false; }
-        if (collSending) return false;
-        const req = isNew
-          ? jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids, on_output: alsoOut(modal) }) })
-            .then((res) => ({ name: res.name, url: res.url, added: res.added || {}, out: outSaid(res) }))
-          : jsonFetch(`${CFG.coll.api}/${modal.querySelector('#addcoll-pick').value}/channels`, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) })
-            .then((res) => ({ name: res.name, url: list.find((c) => String(c.id) === modal.querySelector('#addcoll-pick').value).url, added: res }));
-        collSend(req).then((done) => {
-          close();
-          collSending = false;
-          const a = done.added;
-          const n = a.added || 0;
-          const bits = [`${nf(n)} channel${n === 1 ? ' was' : 's were'} added to ${done.name}${isNew ? ', a new channel collection with a health check of its own' : ''}.`];
-          if (a.already) bits.push(`${nf(a.already)} ${a.already === 1 ? 'was' : 'were'} in it already.`);
-          if (a.skipped) bits.push(`${nf(a.skipped)} could not be added yet: ChannelBin has not finished reading ${a.skipped === 1 ? 'it' : 'them'} in. Try again after the next account sync.`);
-          if (done.out) bits.push(done.out.trim());
-          showToast(`${esc(bits.join(' '))}${done.url ? ` <a href="${esc(done.url)}">Open ${esc(done.name)}</a>` : ''}`, { html: true, durationMs: 9000 });
-        }).catch(collFail);
-        return false;
-      } },
-    ] });
-    // Typing a name, or picking one, chooses that way of adding.
-    const pick = (v) => { const el = modal.querySelector(`input[name="addcoll-how"][value="${v}"]`); if (el) el.checked = true; };
-    modal.querySelector('#addcoll-name').addEventListener('input', () => pick('new'));
-    const sel = modal.querySelector('#addcoll-pick');
-    if (sel) sel.addEventListener('change', () => pick('old'));
-    if (!startOld) modal.querySelector('#addcoll-name').focus();
+    addTickedTo({
+      id: 'addcoll',
+      title: `Add ${many} to a channel collection`,
+      note: `The ${many} you ticked ${ids.length === 1 ? 'is' : 'are'} added by hand. ${ids.length === 1 ? 'It stays' : 'They stay'} in the collection until you leave ${ids.length === 1 ? 'it' : 'them'} out, whatever a search of its own finds.`,
+      newLabel: 'A new channel collection', nameLabel: 'Channel collection', nameMax: CFG.coll.nameMax, extra: ALSO_OUT,
+      have: list.map((c) => ({ id: c.id, label: `${c.name} (${nf(c.channels)} channel${c.channels === 1 ? '' : 's'}${c.by_search ? ', filled by a search' : ''})` })),
+      startId: ctx ? ctx.id : null,
+      add: async ({ isNew, name, picked, modal }) => {
+        if (isNew) {
+          const res = await jsonFetch(CFG.coll.api, { method: 'POST', body: JSON.stringify({ name, channel_ids: ids, on_output: alsoOut(modal) }) });
+          const bits = addedSaid(res.added || {}, res.name, ', a new channel collection with a health check of its own');
+          return { text: `${bits.join(' ')}${outSaid(res)}`, url: res.url, name: res.name };
+        }
+        const res = await jsonFetch(`${CFG.coll.api}/${picked}/channels`, { method: 'POST', body: JSON.stringify({ channel_ids: ids }) });
+        return { text: addedSaid(res, res.name).join(' '), url: list.find((c) => String(c.id) === picked).url, name: res.name };
+      },
+      failed: collFail,
+    });
+  });
+
+  /* "+ Category" (DESIGN-collections.md D23, D24, 11.6): the ticked channels, put in a category
+     of the owner's own. Nothing moves from where it is. */
+  $('#sel-cat').addEventListener('click', async () => {
+    const ids = tickedIds();
+    if (!ids.length) { showToast('Select some channels first.', { type: 'error' }); return; }
+    const failed = (e) => showToast(e.message || 'The channels could not be added.', { type: 'error' });
+    let list;
+    try {
+      list = (await jsonFetch(CFG.cats.api)).categories;
+    } catch (e) {
+      failed(e);
+      return;
+    }
+    const one = ids.length === 1;
+    const many = `${nf(ids.length)} channel${one ? '' : 's'}`;
+    addTickedTo({
+      id: 'addcat',
+      title: `Add ${many} to a category`,
+      note: `A category of your own that IPTV players list. ${one ? 'The channel stays' : 'The channels stay'} in any category ${one ? 'it is' : 'they are'} in already.`,
+      newLabel: 'A new category', nameLabel: 'Category', nameMax: CFG.cats.nameMax,
+      have: list.map((c) => ({ id: c.id, label: `${c.name}${c.hidden ? ' (hidden from players)' : ''}` })),
+      add: async ({ isNew, name, picked }) => {
+        const old = isNew ? null : list.find((c) => String(c.id) === picked);
+        const res = await jsonFetch(isNew ? CFG.cats.api : `${CFG.cats.api}/${picked}/add`, {
+          method: 'POST', body: JSON.stringify(isNew ? { name, place: 'bottom', channels: ids } : { channels: ids }) });
+        const bits = addedSaid(res, res.category, isNew ? ', a new category at the end of the list' : '');
+        if (res.added) {
+          const on = res.added - (res.off || 0);
+          if (res.off) bits.push(`${res.off === 1 && res.added === 1 ? 'It was' : `${nf(res.off)} ${res.off === 1 ? 'was' : 'were'}`} turned off there before, and still ${res.off === 1 ? 'is' : 'are'}.`);
+          if (old && old.hidden) bits.push('The category is hidden from players.');
+          else if (on) bits.push(`IPTV players get ${res.off ? 'the rest' : res.added === 1 ? 'it' : 'them'} the next time they refresh their channel list.`);
+        }
+        return { text: bits.join(' '), url: isNew ? res.url : old.url, name: res.category };
+      },
+      failed,
+    });
   });
 
   $('#rule-x').addEventListener('click', () => {

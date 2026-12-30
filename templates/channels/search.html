@@ -306,6 +306,10 @@
         {# The ticked channels, added by hand to a channel collection: a new one or one there
            already (DESIGN-collections.md D3, D18). #}
         <button class="btn btn-sm" id="sel-coll" type="button">Add to a channel collection (0)</button>
+        {# The ticked channels, put in a category of the owner's own: a new one or one there
+           already (DESIGN-collections.md D23, 11.6). It names no page: categories may be managed
+           somewhere other than the IPTV output one day (dev/changelog/2467). #}
+        <button class="btn btn-sm" id="sel-cat" type="button">+ Category (0)</button>
         {# Hide is not Delete and not Remove: nothing is destroyed and nothing leaves a
            list it was put in by hand. A channel in the TV Guide or a group is not refused
            either - its hide is recorded and deferred, and the response names it. #}
@@ -317,7 +321,7 @@
         <button class="btn btn-sm" id="sel-unhide" type="button" style="display:none">Un-hide selected (0)</button>
         {# Shown only when the selection actually contains channels the provider has
            stopped listing - nothing else is deletable (dev/changelog/772). That is what
-           keeps this bar at three buttons in the ordinary case, so the 375px ruling in
+           keeps this bar short in the ordinary case, so the 375px ruling in
            channel-search.css (all actions stay real buttons, none behind a second tap)
            still holds for every selection that cannot use this one. #}
         <button class="btn btn-sm btn-danger" id="sel-delete" type="button" style="display:none">Delete missing (0)</button>
@@ -409,6 +413,11 @@ window.CHANNEL_SEARCH_CONFIG = {
   coll: {
     api: {{ url_for('channel_collections.collections_list_api') | tojson }},
     nameMax: {{ coll_name_max | tojson }},
+  },
+  {# Where + Category reads the categories that take channels, and makes one. #}
+  cats: {
+    api: {{ url_for('iptv_output.arrange_category_takers') | tojson }},
+    nameMax: {{ cat_name_max | tojson }},
   },
   {# The games a league page's Search programs narrowed to (f.event), named from the database:
      the chip's words, and why a rule cannot be made from the search (dev/changelog/1539). #}

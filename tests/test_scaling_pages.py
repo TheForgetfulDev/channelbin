@@ -518,8 +518,8 @@ def _own_category_url():
 def _seed_collections(n):
     """n channel collections, half filled by a search and on the IPTV output as a category
     (dev/changelog/2262) and half by hand, each holding two channels (the Channel collections
-    list, dev/changelog/2260)."""
-    from app import dynamic_categories
+    list, dev/changelog/2260). Each by hand is in a category of the owner's own."""
+    from app import dynamic_categories, output_arrangement, output_listings
     account = seed.make_account('Collections')
     ids = [ch.id for ch in seed.make_channels(account, [f'Set {i:04d}' for i in range(2)], category_name='Scaling Sets')]
     db.session.commit()
@@ -527,7 +527,9 @@ def _seed_collections(n):
         if i % 2:
             dynamic_categories.make(f'By search {i:04d}', 'f.cat=Scaling+Sets')
         else:
-            cc.make_collection(f'By hand {i:04d}', None, ids)
+            made = cc.make_collection(f'By hand {i:04d}', None, ids)
+            own = output_arrangement.make_category(f'Own {i:04d}')['id']
+            output_listings.add(own, collection_ids=[made['id']])
     db.session.remove()
 
 

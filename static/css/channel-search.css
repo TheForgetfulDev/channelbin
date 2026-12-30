@@ -1067,7 +1067,7 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .cc-rows .cr-v .h-mini { font-size: var(--fs-sm); }
 
   /* ── The selection bar, fixed to the bottom (DESIGN.md 9.5's form) ─
-     THREE REAL BUTTONS, which diverges from mockup 22's two-plus-a-kebab and
+     EVERY ACTION A REAL BUTTON, which diverges from mockup 22's two-plus-a-kebab and
      is a smaller change than it sounds: that kebab existed to fit three LONG
      labels beside the out-of-view note. Giving the note its own line and
      shortening the labels (updateSelectionUI writes the short spelling below
@@ -1084,8 +1084,10 @@ a.cs-mark:hover { text-decoration: none; filter: brightness(1.15); }
   .sel-ctx { padding-right: 0; border-right: none; padding-bottom: .4rem;
     border-bottom: 1px solid var(--border); }
   .sel-ctx .btn { flex: none; }
-  /* The bar is fixed, so the pager has to clear it rather than sit under it. */
-  body.has-selbar .main { padding-bottom: calc(96px + var(--shell-bottom)); }
+  /* The bar is fixed, so the pager has to clear it rather than sit under it. How many rows its
+     buttons take depends on the width and the selection, so syncSelBar() measures it. */
+  body.has-selbar { --selbar-h: 96px; }
+  body.has-selbar .main { padding-bottom: calc(var(--selbar-h) + 12px + var(--shell-bottom)); }
 
   /* ── Sheets are buildModal() panels (9.6) ─────────────────────────
      style.css's own <=960px block is what makes .modal-panel a bottom sheet;

@@ -58,14 +58,16 @@
     {% for c in rows %}
     {% set checked = c.passed + c.failed %}
     <div class="band-row" data-coll="{{ c.id }}" data-href="{{ c.url }}" data-name="{{ c.name | lower }}"
-         data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}" data-out="{{ '1' if c.category else '0' }}" data-category="{{ c.category.name if c.category else '' }}"
+         data-n="{{ c.n }}" data-failed="{{ c.failed }}" data-search="{{ '1' if c.by_search else '0' }}" data-out="{{ '1' if c.category else '0' }}" data-category="{{ c.category.name if c.category else '' }}" data-own="{{ c.own.names if c.own else '' }}"
          data-label="{{ c.name }}"{% if c.job_id %} data-job="{{ c.job_id }}"{% endif %}{% if c.once_at %} data-once="{{ c.once_at }}"{% endif %}>
       <div class="row-lead tip-plain" data-tip="{% if c.by_search %}A channel collection a search fills.&#10;Channels join and leave it as the search finds them.{% else %}A channel collection you fill by hand.{% endif %}">{{ icon_tile('collection', 'violet' if c.by_search else 'blue') }}</div>
       <div class="row-main">
         <div class="row-name">{{ c.name }}</div>
         <div class="row-sub"><span>{{ c.count if c.n else 'No channels yet' }}</span> · <span>{{ 'Filled by a search' if c.by_search else 'Added by hand' }}</span>
           {%- if c.category %} · <a class="tip-plain" href="{{ c.category.url }}" data-tip="On the IPTV output.&#10;IPTV players get its channels as the category {{ c.category.name }}. Whether a player gets a channel is that category's to say.">{{ icon('nav-iptv-output') }} On the IPTV output{% if c.category.name != c.name %} as {{ c.category.name }}{% endif %}</a>{% endif %}
-          {%- if c.delete_at %} · <span class="tip-plain" data-tip="Deletes {{ c.delete_at }}.&#10;This channel collection and its health check are deleted then. Its channels stay in ChannelBin.">{{ icon('time') }} Deletes {{ c.delete_at }}</span>{% endif %}</div>
+          {%- if c.delete_at %} · <span class="tip-plain" data-tip="Deletes {{ c.delete_at }}.&#10;This channel collection and its health check are deleted then. Its channels stay in ChannelBin.">{{ icon('time') }} Deletes {{ c.delete_at }}</span>{% endif %}
+          {#- Each link its own child of the line, so on a phone it wraps between them. -#}
+          {%- if c.own %} · {{ icon('category') }} In {% for o in c.own.cats %}{{ ', ' if not loop.first else '' }}<a class="tip-plain" href="{{ o.url }}" data-tip="{{ o.name }}.&#10;A category of your own on the IPTV output{{ ', hidden from players' if o.hidden else '' }}. A channel that joins or leaves this collection joins or leaves there too.">{{ o.name }}</a>{% endfor %}{% endif %}</div>
       </div>
       <div class="row-check pc-desk">
         <div class="row-check-line tip-plain" data-tip="Their latest health check.&#10;{{ c.passed }} worked, {{ c.failed }} failed, {{ c.unchecked }} never checked, whichever health check tested each.">

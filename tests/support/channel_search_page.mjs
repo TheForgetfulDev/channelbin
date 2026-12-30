@@ -74,6 +74,8 @@ const JS = ['util.js', 'sort-menu.js', 'auto-rule-modal.js', 'channel-search.js'
    reason, which is what the server does when the aggregates would cost seconds - the index
    is unusable, or it cannot answer the search at all (dev/changelog/676, 681). The page
    must render the server's sentence rather than one of its own. */
+// How many of the channels put in category 7 the server says were turned off there before.
+let c7Off = 0;
 function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels',
                 width = 1280, hold = null, holdCounts = false, declineWhy = null,
                 pinnedWidth = null, catalog = CATALOG, uncounted = null,
@@ -112,6 +114,14 @@ function boot({ rows = ROWS, saved = null, url = 'http://localhost:5000/channels
       payload = { success: true, id: 9, name: body.name, url: '/channel-collections/9',
                   refresh: { joined: 3 }, added: { added: (body.channel_ids || []).length } };
       if (body.on_output) payload.category = { id: 4, name: body.name, url: '/iptv-output/categories/4' };
+    } else if (href.endsWith('/arrange/categories') && method === 'GET') {
+      payload = { success: true, categories: [
+        { id: 3, name: 'Late', hidden: true, url: '/iptv-output/arrange/3' },
+        { id: 7, name: 'Sports', hidden: false, url: '/iptv-output/arrange/7' }] };
+    } else if (href.includes('/arrange/categories') && method === 'POST') {
+      // A new category made with its channels, or channels added to one (routes/iptv_output.py).
+      payload = { success: true, category: body.name || 'Sports', added: 1, already: 0, skipped: 0, off: href.includes('/7/') ? c7Off : 0 };
+      if (body.name) Object.assign(payload, { id: 12, name: body.name, url: '/iptv-output/arrange/12' });
     } else if (href.includes('/api/settings/search-index/rebuild') && rebuildAnswer) {
       ({ status, payload } = rebuildAnswer);
     } else if (href.includes('/api/auto-rules') && method === 'PUT' && ruleAnswers && ruleAnswers.length) {
@@ -1657,6 +1667,52 @@ async function collectionDialogsScenario() {
   return obs;
 }
 
+/* ── Search's + Category: the ticked channels, put in a new category of the owner's own or one
+   there already. What each posts and says. */
+async function categoryDialogScenario() {
+  c7Off = 0;
+  const c = boot();
+  await c.settle();
+  const obs = { zero: c.$('#sel-cat').textContent };
+  const box = c.$$('#ch-list input[type=checkbox]').find((b) => b.dataset.id !== undefined);
+  box.checked = true;
+  c.change(box);
+  await c.wait(20);
+  obs.label = c.$('#sel-cat').textContent;
+  obs.ticked_id = Number(box.dataset.id);
+  const run = async (fill) => {
+    const n = c.posts().length;
+    c.toasts.length = 0;
+    c.click(c.$('#sel-cat'));
+    await c.wait(40);
+    const m = c.$$('.modal').find((x) => ((x.querySelector('.modal-head h2') || {}).textContent || '').endsWith('to a category'));
+    const seen = { title: m.querySelector('.modal-head h2').textContent.trim(), text: m.querySelector('.modal-body').textContent.replace(/\s+/g, ' ').trim(),
+      offers: [...m.querySelectorAll('#addcat-pick option')].map((o) => o.textContent.trim()) };
+    fill(m);
+    c.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Add'));
+    await c.wait(60);
+    seen.posts = c.posts().slice(n).map((p) => ({ url: p.url, body: p.body }));
+    seen.toasts = c.toasts.slice();
+    if (m.isConnected) c.click([...m.querySelectorAll('.modal-foot .btn')].find((b) => b.textContent.trim() === 'Cancel'));
+    await c.wait(30);
+    return seen;
+  };
+  const typed = (m, v) => { const el = m.querySelector('#addcat-name'); el.value = v; el.dispatchEvent(new c.window.Event('input', { bubbles: true })); };
+  const chosen = (m, v) => { const el = m.querySelector('#addcat-pick'); el.value = v; c.change(el); };
+  obs.no_name = await run(() => {});
+  obs.made = await run((m) => typed(m, ' Picks '));
+  obs.added = await run((m) => chosen(m, '7'));
+  obs.hidden = await run((m) => chosen(m, '3'));
+  // The one already showing, picked: the list opens and no change is reported.
+  obs.showing = await run((m) => c.click(m.querySelector('#addcat-pick')));
+  c7Off = 1;
+  obs.was_off = await run((m) => chosen(m, '7'));
+  c7Off = 0;
+  obs.still_ticked = c.$('#sel-cat').textContent;
+  obs.errors = c.errors;
+  return obs;
+}
+
 /* ── 6. Phone width: cards, the chip row, and no rail ────────────────────
    The same page, the same state, the same requests - only the drawing changes.
    `width: 375` is what the matchMedia stub above answers from. */
@@ -3107,6 +3163,7 @@ const run = async () => {
     ['rule_errand', ruleErrandScenario],
     ['guide_action', guideActionScenario],
     ['collection_dialogs', collectionDialogsScenario],
+    ['category_dialog', categoryDialogScenario],
     ['mobile', mobileScenario],
     ['mobile_sheets', mobileSheetsScenario],
     ['airing', airingScenario],
